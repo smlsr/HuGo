@@ -22,6 +22,8 @@ type quoteToken struct {
 
 var (
 	scrubAssignKeyRe = regexp.MustCompile(`(?i)((?:\\)*["']|)\b(` + scrubSecretKey + `)((?:\\)*["']|)([ \t]*[:=][ \t]*)`)
+	// scrubAssignKeyAtRe is scrubAssignKeyRe anchored at the start.
+	scrubAssignKeyAtRe = regexp.MustCompile(`^(?:` + scrubAssignKeyRe.String() + `)`)
 	// scrubKeyStartRe matches text that starts another secret assignment or
 	// secret flag, which a spaced empty value must not swallow.
 	scrubKeyStartRe   = regexp.MustCompile(`(?i)^(?:--` + scrubSecretKey + `(?:[= \t]|$)|(?:\\)*["']?` + scrubSecretKey + `(?:\\)*["']?[ \t]*[:=])`)
@@ -140,8 +142,13 @@ func enclosingClose(s string, from, depth, limit int) int {
 
 // valueBound returns where a value starting at v, found by a match starting
 // at at, must end: the closing quote of the double-quoted string enclosing
-// at, or the end of v's line. A quote at v that would close that string
-// means the earlier quote was unmatched and nothing encloses v.
+// at, or the end of v's line. A {...} or [...] value that balances before the
+// line end ends at its own bracket, since that string's closer cannot fall
+// inside it (msg="token={"k":"v"}"). A quote at v that would close that
+// string does close it, leaving no value (bound v), when whitespace, a
+// separator or the line end follows it (url="x?secret=" next="v"); followed
+// by anything else it opens the value, and the earlier quote was unmatched
+// (api_key="v").
 func valueBound(s string, at, v int) int {
 	lineEnd := len(s)
 	if i := strings.IndexByte(s[v:], '\n'); i >= 0 {
@@ -149,8 +156,16 @@ func valueBound(s string, at, v int) int {
 	}
 	lineStart := strings.LastIndexByte(s[:at], '\n') + 1
 	if d, ok := enclosingString(s, lineStart, at); ok {
-		if closeAt := enclosingClose(s, v, d, lineEnd); closeAt > v {
+		closeAt := enclosingClose(s, v, d, lineEnd)
+		if closeAt > v {
+			if end, closed := balancedClose(s, v, lineEnd); closed && end > closeAt {
+				return end
+			}
 			return closeAt
+		}
+		if tok, ok := quoteTokenAt(s, v, lineEnd); ok && closeAt == v &&
+			(tok.end == lineEnd || strings.IndexByte(scrubSpace+",;&)]}>", s[tok.end]) >= 0) {
+			return v
 		}
 	}
 	return lineEnd
@@ -159,6 +174,15 @@ func valueBound(s string, at, v int) int {
 // balancedEnd returns the index after the {...} or [...] value at v,
 // skipping quoted strings, or bound when it is not closed before bound.
 func balancedEnd(s string, v, bound int) int {
+	end, _ := balancedClose(s, v, bound)
+	return end
+}
+
+// balancedClose is balancedEnd that also reports whether the value closed.
+func balancedClose(s string, v, bound int) (int, bool) {
+	if v >= bound || s[v] != '{' && s[v] != '[' {
+		return bound, false
+	}
 	depth := 0
 	for i := v; i < bound; {
 		switch s[i] {
@@ -169,7 +193,7 @@ func balancedEnd(s string, v, bound int) int {
 			depth--
 			i++
 			if depth == 0 {
-				return i
+				return i, true
 			}
 		case '"', '\\':
 			tok, ok := quoteTokenAt(s, i, bound)
@@ -179,14 +203,14 @@ func balancedEnd(s string, v, bound int) int {
 			}
 			end, _, closed := closeQuote(s, tok.end, bound, tok)
 			if !closed {
-				return bound
+				return bound, false
 			}
 			i = end.end
 		default:
 			i++
 		}
 	}
-	return bound
+	return bound, false
 }
 
 // looksLikeJSONArray tells a JSON array after a flag from a [placeholder].
@@ -249,11 +273,56 @@ func errorLabel(s, keyQuote, sep string, v int, lineStart bool) bool {
 		(v >= len(s) || strings.IndexByte(`"'\{[`, s[v]) < 0)
 }
 
+// assignmentValue decides one scrubAssignKeyRe match, loc (submatch indices
+// into s): whether scrubAssignments redacts its value, the value's extent
+// [v, end) and replacement, and where scanning resumes. It is the one
+// definition of a secret field's value, shared with the URL scanner.
+//
+// Nothing is redacted when the value is empty or past its enclosing string
+// (valueBound), when a spaced empty value is followed by another secret key
+// or flag ("password= api_token=x"; unspaced, "password=api_token==", the
+// text is the value), or for an errorLabel, after whose colon scanning
+// resumes so an assignment inside the text is still found.
+func assignmentValue(s string, loc []int) (v, end int, repl string, resume int, ok bool) {
+	keyQuote, sep := s[loc[2]:loc[3]], s[loc[8]:loc[9]]
+	v = loc[1]
+	// An opening quote with no closing quote after the key opens the
+	// string that encloses the assignment rather than quoting the key.
+	at := loc[0]
+	if keyQuote != "" && s[loc[6]:loc[7]] == "" {
+		at = loc[4]
+	}
+	bound := valueBound(s, at, v)
+	if v >= bound {
+		return v, v, "", loc[1], false
+	}
+	if strings.ContainsAny(sep[len(sep)-1:], " \t") && scrubKeyStartRe.MatchString(s[v:bound]) {
+		return v, v, "", v, false
+	}
+	lineStart := loc[0] == 0 || strings.LastIndexByte(s[:loc[0]], '\n') == len(strings.TrimRight(s[:loc[0]], " \t"))-1
+	if errorLabel(s, keyQuote, sep, v, lineStart) {
+		return v, v, "", loc[9], false
+	}
+	end, repl, _ = redactValue(s, v, bound, assignPlainStops)
+	if end == v {
+		return v, v, "", loc[1], false
+	}
+	return v, end, repl, end, true
+}
+
+// shiftIndexes moves submatch indices found in s[by:] to indices into s.
+func shiftIndexes(loc []int, by int) {
+	for i := range loc {
+		if loc[i] >= 0 {
+			loc[i] += by
+		}
+	}
+}
+
 // scrubAssignments redacts the value of every secret-named key=value, and
-// of every key:value that is not an errorLabel. A quoted value keeps its
-// quote tokens so structured lines stay well formed; a JSON value is
-// replaced whole. Scanning resumes after an error label's colon so an
-// assignment inside the text is still found.
+// of every key:value that is not an errorLabel (assignmentValue). A quoted
+// value keeps its quote tokens so structured lines stay well formed; a JSON
+// value is replaced whole.
 func scrubAssignments(s string) string {
 	var b strings.Builder
 	prev := 0
@@ -262,43 +331,14 @@ func scrubAssignments(s string) string {
 		if loc == nil {
 			break
 		}
-		for i := range loc {
-			if loc[i] >= 0 {
-				loc[i] += from
-			}
+		shiftIndexes(loc, from)
+		v, end, repl, resume, ok := assignmentValue(s, loc)
+		if ok {
+			b.WriteString(s[prev:v])
+			b.WriteString(repl)
+			prev = end
 		}
-		keyQuote, sep, v := s[loc[2]:loc[3]], s[loc[8]:loc[9]], loc[1]
-		// An opening quote with no closing quote after the key opens the
-		// string that encloses the assignment rather than quoting the key.
-		at := loc[0]
-		if keyQuote != "" && s[loc[6]:loc[7]] == "" {
-			at = loc[4]
-		}
-		bound := valueBound(s, at, v)
-		if v >= bound {
-			from = loc[1]
-			continue
-		}
-		// "password= api_token=x": a spaced empty value followed by another
-		// secret key or flag leaves that key for the next match. Unspaced
-		// ("password=api_token==") the text is the value.
-		if strings.ContainsAny(sep[len(sep)-1:], " \t") && scrubKeyStartRe.MatchString(s[v:bound]) {
-			from = v
-			continue
-		}
-		lineStart := loc[0] == 0 || strings.LastIndexByte(s[:loc[0]], '\n') == len(strings.TrimRight(s[:loc[0]], " \t"))-1
-		if errorLabel(s, keyQuote, sep, v, lineStart) {
-			from = loc[9]
-			continue
-		}
-		end, repl, _ := redactValue(s, v, bound, assignPlainStops)
-		if end == v {
-			from = loc[1]
-			continue
-		}
-		b.WriteString(s[prev:v])
-		b.WriteString(repl)
-		prev, from = end, end
+		from = resume
 	}
 	b.WriteString(s[prev:])
 	return b.String()

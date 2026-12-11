@@ -576,37 +576,41 @@ func scrubURLs(s string) string {
 // become a fixed marker whole. The URL ends by limit, the closing quote of
 // any double-quoted string enclosing it, opened at escape depth depth.
 //
-// The URL never leaves its container: the text up to whitespace and, when
-// the URL was opened by a quote, up to that quote's closer (quoteContainerEnd).
-// Inside it, at a stop (urlStopLen) or at ',', ';', '&', ')', ']' (unless it
-// closes a bracket opened in the URL) or '}':
-//   - a following field the assignment scrubber redacts (neighbourField)
-//     ends the URL there, so that scrubber sees the field's key and redacts
-//     its value whole; the URL is ambiguous unless the text before is a
-//     plain authority (plainAuthority);
-//   - otherwise a separator is part of the URL, and a stop with no '@' after
-//     it ends the URL;
-//   - otherwise the stop sits before the container's last '@', and the URL
-//     runs on past that '@': as plain userinfo when the text before the stop
-//     is unfinished "user:pass" userinfo and the text up to the '@' holds no
-//     '=' or ':' of a neighbouring field, else as an ambiguous token, since
-//     either stopping or keeping the host after the '@' could show a secret.
+// Two invariants hand every neighbouring secret field to the assignment
+// scrubber whole, using its own definition of a field's value
+// (assignmentValue), so the two never disagree about where a value starts
+// or ends:
+//   - scanURLToken never ends a URL at a stop or separator before the URL's
+//     '@' unless the field after it holds that '@' in its value, so no part
+//     of a credential before the '@' is left between the two;
+//   - the token never holds a secret key whose value starts at or past the
+//     token's end, or whose quoted or JSON value runs past it
+//     (swallowedField); the URL ends before that key instead.
 //
-// A separator before the last '@' ends the URL only before a field; one
-// after it only before a field whose value lies past the container, so a
-// query's "&token=..." stays part of the URL. Finally, the URL never cuts a
-// field's quoted value short (swallowedField).
+// A token cut before a field is rendered like any other URL: scrubURLRest
+// keeps its host only when splitURLAuthority finds a valid one.
 func urlTokenEnd(s string, limit, start, schemeEnd, depth int) (end int, ambiguous bool) {
-	end, ambiguous = scanURLToken(s[:limit], start, schemeEnd, depth)
+	end, ambiguous = scanURLToken(s, limit, start, schemeEnd, depth)
 	if k, ok := swallowedField(s, schemeEnd, end); ok {
-		return k, !plainAuthority(s[schemeEnd:k])
+		return k, false
 	}
 	return end, ambiguous
 }
 
-func scanURLToken(s string, start, schemeEnd, depth int) (end int, ambiguous bool) {
-	bound := len(s)
-	if ws := strings.IndexAny(s[schemeEnd:], scrubSpace); ws >= 0 {
+// scanURLToken bounds the URL by its container: the text up to whitespace
+// and, when the URL was opened by a quote, up to that quote's closer
+// (quoteContainerEnd), all before limit. Inside it, a stop (urlStopLen) after
+// the container's last '@' ends the URL, and ',', ';', '&', ')', ']' (unless
+// it closes a bracket opened in the URL) and '}' are part of it. Before that
+// '@', a stop or separator followed by a field whose value holds the '@'
+// (neighbourField) ends the URL. Any other stop there runs the URL on past
+// the '@': as plain userinfo when the text before the stop is unfinished
+// "user:pass" userinfo and the text up to the '@' holds no '=' or ':' of a
+// neighbouring field, else as an ambiguous token, since either stopping or
+// keeping the host after the '@' could show a secret.
+func scanURLToken(s string, limit, start, schemeEnd, depth int) (end int, ambiguous bool) {
+	bound := limit
+	if ws := strings.IndexAny(s[schemeEnd:limit], scrubSpace); ws >= 0 {
 		bound = schemeEnd + ws
 	}
 	open, quoted := urlOpenQuote(s, start)
@@ -618,15 +622,19 @@ func scanURLToken(s string, start, schemeEnd, depth int) (end int, ambiguous boo
 	lastAt := strings.LastIndexByte(w, '@')
 	for i := 0; i < len(w); {
 		n := urlStopLen(w, i, depth, quoted)
-		if n == 0 && (strings.IndexByte(",;&)]}", w[i]) < 0 || w[i] == ']' && closesBracket(w[:i])) {
+		if n == 0 && !urlSeparator(w, i) {
 			i = skipBackslashes(w, i, len(w))
 			continue
 		}
-		if n > 0 && i > lastAt {
-			return schemeEnd + i, ambiguous
+		if i > lastAt {
+			if n > 0 {
+				return schemeEnd + i, ambiguous
+			}
+			i++
+			continue
 		}
-		if v, ok := neighbourField(s, schemeEnd+i+max(n, 1), bound); ok && (n > 0 || i < lastAt || v >= bound) {
-			return schemeEnd + i, ambiguous || !plainAuthority(w[:i])
+		if valueEnd, ok := neighbourField(s, schemeEnd+i+max(n, 1), bound); ok && valueEnd > schemeEnd+lastAt {
+			return schemeEnd + i, false
 		}
 		if n == 0 {
 			i++
@@ -638,8 +646,12 @@ func scanURLToken(s string, start, schemeEnd, depth int) (end int, ambiguous boo
 	return bound, ambiguous
 }
 
-// closesBracket reports whether a ']' after prefix closes a '[' opened in
-// it, such as an IPv6 literal's, rather than a bracket around the URL.
+// urlSeparator reports whether w[i] is ',', ';', '&', ')', '}' or a ']' that
+// does not close a bracket opened in w[:i], such as an IPv6 literal's.
+func urlSeparator(w string, i int) bool {
+	return strings.IndexByte(",;&)}", w[i]) >= 0 || w[i] == ']' && !closesBracket(w[:i])
+}
+
 func closesBracket(prefix string) bool {
 	return strings.Count(prefix, "[") > strings.Count(prefix, "]")
 }
@@ -666,76 +678,72 @@ func urlStopLen(w string, i, depth int, quoted bool) int {
 	return 0
 }
 
-// neighbourField reports whether s[after:], past separators and backslashes
-// within the URL's container (which ends at bound), opens a field the
-// assignment scrubber redacts: a secret flag, or a secret-named key=value or
-// key:value that is not an errorLabel. It returns where the value starts.
-func neighbourField(s string, after, bound int) (int, bool) {
-	at := after + len(s[after:bound]) - len(strings.TrimLeft(s[after:bound], ",;&)]}>`'\"\\ \t"))
+// neighbourField reports whether s[from:], past separators and \n, \r or \t
+// escapes within the URL's container (which ends at bound, before any
+// whitespace), opens a secret field whose value the assignment scrubber
+// redacts, quote and flag dashes included (a "--key=value" flag is that
+// assignment), and returns where that value ends.
+func neighbourField(s string, from, bound int) (valueEnd int, ok bool) {
+	at := from
+	for at < bound {
+		if strings.IndexByte(",;&)]}>`", s[at]) >= 0 {
+			at++
+			continue
+		}
+		if j := skipBackslashes(s, at, bound); s[at] == '\\' && j < bound && strings.IndexByte("nrt", s[j]) >= 0 {
+			at = j + 1
+			continue
+		}
+		break
+	}
+	if strings.HasPrefix(s[at:bound], "--") {
+		at += 2
+	}
 	if at >= bound {
 		return 0, false
 	}
-	if strings.HasPrefix(s[at:], "--") {
-		loc := scrubKeyStartRe.FindStringIndex(s[at:])
-		if loc == nil {
-			return 0, false
-		}
-		return at + loc[1], true
-	}
-	m := scrubAssignKeyRe.FindStringSubmatchIndex(s[at:])
-	if m == nil || m[0] != 0 {
+	loc := scrubAssignKeyAtRe.FindStringSubmatchIndex(s[at:])
+	if loc == nil {
 		return 0, false
 	}
-	v := at + m[1]
-	return v, !errorLabel(s, s[at+m[2]:at+m[3]], s[at+m[8]:at+m[9]], v, false)
+	shiftIndexes(loc, at)
+	_, valueEnd, _, _, ok = assignmentValue(s, loc)
+	return valueEnd, ok
 }
 
-// swallowedField returns the start, with any backslash run before it, of
-// the first field inside s[from:end] that the assignment scrubber redacts
-// and whose quoted value the URL token would cut short: the value closes at
-// or past end, or never. s is the whole text, since a quote that looks like
-// the close of a string enclosing the URL may instead open the value, as the
-// assignment scrubber reads it (valueBound). Ending the URL there leaves the
-// whole field to that scrubber.
+// swallowedField returns where the URL token s[from:end] must end instead:
+// before the first secret field in it (assignmentValue) whose value starts
+// at or past end, or is quoted or JSON and runs past end, with the
+// backslashes and separators before that key left to the field. Every key
+// in the token is checked, including one inside another key's value: the
+// assignment scrubber never sees the token's text.
 func swallowedField(s string, from, end int) (int, bool) {
-	if !strings.ContainsAny(s[from:end], "=:") || !strings.ContainsAny(s[from:min(end+1, len(s))], `"'`) {
+	if !strings.ContainsAny(s[from:end], "=:") {
 		return 0, false
 	}
 	for i := from; i < end; {
-		m := scrubAssignKeyRe.FindStringSubmatchIndex(s[i:end])
+		m := scrubAssignKeyRe.FindStringIndex(s[i:end])
 		if m == nil {
 			return 0, false
 		}
-		k, v := i+m[0], i+m[1]
-		if tok, ok := quoteTokenAt(s, v, len(s)); ok {
-			if closeTok, _, closed := closeQuote(s, tok.end, len(s), tok); !closed || closeTok.end > end {
-				return from + len(strings.TrimRight(s[from:k], `\\`)), true
+		loc := scrubAssignKeyAtRe.FindStringSubmatchIndex(s[i+m[0]:])
+		shiftIndexes(loc, i+m[0])
+		v, valueEnd, _, _, ok := assignmentValue(s, loc)
+		if ok && (v >= end || valueEnd > end && delimitedValue(s, v)) {
+			k := loc[0]
+			for k > from && (s[k-1] == '\\' || urlSeparator(s[from:k], k-1-from)) {
+				k--
 			}
+			return k, true
 		}
-		i = v
+		i = loc[1]
 	}
 	return 0, false
 }
 
-// plainAuthority reports whether prefix is a complete authority that cannot
-// be the start of a "user:password" userinfo: it holds a userinfo '@', or
-// each of its hosts has no port or a port in 1..65535.
-func plainAuthority(prefix string) bool {
-	host, tail, ok := splitURLAuthority(prefix)
-	if !ok || host == "" {
-		return false
-	}
-	if strings.Contains(prefix[:len(prefix)-len(tail)], "@") {
-		return true
-	}
-	for _, h := range strings.Split(host, ",") {
-		if c := strings.LastIndexByte(h, ':'); c > strings.LastIndexByte(h, ']') {
-			if p, err := strconv.Atoi(h[c+1:]); err != nil || p < 1 || p > 65535 {
-				return false
-			}
-		}
-	}
-	return true
+func delimitedValue(s string, v int) bool {
+	_, quoted := quoteTokenAt(s, v, len(s))
+	return quoted || s[v] == '{' || s[v] == '['
 }
 
 // unfinishedUserinfo reports whether prefix, the URL text before a stop, is
@@ -870,10 +878,17 @@ func scrubURLRest(rest string) string {
 	return b.String()
 }
 
+// validHostList reports whether host is a list of plain host[:port] entries
+// whose ports are in 1..65535.
 func validHostList(host string) bool {
 	for _, h := range strings.Split(host, ",") {
 		if !safeHostRe.MatchString(h) {
 			return false
+		}
+		if c := strings.LastIndexByte(h, ':'); c > strings.LastIndexByte(h, ']') {
+			if p, err := strconv.Atoi(h[c+1:]); err != nil || p < 1 || p > 65535 {
+				return false
+			}
 		}
 	}
 	return true

@@ -61,8 +61,12 @@ func TestBugbotV14ScannerAndErrorScrub(t *testing.T) {
 			[]string{"QuotePwTok"}, []string{`dial "postgres://user:REDACTED@db.internal/app" failed`}},
 		{"v14_6_single_quoted_url_escaped_quote_in_password", `'postgres://u:pa\'SqPwTok@db.internal/app'`,
 			[]string{"SqPwTok"}, []string{`'postgres://u:REDACTED@db.internal/app'`}},
-		{"v14_6_escaped_opener_still_closes_at_its_depth", `{"msg":"dial \"postgres://u:pw@db.internal/app\" failed"}`,
-			[]string{":pw@"}, []string{`\"postgres://u:REDACTED@db.internal/app\" failed"}`}},
+		{"v14_6_escaped_opener_still_closes_at_its_depth", `ts=1 msg="dial \"postgres://u:pw@db.internal/app\"@bar.io failed"`,
+			[]string{":pw@"}, []string{`msg="dial \"postgres://u:REDACTED@db.internal/app\"@bar.io failed"`}},
+		{"v14_6_depth2_opener_closes_before_later_at", `ts=1 payload="{\"msg\":\"see \\\"https://foo.io\\\" next @bar.io\"}"`,
+			nil, []string{`ts=1 payload="{\"msg\":\"see \\\"https://foo.io\\\" next @bar.io\"}"`}},
+		{"v14_6_depth2_opener_with_userinfo_closes_before_later_at", `ts=1 payload="{\"msg\":\"see \\\"https://u:pw@foo.io\\\" next @bar.io\"}"`,
+			[]string{":pw@"}, []string{`\\\"https://u:REDACTED@foo.io\\\" next @bar.io\"}"`}},
 		{"v14_6_closing_quote_stops_before_later_at", `'https://h.example/x'@other`,
 			nil, []string{`'https://h.example/x'@other`}},
 		{"v14_7_multi_at_userinfo_with_stop", `postgres://u@org:pa"MultiAtTok@db.internal/app`,
@@ -131,12 +135,18 @@ func TestBugbotV14ScannerAndErrorScrub(t *testing.T) {
 			[]string{"HostTok", "bar.io"}, []string{`"postgres://[REDACTED]"`}},
 		{"v14_13_ipv6_host_with_userinfo_in_brackets", `[postgres://u:p@[2001:db8::1]:5432]`,
 			[]string{":p@"}, []string{`[postgres://u:REDACTED@[2001:db8::1]:5432]`}},
-		{"v14_14_bad_host_never_crosses_angle_closer", `<postgres://u:p@bad!host>;password=foo@bar.io`,
-			[]string{"foo@", "bar.io"}, []string{`<postgres://[REDACTED]`}},
-		{"v14_14_bad_host_never_crosses_paren_closer", `(postgres://bad!host:5432)token=foo@bar.io`,
-			[]string{"foo@", "bar.io"}, []string{`(postgres://[REDACTED]`}},
-		{"v14_14_bad_host_never_crosses_escaped_newline", `postgres://u:p@bad!host\npassword=foo@bar.io`,
-			[]string{"foo@", "bar.io"}, []string{`postgres://[REDACTED]`}},
+		{"v14_14_bad_host_never_crosses_angle_closer", `<postgres://u:p@bad!host>;password=foo@bar.io next_ok`,
+			[]string{"foo@", "bar.io"}, []string{`<postgres://[REDACTED]>;password=REDACTED next_ok`}},
+		{"v14_14_bad_host_never_crosses_paren_closer", `(postgres://bad!host:5432)token=foo@bar.io next_ok`,
+			[]string{"foo@", "bar.io"}, []string{`(postgres://[REDACTED])token=REDACTED next_ok`}},
+		{"v14_14_bad_host_never_crosses_escaped_newline", `postgres://u:p@bad!host\npassword=foo@bar.io next_ok`,
+			[]string{"foo@", "bar.io"}, []string{`postgres://[REDACTED]\npassword=REDACTED next_ok`}},
+		{"v14_14_bracket_closer_glued_to_field_ends_url", `[postgres://db.internal]token=foo@bar.io next_ok`,
+			[]string{"foo@", "bar.io"}, []string{`[postgres://db.internal]token=REDACTED next_ok`}},
+		{"v14_14_bad_host_never_crosses_bracket_closer", `[postgres://u:p@bad!host]token=foo@bar.io next_ok`,
+			[]string{"foo@", "bar.io"}, []string{`[postgres://[REDACTED]]token=REDACTED next_ok`}},
+		{"v14_14_field_glued_to_angle_stop_ends_url", `postgres://u:p@db.internal<token=AngleTok@corp.io next_ok`,
+			[]string{"AngleTok", "corp.io"}, []string{`postgres://u:REDACTED@db.internal<token=REDACTED next_ok`}},
 		{"v14_15_glued_unspaced_colon_field_is_redacted", `postgres://db.internal,password:ColonTok@corp.io`,
 			[]string{"ColonTok", "corp.io"}, []string{`postgres://db.internal,password:REDACTED`}},
 		{"v14_15_spaced_unspaced_colon_field_is_redacted", `postgres://db.internal; token:ColonTok@corp.io`,
@@ -189,6 +199,46 @@ func TestBugbotV14ScannerAndErrorScrub(t *testing.T) {
 			[]string{"QueryTok"}, []string{`"https://h.example/cb?REDACTED" end`}},
 		{"v14_15_secret_flag_after_host_is_a_field", `postgres://db.internal,--api-key=Sec1Tok@corp.io`,
 			[]string{"Sec1Tok", "corp.io"}, []string{`postgres://db.internal,--api-key=REDACTED`}},
+		{"v14_16_empty_query_value_closes_enclosing_string", `url="https://x.io?secret=" next="secret_val"`,
+			nil, []string{`url="https://x.io?REDACTED" next="secret_val"`}},
+		{"v14_16_field_after_closed_url_string_is_redacted", `url="https://x.io?secret=" token="TokVal" end`,
+			[]string{"TokVal"}, []string{`url="https://x.io?REDACTED" token="REDACTED" end`}},
+		{"v14_16_empty_value_closes_string_without_url", `q="a?secret=" token="TokVal" end`,
+			[]string{"TokVal"}, []string{`q="a?secret=" token="REDACTED" end`}},
+		{"v14_16_escaped_quoted_query_value_left_whole", `see https://x.io/cb?token=\"EscTok Tail\" end`,
+			[]string{"EscTok", "Tail"}, []string{`see https://x.io/cb?token=\"REDACTED\" end`}},
+		{"v14_16_nested_escaped_quoted_query_value_left_whole", `x=\"https://x.io/cb?token=\"EscTok Tail\"\" end`,
+			[]string{"EscTok", "Tail"}, []string{`x=\"https://x.io/cb?token=\"REDACTED\"\" end`}},
+		{"v14_16_json_object_query_value_left_whole", `see https://x.io/cb?token={ "k": "JsonTok Tail" } end`,
+			[]string{"JsonTok", "Tail"}, []string{`see https://x.io/cb?token=[REDACTED] end`}},
+		{"v14_16_json_array_query_value_left_whole", `see https://x.io/cb?token=["ArrTok"] end`,
+			[]string{"ArrTok"}, []string{`see https://x.io/cb?token=[REDACTED] end`}},
+		{"v14_16_unescaped_json_value_ends_at_its_bracket", `msg="token={"k":"JsonA JsonB"}" end next="keep_me"`,
+			[]string{"JsonA", "JsonB"}, []string{`msg="token=[REDACTED]" end next="keep_me"`}},
+		{"v14_16_escaped_json_value_still_ends_at_string_closer", `msg="token={\"k\":\"JsonA JsonB\"} more" next="keep_me"`,
+			[]string{"JsonA", "JsonB"}, []string{`msg="token=[REDACTED] more" next="keep_me"`}},
+		{"v14_16_unclosed_json_value_ends_at_string_closer", `msg="token={unclosed" next="keep_me"`,
+			[]string{"unclosed"}, []string{`msg="token=[REDACTED]" next="keep_me"`}},
+		{"v14_16_unescaped_json_query_value_in_quoted_url", `x "postgres://db.internal/cb?token={"k":"JsonA JsonB"}" end next="keep_me"`,
+			[]string{"JsonA", "JsonB"}, []string{`x "postgres://db.internal/cb?token=[REDACTED]" end next="keep_me"`}},
+		{"v14_16_multi_part_password_never_split", `https://user:password=part1;part2@corp.io`,
+			[]string{"part1", "part2"}, []string{`https://user:REDACTED@corp.io`}},
+		{"v14_16_key_in_password_with_tail_never_split", `https://user:pass;token=;TailTok@corp.io`,
+			[]string{"pass", "TailTok", "corp.io"}, []string{`https://[REDACTED]`}},
+		{"v14_16_key_in_password_with_parts_never_split", `https://user:pass;token=CredA;CredB@corp.io/x next_ok`,
+			[]string{"pass", "CredA", "CredB", "corp.io"}, []string{`https://[REDACTED] next_ok`}},
+		{"v14_16_single_quoted_key_after_host_is_a_field", `https://u:p@h.io,'secret': ValTok end`,
+			[]string{"ValTok"}, []string{`https://u:REDACTED@h.io,'secret': REDACTED end`}},
+		{"v14_16_double_quoted_key_after_host_is_a_field", `https://u:p@h.io,"secret": ValTok end`,
+			[]string{"ValTok"}, []string{`https://u:REDACTED@h.io,"secret": REDACTED end`}},
+		{"v14_16_out_of_range_port_is_never_a_host", `https://user:999999 token=abc`,
+			[]string{"999999", "abc"}, []string{`https://[REDACTED] token=REDACTED`}},
+		{"v14_16_out_of_range_port_before_quote_is_never_a_host", `https://user:999999"x token=abc`,
+			[]string{"999999", "abc"}, []string{`https://[REDACTED]"x`}},
+		{"v14_16_zero_port_is_never_a_host", `https://user:0 token=abc`,
+			[]string{"user:0", "abc"}, []string{`https://[REDACTED] token=REDACTED`}},
+		{"v14_16_highest_port_is_a_host", `https://db.internal:65535 token=abc`,
+			[]string{"abc"}, []string{`https://db.internal:65535 token=REDACTED`}},
 		{"v14_9_semicolon_inside_password_kept_in_userinfo", `postgres://u:pa;SemiPwTok@h/db`,
 			[]string{"SemiPwTok"}, []string{`postgres://u:REDACTED@h/db`}},
 		{"v14_10_deeper_quote_in_query_stays_in_url", `"https://host/cb?token=a\"QTailTok"`,
@@ -239,7 +289,7 @@ func TestURLBoundaryCartesianProduct(t *testing.T) {
 	wrappers := [][2]string{{"", ""}, {`"`, `"`}, {`'`, `'`}, {"<", ">"}, {"`", "`"}, {"(", ")"}, {"[", "]"},
 		{`\"`, `\"`}, {`\\\"`, `\\\"`}}
 	creds := []string{"", "CRED_SECRET@", "user:CRED_SECRET@", "user:5432CRED_SECRET@", "u@CRED_SECRET:p@CRED_SECRET2@",
-		"u,1:CRED_SECRET;2@", `user:pa\tCRED_SECRET@`, `user:pa\\nCRED_SECRET@`, `user:pa\\rCRED_SECRET@`, `user:pa\\tCRED_SECRET@`}
+		"u,1:CRED_SECRET_A;CRED_SECRET_B@", `user:pa\tCRED_SECRET@`, `user:pa\\nCRED_SECRET@`, `user:pa\\rCRED_SECRET@`, `user:pa\\tCRED_SECRET@`}
 	hosts := []string{"db.internal", "db.internal:5432", "[::1]", "[2001:db8::1]:5432", "bad_host!", "bad_host!:5432"}
 	spaced := []string{"", `, api_key="NEIGHBOR_SEC@corp.io"`, "; password=NEIGHBOR_SEC@corp.io", "> token=NEIGHBOR_SEC@corp.io",
 		"` secret=NEIGHBOR_SEC@corp.io", "\napi_key=NEIGHBOR_SEC@corp.io",
@@ -255,8 +305,7 @@ func TestURLBoundaryCartesianProduct(t *testing.T) {
 		`\\napi_key="NEIGHBOR_SEC@corp.io NEIGHBOR_TAIL"`}
 	neighbors := append(append([]string{}, spaced...), glued...)
 
-	type combo struct{ in, keep string }
-	var combos []combo
+	var combos []urlCombo
 	for _, w := range wrappers {
 		for ci, cred := range creds {
 			for hi, host := range hosts {
@@ -266,21 +315,89 @@ func TestURLBoundaryCartesianProduct(t *testing.T) {
 					if ci <= 2 && hi <= 3 {
 						keep = "postgres://" + strings.Replace(cred, "CRED_SECRET", "REDACTED", 1) + host
 					}
-					combos = append(combos, combo{"dial " + w[0] + url + w[1] + nb + " end", keep})
+					combos = append(combos, urlCombo{"dial " + w[0] + url + w[1] + nb + " end", []string{keep}})
 					if w[1] != "" {
-						combos = append(combos, combo{"dial " + w[0] + url + nb + w[1] + " end", ""})
+						combos = append(combos, urlCombo{"dial " + w[0] + url + nb + w[1] + " end", nil})
 					}
 				}
 			}
 		}
 	}
+	runURLCombos(t, combos, []string{"CRED_SECRET", "NEIGHBOR_SEC", "NEIGHBOR_TAIL", "corp.io"})
+}
+
+// TestURLHandoffCartesianProduct crosses the seams where a URL hands text to
+// the assignment scrubber: a secret query or path field whose value is empty,
+// quoted, escape-quoted or JSON and runs past the URL's container; a field
+// with a quoted key after the host; a key inside a multi-part password; and a
+// later attribute after a URL whose last value is empty. Every wrapper and
+// placement is tried. The trailing attributes survive (a single-quoted empty
+// value is the exception: only double-quoted strings are tracked, so its
+// closing quote opens a value, as it does without a URL), and a clean URL
+// keeps its host unless its wrapper closer is glued to more URL text or the
+// field after it has no '@' to end the authority.
+func TestURLHandoffCartesianProduct(t *testing.T) {
+	wrappers := [][2]string{{"", ""}, {`"`, `"`}, {`'`, `'`}, {"<", ">"}, {"(", ")"}, {`\"`, `\"`}}
+	creds := []string{"", "user:CRED_SECRET@", "user:pass;token=CRED_SECRET_A;CRED_SECRET_B@",
+		"user:pass;token=;CRED_SECRET@", "user:pass,--api-key=CRED_SECRET_A&CRED_SECRET_B@"}
+	hosts := []string{"db.internal", "db.internal:5432", "[::1]", "bad_host!"}
+	var suffixes []string
+	for _, key := range []string{"/cb?token=", "/cb?a=1&secret=", "?api_key=", ",password="} {
+		for _, val := range []string{"", `"NEIGHBOR_SEC NEIGHBOR_TAIL"`, `\"NEIGHBOR_SEC NEIGHBOR_TAIL\"`, `'NEIGHBOR_SEC NEIGHBOR_TAIL'`,
+			`{"k":"NEIGHBOR_SEC NEIGHBOR_TAIL"}`, `{ "k": "NEIGHBOR_SEC NEIGHBOR_TAIL" }`, `["NEIGHBOR_SEC NEIGHBOR_TAIL"]`} {
+			suffixes = append(suffixes, key+val)
+		}
+	}
+	suffixes = append(suffixes, ` token="NEIGHBOR_SEC NEIGHBOR_TAIL"`, `,token="NEIGHBOR_SEC NEIGHBOR_TAIL"`,
+		",'secret': NEIGHBOR_SEC", `,"secret": NEIGHBOR_SEC`, ";token:NEIGHBOR_SEC", `&api_key={"k":"NEIGHBOR_SEC NEIGHBOR_TAIL"}`)
+	const trailer = ` next="keep_me" token="NEIGHBOR_SEC NEIGHBOR_TAIL"`
+
+	var combos []urlCombo
+	for _, w := range wrappers {
+		for ci, cred := range creds {
+			for hi, host := range hosts {
+				for _, sfx := range suffixes {
+					url := "postgres://" + cred + host
+					var keeps []string
+					if w[1] != `'` || !strings.HasSuffix(sfx, "=") {
+						keeps = append(keeps, `next="keep_me" token=`)
+					}
+					glued := w[1] == ")" && strings.IndexByte(" ,&", sfx[0]) < 0
+					if ci <= 1 && hi <= 2 && !glued && !strings.HasPrefix(sfx, ";token:") {
+						keeps = append(keeps, "postgres://"+strings.Replace(cred, "CRED_SECRET", "REDACTED", 1)+host)
+					}
+					combos = append(combos, urlCombo{"dial " + w[0] + url + w[1] + sfx + " end" + trailer, keeps})
+					if w[1] != "" {
+						combos = append(combos, urlCombo{"dial " + w[0] + url + sfx + w[1] + " end" + trailer, keeps[:min(len(keeps), 1)]})
+					}
+				}
+			}
+		}
+	}
+	for _, port := range []string{"0", "65536", "99999", "999999", "18446744073709551616"} {
+		for _, w := range wrappers {
+			for _, tail := range []string{"", "/x", `"x`, ";token=NEIGHBOR_SEC"} {
+				combos = append(combos, urlCombo{"dial " + w[0] + "https://PORT_USER:" + port + tail + w[1] + " end" + trailer, nil},
+					urlCombo{"dial " + w[0] + "https://PORT_USER:" + port + w[1] + tail + " end" + trailer, nil})
+			}
+		}
+	}
+	runURLCombos(t, combos, []string{"CRED_SECRET", "NEIGHBOR_SEC", "NEIGHBOR_TAIL", "PORT_USER"})
+}
+
+type urlCombo struct {
+	in    string
+	keeps []string
+}
+
+func runURLCombos(t *testing.T, combos []urlCombo, leaks []string) {
+	t.Helper()
 	if len(combos) < 5000 {
 		t.Fatalf("only %d combinations", len(combos))
 	}
-
 	var fails atomic.Int32
 	fail := func(format string, args ...any) {
-		if fails.Add(1) <= 100000 {
+		if fails.Add(1) <= 40 {
 			t.Errorf(format, args...)
 		}
 	}
@@ -294,13 +411,15 @@ func TestURLBoundaryCartesianProduct(t *testing.T) {
 			for i := k; i < len(combos); i += workers {
 				c := combos[i]
 				got := ScrubText(c.in)
-				for _, leak := range []string{"CRED_SECRET", "NEIGHBOR_SEC", "NEIGHBOR_TAIL", "corp.io"} {
+				for _, leak := range leaks {
 					if strings.Contains(got, leak) {
 						fail("leaked %q\n in: %q\nout: %q", leak, c.in, got)
 					}
 				}
-				if c.keep != "" && !strings.Contains(got, c.keep) {
-					fail("lost host: want %q\n in: %q\nout: %q", c.keep, c.in, got)
+				for _, keep := range c.keeps {
+					if keep != "" && !strings.Contains(got, keep) {
+						fail("lost %q\n in: %q\nout: %q", keep, c.in, got)
+					}
 				}
 			}
 		}()
