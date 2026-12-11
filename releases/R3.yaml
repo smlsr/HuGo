@@ -1,0 +1,31 @@
+# Release manifest for R3, seeded from HUGO/tickets/HUGO_TICKETS.json (release:R3).
+id: R3
+title: "R3 Platform"
+description: "Failover, plugins/registry, HUGO Inference, MCP gateway"
+gates:
+  - id: G-API
+    ticket: G-API
+    evidence: gates/G-API.json
+tickets:
+  - id: HA-LEASE
+    summary: "Bot leases with fencing in the cloud"
+  - id: HA-COMPANION
+    summary: "Companion as a device: headless hugod link and bot activation"
+  - id: HA-PLACEMENT
+    summary: "Placements, key escrow and interrupted runs"
+  - id: PLG-BUNDLE
+    summary: "Plugin bundle: read, validate, digest"
+  - id: PLG-INSTALL
+    summary: "Plugin sign, verify, install with consent, update, revoke"
+  - id: PLG-CLI
+    summary: "hugo plugin init, validate, pack, publish, install"
+  - id: PLG-REGISTRY-API
+    summary: "Plugin registry: search, publish, publishers, revoke"
+  - id: PLG-FIRSTPARTY
+    summary: "First-party plugins: github, slack, filesystem, postgres, social-web"
+  - id: INFER-BIFROST
+    summary: "Bifrost upstream adapter and per-account virtual keys"
+  - id: INFER-PROXY
+    summary: "Inference proxy: catalog, reserve, stream, settle"
+  - id: INFER-CREDITS
+    summary: "Credits, checkout, invoices and nightly reconciliation"

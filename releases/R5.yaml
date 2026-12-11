@@ -1,0 +1,31 @@
+# Release manifest for R5, seeded from HUGO/tickets/HUGO_TICKETS.json (release:R5).
+id: R5
+title: "R5 GA"
+description: "Verification, hardening, docs"
+gates:
+  - id: G-VERIFY
+    ticket: G-VERIFY
+    evidence: gates/G-VERIFY.json
+tickets:
+  - id: VER-PW-JOURNEYS
+    summary: "Playwright: every persona, every web screen, every clickable"
+  - id: VER-FL-INTEG
+    summary: "Flutter integration suite on desktop and a mobile emulator"
+  - id: VER-ISOLATION
+    summary: "Tenant isolation and IDOR suite over every operation"
+  - id: VER-INJECTION
+    summary: "Prompt-injection suite across pages, MCP results and email"
+  - id: VER-E2E-CORE
+    summary: "End-to-end: first slice, routines, teach, plugins, inference"
+  - id: VER-E2E-FAILOVER
+    summary: "Failover drill: kill the host, companion takes over once"
+  - id: VER-LOAD
+    summary: "Load and limits: tunnel sessions, event stream, inference proxy"
+  - id: VER-DEPLOY-DRILLS
+    summary: "Deploy drills: install from scratch, version drift, rollback"
+  - id: VER-A11Y-VISUAL
+    summary: "Accessibility and visual baselines for every screen"
+  - id: VER-DOCS
+    summary: "Technical docs, user docs, runbooks and ADRs"
+  - id: G-VERIFY
+    summary: "Gate G-VERIFY: functional delivery green on local and cloud"
