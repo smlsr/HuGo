@@ -112,7 +112,7 @@ Build your own image on top of the upstream one and add a tiny Go sidecar (`hugo
 | Location | What |
 |----------|------|
 | `VERSION` | The base version, e.g. `1.1.0` |
-| `Makefile` | `BUILDINFO := $(shell scripts/buildinfo.sh --ldflags)`; every `go build` uses it; `make version` prints the string; `make buildinfo-env` prints `--env` |
+| `make/version/version.mk` | Included by root `Makefile` (`include make/*/*.mk`). Defines lazy once-per-run `BUILDINFO` (`scripts/buildinfo.sh --ldflags`); every `go build` uses it; `make version` prints the string; `make buildinfo-env` prints `--env` |
 | Dockerfiles | `ARG VERSION BASE_VERSION BUILD_NUMBER COMMIT_HASH BUILD_DATE`. The build stage asserts `test "$(scripts/buildinfo.sh --version)" = "$VERSION"`, then builds with the ldflags. Python images write `_buildinfo.py`. OCI labels: `org.opencontainers.image.version=<version>`, `.revision=<commit>`, `.created=<buildDate>`. |
 | CI | A first `version` job computes the fields once per run and exports them as job outputs. Every image job reads those outputs. Images are built multi-arch, pushed by digest, signed, and listed in `release.json`. Tagging with the version happens after verification. |
 | Content bundles | The image build writes a manifest (e.g. `bundle.json` with `version`, `commit`, `buildDate`, `items[]`) so the fleet report can show the bundle's version and source commit. |
@@ -333,39 +333,76 @@ set -euo pipefail
 
 root="${BUILDINFO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 module="github.com/hugo-ai/hugo"
-base_version="$(tr -d '[:space:]' <"$root/VERSION")"
+version_file="$root/VERSION"
 
-git_out() { git -C "$root" "$@" 2>/dev/null || true; }
+if [ ! -f "$version_file" ]; then
+  echo "VERSION file not found: $version_file" >&2
+  exit 1
+fi
+base_version="$(tr -d '[:space:]' <"$version_file")"
+if [ -z "$base_version" ]; then
+  echo "VERSION file is empty: $version_file" >&2
+  exit 1
+fi
+
+git_out() {
+  [ -e "$root/.git" ] || return 0
+  local out
+  if out="$(git -C "$root" "$@" 2>/dev/null)"; then
+    printf '%s\n' "$out"
+  fi
+}
 
 build="${BUILD_NUMBER:-${GITHUB_RUN_NUMBER:-}}"
-[ -z "$build" ] && build="$(git_out rev-list --count HEAD)"
+if [ -z "$build" ]; then
+  build="$(git_out rev-list --count HEAD)"
+fi
 build="${build:-0}"
 
 commit="${RELEASE_SHA:-${COMMIT_HASH:-${GITHUB_SHA:-}}}"
-[ -z "$commit" ] && commit="$(git_out rev-parse HEAD)"
+if [ -z "$commit" ]; then
+  commit="$(git_out rev-parse HEAD)"
+fi
 commit="$(printf '%s' "${commit:-unknown}" | tr '[:upper:]' '[:lower:]')"
 
-if [ "$commit" = "unknown" ]; then short_hash="dev"; else short_hash="${commit:0:9}"; fi
+if [ "$commit" = "unknown" ]; then
+  short_hash="dev"
+else
+  short_hash="${commit:0:9}"
+fi
 
 version="${base_version}.${build}.${short_hash}"
 build_date="${BUILD_DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 
 case "${1:---version}" in
-  --version) printf '%s\n' "$version" ;;
+  --version)
+    printf '%s\n' "$version"
+    ;;
   --ldflags)
     pkg="$module/internal/buildinfo"
-    printf '%s' "-X $pkg.Version=$version -X $pkg.BaseVersion=$base_version -X $pkg.BuildNumber=$build -X $pkg.CommitHash=$commit -X $pkg.BuildDate=$build_date" ;;
+    printf '%s' "-X $pkg.Version=$version -X $pkg.BaseVersion=$base_version -X $pkg.BuildNumber=$build -X $pkg.CommitHash=$commit -X $pkg.BuildDate=$build_date"
+    ;;
   --env)
     printf 'VERSION=%s\nBASE_VERSION=%s\nBUILD_NUMBER=%s\nCOMMIT_HASH=%s\nBUILD_DATE=%s\n' \
-      "$version" "$base_version" "$build" "$commit" "$build_date" ;;
+      "$version" "$base_version" "$build" "$commit" "$build_date"
+    ;;
   --json)
     printf '{"version":"%s","baseVersion":"%s","build":"%s","commit":"%s","shortHash":"%s","buildDate":"%s"}\n' \
-      "$version" "$base_version" "$build" "$commit" "$short_hash" "$build_date" ;;
+      "$version" "$base_version" "$build" "$commit" "$short_hash" "$build_date"
+    ;;
   --python)
-    out="${2:?usage: buildinfo.sh --python FILE}"
+    if [ -z "${2:-}" ]; then
+      echo "usage: buildinfo.sh --python FILE" >&2
+      exit 2
+    fi
+    out="$2"
     printf 'VERSION = "%s"\nBASE_VERSION = "%s"\nBUILD_NUMBER = "%s"\nCOMMIT_HASH = "%s"\nBUILD_DATE = "%s"\n' \
-      "$version" "$base_version" "$build" "$commit" "$build_date" >"$out" ;;
-  *) echo "usage: buildinfo.sh [--version|--ldflags|--env|--json|--python FILE]" >&2; exit 2 ;;
+      "$version" "$base_version" "$build" "$commit" "$build_date" >"$out"
+    ;;
+  *)
+    echo "usage: buildinfo.sh [--version|--ldflags|--env|--json|--python FILE]" >&2
+    exit 2
+    ;;
 esac
 ```
 
@@ -374,15 +411,23 @@ esac
 ```js
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const MODULE = "github.com/hugo-ai/hugo";
 
+class UsageError extends Error {}
+
 function gitOut(root, args) {
+  if (!existsSync(resolve(root, ".git"))) {
+    return "";
+  }
   try {
-    return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return execFileSync("git", ["-C", root, ...args], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
   } catch {
     return "";
   }
@@ -390,38 +435,82 @@ function gitOut(root, args) {
 
 export function resolveBuildInfo(env = process.env) {
   const root = env.BUILDINFO_ROOT || resolve(dirname(fileURLToPath(import.meta.url)), "..");
-  const baseVersion = readFileSync(resolve(root, "VERSION"), "utf8").replace(/\s+/g, "");
+  const versionFile = resolve(root, "VERSION");
+  let rawVersion;
+  try {
+    rawVersion = readFileSync(versionFile, "utf8");
+  } catch (err) {
+    if (err && typeof err === "object" && "code" in err && err.code === "ENOENT") {
+      throw new Error(`VERSION file not found: ${versionFile}`);
+    }
+    throw err;
+  }
+  const baseVersion = rawVersion.replace(/\s+/g, "");
+  if (!baseVersion) {
+    throw new Error(`VERSION file is empty: ${versionFile}`);
+  }
   const build = env.BUILD_NUMBER || env.GITHUB_RUN_NUMBER || gitOut(root, ["rev-list", "--count", "HEAD"]) || "0";
-  const commit = (env.RELEASE_SHA || env.COMMIT_HASH || env.GITHUB_SHA || gitOut(root, ["rev-parse", "HEAD"]) || "unknown").toLowerCase();
+  const commit = (
+    env.RELEASE_SHA ||
+    env.COMMIT_HASH ||
+    env.GITHUB_SHA ||
+    gitOut(root, ["rev-parse", "HEAD"]) ||
+    "unknown"
+  ).toLowerCase();
   const shortHash = commit === "unknown" ? "dev" : commit.slice(0, 9);
   const buildDate = env.BUILD_DATE || new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
-  return { version: `${baseVersion}.${build}.${shortHash}`, baseVersion, build, commit, shortHash, buildDate };
+  return {
+    version: `${baseVersion}.${build}.${shortHash}`,
+    baseVersion,
+    build,
+    commit,
+    shortHash,
+    buildDate,
+  };
 }
 
 export function render(info, mode, file) {
   switch (mode) {
-    case "--version": return `${info.version}\n`;
+    case "--version":
+      return `${info.version}\n`;
     case "--ldflags": {
       const pkg = `${MODULE}/internal/buildinfo`;
       return `-X ${pkg}.Version=${info.version} -X ${pkg}.BaseVersion=${info.baseVersion} -X ${pkg}.BuildNumber=${info.build} -X ${pkg}.CommitHash=${info.commit} -X ${pkg}.BuildDate=${info.buildDate}`;
     }
     case "--env":
       return `VERSION=${info.version}\nBASE_VERSION=${info.baseVersion}\nBUILD_NUMBER=${info.build}\nCOMMIT_HASH=${info.commit}\nBUILD_DATE=${info.buildDate}\n`;
-    case "--json": return `${JSON.stringify(info)}\n`;
+    case "--json":
+      return `${JSON.stringify(info)}\n`;
     case "--python":
-      if (!file) throw new Error("usage: buildinfo.mjs --python FILE");
-      writeFileSync(file, `VERSION = "${info.version}"\nBASE_VERSION = "${info.baseVersion}"\nBUILD_NUMBER = "${info.build}"\nCOMMIT_HASH = "${info.commit}"\nBUILD_DATE = "${info.buildDate}"\n`);
+      if (!file) throw new UsageError("usage: buildinfo.mjs --python FILE");
+      writeFileSync(
+        file,
+        `VERSION = "${info.version}"\nBASE_VERSION = "${info.baseVersion}"\nBUILD_NUMBER = "${info.build}"\nCOMMIT_HASH = "${info.commit}"\nBUILD_DATE = "${info.buildDate}"\n`,
+      );
       return "";
-    default: throw new Error("usage: buildinfo.mjs [--version|--ldflags|--env|--json|--python FILE]");
+    default:
+      throw new UsageError("usage: buildinfo.mjs [--version|--ldflags|--env|--json|--python FILE]");
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isMain() {
+  if (!process.argv[1]) return false;
+  const selfPath = fileURLToPath(import.meta.url);
+  const argPath = resolve(process.argv[1]);
+  if (argPath === selfPath) return true;
   try {
-    process.stdout.write(render(resolveBuildInfo(), process.argv[2] ?? "--version", process.argv[3]));
+    return realpathSync(argPath) === realpathSync(selfPath);
+  } catch {
+    return false;
+  }
+}
+
+if (isMain()) {
+  try {
+    process.stdout.write(render(resolveBuildInfo(), process.argv[2] || "--version", process.argv[3]));
   } catch (err) {
     process.stderr.write(`${err.message}\n`);
-    process.exit(2);
+    process.exit(err instanceof UsageError ? 2 : 1);
   }
 }
 ```
