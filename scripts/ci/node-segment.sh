@@ -34,19 +34,6 @@ if ! command -v pnpm >/dev/null 2>&1; then
 fi
 
 REPO_ROOT="$(pwd -P)"
-LOCK_DIR=""
-LOCK_PID_TMP=""
-
-release_pnpm_lock() {
-  if [ -n "${LOCK_PID_TMP:-}" ] && [ -f "$LOCK_PID_TMP" ]; then
-    rm -f "$LOCK_PID_TMP"
-    LOCK_PID_TMP=""
-  fi
-  if [ -n "${LOCK_DIR:-}" ] && [ -d "$LOCK_DIR" ]; then
-    rm -rf "$LOCK_DIR"
-    LOCK_DIR=""
-  fi
-}
 
 pkg_has_deps() {
   python3 - "$1/package.json" <<'PYEOF'
@@ -123,13 +110,12 @@ ensure_node_modules() {
     return 0
   fi
 
-  local lock_key lock_path lock_mode waited=0 holder_pid="" holder_pid2="" stale_dir=""
+  local lock_key flock_file lock_mode
   lock_key="$(printf '%s' "$REPO_ROOT" | cksum | awk '{print $1 "-" $2}')"
-  lock_path="${TMPDIR:-/tmp}/hugo-pnpm-install-${lock_key}.lock"
+  flock_file="${TMPDIR:-/tmp}/hugo-pnpm-install-${lock_key}.flock"
   lock_mode="${HUGO_NODE_LOCK_MODE:-auto}"
 
   if [ "$lock_mode" = "flock" ] || { [ "$lock_mode" = "auto" ] && command -v flock >/dev/null 2>&1; }; then
-    local flock_file="${lock_path}.flock"
     exec 9>"$flock_file"
     trap 'exec 9>&- 2>/dev/null || true' EXIT INT TERM
     if ! flock -w 300 9; then
@@ -146,9 +132,8 @@ ensure_node_modules() {
     return 0
   fi
 
-  if [ "$lock_mode" = "pyflock" ] || { [ "$lock_mode" = "auto" ] && command -v python3 >/dev/null 2>&1; }; then
-    local flock_file="${lock_path}.flock"
-    python3 - "$flock_file" "$REPO_ROOT" "${target_dirs[@]}" <<'PYEOF'
+  # Portable kernel flock(2) fallback via Python fcntl.flock (macOS / BSD where flock CLI is absent).
+  python3 - "$flock_file" "$REPO_ROOT" "${target_dirs[@]}" <<'PYEOF'
 import fcntl, json, os, subprocess, sys, time
 
 flock_file, repo_root, *target_dirs = sys.argv[1:]
@@ -157,7 +142,8 @@ def pkg_has_deps(d):
     p = os.path.join(d, "package.json")
     if not os.path.isfile(p):
         return False
-    pkg = json.load(open(p, encoding="utf-8"))
+    with open(p, encoding="utf-8") as fh:
+        pkg = json.load(fh)
     return any(pkg.get(k) for k in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"))
 
 def needs_install():
@@ -201,54 +187,15 @@ try:
         cmd = ["pnpm", "--dir", repo_root, "install"]
         if os.path.isfile(os.path.join(repo_root, "pnpm-lock.yaml")):
             cmd.append("--frozen-lockfile")
-        subprocess.run(cmd, check=True, close_fds=True)
+        res = subprocess.run(cmd, close_fds=True)
+        if res.returncode != 0:
+            sys.exit(res.returncode)
         stamp = os.path.join(repo_root, "node_modules", ".modules.yaml")
         if os.path.isfile(stamp):
             os.utime(stamp, None)
 finally:
     os.close(fd)
 PYEOF
-    return 0
-  fi
-
-  while ! mkdir "$lock_path" 2>/dev/null; do
-    if [ "$waited" -ge 50 ] && [ -f "${lock_path}/pid" ]; then
-      holder_pid="$(cat "${lock_path}/pid" 2>/dev/null || true)"
-      if [[ "$holder_pid" =~ ^[0-9]+$ ]] \
-        && ! kill -0 "$holder_pid" 2>/dev/null \
-        && ! ps -p "$holder_pid" >/dev/null 2>&1; then
-        sleep 0.1
-        holder_pid2="$(cat "${lock_path}/pid" 2>/dev/null || true)"
-        if [ "$holder_pid2" = "$holder_pid" ] \
-          && ! kill -0 "$holder_pid" 2>/dev/null \
-          && ! ps -p "$holder_pid" >/dev/null 2>&1; then
-          stale_dir="${lock_path}.stale.$$"
-          if mv "$lock_path" "$stale_dir" 2>/dev/null; then
-            rm -rf "$stale_dir"
-          fi
-          continue
-        fi
-      fi
-    fi
-    waited=$((waited + 1))
-    if [ "$waited" -ge 3000 ]; then
-      printf 'timed out waiting for pnpm install lock at %s\n' "$lock_path" >&2
-      exit 1
-    fi
-    sleep 0.1
-  done
-
-  LOCK_DIR="$lock_path"
-  LOCK_PID_TMP="${lock_path}.pid.$$"
-  trap 'release_pnpm_lock' EXIT INT TERM
-  printf '%s\n' "$$" > "$LOCK_PID_TMP"
-  mv -f "$LOCK_PID_TMP" "${LOCK_DIR}/pid"
-  LOCK_PID_TMP=""
-
-  run_workspace_install
-
-  release_pnpm_lock
-  trap - EXIT INT TERM
 }
 
 has_script() {

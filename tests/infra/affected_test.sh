@@ -470,9 +470,9 @@ SHEOF
   assert_eq "2" "$install_count" "AC4 node-segment skips pnpm install once .modules.yaml is fresh"
 
   # Stress-test concurrent node-segment pnpm install serialization over 10 back-to-back iterations
-  # across default (flock on Linux), python3 fcntl.flock (macOS), and portable mkdir fallback modes.
+  # across both kernel flock(2) paths: default (flock CLI on Linux) and python3 fcntl.flock (macOS/BSD).
   local stress_mode stress_i stress_count
-  for stress_mode in auto pyflock mkdir; do
+  for stress_mode in auto pyflock; do
     for stress_i in $(seq 1 10); do
       rm -rf "${repo}/node_modules" "${repo}/apps/web/node_modules" "${repo}/apps/extension/node_modules"
       : >"$pnpm_install_log"
