@@ -13,7 +13,7 @@ The goal: push a lot of work without being slowed by CI or deploys. Four rules.
 - One workflow, `fast.yml`: `version` job (computed once), `plan` job (affected segments), a matrix job per affected segment, sharded (Go tests in 8 shards by package hash, web tests in 4, Playwright by `--shard`). One job, `fast-required`, is the only required check.
 - Budget: green in under 10 minutes. Client apps (Flutter desktop/mobile) are **not** built on PRs or merges unless the PR has label `build:clients`.
 - A merge queue (batch 10) merges green PRs continuously; no merge windows.
-- Gates in the fast path: `spec-sync`, `openapi-sync` (lint, route diff, codegen, breaking change), policy matrix test, telemetry and auth-library lints.
+- Gates in the fast path: `spec-sync`, `openapi-sync` (`make/gen/openapi.mk`: `openapi-lint` via `api/openapi/.redocly.yaml` + `scripts/openapi/redocly-plugin.mjs`, `gen-check`, `openapi-routes-diff` via `scripts/openapi/routes_diff.go`, and `openapi-breaking` via `scripts/openapi/breaking.sh` / `oasdiff`; D-023), policy matrix test, telemetry and auth-library lints.
 
 ## 3. Slow path (never on the merge path)
 
@@ -40,4 +40,4 @@ The goal: push a lot of work without being slowed by CI or deploys. Four rules.
 
 ## Commands
 
-`make help` · `make build` · `make version` · `make gen` · `make gen-check` · `make ci-local` · `make up` / `down` · `make seed` · `make ready` / `doctor` · `make verify` · `make test FACET=` / `test-all` / `test-plan` · `make images` · `make cloud-init` / `cloud-up` / `cloud-down` · `make deploy` / `rollback` · `make release-status` / `release-cut` / `release-notes` · `make openapi-sync` · `make verify-otel`.
+`make help` · `make build` · `make version` · `make gen` · `make gen-check` · `make openapi-lint` · `make openapi-routes-diff` · `make openapi-breaking` · `make openapi-sync` · `make ci-local` · `make up` / `down` · `make seed` · `make ready` / `doctor` · `make verify` · `make test FACET=` / `test-all` / `test-plan` · `make images` · `make cloud-init` / `cloud-up` / `cloud-down` · `make deploy` / `rollback` · `make release-status` / `release-cut` / `release-notes` · `make verify-otel`.

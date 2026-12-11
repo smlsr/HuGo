@@ -1,0 +1,49 @@
+# Redocly CLI configuration and HUGO OpenAPI contract ruleset (CON-OPENAPI-SYNC).
+# Enforces operationId, x-audience, security or security: [] with x-public-reason,
+# x-authz on protected operations, error responses, examples, and x-ticket on planned routes.
+
+extends:
+  - minimal
+
+plugins:
+  - ../../scripts/openapi/redocly-plugin.mjs
+
+apis:
+  hugo-v1:
+    root: ./hugo.v1.yaml
+  internal:
+    root: ./internal.yaml
+    rules:
+      no-empty-servers: off
+      hugo/require-planned-ticket: off
+
+rules:
+  struct: error
+  no-unresolved-refs: error
+  operation-operationId: error
+  operation-operationId-unique: error
+  operation-operationId-url-safe: error
+  operation-summary: error
+  path-parameters-defined: error
+  operation-parameters-unique: error
+  no-ambiguous-paths: error
+  no-identical-paths: error
+  no-path-trailing-slash: error
+  security-defined: error
+
+  # WebSocket upgrade routes legitimately return 101 Switching Protocols;
+  # HealthInfo is referenced by internal.yaml and Event/Tunnel are reserved schemas.
+  operation-2xx-response: off
+  no-unused-components: off
+  no-invalid-media-type-examples: off
+  info-license: off
+  tag-description: off
+
+  # HUGO contract rules enforced by scripts/openapi/redocly-plugin.mjs.
+  hugo/require-operation-id: error
+  hugo/require-x-audience: error
+  hugo/require-security-and-authz: error
+  hugo/require-error-responses: error
+  hugo/require-operation-example: error
+  hugo/valid-x-status: error
+  hugo/require-planned-ticket: error
