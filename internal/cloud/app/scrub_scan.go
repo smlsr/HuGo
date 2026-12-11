@@ -239,13 +239,21 @@ func redactValue(s string, v, bound int, plainStops string) (end int, repl strin
 	return end, redacted, true
 }
 
+// errorLabel reports whether the secret-named key, quoted by keyQuote and
+// followed by sep with its value at v, is a Go error label ("invalid token:
+// expired") rather than an assignment: an unquoted key mid-line whose colon
+// has whitespace around it, before a value that is not quoted or JSON. An
+// unspaced "key:value" is an assignment.
+func errorLabel(s, keyQuote, sep string, v int, lineStart bool) bool {
+	return strings.Contains(sep, ":") && sep != ":" && keyQuote == "" && !lineStart &&
+		(v >= len(s) || strings.IndexByte(`"'\{[`, s[v]) < 0)
+}
+
 // scrubAssignments redacts the value of every secret-named key=value, and
-// of every key: value whose key is quoted (JSON), whose value is quoted or
-// a JSON object or array, or whose key starts a line (YAML). A quoted value
-// keeps its quote tokens so structured lines stay well formed; a JSON value
-// is replaced whole. A bare "key: text" mid-line is a Go error label, not an
-// assignment; scanning resumes after its colon so an assignment inside the
-// text is still found.
+// of every key:value that is not an errorLabel. A quoted value keeps its
+// quote tokens so structured lines stay well formed; a JSON value is
+// replaced whole. Scanning resumes after an error label's colon so an
+// assignment inside the text is still found.
 func scrubAssignments(s string) string {
 	var b strings.Builder
 	prev := 0
@@ -279,7 +287,7 @@ func scrubAssignments(s string) string {
 			continue
 		}
 		lineStart := loc[0] == 0 || strings.LastIndexByte(s[:loc[0]], '\n') == len(strings.TrimRight(s[:loc[0]], " \t"))-1
-		if strings.Contains(sep, ":") && keyQuote == "" && strings.IndexByte(`"'\{[`, s[v]) < 0 && !lineStart {
+		if errorLabel(s, keyQuote, sep, v, lineStart) {
 			from = loc[9]
 			continue
 		}

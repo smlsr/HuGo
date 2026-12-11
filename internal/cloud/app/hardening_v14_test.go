@@ -81,8 +81,10 @@ func TestBugbotV14ScannerAndErrorScrub(t *testing.T) {
 			[]string{":p@"}, []string{`\\\'https://u:REDACTED@h.example/x\'@safe.internal`}},
 		{"v14_9_angle_closer_after_host_ends_url", `<https://example.com>;password=sec@safe.internal`,
 			[]string{"safe.internal"}, []string{`<https://example.com>;password=REDACTED`}},
-		{"v14_9_angle_closer_after_host_port_is_ambiguous", `<https://example.com:8443>;password=sec@safe.internal`,
-			[]string{"safe.internal", "sec"}, []string{`<https://[REDACTED]`}},
+		{"v14_9_angle_closer_after_host_port_ends_url", `<https://example.com:8443>;password=sec@safe.internal`,
+			[]string{"safe.internal", "sec@"}, []string{`<https://example.com:8443>;password=REDACTED`}},
+		{"v14_9_angle_closer_after_bad_port_is_ambiguous", `<https://example.com:99999>;password=sec@safe.internal`,
+			[]string{"safe.internal", "sec@", "99999"}, []string{`<https://[REDACTED]>;password=REDACTED`}},
 		{"v14_9_angle_closer_after_bad_host_is_ambiguous", `<https://bad!host>;password=sec@safe.internal`,
 			[]string{"safe.internal", "bad!host"}, []string{`<https://[REDACTED]`}},
 		{"v14_9_escaped_newline_after_path_ends_url", `https://ops:p@example.com/path\npassword=sec@safe.internal`,
@@ -135,6 +137,58 @@ func TestBugbotV14ScannerAndErrorScrub(t *testing.T) {
 			[]string{"foo@", "bar.io"}, []string{`(postgres://[REDACTED]`}},
 		{"v14_14_bad_host_never_crosses_escaped_newline", `postgres://u:p@bad!host\npassword=foo@bar.io`,
 			[]string{"foo@", "bar.io"}, []string{`postgres://[REDACTED]`}},
+		{"v14_15_glued_unspaced_colon_field_is_redacted", `postgres://db.internal,password:ColonTok@corp.io`,
+			[]string{"ColonTok", "corp.io"}, []string{`postgres://db.internal,password:REDACTED`}},
+		{"v14_15_spaced_unspaced_colon_field_is_redacted", `postgres://db.internal; token:ColonTok@corp.io`,
+			[]string{"ColonTok", "corp.io"}, []string{`postgres://db.internal; token:REDACTED`}},
+		{"v14_15_spaced_colon_is_still_an_error_label", `dial postgres://db.internal: invalid token: expired`,
+			nil, []string{`dial postgres://db.internal: invalid token: expired`}},
+		{"v14_15_host_port_then_multiword_field", `postgres://db.internal:5432,api_key="Sec1Tok@corp.io Sec2Tok"`,
+			[]string{"Sec1Tok", "Sec2Tok", "corp.io"}, []string{`postgres://db.internal:5432,api_key="REDACTED"`}},
+		{"v14_15_bad_host_port_then_multiword_field", `postgres://bad_host!:5432,api_key="Sec1Tok@corp.io Sec2Tok"`,
+			[]string{"Sec1Tok", "Sec2Tok", "corp.io", "bad_host"}, []string{`postgres://[REDACTED],api_key="REDACTED"`}},
+		{"v14_15_out_of_range_port_then_field_is_ambiguous", `postgres://db.internal:65536,api_key="Sec1Tok@corp.io Sec2Tok"`,
+			[]string{"Sec1Tok", "Sec2Tok", "65536"}, []string{`postgres://[REDACTED],api_key="REDACTED"`}},
+		{"v14_15_zero_port_then_field_is_ambiguous", `postgres://db.internal:0;password=Sec1Tok@corp.io`,
+			[]string{"Sec1Tok", "corp.io"}, []string{`postgres://[REDACTED];password=REDACTED`}},
+		{"v14_15_unfinished_userinfo_then_field_is_ambiguous", `postgres://user:pa,api_key="Sec1Tok@corp.io Sec2Tok"`,
+			[]string{"Sec1Tok", "Sec2Tok", ":pa"}, []string{`postgres://[REDACTED],api_key="REDACTED"`}},
+		{"v14_15_depth1_escaped_newline_ends_nested_url", `"\"postgres://user:pass@host\\napi_key=\\\"Sec1Tok@corp.io Sec2Tok\\\"\""`,
+			[]string{"Sec1Tok", "Sec2Tok", ":pass@"}, []string{`"\"postgres://user:REDACTED@host\\napi_key=\\\"REDACTED\\\"\""`}},
+		{"v14_15_depth2_escaped_newline_ends_nested_url", `\\\"postgres://user:pass@host\\\\napi_key=\\\\\\\"Sec1Tok@corp.io Sec2Tok\\\\\\\"\\\"`,
+			[]string{"Sec1Tok", "Sec2Tok", ":pass@"}, []string{`\\\"postgres://user:REDACTED@host\\\\napi_key=\\\\\\\"REDACTED\\\\\\\"\\\"`}},
+		{"v14_15_shallower_escaped_newline_ends_nested_url", `"\"postgres://user:pass@host\napi_key=Sec1Tok@corp.io\""`,
+			[]string{"Sec1Tok", ":pass@"}, []string{`\"postgres://user:REDACTED@host\napi_key=REDACTED`}},
+		{"v14_15_deeper_backslashes_literal_in_nested_password", `"\"postgres://user:pa\\\\nSec1Tok@host.example\""`,
+			[]string{"Sec1Tok"}, []string{`"\"postgres://user:REDACTED@host.example\""`}},
+		{"v14_15_bare_url_in_nested_string_uses_its_depth", `"msg=\"dial postgres://user:pass@host\\napi_key=\\\"Sec1Tok@corp.io Sec2Tok\\\"\""`,
+			[]string{"Sec1Tok", "Sec2Tok", ":pass@"}, []string{`postgres://user:REDACTED@host\\napi_key=\\\"REDACTED\\\"`}},
+		{"v14_15_swallowed_quoted_field_is_left_whole", `postgres://db.internal\\napi_key=\\\"Sec1Tok@corp.io Sec2Tok\\\"`,
+			[]string{"Sec1Tok", "Sec2Tok", "corp.io"}, []string{`postgres://db.internal\\napi_key=\\\"REDACTED\\\"`}},
+		{"v14_15_swallowed_field_after_unfinished_userinfo", `postgres://user:pa\\napi_key=\\\"Sec1Tok@corp.io Sec2Tok\\\"`,
+			[]string{"Sec1Tok", "Sec2Tok", ":pa"}, []string{`postgres://[REDACTED]\\napi_key=\\\"REDACTED\\\"`}},
+		{"v14_15_quoted_query_value_never_cut_short", `"https://h.example/cb?token=\"Sec1Tok Sec2Tok\"" end`,
+			[]string{"Sec1Tok", "Sec2Tok"}, []string{`token=\"REDACTED\""`}},
+		{"v14_15_ipv6_closer_is_not_a_separator", `postgres://[::1],api_key="Sec1Tok@corp.io Sec2Tok"`,
+			[]string{"Sec1Tok", "Sec2Tok", "corp.io"}, []string{`postgres://[::1],api_key="REDACTED"`}},
+		{"v14_15_bracket_wrapped_ipv6_then_field", `[postgres://[::1]],api_key="Sec1Tok@corp.io"`,
+			[]string{"Sec1Tok", "corp.io"}, []string{`[postgres://[::1]],api_key="REDACTED"`}},
+		{"v14_15_query_field_without_at_stays_in_url", `https://h.example/cb?a=1&token=QueryTok next`,
+			[]string{"QueryTok"}, []string{`https://h.example/cb?REDACTED next`}},
+		{"v14_15_single_quote_opener_depth_bounds_escapes", `\'postgres://user:pass@host\\napi_key=Sec1Tok@corp.io\'`,
+			[]string{"Sec1Tok", "corp.io", ":pass@"}, []string{`\'postgres://user:REDACTED@host\\napi_key=REDACTED`}},
+		{"v14_15_bare_url_in_nested_string_unquoted_field", `"msg=\"dial postgres://user:pass@host\\napi_key=Sec1Tok@corp.io\""`,
+			[]string{"Sec1Tok", "corp.io", ":pass@"}, []string{`postgres://user:REDACTED@host\\napi_key=REDACTED\""`}},
+		{"v14_15_swallowed_field_after_bad_port_is_ambiguous", `postgres://user:99999\\napi_key=\\\"Sec1Tok@corp.io Sec2Tok\\\"`,
+			[]string{"Sec1Tok", "Sec2Tok", "99999"}, []string{`postgres://[REDACTED]\\napi_key=\\\"REDACTED\\\"`}},
+		{"v14_15_swallowed_field_value_opens_at_container_end", `"postgres://db.internal\\napi_key="Sec1Tok@corp.io Sec2Tok""`,
+			[]string{"Sec1Tok", "Sec2Tok", "corp.io"}, []string{`"postgres://db.internal\\napi_key="REDACTED""`}},
+		{"v14_15_unpeeled_separator_before_value_past_container", `x "postgres://db.internal&api_key="Sec1Tok@corp.io Sec2Tok"" end`,
+			[]string{"Sec1Tok", "Sec2Tok", "corp.io"}, []string{`"postgres://db.internal&api_key="REDACTED"" end`}},
+		{"v14_15_quoted_query_value_closed_inside_url", `"https://h.example/cb?token=\"QueryTok\"&x=1" end`,
+			[]string{"QueryTok"}, []string{`"https://h.example/cb?REDACTED" end`}},
+		{"v14_15_secret_flag_after_host_is_a_field", `postgres://db.internal,--api-key=Sec1Tok@corp.io`,
+			[]string{"Sec1Tok", "corp.io"}, []string{`postgres://db.internal,--api-key=REDACTED`}},
 		{"v14_9_semicolon_inside_password_kept_in_userinfo", `postgres://u:pa;SemiPwTok@h/db`,
 			[]string{"SemiPwTok"}, []string{`postgres://u:REDACTED@h/db`}},
 		{"v14_10_deeper_quote_in_query_stays_in_url", `"https://host/cb?token=a\"QTailTok"`,
@@ -175,19 +229,30 @@ func TestBugbotV14ScannerAndErrorScrub(t *testing.T) {
 	})
 }
 
-// TestURLBoundaryCartesianProduct crosses every wrapper, credential shape,
-// host and neighbouring secret field, with the neighbour outside and inside
-// the wrapper. No combination may show a credential or any part of a
-// neighbour's secret, and a clean URL keeps its host.
+// TestURLBoundaryCartesianProduct crosses every wrapper (including escaped
+// quotes at depth 1 and 2), credential shape, host and neighbouring secret
+// field (multi-word quoted values, unspaced colon fields and escaped newlines
+// at depth 0 to 2), with the neighbour outside and inside the wrapper. No
+// combination may show a credential or any part of a neighbour's secret, and
+// a clean URL with the neighbour outside its wrapper keeps its host.
 func TestURLBoundaryCartesianProduct(t *testing.T) {
-	wrappers := [][2]string{{"", ""}, {`"`, `"`}, {`'`, `'`}, {"<", ">"}, {"`", "`"}, {"(", ")"}, {"[", "]"}}
+	wrappers := [][2]string{{"", ""}, {`"`, `"`}, {`'`, `'`}, {"<", ">"}, {"`", "`"}, {"(", ")"}, {"[", "]"},
+		{`\"`, `\"`}, {`\\\"`, `\\\"`}}
 	creds := []string{"", "CRED_SECRET@", "user:CRED_SECRET@", "user:5432CRED_SECRET@", "u@CRED_SECRET:p@CRED_SECRET2@",
 		"u,1:CRED_SECRET;2@", `user:pa\tCRED_SECRET@`, `user:pa\\nCRED_SECRET@`, `user:pa\\rCRED_SECRET@`, `user:pa\\tCRED_SECRET@`}
 	hosts := []string{"db.internal", "db.internal:5432", "[::1]", "[2001:db8::1]:5432", "bad_host!", "bad_host!:5432"}
 	spaced := []string{"", `, api_key="NEIGHBOR_SEC@corp.io"`, "; password=NEIGHBOR_SEC@corp.io", "> token=NEIGHBOR_SEC@corp.io",
-		"` secret=NEIGHBOR_SEC@corp.io", "\napi_key=NEIGHBOR_SEC@corp.io"}
+		"` secret=NEIGHBOR_SEC@corp.io", "\napi_key=NEIGHBOR_SEC@corp.io",
+		`, api_key="NEIGHBOR_SEC@corp.io NEIGHBOR_TAIL"`, "\napi_key=\"NEIGHBOR_SEC@corp.io NEIGHBOR_TAIL\"",
+		", password:NEIGHBOR_SEC@corp.io", "; token:NEIGHBOR_SEC@corp.io"}
 	glued := []string{`,api_key="NEIGHBOR_SEC@corp.io"`, ";password=NEIGHBOR_SEC@corp.io", ">token=NEIGHBOR_SEC@corp.io",
-		"`secret=NEIGHBOR_SEC@corp.io", `\napi_key=NEIGHBOR_SEC@corp.io`}
+		"`secret=NEIGHBOR_SEC@corp.io", `\napi_key=NEIGHBOR_SEC@corp.io`,
+		`,api_key="NEIGHBOR_SEC@corp.io NEIGHBOR_TAIL"`, `\napi_key="NEIGHBOR_SEC@corp.io NEIGHBOR_TAIL"`,
+		",password:NEIGHBOR_SEC@corp.io", ";token:NEIGHBOR_SEC@corp.io",
+		`\napi_key=\"NEIGHBOR_SEC@corp.io NEIGHBOR_TAIL\"`,
+		`\\napi_key=\\\"NEIGHBOR_SEC@corp.io NEIGHBOR_TAIL\\\"`,
+		`\\\\napi_key=\\\\\\\"NEIGHBOR_SEC@corp.io NEIGHBOR_TAIL\\\\\\\"`,
+		`\\napi_key="NEIGHBOR_SEC@corp.io NEIGHBOR_TAIL"`}
 	neighbors := append(append([]string{}, spaced...), glued...)
 
 	type combo struct{ in, keep string }
@@ -195,15 +260,16 @@ func TestURLBoundaryCartesianProduct(t *testing.T) {
 	for _, w := range wrappers {
 		for ci, cred := range creds {
 			for hi, host := range hosts {
-				for ni, nb := range neighbors {
+				for _, nb := range neighbors {
 					url := "postgres://" + cred + host
 					keep := ""
-					if ci <= 2 && hi <= 3 && ni < len(spaced) {
+					if ci <= 2 && hi <= 3 {
 						keep = "postgres://" + strings.Replace(cred, "CRED_SECRET", "REDACTED", 1) + host
 					}
-					combos = append(combos,
-						combo{"dial " + w[0] + url + w[1] + nb + " end", keep},
-						combo{"dial " + w[0] + url + nb + w[1] + " end", ""})
+					combos = append(combos, combo{"dial " + w[0] + url + w[1] + nb + " end", keep})
+					if w[1] != "" {
+						combos = append(combos, combo{"dial " + w[0] + url + nb + w[1] + " end", ""})
+					}
 				}
 			}
 		}
@@ -214,7 +280,7 @@ func TestURLBoundaryCartesianProduct(t *testing.T) {
 
 	var fails atomic.Int32
 	fail := func(format string, args ...any) {
-		if fails.Add(1) <= 40 {
+		if fails.Add(1) <= 100000 {
 			t.Errorf(format, args...)
 		}
 	}
@@ -228,7 +294,7 @@ func TestURLBoundaryCartesianProduct(t *testing.T) {
 			for i := k; i < len(combos); i += workers {
 				c := combos[i]
 				got := ScrubText(c.in)
-				for _, leak := range []string{"CRED_SECRET", "NEIGHBOR_SEC", "corp.io"} {
+				for _, leak := range []string{"CRED_SECRET", "NEIGHBOR_SEC", "NEIGHBOR_TAIL", "corp.io"} {
 					if strings.Contains(got, leak) {
 						fail("leaked %q\n in: %q\nout: %q", leak, c.in, got)
 					}

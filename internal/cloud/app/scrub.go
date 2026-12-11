@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math/bits"
 	"net"
 	"net/url"
 	"regexp"
@@ -543,12 +544,12 @@ func scrubURLs(s string) string {
 		if start > 0 {
 			opener = s[start-1]
 		}
-		limit := len(s)
+		limit, depth := len(s), 0
 		lineStart := strings.LastIndexByte(s[:start], '\n') + 1
 		if d, ok := enclosingString(s, lineStart, start); ok {
-			limit = enclosingClose(s, schemeEnd, d, len(s))
+			limit, depth = enclosingClose(s, schemeEnd, d, len(s)), d
 		}
-		end, ambiguous := urlTokenEnd(s[:limit], start, schemeEnd)
+		end, ambiguous := urlTokenEnd(s, limit, start, schemeEnd, depth)
 		inner, trail := peelURLSuffix(s[schemeEnd:end])
 		atBoundary := start == 0 || strings.IndexByte(scrubSpace+scrubURLOpeners, opener) >= 0
 		if atBoundary && validSchemeRe.MatchString(s[start:schemeEnd]) {
@@ -572,27 +573,38 @@ func scrubURLs(s string) string {
 
 // urlTokenEnd returns where the URL that starts at start, with its scheme
 // ending at schemeEnd, stops, and whether the token is ambiguous and must
-// become a fixed marker whole. s already ends at the closing quote of any
-// double-quoted string enclosing the URL.
+// become a fixed marker whole. The URL ends by limit, the closing quote of
+// any double-quoted string enclosing it, opened at escape depth depth.
 //
 // The URL never leaves its container: the text up to whitespace and, when
 // the URL was opened by a quote, up to that quote's closer (quoteContainerEnd).
-// Inside it, a stop (urlStopLen) before the container's last '@' is resolved
-// one of three ways:
-//   - stop there when the text before it is a complete, unambiguous
-//     authority and a secret-named key=value or key:value field follows (the
-//     assignment scrubber then redacts that field's value whole);
-//   - run on past that last '@' when the text before it is unfinished
-//     userinfo (a "user:pass" start that is not yet a valid host) and the
-//     text up to the '@' holds no '=' or ':' of a neighbouring field;
-//   - otherwise run on past that '@' and report the token ambiguous, since
+// Inside it, at a stop (urlStopLen) or at ',', ';', '&', ')', ']' (unless it
+// closes a bracket opened in the URL) or '}':
+//   - a following field the assignment scrubber redacts (neighbourField)
+//     ends the URL there, so that scrubber sees the field's key and redacts
+//     its value whole; the URL is ambiguous unless the text before is a
+//     plain authority (plainAuthority);
+//   - otherwise a separator is part of the URL, and a stop with no '@' after
+//     it ends the URL;
+//   - otherwise the stop sits before the container's last '@', and the URL
+//     runs on past that '@': as plain userinfo when the text before the stop
+//     is unfinished "user:pass" userinfo and the text up to the '@' holds no
+//     '=' or ':' of a neighbouring field, else as an ambiguous token, since
 //     either stopping or keeping the host after the '@' could show a secret.
 //
-// A stop with no '@' after it always ends the URL. ',', ';', '&', ')', ']'
-// and '}' are not stops; they end the URL only in the first case, or before
-// a secret-named key whose value lies past the container (so the key stays
-// outside the token, next to its value, for the assignment scrubber).
-func urlTokenEnd(s string, start, schemeEnd int) (end int, ambiguous bool) {
+// A separator before the last '@' ends the URL only before a field; one
+// after it only before a field whose value lies past the container, so a
+// query's "&token=..." stays part of the URL. Finally, the URL never cuts a
+// field's quoted value short (swallowedField).
+func urlTokenEnd(s string, limit, start, schemeEnd, depth int) (end int, ambiguous bool) {
+	end, ambiguous = scanURLToken(s[:limit], start, schemeEnd, depth)
+	if k, ok := swallowedField(s, schemeEnd, end); ok {
+		return k, !plainAuthority(s[schemeEnd:k])
+	}
+	return end, ambiguous
+}
+
+func scanURLToken(s string, start, schemeEnd, depth int) (end int, ambiguous bool) {
 	bound := len(s)
 	if ws := strings.IndexAny(s[schemeEnd:], scrubSpace); ws >= 0 {
 		bound = schemeEnd + ws
@@ -600,25 +612,25 @@ func urlTokenEnd(s string, start, schemeEnd int) (end int, ambiguous bool) {
 	open, quoted := urlOpenQuote(s, start)
 	if quoted {
 		bound = quoteContainerEnd(s, schemeEnd, bound, open)
+		depth = open.depth
 	}
 	w := s[schemeEnd:bound]
 	lastAt := strings.LastIndexByte(w, '@')
 	for i := 0; i < len(w); {
-		n := urlStopLen(w, i, quoted)
-		if n == 0 {
-			if strings.IndexByte(",;&)]}", w[i]) >= 0 {
-				if v, ok := fieldAt(w, i+1); ok && (v == len(w) || i < lastAt && plainAuthority(w[:i])) {
-					return schemeEnd + i, ambiguous
-				}
-			}
+		n := urlStopLen(w, i, depth, quoted)
+		if n == 0 && (strings.IndexByte(",;&)]}", w[i]) < 0 || w[i] == ']' && closesBracket(w[:i])) {
 			i = skipBackslashes(w, i, len(w))
 			continue
 		}
-		if i > lastAt {
+		if n > 0 && i > lastAt {
 			return schemeEnd + i, ambiguous
 		}
-		if _, ok := fieldAt(w, i+n); ok && plainAuthority(w[:i]) {
-			return schemeEnd + i, ambiguous
+		if v, ok := neighbourField(s, schemeEnd+i+max(n, 1), bound); ok && (n > 0 || i < lastAt || v >= bound) {
+			return schemeEnd + i, ambiguous || !plainAuthority(w[:i])
+		}
+		if n == 0 {
+			i++
+			continue
 		}
 		ambiguous = !unfinishedUserinfo(w[:i], w[i:lastAt])
 		i = lastAt + 1
@@ -626,17 +638,24 @@ func urlTokenEnd(s string, start, schemeEnd int) (end int, ambiguous bool) {
 	return bound, ambiguous
 }
 
-// urlStopLen returns the length of the URL stop at w[i], or 0: a JSON \n, \r
-// or \t escape (an odd backslash run; an even run is literal backslashes),
-// and, outside a quoted container, '"' after any backslash run, '<', '>'
-// and '`'.
-func urlStopLen(w string, i int, quoted bool) int {
+// closesBracket reports whether a ']' after prefix closes a '[' opened in
+// it, such as an IPv6 literal's, rather than a bracket around the URL.
+func closesBracket(prefix string) bool {
+	return strings.Count(prefix, "[") > strings.Count(prefix, "]")
+}
+
+// urlStopLen returns the length of the URL stop at w[i], or 0: a \n, \r or
+// \t escape of the URL's container or of a string enclosing it (a backslash
+// run whose escape depth, its trailing zero bits, is at most depth; a deeper
+// run is literal backslashes), and, outside a quoted container, '"' after
+// any backslash run, '<', '>' and '`'.
+func urlStopLen(w string, i, depth int, quoted bool) int {
 	if w[i] == '\\' {
 		j := skipBackslashes(w, i, len(w))
 		switch {
 		case j == len(w):
 			return 0
-		case strings.IndexByte("nrt", w[j]) >= 0 && (j-i)%2 == 1, !quoted && w[j] == '"':
+		case strings.IndexByte("nrt", w[j]) >= 0 && bits.TrailingZeros(uint(j-i)) <= depth, !quoted && w[j] == '"':
 			return j - i + 1
 		}
 		return 0
@@ -647,24 +666,76 @@ func urlStopLen(w string, i int, quoted bool) int {
 	return 0
 }
 
-// fieldAt reports whether w[after:], past separators, opens a secret-named
-// key=value or key:value field, and returns where that field's value starts
-// (len(w) when it lies past the URL's container).
-func fieldAt(w string, after int) (int, bool) {
-	rest := strings.TrimLeft(w[after:], ",;&)]}>`'\" \t")
-	loc := scrubKeyStartRe.FindStringIndex(rest)
-	if loc == nil {
+// neighbourField reports whether s[after:], past separators and backslashes
+// within the URL's container (which ends at bound), opens a field the
+// assignment scrubber redacts: a secret flag, or a secret-named key=value or
+// key:value that is not an errorLabel. It returns where the value starts.
+func neighbourField(s string, after, bound int) (int, bool) {
+	at := after + len(s[after:bound]) - len(strings.TrimLeft(s[after:bound], ",;&)]}>`'\"\\ \t"))
+	if at >= bound {
 		return 0, false
 	}
-	return len(w) - len(rest) + loc[1], true
+	if strings.HasPrefix(s[at:], "--") {
+		loc := scrubKeyStartRe.FindStringIndex(s[at:])
+		if loc == nil {
+			return 0, false
+		}
+		return at + loc[1], true
+	}
+	m := scrubAssignKeyRe.FindStringSubmatchIndex(s[at:])
+	if m == nil || m[0] != 0 {
+		return 0, false
+	}
+	v := at + m[1]
+	return v, !errorLabel(s, s[at+m[2]:at+m[3]], s[at+m[8]:at+m[9]], v, false)
+}
+
+// swallowedField returns the start, with any backslash run before it, of
+// the first field inside s[from:end] that the assignment scrubber redacts
+// and whose quoted value the URL token would cut short: the value closes at
+// or past end, or never. s is the whole text, since a quote that looks like
+// the close of a string enclosing the URL may instead open the value, as the
+// assignment scrubber reads it (valueBound). Ending the URL there leaves the
+// whole field to that scrubber.
+func swallowedField(s string, from, end int) (int, bool) {
+	if !strings.ContainsAny(s[from:end], "=:") || !strings.ContainsAny(s[from:min(end+1, len(s))], `"'`) {
+		return 0, false
+	}
+	for i := from; i < end; {
+		m := scrubAssignKeyRe.FindStringSubmatchIndex(s[i:end])
+		if m == nil {
+			return 0, false
+		}
+		k, v := i+m[0], i+m[1]
+		if tok, ok := quoteTokenAt(s, v, len(s)); ok {
+			if closeTok, _, closed := closeQuote(s, tok.end, len(s), tok); !closed || closeTok.end > end {
+				return from + len(strings.TrimRight(s[from:k], `\\`)), true
+			}
+		}
+		i = v
+	}
+	return 0, false
 }
 
 // plainAuthority reports whether prefix is a complete authority that cannot
-// be the start of a "user:password" userinfo: it holds a userinfo '@', is an
-// IPv6 literal, or has no ':'.
+// be the start of a "user:password" userinfo: it holds a userinfo '@', or
+// each of its hosts has no port or a port in 1..65535.
 func plainAuthority(prefix string) bool {
-	return completeAuthority(prefix) &&
-		(strings.Contains(prefix, "@") || strings.HasPrefix(prefix, "[") || !strings.Contains(prefix, ":"))
+	host, tail, ok := splitURLAuthority(prefix)
+	if !ok || host == "" {
+		return false
+	}
+	if strings.Contains(prefix[:len(prefix)-len(tail)], "@") {
+		return true
+	}
+	for _, h := range strings.Split(host, ",") {
+		if c := strings.LastIndexByte(h, ':'); c > strings.LastIndexByte(h, ']') {
+			if p, err := strconv.Atoi(h[c+1:]); err != nil || p < 1 || p > 65535 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // unfinishedUserinfo reports whether prefix, the URL text before a stop, is
