@@ -1805,3 +1805,151 @@ func TestMiddleware_FlushAndHijackWrappers(t *testing.T) {
 	}))))
 	noHijackStack.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/tunnel", nil))
 }
+
+// unwrapOnlyWriter mimics a third-party middleware ResponseWriter that only
+// implements Unwrap() without directly implementing http.Flusher or http.Hijacker.
+type unwrapOnlyWriter struct {
+	http.ResponseWriter
+}
+
+func (w *unwrapOnlyWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func unwrapOnlyMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(&unwrapOnlyWriter{ResponseWriter: w}, r)
+	})
+}
+
+// nonFlushingWriter is a minimal http.ResponseWriter that implements neither
+// http.Flusher, FlushError, nor http.Hijacker.
+type nonFlushingWriter struct {
+	header http.Header
+	code   int
+	body   bytes.Buffer
+}
+
+func newNonFlushingWriter() *nonFlushingWriter {
+	return &nonFlushingWriter{header: make(http.Header)}
+}
+
+func (w *nonFlushingWriter) Header() http.Header         { return w.header }
+func (w *nonFlushingWriter) WriteHeader(code int)        { w.code = code }
+func (w *nonFlushingWriter) Write(p []byte) (int, error) { return w.body.Write(p) }
+
+func TestMiddleware_MultiLayerUnwrapFlushHijackAndNonFlushingRecover(t *testing.T) {
+	t.Parallel()
+
+	discardLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	// 1. Flush and ResponseController.Flush work across intermediate Unwrap-only middlewares.
+	var sawVersion, sawCommit string
+	flushStack := unwrapOnlyMiddleware(
+		httpx.RequestID(
+			unwrapOnlyMiddleware(
+				httpx.VersionHeaders(
+					unwrapOnlyMiddleware(
+						httpx.RecoverWithLogger(discardLogger)(
+							unwrapOnlyMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+								w.Header().Del(buildinfo.HeaderVersion)
+								w.Header().Del(buildinfo.HeaderCommit)
+								if err := http.NewResponseController(w).Flush(); err != nil {
+									t.Errorf("Flush through Unwrap-only layers failed: %v", err)
+								}
+								sawVersion = w.Header().Get(buildinfo.HeaderVersion)
+								sawCommit = w.Header().Get(buildinfo.HeaderCommit)
+								panic("post-flush panic")
+							})),
+						),
+					),
+				),
+			),
+		),
+	)
+
+	hrFlush := &hijackableRecorder{ResponseRecorder: httptest.NewRecorder()}
+	flushStack.ServeHTTP(hrFlush, httptest.NewRequest(http.MethodGet, "/api/v1/events", nil))
+
+	if !hrFlush.flushed {
+		t.Fatalf("expected underlying Flusher to be invoked through Unwrap-only layers")
+	}
+	if sawVersion != buildinfo.FullVersion() || sawCommit != buildinfo.ShortHash() {
+		t.Fatalf("version headers missing on multi-layer Flush: version=%q commit=%q", sawVersion, sawCommit)
+	}
+	if hrFlush.Code == http.StatusInternalServerError || hrFlush.Body.Len() != 0 {
+		t.Fatalf("Recover wrote 500 after multi-layer Flush: code=%d body=%q", hrFlush.Code, hrFlush.Body.String())
+	}
+
+	// 2. Hijack and ResponseController.Hijack work across intermediate Unwrap-only middlewares.
+	hijackStack := unwrapOnlyMiddleware(
+		httpx.RequestID(
+			unwrapOnlyMiddleware(
+				httpx.VersionHeaders(
+					unwrapOnlyMiddleware(
+						httpx.RecoverWithLogger(discardLogger)(
+							unwrapOnlyMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+								conn, _, err := http.NewResponseController(w).Hijack()
+								if err != nil {
+									t.Errorf("Hijack through Unwrap-only layers failed: %v", err)
+									return
+								}
+								_ = conn.Close()
+								panic("post-hijack panic")
+							})),
+						),
+					),
+				),
+			),
+		),
+	)
+
+	hrHijack := &hijackableRecorder{ResponseRecorder: httptest.NewRecorder()}
+	hijackStack.ServeHTTP(hrHijack, httptest.NewRequest(http.MethodGet, "/api/v1/tunnel", nil))
+	if hrHijack.conn != nil {
+		_ = hrHijack.conn.Close()
+	}
+	if !hrHijack.hijacked {
+		t.Fatalf("expected Hijack to succeed through Unwrap-only layers")
+	}
+	if hrHijack.Body.Len() != 0 {
+		t.Fatalf("Recover wrote body after multi-layer Hijack: %q", hrHijack.Body.String())
+	}
+
+	// 3. On a non-flushing base ResponseWriter, ResponseController.Flush() returns
+	// http.ErrNotSupported WITHOUT marking wroteHeader = true, so a subsequent panic
+	// is still recovered cleanly into a 500 application/problem+json response!
+	var flushErr error
+	nonFlushStack := httpx.RequestID(
+		httpx.VersionHeaders(
+			httpx.RecoverWithLogger(discardLogger)(
+				httpx.BodyLimit(1024)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					flushErr = http.NewResponseController(w).Flush()
+					panic("panic after unsupported flush")
+				})),
+			),
+		),
+	)
+
+	nfw := newNonFlushingWriter()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/non-flushing", nil)
+	req.Header.Set(httpx.HeaderRequestID, "req-non-flush")
+	nonFlushStack.ServeHTTP(nfw, req)
+
+	if !errors.Is(flushErr, http.ErrNotSupported) {
+		t.Fatalf("Flush on non-flushing writer err = %v, want http.ErrNotSupported", flushErr)
+	}
+	if nfw.code != http.StatusInternalServerError {
+		t.Fatalf("Recover status after unsupported Flush = %d, want 500; body=%s", nfw.code, nfw.body.String())
+	}
+	if got := nfw.header.Get("Content-Type"); got != httpx.ContentTypeProblemJSON {
+		t.Fatalf("Content-Type = %q, want %q", got, httpx.ContentTypeProblemJSON)
+	}
+	var p httpx.Problem
+	if err := json.Unmarshal(nfw.body.Bytes(), &p); err != nil {
+		t.Fatalf("failed to decode 500 Problem after unsupported Flush: %v", err)
+	}
+	if p.Status != http.StatusInternalServerError || p.Code != httpx.CodeInternal || p.TraceID != "req-non-flush" {
+		t.Fatalf("unexpected Problem after unsupported Flush: %+v", p)
+	}
+}
