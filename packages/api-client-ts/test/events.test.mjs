@@ -74,3 +74,39 @@ test('parseHugoEvent rejects malformed envelopes', () => {
     TypeError,
   );
 });
+
+test('aligned ports enums parse cleanly across approval, message, computer, and routine events', () => {
+  const samples = [
+    {
+      type: 'approval.requested',
+      data: { id: 'a1', kind: 'exec', summary: 'Run shell command', expires_at: null },
+    },
+    {
+      type: 'message.created',
+      data: {
+        id: 'm1',
+        role: 'assistant',
+        blocks: [
+          { kind: 'tool_call', ref: 'c1' },
+          { kind: 'tool_result', ref: 'c1' },
+        ],
+      },
+    },
+    {
+      type: 'computer.state',
+      data: { computer_id: 'cmp1', state: 'error', previous_state: 'running' },
+    },
+    {
+      type: 'routine.fired',
+      data: { fire_id: 'f1', routine_id: 'r1', status: 'dispatched' },
+    },
+    {
+      type: 'routine.run.finished',
+      data: { fire_id: 'f2', routine_id: 'r1', status: 'skipped_late' },
+    },
+  ];
+  for (const s of samples) {
+    const ev = parseHugoEvent({ ...baseEnvelope, ...s });
+    assert.equal(ev.type, s.type);
+  }
+});

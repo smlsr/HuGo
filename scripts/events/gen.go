@@ -416,6 +416,7 @@ func generateGo(specPath string, helpers []helperSchemaSpec, events []eventSpec)
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 )
 
@@ -566,10 +567,23 @@ func DecodeEventEnvelope(raw []byte) (EventEnvelope, HugoEvent, error) {
 	return env, ev, nil
 }
 
+func isNilEvent(ev HugoEvent) bool {
+	if ev == nil {
+		return true
+	}
+	rv := reflect.ValueOf(ev)
+	switch rv.Kind() {
+	case reflect.Ptr, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		return rv.IsNil()
+	default:
+		return false
+	}
+}
+
 // EncodeEventEnvelope marshals ev into env.Data, validates ev.Type() against the
 // registry, and encodes the resulting EventEnvelope to JSON.
 func EncodeEventEnvelope(env EventEnvelope, ev HugoEvent) ([]byte, error) {
-	if ev == nil {
+	if isNilEvent(ev) {
 		return nil, fmt.Errorf("encode event envelope: nil event")
 	}
 	evType := ev.Type()
@@ -934,9 +948,8 @@ func writeDartDataClass(buf *bytes.Buffer, className string, s *schema) {
 
 	buf.WriteString("  Map<String, Object?> toJson() => <String, Object?>{\n")
 	for _, p := range props {
-		nullable := !p.Required || p.Schema.Nullable
 		valExpr := dartToJSONExpr(p)
-		if nullable {
+		if !p.Required {
 			fmt.Fprintf(buf, "        if (%s != null) '%s': %s,\n", p.DartName, p.JSONName, valExpr)
 		} else {
 			fmt.Fprintf(buf, "        '%s': %s,\n", p.JSONName, valExpr)
@@ -966,6 +979,12 @@ const List<String> hugoEventTypes = <String>[
 		fmt.Fprintf(&buf, "  '%s',\n", ev.EventType)
 	}
 	buf.WriteString("];\n\n")
+
+	buf.WriteString("const Set<String> _hugoEventTypeSet = <String>{\n")
+	for _, ev := range events {
+		fmt.Fprintf(&buf, "  '%s',\n", ev.EventType)
+	}
+	buf.WriteString("};\n\n")
 
 	buf.WriteString(`/// Sealed base class for all generated HUGO AsyncAPI events.
 sealed class HugoEvent {
@@ -1010,7 +1029,7 @@ sealed class HugoEvent {
     if (rawType is! String || rawType.isEmpty) {
       throw const UnknownEventException('');
     }
-    if (!hugoEventTypes.contains(rawType)) {
+    if (!_hugoEventTypeSet.contains(rawType)) {
       throw UnknownEventException(rawType);
     }
     final accountId = _reqString(json, 'account_id');
@@ -1106,14 +1125,14 @@ int? _optInt(Map<String, dynamic> json, String key) {
 
 double _reqDouble(Map<String, dynamic> json, String key) {
   final v = json[key];
-  if (v is num) return v.toDouble();
+  if (v is num && v.isFinite) return v.toDouble();
   throw FormatException('Expected double for "$key"');
 }
 
 double? _optDouble(Map<String, dynamic> json, String key) {
   final v = json[key];
   if (v == null) return null;
-  if (v is num) return v.toDouble();
+  if (v is num && v.isFinite) return v.toDouble();
   throw FormatException('Expected nullable double for "$key"');
 }
 
@@ -1132,19 +1151,27 @@ bool? _optBool(Map<String, dynamic> json, String key) {
 
 Map<String, dynamic> _reqMap(Map<String, dynamic> json, String key) {
   final v = json[key];
-  if (v is Map) return Map<String, dynamic>.from(v);
+  if (v is Map) {
+    final out = <String, dynamic>{};
+    for (final entry in v.entries) {
+      if (entry.key is! String) {
+        throw FormatException('Expected string key in object "$key"');
+      }
+      out[entry.key as String] = entry.value;
+    }
+    return out;
+  }
   throw FormatException('Expected object for "$key"');
 }
 
 Map<String, Object?> _reqObjMap(Map<String, dynamic> json, String key) {
-  return _reqMap(json, key).cast<String, Object?>();
+  return Map<String, Object?>.from(_reqMap(json, key));
 }
 
 Map<String, Object?>? _optObjMap(Map<String, dynamic> json, String key) {
   final v = json[key];
   if (v == null) return null;
-  if (v is Map) return Map<String, Object?>.from(v);
-  throw FormatException('Expected nullable object for "$key"');
+  return Map<String, Object?>.from(_reqMap(json, key));
 }
 
 Map<String, String> _reqStringMap(Map<String, dynamic> json, String key) {

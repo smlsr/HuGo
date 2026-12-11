@@ -77,8 +77,12 @@ void main() {
             blocks: <EventMessageBlock>[
               EventMessageBlock(kind: 'text', text: 'Done.'),
               EventMessageBlock(
-                kind: 'file',
-                ref: 'workspace/report.csv',
+                kind: 'tool_call',
+                ref: 'call_01J00000000000000000000008',
+              ),
+              EventMessageBlock(
+                kind: 'tool_result',
+                ref: 'call_01J00000000000000000000008',
                 mimeType: 'text/csv',
               ),
             ],
@@ -101,24 +105,78 @@ void main() {
             ),
           ),
         ),
-        ApprovalRequestedEvent(
+        RunFailedEvent(
           accountId: '01J000000000000000000000AA',
           deviceId: '01J000000000000000000000BB',
           seq: 3,
           fence: 4,
           at: at,
+          data: const RunFailedData(
+            runId: '01J00000000000000000000004',
+            status: 'failed',
+            errorCode: 'upstream_timeout',
+            errorMessage: 'Inference gateway timed out',
+            usage: null,
+          ),
+        ),
+        ApprovalRequestedEvent(
+          accountId: '01J000000000000000000000AA',
+          deviceId: '01J000000000000000000000BB',
+          seq: 4,
+          fence: 4,
+          at: at,
           data: const ApprovalRequestedData(
             id: '01J00000000000000000000009',
-            kind: 'send',
-            summary: 'Send email to dana@example.com',
+            kind: 'exec',
+            summary: 'Run migration script in workspace',
             expiresAt: null,
-            detail: <String, Object?>{'recipient': 'dana@example.com'},
+            detail: <String, Object?>{
+              'command': 'make migrate',
+              'nested': <String, Object?>{'dry_run': false},
+            },
+          ),
+        ),
+        ComputerStateEvent(
+          accountId: '01J000000000000000000000AA',
+          deviceId: '01J000000000000000000000BB',
+          seq: 5,
+          fence: 4,
+          at: at,
+          data: const ComputerStateData(
+            computerId: '01J00000000000000000000011',
+            state: 'error',
+            previousState: 'running',
+            reason: 'vm_crashed',
+          ),
+        ),
+        RoutineFiredEvent(
+          accountId: '01J000000000000000000000AA',
+          deviceId: '01J000000000000000000000BB',
+          seq: 6,
+          fence: 4,
+          at: at,
+          data: const RoutineFiredData(
+            fireId: 'fire_1',
+            routineId: '01J0000000000000000000000D',
+            status: 'dispatched',
+          ),
+        ),
+        RoutineRunFinishedEvent(
+          accountId: '01J000000000000000000000AA',
+          deviceId: '01J000000000000000000000BB',
+          seq: 7,
+          fence: 4,
+          at: at,
+          data: const RoutineRunFinishedData(
+            fireId: 'fire_2',
+            routineId: '01J0000000000000000000000D',
+            status: 'skipped_late',
           ),
         ),
         FleetDriftEvent(
           accountId: '01J000000000000000000000AA',
           deviceId: '01J000000000000000000000BB',
-          seq: 4,
+          seq: 8,
           fence: 4,
           at: at,
           data: const FleetDriftData(
@@ -141,6 +199,53 @@ void main() {
         expect(decoded.toJson(), equals(sample.toJson()));
         expect(_exhaustiveEventTag(decoded), startsWith('${sample.type}:'));
       }
+    });
+
+    test('decodes explicit null values for nullable optional fields cleanly', () {
+      final decoded = HugoEvent.fromJson(<String, dynamic>{
+        'type': 'approval.requested',
+        'account_id': '01J000000000000000000000AA',
+        'device_id': '01J000000000000000000000BB',
+        'seq': 10,
+        'fence': 4,
+        'at': '2026-12-10T15:00:00Z',
+        'bot_id': null,
+        'conversation_id': null,
+        'run_id': null,
+        'data': <String, dynamic>{
+          'id': '01J00000000000000000000009',
+          'kind': 'change',
+          'summary': 'Modify workspace file',
+          'expires_at': null,
+          'tool_call_id': null,
+          'detail': null,
+        },
+      });
+      expect(decoded, isA<ApprovalRequestedEvent>());
+      final approval = decoded as ApprovalRequestedEvent;
+      expect(approval.botId, isNull);
+      expect(approval.data.kind, equals('change'));
+      expect(approval.data.expiresAt, isNull);
+      expect(approval.data.detail, isNull);
+    });
+
+    test('throws FormatException on malformed nested payloads', () {
+      expect(
+        () => HugoEvent.fromJson(<String, dynamic>{
+          'type': 'message.created',
+          'account_id': '01J000000000000000000000AA',
+          'device_id': '01J000000000000000000000BB',
+          'seq': 1,
+          'fence': 1,
+          'at': '2026-12-10T15:00:00Z',
+          'data': <String, dynamic>{
+            'id': '01J00000000000000000000001',
+            'role': 'assistant',
+            'blocks': <dynamic>['not-an-object'],
+          },
+        }),
+        throwsFormatException,
+      );
     });
 
     test('throws UnknownEventException on unregistered or empty event types', () {

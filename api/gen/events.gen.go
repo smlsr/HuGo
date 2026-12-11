@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 )
 
@@ -732,10 +733,23 @@ func DecodeEventEnvelope(raw []byte) (EventEnvelope, HugoEvent, error) {
 	return env, ev, nil
 }
 
+func isNilEvent(ev HugoEvent) bool {
+	if ev == nil {
+		return true
+	}
+	rv := reflect.ValueOf(ev)
+	switch rv.Kind() {
+	case reflect.Ptr, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		return rv.IsNil()
+	default:
+		return false
+	}
+}
+
 // EncodeEventEnvelope marshals ev into env.Data, validates ev.Type() against the
 // registry, and encodes the resulting EventEnvelope to JSON.
 func EncodeEventEnvelope(env EventEnvelope, ev HugoEvent) ([]byte, error) {
-	if ev == nil {
+	if isNilEvent(ev) {
 		return nil, fmt.Errorf("encode event envelope: nil event")
 	}
 	evType := ev.Type()

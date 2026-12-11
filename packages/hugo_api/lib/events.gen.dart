@@ -54,6 +54,49 @@ const List<String> hugoEventTypes = <String>[
   'usage.recorded',
 ];
 
+const Set<String> _hugoEventTypeSet = <String>{
+  'approval.answered',
+  'approval.requested',
+  'audit.appended',
+  'bot.activate',
+  'bot.presence',
+  'computer.browser_restarted',
+  'computer.state',
+  'config.changed',
+  'config.conflict',
+  'device.revoked',
+  'fleet.drift',
+  'lease.granted',
+  'mcp.reconnect.needed',
+  'mcp.server.health',
+  'memory.changed',
+  'message.created',
+  'plugin.installed',
+  'plugin.revoked',
+  'question.answered',
+  'question.asked',
+  'routine.fired',
+  'routine.paused',
+  'routine.run.finished',
+  'run.cancelled',
+  'run.delta',
+  'run.failed',
+  'run.finished',
+  'run.interrupted',
+  'run.started',
+  'session.revoked',
+  'signin.finished',
+  'signin.requested',
+  'skill.proposed',
+  'skill.saved',
+  'teach.drafted',
+  'teach.started',
+  'teach.stopped',
+  'tool.finished',
+  'tool.started',
+  'usage.recorded',
+};
+
 /// Sealed base class for all generated HUGO AsyncAPI events.
 sealed class HugoEvent {
   const HugoEvent({
@@ -97,7 +140,7 @@ sealed class HugoEvent {
     if (rawType is! String || rawType.isEmpty) {
       throw const UnknownEventException('');
     }
-    if (!hugoEventTypes.contains(rawType)) {
+    if (!_hugoEventTypeSet.contains(rawType)) {
       throw UnknownEventException(rawType);
     }
     final accountId = _reqString(json, 'account_id');
@@ -2967,14 +3010,14 @@ int? _optInt(Map<String, dynamic> json, String key) {
 
 double _reqDouble(Map<String, dynamic> json, String key) {
   final v = json[key];
-  if (v is num) return v.toDouble();
+  if (v is num && v.isFinite) return v.toDouble();
   throw FormatException('Expected double for "$key"');
 }
 
 double? _optDouble(Map<String, dynamic> json, String key) {
   final v = json[key];
   if (v == null) return null;
-  if (v is num) return v.toDouble();
+  if (v is num && v.isFinite) return v.toDouble();
   throw FormatException('Expected nullable double for "$key"');
 }
 
@@ -2993,19 +3036,27 @@ bool? _optBool(Map<String, dynamic> json, String key) {
 
 Map<String, dynamic> _reqMap(Map<String, dynamic> json, String key) {
   final v = json[key];
-  if (v is Map) return Map<String, dynamic>.from(v);
+  if (v is Map) {
+    final out = <String, dynamic>{};
+    for (final entry in v.entries) {
+      if (entry.key is! String) {
+        throw FormatException('Expected string key in object "$key"');
+      }
+      out[entry.key as String] = entry.value;
+    }
+    return out;
+  }
   throw FormatException('Expected object for "$key"');
 }
 
 Map<String, Object?> _reqObjMap(Map<String, dynamic> json, String key) {
-  return _reqMap(json, key).cast<String, Object?>();
+  return Map<String, Object?>.from(_reqMap(json, key));
 }
 
 Map<String, Object?>? _optObjMap(Map<String, dynamic> json, String key) {
   final v = json[key];
   if (v == null) return null;
-  if (v is Map) return Map<String, Object?>.from(v);
-  throw FormatException('Expected nullable object for "$key"');
+  return Map<String, Object?>.from(_reqMap(json, key));
 }
 
 Map<String, String> _reqStringMap(Map<String, dynamic> json, String key) {

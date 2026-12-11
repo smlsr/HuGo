@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/hugo-ai/hugo/api/gen"
+	"github.com/hugo-ai/hugo/pkg/ports"
 	"go.yaml.in/yaml/v4"
 )
 
@@ -295,10 +296,150 @@ func TestAC2_UnknownEventTypeReturnsErrUnknownEvent(t *testing.T) {
 		t.Errorf("EncodeEventEnvelope(unregisteredEvent) err = %v, want ErrUnknownEvent", err)
 	}
 
+	// Both untyped nil and typed-nil HugoEvent pointers must return an error without panicking.
+	var nilMsg *gen.MessageCreatedEvent
+	var nilRun *gen.RunStartedEvent
+	for _, tc := range []struct {
+		name string
+		ev   gen.HugoEvent
+	}{
+		{"untyped_nil", nil},
+		{"typed_nil_message_created", nilMsg},
+		{"typed_nil_run_started", nilRun},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := gen.EncodeEventEnvelope(gen.EventEnvelope{}, tc.ev); err == nil {
+				t.Errorf("EncodeEventEnvelope(%s) = nil error, want non-nil error", tc.name)
+			}
+		})
+	}
+
 	// Null or empty data payload on a known event type returns a non-nil decode error.
 	for _, badRaw := range [][]byte{nil, []byte(""), []byte("   "), []byte("null")} {
 		if _, err := gen.DecodeEventData(string(gen.EventTypeBotPresence), badRaw); err == nil {
 			t.Errorf("DecodeEventData(bot.presence, %q) = nil error, want non-nil error", string(badRaw))
+		}
+	}
+}
+
+func schemaPropEnum(t *testing.T, doc asyncAPITestDoc, schemaName, propName string) []string {
+	t.Helper()
+	sch, ok := doc.Components.Schemas[schemaName]
+	if !ok {
+		t.Fatalf("schema %q not found in api/asyncapi/events.v1.yaml", schemaName)
+	}
+	props, ok := sch["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf("schema %q missing properties map", schemaName)
+	}
+	prop, ok := props[propName].(map[string]any)
+	if !ok {
+		t.Fatalf("schema %q missing property %q", schemaName, propName)
+	}
+	rawEnum, ok := prop["enum"].([]any)
+	if !ok {
+		t.Fatalf("schema %q property %q missing enum list", schemaName, propName)
+	}
+	out := make([]string, 0, len(rawEnum))
+	for _, v := range rawEnum {
+		s, ok := v.(string)
+		if !ok {
+			t.Fatalf("schema %q.%s enum entry %v is not string", schemaName, propName, v)
+		}
+		out = append(out, s)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Verify 1:1 cross-contract enum alignment between api/asyncapi/events.v1.yaml,
+// pkg/ports, and docs/spec/DESIGN.md routine statuses.
+func TestAC1_AsyncAPIEnumsAlignWithPorts(t *testing.T) {
+	doc := loadAsyncAPIDoc(t)
+
+	actionKinds := []string{
+		string(ports.ActionKindRead),
+		string(ports.ActionKindChange),
+		string(ports.ActionKindSend),
+		string(ports.ActionKindPublish),
+		string(ports.ActionKindDelete),
+		string(ports.ActionKindShare),
+		string(ports.ActionKindPay),
+		string(ports.ActionKindCredentialChange),
+		string(ports.ActionKindAccountSetting),
+		string(ports.ActionKindExec),
+	}
+	sort.Strings(actionKinds)
+
+	policyOutcomes := []string{
+		string(ports.PolicyOutcomeAllow),
+		string(ports.PolicyOutcomeAsk),
+		string(ports.PolicyOutcomeDeny),
+	}
+	sort.Strings(policyOutcomes)
+
+	approvalAnswers := []string{
+		string(ports.ApprovalAllowOnce),
+		string(ports.ApprovalAllowConversation),
+		string(ports.ApprovalAllowAlways),
+		string(ports.ApprovalDeny),
+	}
+	sort.Strings(approvalAnswers)
+
+	blockKinds := []string{
+		string(ports.BlockKindText),
+		string(ports.BlockKindThinking),
+		string(ports.BlockKindImage),
+		string(ports.BlockKindToolCall),
+		string(ports.BlockKindToolResult),
+	}
+	sort.Strings(blockKinds)
+
+	messageRoles := []string{
+		string(ports.RoleSystem),
+		string(ports.RoleUser),
+		string(ports.RoleAssistant),
+		string(ports.RoleTool),
+	}
+	sort.Strings(messageRoles)
+
+	computerStates := []string{
+		string(ports.StateCreating),
+		string(ports.StateRunning),
+		string(ports.StateStopped),
+		string(ports.StatePaused),
+		string(ports.StateGone),
+		string(ports.StateError),
+	}
+	sort.Strings(computerStates)
+
+	routineFiredStatuses := []string{"dispatched", "fired", "pending", "queued", "running"}
+	routineFinishedStatuses := []string{"cancelled", "coalesced", "done", "failed", "no_changes", "skipped", "skipped_late"}
+
+	checks := []struct {
+		schema string
+		prop   string
+		want   []string
+	}{
+		{"ApprovalRequestedData", "kind", actionKinds},
+		{"ApprovalAnsweredData", "kind", actionKinds},
+		{"ToolStartedData", "kind", actionKinds},
+		{"ToolFinishedData", "kind", actionKinds},
+		{"ToolStartedData", "decision", policyOutcomes},
+		{"ToolFinishedData", "decision", policyOutcomes},
+		{"ApprovalAnsweredData", "answer", approvalAnswers},
+		{"EventMessageBlock", "kind", blockKinds},
+		{"MessageCreatedData", "role", messageRoles},
+		{"ComputerStateData", "state", computerStates},
+		{"ComputerStateData", "previous_state", computerStates},
+		{"RoutineFiredData", "status", routineFiredStatuses},
+		{"RoutineRunFinishedData", "status", routineFinishedStatuses},
+	}
+
+	for _, c := range checks {
+		got := schemaPropEnum(t, doc, c.schema, c.prop)
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s.%s enum drift:\ngot:  %v\nwant: %v", c.schema, c.prop, got, c.want)
 		}
 	}
 }
@@ -353,6 +494,6 @@ func TestAC3_EventsGeneratorDeterministicAndMatchesCommittedOutputs(t *testing.T
 
 	dartDir := filepath.Join(tmpRoot, "packages", "hugo_api")
 	runCmd(t, dartDir, "dart", "pub", "get", "--enforce-lockfile")
-	runCmd(t, dartDir, "dart", "analyze")
+	runCmd(t, dartDir, "dart", "analyze", "--fatal-infos")
 	runCmd(t, dartDir, "dart", "test", "test/events_test.dart")
 }

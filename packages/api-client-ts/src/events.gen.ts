@@ -73,7 +73,7 @@ export interface EventEnvelopeBase {
 }
 
 export interface EventMessageBlock {
-  kind: 'text' | 'thinking' | 'tool_use' | 'tool_result' | 'approval' | 'question' | 'file' | 'image';
+  kind: 'text' | 'thinking' | 'image' | 'tool_call' | 'tool_result';
   mime_type?: string;
   ref?: string;
   text?: string;
@@ -90,7 +90,7 @@ export interface EventRunUsage {
 
 export interface ApprovalAnsweredData {
   id: string;
-  kind: string;
+  kind: 'read' | 'change' | 'send' | 'publish' | 'delete' | 'share' | 'pay' | 'credential_change' | 'account_setting' | 'exec';
   summary: string;
   answer: 'allow_once' | 'allow_conversation' | 'allow_always' | 'deny';
   answered_at?: string;
@@ -105,7 +105,7 @@ export interface ApprovalAnsweredEvent extends EventEnvelopeBase {
 
 export interface ApprovalRequestedData {
   id: string;
-  kind: 'pay' | 'send' | 'publish' | 'delete' | 'share' | 'credential_change' | 'account_setting' | 'tool';
+  kind: 'read' | 'change' | 'send' | 'publish' | 'delete' | 'share' | 'pay' | 'credential_change' | 'account_setting' | 'exec';
   summary: string;
   detail?: Record<string, unknown>;
   expires_at?: string | null;
@@ -172,8 +172,8 @@ export interface ComputerBrowserRestartedEvent extends EventEnvelopeBase {
 
 export interface ComputerStateData {
   computer_id: string;
-  state: 'creating' | 'running' | 'stopped' | 'paused' | 'gone';
-  previous_state?: string;
+  state: 'creating' | 'running' | 'stopped' | 'paused' | 'gone' | 'error';
+  previous_state?: 'creating' | 'running' | 'stopped' | 'paused' | 'gone' | 'error';
   provider?: string;
   reason?: string;
 }
@@ -355,7 +355,7 @@ export interface QuestionAskedEvent extends EventEnvelopeBase {
 export interface RoutineFiredData {
   fire_id: string;
   routine_id: string;
-  status: 'fired' | 'queued' | 'running';
+  status: 'pending' | 'dispatched' | 'fired' | 'queued' | 'running';
   scheduled_at?: string;
   trigger_id?: string;
 }
@@ -381,7 +381,7 @@ export interface RoutinePausedEvent extends EventEnvelopeBase {
 export interface RoutineRunFinishedData {
   fire_id: string;
   routine_id: string;
-  status: 'done' | 'failed' | 'cancelled' | 'skipped';
+  status: 'done' | 'failed' | 'cancelled' | 'skipped' | 'skipped_late' | 'no_changes' | 'coalesced';
   duration_ms?: number;
   error?: string;
 }
@@ -410,7 +410,7 @@ export interface RunDeltaData {
   status: 'running';
   text: string;
   block_index?: number;
-  kind?: 'text' | 'thinking' | 'status';
+  kind?: 'text' | 'thinking' | 'tool_call_start' | 'tool_call_args' | 'tool_call_end' | 'usage' | 'status';
 }
 
 export interface RunDeltaEvent extends EventEnvelopeBase {
@@ -573,7 +573,7 @@ export interface TeachStoppedEvent extends EventEnvelopeBase {
 export interface ToolFinishedData {
   call_id: string;
   tool: string;
-  kind: string;
+  kind: 'read' | 'change' | 'send' | 'publish' | 'delete' | 'share' | 'pay' | 'credential_change' | 'account_setting' | 'exec';
   summary: string;
   decision: 'allow' | 'ask' | 'deny';
   outcome: 'ok' | 'error' | 'denied';
@@ -590,7 +590,7 @@ export interface ToolFinishedEvent extends EventEnvelopeBase {
 export interface ToolStartedData {
   call_id: string;
   tool: string;
-  kind: string;
+  kind: 'read' | 'change' | 'send' | 'publish' | 'delete' | 'share' | 'pay' | 'credential_change' | 'account_setting' | 'exec';
   summary: string;
   decision: 'allow' | 'ask' | 'deny';
   rule_id?: string;

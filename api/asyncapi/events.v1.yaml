@@ -163,13 +163,10 @@ components:
           enum:
             - text
             - thinking
-            - tool_use
-            - tool_result
-            - approval
-            - question
-            - file
             - image
-          description: Block kind.
+            - tool_call
+            - tool_result
+          description: Block kind (matches ports.BlockKind).
         text:
           type: string
           description: Visible text content for text or thinking blocks.
@@ -285,6 +282,10 @@ components:
           enum:
             - text
             - thinking
+            - tool_call_start
+            - tool_call_args
+            - tool_call_end
+            - usage
             - status
         block_index:
           type: integer
@@ -398,6 +399,17 @@ components:
           type: string
         kind:
           type: string
+          enum:
+            - read
+            - change
+            - send
+            - publish
+            - delete
+            - share
+            - pay
+            - credential_change
+            - account_setting
+            - exec
         summary:
           type: string
         decision:
@@ -426,6 +438,17 @@ components:
           type: string
         kind:
           type: string
+          enum:
+            - read
+            - change
+            - send
+            - publish
+            - delete
+            - share
+            - pay
+            - credential_change
+            - account_setting
+            - exec
         summary:
           type: string
         decision:
@@ -461,14 +484,16 @@ components:
         kind:
           type: string
           enum:
-            - pay
+            - read
+            - change
             - send
             - publish
             - delete
             - share
+            - pay
             - credential_change
             - account_setting
-            - tool
+            - exec
         summary:
           type: string
         tool_call_id:
@@ -494,6 +519,17 @@ components:
           type: string
         kind:
           type: string
+          enum:
+            - read
+            - change
+            - send
+            - publish
+            - delete
+            - share
+            - pay
+            - credential_change
+            - account_setting
+            - exec
         summary:
           type: string
         answer:
@@ -630,6 +666,8 @@ components:
         status:
           type: string
           enum:
+            - pending
+            - dispatched
             - fired
             - queued
             - running
@@ -658,6 +696,9 @@ components:
             - failed
             - cancelled
             - skipped
+            - skipped_late
+            - no_changes
+            - coalesced
         duration_ms:
           type: integer
           format: int64
@@ -898,10 +939,18 @@ components:
             - stopped
             - paused
             - gone
+            - error
         provider:
           type: string
         previous_state:
           type: string
+          enum:
+            - creating
+            - running
+            - stopped
+            - paused
+            - gone
+            - error
         reason:
           type: string
 
@@ -1151,8 +1200,8 @@ components:
             blocks:
               - kind: text
                 text: Exported the Q4 pipeline summary to workspace/q4-report.csv.
-              - kind: file
-                ref: workspace/q4-report.csv
+              - kind: tool_result
+                ref: call_01J00000000000000000000008
                 mime_type: text/csv
             conversation_id: 01J00000000000000000000002
             run_id: 01J00000000000000000000003
@@ -1294,7 +1343,7 @@ components:
           payload:
             call_id: 01J00000000000000000000008
             tool: browser_click
-            kind: browser
+            kind: change
             summary: Click Export button on CRM dashboard
             decision: allow
             rule_id: rule_browser_read
@@ -1313,7 +1362,7 @@ components:
           payload:
             call_id: 01J00000000000000000000008
             tool: browser_click
-            kind: browser
+            kind: change
             summary: Click Export button on CRM dashboard
             decision: allow
             outcome: ok
