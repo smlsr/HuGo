@@ -37,6 +37,15 @@ dist/
 # Per-ticket worker run summary (untracked to avoid merge conflicts across parallel PRs; D-004)
 /RESULT.json
 
+# Node / pnpm workspace dependencies
+node_modules/
+
+# Verification harness outputs and Playwright runtime state
+/verification/
+tests/playwright/.auth/
+tests/playwright/test-results/
+tests/playwright/playwright-report/
+
 # Flutter / Dart build and ephemeral caches
 .dart_tool/
 .flutter-plugins

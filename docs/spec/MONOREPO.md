@@ -16,7 +16,7 @@ VERSION                      base version (0.1.0)
 Makefile                     only `include make/*/*.mk`
 make/<area>/*.mk             one file per ticket that adds targets (`make/core/core.mk` is the core spine)
 go.mod                       module `github.com/hugo-ai/hugo`, `go 1.26.0`, `toolchain go1.26.12` (no `go.work`; D-001, D-002)
-pnpm-workspace.yaml          JS/TS workspaces (`apps/web`, `apps/extension`, `packages/*`)
+pnpm-workspace.yaml          JS/TS workspaces (`apps/web`, `apps/extension`, `packages/*`, `tests/playwright`)
 turbo.json                   Turborepo task pipelines (`build`, `test`, `lint`)
 .github/CODEOWNERS           owners per top-level folder (`@smlsr` on `smlsr/HuGo`); `/HUGO/**` marked read-only
 cmd/README.md                one-line binary index and append-only `wire.go` rule
@@ -55,7 +55,7 @@ Append-only shared files: `cmd/*/wire.go`, `seed/manifests/000-index.yaml`, `con
 
 - **GitHub repository:** `smlsr/HuGo` (`.github/CODEOWNERS` assigns `@smlsr` per top-level folder and marks `/HUGO/**` read-only; D-001).
 - **Go module:** `github.com/hugo-ai/hugo` in root `go.mod` with `go 1.26.0` and `toolchain go1.26.12`; `go.work` is not used (D-001, D-002).
-- **JS/TS workspace:** `pnpm-workspace.yaml` (`apps/web`, `apps/extension`, `packages/*`) with `turbo.json` tasks `build`, `test`, `lint`.
+- **JS/TS workspace:** `pnpm-workspace.yaml` (`apps/web`, `apps/extension`, `packages/*`, `tests/playwright`) with `turbo.json` tasks `build`, `test`, `lint`.
 - **Makefile spine:** root `Makefile` contains only `include make/*/*.mk`. `make/core/core.mk` configures `GOPRIVATE` (including `github.com/ttec-digital-humanify/*`), Go `>= 1.26.12` checking (`make/core/check-go.sh`), `help`, `fmt`, `lint`, and guarded bootstrap targets `test`, `gen`, and `ci-local` that yield automatically when their area `.mk` files land (D-003). `make/build/build.mk` and `scripts/build/manifest.sh` implement `make build` (`BIN=<name>`, `GOOS`, `GOARCH`) compiling stamped binaries into gitignored `dist/<os>_<arch>/` and writing `dist/build.json` (D-014).
 - **OpenAPI code generation (`make/gen/gen.mk`):** `make gen` runs deterministic codegen for all three targets from `api/openapi/hugo.v1.yaml` (using `redocly bundle` into a temp file for generators that require a single document; D-016):
   - Go (`gen-go`): `oapi-codegen -config api/oapi-codegen.yaml` → `api/gen/server.gen.go`, paired with `api/gen/planned.go` (mounts every generated route on Chi and returns 501 `application/problem+json` `code: "not_implemented"` + `x-ticket` for `x-status: planned` operations).
