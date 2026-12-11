@@ -1,0 +1,35 @@
+# hugo-healthshim sidecar service (INF-HEALTHSHIM, D-005, D-012).
+# Relative build context resolves from deploy/compose/services.d/ -> repo root.
+services:
+  hugo-healthshim:
+    image: hugo-healthshim:${HUGO_BUILD_VERSION:-0.1.0.0.dev}
+    build:
+      context: ../../..
+      dockerfile: deploy/docker/healthshim.Dockerfile
+      args:
+        VERSION: ${HUGO_BUILD_VERSION:-0.1.0.0.dev}
+        BASE_VERSION: ${HUGO_BUILD_BASE_VERSION:-0.1.0}
+        BUILD_NUMBER: ${HUGO_BUILD_NUMBER:-0}
+        COMMIT_HASH: ${HUGO_BUILD_COMMIT_HASH:-unknown}
+        BUILD_DATE: ${HUGO_BUILD_DATE:-unknown}
+    restart: unless-stopped
+    depends_on:
+      mailpit:
+        condition: service_healthy
+    environment:
+      LISTEN_ADDR: ":8080"
+      SERVICE_NAME: ${HEALTHSHIM_SERVICE_NAME:-hugo-healthshim}
+      UPSTREAM_URL: ${HEALTHSHIM_UPSTREAM_URL:-http://mailpit:8025}
+      UPSTREAM_HEALTH_URL: ${HEALTHSHIM_UPSTREAM_HEALTH_URL:-http://mailpit:8025/readyz}
+    networks:
+      default:
+        aliases:
+          # Automatically switches from `hugo-bifrost` to `hugo-healthshim-standalone`
+          # once deploy/compose/services.d/bifrost.yaml lands via make/stack/healthshim.mk (D-012).
+          - ${HEALTHSHIM_BIFROST_ALIAS:-hugo-bifrost}
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/hugo-healthshim", "--healthcheck"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 2s
