@@ -32,6 +32,20 @@ go.work.sum
 # Per-ticket worker run summary (untracked to avoid merge conflicts across parallel PRs; D-004)
 /RESULT.json
 
+# Flutter / Dart build and ephemeral caches
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+apps/hugo_app/build/
+apps/hugo_app/linux/flutter/ephemeral/
+apps/hugo_app/macos/Flutter/ephemeral/
+apps/hugo_app/windows/flutter/ephemeral/
+apps/hugo_app/ios/Flutter/ephemeral/
+*.iml
+
 # Editor/IDE
 # .idea/
 # .vscode/

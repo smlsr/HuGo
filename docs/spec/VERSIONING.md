@@ -29,7 +29,7 @@ Heartbeat agents (second section, not probed): every linked device (`hugod` on h
 
 **Telemetry note:** VER-011 says Datadog picks up `service.version`. HUGO has no Datadog; the collector exports to Google Cloud Monitoring, Trace and Logging (OBSERVABILITY.md). `hugo_fleet_version_match` is the Prometheus-style name of the OTel gauge `hugo.fleet.version_match`.
 
-**Flutter client:** the thick app is stamped with `--dart-define` values from `scripts/buildinfo.sh --json` (INF-FLUTTER-WORKSPACE) and follows the same composition rule and footer behaviour as V2.3 and V8.8.
+**Flutter client:** `apps/hugo_app/tool/buildinfo.dart` executes `scripts/buildinfo.sh --json` and emits `--dart-define` flags (`HUGO_VERSION`, `HUGO_BASE_VERSION`, `HUGO_BUILD`, `HUGO_COMMIT`, `HUGO_SHORT_HASH`, `HUGO_BUILD_DATE`) plus `--build-name` / `--build-number` for `make app-build` (INF-FLUTTER-WORKSPACE). `apps/hugo_app/lib/platform/build_info.dart` (`UiBuildInfo.fromEnvironment()` / `UiBuildInfo.resolve(...)`) follows the same 5-part passthrough, 3-part/`dev` composition, and unstamped `0.0.0.0.dev` rule as V2.3 and V8.7, and `apps/hugo_app/lib/app/version_footer.dart` renders `v<version>` with `Key('ui-version')` on every screen (linking to `/health`).
 
 ---
 
