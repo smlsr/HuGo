@@ -123,11 +123,12 @@ ensure_node_modules() {
     return 0
   fi
 
-  local lock_key lock_path waited=0 holder_pid=""
+  local lock_key lock_path lock_mode waited=0 holder_pid="" holder_pid2="" stale_dir=""
   lock_key="$(printf '%s' "$REPO_ROOT" | cksum | awk '{print $1 "-" $2}')"
   lock_path="${TMPDIR:-/tmp}/hugo-pnpm-install-${lock_key}.lock"
+  lock_mode="${HUGO_NODE_LOCK_MODE:-auto}"
 
-  if [ "${HUGO_NODE_LOCK_MODE:-auto}" != "mkdir" ] && command -v flock >/dev/null 2>&1; then
+  if [ "$lock_mode" = "flock" ] || { [ "$lock_mode" = "auto" ] && command -v flock >/dev/null 2>&1; }; then
     local flock_file="${lock_path}.flock"
     exec 9>"$flock_file"
     trap 'exec 9>&- 2>/dev/null || true' EXIT INT TERM
@@ -145,14 +146,88 @@ ensure_node_modules() {
     return 0
   fi
 
+  if [ "$lock_mode" = "pyflock" ] || { [ "$lock_mode" = "auto" ] && command -v python3 >/dev/null 2>&1; }; then
+    local flock_file="${lock_path}.flock"
+    python3 - "$flock_file" "$REPO_ROOT" "${target_dirs[@]}" <<'PYEOF'
+import fcntl, json, os, subprocess, sys, time
+
+flock_file, repo_root, *target_dirs = sys.argv[1:]
+
+def pkg_has_deps(d):
+    p = os.path.join(d, "package.json")
+    if not os.path.isfile(p):
+        return False
+    pkg = json.load(open(p, encoding="utf-8"))
+    return any(pkg.get(k) for k in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"))
+
+def needs_install():
+    resolved_dirs = [d if os.path.isabs(d) else os.path.join(repo_root, d) for d in target_dirs]
+    has_deps = (
+        os.path.isfile(os.path.join(repo_root, "pnpm-lock.yaml"))
+        or pkg_has_deps(repo_root)
+        or any(pkg_has_deps(d) for d in resolved_dirs)
+    )
+    if not has_deps:
+        return False
+    stamp = os.path.join(repo_root, "node_modules", ".modules.yaml")
+    if not os.path.isfile(stamp):
+        return True
+    stamp_mtime = os.path.getmtime(stamp)
+    for rel in ("pnpm-workspace.yaml", "pnpm-lock.yaml", "package.json"):
+        p = os.path.join(repo_root, rel)
+        if os.path.isfile(p) and stamp_mtime < os.path.getmtime(p):
+            return True
+    for d in resolved_dirs:
+        if pkg_has_deps(d) and not os.path.isdir(os.path.join(d, "node_modules")):
+            return True
+        p = os.path.join(d, "package.json")
+        if os.path.isfile(p) and stamp_mtime < os.path.getmtime(p):
+            return True
+    return False
+
+fd = os.open(flock_file, os.O_CREAT | os.O_RDWR, 0o666)
+try:
+    deadline = time.monotonic() + 300.0
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                sys.stderr.write(f"timed out waiting for pnpm install lock at {flock_file}\n")
+                sys.exit(1)
+            time.sleep(0.05)
+    if needs_install():
+        cmd = ["pnpm", "--dir", repo_root, "install"]
+        if os.path.isfile(os.path.join(repo_root, "pnpm-lock.yaml")):
+            cmd.append("--frozen-lockfile")
+        subprocess.run(cmd, check=True, close_fds=True)
+        stamp = os.path.join(repo_root, "node_modules", ".modules.yaml")
+        if os.path.isfile(stamp):
+            os.utime(stamp, None)
+finally:
+    os.close(fd)
+PYEOF
+    return 0
+  fi
+
   while ! mkdir "$lock_path" 2>/dev/null; do
-    if [ -f "${lock_path}/pid" ]; then
+    if [ "$waited" -ge 50 ] && [ -f "${lock_path}/pid" ]; then
       holder_pid="$(cat "${lock_path}/pid" 2>/dev/null || true)"
       if [[ "$holder_pid" =~ ^[0-9]+$ ]] \
         && ! kill -0 "$holder_pid" 2>/dev/null \
         && ! ps -p "$holder_pid" >/dev/null 2>&1; then
-        rm -rf "$lock_path"
-        continue
+        sleep 0.1
+        holder_pid2="$(cat "${lock_path}/pid" 2>/dev/null || true)"
+        if [ "$holder_pid2" = "$holder_pid" ] \
+          && ! kill -0 "$holder_pid" 2>/dev/null \
+          && ! ps -p "$holder_pid" >/dev/null 2>&1; then
+          stale_dir="${lock_path}.stale.$$"
+          if mv "$lock_path" "$stale_dir" 2>/dev/null; then
+            rm -rf "$stale_dir"
+          fi
+          continue
+        fi
       fi
     fi
     waited=$((waited + 1))
