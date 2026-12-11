@@ -96,7 +96,9 @@ type scrubSegment struct {
 type scrubSegments []scrubSegment
 
 // protect replaces every word-bounded occurrence of raw inside unprotected
-// segments with a protected segment holding safe.
+// segments with a protected segment holding safe. An occurrence that would
+// cut a URL (a host or base URL repeated inside a longer, credentialed URL)
+// is left to ScrubText, which must see that URL whole.
 func (segs scrubSegments) protect(raw, safe string) scrubSegments {
 	if raw == "" {
 		return segs
@@ -109,7 +111,7 @@ func (segs scrubSegments) protect(raw, safe string) scrubSegments {
 		}
 		text := seg.text
 		for {
-			i := indexWordBounded(text, raw)
+			i := indexProtectable(text, raw)
 			if i < 0 {
 				break
 			}
@@ -126,10 +128,45 @@ func (segs scrubSegments) protect(raw, safe string) scrubSegments {
 	return out
 }
 
-// indexWordBounded finds sub in s where a word character at either end of
-// sub is not glued to another word character in s.
-func indexWordBounded(s, sub string) int {
-	for from := 0; from <= len(s)-len(sub); {
+// indexProtectable returns the first word-bounded occurrence of sub in s
+// that does not cut a URL: it either misses every URL token or holds the
+// whole token (trailing punctuation aside).
+func indexProtectable(s, sub string) int {
+	type span struct{ start, end int }
+	var urls []span
+	for _, m := range scrubSchemeRe.FindAllStringIndex(s, -1) {
+		start := strings.LastIndexAny(s[:m[0]], scrubURLTokenBounds) + 1
+		end := len(s)
+		if i := strings.IndexAny(s[m[1]:], scrubURLTokenBounds); i >= 0 {
+			end = m[1] + i
+		}
+		inner, _ := peelURLSuffix(s[start:end])
+		urls = append(urls, span{start, start + len(inner)})
+	}
+	for from := 0; ; {
+		i := indexWordBounded(s, sub, from)
+		if i < 0 {
+			return -1
+		}
+		end := i + len(sub)
+		cuts := false
+		for _, u := range urls {
+			if i < u.end && end > u.start && (i > u.start || end < u.end) {
+				cuts = true
+				break
+			}
+		}
+		if !cuts {
+			return i
+		}
+		from = i + 1
+	}
+}
+
+// indexWordBounded finds sub in s at or after from where a word character at
+// either end of sub is not glued to another word character in s.
+func indexWordBounded(s, sub string, from int) int {
+	for from <= len(s)-len(sub) {
 		i := strings.Index(s[from:], sub)
 		if i < 0 {
 			return -1
@@ -168,6 +205,7 @@ func rebuildTypedError(e error) (safe, raw, safeRaw string, ok bool) {
 	case *net.AddrError:
 		c := *v
 		c.Addr = SafeAddrLabel(v.Addr)
+		c.Err = scrubCarriedErr(v.Err, nil)
 		return c.Error(), v.Addr, c.Addr, true
 	case *net.ParseError:
 		c := *v
@@ -179,9 +217,27 @@ func rebuildTypedError(e error) (safe, raw, safeRaw string, ok bool) {
 		if c.Server != "" {
 			c.Server = SafeAddrLabel(v.Server)
 		}
+		c.Err = scrubCarriedErr(v.Err, v.UnwrapErr)
 		return c.Error(), v.Name, c.Name, true
 	}
 	return "", "", "", false
+}
+
+// scrubCarriedErr scrubs the message text a net error carries in its Err
+// field, which ends up inside that error's protected rebuilt text. Where it
+// repeats the wrapped error's message, that part is rendered by ScrubError
+// and the rest by ScrubText.
+func scrubCarriedErr(text string, inner error) string {
+	if inner != nil {
+		if raw := inner.Error(); raw != "" && strings.Contains(text, raw) {
+			parts := strings.Split(text, raw)
+			for i := range parts {
+				parts[i] = ScrubText(parts[i])
+			}
+			return strings.Join(parts, ScrubError(inner))
+		}
+	}
+	return ScrubText(text)
 }
 
 // walkErrorTree visits err and, while visit returns true, every error it
@@ -335,6 +391,12 @@ func isSafePath(p string) bool {
 		}
 	}
 	return true
+}
+
+// hasSecretStem reports whether name is itself secret-named (password,
+// token, api_key, ...), as when a credential is typed as a URL user name.
+func hasSecretStem(name string) bool {
+	return scrubSecretKeyNameRe.MatchString(name)
 }
 
 // looksLikeToken flags the shapes of generated keys and tokens: a known
@@ -564,8 +626,10 @@ func peelURLSuffix(token string) (inner, trail string) {
 }
 
 // scrubURLRest scrubs the text after "scheme://" of one URL: userinfo
-// (before the authority's last '@') becomes "user:REDACTED@" or "REDACTED@",
-// a host[:port] list is kept only when plain, a path is kept only when plain
+// (before the authority's last '@') becomes "user:REDACTED@" when it holds a
+// non-empty password and an empty or plain user name that is not
+// token-shaped or secret-named, else "REDACTED@" (an API key typed as the
+// user, or Basic auth with an empty password), a host[:port] list is kept only when plain, a path is kept only when plain
 // (else "/REDACTED" and nothing after it), and any query or fragment is
 // reduced to "?REDACTED" / "#REDACTED". An authority that cannot be told apart
 // from a password (see splitURLAuthority) becomes a fixed marker.
@@ -577,8 +641,9 @@ func scrubURLRest(rest string) string {
 	var b strings.Builder
 	firstDelim := len(rest) - len(tail)
 	if at := strings.LastIndexByte(rest[:firstDelim], '@'); at >= 0 {
-		name, _, hasPassword := strings.Cut(rest[:at], ":")
-		if hasPassword && (name == "" || safeUserRe.MatchString(name)) {
+		name, pass, hasPassword := strings.Cut(rest[:at], ":")
+		if hasPassword && pass != "" && (name == "" || safeUserRe.MatchString(name) && !looksLikeToken(name) &&
+			!jwtLikeRe.MatchString(name) && !hasSecretStem(name)) {
 			b.WriteString(name + ":" + redacted + "@")
 		} else {
 			b.WriteString(redacted + "@")

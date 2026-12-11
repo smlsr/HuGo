@@ -21,7 +21,10 @@ type quoteToken struct {
 }
 
 var (
-	scrubAssignKeyRe  = regexp.MustCompile(`(?i)((?:\\)*["']|)\b(` + scrubSecretKey + `)((?:\\)*["']|)(\s*[:=]\s*)`)
+	scrubAssignKeyRe = regexp.MustCompile(`(?i)((?:\\)*["']|)\b(` + scrubSecretKey + `)((?:\\)*["']|)([ \t]*[:=][ \t]*)`)
+	// scrubKeyStartRe matches text that starts another secret assignment or
+	// secret flag, which a spaced empty value must not swallow.
+	scrubKeyStartRe   = regexp.MustCompile(`(?i)^(?:--` + scrubSecretKey + `(?:[= \t]|$)|(?:\\)*["']?` + scrubSecretKey + `(?:\\)*["']?[ \t]*[:=])`)
 	scrubFlagNameRe   = regexp.MustCompile(`(?i)(--` + scrubSecretKey + `)[ \t]+`)
 	scrubGSMPrefixRe  = regexp.MustCompile(`(?i)\bgsm:`)
 	scrubFSOpPrefixRe = regexp.MustCompile(`\b(?:open|stat|lstat) `)
@@ -137,7 +140,8 @@ func enclosingClose(s string, from, depth, limit int) int {
 
 // valueBound returns where a value starting at v, found by a match starting
 // at at, must end: the closing quote of the double-quoted string enclosing
-// at, or the end of v's line.
+// at, or the end of v's line. A quote at v that would close that string
+// means the earlier quote was unmatched and nothing encloses v.
 func valueBound(s string, at, v int) int {
 	lineEnd := len(s)
 	if i := strings.IndexByte(s[v:], '\n'); i >= 0 {
@@ -145,7 +149,9 @@ func valueBound(s string, at, v int) int {
 	}
 	lineStart := strings.LastIndexByte(s[:at], '\n') + 1
 	if d, ok := enclosingString(s, lineStart, at); ok {
-		return enclosingClose(s, v, d, lineEnd)
+		if closeAt := enclosingClose(s, v, d, lineEnd); closeAt > v {
+			return closeAt
+		}
 	}
 	return lineEnd
 }
@@ -263,6 +269,13 @@ func scrubAssignments(s string) string {
 		bound := valueBound(s, at, v)
 		if v >= bound {
 			from = loc[1]
+			continue
+		}
+		// "password= api_token=x": a spaced empty value followed by another
+		// secret key or flag leaves that key for the next match. Unspaced
+		// ("password=api_token==") the text is the value.
+		if strings.ContainsAny(sep[len(sep)-1:], " \t") && scrubKeyStartRe.MatchString(s[v:bound]) {
+			from = v
 			continue
 		}
 		lineStart := loc[0] == 0 || strings.LastIndexByte(s[:loc[0]], '\n') == len(strings.TrimRight(s[:loc[0]], " \t"))-1
