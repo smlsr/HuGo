@@ -422,8 +422,9 @@ func (a *ScriptedApprovals) Await(ctx context.Context, req ApprovalRequest) (App
 			}
 		}
 	} else if existing, exists := a.pending[req.ID]; exists {
+		answered := existing.answered
 		a.mu.Unlock()
-		if existing.answered {
+		if answered {
 			return ApprovalAnswer{}, fmt.Errorf("%w: %s", ErrApprovalAlreadyAnswered, req.ID)
 		}
 		return ApprovalAnswer{}, fmt.Errorf("%w: %s", ErrApprovalDuplicateID, req.ID)

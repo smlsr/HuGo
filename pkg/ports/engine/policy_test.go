@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -298,6 +300,80 @@ func TestActionKindsApprovalKindsAndEngineErrors(t *testing.T) {
 	} {
 		if sentinel == nil || sentinel.Error() == "" {
 			t.Errorf("engine sentinel error must be non-nil and non-empty")
+		}
+	}
+}
+
+func TestScriptedApprovalsConcurrentAnswerAndDuplicateAwait(t *testing.T) {
+	ctx := context.Background()
+	sa := ports.NewScriptedApprovals()
+
+	for i := 0; i < 64; i++ {
+		id := fmt.Sprintf("race-card-%d", i)
+		parked := make(chan struct{})
+		origDone := make(chan error, 1)
+		go func() {
+			close(parked)
+			ans, err := sa.Await(ctx, ports.ApprovalRequest{ID: id})
+			if err != nil {
+				origDone <- err
+				return
+			}
+			if !ans.Allowed || ans.ApprovalID != id {
+				origDone <- fmt.Errorf("unexpected answer %+v", ans)
+				return
+			}
+			origDone <- nil
+		}()
+		<-parked
+
+		// Wait until the approval is parked so Answer and duplicate Await race directly.
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			found := false
+			for _, pid := range sa.PendingIDs() {
+				if pid == id {
+					found = true
+					break
+				}
+			}
+			if found {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("iter %d: timed out waiting for %s to park", i, id)
+			}
+			time.Sleep(time.Millisecond)
+		}
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(3)
+
+		go func() {
+			defer wg.Done()
+			<-start
+			if err := sa.Answer(ctx, id, ports.ApprovalAnswer{Kind: ports.ApprovalAllowOnce}); err != nil {
+				t.Errorf("iter %d: Answer(%s) err = %v", i, id, err)
+			}
+		}()
+
+		for j := 0; j < 2; j++ {
+			go func() {
+				defer wg.Done()
+				<-start
+				_, err := sa.Await(ctx, ports.ApprovalRequest{ID: id})
+				if !errors.Is(err, ports.ErrApprovalDuplicateID) && !errors.Is(err, ports.ErrApprovalAlreadyAnswered) {
+					t.Errorf("iter %d: duplicate Await(%s) err = %v, want ErrApprovalDuplicateID or ErrApprovalAlreadyAnswered", i, id, err)
+				}
+			}()
+		}
+
+		close(start)
+		wg.Wait()
+
+		if err := <-origDone; err != nil {
+			t.Fatalf("iter %d: original Await(%s) failed: %v", i, id, err)
 		}
 	}
 }
