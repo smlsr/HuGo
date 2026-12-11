@@ -19,3 +19,5 @@
 ## §2 RESULT.json (every ticket PR)
 
 `{ "ticket", "version", "tests": {"command","passed"}, "verify": {"steps","evidence"}, "spec_updates": [], "docs_updates": [], "api_updates": [], "seed_updates": [], "follow_ups": [] }`
+
+Root `/RESULT.json` is gitignored (D-004) so parallel ticket PRs never conflict on `main` or escape their lock folders: write `RESULT.json` locally in the worker checkout and include its contents in the PR description.

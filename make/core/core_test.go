@@ -49,6 +49,22 @@ func TestAC1_MakeHelpListsCoreTargets(t *testing.T) {
 	}
 }
 
+func envWithout(env []string, drop ...string) []string {
+	blocked := make(map[string]struct{}, len(drop))
+	for _, k := range drop {
+		blocked[k] = struct{}{}
+	}
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		key, _, _ := strings.Cut(kv, "=")
+		if _, skip := blocked[key]; skip {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
 func TestAC2_MakeLintFailsOnOldGo(t *testing.T) {
 	root := repoRoot(t)
 
@@ -63,6 +79,8 @@ func TestAC2_MakeLintFailsOnOldGo(t *testing.T) {
 		{name: "go1.26rc1", version: "go version go1.26rc1 linux/amd64"},
 	}
 
+	baseEnv := envWithout(os.Environ(), "GO", "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "PATH")
+
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			binDir := t.TempDir()
@@ -74,7 +92,7 @@ func TestAC2_MakeLintFailsOnOldGo(t *testing.T) {
 
 			cmd := exec.Command("make", "--no-print-directory", "lint")
 			cmd.Dir = root
-			cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			cmd.Env = append(append([]string(nil), baseEnv...), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 			start := time.Now()
 			out, err := cmd.CombinedOutput()
@@ -184,9 +202,13 @@ func TestAC3_MakeLintAndGoBuildCleanCheckout(t *testing.T) {
 		t.Fatalf("make lint failed: %v\n%s", err, out)
 	}
 
-	buildCmd := exec.Command("go", "build", "./...")
+	goBin := os.Getenv("GO")
+	if goBin == "" {
+		goBin = "go"
+	}
+	buildCmd := exec.Command(goBin, "build", "./...")
 	buildCmd.Dir = root
 	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build ./... failed: %v\n%s", err, out)
+		t.Fatalf("%s build ./... failed: %v\n%s", goBin, err, out)
 	}
 }

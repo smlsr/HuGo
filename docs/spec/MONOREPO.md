@@ -58,4 +58,4 @@ Append-only shared files: `cmd/*/wire.go`, `seed/manifests/000-index.yaml`, `con
 
 ## Branch rules
 
-Branch `t/<TEMP_ID>-<slug>`; PR title `[<TEMP_ID>] <summary>`; trailer `Ticket: <TEMP_ID>`; squash merge through the merge queue; no direct pushes to main.
+Branch `t/<TEMP_ID>-<slug>`; PR title `[<TEMP_ID>] <summary>`; trailer `Ticket: <TEMP_ID>`; squash merge through the merge queue; no direct pushes to main. Root `/RESULT.json` is gitignored (D-004) — workers write it locally and attach its JSON in the PR body rather than committing it.

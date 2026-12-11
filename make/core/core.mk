@@ -55,7 +55,7 @@ ifeq ($(wildcard make/verify/testplan.mk),)
 .PHONY: test
 test: check-go ## Run Go unit tests
 	@if [ -n "$$(find . $(GO_FIND_PRUNE) -o -type f -name '*.go' -print)" ]; then \
-		$(GO) test ./...; \
+		GO="$(GO)" $(GO) test ./...; \
 	fi
 endif
 
