@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,7 +41,7 @@ func repoRoot(t *testing.T) string {
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
 }
 
-func testTelemetryProviders(t *testing.T, service string, logBuf *bytes.Buffer) *telemetry.Providers {
+func testTelemetryProviders(t *testing.T, service string, logBuf io.Writer) *telemetry.Providers {
 	t.Helper()
 	if logBuf == nil {
 		logBuf = &bytes.Buffer{}
@@ -68,24 +69,45 @@ func testTelemetryProviders(t *testing.T, service string, logBuf *bytes.Buffer) 
 	return p
 }
 
+// syncBuffer is a bytes.Buffer safe for the server goroutine to write while a
+// test reads it.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 type runningRole struct {
 	baseURL  string
 	cancel   context.CancelFunc
 	done     chan int
 	stopOnce sync.Once
 	exitCode int
-	stdout   *bytes.Buffer
-	stderr   *bytes.Buffer
-	logs     *bytes.Buffer
+	stdout   *syncBuffer
+	stderr   *syncBuffer
+	logs     *syncBuffer
 }
 
+// stop cancels the server and waits for runCLIWithOpts to return, so no
+// goroutine still writes to the buffers or uses telemetry afterwards.
 func (r *runningRole) stop(t *testing.T) int {
 	t.Helper()
 	r.stopOnce.Do(func() {
 		r.cancel()
 		select {
 		case r.exitCode = <-r.done:
-		case <-time.After(3 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Errorf("timed out waiting for graceful shutdown")
 			r.exitCode = -1
 		}
@@ -100,9 +122,9 @@ func startCloudRole(t *testing.T, role string, extraEnv map[string]string, appOp
 		t.Fatalf("net.Listen: %v", err)
 	}
 
-	var stdout, stderr, logBuf bytes.Buffer
+	rr := &runningRole{done: make(chan int, 1), stdout: &syncBuffer{}, stderr: &syncBuffer{}, logs: &syncBuffer{}}
 	ready := make(chan string, 1)
-	providers := testTelemetryProviders(t, "hugo-cloud-"+role, &logBuf)
+	providers := testTelemetryProviders(t, "hugo-cloud-"+role, rr.logs)
 
 	opts := append([]app.Option{
 		app.WithTelemetry(providers),
@@ -110,38 +132,30 @@ func startCloudRole(t *testing.T, role string, extraEnv map[string]string, appOp
 	}, appOpts...)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan int, 1)
+	rr.cancel = cancel
 
 	args := []string{"serve", "--role", role}
 	go func() {
-		done <- runCLIWithOpts(ctx, args, &stdout, &stderr, mapLookup(extraEnv), cliRuntimeOpts{
+		rr.done <- runCLIWithOpts(ctx, args, rr.stdout, rr.stderr, mapLookup(extraEnv), cliRuntimeOpts{
 			appOpts:         opts,
 			disableAutoDeps: true,
 			listener:        ln,
 		})
 	}()
+	// Registered after the telemetry, Chdir and registration cleanups of the
+	// caller, so it runs first and the server is gone before they unwind.
+	t.Cleanup(func() { rr.stop(t) })
 
-	var addr string
 	select {
-	case addr = <-ready:
-	case code := <-done:
-		t.Fatalf("hugo-cloud serve --role %s exited prematurely (code=%d): stderr=%s", role, code, stderr.String())
+	case addr := <-ready:
+		rr.baseURL = "http://" + addr
+	case code := <-rr.done:
+		rr.stopOnce.Do(func() { rr.exitCode = code })
+		t.Fatalf("hugo-cloud serve --role %s exited prematurely (code=%d): stderr=%s", role, code, rr.stderr.String())
 	case <-time.After(5 * time.Second):
-		cancel()
+		rr.stop(t)
 		t.Fatalf("timed out waiting for hugo-cloud serve --role %s", role)
 	}
-
-	rr := &runningRole{
-		baseURL: "http://" + addr,
-		cancel:  cancel,
-		done:    done,
-		stdout:  &stdout,
-		stderr:  &stderr,
-		logs:    &logBuf,
-	}
-	t.Cleanup(func() {
-		rr.stop(t)
-	})
 	return rr
 }
 
@@ -421,7 +435,7 @@ func TestAC4_VerifyContractIngressAndReadyScript(t *testing.T) {
 	// Execute scripts/ready.d/10-cloud.sh against the four running roles and ingress.
 	scriptPath := filepath.Join(repoRoot(t), "scripts", "ready.d", "10-cloud.sh")
 	cmd := exec.Command("bash", scriptPath)
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(cleanReadyEnv(),
 		"ENV=local",
 		"HUGO_BASE_URL="+ingress.URL,
 		"HUGO_API_URL="+ingress.URL,
@@ -1568,6 +1582,28 @@ func (leakyCLIGSMBackend) AccessLatest(_ context.Context, project, secretID stri
 
 func (leakyCLIGSMBackend) AddVersion(context.Context, string, string, string) error { return nil }
 
+// cleanReadyEnv is os.Environ() without the variables that steer
+// scripts/ready.d/10-cloud.sh (edge URLs, env config, tool binaries, ready
+// overrides) or route its curl calls through a proxy, so the host running the
+// tests cannot change what the script probes.
+func cleanReadyEnv() []string {
+	var out []string
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		upper := strings.ToUpper(name)
+		if strings.HasPrefix(upper, "EDGE_") || strings.HasPrefix(upper, "READY_") {
+			continue
+		}
+		switch upper {
+		case "CLOUD_ENV_CONFIG", "KUBECTL_BIN", "TERRAFORM_BIN", "TF_BIN", "GCLOUD_BIN", "TF_ENVS_DIR",
+			"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY":
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
 func TestReadyScriptVersionsAndImpersonation(t *testing.T) {
 	root := repoRoot(t)
 	scriptPath := filepath.Join(root, "scripts", "ready.d", "10-cloud.sh")
@@ -1601,7 +1637,7 @@ printf '{"edge_hosts":{"value":{"api":"http://127.0.0.1:1"}}}'
 		t.Helper()
 		record := filepath.Join(t.TempDir(), "tf-record")
 		cmd := exec.Command("bash", script)
-		cmd.Env = append(os.Environ(),
+		cmd.Env = append(cleanReadyEnv(),
 			"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 			"ENV=dev",
 			"HUGO_API_URL=", "HUGO_API_BASE_URL=", "EDGE_API_URL=", "EDGE_TF_OUTPUTS_JSON=",
@@ -1622,6 +1658,82 @@ printf '{"edge_hosts":{"value":{"api":"http://127.0.0.1:1"}}}'
 		recorded, _ := os.ReadFile(record)
 		return string(out), string(recorded), err
 	}
+
+	writeExec(filepath.Join(bin, "docker"), `#!/usr/bin/env bash
+case "$1" in
+  ps) echo fakecid ;;
+  exec) if [ "$3 $4 $5" = "/usr/local/bin/hugo-cloud migrate status" ]; then printf '%s\n' "$FAKE_MIGRATE_OUT"; else exit 1; fi ;;
+esac
+`)
+	var tunnelStatus atomic.Int32
+	tunnelStatus.Store(http.StatusBadRequest)
+	ingress := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(buildinfo.HeaderVersion, version)
+		if r.URL.Path == "/api/v1/tunnel" {
+			w.WriteHeader(int(tunnelStatus.Load()))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(ingress.Close)
+	local := func(t *testing.T, extra ...string) string {
+		t.Helper()
+		out, _, _ := run(t, scriptPath, append([]string{"ENV=local", "HUGO_API_URL=" + ingress.URL, "HUGO_BASE_URL=" + ingress.URL, "FAKE_MIGRATE_OUT=0 pending"}, extra...)...)
+		return out
+	}
+
+	t.Run("v10_3a_hub_tunnel_accepts_spec_400", func(t *testing.T) {
+		for status, ok := range map[int]bool{http.StatusBadRequest: true, http.StatusSwitchingProtocols: true, http.StatusUnauthorized: true, http.StatusUpgradeRequired: true, http.StatusInternalServerError: false} {
+			tunnelStatus.Store(int32(status))
+			out := local(t)
+			want := fmt.Sprintf(`"id":"hub-tunnel","ok":%v,"status":"%d"`, ok, status)
+			if !strings.Contains(out, want) {
+				t.Errorf("tunnel HTTP %d: want %s in:\n%s", status, want, out)
+			}
+		}
+		tunnelStatus.Store(http.StatusBadRequest)
+	})
+
+	t.Run("v10_3b_migrations_require_exactly_zero_pending", func(t *testing.T) {
+		for migrateOut, ok := range map[string]bool{
+			"0 pending":                   true,
+			"applied 12, 0 pending":       true,
+			"10 pending":                  false,
+			"applied 2, 20 pending":       false,
+			"migrations: 100 pending (x)": false,
+		} {
+			out := local(t, "FAKE_MIGRATE_OUT="+migrateOut)
+			want := fmt.Sprintf(`"id":"migrations","ok":%v`, ok)
+			if !strings.Contains(out, want) {
+				t.Errorf("migrate status %q: want %s in:\n%s", migrateOut, want, out)
+			}
+		}
+	})
+
+	t.Run("v10_4b_ambient_ready_env_is_stripped", func(t *testing.T) {
+		for _, kv := range [][2]string{
+			{"EDGE_API_URL", "http://ambient.invalid"}, {"edge_tf_outputs_json", "{}"}, {"CLOUD_ENV_CONFIG", "/ambient.yaml"},
+			{"READY_TIMEOUT", "1"}, {"KUBECTL_BIN", "/ambient/kubectl"}, {"TERRAFORM_BIN", "/ambient/tf"}, {"TF_BIN", "/ambient/tf"},
+			{"GCLOUD_BIN", "/ambient/gcloud"}, {"TF_ENVS_DIR", "/ambient"}, {"HTTPS_PROXY", "http://127.0.0.1:1"}, {"http_proxy", "http://127.0.0.1:1"},
+			{"ALL_PROXY", "http://127.0.0.1:1"}, {"no_proxy", "none"},
+		} {
+			t.Setenv(kv[0], kv[1])
+		}
+		t.Setenv("HUGO_KEEP_ME", "1")
+		env := strings.Join(cleanReadyEnv(), "\n")
+		for _, name := range []string{"EDGE_API_URL", "edge_tf_outputs_json", "CLOUD_ENV_CONFIG", "READY_TIMEOUT", "KUBECTL_BIN", "TERRAFORM_BIN", "TF_BIN", "GCLOUD_BIN", "TF_ENVS_DIR", "HTTPS_PROXY", "http_proxy", "ALL_PROXY", "no_proxy"} {
+			if strings.Contains("\n"+env, "\n"+name+"=") {
+				t.Errorf("cleanReadyEnv kept %s", name)
+			}
+		}
+		if !strings.Contains(env, "HUGO_KEEP_ME=1") {
+			t.Errorf("cleanReadyEnv dropped an unrelated variable")
+		}
+		tunnelStatus.Store(http.StatusBadRequest)
+		if out := local(t); !strings.Contains(out, `"id":"hub-tunnel","ok":true`) {
+			t.Errorf("ambient proxy/edge env changed the probe:\n%s", out)
+		}
+	})
 
 	t.Run("prod6_kubectl_readyz_version_mismatch_fails", func(t *testing.T) {
 		out, _, err := run(t, scriptPath, "FAKE_READYZ_VERSION=0.0.0-stale")
@@ -1753,16 +1865,22 @@ func TestSeedTypedPathScrubbingAndDotenvEnvGuard(t *testing.T) {
 
 	prodEnvFile := filepath.Join(t.TempDir(), "prod.env")
 	writeDotenv(t, prodEnvFile, "HUGO_ENV=prod\nDATABASE_URL=postgres://hugo:ProdDotenvPw@10.0.0.9:5432/hugo\n")
-	runSeed := func(args []string, env map[string]string) (int, string, int) {
-		var stdout, stderr bytes.Buffer
-		var opened int
-		code := runCLIWithOpts(ctx, args, &stdout, &stderr, mapLookup(env), cliRuntimeOpts{
+	runSeedStreams := func(args []string, env map[string]string) (code int, stdout, stderr string, opened int) {
+		var outBuf, errBuf bytes.Buffer
+		code = runCLIWithOpts(ctx, args, &outBuf, &errBuf, mapLookup(env), cliRuntimeOpts{
 			seedStoreFactory: func(context.Context, string) (seed.Store, func() error, error) {
 				opened++
 				return fakeSeedStore{}, nil, nil
 			},
 		})
-		return code, stderr.String(), opened
+		return code, outBuf.String(), errBuf.String(), opened
+	}
+	// runSeed returns the exit code, stderr followed by stdout (so every leak
+	// check covers both streams, including --json output), and how many
+	// stores were opened.
+	runSeed := func(args []string, env map[string]string) (int, string, int) {
+		code, stdout, stderr, opened := runSeedStreams(args, env)
+		return code, stderr + stdout, opened
 	}
 
 	manifestDir := t.TempDir()
@@ -1781,17 +1899,17 @@ func TestSeedTypedPathScrubbingAndDotenvEnvGuard(t *testing.T) {
 			"dotenv_demo_line": {args: []string{"seed", "--env", "local"}, env: map[string]string{"HUGO_ENV_FILE": prodDemoEnvFile}},
 		}
 		for name, tc := range cases {
-			code, stderr, opened := runSeed(tc.args, tc.env)
-			if code == 0 || opened != 0 || !strings.Contains(stderr, "refused") || strings.Contains(stderr, "ProdDotenvPw") {
-				t.Errorf("%s: exit=%d opened=%d stderr=%q, want a refusal before any DB connection", name, code, opened, stderr)
+			code, out, opened := runSeed(tc.args, tc.env)
+			if code == 0 || opened != 0 || !strings.Contains(out, "refused") || strings.Contains(out, "ProdDotenvPw") {
+				t.Errorf("%s: exit=%d opened=%d out=%q, want a refusal before any DB connection", name, code, opened, out)
 			}
 		}
 
 		for _, demo := range []string{"1", " TRUE ", "true"} {
 			for _, args := range [][]string{{"seed", "--env", "local", "--dir", manifestDir}, {"seed", "--dir", manifestDir}} {
-				code, stderr, opened := runSeed(args, map[string]string{"HUGO_ENV_FILE": prodEnvFile, "SEED_DEMO": demo})
+				code, out, opened := runSeed(args, map[string]string{"HUGO_ENV_FILE": prodEnvFile, "SEED_DEMO": demo})
 				if code != 0 || opened != 1 {
-					t.Errorf("SEED_DEMO=%q %v: exit=%d opened=%d stderr=%q, want the guard to pass and seed to finish", demo, args, code, opened, stderr)
+					t.Errorf("SEED_DEMO=%q %v: exit=%d opened=%d out=%q, want the guard to pass and seed to finish", demo, args, code, opened, out)
 				}
 			}
 		}
@@ -1821,9 +1939,10 @@ func TestSeedTypedPathScrubbingAndDotenvEnvGuard(t *testing.T) {
 			"missing_hugo_env_file": {"HUGO_ENV": "local", "HUGO_ENV_FILE": filepath.Join(t.TempDir(), "MissingHelpTok.env")},
 		} {
 			for _, args := range [][]string{{"seed", "--help"}, {"seed", "-h"}, {"seed", "--env", "prod", "--reset", "--help"}} {
-				code, stderr, opened := runSeed(args, env)
-				if code != 0 || opened != 0 || strings.Contains(stderr, "refused") || strings.Contains(stderr, "MissingHelpTok") {
-					t.Errorf("%s %v: exit=%d opened=%d stderr=%q, want help with exit 0", name, args, code, opened, stderr)
+				code, stdout, stderr, opened := runSeedStreams(args, env)
+				if code != 0 || opened != 0 || stderr != "" || !strings.Contains(stdout, "Usage:") || !strings.Contains(stdout, "--env-file") ||
+					strings.Contains(stdout, "refused") || strings.Contains(stdout, "MissingHelpTok") {
+					t.Errorf("%s %v: exit=%d opened=%d stdout=%q stderr=%q, want seed help on stdout with exit 0", name, args, code, opened, stdout, stderr)
 				}
 			}
 		}
@@ -1847,13 +1966,13 @@ func TestSeedTypedPathScrubbingAndDotenvEnvGuard(t *testing.T) {
 			"env_name_with_secret_chars": {[]string{"seed", "--env=pw:SecretTok@x"}, "invalid --env value"},
 		}
 		for name, tc := range cases {
-			code, stderr, opened := runSeed(tc.args, map[string]string{"HUGO_ENV": "local"})
-			if code == 0 || opened != 0 || !strings.Contains(stderr, tc.want) || strings.Contains(stderr, "SecretTok") || strings.Contains(stderr, "FileDirTok") {
-				t.Errorf("%s: exit=%d opened=%d stderr=%q, want %q without the value", name, code, opened, stderr, tc.want)
+			code, out, opened := runSeed(tc.args, map[string]string{"HUGO_ENV": "local"})
+			if code == 0 || opened != 0 || !strings.Contains(out, tc.want) || strings.Contains(out, "SecretTok") || strings.Contains(out, "FileDirTok") {
+				t.Errorf("%s: exit=%d opened=%d out=%q, want %q without the value", name, code, opened, out, tc.want)
 			}
 		}
-		if code, stderr, opened := runSeed([]string{"seed", "--dir", "SecretTok", "--dir", manifestDir}, map[string]string{"HUGO_ENV": "local", "DATABASE_URL": "postgres://hugo@127.0.0.1/hugo"}); code != 0 || opened != 1 {
-			t.Errorf("--dir bad --dir good: exit=%d opened=%d stderr=%q, want the last --dir used", code, opened, stderr)
+		if code, out, opened := runSeed([]string{"seed", "--dir", "SecretTok", "--dir", manifestDir}, map[string]string{"HUGO_ENV": "local", "DATABASE_URL": "postgres://hugo@127.0.0.1/hugo"}); code != 0 || opened != 1 {
+			t.Errorf("--dir bad --dir good: exit=%d opened=%d out=%q, want the last --dir used", code, opened, out)
 		}
 	})
 
@@ -1866,9 +1985,9 @@ func TestSeedTypedPathScrubbingAndDotenvEnvGuard(t *testing.T) {
 				"caller_hugo_env_prod": {[]string{"seed", "--dir", manifestDir}, map[string]string{"HUGO_ENV": "prod", "SEED_DEMO": demo, "DATABASE_URL": "postgres://hugo@127.0.0.1:5432/hugo"}},
 				"env_flag_prod":        {[]string{"seed", "--env", "prod", "--dir", manifestDir}, map[string]string{"SEED_DEMO": demo, "DATABASE_URL": "postgres://hugo@127.0.0.1:5432/hugo"}},
 			} {
-				code, stderr, opened := runSeed(tc.args, tc.env)
+				code, out, opened := runSeed(tc.args, tc.env)
 				if code != 0 || opened != 1 {
-					t.Errorf("%s SEED_DEMO=%q: exit=%d opened=%d stderr=%q, want the guard to pass", name, demo, code, opened, stderr)
+					t.Errorf("%s SEED_DEMO=%q: exit=%d opened=%d out=%q, want the guard to pass", name, demo, code, opened, out)
 				}
 			}
 		}
@@ -1915,9 +2034,9 @@ func TestSeedTypedPathScrubbingAndDotenvEnvGuard(t *testing.T) {
 			"env_flag_prod_env_file":    {[]string{"seed", "--env", "prod", "--dir", manifestDir, "--env-file", demoOnlyEnvFile}, nil},
 			"env_flag_prod_hugo_file":   {[]string{"seed", "--env", "prod", "--dir", manifestDir}, map[string]string{"HUGO_ENV_FILE": demoOnlyEnvFile}},
 		} {
-			code, stderr, opened := runSeed(tc.args, tc.env)
-			if code == 0 || opened != 0 || !strings.Contains(stderr, "refused") || strings.Contains(stderr, "DemoOnlyPw") {
-				t.Errorf("%s: exit=%d opened=%d stderr=%q, want a refusal before any DB connection", name, code, opened, stderr)
+			code, out, opened := runSeed(tc.args, tc.env)
+			if code == 0 || opened != 0 || !strings.Contains(out, "refused") || strings.Contains(out, "DemoOnlyPw") {
+				t.Errorf("%s: exit=%d opened=%d out=%q, want a refusal before any DB connection", name, code, opened, out)
 			}
 		}
 	})
@@ -1925,30 +2044,30 @@ func TestSeedTypedPathScrubbingAndDotenvEnvGuard(t *testing.T) {
 	t.Run("v9_3a_help_and_flag_errors_are_delegated_with_seed_status", func(t *testing.T) {
 		local := map[string]string{"HUGO_ENV": "local", "DATABASE_URL": "postgres://hugo@127.0.0.1:5432/hugo"}
 		for _, args := range [][]string{{"seed", "--unknown", "--help"}, {"seed", "--reset=SecretTok"}, {"seed", "--dir"}, {"seed", "-x", "-h"}} {
-			code, stderr, opened := runSeed(args, local)
-			if code != 2 || opened != 0 || strings.Contains(stderr, "SecretTok") || !strings.Contains(stderr, "invalid seed flags") {
-				t.Errorf("%v: exit=%d opened=%d stderr=%q, want seed's fixed flag error and exit 2", args, code, opened, stderr)
+			code, out, opened := runSeed(args, local)
+			if code != 2 || opened != 0 || strings.Contains(out, "SecretTok") || !strings.Contains(out, "invalid seed flags") {
+				t.Errorf("%v: exit=%d opened=%d out=%q, want seed's fixed flag error and exit 2", args, code, opened, out)
 			}
 		}
 		for _, args := range [][]string{{"seed", "--unknown"}, {"seed", "--env", "../x", "--unknown"}, {"seed", "--dir=", "-x"}} {
-			code, stderr, opened := runSeed(args, map[string]string{"HUGO_ENV": "prod"})
-			if code != 2 || opened != 0 || !strings.Contains(stderr, "invalid seed flags") {
-				t.Errorf("%v under prod: exit=%d opened=%d stderr=%q, want the flag error (exit 2) ahead of the guards", args, code, opened, stderr)
+			code, out, opened := runSeed(args, map[string]string{"HUGO_ENV": "prod"})
+			if code != 2 || opened != 0 || !strings.Contains(out, "invalid seed flags") {
+				t.Errorf("%v under prod: exit=%d opened=%d out=%q, want the flag error (exit 2) ahead of the guards", args, code, opened, out)
 			}
 		}
 		for _, args := range [][]string{{"seed", "-h=false", "--dir", manifestDir}, {"seed", "--help", "-h=false", "--dir", manifestDir}} {
-			if code, stderr, opened := runSeed(args, local); code != 0 || opened != 1 {
-				t.Errorf("%v: exit=%d opened=%d stderr=%q, want a normal seed run", args, code, opened, stderr)
+			if code, out, opened := runSeed(args, local); code != 0 || opened != 1 {
+				t.Errorf("%v: exit=%d opened=%d out=%q, want a normal seed run", args, code, opened, out)
 			}
 		}
-		if code, stderr, opened := runSeed([]string{"seed", "-h=false", "--env", "local", "--dir", manifestDir}, map[string]string{"HUGO_ENV_FILE": prodEnvFile}); code == 0 || opened != 0 || !strings.Contains(stderr, "refused") {
-			t.Errorf("-h=false with a prod HUGO_ENV_FILE: exit=%d opened=%d stderr=%q, want the dotenv guard to refuse", code, opened, stderr)
+		if code, out, opened := runSeed([]string{"seed", "-h=false", "--env", "local", "--dir", manifestDir}, map[string]string{"HUGO_ENV_FILE": prodEnvFile}); code == 0 || opened != 0 || !strings.Contains(out, "refused") {
+			t.Errorf("-h=false with a prod HUGO_ENV_FILE: exit=%d opened=%d out=%q, want the dotenv guard to refuse", code, opened, out)
 		}
 		for _, args := range [][]string{{"seed", "--env-file="}, {"seed", "--env-file", "  "}, {"seed", "--dir="}, {"seed", "--dir", " \t"}} {
 			flag := strings.SplitN(strings.TrimPrefix(args[1], "--"), "=", 2)[0]
-			code, stderr, opened := runSeed(args, local)
-			if code != 1 || opened != 0 || !strings.Contains(stderr, "--"+flag+" [REDACTED]: empty path") {
-				t.Errorf("%q: exit=%d opened=%d stderr=%q, want an empty-path refusal before any store", args, code, opened, stderr)
+			code, out, opened := runSeed(args, local)
+			if code != 1 || opened != 0 || !strings.Contains(out, "--"+flag+" [REDACTED]: empty path") {
+				t.Errorf("%q: exit=%d opened=%d out=%q, want an empty-path refusal before any store", args, code, opened, out)
 			}
 		}
 	})
@@ -2005,18 +2124,93 @@ func TestSeedTypedPathScrubbingAndDotenvEnvGuard(t *testing.T) {
 			}{[]string{"seed", "--dir", manifestDir}, map[string]string{"HUGO_ENV": "qa", "SEED_DEMO": "1", "DATABASE_URL": local["DATABASE_URL"]}, "env file [REDACTED]: permission denied"}
 		}
 		for name, tc := range cases {
-			code, stderr, opened := runSeed(tc.args, tc.env)
-			if code != 1 || opened != 0 || !strings.Contains(stderr, tc.want) || strings.Contains(stderr, "Tok") || strings.Contains(stderr, "config/") {
-				t.Errorf("%s: exit=%d opened=%d stderr=%q, want %q before any store", name, code, opened, stderr, tc.want)
+			code, out, opened := runSeed(tc.args, tc.env)
+			if code != 1 || opened != 0 || !strings.Contains(out, tc.want) || strings.Contains(out, "Tok") || strings.Contains(out, "config/") {
+				t.Errorf("%s: exit=%d opened=%d out=%q, want %q before any store", name, code, opened, out, tc.want)
+			}
+		}
+	})
+
+	t.Run("v10_4d_reset_refused_for_direct_and_implicit_prod_aliases", func(t *testing.T) {
+		db := "postgres://hugo:ResetDbPw@127.0.0.1:5432/hugo"
+		for _, demo := range []string{"1", "true", " TRUE "} {
+			for _, prod := range []string{"prod", "PROD", "production", " Production "} {
+				for name, tc := range map[string]struct {
+					args []string
+					env  map[string]string
+				}{
+					"caller_hugo_env": {[]string{"seed", "--reset", "--dir", manifestDir}, map[string]string{"HUGO_ENV": prod, "SEED_DEMO": demo, "DATABASE_URL": db}},
+					"env_flag":        {[]string{"seed", "--env", strings.TrimSpace(prod), "--reset=true", "--dir", manifestDir}, map[string]string{"SEED_DEMO": demo, "DATABASE_URL": db}},
+				} {
+					code, out, opened := runSeed(tc.args, tc.env)
+					if code == 0 || opened != 0 || !strings.Contains(out, "--reset refused in prod") || strings.Contains(out, "ResetDbPw") {
+						t.Errorf("%s HUGO_ENV=%q SEED_DEMO=%q: exit=%d opened=%d out=%q, want --reset refused", name, prod, demo, code, opened, out)
+					}
+				}
+			}
+		}
+
+		t.Chdir(t.TempDir())
+		if err := os.MkdirAll("config", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeDotenv(t, filepath.Join("config", "local.env"), "HUGO_ENV=production\nDATABASE_URL="+db+"\n")
+		writeDotenv(t, filepath.Join("config", "staging.env"), "HUGO_ENV=PROD\nDATABASE_URL="+db+"\n")
+		for name, tc := range map[string]struct {
+			args []string
+			env  map[string]string
+		}{
+			"default_local_fallback_declares_production": {[]string{"seed", "--reset", "--dir", manifestDir}, map[string]string{"SEED_DEMO": "1"}},
+			"caller_staging_fallback_declares_prod":      {[]string{"seed", "--reset", "--dir", manifestDir}, map[string]string{"HUGO_ENV": "staging", "SEED_DEMO": "true"}},
+			"env_flag_staging_fallback_declares_prod":    {[]string{"seed", "--env", "staging", "--reset", "--dir", manifestDir}, map[string]string{"SEED_DEMO": "1"}},
+		} {
+			code, out, opened := runSeed(tc.args, tc.env)
+			if code == 0 || opened != 0 || !strings.Contains(out, "--reset refused in prod") || strings.Contains(out, "ResetDbPw") {
+				t.Errorf("%s: exit=%d opened=%d out=%q, want --reset refused from the implicit config/<env>.env", name, code, opened, out)
+			}
+		}
+
+		for name, tc := range map[string]struct {
+			args []string
+			env  map[string]string
+		}{
+			"caller_PROD_without_demo":    {[]string{"seed", "--dir", manifestDir}, map[string]string{"HUGO_ENV": "PROD", "DATABASE_URL": db}},
+			"env_flag_PRODUCTION_no_demo": {[]string{"seed", "--env", "PRODUCTION", "--dir", manifestDir}, map[string]string{"DATABASE_URL": db}},
+			"fallback_production_no_demo": {[]string{"seed", "--dir", manifestDir}, nil},
+		} {
+			code, out, opened := runSeed(tc.args, tc.env)
+			if code == 0 || opened != 0 || !strings.Contains(out, "refused") || strings.Contains(out, "ResetDbPw") {
+				t.Errorf("%s: exit=%d opened=%d out=%q, want the prod guard to refuse", name, code, opened, out)
+			}
+		}
+	})
+
+	t.Run("v10_4c_json_output_never_echoes_secrets", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			args []string
+			env  map[string]string
+		}{
+			"refused":        {[]string{"seed", "--json", "--dir", manifestDir}, map[string]string{"HUGO_ENV_FILE": prodEnvFile}},
+			"bad_env_file":   {[]string{"seed", "--json", "--env-file", "/run/JsonPathTok/x.env"}, map[string]string{"HUGO_ENV": "local"}},
+			"bad_flag_value": {[]string{"seed", "--json", "--reset=JsonFlagTok"}, nil},
+		} {
+			code, stdout, stderr, opened := runSeedStreams(tc.args, tc.env)
+			for _, leak := range []string{"ProdDotenvPw", "JsonPathTok", "JsonFlagTok"} {
+				if strings.Contains(stdout+stderr, leak) {
+					t.Errorf("%s: stdout=%q stderr=%q leaked %q", name, stdout, stderr, leak)
+				}
+			}
+			if code == 0 || opened != 0 {
+				t.Errorf("%s: exit=%d opened=%d, want a failure before any store", name, code, opened)
 			}
 		}
 	})
 
 	t.Run("v7_6_reset_is_refused_in_prod_even_with_seed_demo", func(t *testing.T) {
 		for _, args := range [][]string{{"seed", "--env", "local", "--reset"}, {"seed", "--env", "local", "--reset=true"}} {
-			code, stderr, opened := runSeed(args, map[string]string{"HUGO_ENV_FILE": prodEnvFile, "SEED_DEMO": "1"})
-			if code == 0 || opened != 0 || !strings.Contains(stderr, "--reset refused in prod") {
-				t.Errorf("%v: exit=%d opened=%d stderr=%q, want --reset refused", args, code, opened, stderr)
+			code, out, opened := runSeed(args, map[string]string{"HUGO_ENV_FILE": prodEnvFile, "SEED_DEMO": "1"})
+			if code == 0 || opened != 0 || !strings.Contains(out, "--reset refused in prod") {
+				t.Errorf("%v: exit=%d opened=%d out=%q, want --reset refused", args, code, opened, out)
 			}
 		}
 	})

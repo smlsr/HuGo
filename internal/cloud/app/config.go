@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -407,7 +409,10 @@ func resolveDatabaseURL(
 	if gcpProject == "" {
 		gcpProject = get("GOOGLE_CLOUD_PROJECT")
 	}
-	secretIDs := parseSecretIDs(get("HUGO_SECRET_IDS_JSON"))
+	secretIDs, err := parseSecretIDs(get("HUGO_SECRET_IDS_JSON"))
+	if err != nil {
+		return "", err
+	}
 
 	if !explicitGSMRef && lo.secretsStore == nil && (isLocal || len(secretIDs) == 0) {
 		return "", nil
@@ -584,30 +589,59 @@ func LoadConfigWithOptions(
 
 	var otlpInsecure *bool
 	if raw := get("OTEL_EXPORTER_OTLP_INSECURE", ""); raw != "" {
-		if b, parseErr := strconv.ParseBool(raw); parseErr == nil {
-			otlpInsecure = &b
+		b, parseErr := parseBoolConfig("OTEL_EXPORTER_OTLP_INSECURE", raw, false)
+		if parseErr != nil {
+			return Config{}, nil, parseErr
 		}
+		otlpInsecure = &b
 	}
 
 	defaultHealthDetail := envName != "prod" && envName != "production"
-	healthDetail := parseBoolDefault(get("HEALTH_PUBLIC_DETAIL", ""), defaultHealthDetail)
+	healthDetail, err := parseBoolConfig("HEALTH_PUBLIC_DETAIL", get("HEALTH_PUBLIC_DETAIL", ""), defaultHealthDetail)
+	if err != nil {
+		return Config{}, nil, err
+	}
 
 	defaultSeedDemo := envName == "local" || envName == "dev"
-	seedDemo := parseBoolDefault(get("SEED_DEMO", ""), defaultSeedDemo)
+	seedDemo, err := parseBoolConfig("SEED_DEMO", get("SEED_DEMO", ""), defaultSeedDemo)
+	if err != nil {
+		return Config{}, nil, err
+	}
 
 	gcpProject := get("HUGO_SECRET_PROJECT", "")
 	if gcpProject == "" {
 		gcpProject = get("GOOGLE_CLOUD_PROJECT", "")
 	}
 
-	secretIDs := parseSecretIDs(get("HUGO_SECRET_IDS_JSON", ""))
+	secretIDs, err := parseSecretIDs(get("HUGO_SECRET_IDS_JSON", ""))
+	if err != nil {
+		return Config{}, nil, err
+	}
+
+	processVal := func(key string) string {
+		v, _ := lookupEnv(key)
+		return strings.TrimSpace(v)
+	}
+	// A caller REDIS_HOST outranks a dotenv REDIS_URL, and a caller
+	// REDIS_CA_PEM a dotenv REDIS_CA_CERT: the environment beats the file.
+	// Without a dotenv REDIS_URL, a mapped Secret Manager REDIS_URL still
+	// beats a plaintext REDIS_HOST.
+	redisHostFromProcess := processVal("REDIS_URL") == "" && processVal("REDIS_HOST") != "" &&
+		strings.TrimSpace(fileVals["REDIS_URL"]) != ""
+	redisCAKeys := []string{"REDIS_CA_CERT", "REDIS_CA_PEM"}
+	if processVal("REDIS_CA_CERT") == "" && processVal("REDIS_CA_PEM") != "" {
+		redisCAKeys = []string{"REDIS_CA_PEM", "REDIS_CA_CERT"}
+	}
 
 	var secretKeys []string
 	if role.UsesPostgres() {
 		secretKeys = append(secretKeys, "DATABASE_URL")
 	}
 	if role.UsesRedis() {
-		secretKeys = append(secretKeys, "REDIS_URL", "REDIS_CA_CERT", "REDIS_CA_PEM")
+		if !redisHostFromProcess {
+			secretKeys = append(secretKeys, "REDIS_URL")
+		}
+		secretKeys = append(secretKeys, "REDIS_CA_CERT", "REDIS_CA_PEM")
 	}
 	var explicitGSMKeys []string
 	for _, key := range secretKeys {
@@ -644,26 +678,33 @@ func LoadConfigWithOptions(
 
 	var redisURL, redisCAFile, redisCAPEM string
 	if role.UsesRedis() {
-		redisURL, err = resolve("REDIS_URL", secretIDs, allowGSMFallback, redisURLAliases)
-		if err != nil {
-			return Config{}, nil, err
-		}
-		if redisURL == "" {
-			if host := get("REDIS_HOST", ""); host != "" {
-				port := get("REDIS_PORT", "6379")
-				redisURL = "redis://" + net.JoinHostPort(host, port) + "/0"
+		redisCAFile = get("REDIS_TLS_CA_FILE", "")
+		for _, key := range redisCAKeys {
+			if key == "REDIS_CA_PEM" {
+				redisCAPEM, err = resolve(key, secretIDs, allowGSMFallback, redisCACertAliases)
+			} else {
+				redisCAPEM, err = resolve(key, nil, false, nil)
+			}
+			if err != nil {
+				return Config{}, nil, err
+			}
+			if redisCAPEM != "" {
+				break
 			}
 		}
 
-		redisCAFile = get("REDIS_TLS_CA_FILE", "")
-		redisCAPEM, err = resolve("REDIS_CA_CERT", nil, false, nil)
-		if err != nil {
-			return Config{}, nil, err
-		}
-		if redisCAPEM == "" {
-			redisCAPEM, err = resolve("REDIS_CA_PEM", secretIDs, allowGSMFallback, redisCACertAliases)
+		if !redisHostFromProcess {
+			redisURL, err = resolve("REDIS_URL", secretIDs, allowGSMFallback, redisURLAliases)
 			if err != nil {
 				return Config{}, nil, err
+			}
+		}
+		if redisURL == "" {
+			if host := get("REDIS_HOST", ""); host != "" {
+				redisURL, err = synthesizeRedisURL(host, get("REDIS_PORT", "6379"), get("REDIS_SSLMODE", ""), redisCAFile != "" || redisCAPEM != "")
+				if err != nil {
+					return Config{}, nil, err
+				}
 			}
 		}
 	}
@@ -853,32 +894,99 @@ func loadCLIDotenv(envFileFlag, envFlag string, lookupEnv func(string) (string, 
 	hugoEnvFile, _ := lookupEnv("HUGO_ENV_FILE")
 	explicitFile := strings.TrimSpace(envFileFlag) != "" || strings.TrimSpace(hugoEnvFile) != ""
 	if explicitFile || !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return nil, newDotenvError(err)
 	}
 	return map[string]string{}, nil
 }
 
-func parseBoolDefault(raw string, fallback bool) bool {
-	if raw == "" {
-		return fallback
-	}
-	b, err := strconv.ParseBool(strings.TrimSpace(raw))
-	if err != nil {
-		return fallback
-	}
-	return b
+// dotenvError replaces a dotenv parse or open error, whose text can quote a
+// mistyped path or a key that is really a pasted secret, with fixed text. It
+// unwraps only to the sentinel, never to the raw error.
+type dotenvError struct {
+	msg      string
+	sentinel error
 }
 
-func parseSecretIDs(raw string) map[string]string {
+func (e *dotenvError) Error() string { return e.msg }
+func (e *dotenvError) Unwrap() error { return e.sentinel }
+
+var dotenvLineRe = regexp.MustCompile(`\bline ([0-9]+)\b`)
+
+func newDotenvError(err error) error {
+	var pathErr *fs.PathError
+	switch {
+	case errors.As(err, &pathErr):
+		path := redactedMarker
+		if isSafePath(pathErr.Path) {
+			path = pathErr.Path
+		}
+		var sentinel error
+		for _, s := range []error{fs.ErrNotExist, fs.ErrPermission} {
+			if errors.Is(err, s) {
+				sentinel = s
+			}
+		}
+		return &dotenvError{msg: fmt.Sprintf("env file: open %q: %s", path, ScrubText(pathErr.Err.Error())), sentinel: sentinel}
+	case errors.Is(err, ports.ErrInvalidInput):
+		msg := "env file: invalid content"
+		if m := dotenvLineRe.FindStringSubmatch(err.Error()); m != nil {
+			msg = "env file: invalid line " + m[1]
+		}
+		return &dotenvError{msg: msg, sentinel: ports.ErrInvalidInput}
+	default:
+		return &dotenvError{msg: "env file: read failed"}
+	}
+}
+
+// parseBoolConfig fails closed on a non-blank value strconv.ParseBool does
+// not accept, naming only the key.
+func parseBoolConfig(key, raw string, fallback bool) (bool, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return nil
+		return fallback, nil
+	}
+	b, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s: not a boolean (use true or false)", key)
+	}
+	return b, nil
+}
+
+// synthesizeRedisURL builds REDIS_URL from REDIS_HOST/REDIS_PORT. A TLS CA or
+// a REDIS_SSLMODE other than disable selects rediss://, so a configured CA is
+// never paired with a plaintext connection that sends AUTH in the clear.
+func synthesizeRedisURL(host, port, sslMode string, hasCA bool) (string, error) {
+	u := url.URL{Scheme: "redis", Host: net.JoinHostPort(host, port), Path: "/0"}
+	switch mode := strings.ToLower(strings.TrimSpace(sslMode)); mode {
+	case "", "disable":
+	case "require", "verify-ca", "verify-full":
+		u.RawQuery = url.Values{"sslmode": {mode}}.Encode()
+		hasCA = true
+	default:
+		return "", errors.New("REDIS_SSLMODE: unsupported value (use disable, require, verify-ca or verify-full)")
+	}
+	if hasCA {
+		u.Scheme = "rediss"
+	}
+	return u.String(), nil
+}
+
+// errInvalidSecretIDs never quotes the raw value or the JSON decoder's
+// message, either of which can carry a pasted secret.
+var errInvalidSecretIDs = errors.New(`HUGO_SECRET_IDS_JSON: not a JSON object of {"KEY": "secret-id"} strings`)
+
+// parseSecretIDs fails closed: a non-blank value that does not decode is an
+// error, never an empty map that would skip Secret Manager checks.
+func parseSecretIDs(raw string) (map[string]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
 	}
 	var out map[string]string
 	if err := json.Unmarshal([]byte(raw), &out); err != nil {
-		return nil
+		return nil, errInvalidSecretIDs
 	}
-	return out
+	return out, nil
 }
 
 func buildSecretsStore(
@@ -1021,8 +1129,11 @@ func pingRedis(ctx context.Context, rawURL string) error {
 // (cacert, sslrootcert, servername) without logging or returning credentials.
 func pingRedisWithTLS(ctx context.Context, rawURL, defaultCAFile, defaultCAPEM string) error {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || u.Host == "" {
+	if err != nil || u.Host == "" || u.Hostname() == "" {
 		return errors.New("redis: invalid endpoint configuration")
+	}
+	if !strings.EqualFold(u.Scheme, "redis") && !strings.EqualFold(u.Scheme, "rediss") {
+		return errors.New("redis: unsupported URL scheme (use redis:// or rediss://)")
 	}
 
 	host := u.Hostname()
@@ -1164,14 +1275,15 @@ func buildRedisTLSConfig(host string, q url.Values, defaultCAFile, defaultCAPEM 
 		tlsCfg.RootCAs = pool
 	}
 
+	// require with a custom CA and verify-ca check the chain against RootCAs
+	// but not the hostname, so InsecureSkipVerify only hands verification to
+	// VerifyPeerCertificate.
 	switch {
 	case explicitInsecureSkip:
 		tlsCfg.InsecureSkipVerify = true
-	case sslMode == "require":
-		if !hasCustomCA {
-			tlsCfg.InsecureSkipVerify = true
-		}
-	case sslMode == "verify-ca":
+	case sslMode == "require" && !hasCustomCA:
+		tlsCfg.InsecureSkipVerify = true
+	case sslMode == "require" || sslMode == "verify-ca":
 		tlsCfg.InsecureSkipVerify = true
 		tlsCfg.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
 			if len(rawCerts) == 0 {

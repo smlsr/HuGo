@@ -2491,9 +2491,9 @@ func TestBugbotV9ScrubSegmentsAndVersionHead(t *testing.T) {
 		{"v9_2b_inner_scheme_in_query", errors.New("GET https://h.test/cb?redirect=tok://InnerSecret ok"),
 			[]string{"tok:", "InnerSecret"}, []string{"GET https://h.test/cb?REDACTED ok"}},
 		{"v9_2b_mid_word_scheme_is_redacted", errors.New("error:postgres://u:MidPw@h/db end"),
-			[]string{"MidPw", "postgres"}, []string{"error:[REDACTED] end"}},
+			[]string{"MidPw", "postgres", "error:"}, []string{"[REDACTED] end"}},
 		{"v9_2b_scheme_after_underscore_is_redacted", errors.New("x_pw://u:UnderPw@h end"),
-			[]string{"UnderPw", "pw://"}, []string{"x_[REDACTED] end"}},
+			[]string{"UnderPw", "pw://", "x_"}, []string{"[REDACTED] end"}},
 		{"v9_2b_scheme_after_assignment", errors.New("got password=pw-sub://x@db next"),
 			[]string{"pw-sub", "x@db"}, []string{"got password=REDACTED next"}},
 		{"v9_2c_digit_carrier_does_not_hit_url_error_text", errors.Join(

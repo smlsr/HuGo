@@ -3,7 +3,7 @@
 #   - /healthz and /readyz on every role (api, hub, scheduler, worker)
 #   - migrations status (0 pending) on local Compose
 #   - GET /api/v1/bots planned 501 (or 401 once AUTH/API-BOTS land) through API ingress
-#   - GET /api/v1/tunnel planned 501 (or 101/401/426 once TUN-HUB lands) through API ingress
+#   - GET /api/v1/tunnel planned 501 (or 101/400/401/426 once TUN-HUB lands) through API ingress
 #   - every probe requires X-Hugo-Version (or the kubectl /healthz and /readyz "version") to
 #     equal EXPECTED_VERSION, else HUGO_EXPECTED_VERSION, else scripts/buildinfo.sh --version;
 #     with none of them available the script fails closed
@@ -439,7 +439,7 @@ check_migrations_local() {
   fi
 
   local out=""
-  if out="$(docker exec "$cid" /usr/local/bin/hugo-cloud migrate status 2>&1)" && printf '%s' "$out" | grep -q '0 pending'; then
+  if out="$(docker exec "$cid" /usr/local/bin/hugo-cloud migrate status 2>&1)" && printf '%s' "$out" | grep -Eq '(^|[^0-9])0 pending'; then
     emit_check "migrations" "true" "0-pending" "hugo-cloud migrate status reports 0 pending migrations" ""
   else
     failures=$((failures + 1))
@@ -498,11 +498,11 @@ check_hub_tunnel() {
     && grep -q '"code":"not_implemented"' "$body" \
     && grep -q '"x-ticket":"TUN-HUB"' "$body"; then
     emit_check "hub-tunnel" "true" "$code" "GET ${API_BASE_URL}/api/v1/tunnel returned 501 application/problem+json (not_implemented, x-ticket=TUN-HUB, X-Hugo-Version=${ver})" ""
-  elif { [ "$code" = "401" ] || [ "$code" = "426" ] || [ "$code" = "101" ]; } && version_matches "$ver"; then
+  elif { [ "$code" = "400" ] || [ "$code" = "401" ] || [ "$code" = "426" ] || [ "$code" = "101" ]; } && version_matches "$ver"; then
     emit_check "hub-tunnel" "true" "$code" "GET ${API_BASE_URL}/api/v1/tunnel reachable on hugo-cloud-hub (HTTP ${code}, X-Hugo-Version=${ver})" ""
   else
     failures=$((failures + 1))
-    emit_check "hub-tunnel" "false" "$code" "GET ${API_BASE_URL}/api/v1/tunnel expected 501 application/problem+json (not_implemented, TUN-HUB) or 101/401/426 with X-Hugo-Version=${EXPECTED_VERSION:-<non-empty>} (got HTTP ${code}, ct='${ct}', ver='${ver}')" "Verify hub tunnel ingress routing and inspect hugo-cloud-hub logs"
+    emit_check "hub-tunnel" "false" "$code" "GET ${API_BASE_URL}/api/v1/tunnel expected 501 application/problem+json (not_implemented, TUN-HUB) or 101/400/401/426 with X-Hugo-Version=${EXPECTED_VERSION:-<non-empty>} (got HTTP ${code}, ct='${ct}', ver='${ver}')" "Verify hub tunnel ingress routing and inspect hugo-cloud-hub logs"
   fi
   rm -f "$hdr" "$body"
 }

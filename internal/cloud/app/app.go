@@ -434,6 +434,28 @@ func checkMigrationsReady(ctx context.Context, runner *migrate.Runner) error {
 	return nil
 }
 
+// routeMethods is the order Allow lists methods in.
+var routeMethods = []string{
+	http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+	http.MethodDelete, http.MethodOptions, http.MethodConnect, http.MethodTrace,
+}
+
+// allowedMethods lists the methods r routes for req's path (RFC 9110 Allow).
+// headServed adds HEAD for probes, which answer it from MethodNotAllowed.
+func allowedMethods(r chi.Routes, req *http.Request, headServed bool) []string {
+	path := req.URL.RawPath
+	if path == "" {
+		path = req.URL.Path
+	}
+	var allow []string
+	for _, m := range routeMethods {
+		if (headServed && m == http.MethodHead) || r.Match(chi.NewRouteContext(), m, path) {
+			allow = append(allow, m)
+		}
+	}
+	return allow
+}
+
 func (a *App) buildRouter() chi.Router {
 	r := chi.NewRouter()
 	r.Use(httpx.VersionHeaders)
@@ -447,29 +469,48 @@ func (a *App) buildRouter() chi.Router {
 	readyzHandler := a.readyzHandler()
 	versionHandler := a.versionHandler()
 
-	r.NotFound(func(w http.ResponseWriter, req *http.Request) {
+	notFound := func(w http.ResponseWriter, req *http.Request) {
 		httpx.ErrorContext(w, req.Context(), http.StatusNotFound, httpx.CodeNotFound, errors.New("route not found"))
-	})
+	}
+	r.NotFound(notFound)
 	r.MethodNotAllowed(func(w http.ResponseWriter, req *http.Request) {
+		var probe http.Handler
 		switch req.URL.Path {
 		case "/healthz":
-			healthzHandler.ServeHTTP(w, req)
-			return
-		case "/readyz", "/version":
-			if req.Method == http.MethodHead {
-				if req.URL.Path == "/version" {
-					versionHandler.ServeHTTP(w, req)
-				} else {
-					readyzHandler.ServeHTTP(w, req)
-				}
+			probe = healthzHandler
+		case "/readyz":
+			probe = readyzHandler
+		case "/version":
+			probe = versionHandler
+		default:
+			// Chi also lands here for a method it does not know, on any path.
+			allow := allowedMethods(r, req, false)
+			if len(allow) == 0 {
+				notFound(w, req)
 				return
 			}
-			w.Header().Set("Allow", "GET, HEAD")
-			w.Header().Set("Cache-Control", "no-store")
-			httpx.ErrorContext(w, req.Context(), http.StatusMethodNotAllowed, httpx.CodeMethodNotAllowed, errors.New("only GET and HEAD are allowed"))
+			w.Header().Set("Allow", strings.Join(allow, ", "))
+			httpx.ErrorContext(w, req.Context(), http.StatusMethodNotAllowed, httpx.CodeMethodNotAllowed, errors.New("method not allowed"))
 			return
 		}
-		httpx.ErrorContext(w, req.Context(), http.StatusMethodNotAllowed, httpx.CodeMethodNotAllowed, errors.New("method not allowed"))
+		if req.Method == http.MethodHead {
+			// Probes register only GET with Chi (the OpenAPI route diff walks
+			// Chi's table), so HEAD lands here: drop any Allow header and name
+			// the route so telemetry records it instead of "unmatched".
+			w.Header().Del("Allow")
+			if rctx := chi.RouteContext(req.Context()); rctx != nil {
+				rctx.RoutePatterns = append(rctx.RoutePatterns[:0], req.URL.Path)
+			}
+			probe.ServeHTTP(w, req)
+			return
+		}
+		if req.URL.Path == "/healthz" {
+			healthzHandler.ServeHTTP(w, req)
+			return
+		}
+		w.Header().Set("Allow", strings.Join(allowedMethods(r, req, true), ", "))
+		w.Header().Set("Cache-Control", "no-store")
+		httpx.ErrorContext(w, req.Context(), http.StatusMethodNotAllowed, httpx.CodeMethodNotAllowed, errors.New("only GET and HEAD are allowed"))
 	})
 
 	// Register internal every-process routes matching api/openapi/internal.yaml.
@@ -717,15 +758,28 @@ func (a *App) ServeListener(ctx context.Context, ln net.Listener) error {
 		runnerWG.Wait()
 		close(runnersDone)
 	}()
+	var runnerErrs []error
 	select {
 	case <-runnersDone:
 	case <-shutdownCtx.Done():
+		// Runners are already canceled; Close below may fail whatever a hung
+		// runner still has in flight, which is preferable to blocking past
+		// ShutdownTimeout.
+		runnerErrs = append(runnerErrs, fmt.Errorf("role runners did not stop within shutdown timeout: %w", shutdownCtx.Err()))
+	}
+	for drained := false; !drained; {
+		select {
+		case err := <-errCh:
+			runnerErrs = append(runnerErrs, err)
+		default:
+			drained = true
+		}
 	}
 
 	a.logLifecycle(shutdownCtx, "shutdown", ln.Addr().String())
 
 	closeErr := a.Close(shutdownCtx)
-	return errors.Join(serveErr, shutdownErr, closeErr)
+	return errors.Join(serveErr, shutdownErr, errors.Join(runnerErrs...), closeErr)
 }
 
 func (a *App) logLifecycle(ctx context.Context, outcome, addr string) {
