@@ -46,6 +46,51 @@ func TestAC1_ConformanceSuitesPassOnInMemoryFakes(t *testing.T) {
 				TenantScoped: true,
 			}
 		},
+		NewVersionedRepo: func(t *testing.T) conformance.VersionedRepoFixture[sampleEntity] {
+			tx := fakes.NewMemoryTx()
+			repo := fakes.NewMemoryRepo(
+				func(e sampleEntity) string { return e.ID },
+				fakes.WithTx[sampleEntity](tx),
+				fakes.WithVersionCheck(func(e sampleEntity) int64 { return e.Version }),
+			)
+			return conformance.VersionedRepoFixture[sampleEntity]{
+				Repo: repo,
+				Tx:   tx,
+				NewItem: func(id, label string, version int64) sampleEntity {
+					return sampleEntity{ID: id, Label: label, Version: version}
+				},
+				IDOf:         func(e sampleEntity) string { return e.ID },
+				LabelOf:      func(e sampleEntity) string { return e.Label },
+				VersionOf:    func(e sampleEntity) int64 { return e.Version },
+				TenantScoped: true,
+			}
+		},
+		NewFireClaimer: func(t *testing.T) conformance.FireClaimerFixture[sampleEntity] {
+			tx := fakes.NewMemoryTx()
+			claimer := fakes.NewMemoryFireClaimer(
+				func(e sampleEntity) string { return e.ID },
+				fakes.WithFireTx[sampleEntity](tx),
+			)
+			return conformance.FireClaimerFixture[sampleEntity]{
+				Claimer: claimer,
+				Tx:      tx,
+				NewRun: func(fireID string) sampleEntity {
+					return sampleEntity{ID: fireID, Label: "routine-run", Version: 1}
+				},
+				TenantScoped: true,
+			}
+		},
+		NewBalanceLedger: func(t *testing.T) conformance.BalanceLedgerFixture {
+			tx := fakes.NewMemoryTx()
+			ledger := fakes.NewMemoryBalanceLedger(fakes.WithLedgerTx(tx))
+			return conformance.BalanceLedgerFixture{
+				Ledger: ledger,
+				Tx:     tx,
+				SeedBalance: func(t *testing.T, accountID string, balanceMicros int64) {
+					ledger.SetBalance(accountID, balanceMicros)
+				},
+			}
+		},
 		NewSecrets: func(t *testing.T) ports.Secrets {
 			return fakes.NewMemorySecrets()
 		},
@@ -197,9 +242,13 @@ func TestAC3_CorePortsContractsAndHelpers(t *testing.T) {
 		}
 	}
 
-	// Verify per-aggregate repo interfaces are satisfied by fakes.MemoryRepo.
+	// Verify per-aggregate repo interfaces and store auxiliary ports are satisfied by fakes.
 	repo := fakes.NewMemoryRepo(func(e sampleEntity) string { return e.ID })
+	claimer := fakes.NewMemoryFireClaimer(func(e sampleEntity) string { return e.ID })
+	ledger := fakes.NewMemoryBalanceLedger()
 	var (
+		_ ports.FireClaimer[sampleEntity]             = claimer
+		_ ports.BalanceLedger                         = ledger
 		_ ports.AccountRepo[sampleEntity]             = repo
 		_ ports.UserRepo[sampleEntity]                = repo
 		_ ports.MembershipRepo[sampleEntity]          = repo

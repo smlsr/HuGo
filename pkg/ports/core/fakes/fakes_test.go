@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -289,7 +290,10 @@ func TestMemoryCommandsDrainAndFinalRejection(t *testing.T) {
 		t.Fatalf("unexpected statuses: %+v", processed)
 	}
 
-	// Rejected commands are final and cannot transition again.
+	// Applied and rejected commands are both final and cannot transition again.
+	if err := cmds.UpdateStatus("acct-acme", "dev-1", 1, ports.CommandStatusPending, nil); !errors.Is(err, ports.ErrConflict) {
+		t.Fatalf("transitioning applied command: want ErrConflict, got %v", err)
+	}
 	if err := cmds.UpdateStatus("acct-acme", "dev-1", 2, ports.CommandStatusPending, nil); !errors.Is(err, ports.ErrConflict) {
 		t.Fatalf("transitioning rejected command: want ErrConflict, got %v", err)
 	}
@@ -378,5 +382,243 @@ func TestMemoryBusAndForwarderConcurrency(t *testing.T) {
 	fwd.UnregisterDevice("dev-1")
 	if err := fwd.Forward(httptest.NewRecorder(), req, "dev-1"); !errors.Is(err, ports.ErrBotOffline) {
 		t.Fatalf("Forward after UnregisterDevice: want ErrBotOffline, got %v", err)
+	}
+}
+
+func TestMemoryRepoMultiTenantSameIDIsolation(t *testing.T) {
+	tx := fakes.NewMemoryTx()
+	repo := fakes.NewMemoryRepo(
+		func(v versionedItem) string { return v.ID },
+		fakes.WithTx[versionedItem](tx),
+		fakes.WithVersionCheck(func(v versionedItem) int64 { return v.Version }),
+		fakes.WithClone(cloneVersionedItem),
+	)
+
+	acmeCtx := ports.WithAccount(context.Background(), "acct-acme")
+	globexCtx := ports.WithAccount(context.Background(), "acct-globex")
+
+	// Natural per-account keys (e.g. plugin slug, blob sha, credit balance key)
+	// must never collide or leak across tenants.
+	const naturalKey = "plugin/github"
+
+	if err := repo.Put(acmeCtx, versionedItem{ID: naturalKey, Name: "acme-plugin", Version: 1}); err != nil {
+		t.Fatalf("acme Put: %v", err)
+	}
+	if err := repo.Put(globexCtx, versionedItem{ID: naturalKey, Name: "globex-plugin", Version: 1}); err != nil {
+		t.Fatalf("globex Put with identical key should succeed: %v", err)
+	}
+
+	// PutIfVersion(baseVersion=0) on a second tenant with an existing first-tenant ID must succeed.
+	const casKey = "credit/default"
+	if err := repo.PutIfVersion(acmeCtx, versionedItem{ID: casKey, Name: "acme-v1", Version: 1}, 0); err != nil {
+		t.Fatalf("acme PutIfVersion(0): %v", err)
+	}
+	if err := repo.PutIfVersion(globexCtx, versionedItem{ID: casKey, Name: "globex-v1", Version: 1}, 0); err != nil {
+		t.Fatalf("globex PutIfVersion(0) with identical key should succeed: %v", err)
+	}
+	if err := repo.PutIfVersion(globexCtx, versionedItem{ID: casKey, Name: "globex-v2", Version: 2}, 1); err != nil {
+		t.Fatalf("globex PutIfVersion(1): %v", err)
+	}
+
+	gotAcme, err := repo.Get(acmeCtx, casKey)
+	if err != nil || gotAcme.Name != "acme-v1" || gotAcme.Version != 1 {
+		t.Fatalf("acme Get corrupted: got=%+v err=%v", gotAcme, err)
+	}
+	gotGlobex, err := repo.Get(globexCtx, casKey)
+	if err != nil || gotGlobex.Name != "globex-v2" || gotGlobex.Version != 2 {
+		t.Fatalf("globex Get mismatch: got=%+v err=%v", gotGlobex, err)
+	}
+
+	acmePage, err := repo.List(acmeCtx, ports.ListOpts{})
+	if err != nil || len(acmePage.Items) != 2 {
+		t.Fatalf("acme List count: want 2, got %d err=%v", len(acmePage.Items), err)
+	}
+	globexPage, err := repo.List(globexCtx, ports.ListOpts{})
+	if err != nil || len(globexPage.Items) != 2 {
+		t.Fatalf("globex List count: want 2, got %d err=%v", len(globexPage.Items), err)
+	}
+
+	// Deleting globex's copy must leave acme's copy untouched.
+	if err := repo.Delete(globexCtx, naturalKey); err != nil {
+		t.Fatalf("globex Delete: %v", err)
+	}
+	if _, err := repo.Get(globexCtx, naturalKey); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("globex Get after Delete: want ErrNotFound, got %v", err)
+	}
+	stillAcme, err := repo.Get(acmeCtx, naturalKey)
+	if err != nil || stillAcme.Name != "acme-plugin" {
+		t.Fatalf("acme row affected by globex Delete: got=%+v err=%v", stillAcme, err)
+	}
+	if repo.Count("acct-acme") != 2 || repo.Count("acct-globex") != 1 {
+		t.Fatalf("unexpected counts: acme=%d globex=%d", repo.Count("acct-acme"), repo.Count("acct-globex"))
+	}
+}
+
+func TestMemoryFireClaimerAndBalanceLedgerTxRollback(t *testing.T) {
+	tx := fakes.NewMemoryTx()
+	claimer := fakes.NewMemoryFireClaimer(
+		func(v versionedItem) string { return v.ID },
+		fakes.WithFireTx[versionedItem](tx),
+		fakes.WithFireClone(cloneVersionedItem),
+	)
+	ledger := fakes.NewMemoryBalanceLedger(
+		fakes.WithLedgerTx(tx),
+		fakes.WithInitialBalances(map[string]int64{"acct-acme": 1000}),
+	)
+
+	ctx := ports.WithAccount(context.Background(), "acct-acme")
+
+	// Combined panic rollback across both FireClaimer and BalanceLedger.
+	panicked := false
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				panicked = true
+			}
+		}()
+		_ = tx.InTx(ctx, func(txCtx context.Context) error {
+			won, err := claimer.ClaimFire(txCtx, versionedItem{ID: "fire-panic", Name: "run-1"})
+			if err != nil || !won {
+				t.Errorf("ClaimFire inside tx failed: won=%v err=%v", won, err)
+			}
+			if err := ledger.Reserve(txCtx, 400); err != nil {
+				t.Errorf("Reserve inside tx failed: %v", err)
+			}
+			panic("crash mid-tx")
+		})
+	}()
+	if !panicked {
+		t.Fatalf("expected panic propagation")
+	}
+	if _, ok := claimer.Get("acct-acme", "fire-panic"); ok {
+		t.Fatalf("fire claim leaked after panic rollback")
+	}
+	if claimer.Count("acct-acme") != 0 {
+		t.Fatalf("claimer Count: want 0, got %d", claimer.Count("acct-acme"))
+	}
+	bal, res, avail := ledger.Balance("acct-acme")
+	if bal != 1000 || res != 0 || avail != 1000 {
+		t.Fatalf("ledger balance leaked after panic rollback: bal=%d res=%d avail=%d", bal, res, avail)
+	}
+
+	// Credit and successful claim commit together.
+	if err := tx.InTx(ctx, func(txCtx context.Context) error {
+		if err := ledger.Credit(txCtx, 500); err != nil {
+			return err
+		}
+		won, err := claimer.ClaimFire(txCtx, versionedItem{ID: "fire-ok", Name: "run-ok"})
+		if err != nil || !won {
+			return errors.New("expected claim win")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("commit tx: %v", err)
+	}
+	if got, ok := claimer.Get("acct-acme", "fire-ok"); !ok || got.Name != "run-ok" {
+		t.Fatalf("committed fire claim missing: got=%+v ok=%v", got, ok)
+	}
+	bal, res, avail = ledger.Balance("acct-acme")
+	if bal != 1500 || res != 0 || avail != 1500 {
+		t.Fatalf("unexpected ledger balance after Credit: bal=%d res=%d avail=%d", bal, res, avail)
+	}
+}
+
+func TestMemoryAppliersConcurrentDrainAndTerminalStatus(t *testing.T) {
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC))
+	cmds := fakes.NewMemoryCommands(clk)
+	appliers := fakes.NewMemoryAppliers()
+
+	ctx := ports.WithAccount(context.Background(), "acct-acme")
+	const totalCmds = 20
+
+	var mu sync.Mutex
+	var execOrder []int64
+	execCounts := make(map[int64]int)
+	var transientFailOnce atomic.Bool
+	transientFailOnce.Store(true)
+
+	if err := appliers.Register("bot.step", func(ctx context.Context, cmd ports.Command) (ports.CommandResult, error) {
+		// Simulate work so concurrent Drain callers contend heavily on the same device.
+		time.Sleep(time.Millisecond)
+		if cmd.CSeq == 5 && transientFailOnce.CompareAndSwap(true, false) {
+			return ports.CommandResult{}, errors.New("transient failure on cseq 5")
+		}
+		mu.Lock()
+		execOrder = append(execOrder, cmd.CSeq)
+		execCounts[cmd.CSeq]++
+		mu.Unlock()
+		if cmd.CSeq%7 == 0 {
+			return ports.CommandResult{Rejected: true, Reason: "business rule"}, nil
+		}
+		return ports.CommandResult{Data: json.RawMessage(`{"applied":true}`)}, nil
+	}); err != nil {
+		t.Fatalf("Register bot.step: %v", err)
+	}
+
+	for i := 1; i <= totalCmds; i++ {
+		if _, err := cmds.Enqueue(ctx, "dev-race", "bot.step", json.RawMessage(fmt.Sprintf(`{"n":%d}`, i))); err != nil {
+			t.Fatalf("Enqueue %d: %v", i, err)
+		}
+	}
+
+	const drainers = 8
+	start := make(chan struct{})
+	var totalProcessed atomic.Int32
+	var wg sync.WaitGroup
+	wg.Add(drainers)
+	for i := 0; i < drainers; i++ {
+		go func() {
+			defer wg.Done()
+			<-start
+			// Retry once if this goroutine hit the single injected transient error on CSeq 5.
+			for attempt := 0; attempt < 2; attempt++ {
+				processed, err := appliers.Drain(ctx, cmds, "dev-race")
+				totalProcessed.Add(int32(len(processed)))
+				if err == nil {
+					return
+				}
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	// Drain once more to ensure all commands finished cleanly.
+	extra, err := appliers.Drain(ctx, cmds, "dev-race")
+	if err != nil {
+		t.Fatalf("final Drain: %v", err)
+	}
+	totalProcessed.Add(int32(len(extra)))
+
+	if totalProcessed.Load() != totalCmds {
+		t.Fatalf("total processed commands across concurrent drainers: want %d, got %d", totalCmds, totalProcessed.Load())
+	}
+
+	mu.Lock()
+	if len(execOrder) != totalCmds {
+		t.Fatalf("execution count: want %d, got %d", totalCmds, len(execOrder))
+	}
+	for i := int64(1); i <= totalCmds; i++ {
+		if execCounts[i] != 1 {
+			t.Fatalf("CSeq %d executed %d times (want exactly 1)", i, execCounts[i])
+		}
+		if execOrder[i-1] != i {
+			t.Fatalf("strict CSeq order violated at index %d: got %d (order=%v)", i-1, execOrder[i-1], execOrder)
+		}
+	}
+	mu.Unlock()
+
+	// Verify all commands reached terminal state and cannot be reverted.
+	for _, cmd := range cmds.List("acct-acme", "dev-race") {
+		wantStatus := ports.CommandStatusApplied
+		if cmd.CSeq%7 == 0 {
+			wantStatus = ports.CommandStatusRejected
+		}
+		if cmd.Status != wantStatus {
+			t.Fatalf("CSeq %d final status: want %q, got %q", cmd.CSeq, wantStatus, cmd.Status)
+		}
+		if err := cmds.UpdateStatus("acct-acme", "dev-race", cmd.CSeq, ports.CommandStatusPending, nil); !errors.Is(err, ports.ErrConflict) {
+			t.Fatalf("reverting terminal CSeq %d (%q): want ErrConflict, got %v", cmd.CSeq, cmd.Status, err)
+		}
 	}
 }

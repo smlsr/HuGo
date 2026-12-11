@@ -1,6 +1,7 @@
 // Package fakes provides deterministic, concurrency-safe in-memory fakes for
-// every core port defined in CON-PORTS-CORE (Tx, Repo[T], Secrets, Blobs, Bus,
-// Clock, Commands, Appliers, and Forwarder).
+// every core port defined in CON-PORTS-CORE (Tx, Repo[T], VersionedRepo[T],
+// FireClaimer[T], BalanceLedger, Secrets, Blobs, Bus, Clock, Commands,
+// Appliers, and Forwarder).
 package fakes
 
 import (
@@ -29,6 +30,8 @@ var (
 	_ ports.Tx                 = (*MemoryTx)(nil)
 	_ ports.Repo[any]          = (*MemoryRepo[any])(nil)
 	_ ports.VersionedRepo[any] = (*MemoryRepo[any])(nil)
+	_ ports.FireClaimer[any]   = (*MemoryFireClaimer[any])(nil)
+	_ ports.BalanceLedger      = (*MemoryBalanceLedger)(nil)
 	_ ports.BotRepo[any]       = (*MemoryRepo[any])(nil)
 	_ ports.Secrets            = (*MemorySecrets)(nil)
 	_ ports.Blobs              = (*MemoryBlobs)(nil)
@@ -254,9 +257,9 @@ func (t *MemoryTx) InTx(ctx context.Context, fn func(ctx context.Context) error)
 	return err
 }
 
-type repoEntry[T any] struct {
+type repoKey struct {
 	accountID string
-	item      T
+	id        string
 }
 
 // MemoryRepoOption configures a MemoryRepo instance.
@@ -304,7 +307,8 @@ func WithClone[T any](clone func(T) T) MemoryRepoOption[T] {
 }
 
 // MemoryRepo is an in-memory, thread-safe implementation of ports.Repo[T] and
-// ports.VersionedRepo[T] that enforces account isolation by default.
+// ports.VersionedRepo[T] that enforces account isolation by scoping entries by
+// (accountID, id) by default.
 type MemoryRepo[T any] struct {
 	mu          sync.RWMutex
 	tx          *MemoryTx
@@ -313,16 +317,17 @@ type MemoryRepo[T any] struct {
 	filterMatch func(item T, key, value string) bool
 	versionOf   func(T) int64
 	clone       func(T) T
-	entries     map[string]repoEntry[T]
+	entries     map[repoKey]T
 }
 
 // NewMemoryRepo constructs an in-memory repository fake. idOf must extract the
-// unique string primary key of an item. By default the repository is
-// tenant-scoped and requires an account ID in ctx via ports.WithAccount.
+// unique string primary key of an item within its scope. By default the
+// repository is tenant-scoped and requires an account ID in ctx via
+// ports.WithAccount.
 func NewMemoryRepo[T any](idOf func(T) string, opts ...MemoryRepoOption[T]) *MemoryRepo[T] {
 	r := &MemoryRepo[T]{
 		idOf:    idOf,
-		entries: make(map[string]repoEntry[T]),
+		entries: make(map[repoKey]T),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -345,26 +350,20 @@ func (r *MemoryRepo[T]) copyItem(item T) T {
 func (r *MemoryRepo[T]) snapshot() any {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	snap := make(map[string]repoEntry[T], len(r.entries))
+	snap := make(map[repoKey]T, len(r.entries))
 	for k, v := range r.entries {
-		snap[k] = repoEntry[T]{
-			accountID: v.accountID,
-			item:      r.copyItem(v.item),
-		}
+		snap[k] = r.copyItem(v)
 	}
 	return snap
 }
 
 func (r *MemoryRepo[T]) restore(raw any) {
-	snap := raw.(map[string]repoEntry[T])
+	snap := raw.(map[repoKey]T)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	restored := make(map[string]repoEntry[T], len(snap))
+	restored := make(map[repoKey]T, len(snap))
 	for k, v := range snap {
-		restored[k] = repoEntry[T]{
-			accountID: v.accountID,
-			item:      r.copyItem(v.item),
-		}
+		restored[k] = r.copyItem(v)
 	}
 	r.entries = restored
 }
@@ -408,11 +407,11 @@ func (r *MemoryRepo[T]) Get(ctx context.Context, id string) (T, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	entry, ok := r.entries[id]
-	if !ok || (!r.global && entry.accountID != acct) {
+	item, ok := r.entries[repoKey{accountID: acct, id: id}]
+	if !ok {
 		return zero, ports.ErrNotFound
 	}
-	return r.copyItem(entry.item), nil
+	return r.copyItem(item), nil
 }
 
 // List returns a deterministic, cursor-paginated page of items visible to the
@@ -437,17 +436,17 @@ func (r *MemoryRepo[T]) List(ctx context.Context, opts ports.ListOpts) (ports.Pa
 
 	r.mu.RLock()
 	ids := make([]string, 0, len(r.entries))
-	for id, entry := range r.entries {
-		if !r.global && entry.accountID != acct {
+	for key, item := range r.entries {
+		if key.accountID != acct {
 			continue
 		}
-		if afterID != "" && id <= afterID {
+		if afterID != "" && key.id <= afterID {
 			continue
 		}
-		if len(opts.Filter) > 0 && !r.matchesFilter(entry.item, opts.Filter) {
+		if len(opts.Filter) > 0 && !r.matchesFilter(item, opts.Filter) {
 			continue
 		}
-		ids = append(ids, id)
+		ids = append(ids, key.id)
 	}
 	sort.Strings(ids)
 
@@ -459,7 +458,7 @@ func (r *MemoryRepo[T]) List(ctx context.Context, opts ports.ListOpts) (ports.Pa
 
 	items := make([]T, 0, len(ids))
 	for _, id := range ids {
-		items = append(items, r.copyItem(r.entries[id].item))
+		items = append(items, r.copyItem(r.entries[repoKey{accountID: acct, id: id}]))
 	}
 	r.mu.RUnlock()
 
@@ -485,8 +484,9 @@ func (r *MemoryRepo[T]) matchesFilter(item T, filter map[string]string) bool {
 	return true
 }
 
-// Put inserts or replaces item under the caller's account. Attempting to
-// overwrite an ID owned by a different account returns ports.ErrConflict.
+// Put inserts or replaces item under the caller's account namespace
+// (accountID, id), ensuring distinct accounts can store identical within-account
+// keys without colliding or leaking existence across tenants.
 func (r *MemoryRepo[T]) Put(ctx context.Context, item T) error {
 	acct, err := r.resolveAccount(ctx)
 	if err != nil {
@@ -506,24 +506,20 @@ func (r *MemoryRepo[T]) Put(ctx context.Context, item T) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if existing, ok := r.entries[id]; ok {
-		if !r.global && existing.accountID != acct {
-			return ports.ErrConflict
-		}
-		if r.versionOf != nil && r.versionOf(item) < r.versionOf(existing.item) {
+	key := repoKey{accountID: acct, id: id}
+	if existing, ok := r.entries[key]; ok {
+		if r.versionOf != nil && r.versionOf(item) < r.versionOf(existing) {
 			return ports.ErrConflict
 		}
 	}
-	r.entries[id] = repoEntry[T]{
-		accountID: acct,
-		item:      r.copyItem(item),
-	}
+	r.entries[key] = r.copyItem(item)
 	return nil
 }
 
-// PutIfVersion performs an optimistic compare-and-swap write checked against
-// baseVersion (0 for initial insert). Returns ports.ErrConflict when the stored
-// version does not equal baseVersion or the ID is owned by another account.
+// PutIfVersion performs an optimistic compare-and-swap write scoped to the
+// caller's account and checked against baseVersion (0 for initial insert).
+// Returns ports.ErrConflict when the stored version for (accountID, id) does
+// not equal baseVersion.
 func (r *MemoryRepo[T]) PutIfVersion(ctx context.Context, item T, baseVersion int64) error {
 	acct, err := r.resolveAccount(ctx)
 	if err != nil {
@@ -543,23 +539,16 @@ func (r *MemoryRepo[T]) PutIfVersion(ctx context.Context, item T, baseVersion in
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	existing, ok := r.entries[id]
+	key := repoKey{accountID: acct, id: id}
+	existing, ok := r.entries[key]
 	if !ok {
 		if baseVersion != 0 {
 			return ports.ErrConflict
 		}
-	} else {
-		if !r.global && existing.accountID != acct {
-			return ports.ErrConflict
-		}
-		if r.versionOf(existing.item) != baseVersion {
-			return ports.ErrConflict
-		}
+	} else if r.versionOf(existing) != baseVersion {
+		return ports.ErrConflict
 	}
-	r.entries[id] = repoEntry[T]{
-		accountID: acct,
-		item:      r.copyItem(item),
-	}
+	r.entries[key] = r.copyItem(item)
 	return nil
 }
 
@@ -580,11 +569,11 @@ func (r *MemoryRepo[T]) Delete(ctx context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	entry, ok := r.entries[id]
-	if !ok || (!r.global && entry.accountID != acct) {
+	key := repoKey{accountID: acct, id: id}
+	if _, ok := r.entries[key]; !ok {
 		return ports.ErrNotFound
 	}
-	delete(r.entries, id)
+	delete(r.entries, key)
 	return nil
 }
 
@@ -597,12 +586,373 @@ func (r *MemoryRepo[T]) Count(accountID string) int {
 		return len(r.entries)
 	}
 	n := 0
-	for _, entry := range r.entries {
-		if entry.accountID == accountID {
+	for key := range r.entries {
+		if key.accountID == accountID {
 			n++
 		}
 	}
 	return n
+}
+
+// --- MemoryFireClaimer ---
+
+// MemoryFireClaimerOption configures a MemoryFireClaimer instance.
+type MemoryFireClaimerOption[T any] func(*MemoryFireClaimer[T])
+
+// WithFireTx attaches a MemoryFireClaimer to tx so claimed fires participate in
+// tx.InTx transactions and roll back atomically on failure or panic.
+func WithFireTx[T any](tx *MemoryTx) MemoryFireClaimerOption[T] {
+	return func(c *MemoryFireClaimer[T]) {
+		c.tx = tx
+	}
+}
+
+// WithFireClone supplies a deep-copy function for stored routine run values.
+func WithFireClone[T any](clone func(T) T) MemoryFireClaimerOption[T] {
+	return func(c *MemoryFireClaimer[T]) {
+		c.clone = clone
+	}
+}
+
+// MemoryFireClaimer is an in-memory, tenant-scoped implementation of
+// ports.FireClaimer[T] providing atomic single-winner fire deduplication.
+type MemoryFireClaimer[T any] struct {
+	mu       sync.RWMutex
+	tx       *MemoryTx
+	fireIDOf func(T) string
+	clone    func(T) T
+	claims   map[repoKey]T
+}
+
+// NewMemoryFireClaimer creates a new in-memory FireClaimer fake. fireIDOf must
+// extract the non-empty routine fire ID from a run record.
+func NewMemoryFireClaimer[T any](fireIDOf func(T) string, opts ...MemoryFireClaimerOption[T]) *MemoryFireClaimer[T] {
+	c := &MemoryFireClaimer[T]{
+		fireIDOf: fireIDOf,
+		claims:   make(map[repoKey]T),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(c)
+		}
+	}
+	if c.tx != nil {
+		c.tx.register(c)
+	}
+	return c
+}
+
+func (c *MemoryFireClaimer[T]) copyItem(item T) T {
+	if c.clone != nil {
+		return c.clone(item)
+	}
+	return item
+}
+
+func (c *MemoryFireClaimer[T]) snapshot() any {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	snap := make(map[repoKey]T, len(c.claims))
+	for k, v := range c.claims {
+		snap[k] = c.copyItem(v)
+	}
+	return snap
+}
+
+func (c *MemoryFireClaimer[T]) restore(raw any) {
+	snap := raw.(map[repoKey]T)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	restored := make(map[repoKey]T, len(snap))
+	for k, v := range snap {
+		restored[k] = c.copyItem(v)
+	}
+	c.claims = restored
+}
+
+func (c *MemoryFireClaimer[T]) acquireTx(ctx context.Context) func() {
+	if c.tx != nil && !c.tx.isActive(ctx) {
+		c.tx.mu.Lock()
+		return c.tx.mu.Unlock
+	}
+	return func() {}
+}
+
+// ClaimFire atomically claims run's fire ID for the caller's account. It
+// returns (true, nil) for the single winning claim and (false, nil) for any
+// duplicate claim of the same (accountID, fireID).
+func (c *MemoryFireClaimer[T]) ClaimFire(ctx context.Context, run T) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return false, err
+	}
+	if c.fireIDOf == nil {
+		return false, ports.ErrInvalidInput
+	}
+	fireID := c.fireIDOf(run)
+	if fireID == "" {
+		return false, ports.ErrInvalidInput
+	}
+
+	release := c.acquireTx(ctx)
+	defer release()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	key := repoKey{accountID: acct, id: fireID}
+	if _, exists := c.claims[key]; exists {
+		return false, nil
+	}
+	c.claims[key] = c.copyItem(run)
+	return true, nil
+}
+
+// Get returns the winning claimed run for (accountID, fireID), if any.
+func (c *MemoryFireClaimer[T]) Get(accountID, fireID string) (T, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	item, ok := c.claims[repoKey{accountID: accountID, id: fireID}]
+	if !ok {
+		var zero T
+		return zero, false
+	}
+	return c.copyItem(item), true
+}
+
+// Count returns the number of claimed fire IDs owned by accountID.
+func (c *MemoryFireClaimer[T]) Count(accountID string) int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	n := 0
+	for k := range c.claims {
+		if k.accountID == accountID {
+			n++
+		}
+	}
+	return n
+}
+
+// --- MemoryBalanceLedger ---
+
+type accountBalance struct {
+	balanceMicros  int64
+	reservedMicros int64
+}
+
+// MemoryBalanceLedgerOption configures a MemoryBalanceLedger instance.
+type MemoryBalanceLedgerOption func(*MemoryBalanceLedger)
+
+// WithLedgerTx attaches a MemoryBalanceLedger to tx so reservations,
+// settlements, releases, and credits participate atomically in tx.InTx.
+func WithLedgerTx(tx *MemoryTx) MemoryBalanceLedgerOption {
+	return func(l *MemoryBalanceLedger) {
+		l.tx = tx
+	}
+}
+
+// WithInitialBalances pre-seeds per-account credit balances in micro-units.
+func WithInitialBalances(balances map[string]int64) MemoryBalanceLedgerOption {
+	return func(l *MemoryBalanceLedger) {
+		for acct, micros := range balances {
+			if acct != "" {
+				l.accounts[acct] = accountBalance{balanceMicros: micros}
+			}
+		}
+	}
+}
+
+// MemoryBalanceLedger is an in-memory, thread-safe, tenant-scoped
+// implementation of ports.BalanceLedger modeling credit_balances
+// (balance_micros and reserved_micros).
+type MemoryBalanceLedger struct {
+	mu       sync.RWMutex
+	tx       *MemoryTx
+	accounts map[string]accountBalance
+}
+
+// NewMemoryBalanceLedger creates a new in-memory BalanceLedger fake.
+func NewMemoryBalanceLedger(opts ...MemoryBalanceLedgerOption) *MemoryBalanceLedger {
+	l := &MemoryBalanceLedger{
+		accounts: make(map[string]accountBalance),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(l)
+		}
+	}
+	if l.tx != nil {
+		l.tx.register(l)
+	}
+	return l
+}
+
+func (l *MemoryBalanceLedger) snapshot() any {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return maps.Clone(l.accounts)
+}
+
+func (l *MemoryBalanceLedger) restore(raw any) {
+	snap := raw.(map[string]accountBalance)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.accounts = maps.Clone(snap)
+}
+
+func (l *MemoryBalanceLedger) acquireTx(ctx context.Context) func() {
+	if l.tx != nil && !l.tx.isActive(ctx) {
+		l.tx.mu.Lock()
+		return l.tx.mu.Unlock
+	}
+	return func() {}
+}
+
+// SetBalance sets accountID's balance to balanceMicros with zero reserved
+// micros. Intended for deterministic test fixture setup.
+func (l *MemoryBalanceLedger) SetBalance(accountID string, balanceMicros int64) {
+	if accountID == "" {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.accounts[accountID] = accountBalance{balanceMicros: balanceMicros}
+}
+
+// Credit adds amountMicros (> 0) to the caller's account balance.
+func (l *MemoryBalanceLedger) Credit(ctx context.Context, amountMicros int64) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return err
+	}
+	if amountMicros <= 0 {
+		return ports.ErrInvalidInput
+	}
+
+	release := l.acquireTx(ctx)
+	defer release()
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	bal := l.accounts[acct]
+	bal.balanceMicros += amountMicros
+	l.accounts[acct] = bal
+	return nil
+}
+
+// Balance returns (balanceMicros, reservedMicros, availableMicros) for accountID.
+func (l *MemoryBalanceLedger) Balance(accountID string) (balanceMicros, reservedMicros, availableMicros int64) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	bal := l.accounts[accountID]
+	return bal.balanceMicros, bal.reservedMicros, bal.balanceMicros - bal.reservedMicros
+}
+
+// Reserve atomically holds amountMicros against the caller's available balance,
+// returning ports.ErrInsufficientBalance when available < amountMicros.
+func (l *MemoryBalanceLedger) Reserve(ctx context.Context, amountMicros int64) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return err
+	}
+	if amountMicros <= 0 {
+		return ports.ErrInvalidInput
+	}
+
+	release := l.acquireTx(ctx)
+	defer release()
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	bal := l.accounts[acct]
+	available := bal.balanceMicros - bal.reservedMicros
+	if available < amountMicros {
+		return ports.ErrInsufficientBalance
+	}
+	bal.reservedMicros += amountMicros
+	l.accounts[acct] = bal
+	return nil
+}
+
+// Settle releases reservedMicros from the account's active reservations and
+// debits actualMicros from balance_micros.
+func (l *MemoryBalanceLedger) Settle(ctx context.Context, reservedMicros, actualMicros int64) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return err
+	}
+	if reservedMicros < 0 || actualMicros < 0 {
+		return ports.ErrInvalidInput
+	}
+
+	release := l.acquireTx(ctx)
+	defer release()
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	bal := l.accounts[acct]
+	if bal.reservedMicros < reservedMicros {
+		return ports.ErrConflict
+	}
+	bal.reservedMicros -= reservedMicros
+	bal.balanceMicros -= actualMicros
+	l.accounts[acct] = bal
+	return nil
+}
+
+// Release frees amountMicros of a previously held reservation without debiting
+// balance_micros (for example when an upstream call fails before producing usage).
+func (l *MemoryBalanceLedger) Release(ctx context.Context, amountMicros int64) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return err
+	}
+	if amountMicros <= 0 {
+		return ports.ErrInvalidInput
+	}
+
+	release := l.acquireTx(ctx)
+	defer release()
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	bal := l.accounts[acct]
+	if bal.reservedMicros < amountMicros {
+		return ports.ErrConflict
+	}
+	bal.reservedMicros -= amountMicros
+	l.accounts[acct] = bal
+	return nil
 }
 
 func encodeCursor(id string) string {
@@ -1237,8 +1587,9 @@ func (c *MemoryCommands) List(accountID, deviceID string) []ports.Command {
 }
 
 // UpdateStatus transitions the status and optional result of a queued command.
-// Transitioning a command already in CommandStatusRejected returns ports.ErrConflict
-// because rejected commands are final.
+// Both CommandStatusApplied and CommandStatusRejected are terminal states;
+// attempting to transition a command already in either state returns
+// ports.ErrConflict.
 func (c *MemoryCommands) UpdateStatus(accountID, deviceID string, cseq int64, status ports.CommandStatus, result json.RawMessage) error {
 	key := commandStreamKey{accountID: accountID, deviceID: deviceID}
 	c.mu.Lock()
@@ -1248,7 +1599,7 @@ func (c *MemoryCommands) UpdateStatus(accountID, deviceID string, cseq int64, st
 		return ports.ErrNotFound
 	}
 	idx := int(cseq - 1)
-	if list[idx].Status == ports.CommandStatusRejected {
+	if list[idx].Status == ports.CommandStatusApplied || list[idx].Status == ports.CommandStatusRejected {
 		return ports.ErrConflict
 	}
 	list[idx].Status = status
@@ -1256,6 +1607,25 @@ func (c *MemoryCommands) UpdateStatus(accountID, deviceID string, cseq int64, st
 		list[idx].Result = cloneRawJSON(result)
 	}
 	return nil
+}
+
+// ClaimPending atomically transitions a CommandStatusPending command at cseq
+// to CommandStatusDelivered and returns a defensive copy with ok=true. If the
+// command is missing or not in CommandStatusPending, it returns (zero, false).
+func (c *MemoryCommands) ClaimPending(accountID, deviceID string, cseq int64) (ports.Command, bool) {
+	key := commandStreamKey{accountID: accountID, deviceID: deviceID}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	list := c.streams[key]
+	if cseq <= 0 || int(cseq) > len(list) {
+		return ports.Command{}, false
+	}
+	idx := int(cseq - 1)
+	if list[idx].Status != ports.CommandStatusPending {
+		return ports.Command{}, false
+	}
+	list[idx].Status = ports.CommandStatusDelivered
+	return cloneCommand(list[idx]), true
 }
 
 func cloneRawJSON(in json.RawMessage) json.RawMessage {
@@ -1273,17 +1643,34 @@ func cloneCommand(cmd ports.Command) ports.Command {
 
 // MemoryAppliers is an in-memory implementation of ports.Appliers that stores
 // bot-side command appliers and supports applying or draining queued commands
-// in CSeq order during tests.
+// in strict per-device CSeq order during tests.
 type MemoryAppliers struct {
-	mu       sync.RWMutex
-	handlers map[string]ports.CommandApplier
+	mu          sync.RWMutex
+	handlers    map[string]ports.CommandApplier
+	drainMu     sync.Mutex
+	deviceLocks map[commandStreamKey]*sync.Mutex
 }
 
 // NewMemoryAppliers creates an empty MemoryAppliers registry.
 func NewMemoryAppliers() *MemoryAppliers {
 	return &MemoryAppliers{
-		handlers: make(map[string]ports.CommandApplier),
+		handlers:    make(map[string]ports.CommandApplier),
+		deviceLocks: make(map[commandStreamKey]*sync.Mutex),
 	}
+}
+
+func (a *MemoryAppliers) deviceLock(key commandStreamKey) *sync.Mutex {
+	a.drainMu.Lock()
+	defer a.drainMu.Unlock()
+	if a.deviceLocks == nil {
+		a.deviceLocks = make(map[commandStreamKey]*sync.Mutex)
+	}
+	mu, ok := a.deviceLocks[key]
+	if !ok {
+		mu = &sync.Mutex{}
+		a.deviceLocks[key] = mu
+	}
+	return mu
 }
 
 // Register binds applier to cmdType. Returns ports.ErrInvalidInput for empty
@@ -1325,10 +1712,13 @@ func (a *MemoryAppliers) Apply(ctx context.Context, cmd ports.Command) (ports.Co
 	return fn(ctx, cloneCommand(cmd))
 }
 
-// Drain delivers and applies all pending commands for deviceID in CSeq order,
-// updating each command's status in cmds to applied or rejected. A transient
-// error from an applier leaves that command pending and halts draining so
-// strict CSeq ordering is preserved.
+// Drain delivers and applies all pending commands for deviceID in strict CSeq
+// order, updating each command's status in cmds to applied or rejected.
+// Concurrent Drain calls targeting the same (accountID, deviceID) are
+// serialized and claim pending commands atomically so no CSeq is ever applied
+// twice or reverted after reaching a terminal state. A transient error from an
+// applier leaves that command pending and halts draining so strict CSeq
+// ordering is preserved.
 func (a *MemoryAppliers) Drain(ctx context.Context, cmds *MemoryCommands, deviceID string) ([]ports.Command, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1344,18 +1734,27 @@ func (a *MemoryAppliers) Drain(ctx context.Context, cmds *MemoryCommands, device
 		return nil, ports.ErrInvalidInput
 	}
 
+	devMu := a.deviceLock(commandStreamKey{accountID: acct, deviceID: deviceID})
+	devMu.Lock()
+	defer devMu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	queued := cmds.List(acct, deviceID)
 	var processed []ports.Command
 	for _, cmd := range queued {
 		if cmd.Status != ports.CommandStatusPending {
 			continue
 		}
-		if err := cmds.UpdateStatus(acct, deviceID, cmd.CSeq, ports.CommandStatusDelivered, nil); err != nil {
-			return processed, err
+		claimed, ok := cmds.ClaimPending(acct, deviceID, cmd.CSeq)
+		if !ok {
+			continue
 		}
-		res, applyErr := a.Apply(ctx, cmd)
+		res, applyErr := a.Apply(ctx, claimed)
 		if applyErr != nil {
-			_ = cmds.UpdateStatus(acct, deviceID, cmd.CSeq, ports.CommandStatusPending, nil)
+			_ = cmds.UpdateStatus(acct, deviceID, claimed.CSeq, ports.CommandStatusPending, nil)
 			return processed, applyErr
 		}
 		if res.Rejected {
@@ -1368,19 +1767,19 @@ func (a *MemoryAppliers) Drain(ctx context.Context, cmds *MemoryCommands, device
 				Reason:   res.Reason,
 				Data:     res.Data,
 			})
-			if err := cmds.UpdateStatus(acct, deviceID, cmd.CSeq, ports.CommandStatusRejected, rejPayload); err != nil {
+			if err := cmds.UpdateStatus(acct, deviceID, claimed.CSeq, ports.CommandStatusRejected, rejPayload); err != nil {
 				return processed, err
 			}
-			cmd.Status = ports.CommandStatusRejected
-			cmd.Result = rejPayload
+			claimed.Status = ports.CommandStatusRejected
+			claimed.Result = rejPayload
 		} else {
-			if err := cmds.UpdateStatus(acct, deviceID, cmd.CSeq, ports.CommandStatusApplied, res.Data); err != nil {
+			if err := cmds.UpdateStatus(acct, deviceID, claimed.CSeq, ports.CommandStatusApplied, res.Data); err != nil {
 				return processed, err
 			}
-			cmd.Status = ports.CommandStatusApplied
-			cmd.Result = cloneRawJSON(res.Data)
+			claimed.Status = ports.CommandStatusApplied
+			claimed.Result = cloneRawJSON(res.Data)
 		}
-		processed = append(processed, cmd)
+		processed = append(processed, claimed)
 	}
 	return processed, nil
 }

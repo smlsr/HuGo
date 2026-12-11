@@ -15,6 +15,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,6 +57,34 @@ type RepoFixture[T any] struct {
 	TenantScoped bool
 }
 
+// VersionedRepoFixture supplies a VersionedRepo under test along with
+// constructors and version accessors needed by RunVersionedRepoSuite.
+type VersionedRepoFixture[T any] struct {
+	Repo         ports.VersionedRepo[T]
+	Tx           ports.Tx
+	NewItem      func(id, label string, version int64) T
+	IDOf         func(T) string
+	LabelOf      func(T) string
+	VersionOf    func(T) int64
+	TenantScoped bool
+}
+
+// FireClaimerFixture supplies a FireClaimer under test for RunFireClaimerSuite.
+type FireClaimerFixture[T any] struct {
+	Claimer      ports.FireClaimer[T]
+	Tx           ports.Tx
+	NewRun       func(fireID string) T
+	TenantScoped bool
+}
+
+// BalanceLedgerFixture supplies a BalanceLedger under test together with a
+// helper to seed an account's starting balance in micro-units.
+type BalanceLedgerFixture struct {
+	Ledger      ports.BalanceLedger
+	Tx          ports.Tx
+	SeedBalance func(t *testing.T, accountID string, balanceMicros int64)
+}
+
 // ForwarderFixture supplies a Forwarder under test together with one online
 // device ID and one offline device ID.
 type ForwarderFixture struct {
@@ -68,14 +98,17 @@ type ForwarderFixture struct {
 
 // CoreFactory constructs fresh instances of every core port for RunAll.
 type CoreFactory[T any] struct {
-	NewRepo      func(t *testing.T) RepoFixture[T]
-	NewSecrets   func(t *testing.T) ports.Secrets
-	NewBlobs     func(t *testing.T) ports.Blobs
-	NewBus       func(t *testing.T) ports.Bus
-	NewClock     func(t *testing.T) (ports.Clock, func(d time.Duration))
-	NewCommands  func(t *testing.T) ports.Commands
-	NewAppliers  func(t *testing.T) ports.Appliers
-	NewForwarder func(t *testing.T) ForwarderFixture
+	NewRepo          func(t *testing.T) RepoFixture[T]
+	NewVersionedRepo func(t *testing.T) VersionedRepoFixture[T]
+	NewFireClaimer   func(t *testing.T) FireClaimerFixture[T]
+	NewBalanceLedger func(t *testing.T) BalanceLedgerFixture
+	NewSecrets       func(t *testing.T) ports.Secrets
+	NewBlobs         func(t *testing.T) ports.Blobs
+	NewBus           func(t *testing.T) ports.Bus
+	NewClock         func(t *testing.T) (ports.Clock, func(d time.Duration))
+	NewCommands      func(t *testing.T) ports.Commands
+	NewAppliers      func(t *testing.T) ports.Appliers
+	NewForwarder     func(t *testing.T) ForwarderFixture
 }
 
 // RunAll executes every core port conformance suite provided by f.
@@ -83,6 +116,15 @@ func RunAll[T any](t *testing.T, f CoreFactory[T]) {
 	t.Helper()
 	if f.NewRepo != nil {
 		t.Run("Repo", func(t *testing.T) { RunRepoSuite(t, f.NewRepo) })
+	}
+	if f.NewVersionedRepo != nil {
+		t.Run("VersionedRepo", func(t *testing.T) { RunVersionedRepoSuite(t, f.NewVersionedRepo) })
+	}
+	if f.NewFireClaimer != nil {
+		t.Run("FireClaimer", func(t *testing.T) { RunFireClaimerSuite(t, f.NewFireClaimer) })
+	}
+	if f.NewBalanceLedger != nil {
+		t.Run("BalanceLedger", func(t *testing.T) { RunBalanceLedgerSuite(t, f.NewBalanceLedger) })
 	}
 	if f.NewSecrets != nil {
 		t.Run("Secrets", func(t *testing.T) { RunSecretsSuite(t, f.NewSecrets) })
@@ -272,14 +314,30 @@ func RunRepoSuite[T any](t *testing.T, newFixture func(t *testing.T) RepoFixture
 			t.Fatalf("cross-tenant Delete: want ErrNotFound, got %v", err)
 		}
 
-		if err := fx.Repo.Put(globexCtx, fx.NewItem(fx.IDOf(acmeItem), "hijacked")); err == nil {
-			// If an implementation scopes PKs by (account_id, id), acme's row must still be untouched.
-			got, getErr := fx.Repo.Get(acmeCtx, fx.IDOf(acmeItem))
-			if getErr != nil || fx.LabelOf(got) != "acme-secret" {
-				t.Fatalf("cross-tenant Put corrupted acme row: got=%v err=%v", got, getErr)
+		if err := fx.Repo.Put(globexCtx, fx.NewItem(fx.IDOf(acmeItem), "globex-owned")); err == nil {
+			// When PKs are scoped by (account_id, id), each tenant sees only its own item
+			// and deleting one tenant's row must leave the other tenant's row intact.
+			gotAcme, getErr := fx.Repo.Get(acmeCtx, fx.IDOf(acmeItem))
+			if getErr != nil || fx.LabelOf(gotAcme) != "acme-secret" {
+				t.Fatalf("cross-tenant Put corrupted acme row: got=%v err=%v", gotAcme, getErr)
+			}
+			gotGlobex, getErr := fx.Repo.Get(globexCtx, fx.IDOf(acmeItem))
+			if getErr != nil || fx.LabelOf(gotGlobex) != "globex-owned" {
+				t.Fatalf("globex Get own same-ID row failed: got=%v err=%v", gotGlobex, getErr)
+			}
+			acmePage, listErr := fx.Repo.List(acmeCtx, ports.ListOpts{})
+			if listErr != nil || len(acmePage.Items) != 1 || fx.LabelOf(acmePage.Items[0]) != "acme-secret" {
+				t.Fatalf("acme List polluted by globex same-ID row: page=%+v err=%v", acmePage, listErr)
+			}
+			globexPage, listErr := fx.Repo.List(globexCtx, ports.ListOpts{})
+			if listErr != nil || len(globexPage.Items) != 1 || fx.LabelOf(globexPage.Items[0]) != "globex-owned" {
+				t.Fatalf("globex List mismatch for same-ID row: page=%+v err=%v", globexPage, listErr)
+			}
+			if delErr := fx.Repo.Delete(globexCtx, fx.IDOf(acmeItem)); delErr != nil {
+				t.Fatalf("globex Delete own same-ID row failed: %v", delErr)
 			}
 		} else if !errors.Is(err, ports.ErrConflict) {
-			t.Fatalf("cross-tenant Put with same ID: want ErrConflict, got %v", err)
+			t.Fatalf("cross-tenant Put with same ID: want nil or ErrConflict, got %v", err)
 		}
 
 		got, err := fx.Repo.Get(acmeCtx, fx.IDOf(acmeItem))
@@ -318,6 +376,349 @@ func RunRepoSuite[T any](t *testing.T, newFixture func(t *testing.T) RepoFixture
 		}
 		if _, err := fx.Repo.Get(ctx, fx.IDOf(rolledBack)); !errors.Is(err, ports.ErrNotFound) {
 			t.Fatalf("rolled-back item leaked: want ErrNotFound, got %v", err)
+		}
+
+		panickedItem := fx.NewItem("01J0TX00000000000000000003", "panicked")
+		var recovered any
+		func() {
+			defer func() {
+				recovered = recover()
+			}()
+			_ = fx.Tx.InTx(ctx, func(txCtx context.Context) error {
+				if putErr := fx.Repo.Put(txCtx, panickedItem); putErr != nil {
+					t.Errorf("Put before panic failed: %v", putErr)
+				}
+				panic("simulated tx panic")
+			})
+		}()
+		if recovered != "simulated tx panic" {
+			t.Fatalf("InTx panic did not propagate: got %v", recovered)
+		}
+		if _, err := fx.Repo.Get(ctx, fx.IDOf(panickedItem)); !errors.Is(err, ports.ErrNotFound) {
+			t.Fatalf("panicked tx item leaked: want ErrNotFound, got %v", err)
+		}
+	})
+}
+
+// RunVersionedRepoSuite verifies compare-and-swap optimistic concurrency
+// (PutIfVersion) and tenant isolation on a ports.VersionedRepo[T].
+func RunVersionedRepoSuite[T any](t *testing.T, newFixture func(t *testing.T) VersionedRepoFixture[T]) {
+	t.Helper()
+
+	t.Run("CompareAndSwapAndConflicts", func(t *testing.T) {
+		fx := newFixture(t)
+		ctx := ports.WithAccount(context.Background(), AcmeAccountID)
+		const id = "01J0VER0000000000000000001"
+
+		// Non-zero baseVersion on missing row must fail with ErrConflict.
+		if err := fx.Repo.PutIfVersion(ctx, fx.NewItem(id, "bad-init", 2), 1); !errors.Is(err, ports.ErrConflict) {
+			t.Fatalf("PutIfVersion missing row base=1: want ErrConflict, got %v", err)
+		}
+
+		// Initial insert with baseVersion=0 succeeds.
+		if err := fx.Repo.PutIfVersion(ctx, fx.NewItem(id, "v1", 1), 0); err != nil {
+			t.Fatalf("PutIfVersion initial base=0: %v", err)
+		}
+		got, err := fx.Repo.Get(ctx, id)
+		if err != nil || fx.VersionOf(got) != 1 || fx.LabelOf(got) != "v1" {
+			t.Fatalf("Get after initial PutIfVersion: got=%v err=%v", got, err)
+		}
+
+		// Stale baseVersion=0 or future baseVersion=99 must fail with ErrConflict.
+		if err := fx.Repo.PutIfVersion(ctx, fx.NewItem(id, "stale", 2), 0); !errors.Is(err, ports.ErrConflict) {
+			t.Fatalf("PutIfVersion stale base=0: want ErrConflict, got %v", err)
+		}
+		if err := fx.Repo.PutIfVersion(ctx, fx.NewItem(id, "future", 100), 99); !errors.Is(err, ports.ErrConflict) {
+			t.Fatalf("PutIfVersion future base=99: want ErrConflict, got %v", err)
+		}
+
+		// Matching baseVersion=1 succeeds.
+		if err := fx.Repo.PutIfVersion(ctx, fx.NewItem(id, "v2", 2), 1); err != nil {
+			t.Fatalf("PutIfVersion matching base=1: %v", err)
+		}
+		got, err = fx.Repo.Get(ctx, id)
+		if err != nil || fx.VersionOf(got) != 2 || fx.LabelOf(got) != "v2" {
+			t.Fatalf("Get after v2 PutIfVersion: got=%v err=%v", got, err)
+		}
+	})
+
+	t.Run("TenantIsolation", func(t *testing.T) {
+		fx := newFixture(t)
+		if !fx.TenantScoped {
+			return
+		}
+		noAcct := context.Background()
+		acmeCtx := ports.WithAccount(noAcct, AcmeAccountID)
+		globexCtx := ports.WithAccount(noAcct, GlobexAccountID)
+		const id = "plugin/github"
+
+		if err := fx.Repo.PutIfVersion(noAcct, fx.NewItem(id, "anon", 1), 0); !errors.Is(err, ports.ErrMissingAccount) {
+			t.Fatalf("PutIfVersion without account: want ErrMissingAccount, got %v", err)
+		}
+		if err := fx.Repo.PutIfVersion(acmeCtx, fx.NewItem(id, "acme-v1", 1), 0); err != nil {
+			t.Fatalf("acme PutIfVersion base=0: %v", err)
+		}
+
+		if err := fx.Repo.PutIfVersion(globexCtx, fx.NewItem(id, "globex-v1", 1), 0); err == nil {
+			// Per-(account, id) scoped implementations keep independent versions per tenant.
+			if err := fx.Repo.PutIfVersion(globexCtx, fx.NewItem(id, "globex-v2", 2), 1); err != nil {
+				t.Fatalf("globex PutIfVersion base=1: %v", err)
+			}
+			gotGlobex, getErr := fx.Repo.Get(globexCtx, id)
+			if getErr != nil || fx.VersionOf(gotGlobex) != 2 || fx.LabelOf(gotGlobex) != "globex-v2" {
+				t.Fatalf("globex Get mismatch: got=%v err=%v", gotGlobex, getErr)
+			}
+		} else if !errors.Is(err, ports.ErrConflict) {
+			t.Fatalf("globex PutIfVersion same ID: want nil or ErrConflict, got %v", err)
+		}
+
+		gotAcme, err := fx.Repo.Get(acmeCtx, id)
+		if err != nil || fx.VersionOf(gotAcme) != 1 || fx.LabelOf(gotAcme) != "acme-v1" {
+			t.Fatalf("acme row mutated by cross-tenant PutIfVersion: got=%v err=%v", gotAcme, err)
+		}
+	})
+}
+
+// RunFireClaimerSuite verifies idempotent single-winner fire deduplication,
+// concurrent claim safety, tenant scoping, and transactional rollback on a
+// ports.FireClaimer[T].
+func RunFireClaimerSuite[T any](t *testing.T, newFixture func(t *testing.T) FireClaimerFixture[T]) {
+	t.Helper()
+
+	t.Run("SingleWinnerAndConcurrency", func(t *testing.T) {
+		fx := newFixture(t)
+		ctx := ports.WithAccount(context.Background(), AcmeAccountID)
+
+		won1, err := fx.Claimer.ClaimFire(ctx, fx.NewRun("fire-seq-1"))
+		if err != nil || !won1 {
+			t.Fatalf("first ClaimFire: want (true, nil), got (%v, %v)", won1, err)
+		}
+		won2, err := fx.Claimer.ClaimFire(ctx, fx.NewRun("fire-seq-1"))
+		if err != nil || won2 {
+			t.Fatalf("duplicate ClaimFire: want (false, nil), got (%v, %v)", won2, err)
+		}
+		wonDistinct, err := fx.Claimer.ClaimFire(ctx, fx.NewRun("fire-seq-2"))
+		if err != nil || !wonDistinct {
+			t.Fatalf("distinct ClaimFire: want (true, nil), got (%v, %v)", wonDistinct, err)
+		}
+
+		// Concurrent race on the same fire ID: exactly one winner.
+		const racers = 16
+		start := make(chan struct{})
+		var winners atomic.Int32
+		var errCount atomic.Int32
+		var wg sync.WaitGroup
+		wg.Add(racers)
+		for i := 0; i < racers; i++ {
+			go func() {
+				defer wg.Done()
+				<-start
+				won, claimErr := fx.Claimer.ClaimFire(ctx, fx.NewRun("fire-concurrent-1"))
+				if claimErr != nil {
+					errCount.Add(1)
+					return
+				}
+				if won {
+					winners.Add(1)
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		if errCount.Load() != 0 {
+			t.Fatalf("concurrent ClaimFire produced %d errors", errCount.Load())
+		}
+		if winners.Load() != 1 {
+			t.Fatalf("concurrent ClaimFire winners: want 1, got %d", winners.Load())
+		}
+	})
+
+	t.Run("TenancyAndTxRollback", func(t *testing.T) {
+		fx := newFixture(t)
+		noAcct := context.Background()
+		acmeCtx := ports.WithAccount(noAcct, AcmeAccountID)
+		globexCtx := ports.WithAccount(noAcct, GlobexAccountID)
+
+		if fx.TenantScoped {
+			if _, err := fx.Claimer.ClaimFire(noAcct, fx.NewRun("fire-no-acct")); !errors.Is(err, ports.ErrMissingAccount) {
+				t.Fatalf("ClaimFire without account: want ErrMissingAccount, got %v", err)
+			}
+			wonAcme, err := fx.Claimer.ClaimFire(acmeCtx, fx.NewRun("fire-shared-id"))
+			if err != nil || !wonAcme {
+				t.Fatalf("acme ClaimFire: want (true, nil), got (%v, %v)", wonAcme, err)
+			}
+			// Globex claiming the same fire ID must not fail with an error.
+			if _, err := fx.Claimer.ClaimFire(globexCtx, fx.NewRun("fire-shared-id")); err != nil {
+				t.Fatalf("globex ClaimFire: unexpected error %v", err)
+			}
+		}
+
+		if fx.Tx != nil {
+			sentinel := errors.New("abort fire claim")
+			err := fx.Tx.InTx(acmeCtx, func(txCtx context.Context) error {
+				won, claimErr := fx.Claimer.ClaimFire(txCtx, fx.NewRun("fire-tx-rollback"))
+				if claimErr != nil || !won {
+					return errors.New("expected win inside tx")
+				}
+				return sentinel
+			})
+			if !errors.Is(err, sentinel) {
+				t.Fatalf("InTx fire rollback error: want %v, got %v", sentinel, err)
+			}
+			wonAfter, err := fx.Claimer.ClaimFire(acmeCtx, fx.NewRun("fire-tx-rollback"))
+			if err != nil || !wonAfter {
+				t.Fatalf("ClaimFire after tx rollback: want (true, nil), got (%v, %v)", wonAfter, err)
+			}
+		}
+	})
+}
+
+// RunBalanceLedgerSuite verifies atomic reservation, settlement, release,
+// insufficient balance enforcement, tenant isolation, and concurrency safety on
+// a ports.BalanceLedger implementation.
+func RunBalanceLedgerSuite(t *testing.T, newFixture func(t *testing.T) BalanceLedgerFixture) {
+	t.Helper()
+
+	t.Run("ReserveSettleReleaseAndValidation", func(t *testing.T) {
+		fx := newFixture(t)
+		noAcct := context.Background()
+		acmeCtx := ports.WithAccount(noAcct, AcmeAccountID)
+		globexCtx := ports.WithAccount(noAcct, GlobexAccountID)
+
+		fx.SeedBalance(t, AcmeAccountID, 1000)
+		fx.SeedBalance(t, GlobexAccountID, 500)
+
+		if err := fx.Ledger.Reserve(noAcct, 100); !errors.Is(err, ports.ErrMissingAccount) {
+			t.Fatalf("Reserve without account: want ErrMissingAccount, got %v", err)
+		}
+		if err := fx.Ledger.Settle(noAcct, 0, 0); !errors.Is(err, ports.ErrMissingAccount) {
+			t.Fatalf("Settle without account: want ErrMissingAccount, got %v", err)
+		}
+		if err := fx.Ledger.Release(noAcct, 100); !errors.Is(err, ports.ErrMissingAccount) {
+			t.Fatalf("Release without account: want ErrMissingAccount, got %v", err)
+		}
+
+		if err := fx.Ledger.Reserve(acmeCtx, 0); !errors.Is(err, ports.ErrInvalidInput) {
+			t.Fatalf("Reserve(0): want ErrInvalidInput, got %v", err)
+		}
+		if err := fx.Ledger.Reserve(acmeCtx, -10); !errors.Is(err, ports.ErrInvalidInput) {
+			t.Fatalf("Reserve(-10): want ErrInvalidInput, got %v", err)
+		}
+		if err := fx.Ledger.Release(acmeCtx, 0); !errors.Is(err, ports.ErrInvalidInput) {
+			t.Fatalf("Release(0): want ErrInvalidInput, got %v", err)
+		}
+		if err := fx.Ledger.Release(acmeCtx, -5); !errors.Is(err, ports.ErrInvalidInput) {
+			t.Fatalf("Release(-5): want ErrInvalidInput, got %v", err)
+		}
+		if err := fx.Ledger.Settle(acmeCtx, -1, 0); !errors.Is(err, ports.ErrInvalidInput) {
+			t.Fatalf("Settle(-1, 0): want ErrInvalidInput, got %v", err)
+		}
+		if err := fx.Ledger.Settle(acmeCtx, 0, -1); !errors.Is(err, ports.ErrInvalidInput) {
+			t.Fatalf("Settle(0, -1): want ErrInvalidInput, got %v", err)
+		}
+
+		// Reserve above available fails with ErrInsufficientBalance.
+		if err := fx.Ledger.Reserve(acmeCtx, 1001); !errors.Is(err, ports.ErrInsufficientBalance) {
+			t.Fatalf("Reserve(1001) on 1000: want ErrInsufficientBalance, got %v", err)
+		}
+
+		// Reserve then Release restores full available balance.
+		if err := fx.Ledger.Reserve(acmeCtx, 1000); err != nil {
+			t.Fatalf("Reserve(1000): %v", err)
+		}
+		if err := fx.Ledger.Reserve(acmeCtx, 1); !errors.Is(err, ports.ErrInsufficientBalance) {
+			t.Fatalf("Reserve(1) with 0 available: want ErrInsufficientBalance, got %v", err)
+		}
+		if err := fx.Ledger.Release(acmeCtx, 1000); err != nil {
+			t.Fatalf("Release(1000): %v", err)
+		}
+		if err := fx.Ledger.Release(acmeCtx, 1); !errors.Is(err, ports.ErrConflict) {
+			t.Fatalf("Release exceeding reserved: want ErrConflict, got %v", err)
+		}
+
+		// Reserve 600, reject 500, settle (600 -> 400 actual), leaving 600 available.
+		if err := fx.Ledger.Reserve(acmeCtx, 600); err != nil {
+			t.Fatalf("Reserve(600): %v", err)
+		}
+		if err := fx.Ledger.Reserve(acmeCtx, 500); !errors.Is(err, ports.ErrInsufficientBalance) {
+			t.Fatalf("Reserve(500) with 400 available: want ErrInsufficientBalance, got %v", err)
+		}
+		if err := fx.Ledger.Settle(acmeCtx, 601, 400); !errors.Is(err, ports.ErrConflict) {
+			t.Fatalf("Settle exceeding reserved: want ErrConflict, got %v", err)
+		}
+		if err := fx.Ledger.Settle(acmeCtx, 600, 400); err != nil {
+			t.Fatalf("Settle(600, 400): %v", err)
+		}
+		if err := fx.Ledger.Reserve(acmeCtx, 600); err != nil {
+			t.Fatalf("Reserve remaining 600 after settle: %v", err)
+		}
+		if err := fx.Ledger.Reserve(acmeCtx, 1); !errors.Is(err, ports.ErrInsufficientBalance) {
+			t.Fatalf("Reserve(1) when depleted: want ErrInsufficientBalance, got %v", err)
+		}
+
+		// Tenant isolation: globex still has its full 500 available.
+		if err := fx.Ledger.Reserve(globexCtx, 500); err != nil {
+			t.Fatalf("globex Reserve(500): %v", err)
+		}
+		if err := fx.Ledger.Reserve(globexCtx, 1); !errors.Is(err, ports.ErrInsufficientBalance) {
+			t.Fatalf("globex Reserve(1) when depleted: want ErrInsufficientBalance, got %v", err)
+		}
+	})
+
+	t.Run("ConcurrentReserveNoDoubleSpendAndTxRollback", func(t *testing.T) {
+		fx := newFixture(t)
+		ctx := ports.WithAccount(context.Background(), AcmeAccountID)
+		fx.SeedBalance(t, AcmeAccountID, 1000)
+
+		const racers = 10
+		start := make(chan struct{})
+		var succeeded atomic.Int32
+		var insufficient atomic.Int32
+		var otherErr atomic.Int32
+		var wg sync.WaitGroup
+		wg.Add(racers)
+		for i := 0; i < racers; i++ {
+			go func() {
+				defer wg.Done()
+				<-start
+				err := fx.Ledger.Reserve(ctx, 300)
+				switch {
+				case err == nil:
+					succeeded.Add(1)
+				case errors.Is(err, ports.ErrInsufficientBalance):
+					insufficient.Add(1)
+				default:
+					otherErr.Add(1)
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		if otherErr.Load() != 0 {
+			t.Fatalf("concurrent Reserve saw %d unexpected errors", otherErr.Load())
+		}
+		if succeeded.Load() != 3 || insufficient.Load() != 7 {
+			t.Fatalf("concurrent Reserve(300) against 1000: want 3 ok / 7 insufficient, got %d ok / %d insufficient",
+				succeeded.Load(), insufficient.Load())
+		}
+
+		if fx.Tx != nil {
+			sentinel := errors.New("abort reserve tx")
+			err := fx.Tx.InTx(ctx, func(txCtx context.Context) error {
+				if rErr := fx.Ledger.Reserve(txCtx, 100); rErr != nil {
+					return rErr
+				}
+				return sentinel
+			})
+			if !errors.Is(err, sentinel) {
+				t.Fatalf("InTx ledger rollback error: want %v, got %v", sentinel, err)
+			}
+			// Remaining 100 must still be reservable after rollback.
+			if err := fx.Ledger.Reserve(ctx, 100); err != nil {
+				t.Fatalf("Reserve(100) after rolled-back tx: %v", err)
+			}
 		}
 	})
 }
@@ -485,6 +886,16 @@ func RunBlobsSuite(t *testing.T, newBlobs func(t *testing.T) ports.Blobs) {
 		sum := sha256.Sum256(payload)
 		digest := hex.EncodeToString(sum[:])
 
+		if _, err := blobs.Put(noAcct, bytes.NewReader(payload), "application/octet-stream"); !errors.Is(err, ports.ErrMissingAccount) {
+			t.Fatalf("Put without account: want ErrMissingAccount, got %v", err)
+		}
+		if _, err := blobs.SignedUploadURL(noAcct, ports.SignedUploadRequest{
+			SHA256:      digest,
+			Size:        int64(len(payload)),
+			ContentType: "application/octet-stream",
+		}); !errors.Is(err, ports.ErrMissingAccount) {
+			t.Fatalf("SignedUploadURL without account: want ErrMissingAccount, got %v", err)
+		}
 		if _, err := blobs.Exists(noAcct, digest); !errors.Is(err, ports.ErrMissingAccount) {
 			t.Fatalf("Exists without account: want ErrMissingAccount, got %v", err)
 		}

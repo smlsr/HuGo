@@ -28,6 +28,11 @@ var (
 	// ErrMissingAccount indicates that a tenant-scoped port was called without
 	// an account ID attached to the context via WithAccount.
 	ErrMissingAccount = errors.New("ports: missing account in context")
+
+	// ErrInsufficientBalance indicates that an account does not have enough
+	// available credit balance to satisfy a BalanceLedger.Reserve request
+	// (mapped to HTTP 402 Payment Required).
+	ErrInsufficientBalance = errors.New("ports: insufficient balance")
 )
 
 const (
@@ -146,13 +151,21 @@ type VersionedRepo[T any] interface {
 
 // FireClaimer atomically claims a routine fire ID (for example via
 // INSERT ... ON CONFLICT DO NOTHING) so at most one scheduler starts a run for
-// a given fire ID.
+// a given fire ID. Tenant-scoped implementations resolve the account ID from
+// ctx via RequireAccount and return ErrMissingAccount when absent.
 type FireClaimer[T any] interface {
 	ClaimFire(ctx context.Context, run T) (won bool, err error)
 }
 
 // BalanceLedger performs transactional credit balance reservation, settlement,
 // and release for metered inference and companion compute.
+//
+// Implementations resolve the account ID from ctx via RequireAccount
+// (returning ErrMissingAccount when absent), reject non-positive reservation
+// or release amounts and negative settlement amounts with ErrInvalidInput,
+// return ErrInsufficientBalance when available balance is lower than the
+// requested reservation, and return ErrConflict when releasing or settling
+// more than is currently reserved.
 type BalanceLedger interface {
 	Reserve(ctx context.Context, amountMicros int64) error
 	Settle(ctx context.Context, reservedMicros, actualMicros int64) error
