@@ -89,7 +89,7 @@ jobs:
           cache-dependency-path: go.sum
 
       - name: Set up pnpm
-        if: inputs.kind == 'node'
+        if: inputs.kind == 'node' || inputs.kind == 'contract' || inputs.segment == 'go-core'
         uses: pnpm/action-setup@v4
         with:
           version: 10
@@ -99,7 +99,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: ${{ inputs.kind == 'node' && 'pnpm' || '' }}
+          cache: ${{ (inputs.kind == 'node' || inputs.kind == 'contract' || inputs.segment == 'go-core') && 'pnpm' || '' }}
 
       - name: Set up Flutter and Dart SDK
         if: inputs.kind == 'flutter' || inputs.kind == 'contract' || inputs.segment == 'go-core'

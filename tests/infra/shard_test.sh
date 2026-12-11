@@ -418,9 +418,44 @@ assert (fast_wf.get("permissions") or {}).get("pull-requests") == "read", "fast.
 assert (seg_wf.get("permissions") or {}).get("pull-requests") == "read", "_segment.yml must grant pull-requests: read"
 
 node_step = next(s for s in seg_wf["jobs"]["run"]["steps"] if s.get("name") == "Set up Node.js 22")
-assert node_step["with"].get("cache") != "pnpm", "setup-node must not unconditionally enable cache: pnpm for non-node segments"
 pnpm_step = next(s for s in seg_wf["jobs"]["run"]["steps"] if s.get("name") == "Set up pnpm")
-assert pnpm_step.get("if") == "inputs.kind == 'node'", "Set up pnpm should only run for node segments"
+expected_pnpm_cond = "inputs.kind == 'node' || inputs.kind == 'contract' || inputs.segment == 'go-core'"
+expected_node_cache = "${{ (" + expected_pnpm_cond + ") && 'pnpm' || '' }}"
+assert pnpm_step.get("if") == expected_pnpm_cond, (
+    f"Set up pnpm condition mismatch: got {pnpm_step.get('if')!r}, expected {expected_pnpm_cond!r}"
+)
+assert node_step["with"].get("cache") == expected_node_cache, (
+    f"setup-node cache mismatch: got {node_step['with'].get('cache')!r}, expected {expected_node_cache!r}"
+)
+def _eval_gh_cond(expr, kind, segment):
+    py = (
+        expr.replace("&&", " and ")
+        .replace("||", " or ")
+        .replace("inputs.kind", repr(kind))
+        .replace("inputs.segment", repr(segment))
+    )
+    return eval(py, {"__builtins__": {}}, {})
+
+pnpm_if_expr = str(pnpm_step.get("if", ""))
+node_cache_expr = str(node_step["with"].get("cache", ""))
+assert node_cache_expr.startswith("${{") and node_cache_expr.endswith("}}")
+node_cache_inner = node_cache_expr[3:-2].strip()
+for seg_name, seg_kind, want_pnpm in (
+    ("web", "node", True),
+    ("extension", "node", True),
+    ("openapi", "contract", True),
+    ("go-core", "go", True),
+    ("infra", "infra", False),
+    ("go-bot", "go", False),
+    ("flutter", "flutter", False),
+    ("spec", "spec", False),
+):
+    got_pnpm = bool(_eval_gh_cond(pnpm_if_expr, seg_kind, seg_name))
+    got_cache = _eval_gh_cond(node_cache_inner, seg_kind, seg_name)
+    assert got_pnpm is want_pnpm, f"Set up pnpm eval mismatch for {seg_name} ({seg_kind}): got {got_pnpm}"
+    assert got_cache == ("pnpm" if want_pnpm else ""), (
+        f"setup-node cache eval mismatch for {seg_name} ({seg_kind}): got {got_cache!r}"
+    )
 
 job_env = seg_wf["jobs"]["run"].get("env") or {}
 assert "BASE_REF" not in job_env and "CI_BASE" not in job_env, (

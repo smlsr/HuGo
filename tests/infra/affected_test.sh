@@ -469,6 +469,28 @@ SHEOF
   install_count="$(wc -l <"$pnpm_install_log" | tr -d '[:space:]')"
   assert_eq "2" "$install_count" "AC4 node-segment skips pnpm install once .modules.yaml is fresh"
 
+  # Stress-test concurrent node-segment pnpm install serialization over 10 back-to-back iterations
+  # across both kernel flock(2) paths: default (flock CLI on Linux) and python3 fcntl.flock (macOS/BSD).
+  local stress_mode stress_i stress_count
+  for stress_mode in auto pyflock; do
+    for stress_i in $(seq 1 10); do
+      rm -rf "${repo}/node_modules" "${repo}/apps/web/node_modules" "${repo}/apps/extension/node_modules"
+      : >"$pnpm_install_log"
+      (cd "$repo" && HUGO_NODE_LOCK_MODE="$stress_mode" PATH="${stub_dir}:${PATH}" bash scripts/ci/node-segment.sh lint web apps/web >"$web_log" 2>&1) &
+      web_pid=$!
+      (cd "$repo" && HUGO_NODE_LOCK_MODE="$stress_mode" PATH="${stub_dir}:${PATH}" bash scripts/ci/node-segment.sh lint extension apps/extension >"$ext_log" 2>&1) &
+      ext_pid=$!
+      wait "$web_pid"
+      wait "$ext_pid"
+      stress_count="$(wc -l <"$pnpm_install_log" | tr -d '[:space:]')"
+      if [ "$stress_count" != "1" ]; then
+        printf 'DEBUG (%s iter %s): pnpm_install_log:\n%s\n--- web_log ---\n%s\n--- ext_log ---\n%s\n' \
+          "$stress_mode" "$stress_i" "$(cat "$pnpm_install_log")" "$(cat "$web_log")" "$(cat "$ext_log")" >&2
+      fi
+      assert_eq "1" "$stress_count" "AC4 concurrent stress (${stress_mode} iter ${stress_i}/10) runs pnpm install exactly once"
+    done
+  done
+
   # Verify affected.sh ignores nested untracked node_modules and .dart_tool artifacts even when un-gitignored.
   local nested_repo
   nested_repo="$(init_temp_repo)"

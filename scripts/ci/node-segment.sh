@@ -34,14 +34,6 @@ if ! command -v pnpm >/dev/null 2>&1; then
 fi
 
 REPO_ROOT="$(pwd -P)"
-LOCK_DIR=""
-
-release_pnpm_lock() {
-  if [ -n "${LOCK_DIR:-}" ] && [ -d "$LOCK_DIR" ]; then
-    rm -rf "$LOCK_DIR"
-    LOCK_DIR=""
-  fi
-}
 
 pkg_has_deps() {
   python3 - "$1/package.json" <<'PYEOF'
@@ -100,48 +92,110 @@ needs_workspace_install() {
   return 1
 }
 
-ensure_node_modules() {
-  if [ ! -f "${REPO_ROOT}/pnpm-workspace.yaml" ]; then
-    return 0
-  fi
-
-  local lock_key lock_path waited=0 holder_pid=""
-  lock_key="$(printf '%s' "$REPO_ROOT" | cksum | awk '{print $1 "-" $2}')"
-  lock_path="${TMPDIR:-/tmp}/hugo-pnpm-install-${lock_key}.lock"
-
-  while ! mkdir "$lock_path" 2>/dev/null; do
-    if [ -f "${lock_path}/pid" ]; then
-      holder_pid="$(cat "${lock_path}/pid" 2>/dev/null || true)"
-      if [ -n "$holder_pid" ] && ! kill -0 "$holder_pid" 2>/dev/null; then
-        rm -rf "$lock_path"
-        continue
-      fi
-    fi
-    waited=$((waited + 1))
-    if [ "$waited" -ge 3000 ]; then
-      printf 'timed out waiting for pnpm install lock at %s\n' "$lock_path" >&2
-      exit 1
-    fi
-    sleep 0.1
-  done
-
-  LOCK_DIR="$lock_path"
-  trap 'release_pnpm_lock' EXIT INT TERM
-  printf '%s\n' "$$" > "${LOCK_DIR}/pid"
-
+run_workspace_install() {
   if needs_workspace_install "$REPO_ROOT" "${target_dirs[@]}"; then
     if [ -f "${REPO_ROOT}/pnpm-lock.yaml" ]; then
-      pnpm --dir "$REPO_ROOT" install --frozen-lockfile
+      pnpm --dir "$REPO_ROOT" install --frozen-lockfile 9>&-
     else
-      pnpm --dir "$REPO_ROOT" install
+      pnpm --dir "$REPO_ROOT" install 9>&-
     fi
     if [ -f "${REPO_ROOT}/node_modules/.modules.yaml" ]; then
       touch "${REPO_ROOT}/node_modules/.modules.yaml"
     fi
   fi
+}
 
-  release_pnpm_lock
-  trap - EXIT INT TERM
+ensure_node_modules() {
+  if [ ! -f "${REPO_ROOT}/pnpm-workspace.yaml" ]; then
+    return 0
+  fi
+
+  local lock_key flock_file lock_mode
+  lock_key="$(printf '%s' "$REPO_ROOT" | cksum | awk '{print $1 "-" $2}')"
+  flock_file="${TMPDIR:-/tmp}/hugo-pnpm-install-${lock_key}.flock"
+  lock_mode="${HUGO_NODE_LOCK_MODE:-auto}"
+
+  if [ "$lock_mode" = "flock" ] || { [ "$lock_mode" = "auto" ] && command -v flock >/dev/null 2>&1; }; then
+    exec 9>"$flock_file"
+    trap 'exec 9>&- 2>/dev/null || true' EXIT INT TERM
+    if ! flock -w 300 9; then
+      printf 'timed out waiting for pnpm install lock at %s\n' "$flock_file" >&2
+      exec 9>&- 2>/dev/null || true
+      trap - EXIT INT TERM
+      exit 1
+    fi
+
+    run_workspace_install
+
+    exec 9>&- 2>/dev/null || true
+    trap - EXIT INT TERM
+    return 0
+  fi
+
+  # Portable kernel flock(2) fallback via Python fcntl.flock (macOS / BSD where flock CLI is absent).
+  python3 - "$flock_file" "$REPO_ROOT" "${target_dirs[@]}" <<'PYEOF'
+import fcntl, json, os, subprocess, sys, time
+
+flock_file, repo_root, *target_dirs = sys.argv[1:]
+
+def pkg_has_deps(d):
+    p = os.path.join(d, "package.json")
+    if not os.path.isfile(p):
+        return False
+    with open(p, encoding="utf-8") as fh:
+        pkg = json.load(fh)
+    return any(pkg.get(k) for k in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"))
+
+def needs_install():
+    resolved_dirs = [d if os.path.isabs(d) else os.path.join(repo_root, d) for d in target_dirs]
+    has_deps = (
+        os.path.isfile(os.path.join(repo_root, "pnpm-lock.yaml"))
+        or pkg_has_deps(repo_root)
+        or any(pkg_has_deps(d) for d in resolved_dirs)
+    )
+    if not has_deps:
+        return False
+    stamp = os.path.join(repo_root, "node_modules", ".modules.yaml")
+    if not os.path.isfile(stamp):
+        return True
+    stamp_mtime = os.path.getmtime(stamp)
+    for rel in ("pnpm-workspace.yaml", "pnpm-lock.yaml", "package.json"):
+        p = os.path.join(repo_root, rel)
+        if os.path.isfile(p) and stamp_mtime < os.path.getmtime(p):
+            return True
+    for d in resolved_dirs:
+        if pkg_has_deps(d) and not os.path.isdir(os.path.join(d, "node_modules")):
+            return True
+        p = os.path.join(d, "package.json")
+        if os.path.isfile(p) and stamp_mtime < os.path.getmtime(p):
+            return True
+    return False
+
+fd = os.open(flock_file, os.O_CREAT | os.O_RDWR, 0o666)
+try:
+    deadline = time.monotonic() + 300.0
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                sys.stderr.write(f"timed out waiting for pnpm install lock at {flock_file}\n")
+                sys.exit(1)
+            time.sleep(0.05)
+    if needs_install():
+        cmd = ["pnpm", "--dir", repo_root, "install"]
+        if os.path.isfile(os.path.join(repo_root, "pnpm-lock.yaml")):
+            cmd.append("--frozen-lockfile")
+        res = subprocess.run(cmd, close_fds=True)
+        if res.returncode != 0:
+            sys.exit(res.returncode)
+        stamp = os.path.join(repo_root, "node_modules", ".modules.yaml")
+        if os.path.isfile(stamp):
+            os.utime(stamp, None)
+finally:
+    os.close(fd)
+PYEOF
 }
 
 has_script() {
