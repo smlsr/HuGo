@@ -1,0 +1,14 @@
+# Allow-list Docker build context for deploy/docker/hugod.Dockerfile so .git,
+# node_modules, dist, and HUGO/ pack assets are never uploaded.
+*
+!VERSION
+!go.mod
+!go.sum
+!scripts/buildinfo.sh
+!api/**
+!db/**
+!config/casbin/**
+!seed/**
+!internal/**
+!pkg/**
+!cmd/**
