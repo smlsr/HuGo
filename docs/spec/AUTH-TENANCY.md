@@ -129,7 +129,7 @@ Error mapping: `ErrInvalidToken`, `ErrUnknownUser`, `ErrNoActiveAccount`, `ErrBi
 
 ## 6. Test tokens and fixtures
 
-Fake IdP in `hugo-fakes` (`/fake/idp`) with one subject per seeded persona; recorded id_tokens under `fixtures/data/idp/tokens/` (good, expired, wrong issuer, wrong audience, bad signature, unverified e-mail, unknown user, multi-account, no groups). `G-VERIFY` signs in through the fake IdP for every persona.
+Fake IdP in `hugo-fakes` (`/fake/idp`, `cmd/hugo-fakes/idp/idp.go`) with one subject per seeded persona in `fixtures/data/idp/users.yaml` (plus `unverified@acme.test`, `nogroups@acme.test`, `multi@acme.test`), OIDC discovery (`/.well-known/openid-configuration`), `/authorize` (`login_hint` auto-approval, PKCE `S256`), `/token` (single-use code + PKCE `S256` verification), `/jwks`, and `/userinfo`; recorded RS256 `id_token` fixtures under `fixtures/data/idp/tokens/` (`jwks.json`, `metadata.json`, `good.jwt`, `expired.jwt`, `wrong_issuer.jwt`, `wrong_audience.jwt`, `bad_signature.jwt`, `unverified_email.jwt`, `unknown_user.jwt`, `multi_account.jwt`, `no_groups.jwt`). `G-VERIFY` signs in through the fake IdP for every persona.
 
 `hugo dev token --user <email> [--account acme] [--ttl 15m]` (`cmd/hugo/dev/token.go`) mints EdDSA session JWTs (`alg: EdDSA`, `kid`, `iss`, `aud: hugo-api`, `sub: user:<email>`, `acct`, `account`, `sid`, `email`, `env`, `token_use: test_session`, `iat`, `exp`) signed with `SESSION_SIGNING_KEY` (precedence: env > `config/<env>.env` > deterministic local fallback; see `D-008`). It refuses with exit `1` and zero token/email output whenever `HUGO_ENV` is not `local`, `ci`, or `dev`.
 

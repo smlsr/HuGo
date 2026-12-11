@@ -1,0 +1,63 @@
+{
+  "issuer": "https://hugo.localtest.me/fake/idp",
+  "audience": "hugo-web",
+  "kid": "yBEP9RWjiTd_sCmSVh2rkQ",
+  "nonce": "recorded-nonce-v1",
+  "jwks_file": "jwks.json",
+  "tokens": [
+    {
+      "name": "good",
+      "file": "good.jwt",
+      "description": "Valid RS256 id_token for owner@acme.test with verified email and hugo-owners group.",
+      "expect": "valid"
+    },
+    {
+      "name": "expired",
+      "file": "expired.jwt",
+      "description": "Validly signed id_token whose exp timestamp is in the past.",
+      "expect": "expired"
+    },
+    {
+      "name": "wrong_issuer",
+      "file": "wrong_issuer.jwt",
+      "description": "Validly signed id_token carrying an untrusted issuer.",
+      "expect": "wrong_issuer"
+    },
+    {
+      "name": "wrong_audience",
+      "file": "wrong_audience.jwt",
+      "description": "Validly signed id_token minted for a different client_id audience.",
+      "expect": "wrong_audience"
+    },
+    {
+      "name": "bad_signature",
+      "file": "bad_signature.jwt",
+      "description": "Valid claims advertising the canonical kid but signed with a different RSA key.",
+      "expect": "bad_signature"
+    },
+    {
+      "name": "unverified_email",
+      "file": "unverified_email.jwt",
+      "description": "Validly signed id_token with email_verified set to false (AUTH-TENANCY S4 invariant 1).",
+      "expect": "unverified_email"
+    },
+    {
+      "name": "unknown_user",
+      "file": "unknown_user.jwt",
+      "description": "Validly signed id_token for a subject/email not provisioned in HUGO (AUTH-TENANCY S4 invariant 4).",
+      "expect": "unknown_user"
+    },
+    {
+      "name": "multi_account",
+      "file": "multi_account.jwt",
+      "description": "Validly signed id_token for a user belonging to multiple accounts (acme and globex) triggering the account chooser.",
+      "expect": "multi_account"
+    },
+    {
+      "name": "no_groups",
+      "file": "no_groups.jwt",
+      "description": "Validly signed id_token with an empty groups array.",
+      "expect": "no_groups"
+    }
+  ]
+}
