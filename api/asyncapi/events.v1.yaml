@@ -263,11 +263,11 @@ components:
 
     RunDeltaData:
       type: object
-      description: Payload for run.delta emitted for incremental streaming output.
+      description: Payload for run.delta emitted for incremental streaming output (matches ports.Delta).
       required:
         - run_id
         - status
-        - text
+        - kind
       properties:
         run_id:
           type: string
@@ -275,8 +275,6 @@ components:
           type: string
           enum:
             - running
-        text:
-          type: string
         kind:
           type: string
           enum:
@@ -286,10 +284,25 @@ components:
             - tool_call_args
             - tool_call_end
             - usage
-            - status
+          description: Incremental delta kind (matches ports.DeltaKind).
+        text:
+          type: string
+          description: Incremental text fragment for text and thinking deltas.
         block_index:
           type: integer
           format: int32
+          description: Zero-based content block or tool call index during streaming.
+        tool_call_id:
+          type: string
+          description: Tool call identifier for tool_call_start, tool_call_args, and tool_call_end deltas.
+        tool_name:
+          type: string
+          description: Tool name for tool_call_start (and optionally subsequent tool call deltas).
+        arguments_delta:
+          type: string
+          description: Incremental JSON argument fragment for tool_call_args deltas.
+        usage:
+          $ref: '#/components/schemas/EventRunUsage'
 
     RunFinishedData:
       type: object
@@ -1239,9 +1252,30 @@ components:
           payload:
             run_id: 01J00000000000000000000003
             status: running
-            text: Opening the CRM
             kind: text
+            text: Opening the CRM
             block_index: 0
+        - name: tool_call_args
+          summary: Streaming tool call arguments delta without text
+          payload:
+            run_id: 01J00000000000000000000003
+            status: running
+            kind: tool_call_args
+            block_index: 1
+            tool_call_id: call_01J00000000000000000000008
+            tool_name: browser_click
+            arguments_delta: '{"selector":"button.export"}'
+        - name: usage
+          summary: Streaming token usage delta without text
+          payload:
+            run_id: 01J00000000000000000000003
+            status: running
+            kind: usage
+            usage:
+              model: claude-sonnet-4-5
+              input_tokens: 1840
+              output_tokens: 412
+              cost_micros: 14250
 
     RunFinished:
       name: run.finished

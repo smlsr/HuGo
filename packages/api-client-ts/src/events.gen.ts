@@ -408,9 +408,13 @@ export interface RunCancelledEvent extends EventEnvelopeBase {
 export interface RunDeltaData {
   run_id: string;
   status: 'running';
-  text: string;
+  kind: 'text' | 'thinking' | 'tool_call_start' | 'tool_call_args' | 'tool_call_end' | 'usage';
+  arguments_delta?: string;
   block_index?: number;
-  kind?: 'text' | 'thinking' | 'tool_call_start' | 'tool_call_args' | 'tool_call_end' | 'usage' | 'status';
+  text?: string;
+  tool_call_id?: string;
+  tool_name?: string;
+  usage?: EventRunUsage;
 }
 
 export interface RunDeltaEvent extends EventEnvelopeBase {

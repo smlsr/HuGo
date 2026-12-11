@@ -395,6 +395,16 @@ func TestAC1_AsyncAPIEnumsAlignWithPorts(t *testing.T) {
 	}
 	sort.Strings(blockKinds)
 
+	deltaKinds := []string{
+		string(ports.DeltaText),
+		string(ports.DeltaThinking),
+		string(ports.DeltaToolCallStart),
+		string(ports.DeltaToolCallArgs),
+		string(ports.DeltaToolCallEnd),
+		string(ports.DeltaUsage),
+	}
+	sort.Strings(deltaKinds)
+
 	messageRoles := []string{
 		string(ports.RoleSystem),
 		string(ports.RoleUser),
@@ -429,6 +439,7 @@ func TestAC1_AsyncAPIEnumsAlignWithPorts(t *testing.T) {
 		{"ToolFinishedData", "decision", policyOutcomes},
 		{"ApprovalAnsweredData", "answer", approvalAnswers},
 		{"EventMessageBlock", "kind", blockKinds},
+		{"RunDeltaData", "kind", deltaKinds},
 		{"MessageCreatedData", "role", messageRoles},
 		{"ComputerStateData", "state", computerStates},
 		{"ComputerStateData", "previous_state", computerStates},
@@ -441,6 +452,72 @@ func TestAC1_AsyncAPIEnumsAlignWithPorts(t *testing.T) {
 		if !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s.%s enum drift:\ngot:  %v\nwant: %v", c.schema, c.prop, got, c.want)
 		}
+	}
+
+	// Verify RunDeltaEvent round-trips text, tool_call_args (without text), and usage (without text) frames.
+	blockIdx := int32(1)
+	costMicros := int64(14250)
+	deltaCases := []struct {
+		name string
+		ev   *gen.RunDeltaEvent
+	}{
+		{
+			name: "text",
+			ev: &gen.RunDeltaEvent{
+				RunID:  "01J00000000000000000000003",
+				Status: "running",
+				Kind:   string(ports.DeltaText),
+				Text:   "Opening CRM",
+			},
+		},
+		{
+			name: "tool_call_args",
+			ev: &gen.RunDeltaEvent{
+				RunID:          "01J00000000000000000000003",
+				Status:         "running",
+				Kind:           string(ports.DeltaToolCallArgs),
+				BlockIndex:     &blockIdx,
+				ToolCallID:     "call_01",
+				ToolName:       "browser_click",
+				ArgumentsDelta: `{"selector":"button.export"}`,
+			},
+		},
+		{
+			name: "usage",
+			ev: &gen.RunDeltaEvent{
+				RunID:  "01J00000000000000000000003",
+				Status: "running",
+				Kind:   string(ports.DeltaUsage),
+				Usage: &gen.EventRunUsage{
+					Model:        "claude-sonnet-4-5",
+					InputTokens:  1840,
+					OutputTokens: 412,
+					CostMicros:   &costMicros,
+				},
+			},
+		},
+	}
+	fixedAt := time.Date(2026, 12, 10, 15, 0, 0, 0, time.UTC)
+	for i, tc := range deltaCases {
+		t.Run("run_delta_"+tc.name, func(t *testing.T) {
+			wire, err := gen.EncodeEventEnvelope(gen.EventEnvelope{
+				AccountID: "01J000000000000000000000AA",
+				DeviceID:  "01J000000000000000000000BB",
+				Seq:       int64(i + 1),
+				Fence:     4,
+				At:        fixedAt,
+			}, tc.ev)
+			if err != nil {
+				t.Fatalf("EncodeEventEnvelope(%s): %v", tc.name, err)
+			}
+			_, decoded, err := gen.DecodeEventEnvelope(wire)
+			if err != nil {
+				t.Fatalf("DecodeEventEnvelope(%s): %v", tc.name, err)
+			}
+			if !reflect.DeepEqual(decoded, tc.ev) {
+				t.Fatalf("RunDeltaEvent(%s) round-trip mismatch:\ngot:  %#v\nwant: %#v", tc.name, decoded, tc.ev)
+			}
+		})
 	}
 }
 

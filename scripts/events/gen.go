@@ -878,16 +878,45 @@ func dartFromJSONExpr(p propSpec) string {
 			}
 			return fmt.Sprintf("_reqObjList(json, %s, %s.fromJson)", key, refName)
 		}
-		if s.Items != nil && s.Items.Type == "string" {
-			if nullable {
-				return fmt.Sprintf("_optStringList(json, %s)", key)
+		if s.Items != nil && !s.Items.Nullable {
+			switch s.Items.Type {
+			case "string":
+				if nullable {
+					return fmt.Sprintf("_optStringList(json, %s)", key)
+				}
+				return fmt.Sprintf("_reqStringList(json, %s)", key)
+			case "integer":
+				if nullable {
+					return fmt.Sprintf("_optIntList(json, %s)", key)
+				}
+				return fmt.Sprintf("_reqIntList(json, %s)", key)
+			case "number":
+				if nullable {
+					return fmt.Sprintf("_optDoubleList(json, %s)", key)
+				}
+				return fmt.Sprintf("_reqDoubleList(json, %s)", key)
+			case "boolean":
+				if nullable {
+					return fmt.Sprintf("_optBoolList(json, %s)", key)
+				}
+				return fmt.Sprintf("_reqBoolList(json, %s)", key)
+			case "object":
+				if apType, ok := additionalPropsType(s.Items); ok && apType == "string" {
+					if nullable {
+						return fmt.Sprintf("_optStringMapList(json, %s)", key)
+					}
+					return fmt.Sprintf("_reqStringMapList(json, %s)", key)
+				}
+				if nullable {
+					return fmt.Sprintf("_optObjMapList(json, %s)", key)
+				}
+				return fmt.Sprintf("_reqObjMapList(json, %s)", key)
 			}
-			return fmt.Sprintf("_reqStringList(json, %s)", key)
 		}
 		if nullable {
-			return fmt.Sprintf("json[%s] == null ? null : List<Object?>.from(json[%s] as List<dynamic>)", key, key)
+			return fmt.Sprintf("_optList(json, %s)", key)
 		}
-		return fmt.Sprintf("List<Object?>.from(json[%s] as List<dynamic>)", key)
+		return fmt.Sprintf("_reqList(json, %s)", key)
 	case "object":
 		if apType, ok := additionalPropsType(s); ok && apType == "string" {
 			if nullable {
@@ -1149,19 +1178,22 @@ bool? _optBool(Map<String, dynamic> json, String key) {
   throw FormatException('Expected nullable bool for "$key"');
 }
 
-Map<String, dynamic> _reqMap(Map<String, dynamic> json, String key) {
-  final v = json[key];
-  if (v is Map) {
-    final out = <String, dynamic>{};
-    for (final entry in v.entries) {
-      if (entry.key is! String) {
-        throw FormatException('Expected string key in object "$key"');
-      }
-      out[entry.key as String] = entry.value;
-    }
-    return out;
+Map<String, dynamic> _asStringKeyMap(Object? v, String context) {
+  if (v is! Map) {
+    throw FormatException('Expected object for "$context"');
   }
-  throw FormatException('Expected object for "$key"');
+  final out = <String, dynamic>{};
+  for (final entry in v.entries) {
+    if (entry.key is! String) {
+      throw FormatException('Expected string key in object "$context"');
+    }
+    out[entry.key as String] = entry.value;
+  }
+  return out;
+}
+
+Map<String, dynamic> _reqMap(Map<String, dynamic> json, String key) {
+  return _asStringKeyMap(json[key], key);
 }
 
 Map<String, Object?> _reqObjMap(Map<String, dynamic> json, String key) {
@@ -1190,6 +1222,20 @@ Map<String, String>? _optStringMap(Map<String, dynamic> json, String key) {
   return _reqStringMap(json, key);
 }
 
+List<Object?> _reqList(Map<String, dynamic> json, String key) {
+  final v = json[key];
+  if (v is! List) {
+    throw FormatException('Expected list for "$key"');
+  }
+  return List<Object?>.from(v);
+}
+
+List<Object?>? _optList(Map<String, dynamic> json, String key) {
+  final v = json[key];
+  if (v == null) return null;
+  return _reqList(json, key);
+}
+
 List<String> _reqStringList(Map<String, dynamic> json, String key) {
   final v = json[key];
   if (v is! List) {
@@ -1209,6 +1255,96 @@ List<String>? _optStringList(Map<String, dynamic> json, String key) {
   return _reqStringList(json, key);
 }
 
+List<int> _reqIntList(Map<String, dynamic> json, String key) {
+  final v = json[key];
+  if (v is! List) {
+    throw FormatException('Expected int list for "$key"');
+  }
+  return v.map((e) {
+    if (e is int) return e;
+    if (e is num && e.isFinite && e.truncateToDouble() == e) return e.toInt();
+    throw FormatException('Expected int item in "$key"');
+  }).toList();
+}
+
+List<int>? _optIntList(Map<String, dynamic> json, String key) {
+  final v = json[key];
+  if (v == null) return null;
+  return _reqIntList(json, key);
+}
+
+List<double> _reqDoubleList(Map<String, dynamic> json, String key) {
+  final v = json[key];
+  if (v is! List) {
+    throw FormatException('Expected double list for "$key"');
+  }
+  return v.map((e) {
+    if (e is num && e.isFinite) return e.toDouble();
+    throw FormatException('Expected double item in "$key"');
+  }).toList();
+}
+
+List<double>? _optDoubleList(Map<String, dynamic> json, String key) {
+  final v = json[key];
+  if (v == null) return null;
+  return _reqDoubleList(json, key);
+}
+
+List<bool> _reqBoolList(Map<String, dynamic> json, String key) {
+  final v = json[key];
+  if (v is! List) {
+    throw FormatException('Expected bool list for "$key"');
+  }
+  return v.map((e) {
+    if (e is! bool) {
+      throw FormatException('Expected bool item in "$key"');
+    }
+    return e;
+  }).toList();
+}
+
+List<bool>? _optBoolList(Map<String, dynamic> json, String key) {
+  final v = json[key];
+  if (v == null) return null;
+  return _reqBoolList(json, key);
+}
+
+List<Map<String, Object?>> _reqObjMapList(Map<String, dynamic> json, String key) {
+  final v = json[key];
+  if (v is! List) {
+    throw FormatException('Expected object list for "$key"');
+  }
+  return v.map((e) => Map<String, Object?>.from(_asStringKeyMap(e, '$key[]'))).toList();
+}
+
+List<Map<String, Object?>>? _optObjMapList(Map<String, dynamic> json, String key) {
+  final v = json[key];
+  if (v == null) return null;
+  return _reqObjMapList(json, key);
+}
+
+List<Map<String, String>> _reqStringMapList(Map<String, dynamic> json, String key) {
+  final v = json[key];
+  if (v is! List) {
+    throw FormatException('Expected string-map list for "$key"');
+  }
+  return v.map((e) {
+    final m = _asStringKeyMap(e, '$key[]');
+    return m.map((k, val) {
+      if (val is! String) {
+        throw FormatException('Expected string value for "$key[].$k"');
+      }
+      return MapEntry(k, val);
+    });
+  }).toList();
+}
+
+List<Map<String, String>>? _optStringMapList(Map<String, dynamic> json, String key) {
+  final v = json[key];
+  if (v == null) return null;
+  return _reqStringMapList(json, key);
+}
+
 List<T> _reqObjList<T>(
   Map<String, dynamic> json,
   String key,
@@ -1218,12 +1354,7 @@ List<T> _reqObjList<T>(
   if (v is! List) {
     throw FormatException('Expected list for "$key"');
   }
-  return v.map((e) {
-    if (e is! Map) {
-      throw FormatException('Expected object item in "$key"');
-    }
-    return fromJson(Map<String, dynamic>.from(e));
-  }).toList();
+  return v.map((e) => fromJson(_asStringKeyMap(e, '$key[]'))).toList();
 }
 
 List<T>? _optObjList<T>(

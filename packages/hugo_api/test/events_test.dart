@@ -32,7 +32,7 @@ String _exhaustiveEventTag(HugoEvent event) => switch (event) {
       RoutineRunFinishedEvent(:final data) =>
         'routine.run.finished:${data.status}',
       RunCancelledEvent(:final data) => 'run.cancelled:${data.runId}',
-      RunDeltaEvent(:final data) => 'run.delta:${data.text}',
+      RunDeltaEvent(:final data) => 'run.delta:${data.kind}',
       RunFailedEvent(:final data) => 'run.failed:${data.errorCode}',
       RunFinishedEvent(:final data) =>
         'run.finished:${data.usage.inputTokens}/${data.usage.outputTokens}',
@@ -173,10 +173,58 @@ void main() {
             status: 'skipped_late',
           ),
         ),
-        FleetDriftEvent(
+        RunDeltaEvent(
           accountId: '01J000000000000000000000AA',
           deviceId: '01J000000000000000000000BB',
           seq: 8,
+          fence: 4,
+          at: at,
+          data: const RunDeltaData(
+            runId: '01J00000000000000000000003',
+            status: 'running',
+            kind: 'text',
+            text: 'Opening CRM',
+            blockIndex: 0,
+          ),
+        ),
+        RunDeltaEvent(
+          accountId: '01J000000000000000000000AA',
+          deviceId: '01J000000000000000000000BB',
+          seq: 9,
+          fence: 4,
+          at: at,
+          data: const RunDeltaData(
+            runId: '01J00000000000000000000003',
+            status: 'running',
+            kind: 'tool_call_args',
+            blockIndex: 1,
+            toolCallId: 'call_01',
+            toolName: 'browser_click',
+            argumentsDelta: '{"selector":"button.export"}',
+          ),
+        ),
+        RunDeltaEvent(
+          accountId: '01J000000000000000000000AA',
+          deviceId: '01J000000000000000000000BB',
+          seq: 10,
+          fence: 4,
+          at: at,
+          data: const RunDeltaData(
+            runId: '01J00000000000000000000003',
+            status: 'running',
+            kind: 'usage',
+            usage: EventRunUsage(
+              model: 'claude-sonnet-4-5',
+              inputTokens: 1840,
+              outputTokens: 412,
+              costMicros: 14250,
+            ),
+          ),
+        ),
+        FleetDriftEvent(
+          accountId: '01J000000000000000000000AA',
+          deviceId: '01J000000000000000000000BB',
+          seq: 11,
           fence: 4,
           at: at,
           data: const FleetDriftData(
@@ -242,6 +290,25 @@ void main() {
             'id': '01J00000000000000000000001',
             'role': 'assistant',
             'blocks': <dynamic>['not-an-object'],
+          },
+        }),
+        throwsFormatException,
+      );
+
+      expect(
+        () => HugoEvent.fromJson(<String, dynamic>{
+          'type': 'message.created',
+          'account_id': '01J000000000000000000000AA',
+          'device_id': '01J000000000000000000000BB',
+          'seq': 1,
+          'fence': 1,
+          'at': '2026-12-10T15:00:00Z',
+          'data': <String, dynamic>{
+            'id': '01J00000000000000000000001',
+            'role': 'assistant',
+            'blocks': <dynamic>[
+              <dynamic, dynamic>{1: 'non-string-key', 'kind': 'text'},
+            ],
           },
         }),
         throwsFormatException,

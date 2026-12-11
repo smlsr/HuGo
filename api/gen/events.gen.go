@@ -399,11 +399,15 @@ func (RunCancelledEvent) Type() string { return "run.cancelled" }
 
 // RunDeltaEvent represents the "run.delta" event. Emitted by a bot for incremental streaming output during a run.
 type RunDeltaEvent struct {
-	RunID      string `json:"run_id"`
-	Status     string `json:"status"`
-	Text       string `json:"text"`
-	BlockIndex *int32 `json:"block_index,omitempty"`
-	Kind       string `json:"kind,omitempty"`
+	RunID          string         `json:"run_id"`
+	Status         string         `json:"status"`
+	Kind           string         `json:"kind"`
+	ArgumentsDelta string         `json:"arguments_delta,omitempty"`
+	BlockIndex     *int32         `json:"block_index,omitempty"`
+	Text           string         `json:"text,omitempty"`
+	ToolCallID     string         `json:"tool_call_id,omitempty"`
+	ToolName       string         `json:"tool_name,omitempty"`
+	Usage          *EventRunUsage `json:"usage,omitempty"`
 }
 
 // Type returns the canonical AsyncAPI event type string for RunDeltaEvent.

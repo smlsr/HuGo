@@ -104,9 +104,40 @@ test('aligned ports enums parse cleanly across approval, message, computer, and 
       type: 'routine.run.finished',
       data: { fire_id: 'f2', routine_id: 'r1', status: 'skipped_late' },
     },
+    {
+      type: 'run.delta',
+      data: { run_id: 'run1', status: 'running', kind: 'text', text: 'Working...' },
+    },
+    {
+      type: 'run.delta',
+      data: {
+        run_id: 'run1',
+        status: 'running',
+        kind: 'tool_call_args',
+        block_index: 1,
+        tool_call_id: 'call_1',
+        tool_name: 'browser_click',
+        arguments_delta: '{"selector":"button.export"}',
+      },
+    },
+    {
+      type: 'run.delta',
+      data: {
+        run_id: 'run1',
+        status: 'running',
+        kind: 'usage',
+        usage: {
+          model: 'claude-sonnet-4-5',
+          input_tokens: 1840,
+          output_tokens: 412,
+          cost_micros: 14250,
+        },
+      },
+    },
   ];
   for (const s of samples) {
     const ev = parseHugoEvent({ ...baseEnvelope, ...s });
     assert.equal(ev.type, s.type);
+    assert.deepEqual(ev.data, s.data);
   }
 });
