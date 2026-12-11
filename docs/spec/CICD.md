@@ -14,7 +14,7 @@ The goal: push a lot of work without being slowed by CI or deploys. Four rules.
 - One workflow, `fast.yml`: `version` job (computed once), `plan` job (affected segments), a matrix job per affected segment, sharded (Go tests in 8 shards by package hash, web tests in 4, Playwright by `--shard`). One job, `fast-required`, is the only required check.
 - Budget: green in under 10 minutes. Client apps (Flutter desktop/mobile) are **not** built on PRs or merges unless the PR has label `build:clients`.
 - A merge queue (batch 10) merges green PRs continuously; no merge windows.
-- Gates in the fast path: `spec-sync`, `openapi-sync` (`make/gen/openapi.mk`: `openapi-lint` via `api/openapi/.redocly.yaml` + `scripts/openapi/redocly-plugin.mjs`, `gen-check`, `openapi-routes-diff` via `scripts/openapi/routes_diff.go`, and `openapi-breaking` via `scripts/openapi/breaking.sh` / `oasdiff`; D-023), policy matrix test, telemetry and auth-library lints.
+- Gates in the fast path: `spec-sync` (`scripts/specsync/map.yaml` + `scripts/specsync/check.sh`, invoked by `scripts/ci/spec-segment.sh` and paired with `.github/pull_request_template.md`; D-031), `openapi-sync` (`make/gen/openapi.mk`: `openapi-lint` via `api/openapi/.redocly.yaml` + `scripts/openapi/redocly-plugin.mjs`, `gen-check`, `openapi-routes-diff` via `scripts/openapi/routes_diff.go`, and `openapi-breaking` via `scripts/openapi/breaking.sh` / `oasdiff`; D-023), policy matrix test, telemetry and auth-library lints.
 
 ## 3. Slow path (never on the merge path)
 
