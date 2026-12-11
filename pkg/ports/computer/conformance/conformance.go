@@ -152,7 +152,18 @@ func Run(t *testing.T, suite Suite) {
 
 	t.Run("exec", func(t *testing.T) {
 		ch := make(chan ports.ExecChunk, 32)
+		var stdout bytes.Buffer
+		drained := make(chan struct{})
+		go func() {
+			defer close(drained)
+			for chunk := range ch {
+				if chunk.Stream == ports.ExecStreamStdout {
+					stdout.Write(chunk.Data)
+				}
+			}
+		}()
 		res, err := box.Exec(ctx, ports.ExecRequest{Argv: execArgv}, ch)
+		<-drained
 		if err != nil {
 			t.Fatalf("Box.Exec() error = %v", err)
 		}
@@ -164,12 +175,6 @@ func Run(t *testing.T, suite Suite) {
 		}
 		if res.TimedOut {
 			t.Fatal("ExecResult.TimedOut = true, want false")
-		}
-		var stdout bytes.Buffer
-		for chunk := range ch {
-			if chunk.Stream == ports.ExecStreamStdout {
-				stdout.Write(chunk.Data)
-			}
 		}
 		if !strings.Contains(stdout.String(), expectStdout) {
 			t.Fatalf("Exec stdout = %q, want substring %q", stdout.String(), expectStdout)

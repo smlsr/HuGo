@@ -1,9 +1,11 @@
 package ports
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"time"
 )
 
@@ -85,12 +87,103 @@ const (
 	BoxRPCErrorKeyChanged = -32006
 )
 
+// BoxRPCID represents a JSON-RPC 2.0 request/response identifier, which may be a JSON string,
+// number, or null. The zero value marshals as JSON null so BoxRPCResponse always emits "id".
+type BoxRPCID struct {
+	raw json.RawMessage
+}
+
+// NewBoxRPCStringID constructs a JSON-RPC 2.0 string identifier.
+func NewBoxRPCStringID(id string) BoxRPCID {
+	raw, _ := json.Marshal(id)
+	return BoxRPCID{raw: raw}
+}
+
+// NewBoxRPCNumberID constructs a JSON-RPC 2.0 integer identifier.
+func NewBoxRPCNumberID(id int64) BoxRPCID {
+	return BoxRPCID{raw: json.RawMessage(strconv.FormatInt(id, 10))}
+}
+
+// NullBoxRPCID constructs an explicit JSON-RPC 2.0 null identifier.
+func NullBoxRPCID() BoxRPCID {
+	return BoxRPCID{raw: json.RawMessage("null")}
+}
+
+// IsNull reports whether id is unset or JSON null.
+func (id BoxRPCID) IsNull() bool {
+	trimmed := bytes.TrimSpace(id.raw)
+	return len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null"))
+}
+
+// Raw returns a copy of the underlying JSON token, defaulting to "null" when unset.
+func (id BoxRPCID) Raw() json.RawMessage {
+	if id.IsNull() {
+		return json.RawMessage("null")
+	}
+	return append(json.RawMessage(nil), bytes.TrimSpace(id.raw)...)
+}
+
+// String returns the unquoted string value for string IDs, or the raw JSON token for numbers/null.
+func (id BoxRPCID) String() string {
+	trimmed := bytes.TrimSpace(id.raw)
+	if len(trimmed) == 0 {
+		return "null"
+	}
+	var s string
+	if err := json.Unmarshal(trimmed, &s); err == nil {
+		return s
+	}
+	return string(trimmed)
+}
+
+// Equal reports whether id and other encode the same JSON-RPC 2.0 identifier value.
+func (id BoxRPCID) Equal(other BoxRPCID) bool {
+	return bytes.Equal(id.Raw(), other.Raw())
+}
+
+// MarshalJSON encodes id as a JSON string, number, or null.
+func (id BoxRPCID) MarshalJSON() ([]byte, error) {
+	return id.Raw(), nil
+}
+
+// UnmarshalJSON decodes a JSON-RPC 2.0 identifier, rejecting booleans, arrays, and objects.
+func (id *BoxRPCID) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		id.raw = json.RawMessage("null")
+		return nil
+	}
+	switch trimmed[0] {
+	case '"':
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return fmt.Errorf("invalid json-rpc string id: %w", err)
+		}
+		id.raw = append(json.RawMessage(nil), trimmed...)
+		return nil
+	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		var n json.Number
+		dec := json.NewDecoder(bytes.NewReader(trimmed))
+		dec.UseNumber()
+		if err := dec.Decode(&n); err != nil {
+			return fmt.Errorf("invalid json-rpc numeric id: %w", err)
+		}
+		if dec.More() {
+			return fmt.Errorf("invalid json-rpc numeric id: trailing tokens")
+		}
+		id.raw = append(json.RawMessage(nil), trimmed...)
+		return nil
+	default:
+		return fmt.Errorf("invalid json-rpc id: must be string, number, or null")
+	}
+}
+
 // BoxRPCRequest is a JSON-RPC 2.0 request envelope sent over a hugo-boxd yamux stream.
 type BoxRPCRequest struct {
 	// JSONRPC must be BoxRPCVersion ("2.0").
 	JSONRPC string `json:"jsonrpc"`
-	// ID correlates the request with its BoxRPCResponse; omitted for notifications.
-	ID string `json:"id,omitempty"`
+	// ID correlates the request with its BoxRPCResponse; nil omits "id" for JSON-RPC notifications.
+	ID *BoxRPCID `json:"id,omitempty"`
 	// Method is one of the BoxMethod* constants.
 	Method string `json:"method"`
 	// Params holds the JSON-encoded request payload.
@@ -119,8 +212,8 @@ func (e *BoxRPCError) Error() string {
 type BoxRPCResponse struct {
 	// JSONRPC is always BoxRPCVersion ("2.0").
 	JSONRPC string `json:"jsonrpc"`
-	// ID matches the corresponding BoxRPCRequest.ID.
-	ID string `json:"id,omitempty"`
+	// ID matches the corresponding BoxRPCRequest.ID, or marshals as null when unknown (e.g., parse error).
+	ID BoxRPCID `json:"id"`
 	// Result holds the JSON-encoded response payload when Error is nil.
 	Result json.RawMessage `json:"result,omitempty"`
 	// Error is non-nil when the RPC failed.

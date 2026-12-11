@@ -35,13 +35,13 @@ const (
 type Timer struct {
 	clock   *Clock
 	id      uint64
-	stopped atomic.Bool
+	stopped *atomic.Bool
 }
 
 // Stop prevents the Timer from firing if it has not already fired.
 // It returns true if the timer was active and removed.
 func (t *Timer) Stop() bool {
-	if t == nil || t.clock == nil {
+	if t == nil || t.clock == nil || t.stopped == nil {
 		return false
 	}
 	if !t.stopped.CompareAndSwap(false, true) {
@@ -55,6 +55,7 @@ type clockTimer struct {
 	deadline time.Time
 	ch       chan time.Time
 	fn       func()
+	stopped  *atomic.Bool
 }
 
 // Clock is a thread-safe deterministic clock for testing idle sleep timers,
@@ -110,6 +111,7 @@ func (c *Clock) AfterFunc(d time.Duration, fn func()) *Timer {
 		}
 		return &Timer{}
 	}
+	stopped := &atomic.Bool{}
 	c.mu.Lock()
 	c.nextID++
 	id := c.nextID
@@ -117,9 +119,10 @@ func (c *Clock) AfterFunc(d time.Duration, fn func()) *Timer {
 		id:       id,
 		deadline: c.now.Add(d),
 		fn:       fn,
+		stopped:  stopped,
 	})
 	c.mu.Unlock()
-	return &Timer{clock: c, id: id}
+	return &Timer{clock: c, id: id, stopped: stopped}
 }
 
 // Advance moves the clock forward by d and fires all timers whose deadline is <= the new time.
@@ -134,46 +137,49 @@ func (c *Clock) Advance(d time.Duration) time.Time {
 	return target
 }
 
-// Set sets the clock to t and fires all timers whose deadline is <= t in deadline order.
+// Set sets the clock to t and fires all timers whose deadline is <= t in chronological order,
+// advancing Now to each timer's deadline before invoking its callback so cancelled timers never fire.
 func (c *Clock) Set(t time.Time) {
 	t = t.UTC()
 	for {
 		c.mu.Lock()
-		if t.After(c.now) {
-			c.now = t
-		}
-		var due []*clockTimer
-		var remaining []*clockTimer
-		for _, tm := range c.timers {
-			if !tm.deadline.After(c.now) {
-				due = append(due, tm)
-			} else {
-				remaining = append(remaining, tm)
+		bestIdx := -1
+		for i, tm := range c.timers {
+			if tm.deadline.After(t) {
+				continue
+			}
+			if bestIdx == -1 ||
+				tm.deadline.Before(c.timers[bestIdx].deadline) ||
+				(tm.deadline.Equal(c.timers[bestIdx].deadline) && tm.id < c.timers[bestIdx].id) {
+				bestIdx = i
 			}
 		}
-		c.timers = remaining
-		now := c.now
-		c.mu.Unlock()
-
-		if len(due) == 0 {
+		if bestIdx == -1 {
+			if t.After(c.now) {
+				c.now = t
+			}
+			c.mu.Unlock()
 			return
 		}
-		sort.Slice(due, func(i, j int) bool {
-			if due[i].deadline.Equal(due[j].deadline) {
-				return due[i].id < due[j].id
+		tm := c.timers[bestIdx]
+		c.timers = append(c.timers[:bestIdx], c.timers[bestIdx+1:]...)
+		if tm.deadline.After(c.now) {
+			c.now = tm.deadline
+		}
+		fireAt := c.now
+		c.mu.Unlock()
+
+		if tm.stopped != nil && tm.stopped.Load() {
+			continue
+		}
+		if tm.ch != nil {
+			select {
+			case tm.ch <- fireAt:
+			default:
 			}
-			return due[i].deadline.Before(due[j].deadline)
-		})
-		for _, tm := range due {
-			if tm.ch != nil {
-				select {
-				case tm.ch <- now:
-				default:
-				}
-			}
-			if tm.fn != nil {
-				tm.fn()
-			}
+		}
+		if tm.fn != nil {
+			tm.fn()
 		}
 	}
 }
@@ -603,6 +609,7 @@ func (p *Provider) handleIdleTimeout(refID string) {
 	if box.ActiveScreenSessions() > 0 {
 		p.mu.Lock()
 		if cur, exists := p.machines[refID]; exists && cur.state == ports.StateRunning {
+			cur.lastActiveAt = p.clock.Now()
 			p.armIdleTimerLocked(cur)
 		}
 		p.mu.Unlock()
@@ -871,7 +878,7 @@ func (b *Box) InputHistory() []ports.InputRequest {
 func (b *Box) AddSymlink(linkPath, target string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	cleaned, err := cleanInsideHome(linkPath, false)
+	cleaned, err := b.resolvePathFollowLocked(linkPath, false, false)
 	if err != nil {
 		return err
 	}
@@ -1128,7 +1135,7 @@ func (b *Box) Input(ctx context.Context, req ports.InputRequest) (*ports.InputRe
 
 	if req.SessionID != "" {
 		rec, ok := b.screenSessions[req.SessionID]
-		if !ok || rec.revoked || rec.session.Capability != ports.ScreenCapabilityControl {
+		if !ok || rec.revoked || rec.session.Capability != ports.ScreenCapabilityControl || rec.session.BotID != req.BotID {
 			b.mu.Unlock()
 			return nil, ports.ErrBoxForbidden
 		}
@@ -1419,7 +1426,7 @@ func (f *boxFiles) Delete(ctx context.Context, req ports.FileDeleteRequest) (*po
 		return nil, err
 	}
 	f.box.mu.Lock()
-	resolved, err := f.box.resolvePathLocked(req.Path, false)
+	resolved, err := f.box.resolvePathFollowLocked(req.Path, false, false)
 	if err != nil {
 		f.box.mu.Unlock()
 		return nil, err
@@ -1430,12 +1437,20 @@ func (f *boxFiles) Delete(ctx context.Context, req ports.FileDeleteRequest) (*po
 	}
 	now := f.box.clock.Now()
 	deleted := false
-	if _, ok := f.box.files[resolved]; ok {
+	if _, ok := f.box.symlinks[resolved]; ok {
+		delete(f.box.symlinks, resolved)
+		deleted = true
+	} else if _, ok := f.box.files[resolved]; ok {
 		delete(f.box.files, resolved)
 		deleted = true
 	} else if _, ok := f.box.dirs[resolved]; ok {
 		prefix := resolved + "/"
-		if req.Recursive {
+		if !req.Recursive {
+			if f.box.dirHasChildrenLocked(prefix) {
+				f.box.mu.Unlock()
+				return nil, ports.ErrBoxDirNotEmpty
+			}
+		} else {
 			for p := range f.box.files {
 				if strings.HasPrefix(p, prefix) {
 					delete(f.box.files, p)
@@ -1444,6 +1459,11 @@ func (f *boxFiles) Delete(ctx context.Context, req ports.FileDeleteRequest) (*po
 			for d := range f.box.dirs {
 				if strings.HasPrefix(d, prefix) {
 					delete(f.box.dirs, d)
+				}
+			}
+			for l := range f.box.symlinks {
+				if strings.HasPrefix(l, prefix) {
+					delete(f.box.symlinks, l)
 				}
 			}
 		}
@@ -1464,6 +1484,25 @@ func (f *boxFiles) Delete(ctx context.Context, req ports.FileDeleteRequest) (*po
 		Path:    resolved,
 		Deleted: deleted,
 	}, nil
+}
+
+func (b *Box) dirHasChildrenLocked(prefix string) bool {
+	for p := range b.files {
+		if strings.HasPrefix(p, prefix) {
+			return true
+		}
+	}
+	for d := range b.dirs {
+		if strings.HasPrefix(d, prefix) {
+			return true
+		}
+	}
+	for l := range b.symlinks {
+		if strings.HasPrefix(l, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *boxFiles) Watch(ctx context.Context, req ports.FileWatchRequest, out chan<- ports.FileWatchEvent) error {
@@ -1561,52 +1600,13 @@ func (b *Box) ensureParentDirsLocked(filePath string) {
 }
 
 func (b *Box) resolvePathLocked(raw string, allowHomeRoot bool) (string, error) {
-	cur, err := cleanInsideHome(raw, allowHomeRoot)
-	if err != nil {
-		return "", err
-	}
-	for hops := 0; hops < maxSymlinkHops; hops++ {
-		if cur == ports.BoxHomeDir {
-			if !allowHomeRoot {
-				return "", ports.ErrPathEscape
-			}
-			return cur, nil
-		}
-		rel := strings.TrimPrefix(cur, ports.BoxHomeDir+"/")
-		parts := strings.Split(rel, "/")
-		prefix := ports.BoxHomeDir
-		redirected := false
-		for i, part := range parts {
-			prefix = prefix + "/" + part
-			target, isLink := b.symlinks[prefix]
-			if !isLink {
-				continue
-			}
-			var next string
-			if strings.HasPrefix(target, "/") {
-				next = target
-			} else {
-				next = path.Dir(prefix) + "/" + target
-			}
-			if i+1 < len(parts) {
-				next = next + "/" + strings.Join(parts[i+1:], "/")
-			}
-			cleaned, err := cleanInsideHome(next, allowHomeRoot)
-			if err != nil {
-				return "", err
-			}
-			cur = cleaned
-			redirected = true
-			break
-		}
-		if !redirected {
-			return cur, nil
-		}
-	}
-	return "", ports.ErrPathEscape
+	return b.resolvePathFollowLocked(raw, allowHomeRoot, true)
 }
 
-func cleanInsideHome(raw string, allowHomeRoot bool) (string, error) {
+// resolvePathFollowLocked walks path components step-by-step from BoxHomeDir (like an OS VFS),
+// evaluating "." and ".." against the already-resolved prefix and expanding symlinks in place.
+// Any intermediate or final attempt to walk outside BoxHomeDir returns ports.ErrPathEscape.
+func (b *Box) resolvePathFollowLocked(raw string, allowHomeRoot bool, followFinalSymlink bool) (string, error) {
 	if strings.ContainsRune(raw, '\x00') || strings.ContainsRune(raw, '\\') {
 		return "", ports.ErrPathEscape
 	}
@@ -1616,22 +1616,101 @@ func cleanInsideHome(raw string, allowHomeRoot bool) (string, error) {
 		}
 		return "", ports.ErrPathEscape
 	}
-	var joined string
+
+	var relRaw string
 	if strings.HasPrefix(raw, "/") {
-		joined = path.Clean(raw)
+		switch {
+		case raw == ports.BoxHomeDir:
+			relRaw = ""
+		case strings.HasPrefix(raw, ports.BoxHomeDir+"/"):
+			relRaw = strings.TrimPrefix(raw, ports.BoxHomeDir+"/")
+		default:
+			return "", ports.ErrPathEscape
+		}
 	} else {
-		joined = path.Clean(ports.BoxHomeDir + "/" + raw)
+		relRaw = raw
 	}
-	if joined == ports.BoxHomeDir {
+
+	queue := splitNonEmptySegments(relRaw)
+	resolved := make([]string, 0, len(queue))
+	hops := 0
+
+	for len(queue) > 0 {
+		seg := queue[0]
+		queue = queue[1:]
+		if seg == "." {
+			continue
+		}
+		if seg == ".." {
+			if len(resolved) == 0 {
+				return "", ports.ErrPathEscape
+			}
+			resolved = resolved[:len(resolved)-1]
+			continue
+		}
+
+		nextPath := joinUnderHome(resolved, seg)
+		isFinal := len(queue) == 0
+		if target, isLink := b.symlinks[nextPath]; isLink && (followFinalSymlink || !isFinal) {
+			hops++
+			if hops > maxSymlinkHops {
+				return "", ports.ErrPathEscape
+			}
+			if strings.ContainsRune(target, '\x00') || strings.ContainsRune(target, '\\') {
+				return "", ports.ErrPathEscape
+			}
+			var targetSegs []string
+			if strings.HasPrefix(target, "/") {
+				switch {
+				case target == ports.BoxHomeDir:
+					resolved = resolved[:0]
+				case strings.HasPrefix(target, ports.BoxHomeDir+"/"):
+					resolved = resolved[:0]
+					targetSegs = splitNonEmptySegments(strings.TrimPrefix(target, ports.BoxHomeDir+"/"))
+				default:
+					return "", ports.ErrPathEscape
+				}
+			} else {
+				targetSegs = splitNonEmptySegments(target)
+			}
+			nextQueue := make([]string, 0, len(targetSegs)+len(queue))
+			nextQueue = append(nextQueue, targetSegs...)
+			nextQueue = append(nextQueue, queue...)
+			queue = nextQueue
+			continue
+		}
+
+		resolved = append(resolved, seg)
+	}
+
+	if len(resolved) == 0 {
 		if !allowHomeRoot {
 			return "", ports.ErrPathEscape
 		}
-		return joined, nil
+		return ports.BoxHomeDir, nil
 	}
-	if !strings.HasPrefix(joined, ports.BoxHomeDir+"/") {
-		return "", ports.ErrPathEscape
+	return ports.BoxHomeDir + "/" + strings.Join(resolved, "/"), nil
+}
+
+func splitNonEmptySegments(p string) []string {
+	if p == "" {
+		return nil
 	}
-	return joined, nil
+	parts := strings.Split(p, "/")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+func joinUnderHome(prefix []string, seg string) string {
+	if len(prefix) == 0 {
+		return ports.BoxHomeDir + "/" + seg
+	}
+	return ports.BoxHomeDir + "/" + strings.Join(prefix, "/") + "/" + seg
 }
 
 type boxBrowser struct {
@@ -1649,9 +1728,10 @@ func (br *boxBrowser) Ensure(ctx context.Context, req ports.BrowserEnsureRequest
 		return nil, errors.New("fake: browser bot_id is required")
 	}
 	br.box.mu.Lock()
-	defer br.box.mu.Unlock()
 	if rec, ok := br.box.browsers[req.BotID]; ok && rec.info.Alive {
 		info := rec.info
+		br.box.mu.Unlock()
+		br.box.recordActivity()
 		return &info, nil
 	}
 	profileDir := req.ProfileDir
@@ -1660,6 +1740,7 @@ func (br *boxBrowser) Ensure(ctx context.Context, req ports.BrowserEnsureRequest
 	} else {
 		resolved, err := br.box.resolvePathLocked(profileDir, false)
 		if err != nil {
+			br.box.mu.Unlock()
 			return nil, err
 		}
 		profileDir = resolved
@@ -1675,6 +1756,8 @@ func (br *boxBrowser) Ensure(ctx context.Context, req ports.BrowserEnsureRequest
 		StartedAt:   now,
 	}
 	br.box.browsers[req.BotID] = &browserRecord{info: info}
+	br.box.mu.Unlock()
+	br.box.recordActivity()
 	return &info, nil
 }
 
@@ -1689,7 +1772,6 @@ func (br *boxBrowser) Restart(ctx context.Context, req ports.BrowserRestartReque
 		return nil, errors.New("fake: browser bot_id is required")
 	}
 	br.box.mu.Lock()
-	defer br.box.mu.Unlock()
 	now := br.box.clock.Now()
 	rec, ok := br.box.browsers[req.BotID]
 	if !ok {
@@ -1704,17 +1786,22 @@ func (br *boxBrowser) Restart(ctx context.Context, req ports.BrowserRestartReque
 			RestartCount: 1,
 		}
 		br.box.browsers[req.BotID] = &browserRecord{info: info, lastRestart: now}
+		br.box.mu.Unlock()
+		br.box.recordActivity()
 		return &ports.BrowserRestartResult{
 			Session:   info,
 			Restarted: true,
 		}, nil
 	}
 	if !rec.lastRestart.IsZero() && now.Sub(rec.lastRestart) < defaultBrowserThrottle {
-		return &ports.BrowserRestartResult{
+		res := &ports.BrowserRestartResult{
 			Session:   rec.info,
 			Restarted: false,
 			Throttled: true,
-		}, nil
+		}
+		br.box.mu.Unlock()
+		br.box.recordActivity()
+		return res, nil
 	}
 	br.box.nextPID++
 	rec.info.PID = br.box.nextPID
@@ -1722,10 +1809,13 @@ func (br *boxBrowser) Restart(ctx context.Context, req ports.BrowserRestartReque
 	rec.info.StartedAt = now
 	rec.info.RestartCount++
 	rec.lastRestart = now
-	return &ports.BrowserRestartResult{
+	res := &ports.BrowserRestartResult{
 		Session:   rec.info,
 		Restarted: true,
-	}, nil
+	}
+	br.box.mu.Unlock()
+	br.box.recordActivity()
+	return res, nil
 }
 
 func (br *boxBrowser) Status(ctx context.Context, req ports.BrowserStatusRequest) (*ports.BrowserSessionInfo, error) {
@@ -1839,7 +1929,6 @@ func (s *boxScreen) AcquireLease(ctx context.Context, req ports.ScreenLeaseReque
 		return nil, err
 	}
 	s.box.mu.Lock()
-	defer s.box.mu.Unlock()
 	s.box.nextFence++
 	ttl := defaultLeaseTTL
 	if req.TTLSeconds > 0 {
@@ -1853,6 +1942,8 @@ func (s *boxScreen) AcquireLease(ctx context.Context, req ports.ScreenLeaseReque
 		ExpiresAt: s.box.clock.Now().Add(ttl),
 	}
 	s.box.leases[req.BotID] = lease
+	s.box.mu.Unlock()
+	s.box.recordActivity()
 	return &lease, nil
 }
 
@@ -1864,12 +1955,14 @@ func (s *boxScreen) ReleaseLease(ctx context.Context, req ports.ScreenReleaseLea
 		return err
 	}
 	s.box.mu.Lock()
-	defer s.box.mu.Unlock()
 	lease, ok := s.box.leases[req.BotID]
 	if !ok || lease.Fence != req.Fence {
+		s.box.mu.Unlock()
 		return ports.ErrBoxLeaseLost
 	}
 	delete(s.box.leases, req.BotID)
+	s.box.mu.Unlock()
+	s.box.recordActivity()
 	return nil
 }
 
@@ -1881,14 +1974,14 @@ func (s *boxScreen) Revoke(ctx context.Context, req ports.ScreenRevokeRequest) e
 		return err
 	}
 	s.box.mu.Lock()
-	defer s.box.mu.Unlock()
 	rec, ok := s.box.screenSessions[req.SessionID]
-	if !ok {
-		return nil
-	}
-	if !rec.revoked {
+	if ok && !rec.revoked {
 		rec.revoked = true
 		close(rec.done)
+	}
+	s.box.mu.Unlock()
+	if ok {
+		s.box.recordActivity()
 	}
 	return nil
 }

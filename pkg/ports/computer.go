@@ -28,6 +28,8 @@ var (
 	ErrBoxFileNotFound = errors.New("ports: box file not found")
 	// ErrBoxFileTooLarge is returned when a file read or write exceeds BoxMaxFileBytes.
 	ErrBoxFileTooLarge = errors.New("ports: box file exceeds maximum size")
+	// ErrBoxDirNotEmpty is returned when a non-recursive delete targets a directory that still has entries.
+	ErrBoxDirNotEmpty = errors.New("ports: box directory not empty")
 )
 
 // ComputerSize names a companion computer hardware tier.
