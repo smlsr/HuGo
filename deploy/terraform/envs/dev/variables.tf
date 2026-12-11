@@ -55,6 +55,59 @@ variable "artifact_registry_immutable_tags" {
   default     = false
 }
 
+variable "gke_master_ipv4_cidr_block" {
+  description = "Internal /28 IPv4 CIDR block for the dev GKE Autopilot private control plane."
+  type        = string
+  default     = "172.16.0.0/28"
+}
+
+variable "gke_enable_private_endpoint" {
+  description = "Whether the dev GKE control plane endpoint is restricted to private VPC access only."
+  type        = bool
+  default     = false
+}
+
+variable "gke_deletion_protection" {
+  description = "Whether deletion protection is enabled on the dev GKE cluster (false so make cloud-down succeeds in non-prod)."
+  type        = bool
+  default     = false
+}
+
+variable "gke_node_service_account" {
+  description = "Optional custom node service account email for dev GKE Autopilot (must never be the default Compute Engine service account)."
+  type        = string
+  default     = null
+
+  validation {
+    condition = var.gke_node_service_account == null || trimspace(var.gke_node_service_account) == "" || (
+      lower(trimspace(var.gke_node_service_account)) != "default" &&
+      !can(regex("(?i)compute@developer\\.gserviceaccount\\.com$", trimspace(var.gke_node_service_account)))
+    )
+    error_message = "gke_node_service_account must never use the default Compute Engine service account."
+  }
+}
+
+variable "gke_workload_service_account_overrides" {
+  description = "Optional map of workload key to custom Google service account email (default Compute Engine service accounts are rejected by policy)."
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition = alltrue([
+      for _, email in var.gke_workload_service_account_overrides :
+      lower(trimspace(email)) != "default" &&
+      !can(regex("(?i)compute@developer\\.gserviceaccount\\.com$", trimspace(email)))
+    ])
+    error_message = "gke_workload_service_account_overrides must never use the default Compute Engine service account."
+  }
+}
+
+variable "gke_grant_project_secret_accessor" {
+  description = "Whether dev GKE also grants project-wide roles/secretmanager.secretAccessor (defaults to false because module.data binds strictly per-secret IAM for every runtime consumer in scripts/secrets/manifest.yaml)."
+  type        = bool
+  default     = false
+}
+
 variable "labels" {
   description = "Additional GCP labels merged onto label-capable dev resources."
   type        = map(string)

@@ -1,4 +1,12 @@
 mock_provider "google" {
+  mock_data "google_client_config" {
+    defaults = {
+      access_token = "mock-oauth-access-token"
+      project      = "demo-hugo-proj"
+      region       = "us-central1"
+    }
+  }
+
   mock_resource "google_compute_network" {
     defaults = {
       id        = "projects/demo-hugo-proj/global/networks/hugo-dev-vpc"
@@ -11,8 +19,28 @@ mock_provider "google" {
       id = "projects/demo-hugo-proj/locations/us-central1/keyRings/hugo-dev-keyring/cryptoKeys/data"
     }
   }
+
+  mock_resource "google_service_account" {
+    defaults = {
+      email = "hugo-dev-mock@demo-hugo-proj.iam.gserviceaccount.com"
+    }
+  }
+
+  mock_resource "google_container_cluster" {
+    defaults = {
+      id       = "projects/demo-hugo-proj/locations/us-central1/clusters/hugo-dev-gke"
+      endpoint = "10.0.0.2"
+      master_auth = [
+        {
+          cluster_ca_certificate = "bW9jay1jYS1jZXJ0"
+        }
+      ]
+    }
+  }
 }
+
 mock_provider "google-beta" {}
+mock_provider "kubernetes" {}
 mock_provider "random" {}
 
 variables {
@@ -20,7 +48,7 @@ variables {
   region     = "us-central1"
 }
 
-run "AC1_dev_env_composes_foundation_module" {
+run "AC1_dev_env_composes_foundation_data_and_gke_modules" {
   command = apply
 
   assert {
@@ -62,6 +90,26 @@ run "AC1_dev_env_composes_foundation_module" {
     condition     = length(output.secret_ids) == 11 && output.secret_ids["DATABASE_URL"] == "hugo-database-url" && output.secret_ids["REDIS_URL"] == "hugo-redis-url"
     error_message = "Expected dev environment to provision all 11 cloud Secret Manager shells from scripts/secrets/manifest.yaml."
   }
+
+  assert {
+    condition     = length(output.secret_consumer_iam_members) > 0 && contains(keys(output.secret_consumer_iam_members), "DATABASE_URL/hugo-cloud-api")
+    error_message = "Expected module.data to bind per-secret Secret Manager IAM to module.gke runtime service accounts."
+  }
+
+  assert {
+    condition     = output.gke_cluster_name == "hugo-dev-gke" && output.gke_workload_identity_pool == "demo-hugo-proj.svc.id.goog"
+    error_message = "Expected dev environment GKE Autopilot cluster and Workload Identity pool."
+  }
+
+  assert {
+    condition     = length(output.gke_namespaces) == 2 && contains(output.gke_namespaces, "hugo") && contains(output.gke_namespaces, "hugo-system")
+    error_message = "Expected dev environment Kubernetes namespaces hugo and hugo-system."
+  }
+
+  assert {
+    condition     = length(keys(output.workload_identities)) == 6 && contains(keys(output.workload_identities), "api") && contains(keys(output.workload_identities), "otel")
+    error_message = "Expected dev environment to export all 6 workload identities."
+  }
 }
 
 run "AC2_dev_env_rejects_public_sql_ip" {
@@ -76,11 +124,25 @@ run "AC2_dev_env_rejects_public_sql_ip" {
   ]
 }
 
+run "AC2_dev_env_rejects_default_compute_sa" {
+  command = plan
+
+  variables {
+    gke_workload_service_account_overrides = {
+      api = "123456789012-compute@developer.gserviceaccount.com"
+    }
+  }
+
+  expect_failures = [
+    var.gke_workload_service_account_overrides,
+  ]
+}
+
 run "AC3_dev_env_second_plan_converges" {
   command = plan
 
   assert {
-    condition     = output.vpc_name == "hugo-dev-vpc" && output.router_name == "hugo-dev-router" && output.nat_name == "hugo-dev-nat" && output.sql_instance_name == "hugo-dev-pg" && output.redis_instance_name == "hugo-dev-redis"
+    condition     = output.vpc_name == "hugo-dev-vpc" && output.router_name == "hugo-dev-router" && output.nat_name == "hugo-dev-nat" && output.sql_instance_name == "hugo-dev-pg" && output.redis_instance_name == "hugo-dev-redis" && output.gke_cluster_name == "hugo-dev-gke"
     error_message = "Expected dev environment second plan to converge cleanly."
   }
 }
