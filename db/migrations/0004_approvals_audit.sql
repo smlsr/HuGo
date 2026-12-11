@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS policy_rules (
   scope text NOT NULL,
   rule_id text NOT NULL,
   when_cel text NOT NULL,
-  then text NOT NULL,
+  "then" text NOT NULL,
   reason text,
   granted_on_kind_card boolean NOT NULL,
   version bigint NOT NULL,
