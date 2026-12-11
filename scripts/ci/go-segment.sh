@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Executes lint, unit, or contract checks for a Go CI segment's directories.
+# Usage: scripts/ci/go-segment.sh <lint|unit|contract> [--build-all] <dir...>
+set -euo pipefail
+
+phase="${1:?usage: go-segment.sh <lint|unit|contract> [--build-all] <dir...>}"
+shift
+
+build_all=0
+if [ "${1:-}" = "--build-all" ]; then
+  build_all=1
+  shift
+fi
+
+go_bin="${GO:-go}"
+GO="$go_bin" bash make/core/check-go.sh
+
+if [ -f go.work ]; then
+  echo "go.work is not used in HUGO; remove go.work" >&2
+  exit 1
+fi
+
+existing_dirs=()
+pkg_patterns=()
+for dir in "$@"; do
+  if [ -d "$dir" ] && [ -n "$(find "$dir" -type f -name '*.go' -print -quit 2>/dev/null)" ]; then
+    existing_dirs+=("$dir")
+    pkg_patterns+=("./${dir}/...")
+  fi
+done
+
+case "$phase" in
+  lint)
+    if [ "${#existing_dirs[@]}" -eq 0 ]; then
+      echo "[go-segment:lint] no Go files yet in: $*"
+      exit 0
+    fi
+    gofmt_bin="$("$go_bin" env GOROOT)/bin/gofmt"
+    if [ ! -x "$gofmt_bin" ]; then
+      gofmt_bin="gofmt"
+    fi
+    unformatted="$(find "${existing_dirs[@]}" -type f -name '*.go' -exec "$gofmt_bin" -l {} +)"
+    if [ -n "$unformatted" ]; then
+      printf 'unformatted Go files (run make fmt):\n%s\n' "$unformatted" >&2
+      exit 1
+    fi
+    "$go_bin" vet "${pkg_patterns[@]}"
+    ;;
+
+  unit)
+    if [ "${#pkg_patterns[@]}" -eq 0 ]; then
+      echo "[go-segment:unit] no Go packages yet in: $*"
+      exit 0
+    fi
+    GO="$go_bin" "$go_bin" test "${pkg_patterns[@]}"
+    ;;
+
+  contract)
+    test_patterns=()
+    for dir in "$@"; do
+      if [ -d "$dir" ] && [ -n "$(find "$dir" -type f -name '*_test.go' -print -quit 2>/dev/null)" ]; then
+        test_patterns+=("./${dir}/...")
+      fi
+    done
+    if [ "${#test_patterns[@]}" -gt 0 ]; then
+      GO="$go_bin" "$go_bin" test "${test_patterns[@]}"
+    else
+      echo "[go-segment:contract] no contract test packages yet in: $*"
+    fi
+    if [ "$build_all" -eq 1 ]; then
+      if [ -n "$(find . \( -path './.git' -o -path './HUGO' -o -path './node_modules' -o -path './dist' -o -path './.local' -o -path './vendor' \) -prune -o -type f -name '*.go' -print -quit)" ]; then
+        "$go_bin" build ./...
+      fi
+    fi
+    ;;
+
+  *)
+    printf 'go-segment.sh: unknown phase %q (expected lint, unit, or contract)\n' "$phase" >&2
+    exit 2
+    ;;
+esac

@@ -1,0 +1,223 @@
+# HUGO CI segments catalog (append-only shared file; see docs/spec/CICD.md and MONOREPO.md).
+# Consumed by scripts/ci/affected.sh, scripts/ci/run.sh, make/ci/ci.mk, and cloud CI workflows.
+version: 1
+budget_seconds: 600
+
+# Any change matching these globs marks every segment as affected.
+all_triggers:
+  - "scripts/ci/segments.yaml"
+  - "go.mod"
+  - "go.sum"
+  - "Makefile"
+  - "make/**"
+
+segments:
+  go-core:
+    kind: go
+    description: "Core Go module, ports, buildinfo, httpx, telemetry, secrets, seed, fakes, healthshim, event codegen, and core make tests"
+    paths:
+      - "pkg/ports/**"
+      - "internal/buildinfo/**"
+      - "internal/httpx/**"
+      - "internal/telemetry/**"
+      - "internal/secrets/**"
+      - "internal/seed/**"
+      - "api/gen/**"
+      - "api/oapi-codegen.yaml"
+      - "scripts/events/**"
+      - "cmd/hugo-fakes/**"
+      - "cmd/hugo-healthshim/**"
+      - "cmd/README.md"
+      - "make/core/**"
+      - "seed/**"
+      - "fixtures/**"
+      - "tests/contract/**"
+    commands:
+      lint: "bash scripts/ci/go-segment.sh lint pkg/ports internal/buildinfo internal/httpx internal/telemetry internal/secrets internal/seed api/gen scripts/events cmd/hugo-fakes cmd/hugo-healthshim make/core tests/contract"
+      unit: "bash scripts/ci/go-segment.sh unit pkg/ports internal/buildinfo internal/httpx internal/telemetry internal/secrets internal/seed api/gen scripts/events cmd/hugo-fakes cmd/hugo-healthshim make/core"
+      contract: "bash scripts/ci/go-segment.sh contract --build-all pkg/ports tests/contract"
+
+  go-cloud:
+    kind: go
+    description: "hugo-cloud gateway, store, auth/authz, sync, tunnel, migrations, casbin, and seed manifests"
+    paths:
+      - "cmd/hugo-cloud/**"
+      - "internal/cloud/**"
+      - "internal/store/**"
+      - "internal/auth/**"
+      - "internal/authz/**"
+      - "internal/sync/**"
+      - "internal/tunnel/**"
+      - "db/migrations/**"
+      - "config/casbin/**"
+      - "seed/**"
+      - "fixtures/**"
+    commands:
+      lint: "bash scripts/ci/go-segment.sh lint cmd/hugo-cloud internal/cloud internal/store internal/auth internal/authz internal/sync internal/tunnel"
+      unit: "bash scripts/ci/go-segment.sh unit cmd/hugo-cloud internal/cloud internal/store internal/auth internal/authz internal/sync internal/tunnel"
+      contract: "bash scripts/ci/go-segment.sh contract cmd/hugo-cloud internal/authz"
+
+  go-bot:
+    kind: go
+    description: "hugod daemon, hugo CLI, agent runtime, engines, tools, mcp, skills, teach, browser, routines, policy, plugins, memory, and roster"
+    paths:
+      - "cmd/hugod/**"
+      - "cmd/hugo/**"
+      - "internal/agent/**"
+      - "internal/bot/**"
+      - "internal/engine/**"
+      - "internal/tools/**"
+      - "internal/mcp/**"
+      - "internal/skills/**"
+      - "internal/teach/**"
+      - "internal/browser/**"
+      - "internal/routines/**"
+      - "internal/policy/**"
+      - "internal/plugins/**"
+      - "internal/memory/**"
+      - "internal/roster/**"
+      - "plugins/**"
+      - "examples/**"
+      - "fixtures/**"
+      - "tests/parity/**"
+    commands:
+      lint: "bash scripts/ci/go-segment.sh lint cmd/hugod cmd/hugo internal/agent internal/bot internal/engine internal/tools internal/mcp internal/skills internal/teach internal/browser internal/routines internal/policy internal/plugins internal/memory internal/roster tests/parity"
+      unit: "bash scripts/ci/go-segment.sh unit cmd/hugod cmd/hugo internal/agent internal/bot internal/engine internal/tools internal/mcp internal/skills internal/teach internal/browser internal/routines internal/policy internal/plugins internal/memory internal/roster"
+      contract: "bash scripts/ci/go-segment.sh contract tests/parity"
+
+  go-box:
+    kind: go
+    description: "hugo-boxd companion agent, boxproto, box services, computer providers, and computer image"
+    paths:
+      - "cmd/hugo-boxd/**"
+      - "internal/box/**"
+      - "internal/boxproto/**"
+      - "internal/computer/**"
+      - "images/computer/**"
+      - "fixtures/**"
+    commands:
+      lint: "bash scripts/ci/go-segment.sh lint cmd/hugo-boxd internal/box internal/boxproto internal/computer"
+      unit: "bash scripts/ci/go-segment.sh unit cmd/hugo-boxd internal/box internal/boxproto internal/computer"
+      contract: "bash scripts/ci/go-segment.sh contract internal/boxproto"
+
+  web:
+    kind: node
+    description: "React web app and portal plus shared TS/token packages"
+    paths:
+      - "apps/web/**"
+      - "packages/tokens/**"
+      - "packages/api-client-ts/**"
+      - "pnpm-workspace.yaml"
+      - "pnpm-lock.yaml"
+      - "package.json"
+      - "turbo.json"
+      - "tooling/**"
+      - "fixtures/**"
+      - "tests/playwright/**"
+    commands:
+      lint: "bash scripts/ci/node-segment.sh lint web apps/web"
+      unit: "bash scripts/ci/node-segment.sh unit web apps/web"
+      contract: "bash scripts/ci/node-segment.sh contract web apps/web"
+
+  extension:
+    kind: node
+    description: "WXT browser extension and shared JS/TS workspace inputs"
+    paths:
+      - "apps/extension/**"
+      - "packages/tokens/**"
+      - "packages/api-client-ts/**"
+      - "pnpm-workspace.yaml"
+      - "pnpm-lock.yaml"
+      - "package.json"
+      - "turbo.json"
+      - "tooling/**"
+    commands:
+      lint: "bash scripts/ci/node-segment.sh lint extension apps/extension"
+      unit: "bash scripts/ci/node-segment.sh unit extension apps/extension"
+      contract: "bash scripts/ci/node-segment.sh contract extension apps/extension"
+
+  flutter:
+    kind: flutter
+    description: "Flutter desktop/mobile app and Dart packages"
+    paths:
+      - "apps/hugo_app/**"
+      - "packages/hugo_ui/**"
+      - "packages/hugo_chat/**"
+      - "packages/hugo_api/**"
+      - "tests/flutter/**"
+    commands:
+      lint: "bash scripts/ci/flutter-segment.sh lint apps/hugo_app"
+      unit: "bash scripts/ci/flutter-segment.sh unit apps/hugo_app"
+      contract: "bash scripts/ci/flutter-segment.sh contract apps/hugo_app"
+
+  openapi:
+    kind: contract
+    description: "OpenAPI and AsyncAPI contracts and sync/lint scripts"
+    paths:
+      - "api/openapi/**"
+      - "api/asyncapi/**"
+      - "api/oapi-codegen.yaml"
+      - "scripts/openapi/**"
+      - "scripts/events/**"
+    commands:
+      lint: "bash scripts/ci/openapi-segment.sh lint"
+      unit: "bash scripts/ci/openapi-segment.sh unit"
+      contract: "bash scripts/ci/openapi-segment.sh contract"
+
+  infra:
+    kind: infra
+    description: "Compose, Helm, Terraform, CI scripts, hooks, install, releases, fixtures, and infra tests"
+    paths:
+      - "deploy/**"
+      - "config/*"
+      - "scripts/ci/**"
+      - "scripts/stack/**"
+      - "scripts/build/**"
+      - "scripts/buildinfo/**"
+      - "scripts/buildinfo.sh"
+      - "scripts/ready.sh"
+      - "scripts/ready/**"
+      - "scripts/ready.d/**"
+      - "scripts/release/**"
+      - "scripts/deploy/**"
+      - "scripts/secrets/**"
+      - "scripts/cloud/**"
+      - "scripts/gates/**"
+      - "scripts/lint/**"
+      - "scripts/testplan/**"
+      - "install/**"
+      - "releases/**"
+      - "tooling/**"
+      - "lefthook.yml"
+      - "VERSION"
+      - ".github/**"
+      - "tests/infra/**"
+      - "tests/harness/**"
+      - "tests/plan/**"
+      - "tests/e2e/**"
+      - "tests/security/**"
+      - "tests/load/**"
+      - "tests/drills/**"
+      - "tests/visual/**"
+      - "fixtures/**"
+    commands:
+      lint: "bash scripts/ci/infra-segment.sh lint"
+      unit: "bash scripts/ci/infra-segment.sh unit"
+      contract: "bash scripts/ci/infra-segment.sh contract"
+
+  spec:
+    kind: spec
+    always: true
+    description: "Living specification, docs, spec-sync gate, and read-only HUGO/ pack check"
+    paths:
+      - "docs/**"
+      - "scripts/specsync/**"
+      - "HUGO/**"
+      - "AGENTS.md"
+      - "CLAUDE.md"
+      - ".cursor/**"
+      - "tests/docs/**"
+    commands:
+      lint: "bash scripts/ci/spec-segment.sh lint"
+      unit: "bash scripts/ci/spec-segment.sh unit"
+      contract: "bash scripts/ci/spec-segment.sh contract"

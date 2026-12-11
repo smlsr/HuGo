@@ -4,8 +4,9 @@ The goal: push a lot of work without being slowed by CI or deploys. Four rules.
 
 ## 1. Local CI first
 
-- `make ci-local` runs lint, unit and contract checks for the **segments a branch touched** (`scripts/ci/affected.sh` over `scripts/ci/segments.yaml`), in parallel, inside a 10-minute budget. `make ci-fast` is lint + unit. `make ci-local ALL=1` runs everything. Before `INF-CI-LOCAL` (`make/ci/ci.mk`) lands, `make/core/core.mk` provides a guarded bootstrap `ci-local` target (`lint`, `test`, `go build ./...`; D-003).
-- A lefthook pre-push hook runs it. Agents run it before opening a PR (rule `08-verify`).
+- `make ci-local` (`make/ci/ci.mk` → `scripts/ci/run.sh`) runs `lint`, `unit` and `contract` checks for the **segments a branch touched** (`scripts/ci/affected.sh` over `scripts/ci/segments.yaml`), in parallel, inside a 10-minute budget (`CI_BUDGET=600`). `make ci-fast` runs `lint` + `unit` only. `make ci-local ALL=1` runs every segment; `make ci-local SEGMENTS=<csv>` reruns specific segment(s); `make ci-affected` prints the affected segments. On failure, `make ci-local` exits non-zero and prints the failing segment, failing phase, log output, and exact rerun commands. `make/ci/ci.mk` supersedes the guarded `make/core/core.mk` bootstrap fallback (D-003).
+- `scripts/ci/affected.sh` resolves changed files from `git diff --name-only origin/main...` plus local working-tree changes (`--committed-only` for committed diffs only, `--all`, `--json`, `--files`/`--stdin`/`--from-file` for fixtures) and fails closed if the base ref or merge-base cannot be resolved. Changes to `scripts/ci/segments.yaml`, `go.mod`, `go.sum`, `Makefile` or `make/**` trigger all segments; `spec` runs on every non-empty change (`always: true`) to enforce the read-only `HUGO/` guard and spec-sync checks.
+- `lefthook.yml` defines the `pre-push` hook running `make ci-local`, skippable only with `HUGO_SKIP_CI=1` (reported by the cloud CI fast path). Agents run `make ci-local` before opening a PR (rule `08-verify`).
 - Segments: `go-core`, `go-cloud`, `go-bot`, `go-box`, `web`, `extension`, `flutter`, `openapi`, `infra`, `spec`.
 
 ## 2. Cloud CI fast path (required checks)
@@ -40,4 +41,4 @@ The goal: push a lot of work without being slowed by CI or deploys. Four rules.
 
 ## Commands
 
-`make help` · `make build` · `make version` · `make gen` · `make gen-check` · `make openapi-lint` · `make openapi-routes-diff` · `make openapi-breaking` · `make openapi-sync` · `make ci-local` · `make up` / `down` · `make seed` · `make ready` / `doctor` · `make verify` / `verify-smoke` · `make test FACET=` / `test-all` / `test-plan` · `make images` · `make cloud-init` / `cloud-up` / `cloud-down` · `make deploy` / `rollback` · `make release-status` / `release-cut` / `release-notes` · `make verify-otel`.
+`make help` · `make build` · `make version` · `make gen` · `make gen-check` · `make openapi-lint` · `make openapi-routes-diff` · `make openapi-breaking` · `make openapi-sync` · `make ci-local` · `make ci-fast` · `make ci-affected` · `make up` / `down` · `make seed` · `make ready` / `doctor` · `make verify` / `verify-smoke` · `make test FACET=` / `test-all` / `test-plan` · `make images` · `make cloud-init` / `cloud-up` / `cloud-down` · `make deploy` / `rollback` · `make release-status` / `release-cut` / `release-notes` · `make verify-otel`.

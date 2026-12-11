@@ -1,0 +1,14 @@
+# HUGO Git hooks — local CI pre-push gate (see docs/spec/CICD.md).
+# Skip only with HUGO_SKIP_CI=1 (reported by the cloud CI fast path).
+pre-push:
+  commands:
+    ci-local:
+      run: |
+        if [ "${HUGO_SKIP_CI:-0}" = "1" ]; then
+          echo "[hugo pre-push] WARNING: HUGO_SKIP_CI=1 set — skipping make ci-local; cloud CI fast path will report this skip." >&2
+          exit 0
+        fi
+        for _v in $(git rev-parse --local-env-vars 2>/dev/null || true); do
+          unset "$_v" 2>/dev/null || true
+        done
+        make ci-local
