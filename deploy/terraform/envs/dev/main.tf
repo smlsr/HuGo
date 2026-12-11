@@ -98,3 +98,16 @@ module "observability" {
   alert_enabled                        = var.observability_alert_enabled
   labels                               = var.labels
 }
+
+module "edge" {
+  source = "../../modules/edge"
+
+  project_id             = var.project_id
+  env                    = "dev"
+  domain                 = var.edge_domain
+  enabled_services       = module.foundation.enabled_services
+  create_dns_zone        = var.edge_create_dns_zone
+  existing_dns_zone_name = var.edge_existing_dns_zone_name
+  dns_ttl                = var.edge_dns_ttl
+  labels                 = var.labels
+}
