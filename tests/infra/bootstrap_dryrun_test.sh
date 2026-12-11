@@ -124,6 +124,16 @@ case "${1:-}" in
             "$CALLER" "${1:-unknown}" >&2
           exit 1
         fi
+        if [ "${FAKE_DENY_SET_IAM_POLICY_401_UUID:-0}" = "1" ]; then
+          printf 'ERROR: (gcloud.projects.add-iam-policy-binding) PERMISSION_DENIED (request_id=a1b2-401-c3d4): User [%s] does not have permission to access projects instance [%s:setIamPolicy]\n' \
+            "$CALLER" "${1:-unknown}" >&2
+          exit 1
+        fi
+        if [ "${FAKE_CONFLICT_ON_SET_IAM_POLICY:-0}" = "1" ]; then
+          printf 'ERROR: (gcloud.projects.add-iam-policy-binding) ABORTED: There were concurrent policy changes on [%s:setIamPolicy] (HTTP status 409 CONFLICT) for account [%s]; please retry\n' \
+            "${1:-unknown}" "$CALLER" >&2
+          exit 1
+        fi
         if [ "${FAKE_GENERIC_ERROR_WITH_EMAIL:-0}" = "1" ]; then
           printf 'ERROR: (gcloud.projects.add-iam-policy-binding) Failed for account [%s] (contact %s): transient backend error\n' \
             "$CALLER" "$CALLER" >&2
@@ -514,6 +524,40 @@ test_AC2_stops_at_first_grant_when_missing_setIamPolicy() {
   fi
   assert_contains "$err_desc" "resourcemanager.projects.get" "projects describe denial stderr"
   assert_not_contains "$err_desc" "carol@acme.test" "projects describe denial stderr must redact caller email"
+
+  # Verify PERMISSION_DENIED containing UUID a1b2-401-c3d4 reports resourcemanager.projects.setIamPolicy (not 401 auth refusal).
+  local out_uuid="" rc_uuid=0
+  : > "$log"
+  set +e
+  out_uuid="$(PATH="${fake_bin}:$PATH" FAKE_GCLOUD_STATE="$state" FAKE_GCLOUD_LOG="$log" \
+    FAKE_GCLOUD_ACCOUNT="viewer@acme.test" FAKE_DENY_SET_IAM_POLICY_401_UUID=1 \
+    bash "$BOOTSTRAP" --project demo-proj --region us-central1 2>&1)"
+  rc_uuid=$?
+  set -e
+  if [ "$rc_uuid" -eq 0 ]; then
+    fail "expected non-zero exit for PERMISSION_DENIED with 401 UUID"
+  fi
+  assert_contains "$out_uuid" "missing permission resourcemanager.projects.setIamPolicy" "401-UUID PERMISSION_DENIED output"
+  assert_not_contains "$out_uuid" "401/UNAUTHENTICATED" "401-UUID PERMISSION_DENIED must not misclassify as auth refusal"
+  assert_not_contains "$out_uuid" "viewer@acme.test" "401-UUID PERMISSION_DENIED must redact caller email"
+  assert_eq "$(grep -c '^projects add-iam-policy-binding ' "$log" || true)" "1" "401-UUID PERMISSION_DENIED grant attempts"
+
+  # Verify ABORTED/CONFLICT on setIamPolicy reports redacted conflict error rather than missing IAM permission.
+  local out_conflict="" rc_conflict=0
+  set +e
+  out_conflict="$(PATH="${fake_bin}:$PATH" FAKE_GCLOUD_STATE="$state" FAKE_GCLOUD_LOG="$log" \
+    FAKE_GCLOUD_ACCOUNT="ops@acme.test" FAKE_CONFLICT_ON_SET_IAM_POLICY=1 \
+    bash "$BOOTSTRAP" --project demo-proj --region us-central1 2>&1)"
+  rc_conflict=$?
+  set -e
+  if [ "$rc_conflict" -eq 0 ]; then
+    fail "expected non-zero exit for ABORTED/CONFLICT on setIamPolicy"
+  fi
+  assert_contains "$out_conflict" "ABORTED" "setIamPolicy conflict output"
+  assert_contains "$out_conflict" "CONFLICT" "setIamPolicy conflict output"
+  assert_not_contains "$out_conflict" "missing permission resourcemanager.projects.setIamPolicy" "conflict must not misclassify as missing IAM permission"
+  assert_not_contains "$out_conflict" "401/UNAUTHENTICATED" "conflict must not misclassify as auth refusal"
+  assert_not_contains "$out_conflict" "ops@acme.test" "conflict output must redact caller email"
 }
 
 # AC-3: --dry-run prints gcloud commands without calling them; make cloud-init writes backend.hcl safely.

@@ -104,13 +104,13 @@ run() {
 
 is_auth_refused() {
   grep -qiE \
-    'UNAUTHENTICATED|invalid_grant|reauth|reauthentication|refreshing your current auth tokens|not have valid authentication|token has been expired|credentials were not found|gcloud auth login|(^|[^0-9])401([^0-9]|$)' \
+    '(^|[^[:alnum:]_])UNAUTHENTICATED([^[:alnum:]_]|$)|invalid_grant|Reauthentication (required|failed)|refreshing your current auth tokens|not have valid authentication|token has been expired|credentials were not found|not logged in|do not currently have an active account|gcloud auth login|(HTTP([[:space:]]+(status|code))?|status|code)[[:space:]:=]+401([^[:alnum:]_]|$)' \
     <<< "$1"
 }
 
 is_perm_denied() {
   grep -qiE \
-    'PERMISSION_DENIED|setIamPolicy|does not have permission|Policy update access denied|Caller does not have required permission|(^|[^0-9])403([^0-9]|$)|Forbidden' \
+    '(^|[^[:alnum:]_])PERMISSION_DENIED([^[:alnum:]_]|$)|does not have permission|Policy update access denied|Caller does not have required permission|Permission [^[:cntrl:]]*denied|(HTTP([[:space:]]+(status|code))?|status|code)[[:space:]:=]+403([^[:alnum:]_]|$)|(^|[^[:alnum:]_])Forbidden([^[:alnum:]_]|$)' \
     <<< "$1"
 }
 
@@ -125,14 +125,14 @@ redact_err() {
 
 handle_gcloud_error() {
   local perm="$1" context="$2" err_msg="$3"
-  if is_auth_refused "$err_msg"; then
-    printf 'error: failed to %s: authentication refused (401/UNAUTHENTICATED)\n' "$context" >&2
-    printf "hint: run 'gcloud auth login' or refresh your active credentials\n" >&2
-    exit 1
-  fi
   if is_perm_denied "$err_msg"; then
     printf 'error: failed to %s: missing permission %s\n' "$context" "$perm" >&2
     printf 'hint: re-run as a project Owner or IAM Admin with %s\n' "$perm" >&2
+    exit 1
+  fi
+  if is_auth_refused "$err_msg"; then
+    printf 'error: failed to %s: authentication refused (401/UNAUTHENTICATED)\n' "$context" >&2
+    printf "hint: run 'gcloud auth login' or refresh your active credentials\n" >&2
     exit 1
   fi
   printf 'error: failed to %s\n' "$context" >&2
