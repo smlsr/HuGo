@@ -60,3 +60,44 @@ variable "labels" {
   type        = map(string)
   default     = {}
 }
+
+variable "sql_ipv4_enabled" {
+  description = "Policy-enforced guard controlling dev Cloud SQL public IPv4 exposure (must remain false)."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = var.sql_ipv4_enabled == false
+    error_message = "Cloud SQL public IPv4 is forbidden by policy (AC-2): sql_ipv4_enabled must be false."
+  }
+}
+
+variable "sql_tier" {
+  description = "Cloud SQL machine tier for the dev Postgres 17 instance."
+  type        = string
+  default     = "db-custom-1-3840"
+}
+
+variable "sql_disk_size_gb" {
+  description = "Initial Cloud SQL SSD storage size in GiB for dev."
+  type        = number
+  default     = 20
+}
+
+variable "sql_deletion_protection" {
+  description = "Whether dev Cloud SQL enables deletion protection (defaults to false for safe non-prod teardown)."
+  type        = bool
+  default     = false
+}
+
+variable "redis_memory_size_gb" {
+  description = "Memorystore Redis memory size in GiB for dev."
+  type        = number
+  default     = 1
+}
+
+variable "data_runtime_service_accounts" {
+  description = "Optional map of runtime consumer name to Google service account email granted least-privilege Secret Manager access in dev."
+  type        = map(string)
+  default     = {}
+}

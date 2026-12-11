@@ -491,8 +491,9 @@ EOF
 # `terraform test` (foundation + dev), and `tflint --recursive` all exit 0.
 test_AC3_clean_checkout_validate_fmt_tflint_and_native_tests() {
   local work="${TMPDIR_BASE}/ac3"
-  mkdir -p "${work}/deploy"
+  mkdir -p "${work}/deploy" "${work}/scripts/secrets"
   cp -R "$TF_DIR" "${work}/deploy/terraform"
+  cp "${ROOT}/scripts/secrets/manifest.yaml" "${work}/scripts/secrets/manifest.yaml"
   cp "${ROOT}/.tflint.hcl" "${work}/.tflint.hcl"
 
   # Strip any local .terraform directories to prove a clean checkout succeeds.
