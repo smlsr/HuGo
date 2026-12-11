@@ -665,6 +665,9 @@ func (d *Driver) Stream(ctx context.Context, req ports.TurnRequest, out chan<- p
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if errAfter != nil {
+		return nil, errAfter
+	}
 	return finalMsg, nil
 }
 

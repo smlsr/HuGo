@@ -38,6 +38,9 @@ func unmarshalYAML(data []byte, dst any) error {
 func parseYAML(src string) (any, error) {
 	src = strings.ReplaceAll(src, "\r\n", "\n")
 	src = strings.ReplaceAll(src, "\r", "\n")
+	if src != "" {
+		src = strings.TrimSuffix(src, "\n")
+	}
 	rawLines := strings.Split(src, "\n")
 
 	lines := make([]yamlLine, len(rawLines))

@@ -21,7 +21,7 @@ Test tokens: `hugo dev token --user <email>` (local, ci, dev). Seed personas and
 Both `pkg/ports/engine/fake` and the `hugo-fakes` LLM double (`INF-FAKES-LLM`) read the same YAML catalog schema from `fixtures/data/llm/*.yaml`:
 
 - Top-level keys: `models` (`id`, `display_name`, `vision`, `tool_calls`, `context_window`, `input_per_mtok`, `output_per_mtok`) and `scripts`.
-- Each script entry defines `name`, optional `match` (`prompt` hashed via SHA-256 of the last user message, or explicit `prompt_sha256`), and ordered `steps` (or single-step shorthand fields).
+- Each script entry defines `name`, optional `match` (`prompt` hashed via SHA-256 of the last non-tool-result user message, or explicit `prompt_sha256`), and ordered `steps` (or single-step shorthand fields).
 - Each step defines optional `text`, `thinking`, `deltas`, `tool_calls` (`id`, `name`, `arguments` as JSON string or YAML mapping, optional `argument_chunks`), `stop_reason`, `usage` (defaults to `12` input / `7` output tokens), `delay_ms`, `error` (`auth`, `rate_limited`, `no_tool_support`, `no_credit`, `disabled`, or custom text), and `retry_after_ms`.
-- Multi-step scripts advance by the number of tool-result messages appearing after the last user message.
+- Multi-step scripts advance once per completed contiguous tool-result group after the last non-tool-result user message (so multi-tool OpenAI `RoleTool` turns and Anthropic-style `RoleUser` tool-result blocks both advance by one step per completed tool round).
 

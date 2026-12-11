@@ -655,4 +655,61 @@ scripts:
 			t.Errorf("block scalar text = %q, want %q", cat.Scripts[0].Text, want)
 		}
 	})
+
+	t.Run("ErrorAfterDeltasFiresWhenStepHasFewerOrEqualDeltas", func(t *testing.T) {
+		cat := &fake.Catalog{
+			Scripts: []fake.Script{
+				{
+					Name:   "short",
+					Text:   "ok",
+					Deltas: []string{"ok"},
+				},
+			},
+		}
+		// Step emits 2 deltas total (1 text + 1 usage); test both exact (n == 2) and larger (n == 10).
+		for _, n := range []int{2, 10} {
+			drv := fake.New(
+				fake.WithCatalog(cat),
+				fake.WithScript("short"),
+				fake.WithErrorAfterDeltas(n, engine.ErrNoCredit),
+			)
+			out := make(chan ports.Delta, 8)
+			msg, err := drv.Stream(context.Background(), ports.TurnRequest{Model: "fake-fast"}, out)
+			if !errors.Is(err, engine.ErrNoCredit) {
+				t.Fatalf("n=%d: Stream() err = %v, want engine.ErrNoCredit", n, err)
+			}
+			if msg != nil {
+				t.Errorf("n=%d: Stream() msg = %+v, want nil", n, msg)
+			}
+			count := 0
+			for range out {
+				count++
+			}
+			if count != 2 {
+				t.Errorf("n=%d: emitted %d deltas before returning error, want 2", n, count)
+			}
+		}
+	})
+
+	t.Run("YAMLKeepChompBlockScalarAtEOF", func(t *testing.T) {
+		// Standard newline-terminated YAML file must not inject an extra trailing newline at EOF.
+		singleEOF := "scripts:\n  - name: keep-eof\n    text: |+\n      hello\n"
+		cat, err := fake.LoadCatalog(strings.NewReader(singleEOF))
+		if err != nil {
+			t.Fatalf("LoadCatalog(singleEOF): %v", err)
+		}
+		if got := cat.Scripts[0].Text; got != "hello\n" {
+			t.Errorf("singleEOF |+ text = %q, want %q", got, "hello\n")
+		}
+
+		// Explicit blank line before EOF preserves both newlines.
+		blankBeforeEOF := "scripts:\n  - name: keep-eof-blank\n    text: |+\n      hello\n\n"
+		cat2, err := fake.LoadCatalog(strings.NewReader(blankBeforeEOF))
+		if err != nil {
+			t.Fatalf("LoadCatalog(blankBeforeEOF): %v", err)
+		}
+		if got := cat2.Scripts[0].Text; got != "hello\n\n" {
+			t.Errorf("blankBeforeEOF |+ text = %q, want %q", got, "hello\n\n")
+		}
+	})
 }
