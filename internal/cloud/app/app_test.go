@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -34,6 +35,7 @@ import (
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/internal/httpx"
+	secretsgsm "github.com/hugo-ai/hugo/internal/secrets/gsm"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
 	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
@@ -1651,6 +1653,141 @@ func TestNewWithAutoDeps(t *testing.T) {
 			t.Errorf("Postgres connection still open after New returned its error")
 		}
 	})
+
+	t.Run("api_check_failure_after_open_closes_runner_and_every_socket", func(t *testing.T) {
+		pg := startFakePostgres(t)
+		application, err := New(context.Background(), Config{
+			Role:        RoleAPI,
+			Env:         "test",
+			DatabaseURL: "postgres://hugo:PgCheckPw@" + pg.addr() + "/hugo?sslmode=disable&connect_timeout=5",
+			RedisURL:    "redis://" + startFakeRedisPONG(t) + "/0",
+		}, WithTelemetry(testTelemetry(t, "hugo-cloud-api", nil)), WithAutoDeps(true))
+		if err == nil {
+			_ = application.Close(context.Background())
+			t.Fatalf("New(api) succeeded although the migration check fails")
+		}
+		if strings.Contains(err.Error(), "PgCheckPw") {
+			t.Errorf("startup error leaked the Postgres password: %v", err)
+		}
+		if pg.queries.Load() == 0 {
+			t.Fatalf("OpenCloud never completed the handshake and queried; runner.Close was not exercised (err=%v)", err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) && pg.released.Load() != pg.accepted.Load() {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if accepted, released := pg.accepted.Load(), pg.released.Load(); accepted == 0 || accepted != released {
+			t.Errorf("fake Postgres accepted %d connections and saw %d closed, want all closed", accepted, released)
+		}
+	})
+}
+
+// fakePostgres speaks just enough of the Postgres wire protocol for
+// migrate.OpenCloud to connect and ping; every other statement fails, so the
+// migration check after OpenCloud returns an error.
+type fakePostgres struct {
+	ln       net.Listener
+	accepted atomic.Int32
+	released atomic.Int32
+	queries  atomic.Int32
+}
+
+func startFakePostgres(t *testing.T) *fakePostgres {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pg := &fakePostgres{ln: ln}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			pg.accepted.Add(1)
+			go pg.serve(conn)
+		}
+	}()
+	return pg
+}
+
+func (pg *fakePostgres) addr() string { return pg.ln.Addr().String() }
+
+func (pg *fakePostgres) serve(c net.Conn) {
+	defer func() {
+		_ = c.Close()
+		pg.released.Add(1)
+	}()
+	r := bufio.NewReader(c)
+	send := func(typ byte, body []byte) {
+		msg := []byte{typ, 0, 0, 0, 0}
+		binary.BigEndian.PutUint32(msg[1:], uint32(len(body)+4))
+		_, _ = c.Write(append(msg, body...))
+	}
+	cstr := func(parts ...string) []byte {
+		var b []byte
+		for _, p := range parts {
+			b = append(append(b, p...), 0)
+		}
+		return b
+	}
+	readBody := func() ([]byte, error) {
+		var n [4]byte
+		if _, err := io.ReadFull(r, n[:]); err != nil {
+			return nil, err
+		}
+		body := make([]byte, binary.BigEndian.Uint32(n[:])-4)
+		_, err := io.ReadFull(r, body)
+		return body, err
+	}
+	for {
+		body, err := readBody()
+		if err != nil || len(body) < 4 {
+			return
+		}
+		if code := binary.BigEndian.Uint32(body[:4]); code == 80877103 || code == 80877104 {
+			_, _ = c.Write([]byte{'N'})
+			continue
+		}
+		break
+	}
+	send('R', []byte{0, 0, 0, 0})
+	for _, kv := range [][2]string{{"server_version", "16.0"}, {"client_encoding", "UTF8"}, {"standard_conforming_strings", "on"}, {"DateStyle", "ISO, MDY"}, {"integer_datetimes", "on"}} {
+		send('S', cstr(kv[0], kv[1]))
+	}
+	send('K', []byte{0, 0, 0, 1, 0, 0, 0, 2})
+	send('Z', []byte{'I'})
+	fail := func() {
+		send('E', append(cstr("SERROR", "VERROR", "CXX000", "Mfake failure"), 0))
+		send('Z', []byte{'I'})
+	}
+	for {
+		typ, err := r.ReadByte()
+		if err != nil {
+			return
+		}
+		body, err := readBody()
+		if err != nil {
+			return
+		}
+		switch typ {
+		case 'X':
+			return
+		case 'Q':
+			if q := strings.TrimRight(string(body), "\x00"); strings.Contains(q, "ping") || strings.Trim(q, "; ") == "" {
+				send('I', nil)
+				send('Z', []byte{'I'})
+				continue
+			}
+			pg.queries.Add(1)
+			fail()
+		case 'S':
+			pg.queries.Add(1)
+			fail()
+		}
+	}
 }
 
 func TestSecretErrorsAndGSMPrefixHandling(t *testing.T) {
@@ -1889,12 +2026,19 @@ func TestScrubMalformedURLsDNSAndSpacedGSM(t *testing.T) {
 	}
 
 	t.Run("prod2_listen_dns_error_hides_hostname", func(t *testing.T) {
-		application, err := New(context.Background(), Config{Role: RoleHub, Env: "test", ListenAddr: "dns-secret-host.invalid:8080"},
-			WithTelemetry(testTelemetry(t, "hugo-cloud-hub", nil)))
+		listen := func(network, addr string) (net.Listener, error) {
+			return nil, &net.OpError{Op: "listen", Net: network, Err: &net.DNSError{Err: "no such host", Name: "dns-secret-host"}}
+		}
+		application, err := New(context.Background(), Config{Role: RoleHub, Env: "test", ListenAddr: "dns-secret-host:8080"},
+			WithTelemetry(testTelemetry(t, "hugo-cloud-hub", nil)), WithListenFunc(listen))
 		if err != nil {
 			t.Fatal(err)
 		}
 		serveErr := application.Serve(context.Background())
+		var dnsErr *net.DNSError
+		if !errors.As(serveErr, &dnsErr) {
+			t.Fatalf("Serve error %v does not carry the injected DNSError", serveErr)
+		}
 		if serveErr == nil || strings.Contains(ScrubError(serveErr), "dns-secret-host") {
 			t.Errorf("ScrubError(%v) leaked the listen hostname", serveErr)
 		}
@@ -2026,4 +2170,105 @@ func TestSecretResolutionBlankEmptyAndInjectedStores(t *testing.T) {
 			t.Errorf("injected store gsm: calls = %v, want the gsm: refs routed to it", store.calls)
 		}
 	})
+}
+
+func TestScrubWholeTokenURLsWrappedURLErrorsAndQuotedGSM(t *testing.T) {
+	cases := []struct {
+		name  string
+		err   error
+		leaks []string
+		keeps []string
+	}{
+		{"v7_1_path_colon_action_and_query", errors.New("dial https://h.test/a:SecretAction?tok=QueryPw next"),
+			[]string{"SecretAction", "QueryPw"}, []string{"https://h.test/REDACTED next"}},
+		{"v7_1_path_matrix_param", errors.New("dial postgres://db/hugo;password=MatrixPw ok"),
+			[]string{"MatrixPw"}, []string{"postgres://db/REDACTED ok"}},
+		{"v7_1_path_comma_then_sentence_period", errors.New("got https://h.test/a,CommaPw."),
+			[]string{"CommaPw"}, []string{"https://h.test/REDACTED."}},
+		{"v7_1_path_at_sign_after_punctuation", errors.New("open sftp://h.test/x;user:AtPw@ ok"),
+			[]string{"AtPw"}, []string{"sftp://REDACTED@ ok"}},
+		{"v7_1_query_with_parens_and_brackets", errors.New("GET https://h.test/p?q=(ParenPw)&x=[BrkPw]&y={BracePw} done"),
+			[]string{"ParenPw", "BrkPw", "BracePw"}, []string{"https://h.test/p?REDACTED done"}},
+		{"v7_1_fragment_with_quotes", errors.New("see https://h.test/p#frag'QuotePw'x end"),
+			[]string{"QuotePw"}, []string{"https://h.test/p#REDACTED end"}},
+		{"v7_1_unmatched_closer_is_peeled", errors.New("(see https://h.test/p?a=b)CloserPw))"),
+			[]string{"CloserPw"}, []string{"(see https://h.test/p?REDACTED))"}},
+		{"v7_1_wrapped_url_keeps_wrappers", errors.New(`at (https://u:WrapPw@h.test/d), "redis://:QPw@cache:6379/0".`),
+			[]string{"WrapPw", "QPw"}, []string{"(https://u:REDACTED@h.test/d),", `"redis://:REDACTED@cache:6379/0".`}},
+		{"v7_2_wrapped_url_error_with_dns_error", fmt.Errorf("fetch config: %w", &url.Error{Op: "Get", URL: "https://u:UrlUserPw@api.test/x?k=UrlQueryPw",
+			Err: &net.DNSError{Err: "no such host", Name: "DnsWrappedHost"}}),
+			[]string{"UrlUserPw", "UrlQueryPw", "DnsWrappedHost"}, []string{`fetch config: Get "https://api.test": lookup [REDACTED]: no such host`}},
+		{"v7_2_url_error_with_path_error", &url.Error{Op: "Get", URL: "file://h.test/x", Err: &fs.PathError{Op: "open", Path: "PathSecretTok", Err: fs.ErrNotExist}},
+			[]string{"PathSecretTok"}, []string{`Get "file://h.test": open [REDACTED]: file does not exist`}},
+		{"v7_2_multiline_url_error", &url.Error{Op: "Post", URL: "https://api.test/x\nnext MultiLinePw@evil", Err: errors.New("bad gateway")},
+			[]string{"MultiLinePw", "evil"}, []string{`Post "https://[REDACTED]": bad gateway`}},
+		{"v7_2_schemeless_url_error", &url.Error{Op: "parse", URL: "SchemelessTok value", Err: errors.New("invalid SchemelessTok")},
+			[]string{"SchemelessTok"}, []string{`parse "[REDACTED]": invalid URL`}},
+		{"v7_3_gsm_double_quoted", errors.New(`bad ref gsm:"DoubleQuotedRef" x`), []string{"DoubleQuotedRef"}, []string{"gsm:REDACTED x"}},
+		{"v7_3_gsm_single_quoted_with_space", errors.New(`bad ref gsm: 'Single Ref' x`), []string{"Single", "Ref'"}, []string{"gsm:REDACTED x"}},
+		{"v7_3_gsm_parenthesized", errors.New(`bad ref gsm:(ParenRef) x`), []string{"ParenRef"}, []string{"gsm:REDACTED x"}},
+		{"v7_3_gsm_angle_bracketed", errors.New(`bad ref GSM:<AngleRef> x`), []string{"AngleRef"}, []string{"gsm:REDACTED x"}},
+		{"v7_3_gsm_unterminated_quote", errors.New(`bad ref gsm:"Unterminated ref`), []string{"Unterminated"}, []string{"gsm:REDACTED"}},
+		{"v7_5_open_unsafe_operand_in_text", errors.New("error: seed: open SchemelessTextTok: no such file or directory"),
+			[]string{"SchemelessTextTok"}, []string{"open [REDACTED]: no such file"}},
+		{"v7_5_stat_quoted_operand_in_text", errors.New(`stat "Quoted Tok": bad; lstat plain/path.env: ok`),
+			[]string{"Quoted Tok"}, []string{`stat "[REDACTED]": bad`, "lstat plain/path.env: ok"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ScrubError(tc.err)
+			for _, leak := range tc.leaks {
+				if strings.Contains(got, leak) {
+					t.Errorf("ScrubError = %q, leaked %q", got, leak)
+				}
+			}
+			for _, keep := range tc.keeps {
+				if !strings.Contains(got, keep) {
+					t.Errorf("ScrubError = %q, want it to contain %q", got, keep)
+				}
+			}
+		})
+	}
+}
+
+func TestInjectedNonStrictGSMStoreSkipsEnvKeysSetLocally(t *testing.T) {
+	ctx := context.Background()
+	backend := &fakeGSMBackend{secrets: map[string]string{
+		"env--DATABASE_URL": "postgres://from-gsm@10.9.9.9/hugo",
+		"env--REDIS_URL":    "redis://10.9.9.10:6379/0",
+	}}
+	store, err := secretsgsm.New(secretsgsm.Config{Project: "demo-proj", Backend: backend, StrictScheme: false, TTL: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := LoadConfigWithOptions(ctx, ConfigFlags{Role: "api"}, mapLookup(map[string]string{
+		"HUGO_ENV":     "local",
+		"DATABASE_URL": "postgres://hugo:pw@127.0.0.1:5432/hugo",
+		"REDIS_URL":    "redis://127.0.0.1:6379/0",
+	}), WithLoadSecretsStore(store))
+	if err != nil || cfg.DatabaseURL != "postgres://hugo:pw@127.0.0.1:5432/hugo" || cfg.RedisURL != "redis://127.0.0.1:6379/0" {
+		t.Fatalf("LoadConfig err=%v db=%q redis=%q, want the locally set values", err, cfg.DatabaseURL, cfg.RedisURL)
+	}
+	for _, id := range backend.calls {
+		if id == "env--DATABASE_URL" || id == "env--REDIS_URL" {
+			t.Errorf("Secret Manager was asked for %q although the key is set locally (calls=%v)", id, backend.calls)
+		}
+	}
+
+	paired, _, err := selectSecretsStore(loadOptions{secretsStore: store}, "", nil, mapLookup(nil), nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := paired.Put(ctx, "gsm:written-secret", "v1"); err != nil || backend.secrets["written-secret"] != "v1" {
+		t.Errorf("Put(gsm:) err=%v, want it written through the injected store", err)
+	}
+	if err := paired.Put(ctx, "env:LOCAL_ONLY", "v2"); err != nil {
+		t.Errorf("Put(env:) err=%v", err)
+	}
+	if _, ok := backend.secrets["env--LOCAL_ONLY"]; ok {
+		t.Errorf("Put(env:) reached Secret Manager, want it kept in the env store")
+	}
+	if got, err := paired.Get(ctx, "env:LOCAL_ONLY"); err != nil || got != "v2" {
+		t.Errorf("Get(env:LOCAL_ONLY) = %q, %v; want the env-store value", got, err)
+	}
 }

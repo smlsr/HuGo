@@ -929,9 +929,10 @@ func newEnvSecretsStore(lookupEnv func(string) (string, bool), fileVals map[stri
 }
 
 // injectedSecrets pairs a WithLoadSecretsStore store with the env/dotenv
-// store: gsm: references go to the injected store, and env: references fall
-// back to lookupEnv and fileVals when the injected store does not hold the key
-// or refuses env: references (a StrictScheme Secret Manager store).
+// store. gsm: references go to the injected store. env: references are read
+// from lookupEnv and fileVals first, and reach the injected store only when
+// neither holds the key, so a non-strict Secret Manager store is not called
+// for keys already set locally. Writes route by scheme like routingSecrets.
 type injectedSecrets struct {
 	injected ports.Secrets
 	envStore ports.Secrets
@@ -945,19 +946,33 @@ func (s *injectedSecrets) Get(ctx context.Context, ref string) (string, error) {
 	if parsed.Scheme == ports.SecretSchemeGSM {
 		return s.injected.Get(ctx, ref)
 	}
-	val, err := s.injected.Get(ctx, ref)
+	val, envErr := s.envStore.Get(ctx, ref)
+	if envErr == nil && strings.TrimSpace(val) != "" {
+		return val, nil
+	}
+	if envErr != nil && !errors.Is(envErr, ports.ErrNotFound) {
+		return "", envErr
+	}
+	val, err = s.injected.Get(ctx, ref)
 	switch {
 	case err == nil && strings.TrimSpace(val) != "":
 		return val, nil
 	case err == nil, errors.Is(err, ports.ErrNotFound), errors.Is(err, ports.ErrInvalidInput):
-		return s.envStore.Get(ctx, ref)
+		return "", fmt.Errorf("secret %s: %w", parsed.Scheme, ports.ErrNotFound)
 	default:
 		return "", err
 	}
 }
 
 func (s *injectedSecrets) Put(ctx context.Context, ref string, value string) error {
-	return s.injected.Put(ctx, ref, value)
+	parsed, err := ports.ParseSecretRef(ref)
+	if err != nil {
+		return err
+	}
+	if parsed.Scheme == ports.SecretSchemeGSM {
+		return s.injected.Put(ctx, ref, value)
+	}
+	return s.envStore.Put(ctx, ref, value)
 }
 
 // routingSecrets routes gsm: references to Google Cloud Secret Manager and

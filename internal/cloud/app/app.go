@@ -124,6 +124,7 @@ type App struct {
 	closers         []func(context.Context) error
 	ownsTelemetry   bool
 	onReady         func(addr string)
+	listen          func(network, addr string) (net.Listener, error)
 }
 
 // Option customizes App construction in New.
@@ -140,6 +141,7 @@ type newOptions struct {
 	strictMW       []gen.StrictMiddlewareFunc
 	enableAutoDeps bool
 	onReady        func(addr string)
+	listen         func(network, addr string) (net.Listener, error)
 }
 
 // WithTelemetry supplies a pre-configured telemetry.Providers instance.
@@ -207,6 +209,13 @@ func WithAutoDeps(enabled bool) Option {
 func WithOnReady(fn func(addr string)) Option {
 	return func(o *newOptions) {
 		o.onReady = fn
+	}
+}
+
+// WithListenFunc replaces net.Listen for Serve.
+func WithListenFunc(fn func(network, addr string) (net.Listener, error)) Option {
+	return func(o *newOptions) {
+		o.listen = fn
 	}
 }
 
@@ -295,6 +304,7 @@ func New(ctx context.Context, cfg Config, opts ...Option) (*App, error) {
 		roleRunners:       make(map[Role][]RoleRunner),
 		ownsTelemetry:     ownsTelemetry,
 		onReady:           o.onReady,
+		listen:            o.listen,
 	}
 
 	if o.enableAutoDeps {
@@ -614,7 +624,11 @@ func (a *App) versionHandler() http.Handler {
 // Serve binds Config.ListenAddr and serves HTTP traffic plus registered role
 // runners until ctx is canceled, then drains gracefully and closes resources.
 func (a *App) Serve(ctx context.Context) error {
-	ln, err := net.Listen("tcp", a.Config.ListenAddr)
+	listen := a.listen
+	if listen == nil {
+		listen = net.Listen
+	}
+	ln, err := listen("tcp", a.Config.ListenAddr)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", SafeAddrLabel(a.Config.ListenAddr), err)
 	}

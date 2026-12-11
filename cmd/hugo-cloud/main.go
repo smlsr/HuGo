@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -20,6 +22,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/seed"
+	"github.com/hugo-ai/hugo/internal/store/migrate"
 )
 
 type cliUsageError struct {
@@ -70,14 +73,18 @@ func seedCommandDeps(ctx context.Context, lookupEnv func(string) (string, bool))
 		LookupEnv: dbLookup.Lookup,
 		StoreFactory: func(sctx context.Context, dsn string) (seed.Store, func() error, error) {
 			if err := dbLookup.Err(); err != nil {
-				return nil, nil, err
+				return nil, nil, errors.New(app.ScrubError(err))
 			}
 			if rt.storeFactory != nil {
-				return rt.storeFactory(sctx, dsn)
+				st, closeFn, err := rt.storeFactory(sctx, dsn)
+				if err != nil {
+					return nil, nil, errors.New(app.ScrubError(err))
+				}
+				return st, closeFn, nil
 			}
 			st, err := seed.OpenPostgresStore(sctx, dsn)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, errors.New(app.ScrubError(err))
 			}
 			return st, st.Close, nil
 		},
@@ -354,6 +361,12 @@ func newSeedCommand(stdout, stderr io.Writer, lookupEnv func(string) (string, bo
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if seedRunner != nil {
 				seedEnv, seedEnvFile := extractSeedEnvFlags(args)
+				if err := precheckSeedPaths(args, seedEnvFile, lookupEnv); err != nil {
+					return err
+				}
+				if err := guardSeedDotenvEnv(args, seedEnv, seedEnvFile, lookupEnv); err != nil {
+					return err
+				}
 				args = seedArgsWithEnvFile(args, seedEnv, seedEnvFile, lookupEnv)
 				dbLookup := app.NewDatabaseURLLookup(cmd.Context(), lookupEnv, seedEnv, seedEnvFile, rt.loadOpts...)
 				seedCtx := context.WithValue(cmd.Context(), seedRuntimeKey{}, seedRuntime{
@@ -416,6 +429,104 @@ func seedArgsWithEnvFile(args []string, seedEnv, seedEnvFile string, lookupEnv f
 		return args
 	}
 	return append([]string{"--env-file", path}, args...)
+}
+
+// precheckSeedPaths stats an explicit --env-file / HUGO_ENV_FILE and --dir
+// before internal/seed formats errors as plain text, so a credential passed
+// where a path belongs is redacted from the typed fs.PathError.
+func precheckSeedPaths(args []string, seedEnvFile string, lookupEnv func(string) (string, bool)) error {
+	envFile := seedEnvFile
+	if envFile == "" {
+		if v, ok := lookupEnv("HUGO_ENV_FILE"); ok {
+			envFile = strings.TrimSpace(v)
+		}
+	}
+	for _, path := range []string{envFile, seedFlagValue(args, "--dir")} {
+		if path == "" {
+			continue
+		}
+		if _, err := os.Stat(path); err != nil {
+			return errors.New(app.ScrubError(fmt.Errorf("seed: %w", err)))
+		}
+	}
+	return nil
+}
+
+// guardSeedDotenvEnv applies seed's production guard to the HUGO_ENV declared
+// in the dotenv file seed will read. internal/seed only consults that value
+// when neither --env nor caller HUGO_ENV is set, so "--env local" plus a prod
+// HUGO_ENV_FILE would otherwise reach the prod DATABASE_URL. SEED_DEMO is read
+// from the caller's process environment only, and --reset is refused for
+// prod/production even with SEED_DEMO.
+func guardSeedDotenvEnv(args []string, seedEnv, seedEnvFile string, lookupEnv func(string) (string, bool)) error {
+	callerEnv, _ := lookupEnv("HUGO_ENV")
+	envs := []string{seedEnv, callerEnv}
+
+	path := seedEnvFile
+	if path == "" {
+		path = app.ResolveEnvFile("", seedEnv, lookupEnv)
+	}
+	if path != "" {
+		vals, err := migrate.ParseEnvFile(path)
+		switch {
+		case err == nil:
+			fileEnv := strings.TrimSpace(vals["HUGO_ENV"])
+			envs = append(envs, fileEnv)
+			seedDemo, _ := lookupEnv("SEED_DEMO")
+			seedDemo = strings.TrimSpace(seedDemo)
+			if seedDemo == "1" || strings.EqualFold(seedDemo, "true") {
+				seedDemo = "1"
+			}
+			if err := seed.CheckEnvironmentGuard(fileEnv, seedDemo); err != nil && fileEnv != "" {
+				return errors.New(app.ScrubError(err))
+			}
+		case !errors.Is(err, fs.ErrNotExist):
+			return errors.New(app.ScrubError(fmt.Errorf("seed: %w", err)))
+		}
+	}
+
+	if seedResetRequested(args) {
+		for _, env := range envs {
+			switch strings.ToLower(strings.TrimSpace(env)) {
+			case "prod", "production":
+				return errors.New("seed --reset refused in prod")
+			}
+		}
+	}
+	return nil
+}
+
+func seedFlagValue(args []string, name string) string {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			break
+		}
+		if arg == name && i+1 < len(args) {
+			return strings.TrimSpace(args[i+1])
+		}
+		if v, ok := strings.CutPrefix(arg, name+"="); ok {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func seedResetRequested(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if arg == "--reset" {
+			return true
+		}
+		if v, ok := strings.CutPrefix(arg, "--reset="); ok {
+			if on, err := strconv.ParseBool(v); err == nil && on {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func extractSeedEnvFlags(args []string) (envName, envFile string) {

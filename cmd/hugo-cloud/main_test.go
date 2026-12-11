@@ -1660,3 +1660,89 @@ func TestResolveMigrateDSNSQLiteIgnoresPostgresEnv(t *testing.T) {
 		t.Errorf("sqlite without project: dsn=%q err=%v, want an error and never a literal gsm: DSN", dsn, err)
 	}
 }
+
+func TestSeedTypedPathScrubbingAndDotenvEnvGuard(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("v7_5_schemeless_secret_paths_are_scrubbed", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			args []string
+			env  map[string]string
+		}{
+			"env_file_flag": {args: []string{"seed", "--env-file", "SchemelessSeedTok"}, env: map[string]string{"HUGO_ENV": "local"}},
+			"hugo_env_file": {args: []string{"seed"}, env: map[string]string{"HUGO_ENV": "local", "HUGO_ENV_FILE": "SchemelessSeedTok"}},
+			"dir_flag":      {args: []string{"seed", "--dir", "SchemelessSeedTok"}, env: map[string]string{"HUGO_ENV": "local"}},
+		} {
+			var stdout, stderr bytes.Buffer
+			code := runCLIWithOpts(ctx, tc.args, &stdout, &stderr, mapLookup(tc.env), cliRuntimeOpts{})
+			if code == 0 || strings.Contains(stderr.String()+stdout.String(), "SchemelessSeedTok") || !strings.Contains(stderr.String(), "[REDACTED]") {
+				t.Errorf("%s: exit=%d stderr=%q, want a failure with the path redacted", name, code, stderr.String())
+			}
+		}
+	})
+
+	t.Run("v7_5_lookup_error_is_scrubbed", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		store := &leakyCLISecrets{}
+		code := runCLIWithOpts(ctx, []string{"seed"}, &stdout, &stderr, mapLookup(map[string]string{
+			"HUGO_ENV":             "local",
+			"DATABASE_URL":         "gsm:seed-db-SeedRefTok",
+			"GOOGLE_CLOUD_PROJECT": "demo-proj",
+		}), cliRuntimeOpts{
+			loadOpts: []app.LoadOption{app.WithLoadSecretsStore(store)},
+			seedStoreFactory: func(context.Context, string) (seed.Store, func() error, error) {
+				return fakeSeedStore{}, nil, nil
+			},
+		})
+		got := stderr.String()
+		if code == 0 || strings.Contains(got, "SeedRefTok") || strings.Contains(got, "GsmPayloadPw") || !strings.Contains(got, "resolve secret DATABASE_URL") {
+			t.Errorf("exit=%d stderr=%q, want the scrubbed secret error", code, got)
+		}
+	})
+
+	prodEnvFile := filepath.Join(t.TempDir(), "prod.env")
+	writeDotenv(t, prodEnvFile, "HUGO_ENV=prod\nDATABASE_URL=postgres://hugo:ProdDotenvPw@10.0.0.9:5432/hugo\n")
+	runSeed := func(args []string, env map[string]string) (int, string, int) {
+		var stdout, stderr bytes.Buffer
+		var opened int
+		code := runCLIWithOpts(ctx, args, &stdout, &stderr, mapLookup(env), cliRuntimeOpts{
+			seedStoreFactory: func(context.Context, string) (seed.Store, func() error, error) {
+				opened++
+				return fakeSeedStore{}, nil, nil
+			},
+		})
+		return code, stderr.String(), opened
+	}
+
+	t.Run("v7_6_hugo_env_file_prod_with_local_env_needs_seed_demo", func(t *testing.T) {
+		cases := map[string]struct {
+			args []string
+			env  map[string]string
+		}{
+			"seed_env_local":   {args: []string{"seed", "--env", "local"}, env: map[string]string{"HUGO_ENV_FILE": prodEnvFile}},
+			"caller_env_local": {args: []string{"seed"}, env: map[string]string{"HUGO_ENV_FILE": prodEnvFile, "HUGO_ENV": "local"}},
+			"env_file_flag":    {args: []string{"seed", "--env", "local", "--env-file", prodEnvFile}, env: nil},
+			"dotenv_demo_line": {args: []string{"seed", "--env", "local"}, env: map[string]string{"HUGO_ENV_FILE": prodEnvFile, "SEED_DEMO": "0"}},
+		}
+		for name, tc := range cases {
+			code, stderr, opened := runSeed(tc.args, tc.env)
+			if code == 0 || opened != 0 || !strings.Contains(stderr, "refused") || strings.Contains(stderr, "ProdDotenvPw") {
+				t.Errorf("%s: exit=%d opened=%d stderr=%q, want a refusal before any DB connection", name, code, opened, stderr)
+			}
+		}
+
+		_, _, opened := runSeed([]string{"seed", "--env", "local"}, map[string]string{"HUGO_ENV_FILE": prodEnvFile, "SEED_DEMO": "true"})
+		if opened != 1 {
+			t.Errorf("SEED_DEMO=true: store opened %d times, want the guard to pass", opened)
+		}
+	})
+
+	t.Run("v7_6_reset_is_refused_in_prod_even_with_seed_demo", func(t *testing.T) {
+		for _, args := range [][]string{{"seed", "--env", "local", "--reset"}, {"seed", "--env", "local", "--reset=true"}} {
+			code, stderr, opened := runSeed(args, map[string]string{"HUGO_ENV_FILE": prodEnvFile, "SEED_DEMO": "1"})
+			if code == 0 || opened != 0 || !strings.Contains(stderr, "--reset refused in prod") {
+				t.Errorf("%v: exit=%d opened=%d stderr=%q, want --reset refused", args, code, opened, stderr)
+			}
+		}
+	})
+}
