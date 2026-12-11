@@ -180,6 +180,7 @@ type DatabaseURLLookup struct {
 	ctx       context.Context
 	lookupEnv func(string) (string, bool)
 	envName   string
+	envFile   string
 	opts      []LoadOption
 
 	mu       sync.Mutex
@@ -191,11 +192,12 @@ type DatabaseURLLookup struct {
 
 // NewDatabaseURLLookup creates a lazy Secret Manager-aware lookupEnv wrapper
 // for hugo-cloud CLI commands that consume DATABASE_URL (migrate, seed).
-// Optional envName overrides HUGO_ENV when a CLI --env flag is provided.
+// Optional envName and envFile mirror CLI --env / --env-file flags.
 func NewDatabaseURLLookup(
 	ctx context.Context,
 	lookupEnv func(string) (string, bool),
 	envName string,
+	envFile string,
 	opts ...LoadOption,
 ) *DatabaseURLLookup {
 	if ctx == nil {
@@ -208,6 +210,7 @@ func NewDatabaseURLLookup(
 		ctx:       ctx,
 		lookupEnv: lookupEnv,
 		envName:   strings.TrimSpace(envName),
+		envFile:   strings.TrimSpace(envFile),
 		opts:      opts,
 	}
 }
@@ -226,12 +229,21 @@ func (d *DatabaseURLLookup) Lookup(key string) (string, bool) {
 	}
 	d.resolved = true
 
-	resolved, err := ResolveDatabaseURL(d.ctx, d.lookupEnv, d.envName, d.opts...)
+	resolved, fromPlaintextFile, fileVals, err := resolveDatabaseURL(d.ctx, d.lookupEnv, d.envName, d.envFile, d.opts...)
 	if err != nil {
 		d.err = err
 		d.val = gsmResolutionErrorSentinel
 		d.ok = true
 		return d.val, d.ok
+	}
+	// Preserve migrate.ResolveDSN's POSTGRES_* precedence (caller POSTGRES_* >
+	// host-local envFile POSTGRES_* > envFile plaintext DATABASE_URL) so
+	// config/local.env's in-network Compose DATABASE_URL does not override host
+	// POSTGRES_* settings when caller DATABASE_URL is unset.
+	if fromPlaintextFile && (callerHasPostgresEnv(d.lookupEnv) || fileHasPostgresEnv(fileVals)) {
+		d.val = ""
+		d.ok = false
+		return "", false
 	}
 	if strings.TrimSpace(resolved) == "" {
 		d.val = ""
@@ -251,15 +263,30 @@ func (d *DatabaseURLLookup) Err() error {
 	return d.err
 }
 
-// ResolveDatabaseURL resolves DATABASE_URL using the same plaintext, explicit
-// gsm:<id>, and HUGO_SECRET_IDS_JSON rules as LoadConfigWithOptions. Returns
-// ("", nil) when no DATABASE_URL or mapped GSM secret is configured.
+// ResolveDatabaseURL resolves DATABASE_URL using the same plaintext, dotenv
+// (envFileOverride -> HUGO_ENV_FILE -> config/<env>.env), explicit gsm:<id>,
+// and HUGO_SECRET_IDS_JSON rules as LoadConfigWithOptions. Unset environment
+// defaults to "local" (never falling back to GSM unless DATABASE_URL is an
+// explicit gsm:<id> reference). Returns ("", nil) when no DATABASE_URL or
+// mapped GSM secret is configured.
 func ResolveDatabaseURL(
 	ctx context.Context,
 	lookupEnv func(string) (string, bool),
 	envOverride string,
+	envFileOverride string,
 	opts ...LoadOption,
 ) (string, error) {
+	resolved, _, _, err := resolveDatabaseURL(ctx, lookupEnv, envOverride, envFileOverride, opts...)
+	return resolved, err
+}
+
+func resolveDatabaseURL(
+	ctx context.Context,
+	lookupEnv func(string) (string, bool),
+	envOverride string,
+	envFileOverride string,
+	opts ...LoadOption,
+) (string, bool, map[string]string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -274,36 +301,73 @@ func ResolveDatabaseURL(
 		}
 	}
 
-	rawDB := ""
+	rawEnvDB := ""
 	if v, ok := lookupEnv("DATABASE_URL"); ok {
-		rawDB = strings.TrimSpace(v)
+		rawEnvDB = strings.TrimSpace(v)
 	}
-	explicitGSMRef := hasSchemePrefix(rawDB, string(ports.SecretSchemeGSM))
-	if rawDB != "" && !explicitGSMRef {
-		return rawDB, nil
+	envHasExplicitGSM := hasSchemePrefix(rawEnvDB, string(ports.SecretSchemeGSM))
+	if rawEnvDB != "" && !envHasExplicitGSM {
+		return rawEnvDB, false, nil, nil
 	}
 
-	rawEnv := strings.ToLower(strings.TrimSpace(envOverride))
-	if rawEnv == "" {
-		if v, ok := lookupEnv("HUGO_ENV"); ok {
-			rawEnv = strings.ToLower(strings.TrimSpace(v))
+	flagEnv := strings.TrimSpace(envOverride)
+	callerEnv := ""
+	if v, ok := lookupEnv("HUGO_ENV"); ok {
+		callerEnv = strings.TrimSpace(v)
+	}
+	candidateEnv := flagEnv
+	if candidateEnv == "" {
+		candidateEnv = callerEnv
+	}
+
+	explicitEnvFile := strings.TrimSpace(envFileOverride)
+	if explicitEnvFile == "" {
+		if v, ok := lookupEnv("HUGO_ENV_FILE"); ok && strings.TrimSpace(v) != "" {
+			explicitEnvFile = strings.TrimSpace(v)
 		}
 	}
 
-	gcpProject := ""
-	if v, ok := lookupEnv("HUGO_SECRET_PROJECT"); ok && strings.TrimSpace(v) != "" {
-		gcpProject = strings.TrimSpace(v)
-	} else if v, ok := lookupEnv("GOOGLE_CLOUD_PROJECT"); ok && strings.TrimSpace(v) != "" {
-		gcpProject = strings.TrimSpace(v)
+	fileVals, err := loadDotenvValues(explicitEnvFile, candidateEnv)
+	if err != nil {
+		if !(errors.Is(err, os.ErrNotExist) && callerHasPostgresEnv(lookupEnv)) {
+			return "", false, nil, err
+		}
+		fileVals = map[string]string{}
 	}
 
-	var secretIDs map[string]string
-	if v, ok := lookupEnv("HUGO_SECRET_IDS_JSON"); ok {
-		secretIDs = parseSecretIDs(v)
+	get := func(key string) string {
+		if v, ok := lookupEnv(key); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+		if v := strings.TrimSpace(fileVals[key]); v != "" {
+			return v
+		}
+		return ""
 	}
+
+	effectiveEnv := strings.ToLower(flagEnv)
+	if effectiveEnv == "" {
+		effectiveEnv = strings.ToLower(get("HUGO_ENV"))
+	}
+	if effectiveEnv == "" {
+		effectiveEnv = defaultEnv
+	}
+
+	rawFileDB := strings.TrimSpace(fileVals["DATABASE_URL"])
+	fileHasExplicitGSM := rawEnvDB == "" && hasSchemePrefix(rawFileDB, string(ports.SecretSchemeGSM))
+	if rawEnvDB == "" && rawFileDB != "" && !fileHasExplicitGSM {
+		return rawFileDB, true, fileVals, nil
+	}
+
+	explicitGSMRef := envHasExplicitGSM || fileHasExplicitGSM
+	gcpProject := get("HUGO_SECRET_PROJECT")
+	if gcpProject == "" {
+		gcpProject = get("GOOGLE_CLOUD_PROJECT")
+	}
+	secretIDs := parseSecretIDs(get("HUGO_SECRET_IDS_JSON"))
 
 	if !explicitGSMRef && len(secretIDs) == 0 && lo.secretsStore == nil {
-		return "", nil
+		return "", false, fileVals, nil
 	}
 
 	var secretsStore ports.Secrets
@@ -311,28 +375,55 @@ func ResolveDatabaseURL(
 	switch {
 	case lo.secretsStore != nil:
 		secretsStore = lo.secretsStore
-		gsmActive = true
+		gsmActive = explicitGSMRef || !strings.EqualFold(effectiveEnv, defaultEnv)
 	case explicitGSMRef:
 		if gcpProject == "" {
-			return "", errors.New("resolve secret DATABASE_URL from gsm reference: GOOGLE_CLOUD_PROJECT or HUGO_SECRET_PROJECT is required")
+			return "", false, fileVals, errors.New("resolve secret DATABASE_URL from gsm reference: GOOGLE_CLOUD_PROJECT or HUGO_SECRET_PROJECT is required")
 		}
-		var err error
-		secretsStore, gsmActive, err = buildSecretsStore("cloud", gcpProject, secretIDs, lookupEnv, nil, lo.gsmBackend)
+		secretsStore, gsmActive, err = buildSecretsStore("cloud", gcpProject, secretIDs, lookupEnv, fileVals, lo.gsmBackend)
 		if err != nil {
-			return "", err
+			return "", false, fileVals, err
 		}
 	default:
-		if rawEnv == "local" || gcpProject == "" {
-			return "", nil
+		if strings.EqualFold(effectiveEnv, defaultEnv) || gcpProject == "" {
+			return "", false, fileVals, nil
 		}
-		var err error
-		secretsStore, gsmActive, err = buildSecretsStore(rawEnv, gcpProject, secretIDs, lookupEnv, nil, lo.gsmBackend)
+		secretsStore, gsmActive, err = buildSecretsStore(effectiveEnv, gcpProject, secretIDs, lookupEnv, fileVals, lo.gsmBackend)
 		if err != nil {
-			return "", err
+			return "", false, fileVals, err
 		}
 	}
 
-	return resolveSecretConfigValue(ctx, secretsStore, "DATABASE_URL", secretIDs, gsmActive, databaseURLAliases)
+	resolved, err := resolveSecretConfigValue(ctx, secretsStore, "DATABASE_URL", secretIDs, gsmActive, databaseURLAliases)
+	return resolved, false, fileVals, err
+}
+
+var postgresEnvKeys = []string{
+	"POSTGRES_HOST",
+	"POSTGRES_PORT",
+	"POSTGRES_USER",
+	"POSTGRES_PASSWORD",
+	"POSTGRES_DB",
+	"POSTGRES_SSLMODE",
+}
+
+func callerHasPostgresEnv(lookupEnv func(string) (string, bool)) bool {
+	for _, k := range postgresEnvKeys {
+		if v, ok := lookupEnv(k); ok && (k == "POSTGRES_PASSWORD" && v != "" || strings.TrimSpace(v) != "") {
+			return true
+		}
+	}
+	return false
+}
+
+func fileHasPostgresEnv(fileVals map[string]string) bool {
+	for _, k := range postgresEnvKeys {
+		v := fileVals[k]
+		if k == "POSTGRES_PASSWORD" && v != "" || strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // LoadConfig resolves hugo-cloud configuration with precedence:

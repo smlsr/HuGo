@@ -1015,4 +1015,225 @@ func TestMigrateAndSeedGSMResolution(t *testing.T) {
 			t.Errorf("seed StoreFactory must not be called when GSM lookup fails")
 		}
 	})
+
+	t.Run("seed_env_local_reset_with_dev_shell_env_never_calls_gsm", func(t *testing.T) {
+		workDir := t.TempDir()
+		cfgDir := filepath.Join(workDir, "config")
+		if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+			t.Fatalf("mkdir config: %v", err)
+		}
+		localEnv := "POSTGRES_HOST=127.0.0.1\nPOSTGRES_PORT=5432\nPOSTGRES_USER=hugo\nPOSTGRES_PASSWORD=hugo\nPOSTGRES_DB=hugo\nDATABASE_URL=postgres://hugo:hugo@postgres:5432/hugo?sslmode=disable\n"
+		if err := os.WriteFile(filepath.Join(cfgDir, "local.env"), []byte(localEnv), 0o600); err != nil {
+			t.Fatalf("write config/local.env: %v", err)
+		}
+		origWD, err := os.Getwd()
+		if err != nil {
+			t.Fatalf("getwd: %v", err)
+		}
+		if err := os.Chdir(workDir); err != nil {
+			t.Fatalf("chdir: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+		backend := &fakeCLIGSMBackend{
+			secrets: map[string]string{
+				"hugo-database-url": "postgres://hugo:LIVE-DEV-CLOUD@10.99.0.1:5432/hugo?sslmode=require",
+			},
+		}
+		var gotDSN string
+		var stdout, stderr bytes.Buffer
+		code := runCLIWithOpts(
+			ctx,
+			[]string{"seed", "--env", "local", "--reset", "--dir", manifestsDir},
+			&stdout, &stderr,
+			mapLookup(map[string]string{
+				"HUGO_ENV":             "dev",
+				"GOOGLE_CLOUD_PROJECT": "demo-proj",
+				"HUGO_SECRET_IDS_JSON": `{"DATABASE_URL":"hugo-database-url"}`,
+			}),
+			cliRuntimeOpts{
+				loadOpts: []app.LoadOption{app.WithGSMBackend(backend)},
+				seedStoreFactory: func(_ context.Context, dsn string) (seed.Store, func() error, error) {
+					gotDSN = dsn
+					return fakeSeedStore{}, nil, nil
+				},
+			},
+		)
+		if code != 0 {
+			t.Fatalf("seed --env local --reset exit = %d, want 0 (stderr=%s)", code, stderr.String())
+		}
+		if backend.callCount() != 0 {
+			t.Errorf("GSM called %d times for seed --env local --reset, want 0", backend.callCount())
+		}
+		if strings.Contains(gotDSN, "LIVE-DEV-CLOUD") || !strings.Contains(gotDSN, "127.0.0.1:5432") {
+			t.Errorf("seed --env local --reset resolved DSN = %q, want host-local 127.0.0.1:5432 from config/local.env", gotDSN)
+		}
+	})
+
+	t.Run("seed_env_dev_with_local_shell_env_resolves_gsm", func(t *testing.T) {
+		const wantDSN = "postgres://hugo:dev-cloud-pass@10.20.0.20:5432/hugo?sslmode=require"
+		backend := &fakeCLIGSMBackend{
+			secrets: map[string]string{
+				"hugo-database-url": wantDSN,
+			},
+		}
+		var gotDSN string
+		var stdout, stderr bytes.Buffer
+		code := runCLIWithOpts(
+			ctx,
+			[]string{"seed", "--env", "dev", "--dir", manifestsDir},
+			&stdout, &stderr,
+			mapLookup(map[string]string{
+				"HUGO_ENV":             "local",
+				"SEED_DEMO":            "1",
+				"GOOGLE_CLOUD_PROJECT": "demo-proj",
+				"HUGO_SECRET_IDS_JSON": `{"DATABASE_URL":"hugo-database-url"}`,
+			}),
+			cliRuntimeOpts{
+				loadOpts: []app.LoadOption{app.WithGSMBackend(backend)},
+				seedStoreFactory: func(_ context.Context, dsn string) (seed.Store, func() error, error) {
+					gotDSN = dsn
+					return fakeSeedStore{}, nil, nil
+				},
+			},
+		)
+		if code != 0 {
+			t.Fatalf("seed --env dev exit = %d, want 0 (stderr=%s)", code, stderr.String())
+		}
+		if gotDSN != wantDSN {
+			t.Errorf("seed --env dev DSN = %q, want %q", gotDSN, wantDSN)
+		}
+		if backend.callCount() != 1 {
+			t.Errorf("GSM call count = %d, want 1", backend.callCount())
+		}
+	})
+
+	t.Run("unset_hugo_env_defaults_to_local_and_skips_gsm_on_migrate_and_seed", func(t *testing.T) {
+		backend := &fakeCLIGSMBackend{
+			secrets: map[string]string{
+				"hugo-database-url": "postgres://hugo:cloud@10.20.0.21:5432/hugo",
+			},
+		}
+		env := mapLookup(map[string]string{
+			"GOOGLE_CLOUD_PROJECT": "demo-proj",
+			"HUGO_SECRET_IDS_JSON": `{"DATABASE_URL":"hugo-database-url"}`,
+		})
+
+		var stdout, stderr bytes.Buffer
+		_ = runCLIWithOpts(ctx, []string{"migrate", "status"}, &stdout, &stderr, env, cliRuntimeOpts{
+			loadOpts: []app.LoadOption{app.WithGSMBackend(backend)},
+		})
+		_ = runCLIWithOpts(ctx, []string{"seed", "--dir", manifestsDir}, &stdout, &stderr, env, cliRuntimeOpts{
+			loadOpts: []app.LoadOption{app.WithGSMBackend(backend)},
+			seedStoreFactory: func(_ context.Context, _ string) (seed.Store, func() error, error) {
+				return fakeSeedStore{}, nil, nil
+			},
+		})
+		if backend.callCount() != 0 {
+			t.Errorf("GSM called %d times when HUGO_ENV is unset (defaults to local), want 0", backend.callCount())
+		}
+	})
+
+	t.Run("env_file_expands_gsm_database_url_and_project_on_migrate_and_seed", func(t *testing.T) {
+		const wantSeedDSN = "postgres://hugo:dotenv-seed@10.20.0.22:5432/hugo?sslmode=require"
+		migrateEnvFile := filepath.Join(t.TempDir(), "migrate.env")
+		if err := os.WriteFile(migrateEnvFile, []byte("GOOGLE_CLOUD_PROJECT=dotenv-proj\nDATABASE_URL=gsm:dotenv-migrate-db\n"), 0o600); err != nil {
+			t.Fatalf("write migrate.env: %v", err)
+		}
+		seedEnvFile := filepath.Join(t.TempDir(), "seed.env")
+		if err := os.WriteFile(seedEnvFile, []byte("GOOGLE_CLOUD_PROJECT=dotenv-proj\nDATABASE_URL=gsm:dotenv-seed-db\n"), 0o600); err != nil {
+			t.Fatalf("write seed.env: %v", err)
+		}
+
+		backend := &fakeCLIGSMBackend{
+			secrets: map[string]string{
+				"dotenv-migrate-db": dbPath,
+				"dotenv-seed-db":    wantSeedDSN,
+			},
+		}
+
+		var stdout, stderr bytes.Buffer
+		migCode := runCLIWithOpts(
+			ctx,
+			[]string{"migrate", "status", "--dialect", "sqlite", "--env-file", migrateEnvFile},
+			&stdout, &stderr,
+			mapLookup(nil),
+			cliRuntimeOpts{
+				loadOpts: []app.LoadOption{app.WithGSMBackend(backend)},
+			},
+		)
+		if migCode != 0 {
+			t.Fatalf("migrate --env-file gsm expansion exit = %d, want 0 (stderr=%s)", migCode, stderr.String())
+		}
+
+		var gotSeedDSN string
+		stdout.Reset()
+		stderr.Reset()
+		seedCode := runCLIWithOpts(
+			ctx,
+			[]string{"seed", "--dir", manifestsDir, "--env-file=" + seedEnvFile},
+			&stdout, &stderr,
+			mapLookup(nil),
+			cliRuntimeOpts{
+				loadOpts: []app.LoadOption{app.WithGSMBackend(backend)},
+				seedStoreFactory: func(_ context.Context, dsn string) (seed.Store, func() error, error) {
+					gotSeedDSN = dsn
+					return fakeSeedStore{}, nil, nil
+				},
+			},
+		)
+		if seedCode != 0 {
+			t.Fatalf("seed --env-file gsm expansion exit = %d, want 0 (stderr=%s)", seedCode, stderr.String())
+		}
+		if gotSeedDSN != wantSeedDSN {
+			t.Errorf("seed --env-file GSM DSN = %q, want %q", gotSeedDSN, wantSeedDSN)
+		}
+		if backend.callCount() != 2 {
+			t.Errorf("GSM call count = %d, want 2", backend.callCount())
+		}
+
+		// Also verify config/<env>.env resolution via --env <name> (no --env-file).
+		workDir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(workDir, "config"), 0o755); err != nil {
+			t.Fatalf("mkdir config: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(workDir, "config", "dev.env"), []byte("GOOGLE_CLOUD_PROJECT=dotenv-proj\nDATABASE_URL=gsm:dotenv-seed-db\n"), 0o600); err != nil {
+			t.Fatalf("write config/dev.env: %v", err)
+		}
+		origWD, err := os.Getwd()
+		if err != nil {
+			t.Fatalf("getwd: %v", err)
+		}
+		if err := os.Chdir(workDir); err != nil {
+			t.Fatalf("chdir: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+		gotSeedDSN = ""
+		stdout.Reset()
+		stderr.Reset()
+		envCode := runCLIWithOpts(
+			ctx,
+			[]string{"seed", "--dir", manifestsDir, "--env", "dev"},
+			&stdout, &stderr,
+			mapLookup(nil),
+			cliRuntimeOpts{
+				loadOpts: []app.LoadOption{app.WithGSMBackend(backend)},
+				seedStoreFactory: func(_ context.Context, dsn string) (seed.Store, func() error, error) {
+					gotSeedDSN = dsn
+					return fakeSeedStore{}, nil, nil
+				},
+			},
+		)
+		if envCode != 0 || gotSeedDSN != wantSeedDSN {
+			t.Fatalf("seed --env dev (config/dev.env gsm expansion) = (code=%d, dsn=%q, stderr=%s), want (0, %q)", envCode, gotSeedDSN, stderr.String(), wantSeedDSN)
+		}
+	})
+
+	t.Run("extract_seed_env_flags_stops_at_double_dash", func(t *testing.T) {
+		envName, envFile := extractSeedEnvFlags([]string{"--dir", "--env", "--env", "local", "--env-file=config/local.env", "--", "--env", "dev", "--env-file", "config/dev.env"})
+		if envName != "local" || envFile != "config/local.env" {
+			t.Errorf("extractSeedEnvFlags = (%q, %q), want (local, config/local.env)", envName, envFile)
+		}
+	})
 }

@@ -1066,3 +1066,164 @@ func TestPingRedisTLSWithPrivateCA(t *testing.T) {
 		t.Errorf("expected missing ?cacert file path to fail")
 	}
 }
+
+func TestResolveDatabaseURLSafetyAndDotenv(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("unset_hugo_env_defaults_to_local_and_skips_gsm", func(t *testing.T) {
+		backend := &fakeGSMBackend{
+			secrets: map[string]string{
+				"hugo-database-url": "postgres://hugo:cloud-pass@10.20.0.2:5432/hugo",
+			},
+		}
+		got, err := ResolveDatabaseURL(
+			ctx,
+			mapLookup(map[string]string{
+				"GOOGLE_CLOUD_PROJECT": "demo-project",
+				"HUGO_SECRET_IDS_JSON": `{"DATABASE_URL":"hugo-database-url"}`,
+			}),
+			"", "",
+			WithGSMBackend(backend),
+		)
+		if err != nil {
+			t.Fatalf("ResolveDatabaseURL: %v", err)
+		}
+		if got != "" {
+			t.Errorf("ResolveDatabaseURL with unset HUGO_ENV = %q, want empty", got)
+		}
+		if len(backend.calls) != 0 {
+			t.Errorf("expected 0 GSM calls when HUGO_ENV is unset (defaults to local), got %v", backend.calls)
+		}
+	})
+
+	t.Run("env_override_local_beats_caller_dev_and_skips_gsm", func(t *testing.T) {
+		backend := &fakeGSMBackend{
+			secrets: map[string]string{
+				"hugo-database-url": "postgres://hugo:cloud-pass@10.20.0.2:5432/hugo",
+			},
+		}
+		got, err := ResolveDatabaseURL(
+			ctx,
+			mapLookup(map[string]string{
+				"HUGO_ENV":             "dev",
+				"GOOGLE_CLOUD_PROJECT": "demo-project",
+				"HUGO_SECRET_IDS_JSON": `{"DATABASE_URL":"hugo-database-url"}`,
+			}),
+			"local", "",
+			WithGSMBackend(backend),
+		)
+		if err != nil {
+			t.Fatalf("ResolveDatabaseURL: %v", err)
+		}
+		if got != "" {
+			t.Errorf("ResolveDatabaseURL(envOverride=local) = %q, want empty", got)
+		}
+		if len(backend.calls) != 0 {
+			t.Errorf("expected 0 GSM calls when --env local overrides HUGO_ENV=dev, got %v", backend.calls)
+		}
+	})
+
+	t.Run("env_override_dev_beats_caller_local_and_resolves_gsm", func(t *testing.T) {
+		const want = "postgres://hugo:dev-pass@10.20.0.3:5432/hugo?sslmode=require"
+		backend := &fakeGSMBackend{
+			secrets: map[string]string{
+				"hugo-database-url": want,
+			},
+		}
+		got, err := ResolveDatabaseURL(
+			ctx,
+			mapLookup(map[string]string{
+				"HUGO_ENV":             "local",
+				"GOOGLE_CLOUD_PROJECT": "demo-project",
+				"HUGO_SECRET_IDS_JSON": `{"DATABASE_URL":"hugo-database-url"}`,
+			}),
+			"dev", "",
+			WithGSMBackend(backend),
+		)
+		if err != nil {
+			t.Fatalf("ResolveDatabaseURL: %v", err)
+		}
+		if got != want {
+			t.Errorf("ResolveDatabaseURL(envOverride=dev) = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("dotenv_gsm_ref_and_project_expanded_via_env_file_and_hugo_env_file", func(t *testing.T) {
+		const want = "postgres://hugo:dotenv-gsm@10.20.0.4:5432/hugo?sslmode=require"
+		envFile := filepath.Join(t.TempDir(), "cloud.env")
+		content := "GOOGLE_CLOUD_PROJECT=dotenv-project\nDATABASE_URL=gsm:dotenv-db-secret\n"
+		if err := os.WriteFile(envFile, []byte(content), 0o600); err != nil {
+			t.Fatalf("write envFile: %v", err)
+		}
+		backend := &fakeGSMBackend{
+			secrets: map[string]string{
+				"dotenv-db-secret": want,
+			},
+		}
+
+		// Via explicit envFileOverride (--env-file).
+		got, err := ResolveDatabaseURL(ctx, mapLookup(nil), "", envFile, WithGSMBackend(backend))
+		if err != nil {
+			t.Fatalf("ResolveDatabaseURL(--env-file): %v", err)
+		}
+		if got != want {
+			t.Errorf("ResolveDatabaseURL(--env-file) = %q, want %q", got, want)
+		}
+
+		// Via HUGO_ENV_FILE environment variable.
+		gotEnvFile, err := ResolveDatabaseURL(ctx, mapLookup(map[string]string{
+			"HUGO_ENV_FILE": envFile,
+		}), "", "", WithGSMBackend(backend))
+		if err != nil {
+			t.Fatalf("ResolveDatabaseURL(HUGO_ENV_FILE): %v", err)
+		}
+		if gotEnvFile != want {
+			t.Errorf("ResolveDatabaseURL(HUGO_ENV_FILE) = %q, want %q", gotEnvFile, want)
+		}
+	})
+
+	t.Run("dotenv_non_local_env_and_secret_ids_resolves_gsm", func(t *testing.T) {
+		const want = "postgres://hugo:dotenv-mapped@10.20.0.5:5432/hugo"
+		envFile := filepath.Join(t.TempDir(), "dev.env")
+		content := "HUGO_ENV=dev\nGOOGLE_CLOUD_PROJECT=dotenv-project\nHUGO_SECRET_IDS_JSON={\"DATABASE_URL\":\"dotenv-mapped-db\"}\n"
+		if err := os.WriteFile(envFile, []byte(content), 0o600); err != nil {
+			t.Fatalf("write envFile: %v", err)
+		}
+		backend := &fakeGSMBackend{
+			secrets: map[string]string{
+				"dotenv-mapped-db": want,
+			},
+		}
+		got, err := ResolveDatabaseURL(ctx, mapLookup(nil), "", envFile, WithGSMBackend(backend))
+		if err != nil {
+			t.Fatalf("ResolveDatabaseURL(dotenv secret_ids): %v", err)
+		}
+		if got != want {
+			t.Errorf("ResolveDatabaseURL(dotenv secret_ids) = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("dotenv_plaintext_database_url_returned_without_gsm_call", func(t *testing.T) {
+		const want = "postgres://hugo:plain@10.20.0.6:5432/hugo"
+		envFile := filepath.Join(t.TempDir(), "plain.env")
+		content := "HUGO_ENV=dev\nGOOGLE_CLOUD_PROJECT=dotenv-project\nHUGO_SECRET_IDS_JSON={\"DATABASE_URL\":\"should-not-call\"}\nDATABASE_URL=" + want + "\n"
+		if err := os.WriteFile(envFile, []byte(content), 0o600); err != nil {
+			t.Fatalf("write envFile: %v", err)
+		}
+		backend := &fakeGSMBackend{
+			secrets: map[string]string{
+				"should-not-call": "postgres://wrong",
+			},
+		}
+		got, err := ResolveDatabaseURL(ctx, mapLookup(nil), "", envFile, WithGSMBackend(backend))
+		if err != nil {
+			t.Fatalf("ResolveDatabaseURL(dotenv plaintext): %v", err)
+		}
+		if got != want {
+			t.Errorf("ResolveDatabaseURL(dotenv plaintext) = %q, want %q", got, want)
+		}
+		if len(backend.calls) != 0 {
+			t.Errorf("expected 0 GSM calls when dotenv supplies plaintext DATABASE_URL, got %v", backend.calls)
+		}
+	})
+}

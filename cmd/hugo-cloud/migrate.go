@@ -89,7 +89,7 @@ func execMigrateWithOpts(
 	}
 
 	envFile := resolveEnvFile(opts.envFile, opts.envName)
-	dbLookup := app.NewDatabaseURLLookup(ctx, lookupEnv, opts.envName, loadOpts...)
+	dbLookup := app.NewDatabaseURLLookup(ctx, lookupEnv, opts.envName, opts.envFile, loadOpts...)
 	dsn, err := migrate.ResolveDSN(opts.dsn, envFile, dialect, dbLookup.Lookup)
 	if gsmErr := dbLookup.Err(); gsmErr != nil {
 		return 1, gsmErr

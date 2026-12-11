@@ -63,7 +63,7 @@ func seedCommandDeps(ctx context.Context, lookupEnv func(string) (string, bool))
 	}
 	dbLookup := rt.dbLookup
 	if dbLookup == nil {
-		dbLookup = app.NewDatabaseURLLookup(ctx, lookupEnv, "")
+		dbLookup = app.NewDatabaseURLLookup(ctx, lookupEnv, "", "")
 	}
 	return seed.CommandDeps{
 		LookupEnv: dbLookup.Lookup,
@@ -352,7 +352,8 @@ func newSeedCommand(stdout, stderr io.Writer, lookupEnv func(string) (string, bo
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if seedRunner != nil {
-				dbLookup := app.NewDatabaseURLLookup(cmd.Context(), lookupEnv, "", rt.loadOpts...)
+				seedEnv, seedEnvFile := extractSeedEnvFlags(args)
+				dbLookup := app.NewDatabaseURLLookup(cmd.Context(), lookupEnv, seedEnv, seedEnvFile, rt.loadOpts...)
 				seedCtx := context.WithValue(cmd.Context(), seedRuntimeKey{}, seedRuntime{
 					dbLookup:     dbLookup,
 					storeFactory: rt.seedStoreFactory,
@@ -396,6 +397,36 @@ func newSeedCommand(stdout, stderr io.Writer, lookupEnv func(string) (string, bo
 	}
 
 	return cmd
+}
+
+func extractSeedEnvFlags(args []string) (envName, envFile string) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			break
+		}
+		switch {
+		case arg == "--env":
+			if i+1 < len(args) {
+				i++
+				envName = strings.TrimSpace(args[i])
+			}
+		case strings.HasPrefix(arg, "--env="):
+			envName = strings.TrimSpace(strings.TrimPrefix(arg, "--env="))
+		case arg == "--env-file":
+			if i+1 < len(args) {
+				i++
+				envFile = strings.TrimSpace(args[i])
+			}
+		case strings.HasPrefix(arg, "--env-file="):
+			envFile = strings.TrimSpace(strings.TrimPrefix(arg, "--env-file="))
+		case arg == "--dir" || arg == "--dsn":
+			if i+1 < len(args) {
+				i++
+			}
+		}
+	}
+	return envName, envFile
 }
 
 func newVersionCommand(stdout, stderr io.Writer) *cobra.Command {
