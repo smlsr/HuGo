@@ -3,9 +3,11 @@
 package conformance
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,6 +15,14 @@ import (
 
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
+
+type reporter interface {
+	Helper()
+	Error(args ...any)
+	Errorf(format string, args ...any)
+	Fatal(args ...any)
+	Fatalf(format string, args ...any)
+}
 
 // Config configures the engine conformance suite for a ports.Driver under test.
 type Config struct {
@@ -178,7 +188,7 @@ func checkMetadataAndModels(t *testing.T, driver ports.Driver) {
 	}
 }
 
-func checkStreamingOrder(t *testing.T, driver ports.Driver, req ports.TurnRequest) {
+func checkStreamingOrder(t reporter, driver ports.Driver, req ports.TurnRequest) {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -237,12 +247,15 @@ func checkStreamingOrder(t *testing.T, driver ports.Driver, req ports.TurnReques
 			streamedText.WriteString(d.Text)
 		}
 	}
-	if streamedText.Len() > 0 && streamedText.String() != msg.Text() {
-		t.Errorf("concatenated DeltaText %q != final Message.Text() %q", streamedText.String(), msg.Text())
+	finalText := msg.Text()
+	if finalText != "" && streamedText.Len() == 0 {
+		t.Errorf("final message has text %q, but no DeltaText deltas were streamed", finalText)
+	} else if streamedText.String() != finalText {
+		t.Errorf("concatenated DeltaText %q != final Message.Text() %q", streamedText.String(), finalText)
 	}
 }
 
-func checkToolCallShape(t *testing.T, driver ports.Driver, req ports.TurnRequest) {
+func checkToolCallShape(t reporter, driver ports.Driver, req ports.TurnRequest) {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -281,70 +294,130 @@ func checkToolCallShape(t *testing.T, driver ports.Driver, req ports.TurnRequest
 		t.Fatal("expected at least one ToolCall in final message")
 	}
 
-	// Validate delta lifecycle ordering for streamed tool calls.
+	// Validate delta lifecycle ordering and text consistency for streamed tool calls.
 	type toolStreamState struct {
-		started bool
-		ended   bool
-		name    string
-		args    strings.Builder
+		startCount int
+		endCount   int
+		name       string
+		args       strings.Builder
 	}
 	streamed := make(map[string]*toolStreamState)
+	var streamedText strings.Builder
 	for _, d := range received {
 		switch d.Kind {
+		case ports.DeltaText:
+			streamedText.WriteString(d.Text)
 		case ports.DeltaToolCallStart:
 			if d.ToolCallID == "" {
 				t.Error("DeltaToolCallStart must include non-empty ToolCallID")
+				continue
 			}
 			if d.ToolName == "" {
 				t.Error("DeltaToolCallStart must include non-empty ToolName")
 			}
-			st := &toolStreamState{started: true, name: d.ToolName}
-			streamed[d.ToolCallID] = st
+			if st, exists := streamed[d.ToolCallID]; exists {
+				st.startCount++
+				t.Errorf("duplicate DeltaToolCallStart for tool call %q", d.ToolCallID)
+				continue
+			}
+			streamed[d.ToolCallID] = &toolStreamState{startCount: 1, name: d.ToolName}
 		case ports.DeltaToolCallArgs:
 			st, ok := streamed[d.ToolCallID]
-			if !ok || !st.started {
+			if !ok || st.startCount == 0 {
 				t.Errorf("DeltaToolCallArgs for %q arrived before DeltaToolCallStart", d.ToolCallID)
 				continue
 			}
-			if st.ended {
+			if st.endCount > 0 {
 				t.Errorf("DeltaToolCallArgs for %q arrived after DeltaToolCallEnd", d.ToolCallID)
 			}
 			st.args.WriteString(d.ArgumentsDelta)
 		case ports.DeltaToolCallEnd:
 			st, ok := streamed[d.ToolCallID]
-			if !ok || !st.started {
+			if !ok || st.startCount == 0 {
 				t.Errorf("DeltaToolCallEnd for %q arrived before DeltaToolCallStart", d.ToolCallID)
 				continue
 			}
-			st.ended = true
+			st.endCount++
+			if st.endCount > 1 {
+				t.Errorf("duplicate DeltaToolCallEnd for tool call %q", d.ToolCallID)
+			}
 		}
 	}
 
+	if finalText := msg.Text(); finalText != "" && streamedText.Len() == 0 {
+		t.Errorf("final tool-call message has text %q, but no DeltaText deltas were streamed", finalText)
+	} else if streamedText.String() != finalText {
+		t.Errorf("concatenated DeltaText %q != final Message.Text() %q", streamedText.String(), finalText)
+	}
+
 	for id, st := range streamed {
-		if !st.ended {
+		if st.endCount == 0 {
 			t.Errorf("tool call %q received DeltaToolCallStart without DeltaToolCallEnd", id)
 		}
 	}
 
+	finalByID := make(map[string]ports.ToolCall, len(calls))
 	for i, call := range calls {
 		if call.ID == "" {
 			t.Errorf("ToolCalls()[%d].ID must be non-empty", i)
+			continue
 		}
+		if _, dup := finalByID[call.ID]; dup {
+			t.Errorf("duplicate ToolCall ID %q in final message", call.ID)
+		}
+		finalByID[call.ID] = call
+
 		if call.Name == "" {
 			t.Errorf("ToolCalls()[%d].Name must be non-empty", i)
 		}
 		if len(call.Arguments) == 0 || !json.Valid(call.Arguments) {
 			t.Errorf("ToolCalls()[%d] (%s) has invalid JSON arguments: %q", i, call.Name, string(call.Arguments))
 		}
-		if st, ok := streamed[call.ID]; ok {
-			if st.name != call.Name {
-				t.Errorf("tool call %q streamed name %q != final name %q", call.ID, st.name, call.Name)
-			}
-			if st.args.Len() > 0 && !json.Valid([]byte(st.args.String())) {
-				t.Errorf("tool call %q streamed arguments are not valid JSON: %q", call.ID, st.args.String())
-			}
+
+		st, ok := streamed[call.ID]
+		if !ok {
+			t.Errorf("returned tool call %q (%s) had no matching DeltaToolCallStart", call.ID, call.Name)
+			continue
+		}
+		if st.startCount != 1 {
+			t.Errorf("tool call %q start delta count = %d, want 1", call.ID, st.startCount)
+		}
+		if st.endCount != 1 {
+			t.Errorf("tool call %q end delta count = %d, want 1", call.ID, st.endCount)
+		}
+		if st.name != call.Name {
+			t.Errorf("tool call %q streamed name %q != final name %q", call.ID, st.name, call.Name)
+		}
+		rawStreamedArgs := st.args.String()
+		if rawStreamedArgs == "" {
+			t.Errorf("tool call %q streamed empty arguments; expected JSON matching %q", call.ID, string(call.Arguments))
+		} else if !json.Valid([]byte(rawStreamedArgs)) {
+			t.Errorf("tool call %q streamed arguments are not valid JSON: %q", call.ID, rawStreamedArgs)
+		} else if json.Valid(call.Arguments) && !jsonSemanticallyEqual([]byte(rawStreamedArgs), call.Arguments) {
+			t.Errorf("tool call %q streamed arguments %q do not semantically match final arguments %q", call.ID, rawStreamedArgs, string(call.Arguments))
 		}
 	}
+
+	for id := range streamed {
+		if _, ok := finalByID[id]; !ok {
+			t.Errorf("streamed tool call %q does not match any returned ToolCall", id)
+		}
+	}
+}
+
+func jsonSemanticallyEqual(a, b []byte) bool {
+	var va, vb any
+	decA := json.NewDecoder(bytes.NewReader(a))
+	decA.UseNumber()
+	if err := decA.Decode(&va); err != nil {
+		return false
+	}
+	decB := json.NewDecoder(bytes.NewReader(b))
+	decB.UseNumber()
+	if err := decB.Decode(&vb); err != nil {
+		return false
+	}
+	return reflect.DeepEqual(va, vb)
 }
 
 func checkCancellation(t *testing.T, driver ports.Driver, req ports.TurnRequest) {

@@ -2,8 +2,11 @@ package ports
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 )
@@ -11,8 +14,10 @@ import (
 var (
 	// ErrApprovalNotFound is returned by Approvals.Answer when no open approval matches the given ID.
 	ErrApprovalNotFound = errors.New("ports: approval not found")
-	// ErrApprovalAlreadyAnswered is returned by Approvals.Answer when an approval card was already answered.
+	// ErrApprovalAlreadyAnswered is returned by Approvals.Answer or Approvals.Await when an approval card was already answered.
 	ErrApprovalAlreadyAnswered = errors.New("ports: approval already answered")
+	// ErrApprovalDuplicateID is returned by Approvals.Await when an open approval with the same ID is already pending.
+	ErrApprovalDuplicateID = errors.New("ports: approval id already pending")
 )
 
 // ActionKind classifies the side effect of a proposed tool call for policy evaluation.
@@ -317,7 +322,7 @@ func (p *ScriptedPolicy) Decide(ctx context.Context, req PolicyRequest) (PolicyD
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	p.requests = append(p.requests, req)
+	p.requests = append(p.requests, clonePolicyRequest(req))
 	if len(p.steps) > 0 {
 		step := p.steps[0]
 		p.steps = p.steps[1:]
@@ -339,12 +344,14 @@ func (p *ScriptedPolicy) Decide(ctx context.Context, req PolicyRequest) (PolicyD
 	}, nil
 }
 
-// Requests returns a snapshot copy of all PolicyRequests passed to Decide.
+// Requests returns a deep-copied snapshot of all PolicyRequests passed to Decide.
 func (p *ScriptedPolicy) Requests() []PolicyRequest {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	out := make([]PolicyRequest, len(p.requests))
-	copy(out, p.requests)
+	for i, r := range p.requests {
+		out[i] = clonePolicyRequest(r)
+	}
 	return out
 }
 
@@ -394,6 +401,8 @@ func (a *ScriptedApprovals) Enqueue(steps ...ScriptedApprovalStep) {
 
 // Await records req and either returns the next scripted step immediately or blocks until
 // Answer is called for the approval ID or ctx is cancelled.
+// Returns ErrApprovalAlreadyAnswered if req.ID was already answered, or ErrApprovalDuplicateID
+// if another Await is already parked on req.ID.
 func (a *ScriptedApprovals) Await(ctx context.Context, req ApprovalRequest) (ApprovalAnswer, error) {
 	if err := ctx.Err(); err != nil {
 		return ApprovalAnswer{}, err
@@ -404,10 +413,24 @@ func (a *ScriptedApprovals) Await(ctx context.Context, req ApprovalRequest) (App
 		a.pending = make(map[string]*pendingApproval)
 	}
 	if req.ID == "" {
-		a.nextID++
-		req.ID = fmt.Sprintf("appr_fake_%d", a.nextID)
+		for {
+			a.nextID++
+			candidate := fmt.Sprintf("appr_fake_%d", a.nextID)
+			if _, exists := a.pending[candidate]; !exists {
+				req.ID = candidate
+				break
+			}
+		}
+	} else if existing, exists := a.pending[req.ID]; exists {
+		a.mu.Unlock()
+		if existing.answered {
+			return ApprovalAnswer{}, fmt.Errorf("%w: %s", ErrApprovalAlreadyAnswered, req.ID)
+		}
+		return ApprovalAnswer{}, fmt.Errorf("%w: %s", ErrApprovalDuplicateID, req.ID)
 	}
-	a.requests = append(a.requests, req)
+
+	reqCopy := cloneApprovalRequest(req)
+	a.requests = append(a.requests, reqCopy)
 
 	if len(a.steps) > 0 {
 		step := a.steps[0]
@@ -416,17 +439,21 @@ func (a *ScriptedApprovals) Await(ctx context.Context, req ApprovalRequest) (App
 			a.mu.Unlock()
 			return ApprovalAnswer{}, step.Err
 		}
-		ans := normalizeApprovalAnswer(req.ID, step.Answer)
+		ans := normalizeApprovalAnswer(reqCopy.ID, step.Answer)
+		a.pending[reqCopy.ID] = &pendingApproval{
+			req:      reqCopy,
+			answered: true,
+		}
 		a.answers = append(a.answers, ans)
 		a.mu.Unlock()
 		return ans, nil
 	}
 
 	entry := &pendingApproval{
-		req: req,
+		req: reqCopy,
 		ch:  make(chan ApprovalAnswer, 1),
 	}
-	a.pending[req.ID] = entry
+	a.pending[reqCopy.ID] = entry
 	a.mu.Unlock()
 
 	select {
@@ -434,8 +461,8 @@ func (a *ScriptedApprovals) Await(ctx context.Context, req ApprovalRequest) (App
 		return ans, nil
 	case <-ctx.Done():
 		a.mu.Lock()
-		if cur, ok := a.pending[req.ID]; ok && cur == entry && !entry.answered {
-			delete(a.pending, req.ID)
+		if cur, ok := a.pending[reqCopy.ID]; ok && cur == entry && !entry.answered {
+			delete(a.pending, reqCopy.ID)
 		}
 		a.mu.Unlock()
 		return ApprovalAnswer{}, ctx.Err()
@@ -479,12 +506,14 @@ func (a *ScriptedApprovals) PendingIDs() []string {
 	return ids
 }
 
-// Requests returns a snapshot copy of all ApprovalRequests seen by Await.
+// Requests returns a deep-copied snapshot of all ApprovalRequests seen by Await.
 func (a *ScriptedApprovals) Requests() []ApprovalRequest {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	out := make([]ApprovalRequest, len(a.requests))
-	copy(out, a.requests)
+	for i, r := range a.requests {
+		out[i] = cloneApprovalRequest(r)
+	}
 	return out
 }
 
@@ -495,6 +524,32 @@ func (a *ScriptedApprovals) Answers() []ApprovalAnswer {
 	out := make([]ApprovalAnswer, len(a.answers))
 	copy(out, a.answers)
 	return out
+}
+
+func cloneToolCall(tc ToolCall) ToolCall {
+	if len(tc.Arguments) > 0 {
+		tc.Arguments = append(json.RawMessage(nil), tc.Arguments...)
+	}
+	return tc
+}
+
+func clonePolicyRequest(req PolicyRequest) PolicyRequest {
+	req.Call = cloneToolCall(req.Call)
+	if req.Recipients != nil {
+		req.Recipients = slices.Clone(req.Recipients)
+	}
+	if req.Metadata != nil {
+		req.Metadata = maps.Clone(req.Metadata)
+	}
+	return req
+}
+
+func cloneApprovalRequest(req ApprovalRequest) ApprovalRequest {
+	req.Call = cloneToolCall(req.Call)
+	if req.Metadata != nil {
+		req.Metadata = maps.Clone(req.Metadata)
+	}
+	return req
 }
 
 func normalizeApprovalAnswer(approvalID string, ans ApprovalAnswer) ApprovalAnswer {

@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/engine"
@@ -472,6 +473,186 @@ scripts:
 		wg.Wait()
 		if got := len(drv.Requests()); got != 8 {
 			t.Errorf("recorded requests = %d, want 8", got)
+		}
+	})
+
+	t.Run("UTF8MultiByteToolArgumentsSplitOnRuneBoundary", func(t *testing.T) {
+		// Byte midpoint falls squarely inside a multi-byte UTF-8 rune ("世" / "🌍").
+		cat := &fake.Catalog{
+			Scripts: []fake.Script{
+				{
+					Name: "utf8-args",
+					ToolCalls: []fake.ScriptToolCall{
+						{
+							ID:        "call_utf8",
+							Name:      "echo",
+							Arguments: json.RawMessage(`{"text":"こんにちは世界🌍"}`),
+						},
+					},
+				},
+			},
+		}
+		drv := fake.New(fake.WithCatalog(cat), fake.WithScript("utf8-args"))
+		out := make(chan ports.Delta, 32)
+		msg, err := drv.Stream(context.Background(), ports.TurnRequest{Model: "fake-fast"}, out)
+		if err != nil {
+			t.Fatalf("Stream(utf8-args): %v", err)
+		}
+		var assembled strings.Builder
+		argChunks := 0
+		for d := range out {
+			if d.Kind == ports.DeltaToolCallArgs {
+				argChunks++
+				if !utf8.ValidString(d.ArgumentsDelta) {
+					t.Fatalf("ArgumentsDelta chunk %q is not valid UTF-8", d.ArgumentsDelta)
+				}
+				assembled.WriteString(d.ArgumentsDelta)
+			}
+		}
+		if argChunks < 2 {
+			t.Fatalf("expected arguments to be split into >= 2 chunks, got %d", argChunks)
+		}
+		if assembled.String() != `{"text":"こんにちは世界🌍"}` {
+			t.Errorf("assembled UTF-8 args = %q, want %q", assembled.String(), `{"text":"こんにちは世界🌍"}`)
+		}
+		if calls := msg.ToolCalls(); len(calls) != 1 || string(calls[0].Arguments) != `{"text":"こんにちは世界🌍"}` {
+			t.Errorf("final tool call args = %+v", calls)
+		}
+	})
+
+	t.Run("MultiToolTurnAndAnthropicUserToolResultProgression", func(t *testing.T) {
+		cat := &fake.Catalog{
+			Scripts: []fake.Script{
+				{
+					Name:  "multi-tool",
+					Match: fake.ScriptMatch{Prompt: "do two tools then one more"},
+					Steps: []fake.ScriptStep{
+						{
+							Text: "Step 0: calling two tools.",
+							ToolCalls: []fake.ScriptToolCall{
+								{ID: "c1", Name: "echo", Arguments: json.RawMessage(`{"text":"a"}`)},
+								{ID: "c2", Name: "echo", Arguments: json.RawMessage(`{"text":"b"}`)},
+							},
+						},
+						{
+							Text: "Step 1: calling third tool.",
+							ToolCalls: []fake.ScriptToolCall{
+								{ID: "c3", Name: "echo", Arguments: json.RawMessage(`{"text":"c"}`)},
+							},
+						},
+						{
+							Text:       "Step 2: all done.",
+							StopReason: ports.StopReasonEndTurn,
+						},
+					},
+				},
+			},
+		}
+		drv := fake.New(fake.WithCatalog(cat))
+
+		// OpenAI style: two consecutive RoleTool messages after a 2-tool assistant turn must advance to Step 1 (not Step 2).
+		msg0, err := drv.Stream(context.Background(), ports.TurnRequest{
+			Model:    "fake-fast",
+			Messages: []ports.Message{{Role: ports.RoleUser, Blocks: []ports.ContentBlock{ports.TextBlock("do two tools then one more")}}},
+		}, nil)
+		if err != nil || len(msg0.ToolCalls()) != 2 {
+			t.Fatalf("step 0 = (%+v, %v), want 2 tool calls", msg0, err)
+		}
+
+		msg1OpenAI, err := drv.Stream(context.Background(), ports.TurnRequest{
+			Model: "fake-fast",
+			Messages: []ports.Message{
+				{Role: ports.RoleUser, Blocks: []ports.ContentBlock{ports.TextBlock("do two tools then one more")}},
+				*msg0,
+				{Role: ports.RoleTool, Blocks: []ports.ContentBlock{ports.ToolOutputBlock(ports.ToolOutput{ToolCallID: "c1", Content: "a"})}},
+				{Role: ports.RoleTool, Blocks: []ports.ContentBlock{ports.ToolOutputBlock(ports.ToolOutput{ToolCallID: "c2", Content: "b"})}},
+			},
+		}, nil)
+		if err != nil || len(msg1OpenAI.ToolCalls()) != 1 || msg1OpenAI.ToolCalls()[0].ID != "c3" {
+			t.Fatalf("OpenAI step 1 = (%+v, %v), want tool call c3 (must not skip to step 2)", msg1OpenAI, err)
+		}
+
+		// Anthropic style: RoleUser containing only BlockKindToolResult blocks must keep prompt-hash match and advance to Step 1, then Step 2.
+		msg1Anthropic, err := drv.Stream(context.Background(), ports.TurnRequest{
+			Model: "fake-fast",
+			Messages: []ports.Message{
+				{Role: ports.RoleUser, Blocks: []ports.ContentBlock{ports.TextBlock("do two tools then one more")}},
+				*msg0,
+				{Role: ports.RoleUser, Blocks: []ports.ContentBlock{
+					ports.ToolOutputBlock(ports.ToolOutput{ToolCallID: "c1", Content: "a"}),
+					ports.ToolOutputBlock(ports.ToolOutput{ToolCallID: "c2", Content: "b"}),
+				}},
+			},
+		}, nil)
+		if err != nil || len(msg1Anthropic.ToolCalls()) != 1 || msg1Anthropic.ToolCalls()[0].ID != "c3" {
+			t.Fatalf("Anthropic step 1 = (%+v, %v), want tool call c3", msg1Anthropic, err)
+		}
+
+		msg2Anthropic, err := drv.Stream(context.Background(), ports.TurnRequest{
+			Model: "fake-fast",
+			Messages: []ports.Message{
+				{Role: ports.RoleUser, Blocks: []ports.ContentBlock{ports.TextBlock("do two tools then one more")}},
+				*msg0,
+				{Role: ports.RoleUser, Blocks: []ports.ContentBlock{
+					ports.ToolOutputBlock(ports.ToolOutput{ToolCallID: "c1", Content: "a"}),
+					ports.ToolOutputBlock(ports.ToolOutput{ToolCallID: "c2", Content: "b"}),
+				}},
+				*msg1Anthropic,
+				{Role: ports.RoleUser, Blocks: []ports.ContentBlock{
+					ports.ToolOutputBlock(ports.ToolOutput{ToolCallID: "c3", Content: "c"}),
+				}},
+			},
+		}, nil)
+		if err != nil || msg2Anthropic.Text() != "Step 2: all done." {
+			t.Fatalf("Anthropic step 2 = (%+v, %v), want Step 2: all done.", msg2Anthropic, err)
+		}
+	})
+
+	t.Run("RecordedRequestsAreDeepCopied", func(t *testing.T) {
+		drv := fake.New(fake.WithScript("default"))
+		req := ports.TurnRequest{
+			Model:    "fake-fast",
+			System:   []ports.ContentBlock{{Kind: ports.BlockKindImage, Data: []byte{1, 2, 3}}},
+			Messages: []ports.Message{{Role: ports.RoleUser, Blocks: []ports.ContentBlock{ports.TextBlock("orig")}}},
+			Tools:    []ports.ToolSpec{{Name: "echo", InputSchema: json.RawMessage(`{"type":"object"}`)}},
+			Metadata: map[string]string{"run_id": "run_1"},
+		}
+		if _, err := drv.Stream(context.Background(), req, nil); err != nil {
+			t.Fatalf("Stream: %v", err)
+		}
+		// Mutate caller's slices/maps/bytes after Stream.
+		req.System[0].Data[0] = 99
+		req.Messages[0].Blocks[0].Text = "mutated"
+		req.Tools[0].InputSchema[0] = 'X'
+		req.Metadata["run_id"] = "mutated"
+
+		snap1 := drv.Requests()
+		if snap1[0].System[0].Data[0] != 1 || snap1[0].Messages[0].Blocks[0].Text != "orig" ||
+			snap1[0].Tools[0].InputSchema[0] != '{' || snap1[0].Metadata["run_id"] != "run_1" {
+			t.Fatalf("recorded request was mutated by caller: %+v", snap1[0])
+		}
+
+		// Mutate returned snapshot and verify a second read is unaffected.
+		snap1[0].Metadata["run_id"] = "snap_mutated"
+		snap1[0].Messages[0].Blocks[0].Text = "snap_mutated"
+		snap2 := drv.Requests()
+		if snap2[0].Metadata["run_id"] != "run_1" || snap2[0].Messages[0].Blocks[0].Text != "orig" {
+			t.Fatalf("recorded request was mutated via Requests() snapshot: %+v", snap2[0])
+		}
+	})
+
+	t.Run("YAMLBlockScalarPreservesTabsAndTabOnlyLines", func(t *testing.T) {
+		yamlDoc := "scripts:\n  - name: tabbed\n    text: |-\n      \tcol1\tcol2\n      \t\n      after\n"
+		cat, err := fake.LoadCatalog(strings.NewReader(yamlDoc))
+		if err != nil {
+			t.Fatalf("LoadCatalog with tabs in block scalar failed: %v", err)
+		}
+		if len(cat.Scripts) != 1 {
+			t.Fatalf("len(Scripts) = %d, want 1", len(cat.Scripts))
+		}
+		want := "\tcol1\tcol2\n\t\nafter"
+		if cat.Scripts[0].Text != want {
+			t.Errorf("block scalar text = %q, want %q", cat.Scripts[0].Text, want)
 		}
 	})
 }

@@ -8,11 +8,12 @@ import (
 )
 
 type yamlLine struct {
-	num    int // 1-based line number
-	indent int
-	raw    string
-	text   string // trimmed left/right after stripping comments
-	blank  bool
+	num           int // 1-based line number
+	indent        int
+	hasLeadingTab bool
+	raw           string
+	text          string // trimmed left/right after stripping comments
+	blank         bool
 }
 
 // unmarshalYAML parses a YAML document (using Go stdlib only) into dst via JSON struct tags.
@@ -45,21 +46,20 @@ func parseYAML(src string) (any, error) {
 		for indent < len(rl) && rl[indent] == ' ' {
 			indent++
 		}
-		if indent < len(rl) && rl[indent] == '\t' {
-			return nil, fmt.Errorf("yaml line %d: tabs are not allowed for indentation", i+1)
-		}
+		hasLeadingTab := indent < len(rl) && rl[indent] == '\t'
 		trimmed := strings.TrimSpace(rl[indent:])
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") || (indent == 0 && (trimmed == "---" || trimmed == "...")) {
-			lines[i] = yamlLine{num: i + 1, indent: indent, raw: rl, blank: true}
+			lines[i] = yamlLine{num: i + 1, indent: indent, hasLeadingTab: hasLeadingTab, raw: rl, blank: true}
 			continue
 		}
 		cleaned := stripYAMLComment(trimmed)
 		lines[i] = yamlLine{
-			num:    i + 1,
-			indent: indent,
-			raw:    rl,
-			text:   strings.TrimSpace(cleaned),
-			blank:  strings.TrimSpace(cleaned) == "",
+			num:           i + 1,
+			indent:        indent,
+			hasLeadingTab: hasLeadingTab,
+			raw:           rl,
+			text:          strings.TrimSpace(cleaned),
+			blank:         strings.TrimSpace(cleaned) == "",
 		}
 	}
 
@@ -74,6 +74,9 @@ func parseYAML(src string) (any, error) {
 	}
 	p.skipBlanks()
 	if !p.eof() {
+		if p.cur().hasLeadingTab {
+			return nil, fmt.Errorf("yaml line %d: tabs are not allowed for indentation", p.cur().num)
+		}
 		return nil, fmt.Errorf("yaml line %d: unexpected trailing content %q", p.cur().num, p.cur().text)
 	}
 	return val, nil
@@ -104,6 +107,9 @@ func (p *yamlParser) parseNode(expectedIndent int) (any, error) {
 		return nil, nil
 	}
 	line := p.cur()
+	if line.hasLeadingTab {
+		return nil, fmt.Errorf("yaml line %d: tabs are not allowed for indentation", line.num)
+	}
 	if line.indent < expectedIndent {
 		return nil, nil
 	}
@@ -129,6 +135,9 @@ func (p *yamlParser) parseSequence(seqIndent int) ([]any, error) {
 			break
 		}
 		line := p.cur()
+		if line.hasLeadingTab {
+			return nil, fmt.Errorf("yaml line %d: tabs are not allowed for indentation", line.num)
+		}
 		if line.indent < seqIndent {
 			break
 		}
@@ -223,6 +232,9 @@ func (p *yamlParser) parseMappingEntries(m map[string]any, mapIndent int) error 
 			break
 		}
 		line := p.cur()
+		if line.hasLeadingTab {
+			return fmt.Errorf("yaml line %d: tabs are not allowed for indentation", line.num)
+		}
 		if line.indent < mapIndent {
 			break
 		}
@@ -285,22 +297,28 @@ func (p *yamlParser) parseBlockScalar(parentIndent int, style byte, chomp byte) 
 
 	for p.pos < len(p.lines) {
 		raw := p.lines[p.pos].raw
-		if strings.TrimSpace(raw) == "" {
-			collected = append(collected, "")
+		spaceIndent := 0
+		for spaceIndent < len(raw) && raw[spaceIndent] == ' ' {
+			spaceIndent++
+		}
+		// Only empty or spaces-only lines are blank lines; lines containing tabs after block
+		// indentation carry literal tab content and must not be stripped by strings.TrimSpace.
+		if spaceIndent == len(raw) {
+			if blockIndent != -1 && spaceIndent > blockIndent {
+				collected = append(collected, raw[blockIndent:])
+			} else {
+				collected = append(collected, "")
+			}
 			p.pos++
 			continue
 		}
-		indent := 0
-		for indent < len(raw) && raw[indent] == ' ' {
-			indent++
-		}
-		if indent <= parentIndent {
+		if spaceIndent <= parentIndent {
 			break
 		}
 		if blockIndent == -1 {
-			blockIndent = indent
+			blockIndent = spaceIndent
 		}
-		if indent < blockIndent {
+		if spaceIndent < blockIndent {
 			break
 		}
 		collected = append(collected, raw[blockIndent:])

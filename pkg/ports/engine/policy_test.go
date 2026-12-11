@@ -153,6 +153,105 @@ func TestApprovalsAllowAllScriptedAndInteractive(t *testing.T) {
 			t.Error("cancelled approval remained in PendingIDs")
 		}
 	}
+
+	// Pre-scripted Await marks req.ID as answered, so subsequent Answer or Await returns ErrApprovalAlreadyAnswered.
+	if err := sa.Answer(ctx, "card-1", ports.ApprovalAnswer{Kind: ports.ApprovalDeny}); !errors.Is(err, ports.ErrApprovalAlreadyAnswered) {
+		t.Errorf("Answer on pre-scripted card-1 err = %v, want ErrApprovalAlreadyAnswered", err)
+	}
+	sa.Enqueue(ports.ScriptedApprovalStep{Answer: ports.ApprovalAnswer{Kind: ports.ApprovalAllowOnce}})
+	if _, err := sa.Await(ctx, ports.ApprovalRequest{ID: "card-1"}); !errors.Is(err, ports.ErrApprovalAlreadyAnswered) {
+		t.Errorf("duplicate Await on answered card-1 err = %v, want ErrApprovalAlreadyAnswered", err)
+	}
+	// Duplicate Await must not have consumed the enqueued step.
+	freshAns, err := sa.Await(ctx, ports.ApprovalRequest{ID: "card-fresh"})
+	if err != nil || !freshAns.Allowed {
+		t.Fatalf("expected enqueued step to remain available for card-fresh, got (%+v, %v)", freshAns, err)
+	}
+
+	// Concurrent duplicate Await on an already-parked ID returns ErrApprovalDuplicateID without clobbering.
+	parkedDone := make(chan ports.ApprovalAnswer, 1)
+	go func() {
+		res, _ := sa.Await(ctx, ports.ApprovalRequest{ID: "card-dup"})
+		parkedDone <- res
+	}()
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		found := false
+		for _, id := range sa.PendingIDs() {
+			if id == "card-dup" {
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for card-dup to park")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := sa.Await(ctx, ports.ApprovalRequest{ID: "card-dup"}); !errors.Is(err, ports.ErrApprovalDuplicateID) {
+		t.Fatalf("duplicate parked Await err = %v, want ErrApprovalDuplicateID", err)
+	}
+	if err := sa.Answer(ctx, "card-dup", ports.ApprovalAnswer{Kind: ports.ApprovalAllowOnce}); err != nil {
+		t.Fatalf("Answer(card-dup) err: %v", err)
+	}
+	select {
+	case res := <-parkedDone:
+		if !res.Allowed || res.ApprovalID != "card-dup" {
+			t.Errorf("parked Await got %+v, want allowed card-dup", res)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("original parked Await did not receive answer")
+	}
+}
+
+func TestPolicyAndApprovalRequestsAreDeepCopied(t *testing.T) {
+	ctx := context.Background()
+
+	sp := ports.NewScriptedPolicy(ports.PolicyDecision{Outcome: ports.PolicyOutcomeAllow})
+	pReq := ports.PolicyRequest{
+		Call:       ports.ToolCall{ID: "c1", Name: "send_note", Arguments: json.RawMessage(`{"to":"dana@example.com"}`)},
+		Recipients: []string{"dana@example.com"},
+		Metadata:   map[string]string{"env": "local"},
+	}
+	if _, err := sp.Decide(ctx, pReq); err != nil {
+		t.Fatalf("Decide: %v", err)
+	}
+	pReq.Call.Arguments[0] = 'X'
+	pReq.Recipients[0] = "mutated@example.com"
+	pReq.Metadata["env"] = "mutated"
+
+	pSnap := sp.Requests()
+	if pSnap[0].Call.Arguments[0] != '{' || pSnap[0].Recipients[0] != "dana@example.com" || pSnap[0].Metadata["env"] != "local" {
+		t.Fatalf("ScriptedPolicy mutated by caller: %+v", pSnap[0])
+	}
+	pSnap[0].Metadata["env"] = "snap"
+	if sp.Requests()[0].Metadata["env"] != "local" {
+		t.Fatalf("ScriptedPolicy mutated via snapshot")
+	}
+
+	sa := ports.NewScriptedApprovals(ports.ApprovalAnswer{Kind: ports.ApprovalAllowOnce})
+	aReq := ports.ApprovalRequest{
+		ID:       "card-copy",
+		Call:     ports.ToolCall{ID: "c1", Name: "send_note", Arguments: json.RawMessage(`{"to":"dana@example.com"}`)},
+		Metadata: map[string]string{"channel": "email"},
+	}
+	if _, err := sa.Await(ctx, aReq); err != nil {
+		t.Fatalf("Await: %v", err)
+	}
+	aReq.Call.Arguments[0] = 'X'
+	aReq.Metadata["channel"] = "mutated"
+
+	aSnap := sa.Requests()
+	if aSnap[0].Call.Arguments[0] != '{' || aSnap[0].Metadata["channel"] != "email" {
+		t.Fatalf("ScriptedApprovals mutated by caller: %+v", aSnap[0])
+	}
+	aSnap[0].Metadata["channel"] = "snap"
+	if sa.Requests()[0].Metadata["channel"] != "email" {
+		t.Fatalf("ScriptedApprovals mutated via snapshot")
+	}
 }
 
 func TestActionKindsApprovalKindsAndEngineErrors(t *testing.T) {

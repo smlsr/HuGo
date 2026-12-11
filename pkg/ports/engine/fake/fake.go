@@ -11,12 +11,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/engine"
@@ -542,12 +544,14 @@ func (d *Driver) Models(ctx context.Context) ([]ports.ModelInfo, error) {
 	return out, nil
 }
 
-// Requests returns a snapshot of every TurnRequest passed to Stream.
+// Requests returns a deep-copied snapshot of every TurnRequest passed to Stream.
 func (d *Driver) Requests() []ports.TurnRequest {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	out := make([]ports.TurnRequest, len(d.requests))
-	copy(out, d.requests)
+	for i, req := range d.requests {
+		out[i] = cloneTurnRequest(req)
+	}
 	return out
 }
 
@@ -570,10 +574,12 @@ func (d *Driver) Stream(ctx context.Context, req ports.TurnRequest, out chan<- p
 		return nil, err
 	}
 
+	reqCopy := cloneTurnRequest(req)
+
 	d.mu.Lock()
 	callIdx := d.callCount
 	d.callCount++
-	d.requests = append(d.requests, req)
+	d.requests = append(d.requests, reqCopy)
 
 	streamErr := d.streamErr
 	if callIdx < len(d.seqErrs) && d.seqErrs[callIdx] != nil {
@@ -712,13 +718,39 @@ func resolveScript(cat *Catalog, forcedScript string, req ports.TurnRequest) Scr
 	}
 }
 
-func lastUserMessageText(messages []ports.Message) string {
-	for i := len(messages) - 1; i >= 0; i-- {
-		if messages[i].Role == ports.RoleUser {
-			return messages[i].Text()
+func isToolResultMessage(msg ports.Message) bool {
+	if msg.Role == ports.RoleTool {
+		return true
+	}
+	if len(msg.Blocks) == 0 {
+		return false
+	}
+	hasToolResult := false
+	for _, b := range msg.Blocks {
+		if b.Kind == ports.BlockKindToolResult {
+			hasToolResult = true
+		} else {
+			return false
 		}
 	}
-	return ""
+	return hasToolResult
+}
+
+func lastUserMessageIndex(messages []ports.Message) int {
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role == ports.RoleUser && !isToolResultMessage(messages[i]) {
+			return i
+		}
+	}
+	return -1
+}
+
+func lastUserMessageText(messages []ports.Message) string {
+	idx := lastUserMessageIndex(messages)
+	if idx < 0 {
+		return ""
+	}
+	return messages[idx].Text()
 }
 
 func selectStep(script Script, messages []ports.Message) ScriptStep {
@@ -730,26 +762,21 @@ func selectStep(script Script, messages []ports.Message) ScriptStep {
 		}
 	}
 
-	// Count tool outputs emitted after the last user message so multi-step scripts advance deterministically.
-	lastUserIdx := -1
-	for i := len(messages) - 1; i >= 0; i-- {
-		if messages[i].Role == ports.RoleUser {
-			lastUserIdx = i
-			break
-		}
-	}
+	// Count completed tool-result groups after the last non-tool-result user message so both
+	// multi-tool OpenAI turns (multiple consecutive RoleTool messages) and Anthropic-style
+	// RoleUser tool-result messages advance by exactly one step per completed tool round.
+	lastUserIdx := lastUserMessageIndex(messages)
 	toolTurns := 0
+	inToolGroup := false
 	for i := lastUserIdx + 1; i < len(messages); i++ {
-		if messages[i].Role == ports.RoleTool {
-			toolTurns++
+		if isToolResultMessage(messages[i]) {
+			if !inToolGroup {
+				toolTurns++
+				inToolGroup = true
+			}
 			continue
 		}
-		for _, b := range messages[i].Blocks {
-			if b.Kind == ports.BlockKindToolResult {
-				toolTurns++
-				break
-			}
-		}
+		inToolGroup = false
 	}
 	if toolTurns >= len(steps) {
 		return steps[len(steps)-1]
@@ -913,7 +940,73 @@ func splitArgChunks(raw string) []string {
 		return []string{raw}
 	}
 	mid := len(raw) / 2
+	for mid < len(raw) && !utf8.RuneStart(raw[mid]) {
+		mid++
+	}
+	if mid >= len(raw) {
+		mid = len(raw) / 2
+		for mid > 0 && !utf8.RuneStart(raw[mid]) {
+			mid--
+		}
+	}
+	if mid == 0 || mid >= len(raw) {
+		return []string{raw}
+	}
 	return []string{raw[:mid], raw[mid:]}
+}
+
+func cloneTurnRequest(req ports.TurnRequest) ports.TurnRequest {
+	out := req
+	if req.System != nil {
+		out.System = cloneContentBlocks(req.System)
+	}
+	if req.Messages != nil {
+		out.Messages = make([]ports.Message, len(req.Messages))
+		for i, m := range req.Messages {
+			mc := m
+			if m.Blocks != nil {
+				mc.Blocks = cloneContentBlocks(m.Blocks)
+			}
+			out.Messages[i] = mc
+		}
+	}
+	if req.Tools != nil {
+		out.Tools = make([]ports.ToolSpec, len(req.Tools))
+		for i, spec := range req.Tools {
+			sc := spec
+			if spec.InputSchema != nil {
+				sc.InputSchema = append(json.RawMessage(nil), spec.InputSchema...)
+			}
+			out.Tools[i] = sc
+		}
+	}
+	if req.Metadata != nil {
+		out.Metadata = maps.Clone(req.Metadata)
+	}
+	return out
+}
+
+func cloneContentBlocks(blocks []ports.ContentBlock) []ports.ContentBlock {
+	out := make([]ports.ContentBlock, len(blocks))
+	for i, b := range blocks {
+		bc := b
+		if b.Data != nil {
+			bc.Data = append([]byte(nil), b.Data...)
+		}
+		if b.ToolCall != nil {
+			tc := *b.ToolCall
+			if b.ToolCall.Arguments != nil {
+				tc.Arguments = append(json.RawMessage(nil), b.ToolCall.Arguments...)
+			}
+			bc.ToolCall = &tc
+		}
+		if b.ToolOutput != nil {
+			to := *b.ToolOutput
+			bc.ToolOutput = &to
+		}
+		out[i] = bc
+	}
+	return out
 }
 
 func sleepContext(ctx context.Context, d time.Duration) error {
