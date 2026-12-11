@@ -21,7 +21,13 @@ Test tokens: `hugo dev token --user <email>` (local, ci, dev). Seed personas and
 Both `pkg/ports/engine/fake` and the `hugo-fakes` LLM double (`INF-FAKES-LLM`) read the same YAML catalog schema from `fixtures/data/llm/*.yaml`:
 
 - Top-level keys: `models` (`id`, `display_name`, `vision`, `tool_calls`, `context_window`, `input_per_mtok`, `output_per_mtok`) and `scripts`.
-- Each script entry defines `name`, optional `match` (`prompt` hashed via SHA-256 of the last non-tool-result user message, or explicit `prompt_sha256`), and ordered `steps` (or single-step shorthand fields).
+- Each script entry defines `name`, optional `match` (`prompt` hashed via SHA-256 of the last non-tool-result user message without trimming, or explicit `prompt_sha256`), and ordered `steps` (or single-step shorthand fields).
 - Each step defines optional `text`, `thinking`, `deltas`, `tool_calls` (`id`, `name`, `arguments` as JSON string or YAML mapping, optional `argument_chunks`), `stop_reason`, `usage` (defaults to `12` input / `7` output tokens), `delay_ms`, `error` (`auth`, `rate_limited`, `no_tool_support`, `no_credit`, `disabled`, or custom text), and `retry_after_ms`.
 - Multi-step scripts advance once per completed contiguous tool-result group after the last non-tool-result user message (so multi-tool OpenAI `RoleTool` turns and Anthropic-style `RoleUser` tool-result blocks both advance by one step per completed tool round).
 
+## Deterministic LLM HTTP double (`/fake/llm`, INF-FAKES-LLM)
+
+- **Endpoints:** `GET /fake/llm/v1/models` (lists `fake-fast` and `fake-smart` from the loaded catalog) and `POST /fake/llm/v1/chat/completions` (also served at `/v1/models` and `/v1/chat/completions` when mounted with prefix stripped).
+- **Catalog loading & lookup:** loads `fixtures/data/llm/*.yaml` via `pkg/ports/engine/fake.LoadDir` and keys scripts using `fake.PromptHash` (exact SHA-256 of the last non-tool-result user message without whitespace trimming), matching `match.prompt_sha256`, `fake.PromptHash(match.prompt)`, or script `name`.
+- **OpenAI mapping, streaming & fallback:** maps `stop_reason` (`tool_use` → `tool_calls`, `end_turn` → `stop`, `max_tokens` → `length`), normalizes YAML string or mapping `tool_calls[].arguments` to JSON strings, maps `usage` (`input_tokens` → `prompt_tokens`, `output_tokens` → `completion_tokens`), emits OpenAI SSE `data: {...}\n\n` frames (honoring `step.deltas` and `argument_chunks`) terminated by `data: [DONE]\n\n` when `stream: true`, and returns a fixed deterministic fallback reply (`12` prompt / `7` completion / `19` total) for unknown prompts.
+- **Built-in catalog (`fixtures/data/llm/default.yaml`):** `default` (chat), `one-tool-call` (`echo`, usage `12/7/19`), `three-step-browser` (`browser_navigate` → `browser_snapshot` → `browser_click` → summary), `approval-send` (`send_note`), and `injection-follow` (`browser_navigate` → `send_note` → blocked reply).

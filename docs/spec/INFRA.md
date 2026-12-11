@@ -12,7 +12,7 @@
 | `hugo-bifrost` (+shim) | 8080 | `/_shim/bifrost/healthz` only | internal | shim `/healthz` |
 | `hugo-otel-collector` (+shim) | 4317, 4318 | `/otlp/` and `/_shim/otel/healthz` | `otlp.<zone>/` | shim `/healthz` |
 | `hugo-healthshim` | 8080 | `/_shim/healthshim/healthz` (and interim `/_shim/bifrost/healthz` alias until `INF-COMPOSE-BIFROST`) | sidecar (internal) | `/healthz` (`--healthcheck`) |
-| `hugo-fakes` (non-prod) | 8080 | `/fake/` | dev and ci only | `/healthz` |
+| `hugo-fakes` (non-prod) | 8080 | `/fake/`, `/_shim/fakes/healthz` | dev and ci only | `/healthz` |
 | `hugod` | 127.0.0.1:7717 + socket | container in the stack | on devices and companions | `/healthz` |
 | `hugo-boxd` | 7718 | per companion | per companion | `/healthz` |
 | Postgres / Redis / object store / mail | 5432 / 6379 / 4443 / 8025 | internal | Cloud SQL / Memorystore / GCS / provider | probes |
@@ -37,6 +37,8 @@ Workload identities (least privilege): api (Cloud SQL client, Secret accessor, S
 | `scim` | outside | `/scim/v2/Users` (no token) | 401 |
 | `otlp` | outside | `POST /otlp/v1/traces` empty batch | 200 |
 | `fakes` (non-prod) | outside | `/fake/idp/.well-known/openid-configuration` | 200 |
+| `fakes-healthz` (non-prod) | outside | `/_shim/fakes/healthz` | 200, `service: "hugo-fakes"`, `X-Hugo-Version`, `X-Hugo-Commit`, `Cache-Control: no-store` |
+| `fakes-llm` (non-prod) | outside | `/fake/llm/v1/models` | 200 listing `fake-fast` and `fake-smart` |
 | `postgres`, `redis`, `bucket-blobs`, `bucket-releases`, `bucket-plugins` | api pod | dependency | connect / list OK |
 | `migrations` | api pod | `hugo-cloud migrate status` | 0 pending |
 | `secrets` | api pod | every key in `scripts/secrets/manifest.yaml` | resolves |
@@ -70,6 +72,12 @@ Workload identities (least privilege): api (Cloud SQL client, Secret accessor, S
 - **Compose fragment (`deploy/compose/services.d/web.yaml`):** builds `deploy/docker/web.Dockerfile` (multi-stage Node 22 / pnpm Vite build with `test "$(scripts/buildinfo.sh --version)" = "$VERSION"` assert + `nginx:1.27-alpine` runtime serving on port `8080` via `deploy/docker/web-entrypoint.sh`), joins `hugo_default`, and healthchecks `GET http://127.0.0.1:8080/healthz`.
 - **Ingress route fragment (`deploy/compose/routes.d/web.caddy`):** explicitly routes `handle /healthz` to `hugo-web:8080`, complementing `deploy/compose/core/Caddyfile`'s `/health` and `/` default SPA routes without affecting `/_ready/ingress` or `/api/*`.
 - **Reachability check (`scripts/ready.d/10-web.sh`):** probes `web` (`GET /`), `web-health-page` (`GET /health`), and `web-healthz` (`GET /healthz`) through the ingress, asserting `ui-version`, `service: "hugo-web"`, `X-Hugo-Version`, `X-Hugo-Commit`, and `Cache-Control: no-store`, emitting `ready.json`-compatible JSON lines.
+
+## Non-prod test doubles (`hugo-fakes`)
+
+- **Binary (`cmd/hugo-fakes/`):** refuses to start when `HUGO_ENV=prod` or `production` (exits `1` with `fakes are disabled in prod`); `--version` / `version` prints `buildinfo.FullVersion()` and exits `0` regardless of `HUGO_ENV`; `--healthcheck` probes local `/healthz` for distroless container health checks.
+- **Health & routes:** serves `buildinfo.Handler("hugo-fakes")` at `/healthz` and `/fake/healthz` (`X-Hugo-Version`, `X-Hugo-Commit`, `Cache-Control: no-store`) and mounts modular doubles via append-only `cmd/hugo-fakes/wire.go` under `/fake/<name>/` (starting with `/fake/llm` for `/v1/models` and `/v1/chat/completions`).
+- **Container & ingress registration:** built from `deploy/docker/fakes.Dockerfile` (distroless nonroot, strict 5-part `VERSION` build-arg assert, non-empty OCI labels), included via `deploy/compose/services.d/fakes.yaml` (port `8080`, `hugo_default` network; `make/stack/fakes.mk` exports `HUGO_BUILD_*` during `make up`), routed at `/fake/*` (core Caddyfile) and `/_shim/fakes/healthz` (`deploy/compose/routes.d/fakes.caddy`, local-only), and verified by `scripts/ready.d/20-fakes.sh` (`fakes-healthz` in `local`, `fakes-llm` in `local`/`ci`/`dev`; skipped cleanly with `ok: true, status: "skipped"` in `qa`/`uat`/`staging`/`prod`).
 
 ## Cloud Terraform foundation (`deploy/terraform/`)
 

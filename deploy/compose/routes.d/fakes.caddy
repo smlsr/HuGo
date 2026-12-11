@@ -1,0 +1,6 @@
+# Explicit health route registration for hugo-fakes (INF-FAKES-LLM).
+# /fake/* is routed to hugo-fakes:8080 in deploy/compose/core/Caddyfile.
+handle /_shim/fakes/healthz {
+	rewrite * /healthz
+	reverse_proxy hugo-fakes:8080
+}

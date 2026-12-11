@@ -1,0 +1,9 @@
+*
+!VERSION
+!go.mod
+!go.sum
+!scripts/buildinfo.sh
+!internal/buildinfo/**
+!pkg/ports/**
+!cmd/hugo-fakes/**
+!fixtures/data/**

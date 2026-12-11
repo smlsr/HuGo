@@ -1,0 +1,26 @@
+# Local Compose service fragment for hugo-fakes (included via D-005).
+# Relative paths resolve from deploy/compose/services.d/.
+services:
+  hugo-fakes:
+    build:
+      context: ../../..
+      dockerfile: deploy/docker/fakes.Dockerfile
+      args:
+        VERSION: ${HUGO_BUILD_VERSION:-0.1.0.0.dev}
+        BASE_VERSION: ${HUGO_BUILD_BASE_VERSION:-0.1.0}
+        BUILD_NUMBER: ${HUGO_BUILD_NUMBER:-0}
+        COMMIT_HASH: ${HUGO_BUILD_COMMIT:-dev}
+        BUILD_DATE: ${HUGO_BUILD_DATE:-1970-01-01T00:00:00Z}
+    restart: unless-stopped
+    environment:
+      HUGO_ENV: ${HUGO_ENV:-local}
+      HUGO_FAKES_ADDR: ":8080"
+      HUGO_FIXTURES_DIR: "/app/fixtures/data"
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/hugo-fakes", "--healthcheck"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 3s
