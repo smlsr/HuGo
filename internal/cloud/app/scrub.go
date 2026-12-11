@@ -500,9 +500,11 @@ const (
 // 'n', 'r' or 't', kept outside the token so an escaped \" stays intact), or a
 // closing "'" when the URL was opened by one. A URL inside a double-quoted
 // string never runs past that string's closing quote, wherever in the string
-// it starts (enclosingString). A stop that falls inside the
-// authority before a later '@' is taken as part of an unescaped password, so
-// the token runs on past that '@'. ',', ';', ')', ']' and '}' do not stop it:
+// it starts (enclosingString). Unless it is the quote closing the URL's own
+// opening quote (same character, same escape depth), a stop before a later
+// '@' in the same word is taken as part of an unescaped password (which may
+// also hold '@', '/', '?' or '#'), so the token runs on past that '@' and
+// the userinfo is redacted whole. ',', ';', ')', ']' and '}' do not stop it:
 // they are legal in userinfo, host lists, paths and queries, so stopping
 // there would show the rest of a password or query value. A "://" inside the
 // token stays part of it. Trailing sentence punctuation and unmatched closing
@@ -530,7 +532,7 @@ func scrubURLs(s string) string {
 		if d, ok := enclosingString(s, lineStart, start); ok {
 			limit = enclosingClose(s, schemeEnd, d, len(s))
 		}
-		end := urlTokenEnd(s[:limit], schemeEnd, opener)
+		end := urlTokenEnd(s[:limit], start, schemeEnd)
 		inner, trail := peelURLSuffix(s[schemeEnd:end])
 		atBoundary := start == 0 || strings.IndexByte(scrubSpace+scrubURLOpeners, opener) >= 0
 		if atBoundary && validSchemeRe.MatchString(s[start:schemeEnd]) {
@@ -548,17 +550,22 @@ func scrubURLs(s string) string {
 	return b.String()
 }
 
-// urlTokenEnd returns where the URL whose scheme ends at schemeEnd stops.
-func urlTokenEnd(s string, schemeEnd int, opener byte) int {
+// urlTokenEnd returns where the URL that starts at start, with its scheme
+// ending at schemeEnd, stops.
+func urlTokenEnd(s string, start, schemeEnd int) int {
+	var opener byte
+	if start > 0 {
+		opener = s[start-1]
+	}
 	word := s[schemeEnd:]
 	if ws := strings.IndexAny(word, scrubSpace); ws >= 0 {
 		word = word[:ws]
 	}
 	hard := indexURLStop(word, opener)
-	if closesQuotedOpener(word[hard:], opener) {
+	if closesQuotedOpener(s, start, schemeEnd+hard) {
 		return schemeEnd + hard
 	}
-	if hard < len(word) && !strings.ContainsAny(word[:hard], "@/?#") {
+	if hard < len(word) {
 		if at := strings.LastIndexByte(word, '@'); at > hard {
 			hard = at + 1 + indexURLStop(word[at+1:], opener)
 		}
@@ -566,18 +573,25 @@ func urlTokenEnd(s string, schemeEnd int, opener byte) int {
 	return schemeEnd + hard
 }
 
-// closesQuotedOpener reports whether rest starts with the quote that closes
-// a URL opened right after a quote ('"', '\” or a JSON-escaped \"); the
-// token never runs past it, even to reach a later '@'.
-func closesQuotedOpener(rest string, opener byte) bool {
-	switch {
-	case rest == "":
+// closesQuotedOpener reports whether the URL stop at stop is the quote that
+// closes a URL opened right after a quote: the same quote character at the
+// same escape depth, so a JSON-escaped \" closes a URL opened by \" but not
+// one opened by a bare '"'. The token never runs past it, even to reach a
+// later '@'.
+func closesQuotedOpener(s string, start, stop int) bool {
+	if start == 0 || (s[start-1] != '"' && s[start-1] != '\'') {
 		return false
-	case opener == '"' && (rest[0] == '"' || strings.HasPrefix(rest, `\"`)):
-		return true
-	default:
-		return opener == '\'' && rest[0] == '\''
 	}
+	openAt := start - 1
+	for openAt > 0 && s[openAt-1] == '\\' {
+		openAt--
+	}
+	open, _ := quoteTokenAt(s, openAt, start)
+	for stop > start && s[stop-1] == '\\' {
+		stop--
+	}
+	tok, ok := quoteTokenAt(s, stop, len(s))
+	return ok && tok.q == open.q && tok.depth == open.depth
 }
 
 // indexURLStop returns the index of the first URL stop in word, or len(word).

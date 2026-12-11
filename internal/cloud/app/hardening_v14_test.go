@@ -54,6 +54,20 @@ func TestBugbotV14ScannerAndErrorScrub(t *testing.T) {
 			[]string{"api_token"}, []string{`https://REDACTED@h.example/x`}},
 		{"v14_5_plain_user_and_password_only_kept", `https://alice:pw@h.example/x redis://:pw@cache:6379/0`,
 			[]string{":pw@"}, []string{`https://alice:REDACTED@h.example/x`, `redis://:REDACTED@cache:6379/0`}},
+		{"v14_6_q_formatted_url_escaped_quote_in_password", fmt.Sprintf("dial %q failed", `postgres://user:pa"QuotePwTok@db.internal/app`),
+			[]string{"QuotePwTok"}, []string{`dial "postgres://user:REDACTED@db.internal/app" failed`}},
+		{"v14_6_single_quoted_url_escaped_quote_in_password", `'postgres://u:pa\'SqPwTok@db.internal/app'`,
+			[]string{"SqPwTok"}, []string{`'postgres://u:REDACTED@db.internal/app'`}},
+		{"v14_6_escaped_opener_still_closes_at_its_depth", `{"msg":"dial \"postgres://u:pw@db.internal/app\" failed"}`,
+			[]string{":pw@"}, []string{`\"postgres://u:REDACTED@db.internal/app\" failed"}`}},
+		{"v14_6_closing_quote_stops_before_later_at", `'https://h.example/x'@other`,
+			nil, []string{`'https://h.example/x'@other`}},
+		{"v14_7_multi_at_userinfo_with_stop", `postgres://u@org:pa"MultiAtTok@db.internal/app`,
+			[]string{"MultiAtTok"}, []string{`postgres://REDACTED@db.internal/app`}},
+		{"v14_7_multi_at_userinfo_in_q_string", fmt.Sprintf("%q", `postgres://u@org:pa"QMultiAtTok@db.internal/app`),
+			[]string{"QMultiAtTok"}, []string{`"postgres://REDACTED@db.internal/app"`}},
+		{"v14_7_slash_in_password_before_stop", `postgres://u:a/b"SlashPwTok@db/app`,
+			[]string{"SlashPwTok"}, []string{`postgres://[REDACTED]`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) { check(t, ScrubText(tc.in), tc.leaks, tc.keeps) })
 	}
