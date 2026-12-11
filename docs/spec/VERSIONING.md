@@ -17,6 +17,7 @@ Normative for HUGO (rule 17). Product slug `hugo`, header prefix `X-Hugo-Version
 | `hugo-web` | Clients | WEB | gateway | no |
 | `hugo-bifrost` | AI | GATEWAY | engine | no (healthshim) |
 | `hugo-otel-collector` | Platform | TELEMETRY | worker | yes (healthshim) |
+| `hugo-healthshim` | Platform | HEALTHSHIM | sidecar | yes (third-party image sidecar; standalone `/health` row `health-row-hugo-healthshim`) |
 | `hugo-fakes` | Test | FAKES | worker | yes (non-prod only) |
 | `computer-image` | Content | COMPUTER | corpus | no (computed from the image manifest `bundle.json`) |
 | `plugins-bundle` | Content | PLUGINS | corpus | yes (first-party plugins manifest) |
@@ -107,7 +108,7 @@ At image build, `scripts/buildinfo.sh --python <pkg>/_buildinfo.py` writes the s
 
 #### V2.4 Third-party images you ship (LLM gateway, OTel collector, …)
 
-Build your own image on top of the upstream one and add a tiny Go sidecar (`hugo-healthshim`) stamped with the same ldflags. It serves `/healthz` with the image's build info and probes the upstream's own liveness URL (2 s timeout; any 2xx is up). It returns `200 status:"ok"` when the upstream is up, `503 status:"down"` otherwise, with the build info and version headers in both cases. All other requests are reverse-proxied to the upstream. This way every row on the health page has a real 5-part version, including software you did not write.
+Build your own image on top of the upstream one and add a tiny Go sidecar (`hugo-healthshim`, `cmd/hugo-healthshim/main.go`, image `deploy/docker/healthshim.Dockerfile`) stamped with the same ldflags. It serves `/healthz` (`GET`/`HEAD`; `405` problem+json on other methods) with the image's build info and probes `UPSTREAM_HEALTH_URL` (2 s timeout; any 2xx is up). It returns `200 status:"ok"` when the upstream is up, `503 status:"down"` otherwise, with the full `HealthMap` keys, `Cache-Control: no-store`, and `X-Hugo-Version`/`X-Hugo-Commit` headers in both cases. All other requests are reverse-proxied to `UPSTREAM_URL` (with streaming/SSE flush and version headers). It also supports `--version` (printing `buildinfo.FullVersion()`, required by `make build`) and `--healthcheck` (container liveness probe for distroless images). This way every row on the health page has a real 5-part version, including software you did not write.
 
 #### V2.5 Containers and CI
 

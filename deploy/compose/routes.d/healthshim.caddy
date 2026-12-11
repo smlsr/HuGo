@@ -1,0 +1,5 @@
+# Standalone hugo-healthshim liveness endpoint (INF-HEALTHSHIM)
+handle /_shim/healthshim/healthz {
+	rewrite * /healthz
+	reverse_proxy hugo-healthshim:8080
+}

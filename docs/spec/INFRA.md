@@ -11,6 +11,7 @@
 | `hugo-cloud-worker` | 8080 | internal | internal | `/healthz` |
 | `hugo-bifrost` (+shim) | 8080 | `/_shim/bifrost/healthz` only | internal | shim `/healthz` |
 | `hugo-otel-collector` (+shim) | 4317, 4318 | `/otlp/` and `/_shim/otel/healthz` | `otlp.<zone>/` | shim `/healthz` |
+| `hugo-healthshim` | 8080 | `/_shim/healthshim/healthz` (and interim `/_shim/bifrost/healthz` alias until `INF-COMPOSE-BIFROST`) | sidecar (internal) | `/healthz` (`--healthcheck`) |
 | `hugo-fakes` (non-prod) | 8080 | `/fake/` | dev and ci only | `/healthz` |
 | `hugod` | 127.0.0.1:7717 + socket | container in the stack | on devices and companions | `/healthz` |
 | `hugo-boxd` | 7718 | per companion | per companion | `/healthz` |
@@ -25,6 +26,7 @@ Workload identities (least privilege): api (Cloud SQL client, Secret accessor, S
 | id | From | To | Expect |
 | --- | --- | --- | --- |
 | `ingress` | outside | `/_ready/ingress` | 200 |
+| `healthshim` (local) | outside | `/_shim/bifrost/healthz` and `/_shim/healthshim/healthz` | 200, `X-Hugo-Version` (`scripts/ready.d/15-healthshim.sh`; skipped when `ENV!=local`) |
 | `web` | outside | `/` | 200 HTML with `ui-version` |
 | `web-health-page` | outside | `/health` | 200 |
 | `web-healthz` | outside | `/healthz` | 200 JSON (`service: "hugo-web"`, `status: "ok"`), `X-Hugo-Version`, `X-Hugo-Commit`, `Cache-Control: no-store` |
@@ -57,6 +59,7 @@ Workload identities (least privilege): api (Cloud SQL client, Secret accessor, S
   - `caddy` (`caddy:2.10-alpine`, host port `443`, `https://hugo.localtest.me` with `tls internal` local CA persisted in `caddy_data`, healthcheck `GET /_ready/ingress`)
 - **Ingress routes (`deploy/compose/core/Caddyfile`):** serves `200 {"status":"ok","service":"ingress"}` at `/_ready/ingress`; routes `/_shim/bifrost/healthz` -> `hugo-bifrost:8080/healthz`, `/_shim/otel/healthz` -> `hugo-otel-collector:8080/healthz`, `/otlp/*` -> `hugo-otel-collector:4318`, `/fake/*` -> `hugo-fakes:8080`, `/api/v1/tunnel` -> `hugo-cloud-hub:8080` (24 h read/write timeout, unbuffered), `/api/*` and `/scim/*` -> `hugo-cloud-api:8080`, `/health` and `/` -> `hugo-web:8080`; imports `/etc/caddy/routes.d/*.caddy` (mounted from `deploy/compose/routes.d` once present, else `deploy/compose/core/routes.empty.d`; D-005). Unrouted `/_shim/*` paths return `404` so Bifrost admin stays internal-only.
 - **Modular service includes (`D-005`):** `compose.yaml` includes `${HUGO_SERVICES_INDEX:-./empty.yaml}`. `deploy/compose/core/preflight.sh render-includes` generates a deterministic temp include manifest from sorted `deploy/compose/services.d/*.yaml` files (or `empty.yaml` when empty). Services added under `deploy/compose/services.d/` join `hugo_default` automatically and resolve relative paths from `deploy/compose/services.d/`.
+- **Healthshim sidecar (`INF-HEALTHSHIM`, `D-012`):** `deploy/docker/healthshim.Dockerfile` builds `cmd/hugo-healthshim` stamped via `scripts/buildinfo.sh` build args and OCI labels onto `gcr.io/distroless/static-debian12:nonroot`. `deploy/compose/services.d/healthshim.yaml` runs `hugo-healthshim` on port `8080` (with `--healthcheck` probe and `${HEALTHSHIM_BIFROST_ALIAS:-hugo-bifrost}` network alias), `deploy/compose/routes.d/healthshim.caddy` exposes `/_shim/healthshim/healthz`, `make/stack/healthshim.mk` exports consistent `HUGO_BUILD_*` values and automatically switches `HEALTHSHIM_BIFROST_ALIAS` to `hugo-healthshim-standalone` once `deploy/compose/services.d/bifrost.yaml` lands, and `scripts/ready.d/15-healthshim.sh` verifies both `/_shim/bifrost/healthz` and `/_shim/healthshim/healthz` when `ENV=local` (skipping cleanly when `ENV!=local`).
 - **Commands (`make/stack/stack.mk`):**
   - `make up` — checks Docker, generates `config/local.env` from `config/local.env.example` with fresh random secrets when absent, fails fast if port `443` is held by a non-HUGO process (naming the port and holder), brings up Compose idempotently, and waits for all container healthchecks via `scripts/stack/wait.sh` (120 s budget, prints the first failing service).
   - `make down` / `make down VOLUMES=1` — stops and removes stack containers (and named volumes when `VOLUMES=1`).
