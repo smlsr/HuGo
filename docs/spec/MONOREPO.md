@@ -14,7 +14,12 @@
 ```text
 VERSION                      base version (0.1.0)
 Makefile                     only `include make/*/*.mk`
-make/<area>/*.mk             one file per ticket that adds targets
+make/<area>/*.mk             one file per ticket that adds targets (`make/core/core.mk` is the core spine)
+go.mod                       module `github.com/hugo-ai/hugo`, `go 1.26.0`, `toolchain go1.26.12` (no `go.work`; D-001, D-002)
+pnpm-workspace.yaml          JS/TS workspaces (`apps/web`, `apps/extension`, `packages/*`)
+turbo.json                   Turborepo task pipelines (`build`, `test`, `lint`)
+.github/CODEOWNERS           owners per top-level folder (`@smlsr` on `smlsr/HuGo`); `/HUGO/**` marked read-only
+cmd/README.md                one-line binary index and append-only `wire.go` rule
 cmd/{hugod,hugo-cloud,hugo-boxd,hugo,hugo-fakes,hugo-healthshim}/   binaries; wire.go is append-only
 internal/                    agent, bot, engine, tools, mcp, skills, teach, browser, computer, box, boxproto, routines, policy,
                              plugins, memory, roster, store, sync, tunnel, cloud, auth, authz, secrets, seed, telemetry, buildinfo, httpx
@@ -43,6 +48,13 @@ Append-only shared files: `cmd/*/wire.go`, `seed/manifests/000-index.yaml`, `con
 ## Processes
 
 `hugo-cloud serve --role api|hub|scheduler|worker` (4 deployments), `hugo-web` (static bundle + shim), `hugo-bifrost` and `hugo-otel-collector` (upstream image + `hugo-healthshim`), `hugo-fakes` (non-prod), `hugod` (devices, companions), `hugo-boxd` (companions), `hugo` (CLI). Ports and routes: INFRA.md. Versions: VERSIONING.md (every process serves `/healthz` with `X-Hugo-Version`).
+
+## Module, repository and Makefile spine
+
+- **GitHub repository:** `smlsr/HuGo` (`.github/CODEOWNERS` assigns `@smlsr` per top-level folder and marks `/HUGO/**` read-only; D-001).
+- **Go module:** `github.com/hugo-ai/hugo` in root `go.mod` with `go 1.26.0` and `toolchain go1.26.12`; `go.work` is not used (D-001, D-002).
+- **JS/TS workspace:** `pnpm-workspace.yaml` (`apps/web`, `apps/extension`, `packages/*`) with `turbo.json` tasks `build`, `test`, `lint`.
+- **Makefile spine:** root `Makefile` contains only `include make/*/*.mk`. `make/core/core.mk` configures `GOPRIVATE` (including `github.com/ttec-digital-humanify/*`), Go `>= 1.26.12` checking (`make/core/check-go.sh`), `help`, `fmt`, `lint`, and guarded bootstrap targets `test`, `gen`, and `ci-local` that yield automatically when their area `.mk` files land (D-003).
 
 ## Branch rules
 

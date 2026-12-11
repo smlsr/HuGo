@@ -4,7 +4,7 @@ The goal: push a lot of work without being slowed by CI or deploys. Four rules.
 
 ## 1. Local CI first
 
-- `make ci-local` runs lint, unit and contract checks for the **segments a branch touched** (`scripts/ci/affected.sh` over `scripts/ci/segments.yaml`), in parallel, inside a 10-minute budget. `make ci-fast` is lint + unit. `make ci-local ALL=1` runs everything.
+- `make ci-local` runs lint, unit and contract checks for the **segments a branch touched** (`scripts/ci/affected.sh` over `scripts/ci/segments.yaml`), in parallel, inside a 10-minute budget. `make ci-fast` is lint + unit. `make ci-local ALL=1` runs everything. Before `INF-CI-LOCAL` (`make/ci/ci.mk`) lands, `make/core/core.mk` provides a guarded bootstrap `ci-local` target (`lint`, `test`, `go build ./...`; D-003).
 - A lefthook pre-push hook runs it. Agents run it before opening a PR (rule `08-verify`).
 - Segments: `go-core`, `go-cloud`, `go-bot`, `go-box`, `web`, `extension`, `flutter`, `openapi`, `infra`, `spec`.
 
