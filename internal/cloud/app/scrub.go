@@ -26,23 +26,22 @@ const (
 var (
 	scrubSchemeRe = regexp.MustCompile(`[A-Za-z0-9_+.-]*://`)
 	validSchemeRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://$`)
-	scrubGSMRe    = regexp.MustCompile(`(?i)\bgsm:(?:[ \t]*(?:\\"(?:[^"\\\n]|\\[^"])*(?:\\")?|"(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|\([^)\n]*\)?|<[^>\n]*>?|(?:[^\s"'<>()\\]|\\[^"])+))?`)
 	scrubBearerRe = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=:,-]+`)
-	scrubAssignRe = regexp.MustCompile(`(?i)(\\"|["']|)\b(` + scrubSecretKey + `)(\\"|["']|)(\s*[:=]\s*)("(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|\\"(?:[^"\\\n]|\\[^"])*(?:\\")?|(?:[^\s,;&"}\\]|\\[^"])+)`)
-	scrubFlagRe   = regexp.MustCompile(`(?i)(--` + scrubSecretKey + `)([ \t]+)(\\"(?:[^"\\\n]|\\[^"])*(?:\\")?|"(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|(?:[^\s"'\\]|\\[^"])+)`)
 	// pemContinuationRe matches the lines a multi-line private key block can
 	// hold after its BEGIN line: RFC 1421 armor headers, a blank separator,
 	// Base64 body lines and the END line.
 	pemContinuationRe = regexp.MustCompile(`^(?:[ \t]*|(?:Proc-Type|DEK-Info|Content-Domain|Key-Info|MIC-Info|Originator-[A-Za-z-]+|Recipient-ID-[A-Za-z]+|Issuer-Certificate|CRL): .*|[ \t]*[A-Za-z0-9+/=]+[ \t]*)\r?\n?$`)
-	pemBeginRe        = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
-	pemEndRe          = regexp.MustCompile(`-----END [A-Z0-9 ]*PRIVATE KEY-----`)
-	jwtLikeRe         = regexp.MustCompile(`(?:^|[^A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}|[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`)
-	scrubFSOpRe       = regexp.MustCompile(`\b(open|stat|lstat) (\\"(?:[^"\\\n]|\\[^"])*\\"|"(?:[^"\\\n]|\\.)*"|(?:[^\s:"\\]|\\[^"])+):(?:[^/]|$)`)
-	tokenPrefixRe     = regexp.MustCompile(`(?i)^(?:sk|pk|rk)_(?:live|test)_|^(?:hgs|ghp|gho|ghu|ghs|ghr|xox[abpors])[_-]`)
-	safePathRe        = regexp.MustCompile(`^[A-Za-z0-9._/~-]*[./][A-Za-z0-9._/~-]*$`)
-	safeHostRe        = regexp.MustCompile(`^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:[0-9]+)?$`)
-	safeUserRe        = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
-	safeURLPathRe     = regexp.MustCompile(`^/[A-Za-z0-9._~/-]*$`)
+	// pemQuotedTailRe matches the last Base64 line of a key streamed inside a
+	// quoted string: the body, then the string's closing quote token.
+	pemQuotedTailRe = regexp.MustCompile(`(?s)^([ \t]*)[A-Za-z0-9+/=]+(\\*".*)$`)
+	pemBeginRe      = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
+	pemEndRe        = regexp.MustCompile(`-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	jwtLikeRe       = regexp.MustCompile(`(?:^|[^A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}|[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`)
+	tokenPrefixRe   = regexp.MustCompile(`(?i)^(?:sk|pk|rk)_(?:live|test)_|^(?:hgs|ghp|gho|ghu|ghs|ghr|xox[abpors])[_-]`)
+	safePathRe      = regexp.MustCompile(`^[A-Za-z0-9._/~-]*[./][A-Za-z0-9._/~-]*$`)
+	safeHostRe      = regexp.MustCompile(`^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:[0-9]+)?$`)
+	safeUserRe      = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+	safeURLPathRe   = regexp.MustCompile(`^/[A-Za-z0-9._~/-]*$`)
 )
 
 // ScrubError renders err for stderr without credentials (G-024). The whole
@@ -208,20 +207,49 @@ func walkErrorTree(err error, visit func(error) bool) {
 // starting mid-word; gsm: references, quoted or
 // bracketed or not; PEM private key blocks; bearer and basic credentials;
 // secret-named key=value assignments and "--secret-flag value" arguments; and
-// "open|stat|lstat <value>:" operands that are not plain paths. A JSON
-// object or array is scrubbed structurally instead (scrubJSONDocument).
+// "open|stat|lstat <value>:" operands that are not plain paths. Value extents
+// come from the quote scanner in scrub_scan.go, never from regexes: a value
+// inside a double-quoted string never runs past that string's closing quote.
+// A JSON object or array, the whole text or any one line of it (NDJSON), is
+// scrubbed structurally instead (scrubJSONDocument).
 func ScrubText(s string) string {
 	if out, ok := scrubJSONDocument(s); ok {
 		return out
 	}
 	s = scrubPEMBlocks(s)
+	if !strings.Contains(strings.TrimRight(s, "\n"), "\n") {
+		return scrubFreeText(s)
+	}
+	var b strings.Builder
+	pending := 0
+	for pos := 0; pos < len(s); {
+		end := len(s)
+		if i := strings.IndexByte(s[pos:], '\n'); i >= 0 {
+			end = pos + i + 1
+		}
+		if t := strings.TrimLeft(s[pos:end], " \t"); t != "" && (t[0] == '{' || t[0] == '[') {
+			if out, ok := scrubJSONDocument(s[pos:end]); ok {
+				b.WriteString(scrubFreeText(s[pending:pos]))
+				b.WriteString(out)
+				pending = end
+			}
+		}
+		pos = end
+	}
+	b.WriteString(scrubFreeText(s[pending:]))
+	return b.String()
+}
+
+func scrubFreeText(s string) string {
+	if s == "" {
+		return s
+	}
 	s = scrubURLs(s)
-	s = scrubGSMRe.ReplaceAllString(s, "gsm:"+redacted)
+	s = scrubGSM(s)
 	s = scrubBearerRe.ReplaceAllString(s, "$1 "+redacted)
 	s = scrubAssignments(s)
-	s = scrubFlagRe.ReplaceAllStringFunc(s, scrubFlagValue)
-	s = scrubFSOpRe.ReplaceAllStringFunc(s, scrubFSOperand)
-	return s
+	s = scrubFlags(s)
+	return scrubFSOps(s)
 }
 
 // SafeAddrLabel returns addr only when it is a listen address whose host is
@@ -331,45 +359,12 @@ func looksLikeToken(seg string) bool {
 	return letter && digit
 }
 
-// scrubAssignments redacts the value of every secret-named key=value, and
-// of every key: value whose key or value is quoted (JSON) or whose key starts
-// a line (YAML), keeping the value's quoting (plain, single, double or
-// JSON-escaped \") so structured lines stay well formed. A bare "key: text"
-// mid-line is a Go error label, not an assignment; scanning resumes after its
-// colon so an assignment inside the text is still found.
-func scrubAssignments(s string) string {
-	var b strings.Builder
-	prev := 0
-	for prev < len(s) {
-		loc := scrubAssignRe.FindStringSubmatchIndex(s[prev:])
-		if loc == nil {
-			break
-		}
-		for i := range loc {
-			if loc[i] >= 0 {
-				loc[i] += prev
-			}
-		}
-		keyQuote, sep, val := s[loc[2]:loc[3]], s[loc[8]:loc[9]], s[loc[10]:loc[11]]
-		lineStart := loc[0] == 0 || strings.LastIndexByte(s[:loc[0]], '\n') == len(strings.TrimRight(s[:loc[0]], " \t"))-1
-		if strings.Contains(sep, ":") && keyQuote == "" && !strings.ContainsAny(val[:1], `"'\`) && !lineStart {
-			b.WriteString(s[prev:loc[9]])
-			prev = loc[9]
-			continue
-		}
-		b.WriteString(s[prev:loc[10]])
-		b.WriteString(redactedValue(val))
-		prev = loc[11]
-	}
-	b.WriteString(s[prev:])
-	return b.String()
-}
-
 // scrubPEMBlocks replaces each private key block with a fixed marker. A block
 // runs from BEGIN to its END line. Without an END, a block that began inside
-// a double-quoted string stops before the string's closing quote (or a '}'
-// when the string is never closed), so a JSON record stays well formed;
-// otherwise it runs to the end of the text, keeping a final line break.
+// a double-quoted string stops before that string's closing quote (at the
+// string's escape depth; or a '}' when the string is never closed), so a JSON
+// record stays well formed; otherwise it runs to the end of the text, keeping
+// a final line break.
 func scrubPEMBlocks(s string) string {
 	var b strings.Builder
 	pos := 0
@@ -386,13 +381,15 @@ func scrubPEMBlocks(s string) string {
 			pos = begin + end[1]
 			continue
 		}
-		if insideQuotedString(s[:begin]) {
-			stop := indexUnescapedQuote(s[begin:])
-			if stop < 0 {
-				stop = strings.IndexByte(s[begin:], '}')
+		if d, ok := enclosingString(s, 0, begin); ok {
+			stop := enclosingClose(s, begin, d, len(s))
+			if stop == len(s) {
+				if i := strings.IndexByte(s[begin:], '}'); i >= 0 {
+					stop = begin + i
+				}
 			}
-			if stop >= 0 {
-				pos = begin + stop
+			if stop < len(s) {
+				pos = stop
 				continue
 			}
 		}
@@ -403,118 +400,26 @@ func scrubPEMBlocks(s string) string {
 	}
 }
 
-// insideQuotedString reports whether prefix leaves a double-quoted string
-// open: it holds an odd number of quotes not escaped by an odd run of
-// backslashes.
-func insideQuotedString(prefix string) bool {
-	open := false
-	for i := 0; i < len(prefix); i++ {
-		switch prefix[i] {
-		case '\\':
-			i++
-		case '"':
-			open = !open
-		}
-	}
-	return open
-}
-
-// indexUnescapedQuote returns the index of the first '"' in s not escaped by
-// an odd run of backslashes, or -1.
-func indexUnescapedQuote(s string) int {
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '\\':
-			i++
-		case '"':
-			return i
-		}
-	}
-	return -1
-}
-
 // pemOpensBlock reports whether line leaves a private key block open past its
-// end: its last BEGIN has no later END and is not inside a quoted string
-// (where scrubPEMBlocks already stopped the block at the string's end).
+// end: its last BEGIN has no later END and is either outside any quoted
+// string or inside one that stays open across the line break (a multi-line
+// key streamed inside quotes). A string that closes later on the same line
+// already ended the block in scrubPEMBlocks.
 func pemOpensBlock(line string) bool {
 	begins := pemBeginRe.FindAllStringIndex(line, -1)
 	if begins == nil {
 		return false
 	}
-	last := begins[len(begins)-1][0]
-	if ends := pemEndRe.FindAllStringIndex(line, -1); ends != nil && ends[len(ends)-1][0] > last {
+	last := begins[len(begins)-1]
+	if ends := pemEndRe.FindAllStringIndex(line, -1); ends != nil && ends[len(ends)-1][0] > last[0] {
 		return false
 	}
-	return !insideQuotedString(line[:last])
-}
-
-// flagNonValues are the words usage and hint text puts after a flag name
-// (pflag type placeholders and prose connectors); they are not values.
-var flagNonValues = map[string]bool{
-	"string": true, "strings": true, "stringArray": true, "int": true, "bool": true, "duration": true,
-	"or": true, "and": true, "is": true, "to": true, "flag": true, "value": true, "not": true, "with": true,
-}
-
-// scrubFlagValue redacts the value after a secret-named "--flag value",
-// leaving a following flag, a <placeholder> or [option], and the words in
-// flagNonValues alone.
-func scrubFlagValue(m string) string {
-	sub := scrubFlagRe.FindStringSubmatch(m)
-	val := sub[3]
-	if strings.ContainsAny(val[:1], "-<[(") || flagNonValues[strings.TrimRight(val, ".,;:)]")] {
-		return m
+	d, ok := enclosingString(line, 0, last[0])
+	if !ok {
+		return true
 	}
-	return sub[1] + sub[2] + redactedValue(val)
-}
-
-func redactedValue(val string) string {
-	for _, q := range []string{`\"`, `"`, `'`} {
-		if strings.HasPrefix(val, q) {
-			if quotedValueClosed(val, q) {
-				return q + redacted + q
-			}
-			return q + redacted
-		}
-	}
-	return redacted
-}
-
-// quotedValueClosed reports whether val, opened by q, ends with an unescaped
-// closing q.
-func quotedValueClosed(val, q string) bool {
-	for i := len(q); i < len(val); i++ {
-		if val[i] == '\\' && i+1 < len(val) {
-			if q == `\"` && val[i+1] == '"' {
-				return i+2 == len(val)
-			}
-			i++
-			continue
-		}
-		if q != `\"` && val[i] == q[0] {
-			return i+1 == len(val)
-		}
-	}
-	return false
-}
-
-func scrubFSOperand(m string) string {
-	sub := scrubFSOpRe.FindStringSubmatch(m)
-	operand, quote := sub[2], ""
-	for _, q := range []string{`\"`, `"`} {
-		if strings.HasPrefix(operand, q) {
-			quote = q
-			operand = strings.TrimSuffix(strings.TrimPrefix(operand, q), q)
-			break
-		}
-	}
-	if isSafePath(operand) {
-		return m
-	}
-	tail := m[len(sub[1])+1+len(sub[2]):]
-	if quote != "" {
-		return sub[1] + " " + quote + redactedMarker + quote + tail
-	}
-	return sub[1] + " " + redactedMarker + tail
+	lineEnd := len(strings.TrimRight(line, "\r\n"))
+	return enclosingClose(line, last[1], d, lineEnd) >= lineEnd
 }
 
 const (
@@ -531,7 +436,9 @@ const (
 // scrubURLs scrubs every URL in free text. A URL token runs from "scheme://"
 // to whitespace, '"', '<', '>', '`', a JSON escape ('\\' before '"', '\\',
 // 'n', 'r' or 't', kept outside the token so an escaped \" stays intact), or a
-// closing "'" when the URL was opened by one. A stop that falls inside the
+// closing "'" when the URL was opened by one. A URL inside a double-quoted
+// string never runs past that string's closing quote, wherever in the string
+// it starts (enclosingString). A stop that falls inside the
 // authority before a later '@' is taken as part of an unescaped password, so
 // the token runs on past that '@'. ',', ';', ')', ']' and '}' do not stop it:
 // they are legal in userinfo, host lists, paths and queries, so stopping
@@ -556,7 +463,12 @@ func scrubURLs(s string) string {
 		if start > 0 {
 			opener = s[start-1]
 		}
-		end := urlTokenEnd(s, schemeEnd, opener)
+		limit := len(s)
+		lineStart := strings.LastIndexByte(s[:start], '\n') + 1
+		if d, ok := enclosingString(s, lineStart, start); ok {
+			limit = enclosingClose(s, schemeEnd, d, len(s))
+		}
+		end := urlTokenEnd(s[:limit], schemeEnd, opener)
 		inner, trail := peelURLSuffix(s[schemeEnd:end])
 		atBoundary := start == 0 || strings.IndexByte(scrubSpace+scrubURLOpeners, opener) >= 0
 		if atBoundary && validSchemeRe.MatchString(s[start:schemeEnd]) {
@@ -735,8 +647,11 @@ func (s *ScrubWriter) Write(p []byte) (int, error) {
 
 // scrubLine scrubs one line. After a line that leaves a private key block
 // open, lines shaped like the block's armor headers, separator or Base64
-// body are dropped up to and including its END line; any other line (a new
-// JSON record or log message) ends the block and is scrubbed as usual.
+// body are dropped up to and including its END line. A Base64 line ending in
+// a closing quote (the last line of a key streamed inside a quoted string)
+// ends the block: its body is dropped and the quote and what follows are
+// kept. Any other line (a new JSON record or log message) ends the block and
+// is scrubbed as usual.
 func (s *ScrubWriter) scrubLine(line string) string {
 	if s.inPEM {
 		if loc := pemEndRe.FindStringIndex(line); loc != nil {
@@ -749,6 +664,9 @@ func (s *ScrubWriter) scrubLine(line string) string {
 			return ""
 		} else {
 			s.inPEM = false
+			if m := pemQuotedTailRe.FindStringSubmatch(line); m != nil {
+				line = m[1] + m[2]
+			}
 		}
 	}
 	s.inPEM = pemOpensBlock(line)

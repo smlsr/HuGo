@@ -141,7 +141,7 @@ func TestBugbotV12PEMStreamingAndTokenPaths(t *testing.T) {
 }
 
 func TestBugbotV12EncodedProbePathsAndEnvNames(t *testing.T) {
-	application, err := New(context.Background(), Config{Role: RoleHub, Env: "test"})
+	application, err := New(context.Background(), Config{Role: RoleHub, Env: "test"}, WithTelemetry(testTelemetry(t, "hugo-cloud-hub", nil)))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -332,6 +332,7 @@ func newMigrateCommand(stdout, stderr io.Writer, lookupEnv func(string) (string,
 	}
 	cmd.SetOut(stdout)
 	cmd.SetErr(stderr)
+	cmd.SetHelpFunc(func(*cobra.Command, []string) { printMigrateUsage(stdout) })
 	return cmd
 }
 
@@ -378,6 +379,9 @@ func newSeedCommand(stdout, stderr io.Writer, lookupEnv func(string) (string, bo
 				seedEnv, seedEnvFile := flags.env, strings.TrimSpace(flags.envFile)
 				if flags.envSet && !app.PlainEnvName(seedEnv) {
 					return errors.New("seed: invalid --env value (letters, digits, '_' and '-' only)")
+				}
+				if callerEnv, _ := lookupEnv("HUGO_ENV"); !flags.envSet && strings.TrimSpace(callerEnv) != "" && !app.PlainEnvName(strings.TrimSpace(callerEnv)) {
+					return errSeedInvalidHugoEnv
 				}
 				if err := precheckSeedPaths(flags, seedEnv, lookupEnv); err != nil {
 					return err
@@ -454,6 +458,10 @@ var errSeedPathIsDir = errors.New("is a directory")
 // errSeedPositionalArgs routes positional arguments to internal/seed, which
 // rejects them with a usage error, before any path check or guard.
 var errSeedPositionalArgs = errors.New("unexpected positional arguments")
+
+// errSeedInvalidHugoEnv refuses a caller or dotenv HUGO_ENV that is not a
+// plain name before seed's guard would echo it.
+var errSeedInvalidHugoEnv = errors.New("seed: invalid HUGO_ENV value (letters, digits, '_' and '-' only)")
 
 // seedFlags is internal/seed's flag set as parsed by pflag. Values are kept
 // as given; *Set records whether a flag appeared at all, even with an empty
@@ -599,6 +607,9 @@ func guardSeedDotenvEnv(flags seedFlags, seedEnv, seedEnvFile string, lookupEnv 
 		switch {
 		case err == nil:
 			fileEnv := strings.TrimSpace(vals["HUGO_ENV"])
+			if fileEnv != "" && !app.PlainEnvName(fileEnv) {
+				return errSeedInvalidHugoEnv
+			}
 			envs = append(envs, fileEnv)
 			seedDemo, _ := seedDemoLookup(lookupEnv)("SEED_DEMO")
 			if err := seed.CheckEnvironmentGuard(fileEnv, seedDemo); err != nil && fileEnv != "" {

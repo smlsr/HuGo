@@ -195,13 +195,17 @@ func resolveMigrateDSN(
 	}
 	envFile := resolveEnvFile(opts.envFile, opts.envName, lookupEnv)
 	// migrate.ResolveDSN reports dotenv errors raw, so the file is read here
-	// first and its errors are the fixed text of app.ReadDotenvFile.
+	// first and its errors are the fixed text of app.ReadDotenvFile. An
+	// implicit config/<env>.env may be missing: the DSN can still come from
+	// the caller, Secret Manager or an injected secret store, so only a
+	// failed resolution reports the missing file.
+	var dotenvErr error
 	if strings.TrimSpace(opts.dsn) == "" && envFile != "" {
-		if _, err := app.ReadDotenvFile(envFile); err != nil {
+		if _, dotenvErr = app.ReadDotenvFile(envFile); dotenvErr != nil {
 			hugoEnvFile, _ := lookupEnv("HUGO_ENV_FILE")
 			explicit := strings.TrimSpace(opts.envFile) != "" || strings.TrimSpace(hugoEnvFile) != ""
-			if explicit || !errors.Is(err, fs.ErrNotExist) || !callerSuppliesDSN(dialect, lookupEnv) {
-				return "", err
+			if explicit || !errors.Is(dotenvErr, fs.ErrNotExist) {
+				return "", dotenvErr
 			}
 		}
 	}
@@ -213,24 +217,10 @@ func resolveMigrateDSN(
 	if gsmErr := dbLookup.Err(); gsmErr != nil {
 		return "", gsmErr
 	}
+	if err != nil && dotenvErr != nil && errors.Is(err, fs.ErrNotExist) {
+		return "", dotenvErr
+	}
 	return dsn, err
-}
-
-// callerSuppliesDSN mirrors when migrate.ResolveDSN tolerates a missing
-// config/<env>.env: the caller sets DATABASE_URL, or POSTGRES_* for postgres.
-func callerSuppliesDSN(dialect migrate.Dialect, lookupEnv func(string) (string, bool)) bool {
-	if v, ok := lookupEnv("DATABASE_URL"); ok && strings.TrimSpace(v) != "" {
-		return true
-	}
-	if dialect != migrate.DialectPostgres {
-		return false
-	}
-	for _, k := range []string{"POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB", "POSTGRES_SSLMODE"} {
-		if v, ok := lookupEnv(k); ok && strings.TrimSpace(v) != "" {
-			return true
-		}
-	}
-	return false
 }
 
 func parseMigrateArgs(args []string) (string, migrateOptions, bool, error) {

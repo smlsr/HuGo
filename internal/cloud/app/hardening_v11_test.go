@@ -250,7 +250,7 @@ func redisTLSServerWithoutIPSAN(t *testing.T) (caPEM, addr string) {
 }
 
 func TestBugbotV11MethodNotAllowedAllowAndNotFound(t *testing.T) {
-	application, err := New(context.Background(), Config{Role: RoleHub, Env: "test"})
+	application, err := New(context.Background(), Config{Role: RoleHub, Env: "test"}, WithTelemetry(testTelemetry(t, "hugo-cloud-hub", nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
