@@ -1,0 +1,672 @@
+# Reusable workflow for executing one HUGO CI segment (or shard) from scripts/ci/segments.yaml.
+# Restores caches, runs lint / unit (sharded for Go 8x and web 4x) / contract, and uploads JUnit XML.
+name: _segment
+
+on:
+  workflow_call:
+    inputs:
+      segment:
+        description: "Segment name from scripts/ci/segments.yaml"
+        required: true
+        type: string
+      kind:
+        description: "Segment kind (go, node, flutter, contract, infra, spec)"
+        required: true
+        type: string
+      shard:
+        description: "1-indexed shard number"
+        required: false
+        default: 1
+        type: number
+      total_shards:
+        description: "Total shard count for this segment"
+        required: false
+        default: 1
+        type: number
+      base_ref:
+        description: "Base git ref for diffs and spec/openapi gates"
+        required: true
+        type: string
+      version:
+        description: "5-part version computed once in fast.yml version job"
+        required: true
+        type: string
+      base_version:
+        description: "Base 3-part version"
+        required: true
+        type: string
+      build_number:
+        description: "Build number"
+        required: true
+        type: string
+      commit_hash:
+        description: "Full 40-char commit SHA"
+        required: true
+        type: string
+      build_date:
+        description: "UTC RFC 3339 build date"
+        required: true
+        type: string
+      pr_body:
+        description: "Pull request body (for Spec-Impact trailer checks on spec segment)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  run:
+    name: ${{ inputs.segment }}${{ inputs.total_shards > 1 && format(' ({0}/{1})', inputs.shard, inputs.total_shards) || '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    env:
+      VERSION: ${{ inputs.version }}
+      BASE_VERSION: ${{ inputs.base_version }}
+      BUILD_NUMBER: ${{ inputs.build_number }}
+      COMMIT_HASH: ${{ inputs.commit_hash }}
+      BUILD_DATE: ${{ inputs.build_date }}
+      HUGO_CI_BASE_REF: ${{ inputs.base_ref }}
+      SEGMENT: ${{ inputs.segment }}
+      SEGMENT_KIND: ${{ inputs.kind }}
+      SHARD_INDEX: ${{ inputs.shard }}
+      SHARD_TOTAL: ${{ inputs.total_shards }}
+      PR_BODY: ${{ inputs.pr_body }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go 1.26.12
+        if: inputs.kind == 'go' || inputs.kind == 'contract' || inputs.kind == 'infra'
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.12"
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Set up pnpm
+        if: inputs.kind == 'node'
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Set up Node.js 22
+        if: inputs.kind == 'node' || inputs.kind == 'contract' || inputs.kind == 'infra' || inputs.segment == 'go-core'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: ${{ inputs.kind == 'node' && 'pnpm' || '' }}
+
+      - name: Set up Flutter and Dart SDK
+        if: inputs.kind == 'flutter' || inputs.kind == 'contract' || inputs.segment == 'go-core'
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Restore OpenAPI codegen tools cache
+        if: inputs.kind == 'contract' || inputs.segment == 'go-core'
+        id: openapi-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/hugo-openapi-bin
+            ~/.local/hugo-openapi-npm
+          key: openapi-tools-${{ runner.os }}-v2-oapi2.9.0-oas1.43.0-red2.90.0-ts7.13.0-gen7.28.0
+
+      - name: Install OpenAPI codegen tools
+        if: (inputs.kind == 'contract' || inputs.segment == 'go-core') && steps.openapi-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/hugo-openapi-bin" "$HOME/.local/hugo-openapi-npm"
+          GOBIN="$HOME/.local/hugo-openapi-bin" go install github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.9.0
+          GOBIN="$HOME/.local/hugo-openapi-bin" go install github.com/oasdiff/oasdiff@v1.43.0
+          npm install --prefix "$HOME/.local/hugo-openapi-npm" --no-audit --no-fund \
+            @redocly/cli@2.90.0 \
+            openapi-typescript@7.13.0 \
+            @openapitools/openapi-generator-cli@2.44.1
+          (cd "$HOME/.local/hugo-openapi-npm" && ./node_modules/.bin/openapi-generator-cli version-manager set 7.28.0)
+          cat > "$HOME/.local/hugo-openapi-bin/openapi-generator-cli" <<'SHIMEOF'
+          #!/usr/bin/env bash
+          exec "$HOME/.local/hugo-openapi-npm/node_modules/.bin/openapi-generator-cli" \
+            --openapitools "$HOME/.local/hugo-openapi-npm/openapitools.json" "$@"
+          SHIMEOF
+          chmod +x "$HOME/.local/hugo-openapi-bin/openapi-generator-cli"
+
+      - name: Add OpenAPI tools to PATH
+        if: inputs.kind == 'contract' || inputs.segment == 'go-core'
+        run: |
+          printf '%s\n%s\n' "$HOME/.local/hugo-openapi-bin" "$HOME/.local/hugo-openapi-npm/node_modules/.bin" >> "$GITHUB_PATH"
+
+      - name: Set up Terraform
+        if: inputs.kind == 'infra'
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Set up TFLint
+        if: inputs.kind == 'infra'
+        uses: terraform-linters/setup-tflint@v4
+
+      - name: Set up Helm
+        if: inputs.kind == 'infra'
+        uses: azure/setup-helm@v4
+
+      - name: Set up kubeconform
+        if: inputs.kind == 'infra'
+        run: |
+          set -euo pipefail
+          if ! command -v kubeconform >/dev/null 2>&1; then
+            mkdir -p "$HOME/.local/bin"
+            GOBIN="$HOME/.local/bin" go install github.com/yannh/kubeconform/cmd/kubeconform@v0.6.7
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Resolve segment commands from segments.yaml
+        id: cmds
+        run: |
+          set -euo pipefail
+          python3 - "$SEGMENT" "$GITHUB_OUTPUT" <<'PYEOF'
+          import os, re, sys
+
+          seg_name, out_path = sys.argv[1], sys.argv[2]
+          cfg_path = "scripts/ci/segments.yaml"
+
+          def parse_yaml_fallback(path):
+              segs = {}
+              cur_seg = None
+              in_segs = False
+              in_cmds = False
+              with open(path, "r", encoding="utf-8") as fh:
+                  for raw in fh:
+                      line = raw.rstrip("\r\n")
+                      stripped = line.strip()
+                      if not stripped or stripped.startswith("#"):
+                          continue
+                      indent = len(line) - len(line.lstrip(" "))
+                      if indent == 0:
+                          in_segs = stripped.startswith("segments:")
+                          cur_seg = None
+                          in_cmds = False
+                          continue
+                      if not in_segs:
+                          continue
+                      if indent == 2 and stripped.endswith(":"):
+                          cur_seg = stripped[:-1].strip()
+                          segs[cur_seg] = {"commands": {}}
+                          in_cmds = False
+                      elif indent == 4 and cur_seg:
+                          if stripped.startswith("commands:"):
+                              in_cmds = True
+                          else:
+                              in_cmds = False
+                      elif indent == 6 and cur_seg and in_cmds and ":" in stripped:
+                          k, v = stripped.split(":", 1)
+                          val = v.strip().strip('"').strip("'")
+                          segs[cur_seg]["commands"][k.strip()] = val
+              return {"segments": segs}
+
+          try:
+              import yaml  # type: ignore
+              cfg = yaml.safe_load(open(cfg_path, encoding="utf-8"))
+          except ModuleNotFoundError:
+              cfg = parse_yaml_fallback(cfg_path)
+
+          seg = (cfg.get("segments") or {}).get(seg_name)
+          if not seg:
+              raise SystemExit(f"segment {seg_name!r} not found in {cfg_path}")
+          cmds = seg.get("commands") or {}
+          with open(out_path, "a", encoding="utf-8") as out:
+              for ph in ("lint", "unit", "contract"):
+                  val = str(cmds.get(ph, "")).strip()
+                  if not val:
+                      raise SystemExit(f"segment {seg_name!r} missing commands.{ph}")
+                  out.write(f"{ph}<<__HUGO_EOF__\n{val}\n__HUGO_EOF__\n")
+          PYEOF
+
+      - name: Run segment checks and emit JUnit XML
+        env:
+          CMD_LINT: ${{ steps.cmds.outputs.lint }}
+          CMD_UNIT: ${{ steps.cmds.outputs.unit }}
+          CMD_CONTRACT: ${{ steps.cmds.outputs.contract }}
+        run: |
+          set -euo pipefail
+          mkdir -p test-results
+          JUNIT_FILE="test-results/${SEGMENT}-shard-${SHARD_INDEX}.xml"
+
+          write_empty_junit() {
+            local suite="$1"
+            cat > "$JUNIT_FILE" <<XMLEOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <testsuites tests="0" failures="0" errors="0" time="0">
+            <testsuite name="${suite}" tests="0" failures="0" errors="0" time="0"/>
+          </testsuites>
+          XMLEOF
+          }
+
+          run_phase_recorded() {
+            local phase_name="$1"
+            local cmd="$2"
+            local log_file="test-results/.${SEGMENT}-${phase_name}.log"
+            local t0 t1 elapsed rc=0
+            t0="$(date +%s)"
+            printf '=== [%s:%s] %s ===\n' "$SEGMENT" "$phase_name" "$cmd"
+            # Redirect directly to a regular file (never `| tee`) so background child processes in tests
+            # that inherit stdout/stderr FDs cannot hold a pipe open after the command exits.
+            bash -o pipefail -c "$cmd" > "$log_file" 2>&1 || rc=$?
+            cat "$log_file"
+            t1="$(date +%s)"
+            elapsed=$((t1 - t0))
+            printf '%s\t%s\t%s\t%s\n' "$phase_name" "$rc" "$elapsed" "$log_file" >> "test-results/.phases.tsv"
+            return "$rc"
+          }
+
+          merge_phase_junit() {
+            python3 - "$SEGMENT" "$SHARD_INDEX" "$JUNIT_FILE" "test-results/.phases.tsv" <<'PYEOF'
+          import os, re, sys, xml.etree.ElementTree as ET
+
+          ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+          XML_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x84\x86-\x9f\ud800-\udfff\ufffe\uffff]")
+
+          def sanitize_xml(text):
+              if text is None:
+                  return ""
+              return XML_ILLEGAL_RE.sub("", ANSI_CSI_RE.sub("", str(text)))
+
+          seg, shard, out_xml, tsv = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+          rows = []
+          if os.path.isfile(tsv):
+              with open(tsv, "r", encoding="utf-8") as fh:
+                  for line in fh:
+                      parts = line.rstrip("\n").split("\t")
+                      if len(parts) == 4:
+                          rows.append(parts)
+
+          if not rows:
+              sys.exit(0)
+
+          failures = sum(1 for r in rows if r[1] != "0")
+          total_time = sum(int(r[2]) for r in rows)
+
+          def build_phase_suite(name):
+              suite = ET.Element("testsuite", name=sanitize_xml(name), tests=str(len(rows)), failures=str(failures), errors="0", time=str(total_time))
+              for phase, rc, elapsed, log_file in rows:
+                  tc = ET.SubElement(suite, "testcase", classname=sanitize_xml(seg), name=sanitize_xml(phase), time=sanitize_xml(elapsed))
+                  if rc != "0":
+                      fail = ET.SubElement(tc, "failure", message=sanitize_xml(f"phase {phase} exited {rc}"))
+                      if os.path.isfile(log_file):
+                          raw = open(log_file, encoding="utf-8", errors="replace").read()[-8000:]
+                          fail.text = sanitize_xml(raw)
+              return suite
+
+          if os.path.isfile(out_xml):
+              try:
+                  raw_xml = sanitize_xml(open(out_xml, encoding="utf-8", errors="replace").read())
+                  root = ET.fromstring(raw_xml)
+              except ET.ParseError as exc:
+                  sys.stderr.write(f"::warning::Existing JUnit XML {out_xml} could not be parsed ({exc}); writing phase results only\n")
+                  root = ET.Element("testsuites")
+              if root.tag == "testsuite":
+                  wrapped = ET.Element("testsuites")
+                  wrapped.append(root)
+                  root = wrapped
+              elif root.tag != "testsuites":
+                  root = ET.Element("testsuites")
+              root.append(build_phase_suite(f"{seg}-shard-{shard}-phases"))
+              all_suites = root.findall("testsuite")
+              root.set("tests", str(sum(int(float(s.get("tests", "0") or 0)) for s in all_suites)))
+              root.set("failures", str(sum(int(float(s.get("failures", "0") or 0)) for s in all_suites)))
+              root.set("errors", str(sum(int(float(s.get("errors", "0") or 0)) for s in all_suites)))
+              root.set("time", f"{sum(float(s.get('time', '0') or 0) for s in all_suites):.3f}")
+              ET.ElementTree(root).write(out_xml, encoding="utf-8", xml_declaration=True)
+          else:
+              suites = ET.Element("testsuites", tests=str(len(rows)), failures=str(failures), errors="0", time=str(total_time))
+              suites.append(build_phase_suite(f"{seg}-shard-{shard}"))
+              ET.ElementTree(suites).write(out_xml, encoding="utf-8", xml_declaration=True)
+          PYEOF
+          }
+
+          # Export CI_BASE and BASE_REF only for diff-aware segments (spec, openapi), never leaking
+          # into go-core or infra unit/contract tests that create isolated single-commit temp git repos.
+          if [ "$SEGMENT" = "spec" ] || [ "$SEGMENT" = "openapi" ]; then
+            export CI_BASE="$HUGO_CI_BASE_REF"
+            export BASE_REF="$HUGO_CI_BASE_REF"
+          fi
+
+          # 1. Lint phase runs on shard 1 only.
+          overall_rc=0
+          if [ "$SHARD_INDEX" -eq 1 ]; then
+            run_phase_recorded "lint" "$CMD_LINT" || overall_rc=$?
+          fi
+
+          # 2. Unit phase (sharded for Go 8x and web 4x; direct for single-shard segments).
+          if [ "$overall_rc" -eq 0 ]; then
+            if [ "$SEGMENT_KIND" = "go" ] && [ "$SHARD_TOTAL" -gt 1 ]; then
+              # Extract Go directory arguments from segments.yaml commands.unit.
+              go_dirs_raw="${CMD_UNIT#*scripts/ci/go-segment.sh unit }"
+              read -r -a go_dirs <<< "$go_dirs_raw"
+              shard_pkgs_raw="$(bash scripts/ci/shard.sh go "${SHARD_INDEX}/${SHARD_TOTAL}" "${go_dirs[@]}")"
+              shard_pkgs=()
+              while IFS= read -r pkg; do
+                [ -n "$pkg" ] && shard_pkgs+=("$pkg")
+              done <<< "$shard_pkgs_raw"
+
+              if [ "${#shard_pkgs[@]}" -eq 0 ]; then
+                printf '[%s:unit shard %s/%s] 0 packages assigned to this shard; skipping\n' "$SEGMENT" "$SHARD_INDEX" "$SHARD_TOTAL"
+                write_empty_junit "${SEGMENT}-shard-${SHARD_INDEX}"
+              else
+                printf '=== [%s:unit shard %s/%s] go test -json (%d packages) ===\n' "$SEGMENT" "$SHARD_INDEX" "$SHARD_TOTAL" "${#shard_pkgs[@]}"
+                go_json_log="test-results/.${SEGMENT}-shard-${SHARD_INDEX}.jsonl"
+                unit_rc=0
+                go test -json "${shard_pkgs[@]}" > "$go_json_log" || unit_rc=$?
+                python3 - "$SEGMENT" "$SHARD_INDEX" "$go_json_log" "$JUNIT_FILE" <<'PYEOF'
+          import json, re, sys, xml.etree.ElementTree as ET
+
+          ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+          XML_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x84\x86-\x9f\ud800-\udfff\ufffe\uffff]")
+
+          def sanitize_xml(text):
+              if text is None:
+                  return ""
+              return XML_ILLEGAL_RE.sub("", ANSI_CSI_RE.sub("", str(text)))
+
+          seg, shard, jsonl_path, out_xml = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+          cases = {}
+          order = []
+          with open(jsonl_path, "r", encoding="utf-8", errors="replace") as fh:
+              for line in fh:
+                  line = line.strip()
+                  if not line or not line.startswith("{"):
+                      if line:
+                          print(line)
+                      continue
+                  try:
+                      ev = json.loads(line)
+                  except json.JSONDecodeError:
+                      print(line)
+                      continue
+                  action = ev.get("Action", "")
+                  pkg = ev.get("Package", seg)
+                  test = ev.get("Test", "")
+                  out = ev.get("Output", "")
+                  if out:
+                      sys.stdout.write(out)
+                  key = (pkg, test or "(package)")
+                  if test or action in ("fail", "pass", "skip"):
+                      if key not in cases:
+                          cases[key] = {"pkg": pkg, "name": test or "(package)", "status": "pass", "elapsed": 0.0, "out": []}
+                          order.append(key)
+                      if out:
+                          cases[key]["out"].append(out)
+                      if action in ("pass", "fail", "skip"):
+                          cases[key]["status"] = action
+                          if "Elapsed" in ev:
+                              cases[key]["elapsed"] = float(ev["Elapsed"])
+
+          # Drop package-level summary rows when individual tests were recorded for that package.
+          pkgs_with_tests = {k[0] for k in order if k[1] != "(package)"}
+          filtered = [cases[k] for k in order if not (k[1] == "(package)" and k[0] in pkgs_with_tests)]
+
+          failures = sum(1 for c in filtered if c["status"] == "fail")
+          skipped = sum(1 for c in filtered if c["status"] == "skip")
+          total_time = sum(c["elapsed"] for c in filtered)
+          suites = ET.Element("testsuites", tests=str(len(filtered)), failures=str(failures), skipped=str(skipped), errors="0", time=f"{total_time:.3f}")
+          suite = ET.SubElement(suites, "testsuite", name=sanitize_xml(f"{seg}-shard-{shard}"), tests=str(len(filtered)), failures=str(failures), skipped=str(skipped), errors="0", time=f"{total_time:.3f}")
+          for c in filtered:
+              tc = ET.SubElement(suite, "testcase", classname=sanitize_xml(c["pkg"]), name=sanitize_xml(c["name"]), time=f"{c['elapsed']:.3f}")
+              if c["status"] == "fail":
+                  f_el = ET.SubElement(tc, "failure", message=sanitize_xml(f"{c['pkg']}.{c['name']} failed"))
+                  f_el.text = sanitize_xml("".join(c["out"])[-8000:])
+              elif c["status"] == "skip":
+                  ET.SubElement(tc, "skipped")
+          ET.ElementTree(suites).write(out_xml, encoding="utf-8", xml_declaration=True)
+          PYEOF
+                if [ "$unit_rc" -ne 0 ]; then
+                  overall_rc="$unit_rc"
+                fi
+              fi
+            elif [ "$SEGMENT" = "web" ] && [ "$SHARD_TOTAL" -gt 1 ]; then
+              if [ -f pnpm-workspace.yaml ] && [ ! -f node_modules/.modules.yaml ]; then
+                pnpm install --frozen-lockfile
+              fi
+              shard_files_raw="$(bash scripts/ci/shard.sh vitest "${SHARD_INDEX}/${SHARD_TOTAL}" --relative apps/web)"
+              shard_files=()
+              while IFS= read -r tf; do
+                [ -n "$tf" ] && shard_files+=("$tf")
+              done <<< "$shard_files_raw"
+
+              if [ "${#shard_files[@]}" -eq 0 ]; then
+                printf '[web:unit shard %s/%s] 0 vitest files assigned to this shard; skipping\n' "$SHARD_INDEX" "$SHARD_TOTAL"
+                write_empty_junit "${SEGMENT}-shard-${SHARD_INDEX}"
+              else
+                printf '=== [web:unit shard %s/%s] vitest (%d files) ===\n' "$SHARD_INDEX" "$SHARD_TOTAL" "${#shard_files[@]}"
+                pnpm --dir apps/web exec vitest run \
+                  --reporter=default \
+                  --reporter=junit \
+                  --outputFile="../../${JUNIT_FILE}" \
+                  "${shard_files[@]}" || overall_rc=$?
+              fi
+              if [ "$overall_rc" -eq 0 ] && [ "$SHARD_INDEX" -eq 1 ]; then
+                for shared_dir in packages/tokens packages/api-client-ts; do
+                  if [ -f "${shared_dir}/package.json" ]; then
+                    phase_slug="shared-${shared_dir//\//-}"
+                    run_phase_recorded "$phase_slug" "pnpm --dir '${shared_dir}' run --if-present test" || overall_rc=$?
+                    if [ "$overall_rc" -ne 0 ]; then
+                      break
+                    fi
+                  fi
+                done
+              fi
+            else
+              run_phase_recorded "unit" "$CMD_UNIT" || overall_rc=$?
+            fi
+          fi
+
+          # 3. Contract phase runs on shard 1 only.
+          if [ "$overall_rc" -eq 0 ] && [ "$SHARD_INDEX" -eq 1 ]; then
+            run_phase_recorded "contract" "$CMD_CONTRACT" || overall_rc=$?
+          fi
+
+          merge_phase_junit
+          if [ ! -f "$JUNIT_FILE" ]; then
+            write_empty_junit "${SEGMENT}-shard-${SHARD_INDEX}"
+          fi
+
+          exit "$overall_rc"
+
+      - name: Enforce spec-sync gate (bootstrap until CON-SPEC-SYNC)
+        if: inputs.segment == 'spec'
+        env:
+          CI_BASE: ${{ inputs.base_ref }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          MERGE_GROUP_HEAD_REF: ${{ github.event.merge_group.head_ref }}
+        run: |
+          set -euo pipefail
+          if [ -f scripts/specsync/check.sh ]; then
+            echo "[spec-sync] delegated to scripts/specsync/check.sh (already executed in spec-segment:unit)"
+            exit 0
+          fi
+
+          python3 - "$CI_BASE" <<'PYEOF'
+          import fnmatch
+          import os
+          import re
+          import subprocess
+          import sys
+
+          base_ref = sys.argv[1]
+          pr_body = os.environ.get("PR_BODY", "")
+
+          def git_out(*args):
+              res = subprocess.run(["git", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+              if res.returncode != 0:
+                  raise SystemExit(f"spec-sync: git {' '.join(args)} failed: {res.stderr.strip()}")
+              return res.stdout
+
+          diff_out = git_out("diff", "--no-renames", "--name-only", f"{base_ref}...HEAD")
+          changed = sorted({line.strip() for line in diff_out.splitlines() if line.strip()})
+          if not changed:
+              print("[spec-sync] no changed files against base ref")
+              sys.exit(0)
+
+          hugo_edits = [p for p in changed if p == "HUGO" or p.startswith("HUGO/")]
+          if hugo_edits:
+              sys.stderr.write("spec-sync FAILED: HUGO/** is read-only and must never be edited:\n")
+              for p in hugo_edits:
+                  sys.stderr.write(f"  - {p}\n")
+              sys.exit(1)
+
+          PATH_DOC_MAP = [
+              (("api/openapi/**", "api/asyncapi/**", "api/oapi-codegen.yaml", "api/gen/**"),
+               ["docs/spec/API.md", "docs/spec/CICD.md", "docs/spec/MONOREPO.md"]),
+              (("internal/auth/**", "internal/authz/**", "config/casbin/**"),
+               ["docs/spec/AUTH-TENANCY.md"]),
+              (("internal/telemetry/**", "deploy/compose/otel/**"),
+               ["docs/spec/OBSERVABILITY.md"]),
+              (("internal/buildinfo/**", "scripts/buildinfo.sh", "tooling/buildinfo.mjs", "VERSION"),
+               ["docs/spec/VERSIONING.md"]),
+              (("internal/mcp/**", "internal/tools/**", "internal/skills/**", "internal/agent/**",
+                "internal/bot/**", "internal/engine/**", "internal/policy/**", "pkg/ports/**"),
+               ["docs/spec/DOMAIN-FLOWS.md", "docs/spec/PORTS.md"]),
+              (("apps/web/**", "apps/hugo_app/**", "apps/extension/**", "packages/**"),
+               ["docs/spec/FRONTEND.md", "docs/spec/SCREENS.md"]),
+              ((".github/**", "scripts/ci/**", "make/ci/**", "lefthook.yml", "releases/**"),
+               ["docs/spec/CICD.md"]),
+              (("deploy/**", "install/**", "scripts/stack/**", "scripts/secrets/**", "config/**"),
+               ["docs/spec/INFRA.md", "docs/spec/INSTALL.md"]),
+              (("seed/**", "fixtures/**"),
+               ["docs/spec/SEED.md", "docs/spec/FIXTURES.md"]),
+              (("tests/**",),
+               ["docs/spec/VERIFICATION.md"]),
+          ]
+
+          API_GLOBS = ("api/openapi/**", "api/asyncapi/**", "api/oapi-codegen.yaml")
+
+          def matches_any(path, globs):
+              for g in globs:
+                  if g.endswith("/**"):
+                      prefix = g[:-3]
+                      if path == prefix or path.startswith(prefix + "/"):
+                          return True
+                  elif fnmatch.fnmatch(path, g):
+                      return True
+              return False
+
+          spec_touched = [p for p in changed if p.startswith("docs/spec/")]
+          code_changed = [p for p in changed if not p.startswith("docs/") and p not in ("RESULT.json", ".gitignore")]
+          api_changed = [p for p in code_changed if matches_any(p, API_GLOBS)]
+
+          if not code_changed or spec_touched:
+              print(f"[spec-sync] OK (code_files={len(code_changed)}, spec_files={len(spec_touched)})")
+              sys.exit(0)
+
+          # Check commit messages, PR body, and (on merge_group/push when PR_BODY is empty) associated PR bodies
+          # for `Spec-Impact: none — <10+ words>`.
+          commit_msgs = git_out("log", "--format=%B", f"{base_ref}..HEAD")
+          extra_pr_bodies = []
+          gh_token = os.environ.get("GH_TOKEN", "")
+          gh_repo = os.environ.get("GITHUB_REPOSITORY", "")
+          if not pr_body and gh_token and gh_repo:
+              event_name = os.environ.get("GITHUB_EVENT_NAME", "")
+              pr_nums = []
+              seen_prs = set()
+              queue_ref_re = re.compile(r"gh-readonly-queue/[^/\s]+/pr-([0-9]+)-")
+              pr_ref_re = re.compile(r"(?:gh-readonly-queue/[^/\s]+/pr-|Merge pull request #|\(#)([0-9]+)")
+
+              for ref_val in (os.environ.get("MERGE_GROUP_HEAD_REF", ""), os.environ.get("GITHUB_REF", "")):
+                  for m in queue_ref_re.finditer(ref_val):
+                      if m.group(1) not in seen_prs:
+                          seen_prs.add(m.group(1))
+                          pr_nums.append(m.group(1))
+
+              if event_name == "merge_group" or pr_nums:
+                  subjects = git_out("log", "--format=%s", f"{base_ref}..HEAD")
+                  for m in pr_ref_re.finditer(subjects):
+                      if m.group(1) not in seen_prs:
+                          seen_prs.add(m.group(1))
+                          pr_nums.append(m.group(1))
+                  for pr_num in pr_nums[:20]:
+                      try:
+                          api_res = subprocess.run(
+                              ["gh", "api", f"repos/{gh_repo}/pulls/{pr_num}", "--jq", r'"\(.title)\n\n\(.body // "")"'],
+                              stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE,
+                              text=True,
+                              timeout=15,
+                          )
+                          if api_res.returncode == 0 and api_res.stdout.strip():
+                              extra_pr_bodies.append(api_res.stdout)
+                      except (OSError, subprocess.TimeoutExpired):
+                          break
+
+              if event_name != "merge_group" or not extra_pr_bodies:
+                  shas = [s.strip() for s in git_out("rev-list", "--max-count=20", f"{base_ref}..HEAD").splitlines() if s.strip()]
+                  for sha in shas:
+                      try:
+                          api_res = subprocess.run(
+                              ["gh", "api", f"repos/{gh_repo}/commits/{sha}/pulls", "--jq", r'.[] | "\(.title)\n\n\(.body // "")"'],
+                              stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE,
+                              text=True,
+                              timeout=15,
+                          )
+                          if api_res.returncode == 0 and api_res.stdout.strip():
+                              extra_pr_bodies.append(api_res.stdout)
+                      except (OSError, subprocess.TimeoutExpired):
+                          break
+          combined_text = "\n".join([commit_msgs, pr_body, *extra_pr_bodies])
+          trailer_re = re.compile(r"^\s*Spec-Impact:\s*none\s*(?:—|--|-)\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
+          valid_trailer = False
+          for m in trailer_re.finditer(combined_text):
+              reason_words = [w for w in re.split(r"\s+", m.group(1).strip()) if w]
+              if len(reason_words) >= 10:
+                  valid_trailer = True
+                  break
+
+          if valid_trailer and not api_changed:
+              print("[spec-sync] OK (valid Spec-Impact: none trailer with 10+ words)")
+              sys.exit(0)
+
+          hints = []
+          seen_docs = set()
+          for path in code_changed:
+              matched = False
+              for globs, docs in PATH_DOC_MAP:
+                  if matches_any(path, globs):
+                      matched = True
+                      for d in docs:
+                          if d not in seen_docs:
+                              seen_docs.add(d)
+                              hints.append((path, d))
+              if not matched:
+                  for d in ("docs/spec/MONOREPO.md", "docs/spec/DOCS-IN-CODE.md"):
+                      if d not in seen_docs:
+                          seen_docs.add(d)
+                          hints.append((path, d))
+
+          sys.stderr.write("spec-sync FAILED: code changed without updating docs/spec/**")
+          if api_changed:
+              sys.stderr.write(" (API changes can never use a Spec-Impact: none trailer)")
+          else:
+              sys.stderr.write(" and no valid `Spec-Impact: none — <10+ word reason>` trailer was found")
+          sys.stderr.write(".\n\nPath-to-doc map hint (update the matching living spec page(s) in this PR):\n")
+          for src_path, doc_path in hints:
+              sys.stderr.write(f"  {src_path} -> {doc_path}\n")
+          sys.exit(1)
+          PYEOF
+
+      - name: Upload JUnit test results
+        if: always() && !env.ACT
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-${{ inputs.segment }}-shard-${{ inputs.shard }}
+          path: test-results/${{ inputs.segment }}-shard-${{ inputs.shard }}.xml
+          retention-days: 14
+          if-no-files-found: warn
