@@ -1,0 +1,1966 @@
+asyncapi: 3.0.0
+info:
+  title: HUGO Event Stream and Sync Log
+  version: v1
+  description: |
+    Single source of truth for every HUGO event type across the bot sync log,
+    the cloud event stream (GET /api/v1/events WebSocket), and generated Go,
+    TypeScript, and Dart clients (docs/spec/EVENTS.md).
+
+    Envelope: {type, account_id, device_id, seq, fence, at, bot_id?, conversation_id?, run_id?, data}.
+    Never in a payload: secrets, tokens, passwords, masked field values, raw page HTML.
+defaultContentType: application/json
+
+channels:
+  events:
+    address: /api/v1/events
+    description: Live WebSocket event stream with cursor replay served by hugo-cloud and hugod.
+    messages:
+      MessageCreated:
+        $ref: '#/components/messages/MessageCreated'
+      RunStarted:
+        $ref: '#/components/messages/RunStarted'
+      RunDelta:
+        $ref: '#/components/messages/RunDelta'
+      RunFinished:
+        $ref: '#/components/messages/RunFinished'
+      RunFailed:
+        $ref: '#/components/messages/RunFailed'
+      RunCancelled:
+        $ref: '#/components/messages/RunCancelled'
+      RunInterrupted:
+        $ref: '#/components/messages/RunInterrupted'
+      ToolStarted:
+        $ref: '#/components/messages/ToolStarted'
+      ToolFinished:
+        $ref: '#/components/messages/ToolFinished'
+      ApprovalRequested:
+        $ref: '#/components/messages/ApprovalRequested'
+      ApprovalAnswered:
+        $ref: '#/components/messages/ApprovalAnswered'
+      QuestionAsked:
+        $ref: '#/components/messages/QuestionAsked'
+      QuestionAnswered:
+        $ref: '#/components/messages/QuestionAnswered'
+      ConfigChanged:
+        $ref: '#/components/messages/ConfigChanged'
+      ConfigConflict:
+        $ref: '#/components/messages/ConfigConflict'
+      RoutineFired:
+        $ref: '#/components/messages/RoutineFired'
+      RoutineRunFinished:
+        $ref: '#/components/messages/RoutineRunFinished'
+      RoutinePaused:
+        $ref: '#/components/messages/RoutinePaused'
+      MemoryChanged:
+        $ref: '#/components/messages/MemoryChanged'
+      SkillSaved:
+        $ref: '#/components/messages/SkillSaved'
+      SkillProposed:
+        $ref: '#/components/messages/SkillProposed'
+      TeachStarted:
+        $ref: '#/components/messages/TeachStarted'
+      TeachStopped:
+        $ref: '#/components/messages/TeachStopped'
+      TeachDrafted:
+        $ref: '#/components/messages/TeachDrafted'
+      McpServerHealth:
+        $ref: '#/components/messages/McpServerHealth'
+      McpReconnectNeeded:
+        $ref: '#/components/messages/McpReconnectNeeded'
+      PluginInstalled:
+        $ref: '#/components/messages/PluginInstalled'
+      PluginRevoked:
+        $ref: '#/components/messages/PluginRevoked'
+      ComputerState:
+        $ref: '#/components/messages/ComputerState'
+      ComputerBrowserRestarted:
+        $ref: '#/components/messages/ComputerBrowserRestarted'
+      SigninRequested:
+        $ref: '#/components/messages/SigninRequested'
+      SigninFinished:
+        $ref: '#/components/messages/SigninFinished'
+      BotPresence:
+        $ref: '#/components/messages/BotPresence'
+      DeviceRevoked:
+        $ref: '#/components/messages/DeviceRevoked'
+      SessionRevoked:
+        $ref: '#/components/messages/SessionRevoked'
+      LeaseGranted:
+        $ref: '#/components/messages/LeaseGranted'
+      BotActivate:
+        $ref: '#/components/messages/BotActivate'
+      AuditAppended:
+        $ref: '#/components/messages/AuditAppended'
+      UsageRecorded:
+        $ref: '#/components/messages/UsageRecorded'
+      FleetDrift:
+        $ref: '#/components/messages/FleetDrift'
+
+operations:
+  receiveEvents:
+    action: receive
+    channel:
+      $ref: '#/channels/events'
+    summary: Subscribe to HUGO events over the event stream or sync log.
+
+components:
+  schemas:
+    EventEnvelope:
+      type: object
+      description: Canonical envelope shared by the sync log and WebSocket event stream.
+      required:
+        - type
+        - account_id
+        - device_id
+        - seq
+        - fence
+        - at
+        - data
+      properties:
+        type:
+          type: string
+          description: Registered event type discriminator (e.g. message.created).
+        account_id:
+          type: string
+          description: Owning account ULID.
+        device_id:
+          type: string
+          description: Publishing device or cloud service ULID.
+        seq:
+          type: integer
+          format: int64
+          description: Monotonic per-device sequence number.
+        fence:
+          type: integer
+          format: int64
+          description: Bot lease fence epoch at emission time.
+        at:
+          type: string
+          format: date-time
+          description: RFC 3339 UTC timestamp when the event was recorded.
+        bot_id:
+          type: string
+          description: Optional bot ULID scoped to this event.
+        conversation_id:
+          type: string
+          description: Optional conversation ULID scoped to this event.
+        run_id:
+          type: string
+          description: Optional run ULID scoped to this event.
+        data:
+          type: object
+          description: Event-specific typed payload.
+
+    EventMessageBlock:
+      type: object
+      description: Non-secret structured content block inside a finalized message.
+      required:
+        - kind
+      properties:
+        kind:
+          type: string
+          enum:
+            - text
+            - thinking
+            - image
+            - tool_call
+            - tool_result
+          description: Block kind (matches ports.BlockKind).
+        text:
+          type: string
+          description: Visible text content for text or thinking blocks.
+        ref:
+          type: string
+          description: Reference identifier such as a workspace path, blob SHA-256, or tool call ID.
+        mime_type:
+          type: string
+          description: MIME type for file or image blocks.
+
+    EventRunUsage:
+      type: object
+      description: Token and cost accounting snapshot reported when a run ends.
+      required:
+        - input_tokens
+        - output_tokens
+      properties:
+        model:
+          type: string
+          description: Resolved inference model identifier.
+        input_tokens:
+          type: integer
+          format: int64
+          description: Input tokens billed for the run.
+        output_tokens:
+          type: integer
+          format: int64
+          description: Output tokens billed for the run.
+        cache_read_tokens:
+          type: integer
+          format: int64
+          description: Prompt-cache read tokens if reported by the provider.
+        cache_write_tokens:
+          type: integer
+          format: int64
+          description: Prompt-cache write tokens if reported by the provider.
+        cost_micros:
+          type: integer
+          format: int64
+          description: Total run cost in micro-USD.
+
+    MessageCreatedData:
+      type: object
+      description: Payload for message.created emitted when a message is final.
+      required:
+        - id
+        - role
+        - blocks
+      properties:
+        id:
+          type: string
+        role:
+          type: string
+          enum:
+            - user
+            - assistant
+            - system
+            - tool
+        blocks:
+          type: array
+          items:
+            $ref: '#/components/schemas/EventMessageBlock'
+        conversation_id:
+          type: string
+        run_id:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+
+    RunStartedData:
+      type: object
+      description: Payload for run.started emitted when a run begins executing.
+      required:
+        - run_id
+        - status
+      properties:
+        run_id:
+          type: string
+        status:
+          type: string
+          enum:
+            - queued
+            - running
+        origin:
+          type: string
+        parent_run_id:
+          type: string
+        model:
+          type: string
+        started_at:
+          type: string
+          format: date-time
+
+    RunDeltaData:
+      type: object
+      description: Payload for run.delta emitted for incremental streaming output (matches ports.Delta).
+      required:
+        - run_id
+        - status
+        - kind
+      properties:
+        run_id:
+          type: string
+        status:
+          type: string
+          enum:
+            - running
+        kind:
+          type: string
+          enum:
+            - text
+            - thinking
+            - tool_call_start
+            - tool_call_args
+            - tool_call_end
+            - usage
+          description: Incremental delta kind (matches ports.DeltaKind).
+        text:
+          type: string
+          description: Incremental text fragment for text and thinking deltas.
+        block_index:
+          type: integer
+          format: int32
+          description: Zero-based content block or tool call index during streaming.
+        tool_call_id:
+          type: string
+          description: Tool call identifier for tool_call_start, tool_call_args, and tool_call_end deltas.
+        tool_name:
+          type: string
+          description: Tool name for tool_call_start (and optionally subsequent tool call deltas).
+        arguments_delta:
+          type: string
+          description: Incremental JSON argument fragment for tool_call_args deltas.
+        usage:
+          $ref: '#/components/schemas/EventRunUsage'
+
+    RunFinishedData:
+      type: object
+      description: Payload for run.finished emitted when a run completes normally.
+      required:
+        - run_id
+        - status
+        - usage
+      properties:
+        run_id:
+          type: string
+        status:
+          type: string
+          enum:
+            - done
+        usage:
+          $ref: '#/components/schemas/EventRunUsage'
+        ended_at:
+          type: string
+          format: date-time
+
+    RunFailedData:
+      type: object
+      description: Payload for run.failed emitted when a run terminates with an error.
+      required:
+        - run_id
+        - status
+        - error_code
+        - error_message
+      properties:
+        run_id:
+          type: string
+        status:
+          type: string
+          enum:
+            - failed
+        error_code:
+          type: string
+        error_message:
+          type: string
+        usage:
+          $ref: '#/components/schemas/EventRunUsage'
+        ended_at:
+          type: string
+          format: date-time
+
+    RunCancelledData:
+      type: object
+      description: Payload for run.cancelled emitted when a user or system cancels a run.
+      required:
+        - run_id
+        - status
+      properties:
+        run_id:
+          type: string
+        status:
+          type: string
+          enum:
+            - cancelled
+        cancelled_by:
+          type: string
+        reason:
+          type: string
+        usage:
+          $ref: '#/components/schemas/EventRunUsage'
+        ended_at:
+          type: string
+          format: date-time
+
+    RunInterruptedData:
+      type: object
+      description: Payload for run.interrupted emitted by cloud when a lease fence overtakes a run.
+      required:
+        - run_id
+        - status
+      properties:
+        run_id:
+          type: string
+        status:
+          type: string
+          enum:
+            - interrupted
+        reason:
+          type: string
+        expected_fence:
+          type: integer
+          format: int64
+        usage:
+          $ref: '#/components/schemas/EventRunUsage'
+        ended_at:
+          type: string
+          format: date-time
+
+    ToolStartedData:
+      type: object
+      description: Payload for tool.started emitted around tool dispatch after policy decision.
+      required:
+        - call_id
+        - tool
+        - kind
+        - summary
+        - decision
+      properties:
+        call_id:
+          type: string
+        tool:
+          type: string
+        kind:
+          type: string
+          enum:
+            - read
+            - change
+            - send
+            - publish
+            - delete
+            - share
+            - pay
+            - credential_change
+            - account_setting
+            - exec
+        summary:
+          type: string
+        decision:
+          type: string
+          enum:
+            - allow
+            - ask
+            - deny
+        rule_id:
+          type: string
+
+    ToolFinishedData:
+      type: object
+      description: Payload for tool.finished emitted when tool execution completes.
+      required:
+        - call_id
+        - tool
+        - kind
+        - summary
+        - decision
+        - outcome
+      properties:
+        call_id:
+          type: string
+        tool:
+          type: string
+        kind:
+          type: string
+          enum:
+            - read
+            - change
+            - send
+            - publish
+            - delete
+            - share
+            - pay
+            - credential_change
+            - account_setting
+            - exec
+        summary:
+          type: string
+        decision:
+          type: string
+          enum:
+            - allow
+            - ask
+            - deny
+        outcome:
+          type: string
+          enum:
+            - ok
+            - error
+            - denied
+        duration_ms:
+          type: integer
+          format: int64
+        result_ref:
+          type: string
+        error:
+          type: string
+
+    ApprovalRequestedData:
+      type: object
+      description: Payload for approval.requested emitted when an approval card is presented.
+      required:
+        - id
+        - kind
+        - summary
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          enum:
+            - read
+            - change
+            - send
+            - publish
+            - delete
+            - share
+            - pay
+            - credential_change
+            - account_setting
+            - exec
+        summary:
+          type: string
+        tool_call_id:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        detail:
+          type: object
+          additionalProperties: true
+
+    ApprovalAnsweredData:
+      type: object
+      description: Payload for approval.answered emitted when an approval card receives an answer.
+      required:
+        - id
+        - kind
+        - summary
+        - answer
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          enum:
+            - read
+            - change
+            - send
+            - publish
+            - delete
+            - share
+            - pay
+            - credential_change
+            - account_setting
+            - exec
+        summary:
+          type: string
+        answer:
+          type: string
+          enum:
+            - allow_once
+            - allow_conversation
+            - allow_always
+            - deny
+        answered_by:
+          type: string
+        answered_at:
+          type: string
+          format: date-time
+        note:
+          type: string
+
+    QuestionAskedData:
+      type: object
+      description: Payload for question.asked emitted for ask_user, request_secret, or sign-in prompts.
+      required:
+        - id
+        - kind
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          enum:
+            - ask_user
+            - request_secret
+            - signin
+        prompt:
+          type: string
+        choices:
+          type: array
+          items:
+            type: string
+        expires_at:
+          type: string
+          format: date-time
+
+    QuestionAnsweredData:
+      type: object
+      description: Payload for question.answered emitted after a prompt is resolved (never includes secret values).
+      required:
+        - id
+        - kind
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          enum:
+            - ask_user
+            - request_secret
+            - signin
+        answered:
+          type: boolean
+        selected:
+          type: string
+          description: Non-secret choice label or summary; never carries masked or secret values.
+        answered_by:
+          type: string
+        answered_at:
+          type: string
+          format: date-time
+
+    ConfigChangedData:
+      type: object
+      description: Payload for config.changed emitted whenever any versioned config object changes.
+      required:
+        - object_type
+        - id
+        - version
+        - base_version
+      properties:
+        object_type:
+          type: string
+        id:
+          type: string
+        version:
+          type: integer
+          format: int64
+        base_version:
+          type: integer
+          format: int64
+        operation:
+          type: string
+          enum:
+            - create
+            - update
+            - delete
+        changed_by:
+          type: string
+
+    ConfigConflictData:
+      type: object
+      description: Payload for config.conflict emitted by cloud on optimistic version mismatch.
+      required:
+        - object_type
+        - id
+        - local_version
+        - remote_version
+      properties:
+        object_type:
+          type: string
+        id:
+          type: string
+        local_version:
+          type: integer
+          format: int64
+        remote_version:
+          type: integer
+          format: int64
+        base_version:
+          type: integer
+          format: int64
+        summary:
+          type: string
+
+    RoutineFiredData:
+      type: object
+      description: Payload for routine.fired emitted when a routine trigger claims a fire_id.
+      required:
+        - fire_id
+        - routine_id
+        - status
+      properties:
+        fire_id:
+          type: string
+        routine_id:
+          type: string
+        status:
+          type: string
+          enum:
+            - pending
+            - dispatched
+            - fired
+            - queued
+            - running
+        trigger_id:
+          type: string
+        scheduled_at:
+          type: string
+          format: date-time
+
+    RoutineRunFinishedData:
+      type: object
+      description: Payload for routine.run.finished emitted when a routine execution ends.
+      required:
+        - fire_id
+        - routine_id
+        - status
+      properties:
+        fire_id:
+          type: string
+        routine_id:
+          type: string
+        status:
+          type: string
+          enum:
+            - done
+            - failed
+            - cancelled
+            - skipped
+            - skipped_late
+            - no_changes
+            - coalesced
+        duration_ms:
+          type: integer
+          format: int64
+        error:
+          type: string
+
+    RoutinePausedData:
+      type: object
+      description: Payload for routine.paused emitted when a routine is paused manually or after repeated failures.
+      required:
+        - fire_id
+        - routine_id
+        - status
+      properties:
+        fire_id:
+          type: string
+        routine_id:
+          type: string
+        status:
+          type: string
+          enum:
+            - paused
+        reason:
+          type: string
+        consecutive_failures:
+          type: integer
+          format: int32
+
+    MemoryChangedData:
+      type: object
+      description: Payload for memory.changed emitted on bot memory write or undo.
+      required:
+        - path
+        - rev
+      properties:
+        path:
+          type: string
+        rev:
+          type: integer
+          format: int64
+        previous_rev:
+          type: integer
+          format: int64
+        operation:
+          type: string
+          enum:
+            - write
+            - undo
+            - delete
+        actor:
+          type: string
+
+    SkillSavedData:
+      type: object
+      description: Payload for skill.saved emitted when a skill revision is persisted.
+      required:
+        - id
+        - revision
+        - digest
+      properties:
+        id:
+          type: string
+        revision:
+          type: integer
+          format: int32
+        digest:
+          type: string
+        name:
+          type: string
+        source:
+          type: string
+
+    SkillProposedData:
+      type: object
+      description: Payload for skill.proposed emitted when a new or updated skill draft is proposed.
+      required:
+        - id
+        - revision
+        - digest
+      properties:
+        id:
+          type: string
+        revision:
+          type: integer
+          format: int32
+        digest:
+          type: string
+        name:
+          type: string
+        summary:
+          type: string
+        teach_session_id:
+          type: string
+
+    TeachStartedData:
+      type: object
+      description: Payload for teach.started emitted when a teach recording session begins.
+      required:
+        - session_id
+      properties:
+        session_id:
+          type: string
+        goal:
+          type: string
+        computer_id:
+          type: string
+
+    TeachStoppedData:
+      type: object
+      description: Payload for teach.stopped emitted when a teach recording session stops or expires.
+      required:
+        - session_id
+      properties:
+        session_id:
+          type: string
+        status:
+          type: string
+          enum:
+            - stopped
+            - expired
+            - cancelled
+        event_count:
+          type: integer
+          format: int32
+        reason:
+          type: string
+
+    TeachDraftedData:
+      type: object
+      description: Payload for teach.drafted emitted when a teach recording compiles into a draft skill.
+      required:
+        - session_id
+      properties:
+        session_id:
+          type: string
+        skill_id:
+          type: string
+        revision:
+          type: integer
+          format: int32
+        digest:
+          type: string
+
+    McpServerHealthData:
+      type: object
+      description: Payload for mcp.server.health emitted on MCP server health transitions.
+      required:
+        - server_id
+        - state
+      properties:
+        server_id:
+          type: string
+        state:
+          type: string
+          enum:
+            - healthy
+            - degraded
+            - unreachable
+            - disabled
+        name:
+          type: string
+        latency_ms:
+          type: integer
+          format: int64
+        message:
+          type: string
+
+    McpReconnectNeededData:
+      type: object
+      description: Payload for mcp.reconnect.needed emitted when an MCP server requires user re-authentication or reconnect.
+      required:
+        - server_id
+        - state
+      properties:
+        server_id:
+          type: string
+        state:
+          type: string
+          enum:
+            - reconnect_needed
+            - auth_expired
+            - disconnected
+        name:
+          type: string
+        reason:
+          type: string
+
+    PluginInstalledData:
+      type: object
+      description: Payload for plugin.installed emitted when a signed plugin version is installed.
+      required:
+        - name
+        - version
+        - digest
+      properties:
+        name:
+          type: string
+        version:
+          type: string
+        digest:
+          type: string
+        publisher:
+          type: string
+        signature_ok:
+          type: boolean
+
+    PluginRevokedData:
+      type: object
+      description: Payload for plugin.revoked emitted when a plugin version is revoked by digest.
+      required:
+        - name
+        - version
+        - digest
+      properties:
+        name:
+          type: string
+        version:
+          type: string
+        digest:
+          type: string
+        reason:
+          type: string
+
+    ComputerStateData:
+      type: object
+      description: Payload for computer.state emitted when a companion computer changes lifecycle state.
+      required:
+        - computer_id
+        - state
+      properties:
+        computer_id:
+          type: string
+        state:
+          type: string
+          enum:
+            - creating
+            - running
+            - stopped
+            - paused
+            - gone
+            - error
+        provider:
+          type: string
+        previous_state:
+          type: string
+          enum:
+            - creating
+            - running
+            - stopped
+            - paused
+            - gone
+            - error
+        reason:
+          type: string
+
+    ComputerBrowserRestartedData:
+      type: object
+      description: Payload for computer.browser_restarted emitted when a companion browser process restarts.
+      required:
+        - computer_id
+        - state
+      properties:
+        computer_id:
+          type: string
+        state:
+          type: string
+          enum:
+            - running
+            - restarting
+        reason:
+          type: string
+        restart_count:
+          type: integer
+          format: int32
+
+    SigninRequestedData:
+      type: object
+      description: Payload for signin.requested emitted when a bot hands off interactive site sign-in to a person.
+      required:
+        - request_id
+        - site
+      properties:
+        request_id:
+          type: string
+        site:
+          type: string
+        computer_id:
+          type: string
+        reason:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+
+    SigninFinishedData:
+      type: object
+      description: Payload for signin.finished emitted when an interactive sign-in handoff concludes.
+      required:
+        - request_id
+        - site
+      properties:
+        request_id:
+          type: string
+        site:
+          type: string
+        status:
+          type: string
+          enum:
+            - completed
+            - cancelled
+            - expired
+        computer_id:
+          type: string
+
+    BotPresenceData:
+      type: object
+      description: Payload for bot.presence emitted by cloud when a bot device connects or disconnects.
+      required:
+        - bot_id
+        - online
+      properties:
+        bot_id:
+          type: string
+        online:
+          type: boolean
+        device_id:
+          type: string
+        state:
+          type: string
+          enum:
+            - online
+            - offline
+            - idle
+
+    DeviceRevokedData:
+      type: object
+      description: Payload for device.revoked emitted by cloud when a device credential is revoked.
+      required:
+        - device_id
+      properties:
+        device_id:
+          type: string
+        revoked_by:
+          type: string
+        reason:
+          type: string
+
+    SessionRevokedData:
+      type: object
+      description: Payload for session.revoked emitted by cloud when a user session is revoked.
+      required:
+        - session_id
+      properties:
+        session_id:
+          type: string
+        user_id:
+          type: string
+        reason:
+          type: string
+
+    LeaseGrantedData:
+      type: object
+      description: Payload for lease.granted emitted by cloud when a device acquires or renews a bot lease.
+      required:
+        - bot_id
+        - device_id
+        - fence
+      properties:
+        bot_id:
+          type: string
+        device_id:
+          type: string
+        fence:
+          type: integer
+          format: int64
+        expires_at:
+          type: string
+          format: date-time
+        previous_device_id:
+          type: string
+
+    BotActivateData:
+      type: object
+      description: Payload for bot.activate emitted by cloud to activate a bot on a target device during failover.
+      required:
+        - bot_id
+        - device_id
+        - fence
+      properties:
+        bot_id:
+          type: string
+        device_id:
+          type: string
+        fence:
+          type: integer
+          format: int64
+        reason:
+          type: string
+        computer_id:
+          type: string
+
+    AuditAppendedData:
+      type: object
+      description: Payload for audit.appended emitted when a hash-chained audit row is written.
+      required:
+        - id
+        - action
+        - outcome
+      properties:
+        id:
+          type: string
+        action:
+          type: string
+        outcome:
+          type: string
+          enum:
+            - allow
+            - deny
+            - error
+        actor:
+          type: string
+        kind:
+          type: string
+        target:
+          type: string
+        rule_id:
+          type: string
+        hash:
+          type: string
+
+    UsageRecordedData:
+      type: object
+      description: Payload for usage.recorded emitted by cloud when a usage ledger row settles.
+      required:
+        - account_id
+        - model
+        - input_tokens
+        - output_tokens
+        - cost_micros
+      properties:
+        account_id:
+          type: string
+        model:
+          type: string
+        input_tokens:
+          type: integer
+          format: int64
+        output_tokens:
+          type: integer
+          format: int64
+        cost_micros:
+          type: integer
+          format: int64
+        ledger_id:
+          type: string
+        kind:
+          type: string
+        seconds:
+          type: integer
+          format: int64
+
+    FleetDriftData:
+      type: object
+      description: Payload for fleet.drift emitted by cloud when a service version mismatch persists across the fleet.
+      required:
+        - service
+        - expected_version
+        - actual_version
+      properties:
+        service:
+          type: string
+        expected_version:
+          type: string
+        actual_version:
+          type: string
+        versions:
+          type: object
+          additionalProperties:
+            type: string
+        detected_at:
+          type: string
+          format: date-time
+
+  messages:
+    MessageCreated:
+      name: message.created
+      title: Message Created
+      summary: Emitted by a bot when a message is finalized.
+      x-publisher: bot
+      x-subscribers: [cloud projection, clients]
+      payload:
+        $ref: '#/components/schemas/MessageCreatedData'
+      examples:
+        - name: default
+          summary: Assistant reply message finalized
+          payload:
+            id: 01J00000000000000000000001
+            role: assistant
+            blocks:
+              - kind: text
+                text: Exported the Q4 pipeline summary to workspace/q4-report.csv.
+              - kind: tool_result
+                ref: call_01J00000000000000000000008
+                mime_type: text/csv
+            conversation_id: 01J00000000000000000000002
+            run_id: 01J00000000000000000000003
+            created_at: "2026-12-10T15:00:00Z"
+
+    RunStarted:
+      name: run.started
+      title: Run Started
+      summary: Emitted by a bot when a run starts.
+      x-publisher: bot
+      x-subscribers: [clients, billing]
+      payload:
+        $ref: '#/components/schemas/RunStartedData'
+      examples:
+        - name: default
+          summary: Chat run started on Atlas
+          payload:
+            run_id: 01J00000000000000000000003
+            status: running
+            origin: chat
+            model: claude-sonnet-4-5
+            started_at: "2026-12-10T15:00:00Z"
+
+    RunDelta:
+      name: run.delta
+      title: Run Delta
+      summary: Emitted by a bot for incremental streaming output during a run.
+      x-publisher: bot
+      x-subscribers: [clients, billing]
+      payload:
+        $ref: '#/components/schemas/RunDeltaData'
+      examples:
+        - name: default
+          summary: Streaming text delta
+          payload:
+            run_id: 01J00000000000000000000003
+            status: running
+            kind: text
+            text: Opening the CRM
+            block_index: 0
+        - name: tool_call_args
+          summary: Streaming tool call arguments delta without text
+          payload:
+            run_id: 01J00000000000000000000003
+            status: running
+            kind: tool_call_args
+            block_index: 1
+            tool_call_id: call_01J00000000000000000000008
+            tool_name: browser_click
+            arguments_delta: '{"selector":"button.export"}'
+        - name: usage
+          summary: Streaming token usage delta without text
+          payload:
+            run_id: 01J00000000000000000000003
+            status: running
+            kind: usage
+            usage:
+              model: claude-sonnet-4-5
+              input_tokens: 1840
+              output_tokens: 412
+              cost_micros: 14250
+
+    RunFinished:
+      name: run.finished
+      title: Run Finished
+      summary: Emitted by a bot when a run finishes with usage totals.
+      x-publisher: bot
+      x-subscribers: [clients, billing]
+      payload:
+        $ref: '#/components/schemas/RunFinishedData'
+      examples:
+        - name: default
+          summary: Run completed cleanly
+          payload:
+            run_id: 01J00000000000000000000003
+            status: done
+            usage:
+              model: claude-sonnet-4-5
+              input_tokens: 1840
+              output_tokens: 412
+              cache_read_tokens: 512
+              cost_micros: 14250
+            ended_at: "2026-12-10T15:00:12Z"
+
+    RunFailed:
+      name: run.failed
+      title: Run Failed
+      summary: Emitted by a bot when a run fails.
+      x-publisher: bot
+      x-subscribers: [clients, billing]
+      payload:
+        $ref: '#/components/schemas/RunFailedData'
+      examples:
+        - name: default
+          summary: Run failed on upstream timeout
+          payload:
+            run_id: 01J00000000000000000000004
+            status: failed
+            error_code: upstream_timeout
+            error_message: Inference gateway timed out after 30s
+            usage:
+              model: claude-sonnet-4-5
+              input_tokens: 920
+              output_tokens: 0
+              cost_micros: 2760
+            ended_at: "2026-12-10T15:01:00Z"
+
+    RunCancelled:
+      name: run.cancelled
+      title: Run Cancelled
+      summary: Emitted by a bot when a run is cancelled.
+      x-publisher: bot
+      x-subscribers: [clients, billing]
+      payload:
+        $ref: '#/components/schemas/RunCancelledData'
+      examples:
+        - name: default
+          summary: Run cancelled by operator
+          payload:
+            run_id: 01J00000000000000000000005
+            status: cancelled
+            cancelled_by: 01J00000000000000000000006
+            reason: user_requested
+            usage:
+              model: claude-sonnet-4-5
+              input_tokens: 450
+              output_tokens: 80
+              cost_micros: 2550
+            ended_at: "2026-12-10T15:02:00Z"
+
+    RunInterrupted:
+      name: run.interrupted
+      title: Run Interrupted
+      summary: Emitted by cloud when a stale-fence run is interrupted on failover.
+      x-publisher: cloud
+      x-subscribers: [clients, billing]
+      payload:
+        $ref: '#/components/schemas/RunInterruptedData'
+      examples:
+        - name: default
+          summary: Run interrupted due to lease failover
+          payload:
+            run_id: 01J00000000000000000000007
+            status: interrupted
+            reason: stale_fence
+            expected_fence: 4
+            ended_at: "2026-12-10T15:03:00Z"
+
+    ToolStarted:
+      name: tool.started
+      title: Tool Started
+      summary: Emitted by a bot around tool dispatch after policy evaluation.
+      x-publisher: bot
+      x-subscribers: [clients, audit]
+      payload:
+        $ref: '#/components/schemas/ToolStartedData'
+      examples:
+        - name: default
+          summary: Browser click tool started
+          payload:
+            call_id: 01J00000000000000000000008
+            tool: browser_click
+            kind: change
+            summary: Click Export button on CRM dashboard
+            decision: allow
+            rule_id: rule_browser_read
+
+    ToolFinished:
+      name: tool.finished
+      title: Tool Finished
+      summary: Emitted by a bot when a tool call finishes.
+      x-publisher: bot
+      x-subscribers: [clients, audit]
+      payload:
+        $ref: '#/components/schemas/ToolFinishedData'
+      examples:
+        - name: default
+          summary: Browser click tool succeeded
+          payload:
+            call_id: 01J00000000000000000000008
+            tool: browser_click
+            kind: change
+            summary: Click Export button on CRM dashboard
+            decision: allow
+            outcome: ok
+            duration_ms: 340
+            result_ref: workspace/tool-results/01J00000000000000000000008.json
+
+    ApprovalRequested:
+      name: approval.requested
+      title: Approval Requested
+      summary: Emitted by a bot when an approval card is created.
+      x-publisher: bot
+      x-subscribers: [clients, push]
+      payload:
+        $ref: '#/components/schemas/ApprovalRequestedData'
+      examples:
+        - name: default
+          summary: Send email approval requested
+          payload:
+            id: 01J00000000000000000000009
+            kind: send
+            summary: Send email to dana@example.com
+            tool_call_id: 01J0000000000000000000000A
+            expires_at: "2026-12-10T15:15:00Z"
+            detail:
+              recipient: dana@example.com
+              subject: Q4 pipeline summary
+
+    ApprovalAnswered:
+      name: approval.answered
+      title: Approval Answered
+      summary: Emitted by a bot when an approval card is answered.
+      x-publisher: bot
+      x-subscribers: [clients, push]
+      payload:
+        $ref: '#/components/schemas/ApprovalAnsweredData'
+      examples:
+        - name: default
+          summary: Approval allowed once
+          payload:
+            id: 01J00000000000000000000009
+            kind: send
+            summary: Send email to dana@example.com
+            answer: allow_once
+            answered_by: 01J00000000000000000000006
+            answered_at: "2026-12-10T15:04:00Z"
+            note: Looks good
+
+    QuestionAsked:
+      name: question.asked
+      title: Question Asked
+      summary: Emitted by a bot for ask_user, request_secret, or sign-in prompts.
+      x-publisher: bot
+      x-subscribers: [clients, push]
+      payload:
+        $ref: '#/components/schemas/QuestionAskedData'
+      examples:
+        - name: default
+          summary: User choice prompt
+          payload:
+            id: 01J0000000000000000000000B
+            kind: ask_user
+            prompt: Which region should the report target?
+            choices:
+              - us-east
+              - eu-west
+            expires_at: "2026-12-10T15:20:00Z"
+
+    QuestionAnswered:
+      name: question.answered
+      title: Question Answered
+      summary: Emitted by a bot when a question prompt is answered.
+      x-publisher: bot
+      x-subscribers: [clients, push]
+      payload:
+        $ref: '#/components/schemas/QuestionAnsweredData'
+      examples:
+        - name: default
+          summary: User selected an option
+          payload:
+            id: 01J0000000000000000000000B
+            kind: ask_user
+            answered: true
+            selected: us-east
+            answered_by: 01J00000000000000000000006
+            answered_at: "2026-12-10T15:05:00Z"
+
+    ConfigChanged:
+      name: config.changed
+      title: Config Changed
+      summary: Emitted by bot or cloud when any config object version changes.
+      x-publisher: bot or cloud
+      x-subscribers: [sync, clients]
+      payload:
+        $ref: '#/components/schemas/ConfigChangedData'
+      examples:
+        - name: default
+          summary: Bot instructions updated to version 3
+          payload:
+            object_type: bot
+            id: 01J0000000000000000000000C
+            version: 3
+            base_version: 2
+            operation: update
+            changed_by: 01J00000000000000000000006
+
+    ConfigConflict:
+      name: config.conflict
+      title: Config Conflict
+      summary: Emitted by cloud when a config mutation has a version mismatch.
+      x-publisher: cloud
+      x-subscribers: [clients]
+      payload:
+        $ref: '#/components/schemas/ConfigConflictData'
+      examples:
+        - name: default
+          summary: Bot config conflict between version 3 and 4
+          payload:
+            object_type: bot
+            id: 01J0000000000000000000000C
+            local_version: 3
+            remote_version: 4
+            base_version: 2
+            summary: Remote device updated bot instructions first
+
+    RoutineFired:
+      name: routine.fired
+      title: Routine Fired
+      summary: Emitted by cloud or bot when a routine fires.
+      x-publisher: cloud or bot
+      x-subscribers: [clients]
+      payload:
+        $ref: '#/components/schemas/RoutineFiredData'
+      examples:
+        - name: default
+          summary: Morning digest routine fired
+          payload:
+            fire_id: fire_7b2f4c89a01d
+            routine_id: 01J0000000000000000000000D
+            status: fired
+            trigger_id: 01J0000000000000000000000E
+            scheduled_at: "2026-12-10T14:00:00Z"
+
+    RoutineRunFinished:
+      name: routine.run.finished
+      title: Routine Run Finished
+      summary: Emitted by cloud or bot when a routine run finishes.
+      x-publisher: cloud or bot
+      x-subscribers: [clients]
+      payload:
+        $ref: '#/components/schemas/RoutineRunFinishedData'
+      examples:
+        - name: default
+          summary: Morning digest routine finished
+          payload:
+            fire_id: fire_7b2f4c89a01d
+            routine_id: 01J0000000000000000000000D
+            status: done
+            duration_ms: 4820
+
+    RoutinePaused:
+      name: routine.paused
+      title: Routine Paused
+      summary: Emitted by cloud or bot when a routine is paused.
+      x-publisher: cloud or bot
+      x-subscribers: [clients]
+      payload:
+        $ref: '#/components/schemas/RoutinePausedData'
+      examples:
+        - name: default
+          summary: Routine paused after three consecutive failures
+          payload:
+            fire_id: fire_9c1130fe72ab
+            routine_id: 01J0000000000000000000000D
+            status: paused
+            reason: three_consecutive_failures
+            consecutive_failures: 3
+
+    MemoryChanged:
+      name: memory.changed
+      title: Memory Changed
+      summary: Emitted by a bot when a memory file is written or undone.
+      x-publisher: bot
+      x-subscribers: [cloud projection]
+      payload:
+        $ref: '#/components/schemas/MemoryChangedData'
+      examples:
+        - name: default
+          summary: Memory file updated to revision 5
+          payload:
+            path: preferences/reporting.md
+            rev: 5
+            previous_rev: 4
+            operation: write
+            actor: bot:atlas
+
+    SkillSaved:
+      name: skill.saved
+      title: Skill Saved
+      summary: Emitted by a bot when a skill revision is saved.
+      x-publisher: bot
+      x-subscribers: [clients]
+      payload:
+        $ref: '#/components/schemas/SkillSavedData'
+      examples:
+        - name: default
+          summary: CRM export skill saved
+          payload:
+            id: 01J0000000000000000000000F
+            revision: 2
+            digest: sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+            name: export-crm-csv
+            source: teach
+
+    SkillProposed:
+      name: skill.proposed
+      title: Skill Proposed
+      summary: Emitted by a bot when a skill revision is proposed for review.
+      x-publisher: bot
+      x-subscribers: [clients]
+      payload:
+        $ref: '#/components/schemas/SkillProposedData'
+      examples:
+        - name: default
+          summary: Draft skill proposed from teach session
+          payload:
+            id: 01J0000000000000000000000F
+            revision: 3
+            digest: sha256:8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4
+            name: export-crm-csv
+            summary: Export weekly pipeline CSV from CRM
+            teach_session_id: 01J00000000000000000000010
+
+    TeachStarted:
+      name: teach.started
+      title: Teach Started
+      summary: Emitted by a bot when a teach recording session starts.
+      x-publisher: bot
+      x-subscribers: [clients]
+      payload:
+        $ref: '#/components/schemas/TeachStartedData'
+      examples:
+        - name: default
+          summary: Teach recording started
+          payload:
+            session_id: 01J00000000000000000000010
+            goal: Export weekly pipeline CSV
+            computer_id: 01J00000000000000000000011
+
+    TeachStopped:
+      name: teach.stopped
+      title: Teach Stopped
+      summary: Emitted by a bot when a teach recording session stops.
+      x-publisher: bot
+      x-subscribers: [clients]
+      payload:
+        $ref: '#/components/schemas/TeachStoppedData'
+      examples:
+        - name: default
+          summary: Teach recording stopped by user
+          payload:
+            session_id: 01J00000000000000000000010
+            status: stopped
+            event_count: 14
+            reason: user_stopped
+
+    TeachDrafted:
+      name: teach.drafted
+      title: Teach Drafted
+      summary: Emitted by a bot when a teach recording is compiled into a skill draft.
+      x-publisher: bot
+      x-subscribers: [clients]
+      payload:
+        $ref: '#/components/schemas/TeachDraftedData'
+      examples:
+        - name: default
+          summary: Teach recording drafted into skill
+          payload:
+            session_id: 01J00000000000000000000010
+            skill_id: 01J0000000000000000000000F
+            revision: 3
+            digest: sha256:8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4
+
+    McpServerHealth:
+      name: mcp.server.health
+      title: MCP Server Health
+      summary: Emitted by bot or gateway on MCP server health change.
+      x-publisher: bot or gateway
+      x-subscribers: [clients]
+      payload:
+        $ref: '#/components/schemas/McpServerHealthData'
+      examples:
+        - name: default
+          summary: MCP server healthy
+          payload:
+            server_id: 01J00000000000000000000012
+            state: healthy
+            name: crm-mcp
+            latency_ms: 42
+            message: tools/list succeeded
+
+    McpReconnectNeeded:
+      name: mcp.reconnect.needed
+      title: MCP Reconnect Needed
+      summary: Emitted by bot or gateway when an MCP server needs re-authorization or reconnection.
+      x-publisher: bot or gateway
+      x-subscribers: [clients]
+      payload:
+        $ref: '#/components/schemas/McpReconnectNeededData'
+      examples:
+        - name: default
+          summary: MCP OAuth grant expired
+          payload:
+            server_id: 01J00000000000000000000012
+            state: auth_expired
+            name: crm-mcp
+            reason: oauth_refresh_rejected
+
+    PluginInstalled:
+      name: plugin.installed
+      title: Plugin Installed
+      summary: Emitted by bot or cloud when a plugin is installed.
+      x-publisher: bot / cloud
+      x-subscribers: [clients]
+      payload:
+        $ref: '#/components/schemas/PluginInstalledData'
+      examples:
+        - name: default
+          summary: Signed first-party plugin installed
+          payload:
+            name: acme/crm-tools
+            version: 1.2.0
+            digest: sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+            publisher: acme
+            signature_ok: true
+
+    PluginRevoked:
+      name: plugin.revoked
+      title: Plugin Revoked
+      summary: Emitted by bot or cloud when a plugin version is revoked.
+      x-publisher: bot / cloud
+      x-subscribers: [clients]
+      payload:
+        $ref: '#/components/schemas/PluginRevokedData'
+      examples:
+        - name: default
+          summary: Plugin version revoked by security advisory
+          payload:
+            name: acme/crm-tools
+            version: 1.1.0
+            digest: sha256:486ea46224d1bb4fb680f34f7c9ad96a8f24ec88be73ea8e5a6c65260e9cb8a7
+            reason: security_advisory
+
+    ComputerState:
+      name: computer.state
+      title: Computer State
+      summary: Emitted by computer lifecycle when a companion computer changes state.
+      x-publisher: lifecycle
+      x-subscribers: [clients, billing]
+      payload:
+        $ref: '#/components/schemas/ComputerStateData'
+      examples:
+        - name: default
+          summary: Companion computer transitioned to running
+          payload:
+            computer_id: 01J00000000000000000000011
+            state: running
+            provider: docker
+            previous_state: creating
+            reason: wake_requested
+
+    ComputerBrowserRestarted:
+      name: computer.browser_restarted
+      title: Computer Browser Restarted
+      summary: Emitted by computer lifecycle when the companion browser restarts.
+      x-publisher: lifecycle
+      x-subscribers: [clients, billing]
+      payload:
+        $ref: '#/components/schemas/ComputerBrowserRestartedData'
+      examples:
+        - name: default
+          summary: Companion browser recovered after crash
+          payload:
+            computer_id: 01J00000000000000000000011
+            state: running
+            reason: healthcheck_recovery
+            restart_count: 1
+
+    SigninRequested:
+      name: signin.requested
+      title: Sign-In Requested
+      summary: Emitted by a bot when requesting interactive browser sign-in handoff.
+      x-publisher: bot
+      x-subscribers: [clients, push]
+      payload:
+        $ref: '#/components/schemas/SigninRequestedData'
+      examples:
+        - name: default
+          summary: Interactive sign-in requested for CRM portal
+          payload:
+            request_id: 01J00000000000000000000013
+            site: crm.acme.test
+            computer_id: 01J00000000000000000000011
+            reason: mfa_challenge
+            expires_at: "2026-12-10T15:30:00Z"
+
+    SigninFinished:
+      name: signin.finished
+      title: Sign-In Finished
+      summary: Emitted by a bot when an interactive sign-in handoff finishes.
+      x-publisher: bot
+      x-subscribers: [clients, push]
+      payload:
+        $ref: '#/components/schemas/SigninFinishedData'
+      examples:
+        - name: default
+          summary: Interactive sign-in completed
+          payload:
+            request_id: 01J00000000000000000000013
+            site: crm.acme.test
+            status: completed
+            computer_id: 01J00000000000000000000011
+
+    BotPresence:
+      name: bot.presence
+      title: Bot Presence
+      summary: Emitted by cloud on bot online/offline presence change.
+      x-publisher: cloud
+      x-subscribers: [clients, hub]
+      payload:
+        $ref: '#/components/schemas/BotPresenceData'
+      examples:
+        - name: default
+          summary: Bot Atlas came online
+          payload:
+            bot_id: 01J0000000000000000000000C
+            online: true
+            device_id: 01J00000000000000000000014
+            state: online
+
+    DeviceRevoked:
+      name: device.revoked
+      title: Device Revoked
+      summary: Emitted by cloud when a device is revoked.
+      x-publisher: cloud
+      x-subscribers: [clients, hub]
+      payload:
+        $ref: '#/components/schemas/DeviceRevokedData'
+      examples:
+        - name: default
+          summary: Laptop device revoked
+          payload:
+            device_id: 01J00000000000000000000014
+            revoked_by: 01J00000000000000000000006
+            reason: lost_hardware
+
+    SessionRevoked:
+      name: session.revoked
+      title: Session Revoked
+      summary: Emitted by cloud when a user session is revoked.
+      x-publisher: cloud
+      x-subscribers: [clients, hub]
+      payload:
+        $ref: '#/components/schemas/SessionRevokedData'
+      examples:
+        - name: default
+          summary: Session revoked on sign-out
+          payload:
+            session_id: 01J00000000000000000000015
+            user_id: 01J00000000000000000000006
+            reason: user_logout
+
+    LeaseGranted:
+      name: lease.granted
+      title: Lease Granted
+      summary: Emitted by cloud when a bot lease is granted or renewed with a fence epoch.
+      x-publisher: cloud
+      x-subscribers: [devices]
+      payload:
+        $ref: '#/components/schemas/LeaseGrantedData'
+      examples:
+        - name: default
+          summary: Lease granted to companion device
+          payload:
+            bot_id: 01J0000000000000000000000C
+            device_id: 01J00000000000000000000016
+            fence: 4
+            expires_at: "2026-12-10T15:00:45Z"
+            previous_device_id: 01J00000000000000000000014
+
+    BotActivate:
+      name: bot.activate
+      title: Bot Activate
+      summary: Emitted by cloud to activate a bot on a failover device.
+      x-publisher: cloud
+      x-subscribers: [devices]
+      payload:
+        $ref: '#/components/schemas/BotActivateData'
+      examples:
+        - name: default
+          summary: Activate Atlas on companion device after host timeout
+          payload:
+            bot_id: 01J0000000000000000000000C
+            device_id: 01J00000000000000000000016
+            fence: 4
+            reason: host_lease_expired
+            computer_id: 01J00000000000000000000011
+
+    AuditAppended:
+      name: audit.appended
+      title: Audit Appended
+      summary: Emitted by bot or cloud when an audit row is written.
+      x-publisher: bot or cloud
+      x-subscribers: [cloud projection]
+      payload:
+        $ref: '#/components/schemas/AuditAppendedData'
+      examples:
+        - name: default
+          summary: Tool dispatch audit entry appended
+          payload:
+            id: 01J00000000000000000000017
+            action: tool.dispatch
+            outcome: allow
+            actor: user:owner@acme.test
+            kind: send
+            target: email:dana@example.com
+            rule_id: approval_card_once
+            hash: sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+
+    UsageRecorded:
+      name: usage.recorded
+      title: Usage Recorded
+      summary: Emitted by cloud when a usage ledger entry settles.
+      x-publisher: cloud
+      x-subscribers: [billing screens]
+      payload:
+        $ref: '#/components/schemas/UsageRecordedData'
+      examples:
+        - name: default
+          summary: Inference usage settled to ledger
+          payload:
+            account_id: 01J00000000000000000000018
+            model: claude-sonnet-4-5
+            input_tokens: 1840
+            output_tokens: 412
+            cost_micros: 14250
+            ledger_id: 01J00000000000000000000019
+            kind: inference
+
+    FleetDrift:
+      name: fleet.drift
+      title: Fleet Drift
+      summary: Emitted by cloud when a service version mismatch persists across the fleet.
+      x-publisher: cloud
+      x-subscribers: [operators]
+      payload:
+        $ref: '#/components/schemas/FleetDriftData'
+      examples:
+        - name: default
+          summary: Worker replica lagging behind expected version
+          payload:
+            service: hugo-cloud-worker
+            expected_version: 0.1.0.24.abcdef123
+            actual_version: 0.1.0.23.987654321
+            versions:
+              hugo-cloud-api: 0.1.0.24.abcdef123
+              hugo-cloud-worker: 0.1.0.23.987654321
+            detected_at: "2026-12-10T15:10:00Z"
