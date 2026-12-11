@@ -6,9 +6,9 @@
 | --- | --- | --- | --- | --- |
 | `hugo-web` | 8080 | `hugo.localtest.me/` and `/health` | `app.<zone>/` | `/healthz` |
 | `hugo-cloud-api` | 8080 | `hugo.localtest.me/api/`, `/scim/` | `api.<zone>/api/`, `/scim/` | `/healthz`, `/readyz` |
-| `hugo-cloud-hub` | 8080 | `hugo.localtest.me/api/v1/tunnel` | `api.<zone>/api/v1/tunnel` (24 h timeout, affinity) | `/healthz` |
-| `hugo-cloud-scheduler` | 8080 | internal | internal | `/healthz` |
-| `hugo-cloud-worker` | 8080 | internal | internal | `/healthz` |
+| `hugo-cloud-hub` | 8080 | `hugo.localtest.me/api/v1/tunnel` | `api.<zone>/api/v1/tunnel` (24 h timeout, affinity) | `/healthz`, `/readyz` |
+| `hugo-cloud-scheduler` | 8080 | internal | internal | `/healthz`, `/readyz` |
+| `hugo-cloud-worker` | 8080 | internal | internal | `/healthz`, `/readyz` |
 | `hugo-bifrost` (+shim) | 8080 | `/_shim/bifrost/healthz` only (admin/inference internal-only on `hugo_default`) | internal | shim `/healthz` (`--healthcheck`) |
 | `hugo-otel-collector` (+shim) | 4317, 4318, 8080 (shim) | `/otlp/` and `/_shim/otel/healthz` (host loopback `127.0.0.1:4317`, `127.0.0.1:4318`) | `otlp.<zone>/` | shim `/healthz` (`--healthcheck` -> `127.0.0.1:13133`) |
 | `hugo-healthshim` | 8080 | `/_shim/healthshim/healthz` (standalone alias `hugo-healthshim-standalone` now that `hugo-bifrost` owns `/_shim/bifrost/healthz`) | sidecar (internal) | `/healthz` (`--healthcheck`) |
@@ -32,7 +32,9 @@ Workload identities (least privilege): api (Cloud SQL client, Secret accessor, S
 | `web-healthz` | outside | `/healthz` | 200 JSON (`service: "hugo-web"`, `status: "ok"`), `X-Hugo-Version`, `X-Hugo-Commit`, `Cache-Control: no-store` |
 | `api-healthz` | outside | `/api/v1/healthz` | 200, `X-Hugo-Version` |
 | `api-fleet` | outside | `/api/v1/healthz?all=true` | 200, `allUp`, `allVersionMatch` |
-| `api-planned` | outside | `/api/v1/bots` (no session) | 401 |
+| `api-planned` | outside | `/api/v1/bots` (no session) | 501 `application/problem+json` (`not_implemented`, `x-ticket: API-BOTS`, `X-Hugo-Version`) before `API-BOTS`/auth land, or 401 once auth lands (`scripts/ready.d/10-cloud.sh`) |
+| `cloud-<role>-healthz`, `cloud-<role>-readyz` | runner / container | `/healthz` and `/readyz` on `hugo-cloud-{api,hub,scheduler,worker}` | 200 JSON (`service: "hugo-cloud-<role>"`, `status: "ok"`), `X-Hugo-Version`, `X-Hugo-Commit`, `Cache-Control: no-store` (`scripts/ready.d/10-cloud.sh`) |
+| `hub-tunnel` | outside | `/api/v1/tunnel` | 501 (`not_implemented`, `x-ticket: TUN-HUB`, `X-Hugo-Version`) before `TUN-HUB` lands, or 101/401/426 once `TUN-HUB` lands (`scripts/ready.d/10-cloud.sh`) |
 | `tunnel` | outside | WebSocket upgrade on `/api/v1/tunnel` | 101 then close 4401 without a device signature |
 | `scim` | outside | `/scim/v2/Users` (no token) | 401 |
 | `otlp` | outside | `POST /otlp/v1/traces` empty batch | 200 (`scripts/ready.d/25-otel.sh`) |
@@ -72,6 +74,12 @@ Workload identities (least privilege): api (Cloud SQL client, Secret accessor, S
   - `make migrate` / `make migrate-status` — runs `hugo-cloud migrate up` / `hugo-cloud migrate status` (stamped with `BUILDINFO`, passing `--env-file`) so `migrate.ResolveDSN` applies single-source precedence (`DATABASE_URL` > caller `POSTGRES_*` env vars > `config/local.env` `POSTGRES_*` > host-local `127.0.0.1:5432` defaults with proper URL percent-encoding). Refuses with exit `1` and `schema is newer than this build` if the database version exceeds the build's embedded migrations; `hugo-cloud migrate status` reports every migration and `0 pending` when up to date. Pre-start / pre-upgrade job manifests for `hugo-cloud migrate up` wire into `deploy/compose/services.d/cloud.yaml` (`INF-CLOUD-SKELETON`) and `deploy/helm/hugo/templates/core.yaml` (`INF-HELM`; D-034).
   - `make down` / `make down VOLUMES=1` — stops and removes stack containers (and named volumes when `VOLUMES=1`).
   - `make logs [S=<svc>]` — streams logs for the stack or a single service (`LOGS_FLAGS` defaults to `-f --tail=100`).
+
+## Local `hugo-cloud` services (`INF-CLOUD-SKELETON`, `D-034`)
+
+- **Binary (`cmd/hugo-cloud/`, `internal/cloud/app/`):** Cobra CLI providing `serve --role api|hub|scheduler|worker` (exiting `2` listing valid roles on unknown/missing `--role`), `migrate up|status|check`, `seed` (hooked for `CON-SEED-FW` via `registerSeedRunner`), `version`/`--version`, and `--healthcheck` (distroless probe supporting `--healthcheck-path`, `--expect-service`, `--expect-version`). Append-only `cmd/hugo-cloud/wire.go` exposes `register(func(*App))` for feature tickets. Every role serves `GET /healthz`, `GET /readyz`, and `GET /version` with `X-Hugo-Version` and `X-Hugo-Commit`; `api` mounts the Chi router (`httpx` + `telemetry` middleware, generated strict handler, and `api/gen.MountPlanned` returning `501 application/problem+json` `code: "not_implemented"` + `x-ticket` for planned operations); `hub` answers `GET /api/v1/tunnel` (`501 TUN-HUB` until `TUN-HUB` registers `HubHandler`). All CLI argument/flag errors are fixed text and never echo positional tokens or DSNs (`G-024`).
+- **Compose fragment (`deploy/compose/services.d/cloud.yaml`):** builds `hugo-cloud:${HUGO_BUILD_VERSION:-0.1.0.0.dev}` from `deploy/docker/go.Dockerfile` (`BIN: hugo-cloud`, stamped via `HUGO_BUILD_*` args) and runs one-shot `hugo-cloud-migrate` (`command: ["migrate", "up"]`, `restart: "no"`, waiting on `postgres: service_healthy`) followed by `hugo-cloud-api`, `hugo-cloud-hub`, `hugo-cloud-scheduler`, and `hugo-cloud-worker` (`depends_on: hugo-cloud-migrate: service_completed_successfully`, port `8080` internal, healthcheck `/usr/local/bin/hugo-cloud --healthcheck --healthcheck-path /readyz`, least-privilege environment scoping matching `scripts/secrets/manifest.yaml` so `hugo-cloud-hub` receives no `DATABASE_URL`).
+- **Reachability check (`scripts/ready.d/10-cloud.sh`):** checks `/healthz` and `/readyz` on all four roles (`cloud-{api,hub,scheduler,worker}-{healthz,readyz}`, via `docker exec ... --healthcheck` on `ENV=local`, `kubectl` service proxy on cloud `ENV!=local`, or `CLOUD_<ROLE>_URL` overrides), checks `migrations` (`hugo-cloud migrate status` reports `0 pending` locally), and probes `GET /api/v1/bots` (`api-planned`) and `GET /api/v1/tunnel` (`hub-tunnel`) through the ingress.
 
 ## Local `hugo-web` service (`INF-WEB-WORKSPACE`)
 

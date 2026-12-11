@@ -1,0 +1,39 @@
+package main
+
+import (
+	"context"
+	"io"
+
+	"github.com/hugo-ai/hugo/internal/cloud/app"
+)
+
+// App aliases internal/cloud/app.App so wire.go registrations use the
+// canonical register(func(*App)) signature.
+type App = app.App
+
+var registrations []app.Registration
+
+// register appends a feature module wiring callback to the hugo-cloud
+// composition root. Feature tickets append one line in init() below.
+func register(fn func(*App)) {
+	if fn == nil {
+		return
+	}
+	registrations = append(registrations, fn)
+}
+
+// SeedRunner executes `hugo-cloud seed`. Registered by CON-SEED-FW via
+// registerSeedRunner.
+type SeedRunner func(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv func(string) (string, bool)) int
+
+var seedRunner SeedRunner
+
+// registerSeedRunner installs the concrete seed command runner (CON-SEED-FW).
+func registerSeedRunner(fn SeedRunner) {
+	seedRunner = fn
+}
+
+func init() {
+	// Append-only feature ticket registrations:
+	// register(func(a *App) { ... })
+}

@@ -1,0 +1,577 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/hugo-ai/hugo/internal/buildinfo"
+	"github.com/hugo-ai/hugo/internal/cloud/app"
+	"github.com/hugo-ai/hugo/internal/httpx"
+	"github.com/hugo-ai/hugo/internal/telemetry"
+)
+
+func repoRoot(t *testing.T) string {
+	t.Helper()
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatalf("runtime.Caller failed")
+	}
+	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
+}
+
+func testTelemetryProviders(t *testing.T, service string, logBuf *bytes.Buffer) *telemetry.Providers {
+	t.Helper()
+	if logBuf == nil {
+		logBuf = &bytes.Buffer{}
+	}
+	p, err := telemetry.Setup(
+		context.Background(),
+		service,
+		telemetry.WithEnvironment("test"),
+		telemetry.WithEndpoint("http://127.0.0.1:1"),
+		telemetry.WithExportTimeout(50*time.Millisecond),
+		telemetry.WithMetricInterval(time.Hour),
+		telemetry.WithLogWriter(logBuf),
+		telemetry.WithWarningWriter(&bytes.Buffer{}),
+		telemetry.WithSetGlobal(false),
+		telemetry.WithDisableRetry(),
+	)
+	if err != nil {
+		t.Fatalf("telemetry.Setup(%s): %v", service, err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = p.Shutdown(ctx)
+	})
+	return p
+}
+
+type runningRole struct {
+	baseURL  string
+	cancel   context.CancelFunc
+	done     chan int
+	stopOnce sync.Once
+	exitCode int
+	stdout   *bytes.Buffer
+	stderr   *bytes.Buffer
+	logs     *bytes.Buffer
+}
+
+func (r *runningRole) stop(t *testing.T) int {
+	t.Helper()
+	r.stopOnce.Do(func() {
+		r.cancel()
+		select {
+		case r.exitCode = <-r.done:
+		case <-time.After(3 * time.Second):
+			t.Errorf("timed out waiting for graceful shutdown")
+			r.exitCode = -1
+		}
+	})
+	return r.exitCode
+}
+
+func startCloudRole(t *testing.T, role string, extraEnv map[string]string, appOpts ...app.Option) *runningRole {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+
+	var stdout, stderr, logBuf bytes.Buffer
+	ready := make(chan string, 1)
+	providers := testTelemetryProviders(t, "hugo-cloud-"+role, &logBuf)
+
+	opts := append([]app.Option{
+		app.WithTelemetry(providers),
+		app.WithOnReady(func(addr string) { ready <- addr }),
+	}, appOpts...)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan int, 1)
+
+	args := []string{"serve", "--role", role}
+	go func() {
+		done <- runCLIWithOpts(ctx, args, &stdout, &stderr, mapLookup(extraEnv), cliRuntimeOpts{
+			appOpts:         opts,
+			disableAutoDeps: true,
+			listener:        ln,
+		})
+	}()
+
+	var addr string
+	select {
+	case addr = <-ready:
+	case code := <-done:
+		t.Fatalf("hugo-cloud serve --role %s exited prematurely (code=%d): stderr=%s", role, code, stderr.String())
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatalf("timed out waiting for hugo-cloud serve --role %s", role)
+	}
+
+	rr := &runningRole{
+		baseURL: "http://" + addr,
+		cancel:  cancel,
+		done:    done,
+		stdout:  &stdout,
+		stderr:  &stderr,
+		logs:    &logBuf,
+	}
+	t.Cleanup(func() {
+		rr.stop(t)
+	})
+	return rr
+}
+
+// TestAC1_PlannedBotsReturns501ProblemJSON covers INF-CLOUD-SKELETON AC-1:
+// Given hugo-cloud starts with --role api before API-BOTS lands,
+// GET /api/v1/bots returns 501 application/problem+json code=not_implemented with x-ticket=API-BOTS.
+func TestAC1_PlannedBotsReturns501ProblemJSON(t *testing.T) {
+	api := startCloudRole(t, "api", map[string]string{"HUGO_ENV": "local"})
+
+	resp, err := http.Get(api.baseURL + "/api/v1/bots")
+	if err != nil {
+		t.Fatalf("GET /api/v1/bots: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+
+	if resp.StatusCode != http.StatusNotImplemented {
+		t.Fatalf("GET /api/v1/bots status = %d, want 501 (body=%s)", resp.StatusCode, string(body))
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, httpx.ContentTypeProblemJSON) {
+		t.Errorf("Content-Type = %q, want %s", ct, httpx.ContentTypeProblemJSON)
+	}
+	if got := resp.Header.Get(buildinfo.HeaderVersion); got != buildinfo.FullVersion() {
+		t.Errorf("X-Hugo-Version = %q, want %q", got, buildinfo.FullVersion())
+	}
+	if got := resp.Header.Get(buildinfo.HeaderCommit); got != buildinfo.ShortHash() {
+		t.Errorf("X-Hugo-Commit = %q, want %q", got, buildinfo.ShortHash())
+	}
+	if got := resp.Header.Get("X-Ticket"); got != "API-BOTS" {
+		t.Errorf("X-Ticket = %q, want API-BOTS", got)
+	}
+	if got := resp.Header.Get(httpx.HeaderRequestID); got == "" {
+		t.Errorf("expected non-empty X-Request-Id header")
+	}
+
+	var problem map[string]any
+	if err := json.Unmarshal(body, &problem); err != nil {
+		t.Fatalf("unmarshal 501 body: %v (raw=%s)", err, string(body))
+	}
+	if problem["code"] != "not_implemented" {
+		t.Errorf("problem.code = %v, want not_implemented", problem["code"])
+	}
+	if problem["x-ticket"] != "API-BOTS" {
+		t.Errorf("problem.x-ticket = %v, want API-BOTS", problem["x-ticket"])
+	}
+	if problem["status"] != float64(http.StatusNotImplemented) {
+		t.Errorf("problem.status = %v, want 501", problem["status"])
+	}
+
+	// Verify hub role answers /api/v1/tunnel with planned 501 TUN-HUB.
+	hub := startCloudRole(t, "hub", map[string]string{"HUGO_ENV": "local"})
+	hubResp, err := http.Get(hub.baseURL + "/api/v1/tunnel")
+	if err != nil {
+		t.Fatalf("GET /api/v1/tunnel on hub: %v", err)
+	}
+	hubBody, _ := io.ReadAll(hubResp.Body)
+	_ = hubResp.Body.Close()
+	if hubResp.StatusCode != http.StatusNotImplemented {
+		t.Fatalf("GET /api/v1/tunnel status = %d, want 501", hubResp.StatusCode)
+	}
+	if !strings.Contains(string(hubBody), `"x-ticket":"TUN-HUB"`) {
+		t.Errorf("GET /api/v1/tunnel body = %s, want x-ticket=TUN-HUB", string(hubBody))
+	}
+
+	// Verify graceful shutdown exits 0 and emits inf.inf_cloud_skeleton logs.
+	if code := api.stop(t); code != 0 {
+		t.Errorf("graceful shutdown exit code = %d, want 0 (stderr=%s)", code, api.stderr.String())
+	}
+	logs := api.logs.String()
+	for _, want := range []string{`"msg":"inf.inf_cloud_skeleton"`, `"service":"hugo-cloud-api"`, `"outcome":"listening"`, `"outcome":"shutdown"`, `"account_id"`, `"bot_id"`, `"run_id"`} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("structured logs missing %s:\n%s", want, logs)
+		}
+	}
+}
+
+// TestAC2_UnknownRoleExits2ListingValidRoles covers INF-CLOUD-SKELETON AC-2:
+// Given hugo-cloud starts with an unknown or missing --role, it exits 2 listing
+// the valid roles (api, hub, scheduler, worker) without echoing secrets (G-024).
+func TestAC2_UnknownRoleExits2ListingValidRoles(t *testing.T) {
+	const secretToken = "roleSecretPassword123"
+	cases := [][]string{
+		{"serve", "--role", "unknown"},
+		{"serve", "--role", "postgres://user:" + secretToken + "@host/db"},
+		{"serve"},
+	}
+
+	for _, args := range cases {
+		var stdout, stderr bytes.Buffer
+		code := runCLI(context.Background(), args, &stdout, &stderr, mapLookup(nil))
+		if code != 2 {
+			t.Errorf("runCLI(%q) exit code = %d, want 2 (stderr=%s)", args, code, stderr.String())
+		}
+		errOut := stderr.String()
+		for _, role := range []string{"api", "hub", "scheduler", "worker"} {
+			if !strings.Contains(errOut, role) {
+				t.Errorf("runCLI(%q) stderr missing valid role %q: %s", args, role, errOut)
+			}
+		}
+		if strings.Contains(stdout.String()+errOut, secretToken) {
+			t.Errorf("runCLI(%q) echoed secret token in output: %s", args, errOut)
+		}
+	}
+}
+
+// TestAC3_HealthRowHugoCloudAPIFleetParityContract covers INF-CLOUD-SKELETON AC-3:
+// Verifies /healthz on hugo-cloud-api (and all 4 roles) satisfies VERSIONING.md V3/V4/V8.4
+// UP + MATCH parity, web /health fleet registry registration (health-row-hugo-cloud-api),
+// and Compose service/pre-start migration wiring in deploy/compose/services.d/cloud.yaml.
+func TestAC3_HealthRowHugoCloudAPIFleetParityContract(t *testing.T) {
+	wantVersion := buildinfo.FullVersion()
+	wantCommit := buildinfo.ShortHash()
+
+	for _, role := range []string{"api", "hub", "scheduler", "worker"} {
+		t.Run("role_"+role, func(t *testing.T) {
+			srv := startCloudRole(t, role, map[string]string{"HUGO_ENV": "local"})
+			resp, err := http.Get(srv.baseURL + "/healthz")
+			if err != nil {
+				t.Fatalf("GET /healthz on %s: %v", role, err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("GET /healthz status = %d, want 200", resp.StatusCode)
+			}
+			if got := resp.Header.Get(buildinfo.HeaderVersion); got != wantVersion {
+				t.Errorf("X-Hugo-Version = %q, want %q", got, wantVersion)
+			}
+			if got := resp.Header.Get(buildinfo.HeaderCommit); got != wantCommit {
+				t.Errorf("X-Hugo-Commit = %q, want %q", got, wantCommit)
+			}
+			if cc := resp.Header.Get("Cache-Control"); !strings.Contains(strings.ToLower(cc), "no-store") {
+				t.Errorf("Cache-Control = %q, want no-store", cc)
+			}
+
+			var info map[string]string
+			if err := json.Unmarshal(body, &info); err != nil {
+				t.Fatalf("unmarshal /healthz body: %v", err)
+			}
+			if info["status"] != "ok" {
+				t.Errorf("status = %q, want ok (UP)", info["status"])
+			}
+			if info["service"] != "hugo-cloud-"+role {
+				t.Errorf("service = %q, want hugo-cloud-%s", info["service"], role)
+			}
+			if info["version"] != wantVersion {
+				t.Errorf("version = %q, want %q (MATCH)", info["version"], wantVersion)
+			}
+			if info["shortHash"] != wantCommit {
+				t.Errorf("shortHash = %q, want %q (MATCH)", info["shortHash"], wantCommit)
+			}
+
+			// Verify --healthcheck CLI probe passes against the running role.
+			var hcOut, hcErr bytes.Buffer
+			hcCode := runCLI(context.Background(), []string{
+				"--healthcheck",
+				"--healthcheck-url", srv.baseURL + "/healthz",
+				"--expect-service", "hugo-cloud-" + role,
+				"--expect-version", wantVersion,
+			}, &hcOut, &hcErr, mapLookup(nil))
+			if hcCode != 0 {
+				t.Errorf("--healthcheck exited %d, want 0 (stderr=%s)", hcCode, hcErr.String())
+			}
+		})
+	}
+
+	root := repoRoot(t)
+
+	// Verify /health page renders health-row-hugo-cloud-api from FLEET_TARGETS.
+	webBuildinfo, err := os.ReadFile(filepath.Join(root, "apps", "web", "src", "lib", "buildinfo.ts"))
+	if err != nil {
+		t.Fatalf("read apps/web/src/lib/buildinfo.ts: %v", err)
+	}
+	for _, svc := range []string{"hugo-cloud-api", "hugo-cloud-hub", "hugo-cloud-scheduler", "hugo-cloud-worker"} {
+		if !strings.Contains(string(webBuildinfo), "'"+svc+"'") {
+			t.Errorf("apps/web/src/lib/buildinfo.ts FLEET_TARGETS missing %q", svc)
+		}
+	}
+	healthPage, err := os.ReadFile(filepath.Join(root, "apps", "web", "src", "pages", "HealthPage.tsx"))
+	if err != nil {
+		t.Fatalf("read apps/web/src/pages/HealthPage.tsx: %v", err)
+	}
+	if !strings.Contains(string(healthPage), "health-row-${row.service}") {
+		t.Errorf("apps/web/src/pages/HealthPage.tsx missing health-row-${row.service} test id")
+	}
+
+	// Verify deploy/compose/services.d/cloud.yaml registers migrate + 4 roles with least-privilege env.
+	composeBytes, err := os.ReadFile(filepath.Join(root, "deploy", "compose", "services.d", "cloud.yaml"))
+	if err != nil {
+		t.Fatalf("read deploy/compose/services.d/cloud.yaml: %v", err)
+	}
+	compose := string(composeBytes)
+	for _, want := range []string{
+		"dockerfile: deploy/docker/go.Dockerfile",
+		"BIN: hugo-cloud",
+		"hugo-cloud-migrate:",
+		`command: ["migrate", "up"]`,
+		"hugo-cloud-api:",
+		`command: ["serve", "--role", "api"]`,
+		"hugo-cloud-hub:",
+		`command: ["serve", "--role", "hub"]`,
+		"hugo-cloud-scheduler:",
+		`command: ["serve", "--role", "scheduler"]`,
+		"hugo-cloud-worker:",
+		`command: ["serve", "--role", "worker"]`,
+		"service_completed_successfully",
+		"--healthcheck",
+	} {
+		if !strings.Contains(compose, want) {
+			t.Errorf("deploy/compose/services.d/cloud.yaml missing %q", want)
+		}
+	}
+	// Ensure hugo-cloud-hub section does not receive DATABASE_URL (least privilege per secrets manifest).
+	if idxHub := strings.Index(compose, "hugo-cloud-hub:"); idxHub >= 0 {
+		rest := compose[idxHub:]
+		if idxSched := strings.Index(rest, "hugo-cloud-scheduler:"); idxSched > 0 {
+			hubBlock := rest[:idxSched]
+			if strings.Contains(hubBlock, "DATABASE_URL") {
+				t.Errorf("hugo-cloud-hub compose service must not receive DATABASE_URL")
+			}
+		}
+	}
+}
+
+// TestAC4_VerifyContractIngressAndReadyScript covers INF-CLOUD-SKELETON AC-4 (Verify):
+// Boots all four roles behind an ingress proxy mirroring Caddyfile and runs
+// scripts/ready.d/10-cloud.sh plus direct /api/v1/bots (501) and /healthz checks.
+func TestAC4_VerifyContractIngressAndReadyScript(t *testing.T) {
+	api := startCloudRole(t, "api", map[string]string{"HUGO_ENV": "local"})
+	hub := startCloudRole(t, "hub", map[string]string{"HUGO_ENV": "local"})
+	scheduler := startCloudRole(t, "scheduler", map[string]string{"HUGO_ENV": "local"})
+	worker := startCloudRole(t, "worker", map[string]string{"HUGO_ENV": "local"})
+
+	apiURL, _ := url.Parse(api.baseURL)
+	hubURL, _ := url.Parse(hub.baseURL)
+	apiProxy := httputil.NewSingleHostReverseProxy(apiURL)
+	hubProxy := httputil.NewSingleHostReverseProxy(hubURL)
+
+	ingress := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/tunnel":
+			hubProxy.ServeHTTP(w, r)
+		case strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/scim/"):
+			apiProxy.ServeHTTP(w, r)
+		default:
+			apiProxy.ServeHTTP(w, r)
+		}
+	}))
+	t.Cleanup(ingress.Close)
+
+	// Direct Verify criterion check through ingress.
+	botsResp, err := http.Get(ingress.URL + "/api/v1/bots")
+	if err != nil {
+		t.Fatalf("GET ingress /api/v1/bots: %v", err)
+	}
+	_ = botsResp.Body.Close()
+	if botsResp.StatusCode != http.StatusNotImplemented {
+		t.Fatalf("ingress GET /api/v1/bots status = %d, want 501", botsResp.StatusCode)
+	}
+
+	healthResp, err := http.Get(ingress.URL + "/healthz")
+	if err != nil {
+		t.Fatalf("GET ingress /healthz: %v", err)
+	}
+	_ = healthResp.Body.Close()
+	if got := healthResp.Header.Get(buildinfo.HeaderVersion); got != buildinfo.FullVersion() {
+		t.Fatalf("ingress /healthz X-Hugo-Version = %q, want %q", got, buildinfo.FullVersion())
+	}
+
+	// Execute scripts/ready.d/10-cloud.sh against the four running roles and ingress.
+	scriptPath := filepath.Join(repoRoot(t), "scripts", "ready.d", "10-cloud.sh")
+	cmd := exec.Command("bash", scriptPath)
+	cmd.Env = append(os.Environ(),
+		"ENV=local",
+		"HUGO_BASE_URL="+ingress.URL,
+		"HUGO_API_URL="+ingress.URL,
+		"CLOUD_API_URL="+api.baseURL,
+		"CLOUD_HUB_URL="+hub.baseURL,
+		"CLOUD_SCHEDULER_URL="+scheduler.baseURL,
+		"CLOUD_WORKER_URL="+worker.baseURL,
+		"EXPECTED_VERSION="+buildinfo.FullVersion(),
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("scripts/ready.d/10-cloud.sh failed: %v\noutput:\n%s", err, string(out))
+	}
+
+	wantIDs := map[string]bool{
+		"cloud-api-healthz":       false,
+		"cloud-api-readyz":        false,
+		"cloud-hub-healthz":       false,
+		"cloud-hub-readyz":        false,
+		"cloud-scheduler-healthz": false,
+		"cloud-scheduler-readyz":  false,
+		"cloud-worker-healthz":    false,
+		"cloud-worker-readyz":     false,
+		"api-planned":             false,
+		"hub-tunnel":              false,
+	}
+
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var entry struct {
+			ID     string `json:"id"`
+			OK     bool   `json:"ok"`
+			Status string `json:"status"`
+			Detail string `json:"detail"`
+			Fix    string `json:"fix"`
+		}
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("10-cloud.sh emitted invalid JSON line %q: %v", line, err)
+		}
+		if !entry.OK {
+			t.Errorf("check %q failed: status=%q detail=%q fix=%q", entry.ID, entry.Status, entry.Detail, entry.Fix)
+		}
+		if _, known := wantIDs[entry.ID]; known {
+			wantIDs[entry.ID] = true
+		}
+	}
+
+	for id, seen := range wantIDs {
+		if !seen {
+			t.Errorf("10-cloud.sh did not emit expected check %q\nfull output:\n%s", id, string(out))
+		}
+	}
+}
+
+// TestAC5_G024ZeroEchoWireAndNFRCompliance covers INF-CLOUD-SKELETON AC-5, G-024,
+// wire.go registration hook, seed command placeholder, and NFR-1 source hygiene.
+func TestAC5_G024ZeroEchoWireAndNFRCompliance(t *testing.T) {
+	t.Run("G024_zero_echo_across_all_commands", func(t *testing.T) {
+		const secret = "dsnSecretToken987654"
+		cases := [][]string{
+			{"postgres://hugo:" + secret + "@postgres:5432/hugo"},
+			{"--" + secret + "=value"},
+			{"serve", "--role", "api", "postgres://hugo:" + secret + "@postgres:5432/hugo"},
+			{"serve", "--" + secret + "=1"},
+			{"seed", "postgres://hugo:" + secret + "@postgres:5432/hugo"},
+			{"seed", "--" + secret + "=1"},
+			{"version", "postgres://hugo:" + secret + "@postgres:5432/hugo"},
+			{"version", "--" + secret + "=1"},
+			{"help", "postgres://hugo:" + secret + "@postgres:5432/hugo"},
+		}
+		for _, args := range cases {
+			var stdout, stderr bytes.Buffer
+			code := runCLI(context.Background(), args, &stdout, &stderr, mapLookup(nil))
+			if code != 2 {
+				t.Errorf("runCLI(%q) exit code = %d, want 2 (stderr=%s)", args, code, stderr.String())
+			}
+			if combined := stdout.String() + stderr.String(); strings.Contains(combined, secret) {
+				t.Errorf("G-024 violation: runCLI(%q) echoed secret:\n%s", args, combined)
+			}
+		}
+	})
+
+	t.Run("version_subcommand_and_seed_prod_guard", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := runCLI(context.Background(), []string{"version"}, &stdout, &stderr, mapLookup(nil)); code != 0 {
+			t.Fatalf("version exit = %d, want 0", code)
+		}
+		if got := strings.TrimSpace(stdout.String()); got != buildinfo.FullVersion() {
+			t.Errorf("version stdout = %q, want %q", got, buildinfo.FullVersion())
+		}
+
+		stdout.Reset()
+		stderr.Reset()
+		code := runCLI(context.Background(), []string{"seed"}, &stdout, &stderr, mapLookup(map[string]string{
+			"HUGO_ENV": "prod",
+		}))
+		if code != 1 || !strings.Contains(stderr.String(), "SEED_DEMO=1") {
+			t.Errorf("seed in prod = (code=%d, stderr=%q), want exit 1 mentioning SEED_DEMO=1", code, stderr.String())
+		}
+
+		// Verify registerSeedRunner hook for CON-SEED-FW.
+		prevSeed := seedRunner
+		t.Cleanup(func() { seedRunner = prevSeed })
+		registerSeedRunner(func(_ context.Context, args []string, out, _ io.Writer, _ func(string) (string, bool)) int {
+			_, _ = io.WriteString(out, "seeded:"+strings.Join(args, ","))
+			return 0
+		})
+		stdout.Reset()
+		stderr.Reset()
+		if code := runCLI(context.Background(), []string{"seed", "--reset"}, &stdout, &stderr, mapLookup(nil)); code != 0 {
+			t.Fatalf("registered seedRunner exit = %d, stderr=%s", code, stderr.String())
+		}
+		if stdout.String() != "seeded:--reset" {
+			t.Errorf("registered seedRunner stdout = %q, want seeded:--reset", stdout.String())
+		}
+	})
+
+	t.Run("wire_register_invoked_on_serve", func(t *testing.T) {
+		prev := append([]app.Registration(nil), registrations...)
+		t.Cleanup(func() { registrations = prev })
+
+		var called bool
+		register(func(a *App) {
+			called = true
+			a.Repos.Register("wire-check", true)
+		})
+		srv := startCloudRole(t, "scheduler", map[string]string{"HUGO_ENV": "local"})
+		srv.stop(t)
+		if !called {
+			t.Errorf("expected wire.go register(func(*App)) callback to run during serve")
+		}
+	})
+
+	t.Run("NFR1_no_forbidden_imports_or_role_checks", func(t *testing.T) {
+		root := repoRoot(t)
+		sourceFiles := []string{
+			filepath.Join(root, "cmd", "hugo-cloud", "main.go"),
+			filepath.Join(root, "cmd", "hugo-cloud", "wire.go"),
+			filepath.Join(root, "internal", "cloud", "app", "app.go"),
+			filepath.Join(root, "internal", "cloud", "app", "config.go"),
+		}
+		forbidden := []string{
+			"statsd",
+			"dd-trace",
+			"datadog",
+			"prometheus/client_golang",
+			`"/metrics"`,
+			"if role ==",
+		}
+		for _, path := range sourceFiles {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read %s: %v", path, err)
+			}
+			content := string(data)
+			for _, bad := range forbidden {
+				if strings.Contains(content, bad) {
+					t.Errorf("%s contains forbidden pattern %q (NFR-1)", path, bad)
+				}
+			}
+		}
+	})
+}

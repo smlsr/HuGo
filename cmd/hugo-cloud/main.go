@@ -1,124 +1,535 @@
-// Command hugo-cloud is the HUGO cloud control-plane binary.
-//
-// Exposes `--version` / `version`, an optional `--listen` /healthz server
-// (INF-MAKE-BUILD), and `migrate <up|status|check>` (INF-MIGRATE) until
-// INF-CLOUD-SKELETON wires roles and the full HTTP gateway.
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"github.com/hugo-ai/hugo/internal/buildinfo"
+	"github.com/hugo-ai/hugo/internal/cloud/app"
 )
 
-const serviceName = "hugo-cloud"
+type cliUsageError struct {
+	msg string
+}
+
+func (e *cliUsageError) Error() string {
+	return e.msg
+}
+
+type cliExitError struct {
+	code int
+	msg  string
+}
+
+func (e *cliExitError) Error() string {
+	return e.msg
+}
+
+type cliRuntimeOpts struct {
+	appOpts         []app.Option
+	disableAutoDeps bool
+	listener        net.Listener
+	healthClient    *http.Client
+}
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
 	os.Exit(runCLI(ctx, os.Args[1:], os.Stdout, os.Stderr, os.LookupEnv))
 }
 
 func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv func(string) (string, bool)) int {
-	if len(args) > 0 {
-		switch args[0] {
-		case "migrate":
-			return runMigrateIO(ctx, args[1:], stdout, stderr, lookupEnv)
-		case "version":
-			fmt.Fprintln(stdout, buildinfo.FullVersion())
-			return 0
-		case "help":
-			printRootUsage(stdout)
-			return 0
-		}
+	return runCLIWithOpts(ctx, args, stdout, stderr, lookupEnv, cliRuntimeOpts{})
+}
+
+func runCLIWithOpts(
+	ctx context.Context,
+	args []string,
+	stdout, stderr io.Writer,
+	lookupEnv func(string) (string, bool),
+	rt cliRuntimeOpts,
+) int {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if lookupEnv == nil {
+		lookupEnv = os.LookupEnv
 	}
 
-	fs := flag.NewFlagSet(serviceName, flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	showVersion := fs.Bool("version", false, "print build version and exit")
-	listenAddr := fs.String("listen", "", "HTTP listen address to serve /healthz (e.g. 127.0.0.1:8080)")
-	fs.Usage = func() {
-		printRootUsage(stderr)
-		fs.PrintDefaults()
-	}
+	root := newRootCommand(stdout, stderr, lookupEnv, rt)
+	root.SetArgs(args)
 
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
-	}
-	if *showVersion {
-		fmt.Fprintln(stdout, buildinfo.FullVersion())
-		return 0
-	}
-	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "%s: unexpected arguments: %v\n", serviceName, fs.Args())
-		fs.Usage()
-		return 2
-	}
-	if *listenAddr == "" {
-		fs.Usage()
+	err := root.ExecuteContext(ctx)
+	if err == nil {
 		return 0
 	}
 
-	return serveHealthz(ctx, *listenAddr, stderr)
+	var exitErr *cliExitError
+	if errors.As(err, &exitErr) {
+		if exitErr.msg != "" {
+			_, _ = fmt.Fprintf(stderr, "error: %s\n", exitErr.msg)
+		}
+		return exitErr.code
+	}
+
+	var usageErr *cliUsageError
+	if errors.As(err, &usageErr) {
+		_, _ = fmt.Fprintf(stderr, "error: %s\n", usageErr.msg)
+		return 2
+	}
+
+	if errors.Is(err, app.ErrInvalidRole) {
+		_, _ = fmt.Fprintf(stderr, "error: %s\n", app.ErrInvalidRole.Error())
+		return 2
+	}
+
+	_, _ = fmt.Fprintf(stderr, "error: %s\n", err.Error())
+	return 1
 }
 
-func printRootUsage(w io.Writer) {
-	fmt.Fprintf(w, "Usage: %s [migrate <up|status|check> [flags] | --version | version | --listen <addr>]\n", serviceName)
+func newRootCommand(
+	stdout, stderr io.Writer,
+	lookupEnv func(string) (string, bool),
+	rt cliRuntimeOpts,
+) *cobra.Command {
+	var (
+		showVersion     bool
+		healthcheck     bool
+		healthcheckPath string
+		healthcheckURL  string
+		expectService   string
+		expectVersion   string
+		rootListen      string
+	)
+
+	root := &cobra.Command{
+		Use:                "hugo-cloud",
+		Short:              "HUGO cloud control plane binary (api, hub, scheduler, worker, migrate, seed)",
+		SilenceErrors:      true,
+		SilenceUsage:       true,
+		DisableSuggestions: true,
+		CompletionOptions:  cobra.CompletionOptions{DisableDefaultCmd: true},
+		Args: func(_ *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				return &cliUsageError{
+					msg: fmt.Sprintf("unknown command (%d unexpected arguments; valid commands: serve, migrate, seed, version)", len(args)),
+				}
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if showVersion {
+				_, _ = fmt.Fprintln(stdout, buildinfo.FullVersion())
+				return nil
+			}
+			if healthcheck {
+				return runHealthcheck(cmd.Context(), healthcheckOpts{
+					url:           healthcheckURL,
+					path:          healthcheckPath,
+					listenAddr:    rootListen,
+					expectService: expectService,
+					expectVersion: expectVersion,
+					client:        rt.healthClient,
+				}, stdout, lookupEnv)
+			}
+			if strings.TrimSpace(rootListen) != "" {
+				return serveLegacyHealth(cmd.Context(), rootListen, rt.listener)
+			}
+			return cmd.Help()
+		},
+	}
+
+	root.SetOut(stdout)
+	root.SetErr(stderr)
+	root.SetFlagErrorFunc(func(_ *cobra.Command, _ error) error {
+		return &cliUsageError{msg: "invalid flags (run hugo-cloud --help)"}
+	})
+
+	root.Flags().BoolVar(&showVersion, "version", false, "Print full 5-part build version and exit")
+	root.Flags().BoolVar(&healthcheck, "healthcheck", false, "Probe local /healthz or /readyz endpoint and exit 0 when healthy")
+	root.Flags().StringVar(&healthcheckPath, "healthcheck-path", "/healthz", "Path to probe with --healthcheck")
+	root.Flags().StringVar(&healthcheckURL, "healthcheck-url", "", "Full URL override for --healthcheck")
+	root.Flags().StringVar(&expectService, "expect-service", "", "Assert JSON service field during --healthcheck")
+	root.Flags().StringVar(&expectVersion, "expect-version", "", "Assert X-Hugo-Version and JSON version field during --healthcheck")
+	root.Flags().StringVar(&rootListen, "listen", "", "Listen address for bootstrap health-only mode")
+
+	root.AddCommand(
+		newServeCommand(stdout, stderr, lookupEnv, rt),
+		newMigrateCommand(stdout, stderr, lookupEnv),
+		newSeedCommand(stdout, stderr, lookupEnv),
+		newVersionCommand(stdout, stderr),
+	)
+	root.SetHelpCommand(newSafeHelpCommand(root, stdout, stderr))
+
+	return root
 }
 
-func serveHealthz(ctx context.Context, addr string, stderr io.Writer) int {
-	ln, err := net.Listen("tcp", addr)
+func newSafeHelpCommand(root *cobra.Command, stdout, stderr io.Writer) *cobra.Command {
+	helpCmd := &cobra.Command{
+		Use:                "help [command]",
+		Short:              "Help about any command",
+		SilenceErrors:      true,
+		SilenceUsage:       true,
+		DisableSuggestions: true,
+		RunE: func(_ *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				return root.Help()
+			}
+			target, rest, err := root.Find(args)
+			if err != nil || target == nil || len(rest) > 0 {
+				return &cliUsageError{
+					msg: fmt.Sprintf("unknown help topic (%d arguments; valid commands: serve, migrate, seed, version)", len(args)),
+				}
+			}
+			return target.Help()
+		},
+	}
+	helpCmd.SetOut(stdout)
+	helpCmd.SetErr(stderr)
+	helpCmd.SetFlagErrorFunc(func(_ *cobra.Command, _ error) error {
+		return &cliUsageError{msg: "invalid help flags (run hugo-cloud --help)"}
+	})
+	return helpCmd
+}
+
+func newServeCommand(
+	stdout, stderr io.Writer,
+	lookupEnv func(string) (string, bool),
+	rt cliRuntimeOpts,
+) *cobra.Command {
+	var flags app.ConfigFlags
+
+	cmd := &cobra.Command{
+		Use:                "serve",
+		Short:              "Run a hugo-cloud process role (api, hub, scheduler, worker)",
+		SilenceErrors:      true,
+		SilenceUsage:       true,
+		DisableSuggestions: true,
+		Args: func(_ *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				return &cliUsageError{
+					msg: fmt.Sprintf("unexpected positional arguments (%d) for serve (valid roles: api, hub, scheduler, worker)", len(args)),
+				}
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, secretsStore, err := app.LoadConfig(cmd.Context(), flags, lookupEnv)
+			if err != nil {
+				return err
+			}
+
+			opts := make([]app.Option, 0, len(rt.appOpts)+3)
+			opts = append(opts,
+				app.WithSecrets(secretsStore),
+				app.WithRegistrations(registrations...),
+				app.WithAutoDeps(!rt.disableAutoDeps),
+			)
+			opts = append(opts, rt.appOpts...)
+
+			application, err := app.New(cmd.Context(), cfg, opts...)
+			if err != nil {
+				return err
+			}
+
+			if rt.listener != nil {
+				return application.ServeListener(cmd.Context(), rt.listener)
+			}
+			return application.Serve(cmd.Context())
+		},
+	}
+
+	cmd.SetOut(stdout)
+	cmd.SetErr(stderr)
+	cmd.SetFlagErrorFunc(func(_ *cobra.Command, _ error) error {
+		return &cliUsageError{msg: "invalid serve flags (run hugo-cloud serve --help)"}
+	})
+
+	cmd.Flags().StringVar(&flags.Role, "role", "", "Process role to run: api, hub, scheduler, or worker (or HUGO_ROLE)")
+	cmd.Flags().StringVar(&flags.ListenAddr, "listen", "", "HTTP listen address (default :8080 or LISTEN_ADDR)")
+	cmd.Flags().StringVar(&flags.EnvName, "env", "", "Environment name (local, dev, staging, prod)")
+	cmd.Flags().StringVar(&flags.EnvFile, "env-file", "", "Optional path to a .env configuration file")
+
+	return cmd
+}
+
+func newMigrateCommand(stdout, stderr io.Writer, lookupEnv func(string) (string, bool)) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:                "migrate [up|status|check]",
+		Short:              "Apply, inspect, or verify cloud database migrations",
+		DisableFlagParsing: true,
+		SilenceErrors:      true,
+		SilenceUsage:       true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			code := runMigrateIO(cmd.Context(), args, stdout, stderr, lookupEnv)
+			if code != 0 {
+				return &cliExitError{code: code}
+			}
+			return nil
+		},
+	}
+	cmd.SetOut(stdout)
+	cmd.SetErr(stderr)
+	return cmd
+}
+
+func newSeedCommand(stdout, stderr io.Writer, lookupEnv func(string) (string, bool)) *cobra.Command {
+	var (
+		reset   bool
+		envName string
+		envFile string
+	)
+
+	cmd := &cobra.Command{
+		Use:                "seed",
+		Short:              "Apply idempotent seed manifests (wired by CON-SEED-FW)",
+		SilenceErrors:      true,
+		SilenceUsage:       true,
+		DisableSuggestions: true,
+		DisableFlagParsing: seedRunner != nil,
+		Args: func(_ *cobra.Command, args []string) error {
+			if seedRunner != nil {
+				return nil
+			}
+			if len(args) > 0 {
+				return &cliUsageError{
+					msg: fmt.Sprintf("unexpected positional arguments (%d) for seed", len(args)),
+				}
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if seedRunner != nil {
+				code := seedRunner(cmd.Context(), args, stdout, stderr, lookupEnv)
+				if code != 0 {
+					return &cliExitError{code: code}
+				}
+				return nil
+			}
+			env := strings.ToLower(strings.TrimSpace(envName))
+			if env == "" {
+				if v, ok := lookupEnv("HUGO_ENV"); ok {
+					env = strings.ToLower(strings.TrimSpace(v))
+				}
+			}
+			seedDemo, _ := lookupEnv("SEED_DEMO")
+			if (env == "prod" || env == "production") && strings.TrimSpace(seedDemo) != "1" && !strings.EqualFold(strings.TrimSpace(seedDemo), "true") {
+				return errors.New("seed refused in prod without SEED_DEMO=1")
+			}
+			_ = reset
+			_ = envFile
+			return errors.New("seed runner not wired yet (ticket: CON-SEED-FW)")
+		},
+	}
+
+	cmd.SetOut(stdout)
+	cmd.SetErr(stderr)
+	cmd.SetFlagErrorFunc(func(_ *cobra.Command, _ error) error {
+		return &cliUsageError{msg: "invalid seed flags (run hugo-cloud seed --help)"}
+	})
+
+	if seedRunner == nil {
+		cmd.Flags().BoolVar(&reset, "reset", false, "Reset seed state before applying (non-prod only)")
+		cmd.Flags().StringVar(&envName, "env", "", "Environment name (local, dev, staging, prod)")
+		cmd.Flags().StringVar(&envFile, "env-file", "", "Optional path to a .env configuration file")
+	}
+
+	return cmd
+}
+
+func newVersionCommand(stdout, stderr io.Writer) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:                "version",
+		Short:              "Print full 5-part build version",
+		SilenceErrors:      true,
+		SilenceUsage:       true,
+		DisableSuggestions: true,
+		Args: func(_ *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				return &cliUsageError{
+					msg: fmt.Sprintf("unexpected positional arguments (%d) for version", len(args)),
+				}
+			}
+			return nil
+		},
+		RunE: func(_ *cobra.Command, _ []string) error {
+			_, _ = fmt.Fprintln(stdout, buildinfo.FullVersion())
+			return nil
+		},
+	}
+	cmd.SetOut(stdout)
+	cmd.SetErr(stderr)
+	cmd.SetFlagErrorFunc(func(_ *cobra.Command, _ error) error {
+		return &cliUsageError{msg: "invalid version flags (run hugo-cloud version --help)"}
+	})
+	return cmd
+}
+
+type healthcheckOpts struct {
+	url           string
+	path          string
+	listenAddr    string
+	expectService string
+	expectVersion string
+	client        *http.Client
+}
+
+func runHealthcheck(
+	ctx context.Context,
+	opts healthcheckOpts,
+	stdout io.Writer,
+	lookupEnv func(string) (string, bool),
+) error {
+	targetURL := strings.TrimSpace(opts.url)
+	if targetURL == "" {
+		addr := strings.TrimSpace(opts.listenAddr)
+		if addr == "" {
+			if v, ok := lookupEnv("LISTEN_ADDR"); ok && strings.TrimSpace(v) != "" {
+				addr = strings.TrimSpace(v)
+			} else if p, ok := lookupEnv("PORT"); ok && strings.TrimSpace(p) != "" {
+				addr = strings.TrimSpace(p)
+			} else {
+				addr = ":8080"
+			}
+		}
+		hostPort := normalizeLocalProbeAddr(addr)
+		path := strings.TrimSpace(opts.path)
+		if path == "" {
+			path = "/healthz"
+		}
+		if !strings.HasPrefix(path, "/") {
+			path = "/" + path
+		}
+		targetURL = "http://" + hostPort + path
+	}
+
+	client := opts.client
+	if client == nil {
+		client = &http.Client{Timeout: 3 * time.Second}
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
 	if err != nil {
-		fmt.Fprintf(stderr, "%s: listen %s: %v\n", serviceName, addr, err)
-		return 1
+		return errors.New("healthcheck: invalid target URL")
 	}
-	defer ln.Close()
 
+	resp, err := client.Do(req)
+	if err != nil {
+		return errors.New("healthcheck: probe request failed")
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return errors.New("healthcheck: failed reading probe response")
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("healthcheck: HTTP %d", resp.StatusCode)
+	}
+
+	if wantVer := strings.TrimSpace(opts.expectVersion); wantVer != "" {
+		gotHeader := strings.TrimSpace(resp.Header.Get(buildinfo.HeaderVersion))
+		if gotHeader != wantVer {
+			return fmt.Errorf("healthcheck: X-Hugo-Version %q != %q", gotHeader, wantVer)
+		}
+	}
+
+	if strings.TrimSpace(opts.expectService) != "" || strings.TrimSpace(opts.expectVersion) != "" {
+		var payload map[string]any
+		if err := json.Unmarshal(body, &payload); err != nil {
+			return errors.New("healthcheck: invalid JSON response")
+		}
+		if wantSvc := strings.TrimSpace(opts.expectService); wantSvc != "" {
+			gotSvc, _ := payload["service"].(string)
+			if gotSvc != wantSvc {
+				return fmt.Errorf("healthcheck: service %q != %q", gotSvc, wantSvc)
+			}
+		}
+		if wantVer := strings.TrimSpace(opts.expectVersion); wantVer != "" {
+			gotVer, _ := payload["version"].(string)
+			if gotVer != wantVer {
+				return fmt.Errorf("healthcheck: body version %q != %q", gotVer, wantVer)
+			}
+		}
+	}
+
+	if len(body) > 0 {
+		_, _ = stdout.Write(body)
+		if body[len(body)-1] != '\n' {
+			_, _ = stdout.Write([]byte("\n"))
+		}
+	}
+	return nil
+}
+
+func normalizeLocalProbeAddr(addr string) string {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return "127.0.0.1:8080"
+	}
+	if !strings.Contains(addr, ":") {
+		return net.JoinHostPort("127.0.0.1", addr)
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "127.0.0.1:8080"
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	if port == "" {
+		port = "8080"
+	}
+	return net.JoinHostPort(host, port)
+}
+
+func serveLegacyHealth(ctx context.Context, listenAddr string, existing net.Listener) error {
 	mux := http.NewServeMux()
-	mux.Handle("/healthz", buildinfo.Handler(serviceName))
-
+	mux.Handle("/healthz", buildinfo.Handler("hugo-cloud"))
 	srv := &http.Server{
 		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
+		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	fmt.Fprintf(stderr, "%s: listening on http://%s\n", serviceName, ln.Addr().String())
+	ln := existing
+	if ln == nil {
+		var err error
+		ln, err = net.Listen("tcp", listenAddr)
+		if err != nil {
+			return fmt.Errorf("listen %s: %w", listenAddr, err)
+		}
+	}
 
 	errCh := make(chan error, 1)
 	go func() {
-		if serveErr := srv.Serve(ln); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-			errCh <- serveErr
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
 		}
-		close(errCh)
 	}()
 
 	select {
-	case serveErr := <-errCh:
-		if serveErr != nil {
-			fmt.Fprintf(stderr, "%s: serve: %v\n", serviceName, serveErr)
-			return 1
-		}
-		return 0
+	case err := <-errCh:
+		return err
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if err := srv.Shutdown(shutdownCtx); err != nil {
-			fmt.Fprintf(stderr, "%s: shutdown: %v\n", serviceName, err)
-			return 1
-		}
-		return 0
+		return srv.Shutdown(shutdownCtx)
 	}
 }
