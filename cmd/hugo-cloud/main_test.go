@@ -586,6 +586,19 @@ func TestAC5_G024ZeroEchoWireAndNFRCompliance(t *testing.T) {
 			t.Errorf("version stdout = %q, want %q", got, buildinfo.FullVersion())
 		}
 
+		for _, helpArgs := range [][]string{{"seed", "--help"}, {"help", "seed"}} {
+			stdout.Reset()
+			stderr.Reset()
+			if code := runCLI(context.Background(), helpArgs, &stdout, &stderr, mapLookup(nil)); code != 0 {
+				t.Fatalf("%v exit = %d, stderr=%s", helpArgs, code, stderr.String())
+			}
+			for _, wantFlag := range []string{"--reset", "--dir", "--dsn", "--env", "--env-file", "--json"} {
+				if !strings.Contains(stdout.String(), wantFlag) {
+					t.Errorf("%v missing flag %q (internal/seed wired via wire.go):\n%s", helpArgs, wantFlag, stdout.String())
+				}
+			}
+		}
+
 		stdout.Reset()
 		stderr.Reset()
 		code := runCLI(context.Background(), []string{"seed"}, &stdout, &stderr, mapLookup(map[string]string{
@@ -595,7 +608,7 @@ func TestAC5_G024ZeroEchoWireAndNFRCompliance(t *testing.T) {
 			t.Errorf("seed in prod = (code=%d, stderr=%q), want exit 1 mentioning SEED_DEMO=1", code, stderr.String())
 		}
 
-		// Verify registerSeedRunner hook for CON-SEED-FW.
+		// Verify registerSeedRunner hook overrides the default seed runner cleanly.
 		prevSeed := seedRunner
 		t.Cleanup(func() { seedRunner = prevSeed })
 		registerSeedRunner(func(_ context.Context, args []string, out, _ io.Writer, _ func(string) (string, bool)) int {

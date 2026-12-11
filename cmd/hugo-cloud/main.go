@@ -295,7 +295,7 @@ func newSeedCommand(stdout, stderr io.Writer, lookupEnv func(string) (string, bo
 
 	cmd := &cobra.Command{
 		Use:                "seed",
-		Short:              "Apply idempotent seed manifests (wired by CON-SEED-FW)",
+		Short:              "Load idempotent demo seed manifests into Postgres",
 		SilenceErrors:      true,
 		SilenceUsage:       true,
 		DisableSuggestions: true,
@@ -345,6 +345,10 @@ func newSeedCommand(stdout, stderr io.Writer, lookupEnv func(string) (string, bo
 		cmd.Flags().BoolVar(&reset, "reset", false, "Reset seed state before applying (non-prod only)")
 		cmd.Flags().StringVar(&envName, "env", "", "Environment name (local, dev, staging, prod)")
 		cmd.Flags().StringVar(&envFile, "env-file", "", "Optional path to a .env configuration file")
+	} else {
+		cmd.SetHelpFunc(func(c *cobra.Command, _ []string) {
+			_ = seedRunner(c.Context(), []string{"--help"}, stdout, stderr, lookupEnv)
+		})
 	}
 
 	return cmd

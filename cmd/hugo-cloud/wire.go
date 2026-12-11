@@ -5,6 +5,7 @@ import (
 	"io"
 
 	"github.com/hugo-ai/hugo/internal/cloud/app"
+	"github.com/hugo-ai/hugo/internal/seed"
 )
 
 // App aliases internal/cloud/app.App so wire.go registrations use the
@@ -36,4 +37,7 @@ func registerSeedRunner(fn SeedRunner) {
 func init() {
 	// Append-only feature ticket registrations:
 	// register(func(a *App) { ... })
+	registerSeedRunner(func(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv func(string) (string, bool)) int {
+		return seed.RunCLI(ctx, args, stdout, stderr, seed.CommandDeps{LookupEnv: lookupEnv})
+	})
 }
