@@ -53,7 +53,7 @@ apps/hugo_app/ios/Flutter/ephemeral/
 
 # Terraform working directories, local state, plans, and per-env generated configs
 **/.terraform/
-deploy/terraform/modules/*/.terraform.lock.hcl
+deploy/terraform/modules/**/.terraform.lock.hcl
 *.tfstate
 *.tfstate.*
 *.tfplan

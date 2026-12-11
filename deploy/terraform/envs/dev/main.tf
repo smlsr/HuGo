@@ -10,6 +10,8 @@ provider "google-beta" {
   impersonate_service_account = var.impersonate_service_account
 }
 
+data "google_client_config" "default" {}
+
 module "foundation" {
   source = "../../modules/foundation"
 
@@ -39,6 +41,46 @@ module "data" {
   sql_disk_size_gb                     = var.sql_disk_size_gb
   sql_deletion_protection              = var.sql_deletion_protection
   redis_memory_size_gb                 = var.redis_memory_size_gb
-  runtime_service_accounts             = var.data_runtime_service_accounts
+  runtime_service_accounts             = merge(module.gke.workload_service_account_emails, var.data_runtime_service_accounts)
   labels                               = var.labels
+}
+
+module "gke" {
+  source = "../../modules/gke"
+
+  project_id                         = var.project_id
+  region                             = var.region
+  env                                = "dev"
+  enabled_services                   = module.foundation.enabled_services
+  vpc_id                             = module.foundation.vpc_id
+  subnet_id                          = module.foundation.subnet_id
+  pods_secondary_range_name          = module.foundation.pods_secondary_range_name
+  services_secondary_range_name      = module.foundation.services_secondary_range_name
+  artifact_registry_repository_id    = module.foundation.artifact_registry_repository_id
+  kms_key_ids                        = module.foundation.kms_key_ids
+  storage_object_admin_buckets       = [module.data.blobs_bucket_name, module.data.plugins_bucket_name]
+  grant_project_secret_accessor      = var.gke_grant_project_secret_accessor
+  master_ipv4_cidr_block             = var.gke_master_ipv4_cidr_block
+  enable_private_endpoint            = var.gke_enable_private_endpoint
+  deletion_protection                = var.gke_deletion_protection
+  node_service_account               = var.gke_node_service_account
+  workload_service_account_overrides = var.gke_workload_service_account_overrides
+  labels                             = var.labels
+}
+
+# Ephemeral OAuth2 token Kubernetes provider backed by google_client_config (zero static keys).
+provider "kubernetes" {
+  host                   = "https://${module.gke.cluster_endpoint}"
+  token                  = data.google_client_config.default.access_token
+  cluster_ca_certificate = try(base64decode(module.gke.cluster_ca_certificate), "")
+}
+
+module "gke_k8s" {
+  source = "../../modules/gke/k8s"
+
+  cluster_id          = module.gke.cluster_id
+  env                 = "dev"
+  namespaces          = module.gke.namespaces
+  workload_identities = module.gke.workload_identities
+  labels              = var.labels
 }

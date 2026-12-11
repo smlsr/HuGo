@@ -200,3 +200,58 @@ output "secret_names" {
   description = "Map of scripts/secrets/manifest.yaml key to full Secret Manager resource name for dev."
   value       = module.data.secret_names
 }
+
+output "secret_consumer_iam_members" {
+  description = "Map of <SECRET_KEY>/<consumer> to IAM member granted per-secret roles/secretmanager.secretAccessor in dev."
+  value       = module.data.secret_consumer_iam_members
+}
+
+output "gke_cluster_id" {
+  description = "Resource ID of the dev GKE Autopilot cluster."
+  value       = module.gke.cluster_id
+}
+
+output "gke_cluster_name" {
+  description = "Name of the dev GKE Autopilot cluster."
+  value       = module.gke.cluster_name
+}
+
+output "gke_cluster_location" {
+  description = "Region of the dev GKE Autopilot cluster."
+  value       = module.gke.cluster_location
+}
+
+output "gke_cluster_endpoint" {
+  description = "Control plane endpoint host of the dev GKE Autopilot cluster."
+  value       = module.gke.cluster_endpoint
+}
+
+output "gke_workload_identity_pool" {
+  description = "GKE Workload Identity pool for the dev cluster."
+  value       = module.gke.workload_identity_pool
+}
+
+output "gke_node_service_account_email" {
+  description = "Dedicated least-privilege Google service account email used by dev GKE nodes."
+  value       = module.gke.node_service_account_email
+}
+
+output "gke_namespaces" {
+  description = "Sorted list of Kubernetes namespaces provisioned in the dev GKE cluster."
+  value       = module.gke_k8s.namespaces
+}
+
+output "gke_service_accounts" {
+  description = "Map of dev deployment key to provisioned Kubernetes ServiceAccount metadata and annotated GSA email."
+  value       = module.gke_k8s.service_accounts
+}
+
+output "workload_service_account_emails" {
+  description = "Map of dev deployment key (api, hub, scheduler, worker, bifrost, otel) to Google service account email."
+  value       = module.gke.workload_service_account_emails
+}
+
+output "workload_identities" {
+  description = "Map of dev deployment key to GSA email, Kubernetes ServiceAccount name, and namespace."
+  value       = module.gke.workload_identities
+}
