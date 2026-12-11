@@ -1,0 +1,7 @@
+analyzer:
+  errors:
+    duplicate_import: ignore
+    unnecessary_cast: ignore
+    unused_element: ignore
+    unused_field: ignore
+    unused_import: ignore
