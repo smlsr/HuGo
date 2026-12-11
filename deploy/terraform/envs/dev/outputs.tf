@@ -335,3 +335,28 @@ output "edge_gateway_class_name" {
   description = "GKE GatewayClass name for dev external HTTPS ingress."
   value       = module.edge.gateway_class_name
 }
+
+output "vertex_quota_project_id" {
+  description = "Effective GCP quota project ID for dev Vertex AI requests."
+  value       = module.vertex.quota_project_id
+}
+
+output "vertex_regions" {
+  description = "Ordered list of configured dev Vertex AI regions."
+  value       = module.vertex.regions
+}
+
+output "vertex_bifrost_service_account_email" {
+  description = "Google service account email authorized for Vertex AI inference by dev Bifrost."
+  value       = module.vertex.bifrost_service_account_email
+}
+
+output "vertex_org_policy_managed" {
+  description = "Whether dev manages the vertexai.allowedModels organization policy."
+  value       = module.vertex.org_policy_managed
+}
+
+output "vertex_bifrost_env" {
+  description = "Non-secret Vertex AI environment variables for dev Bifrost configuration."
+  value       = module.vertex.bifrost_env
+}

@@ -111,3 +111,19 @@ module "edge" {
   dns_ttl                = var.edge_dns_ttl
   labels                 = var.labels
 }
+
+module "vertex" {
+  source = "../../modules/vertex"
+
+  project_id                    = var.project_id
+  env                           = "dev"
+  region                        = var.region
+  regions                       = var.vertex_regions
+  quota_project_id              = var.vertex_quota_project_id
+  bifrost_service_account_email = module.gke.workload_service_account_emails["bifrost"]
+  enabled_services              = module.foundation.enabled_services
+  enable_aiplatform_api         = false
+  grant_aiplatform_user         = var.vertex_grant_aiplatform_user
+  manage_org_policy             = var.vertex_manage_org_policy
+  org_policy_allowed_models     = var.vertex_org_policy_allowed_models
+}

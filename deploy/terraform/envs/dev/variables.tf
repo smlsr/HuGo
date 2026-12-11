@@ -196,3 +196,33 @@ variable "edge_dns_ttl" {
   type        = number
   default     = 300
 }
+
+variable "vertex_regions" {
+  description = "Optional additional Vertex AI regions for dev model discovery and fallback routing."
+  type        = list(string)
+  default     = []
+}
+
+variable "vertex_quota_project_id" {
+  description = "Optional GCP quota/billing project ID for dev Vertex AI requests; defaults to var.project_id."
+  type        = string
+  default     = null
+}
+
+variable "vertex_grant_aiplatform_user" {
+  description = "Whether module.vertex also manages roles/aiplatform.user on var.project_id (defaults to false in dev because module.gke already binds roles/aiplatform.user to the bifrost GSA)."
+  type        = bool
+  default     = false
+}
+
+variable "vertex_manage_org_policy" {
+  description = "Whether module.vertex manages the project-level constraints/vertexai.allowedModels org policy in dev."
+  type        = bool
+  default     = false
+}
+
+variable "vertex_org_policy_allowed_models" {
+  description = "Optional explicit Model Garden allowlist entries when vertex_manage_org_policy is true."
+  type        = list(string)
+  default     = []
+}

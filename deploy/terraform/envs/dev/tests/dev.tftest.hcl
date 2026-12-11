@@ -158,6 +158,11 @@ run "AC1_dev_env_composes_foundation_data_and_gke_modules" {
     condition     = output.edge_hosts["app"] == "app.dev.hugo.example.com" && output.edge_hosts["api"] == "api.dev.hugo.example.com" && output.edge_hosts["otlp"] == "otlp.dev.hugo.example.com"
     error_message = "Expected dev environment edge hosts app., api., and otlp."
   }
+
+  assert {
+    condition     = output.vertex_quota_project_id == "demo-hugo-proj" && output.vertex_regions == tolist(["us-central1"]) && output.vertex_org_policy_managed == false && output.vertex_bifrost_env["VERTEX_PROJECT_ID"] == "demo-hugo-proj" && output.vertex_bifrost_env["GOOGLE_CLOUD_QUOTA_PROJECT"] == "demo-hugo-proj"
+    error_message = "Expected dev environment module.vertex outputs to wire quota project, region, and Bifrost env."
+  }
 }
 
 run "AC2_dev_env_rejects_public_sql_ip" {
