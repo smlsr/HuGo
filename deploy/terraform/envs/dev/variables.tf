@@ -49,6 +49,12 @@ variable "private_service_access_cidr" {
   default     = "10.40.0.0/16"
 }
 
+variable "artifact_registry_immutable_tags" {
+  description = "Whether the dev Artifact Registry repository enforces immutable image tags (defaults to false for Cosign .sig/.att tag compatibility and zero plan drift)."
+  type        = bool
+  default     = false
+}
+
 variable "labels" {
   description = "Additional GCP labels merged onto label-capable dev resources."
   type        = map(string)

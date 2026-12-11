@@ -61,8 +61,8 @@ run "AC1_foundation_provisions_apis_network_registry_and_kms" {
 
   # Artifact Registry Docker repository `hugo`.
   assert {
-    condition     = google_artifact_registry_repository.hugo.repository_id == "hugo" && google_artifact_registry_repository.hugo.format == "DOCKER"
-    error_message = "Expected Artifact Registry Docker repository named hugo."
+    condition     = google_artifact_registry_repository.hugo.repository_id == "hugo" && google_artifact_registry_repository.hugo.format == "DOCKER" && length(google_artifact_registry_repository.hugo.docker_config) == 0
+    error_message = "Expected Artifact Registry Docker repository named hugo with docker_config omitted by default (allows Cosign .sig/.att tags and prevents empty dockerConfig drift)."
   }
 
   assert {
@@ -134,5 +134,18 @@ run "AC3_additional_service_merges_cleanly_with_core_apis" {
   assert {
     condition     = length(google_project_service.required) == 19
     error_message = "Expected additional_services to merge cleanly with the 18 required APIs."
+  }
+}
+
+run "AC3_opt_in_immutable_tags_renders_docker_config" {
+  command = plan
+
+  variables {
+    artifact_registry_immutable_tags = true
+  }
+
+  assert {
+    condition     = length(google_artifact_registry_repository.hugo.docker_config) == 1 && google_artifact_registry_repository.hugo.docker_config[0].immutable_tags == true
+    error_message = "Expected docker_config { immutable_tags = true } when artifact_registry_immutable_tags is explicitly enabled."
   }
 }

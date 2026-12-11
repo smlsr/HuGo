@@ -96,9 +96,9 @@ variable "artifact_registry_repository_id" {
 }
 
 variable "artifact_registry_immutable_tags" {
-  description = "Whether Artifact Registry enforces immutable image tags (true matches VERSIONING.md digest/version immutability)."
+  description = "Whether Artifact Registry enforces immutable image tags. Defaults to false so Cosign can attach/update digest-derived .sig/.att referrer tags in the same repository without HTTP 400; when false, docker_config is omitted to avoid post-apply plan drift."
   type        = bool
-  default     = true
+  default     = false
 }
 
 variable "kms_rotation_period" {

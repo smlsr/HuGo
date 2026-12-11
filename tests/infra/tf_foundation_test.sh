@@ -295,9 +295,12 @@ EOF
   assert_contains "$log_switched" "init -input=false -reconfigure -backend-config=bucket=switched-proj-hugo-tfstate -backend-config=prefix=hugo/dev -backend-config=impersonate_service_account=hugo-installer@switched-proj.iam.gserviceaccount.com" "re-init on stale backend bucket"
   assert_contains "$log_switched" "IMPERSONATE=hugo-installer@switched-proj.iam.gserviceaccount.com TF_VAR_project_id=switched-proj" "switched project impersonation"
 
-  # 3d. Verify google_service_networking_connection does NOT use deletion_policy = ABANDON (allows clean VPC teardown).
+  # 3d. Verify google_service_networking_connection does NOT use deletion_policy = ABANDON (allows clean VPC teardown)
+  # and Artifact Registry uses dynamic docker_config with immutable_tags defaulting to false (Cosign compatibility + zero drift).
   assert_not_contains "$(cat "${FOUNDATION_DIR}/main.tf")" 'deletion_policy         = "ABANDON"' "foundation main.tf PSA deletion_policy"
   assert_not_contains "$(cat "${FOUNDATION_DIR}/main.tf")" 'deletion_policy = "ABANDON"' "foundation main.tf PSA deletion_policy"
+  assert_contains "$(cat "${FOUNDATION_DIR}/main.tf")" 'dynamic "docker_config"' "foundation main.tf dynamic docker_config"
+  assert_contains "$(cat "${FOUNDATION_DIR}/variables.tf")" 'default     = false' "foundation artifact_registry_immutable_tags default"
 
   # 4. Explicit PROJECT + REGION without backend.hcl auto-inits with derived bucket and impersonation.
   mkdir -p "${envs_dir}/ci"

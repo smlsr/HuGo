@@ -161,8 +161,11 @@ resource "google_artifact_registry_repository" "hugo" {
   format        = "DOCKER"
   labels        = local.common_labels
 
-  docker_config {
-    immutable_tags = var.artifact_registry_immutable_tags
+  dynamic "docker_config" {
+    for_each = var.artifact_registry_immutable_tags ? [1] : []
+    content {
+      immutable_tags = true
+    }
   }
 
   depends_on = [google_project_service.required]
