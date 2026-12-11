@@ -5,6 +5,7 @@ import (
 
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/idp"
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/llm"
+	"github.com/hugo-ai/hugo/cmd/hugo-fakes/providers"
 )
 
 // registerFakes mounts every enabled test double under /fake/<name>.
@@ -23,5 +24,7 @@ func registerFakes(mux *http.ServeMux, fixturesDir string) error {
 		return err
 	}
 	mountFake(mux, "idp", idpHandler)
+
+	mountFake(mux, "providers", providers.NewDefaultHandler())
 	return nil
 }

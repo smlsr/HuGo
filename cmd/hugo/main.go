@@ -39,19 +39,27 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env map[s
 
 func runDev(ctx context.Context, args []string, stdout, stderr io.Writer, env map[string]string) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		fmt.Fprintln(stdout, "usage: hugo dev token --user <email> [--account acme] [--ttl 15m]")
+		printDevUsage(stdout)
 		return 0
 	}
 	switch args[0] {
 	case "token":
 		return dev.RunToken(ctx, args[1:], stdout, stderr, env)
+	case "fakes":
+		return dev.RunFakes(ctx, args[1:], stdout, stderr, env)
 	default:
 		fmt.Fprintf(stderr, "hugo dev: unknown subcommand %q\n", args[0])
-		fmt.Fprintln(stderr, "usage: hugo dev token --user <email> [--account acme] [--ttl 15m]")
+		printDevUsage(stderr)
 		return 2
 	}
 }
 
+func printDevUsage(w io.Writer) {
+	fmt.Fprintln(w, "usage: hugo dev <token|fakes> [args]")
+	fmt.Fprintln(w, "  token  --user <email> [--account acme] [--ttl 15m]")
+	fmt.Fprintln(w, "  fakes  fly <create|list|start|stop|suspend|delete|cleanup> --app <app> [flags]")
+}
+
 func printUsage(w io.Writer) {
-	fmt.Fprintln(w, "usage: hugo [--version|version|dev token --user <email> [--account acme] [--ttl 15m]]")
+	fmt.Fprintln(w, "usage: hugo [--version|version|dev <token|fakes> ...]")
 }

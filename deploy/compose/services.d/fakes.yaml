@@ -2,6 +2,7 @@
 # Relative paths resolve from deploy/compose/services.d/.
 services:
   hugo-fakes:
+    image: hugo-fakes:${HUGO_BUILD_VERSION:-0.1.0.0.dev}
     build:
       context: ../../..
       dockerfile: deploy/docker/fakes.Dockerfile
@@ -12,10 +13,16 @@ services:
         COMMIT_HASH: ${HUGO_BUILD_COMMIT:-dev}
         BUILD_DATE: ${HUGO_BUILD_DATE:-1970-01-01T00:00:00Z}
     restart: unless-stopped
+    group_add:
+      - "${HUGO_DOCKER_GID:-0}"
+    volumes:
+      - "${HUGO_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock"
     environment:
       HUGO_ENV: ${HUGO_ENV:-local}
       HUGO_FAKES_ADDR: ":8080"
       HUGO_FIXTURES_DIR: "/app/fixtures/data"
+      HUGO_DOCKER_SOCKET: "/var/run/docker.sock"
+      HUGO_FAKE_COMPUTER_IMAGE: ${HUGO_FAKE_COMPUTER_IMAGE:-alpine:3.21}
     expose:
       - "8080"
     healthcheck:
