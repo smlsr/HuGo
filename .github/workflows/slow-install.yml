@@ -1,0 +1,307 @@
+# Slow-path nightly install-from-scratch verification:
+#   1. Local install from scratch on a clean runner: make doctor && make up && make seed && make ready && make verify && make down.
+#   2. Cloud CI install & teardown: make tf-init ENV=ci && make cloud-up ENV=ci && make verify ENV=ci (with always() make cloud-down ENV=ci).
+# On failure, opens or updates exactly one open GitHub issue titled `slow-path red`.
+# NEVER triggers on push, pull_request, or merge_group; never blocks merges (docs/spec/CICD.md §3).
+name: slow-install
+
+on:
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+    inputs:
+      run_cloud:
+        description: "Run cloud ENV=ci install and teardown job (requires GCP CI vars)"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: slow-install-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Compute 5-part build version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.buildinfo.outputs.version }}
+      base_version: ${{ steps.buildinfo.outputs.base_version }}
+      build_number: ${{ steps.buildinfo.outputs.build_number }}
+      commit_hash: ${{ steps.buildinfo.outputs.commit_hash }}
+      build_date: ${{ steps.buildinfo.outputs.build_date }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute buildinfo once
+        id: buildinfo
+        run: |
+          set -euo pipefail
+          env_out="$(make --no-print-directory buildinfo-env)"
+          printf '%s\n' "$env_out" | sed -E 's/^([A-Z_]+)=/\L\1=/' >> "$GITHUB_OUTPUT"
+          ver="$(printf '%s\n' "$env_out" | awk -F= '$1 == "VERSION" { print $2; exit }')"
+          if [[ ! "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.[0-9a-f]{9}$ ]]; then
+            echo "error: invalid 5-part version '$ver'" >&2
+            exit 1
+          fi
+          echo "[slow-install:version] version=$ver"
+
+  local-install:
+    name: Install from scratch locally (doctor, up, seed, ready, verify)
+    needs:
+      - version
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      BASE_VERSION: ${{ needs.version.outputs.base_version }}
+      BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+      COMMIT_HASH: ${{ needs.version.outputs.commit_hash }}
+      BUILD_DATE: ${{ needs.version.outputs.build_date }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go 1.26.12
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.12"
+          cache: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies from scratch (no warm cache)
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm --filter playwright exec playwright install --with-deps chromium
+
+      - name: Run local install, doctor, up, seed, ready, and verify
+        run: |
+          set -euo pipefail
+          mkdir -p test-results
+          {
+            make doctor
+            make up
+            make seed
+            make ready
+            make verify
+          } 2>&1 | tee test-results/local-install.log
+
+      - name: Tear down local stack
+        if: always()
+        run: make down VOLUMES=1 || true
+
+      - name: Upload local install logs and verification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: slow-install-local-${{ needs.version.outputs.version }}
+          path: |
+            verification/
+            test-results/local-install.log
+          if-no-files-found: warn
+          retention-days: 14
+
+  cloud-install:
+    name: Cloud install from scratch (ENV=ci up, verify, down)
+    needs:
+      - version
+    if: ${{ inputs.run_cloud != false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      BASE_VERSION: ${{ needs.version.outputs.base_version }}
+      BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+      COMMIT_HASH: ${{ needs.version.outputs.commit_hash }}
+      BUILD_DATE: ${{ needs.version.outputs.build_date }}
+      GCP_CI_PROJECT_ID: ${{ vars.GCP_CI_PROJECT_ID || vars.GCP_PROJECT_ID }}
+      GCP_REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+      GCP_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
+      GCP_SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
+      HAS_GCP_SA_KEY: ${{ secrets.GCP_SA_KEY != '' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify GCP CI credentials configuration
+        run: |
+          set -euo pipefail
+          if [ -z "${GCP_CI_PROJECT_ID:-}" ]; then
+            echo "error: missing GitHub Actions repository variable GCP_CI_PROJECT_ID (or GCP_PROJECT_ID)" >&2
+            exit 1
+          fi
+          if [ -z "${GCP_WIF_PROVIDER:-}" ] || [ -z "${GCP_SERVICE_ACCOUNT:-}" ]; then
+            if [ "${HAS_GCP_SA_KEY}" != "true" ]; then
+              echo "error: configure GCP_WIF_PROVIDER + GCP_SERVICE_ACCOUNT (preferred Workload Identity) or secret GCP_SA_KEY" >&2
+              exit 1
+            fi
+          fi
+
+      - name: Authenticate to GCP via Workload Identity Federation
+        if: env.GCP_WIF_PROVIDER != '' && env.GCP_SERVICE_ACCOUNT != ''
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ env.GCP_WIF_PROVIDER }}
+          service_account: ${{ env.GCP_SERVICE_ACCOUNT }}
+
+      - name: Authenticate to GCP via service account credentials fallback
+        if: (env.GCP_WIF_PROVIDER == '' || env.GCP_SERVICE_ACCOUNT == '') && env.HAS_GCP_SA_KEY == 'true'
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Set up Google Cloud CLI
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          install_components: gke-gcloud-auth-plugin
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Set up Go 1.26.12
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.12"
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install workspace dependencies and Playwright Chromium
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm --filter playwright exec playwright install --with-deps chromium
+
+      - name: Provision cloud ENV=ci and run verification
+        run: |
+          set -euo pipefail
+          mkdir -p test-results
+          {
+            make tf-init ENV=ci PROJECT="${GCP_CI_PROJECT_ID}" REGION="${GCP_REGION}"
+            make cloud-up ENV=ci PROJECT="${GCP_CI_PROJECT_ID}" REGION="${GCP_REGION}"
+            make verify ENV=ci
+          } 2>&1 | tee test-results/cloud-install.log
+
+      - name: Tear down cloud ENV=ci
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ -n "${GCP_CI_PROJECT_ID:-}" ]; then
+            make cloud-down ENV=ci PROJECT="${GCP_CI_PROJECT_ID}" REGION="${GCP_REGION}" || true
+          fi
+
+      - name: Upload cloud install logs and verification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: slow-install-cloud-${{ needs.version.outputs.version }}
+          path: |
+            verification/
+            test-results/cloud-install.log
+          if-no-files-found: warn
+          retention-days: 14
+
+  report-failure:
+    name: Report slow-path red issue on failure
+    needs:
+      - version
+      - local-install
+      - cloud-install
+    if: >-
+      always() && !cancelled() && (
+        needs.version.result == 'failure' || needs.version.result == 'cancelled' ||
+        needs.local-install.result == 'failure' || needs.local-install.result == 'cancelled' ||
+        needs.cloud-install.result == 'failure' || needs.cloud-install.result == 'cancelled'
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD_VERSION: ${{ needs.version.outputs.version }}
+      RES_VERSION: ${{ needs.version.result }}
+      RES_LOCAL: ${{ needs.local-install.result }}
+      RES_CLOUD: ${{ needs.cloud-install.result }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download install logs and artifacts
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          path: downloaded-artifacts
+
+      - name: Open or update slow-path red issue
+        run: |
+          set -euo pipefail
+          FAILING_JOB="unknown"
+          if [ "${RES_VERSION}" = "failure" ] || [ "${RES_VERSION}" = "cancelled" ]; then
+            FAILING_JOB="version"
+          elif [ "${RES_LOCAL}" = "failure" ] || [ "${RES_LOCAL}" = "cancelled" ]; then
+            FAILING_JOB="local-install"
+          elif [ "${RES_CLOUD}" = "failure" ] || [ "${RES_CLOUD}" = "cancelled" ]; then
+            FAILING_JOB="cloud-install"
+          fi
+
+          VER="${BUILD_VERSION:-}"
+          if [ -z "$VER" ]; then
+            VER="$(make --no-print-directory version)"
+          fi
+
+          SUMMARY="version=${RES_VERSION}, local-install=${RES_LOCAL}, cloud-install=${RES_CLOUD}"
+          LOG_ARGS=()
+          while IFS= read -r lf; do
+            [ -n "$lf" ] && LOG_ARGS+=(--log-file "$lf")
+          done < <(find downloaded-artifacts -type f -name '*.log' 2>/dev/null | LC_ALL=C sort)
+
+          bash scripts/ci/report.sh \
+            --version "$VER" \
+            --workflow "slow-install" \
+            --job "$FAILING_JOB" \
+            --jobs-summary "$SUMMARY" \
+            --junit-dir "downloaded-artifacts" \
+            ${LOG_ARGS[@]+"${LOG_ARGS[@]}"}

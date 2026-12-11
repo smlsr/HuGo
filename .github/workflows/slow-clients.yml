@@ -1,0 +1,266 @@
+# Slow-path client builds: Flutter desktop (Linux) & mobile (Android APK) + web/extension bundles.
+# Runs ONLY when:
+#   - a PR receives the `build:clients` label (`pull_request` `labeled`),
+#   - dispatched manually (`workflow_dispatch`), or
+#   - invoked by `slow-full.yml` (`workflow_call`).
+# NEVER runs on `push`, `merge_group`, or plain `pull_request` opened/synchronize (docs/spec/CICD.md §3).
+name: slow-clients
+
+on:
+  pull_request:
+    types:
+      - labeled
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: "Comma-separated build targets (linux,android,web)"
+        required: false
+        default: "linux,android,web"
+        type: string
+  workflow_call:
+    inputs:
+      version:
+        description: "5-part version computed once by caller"
+        required: false
+        default: ""
+        type: string
+      base_version:
+        description: "Base 3-part version"
+        required: false
+        default: ""
+        type: string
+      build_number:
+        description: "Build number"
+        required: false
+        default: ""
+        type: string
+      commit_hash:
+        description: "Full 40-char commit SHA"
+        required: false
+        default: ""
+        type: string
+      build_date:
+        description: "UTC RFC 3339 build date"
+        required: false
+        default: ""
+        type: string
+      platforms:
+        description: "Comma-separated build targets (linux,android,web)"
+        required: false
+        default: "linux,android,web"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: >-
+    ${{
+      github.event_name == 'pull_request' && (
+        github.event.label.name == 'build:clients' &&
+        format('slow-clients-pr-{0}', github.event.pull_request.number) ||
+        format('slow-clients-noop-{0}', github.run_id)
+      ) ||
+      format('slow-clients-{0}', github.ref)
+    }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.label.name == 'build:clients' }}
+
+jobs:
+  version:
+    name: Resolve 5-part build version
+    if: github.event_name != 'pull_request' || github.event.label.name == 'build:clients'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.buildinfo.outputs.version }}
+      base_version: ${{ steps.buildinfo.outputs.base_version }}
+      build_number: ${{ steps.buildinfo.outputs.build_number }}
+      commit_hash: ${{ steps.buildinfo.outputs.commit_hash }}
+      build_date: ${{ steps.buildinfo.outputs.build_date }}
+    env:
+      CALLER_VERSION: ${{ inputs.version }}
+      CALLER_BASE_VERSION: ${{ inputs.base_version }}
+      CALLER_BUILD_NUMBER: ${{ inputs.build_number }}
+      CALLER_COMMIT_HASH: ${{ inputs.commit_hash }}
+      CALLER_BUILD_DATE: ${{ inputs.build_date }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute or forward buildinfo
+        id: buildinfo
+        run: |
+          set -euo pipefail
+          if [ -n "${CALLER_VERSION:-}" ]; then
+            {
+              echo "version=${CALLER_VERSION}"
+              echo "base_version=${CALLER_BASE_VERSION}"
+              echo "build_number=${CALLER_BUILD_NUMBER}"
+              echo "commit_hash=${CALLER_COMMIT_HASH}"
+              echo "build_date=${CALLER_BUILD_DATE}"
+            } >> "$GITHUB_OUTPUT"
+            ver="$CALLER_VERSION"
+          else
+            env_out="$(make --no-print-directory buildinfo-env)"
+            printf '%s\n' "$env_out" | sed -E 's/^([A-Z_]+)=/\L\1=/' >> "$GITHUB_OUTPUT"
+            ver="$(printf '%s\n' "$env_out" | awk -F= '$1 == "VERSION" { print $2; exit }')"
+          fi
+          if [[ ! "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.[0-9a-f]{9}$ ]]; then
+            echo "error: invalid 5-part version '$ver'" >&2
+            exit 1
+          fi
+          echo "[slow-clients:version] version=$ver"
+
+  flutter-linux:
+    name: Build Flutter desktop (Linux)
+    needs:
+      - version
+    if: >-
+      needs.version.result == 'success' &&
+      (github.event_name != 'pull_request' || github.event.label.name == 'build:clients') &&
+      contains(inputs.platforms || 'linux,android,web', 'linux')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      BASE_VERSION: ${{ needs.version.outputs.base_version }}
+      BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+      COMMIT_HASH: ${{ needs.version.outputs.commit_hash }}
+      BUILD_DATE: ${{ needs.version.outputs.build_date }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux desktop build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
+
+      - name: Set up Flutter and Dart SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build stamped Flutter Linux desktop bundle
+        run: |
+          set -euo pipefail
+          flutter config --enable-linux-desktop
+          (cd apps/hugo_app && flutter pub get)
+          make app-build PLATFORM=linux
+
+      - name: Upload Linux desktop bundle artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-flutter-linux-${{ needs.version.outputs.version }}
+          path: apps/hugo_app/build/linux
+          if-no-files-found: warn
+          retention-days: 7
+
+  flutter-android:
+    name: Build Flutter mobile (Android APK)
+    needs:
+      - version
+    if: >-
+      needs.version.result == 'success' &&
+      (github.event_name != 'pull_request' || github.event.label.name == 'build:clients') &&
+      contains(inputs.platforms || 'linux,android,web', 'android')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      BASE_VERSION: ${{ needs.version.outputs.base_version }}
+      BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+      COMMIT_HASH: ${{ needs.version.outputs.commit_hash }}
+      BUILD_DATE: ${{ needs.version.outputs.build_date }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter and Dart SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build stamped Flutter Android APK
+        run: |
+          set -euo pipefail
+          (cd apps/hugo_app && flutter pub get)
+          make app-build PLATFORM=android
+
+      - name: Upload Android APK artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-flutter-android-${{ needs.version.outputs.version }}
+          path: apps/hugo_app/build/app/outputs/flutter-apk
+          if-no-files-found: warn
+          retention-days: 7
+
+  web-and-extension:
+    name: Build web and browser extension bundles
+    needs:
+      - version
+    if: >-
+      needs.version.result == 'success' &&
+      (github.event_name != 'pull_request' || github.event.label.name == 'build:clients') &&
+      contains(inputs.platforms || 'linux,android,web', 'web')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      BASE_VERSION: ${{ needs.version.outputs.base_version }}
+      BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+      COMMIT_HASH: ${{ needs.version.outputs.commit_hash }}
+      BUILD_DATE: ${{ needs.version.outputs.build_date }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build web bundle
+        run: pnpm --filter web build
+
+      - name: Build browser extension bundle (if present)
+        run: |
+          set -euo pipefail
+          if [ -f apps/extension/package.json ]; then
+            pnpm --filter extension build
+          else
+            echo "[slow-clients:web-and-extension] apps/extension/package.json not present yet; skipping extension bundle"
+          fi
+
+      - name: Upload web and extension artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-web-extension-${{ needs.version.outputs.version }}
+          path: |
+            apps/web/dist
+            apps/extension/.output
+          if-no-files-found: warn
+          retention-days: 7
