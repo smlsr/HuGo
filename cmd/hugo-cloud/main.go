@@ -13,12 +13,12 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
@@ -79,7 +79,9 @@ func seedCommandDeps(ctx context.Context, lookupEnv func(string) (string, bool))
 			if rt.storeFactory != nil {
 				st, closeFn, err := rt.storeFactory(sctx, dsn)
 				if err != nil {
-					return nil, nil, errors.New(app.ScrubError(err))
+					// An injected factory's text is backend output, like a secret
+					// store's, so only a fixed reason is reported.
+					return nil, nil, errors.New("seed: open store failed")
 				}
 				return st, closeFn, nil
 			}
@@ -362,17 +364,22 @@ func newSeedCommand(stdout, stderr io.Writer, lookupEnv func(string) (string, bo
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if seedRunner != nil {
 				flags := parseSeedFlags(args)
-				if flags.help {
-					if code := seedRunner(cmd.Context(), []string{"--help"}, stdout, stderr, seedDemoLookup(lookupEnv)); code != 0 {
+				if flags.parseErr != nil || flags.help {
+					// internal/seed prints help or a fixed flag error and exits
+					// 0 or 2 before any guard, Secret Manager or database call.
+					seedStderr := app.NewScrubWriter(stderr)
+					code := seedRunner(cmd.Context(), args, stdout, seedStderr, seedDemoLookup(lookupEnv))
+					_ = seedStderr.Flush()
+					if code != 0 {
 						return &cliExitError{code: code}
 					}
 					return nil
 				}
-				seedEnv, seedEnvFile := flags.values["--env"], flags.values["--env-file"]
-				if seedEnv != "" && !seedEnvNameRe.MatchString(seedEnv) {
+				seedEnv, seedEnvFile := flags.env, strings.TrimSpace(flags.envFile)
+				if flags.envSet && !seedEnvNameRe.MatchString(seedEnv) {
 					return errors.New("seed: invalid --env value (letters, digits, '_' and '-' only)")
 				}
-				if err := precheckSeedPaths(flags, lookupEnv); err != nil {
+				if err := precheckSeedPaths(flags, seedEnv, lookupEnv); err != nil {
 					return err
 				}
 				if err := guardSeedDotenvEnv(flags, seedEnv, seedEnvFile, lookupEnv); err != nil {
@@ -444,46 +451,40 @@ func seedArgsWithEnvFile(args []string, seedEnv, seedEnvFile string, lookupEnv f
 
 var seedEnvNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
-// seedStringFlags are internal/seed's string flags; their values are skipped
-// when scanning for other flags, and the last occurrence wins as in pflag.
-var seedStringFlags = map[string]bool{"--env": true, "--env-file": true, "--dir": true, "--dsn": true}
+var errSeedPathIsDir = errors.New("is a directory")
 
+// seedFlags is internal/seed's flag set as parsed by pflag. Values are kept
+// as given; *Set records whether a flag appeared at all, even with an empty
+// value.
 type seedFlags struct {
-	values map[string]string
-	help   bool
-	reset  bool
+	env, envFile, dir          string
+	envSet, envFileSet, dirSet bool
+	reset, help                bool
+	parseErr                   error
 }
 
+// parseSeedFlags parses args with the same flags internal/seed.NewCommand
+// defines (plus cobra's --help/-h), so last-wins values, "--", shorthand
+// and missing-value handling match what seed itself will see.
 func parseSeedFlags(args []string) seedFlags {
-	f := seedFlags{values: map[string]string{}}
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--" {
-			break
-		}
-		name, val, hasVal := strings.Cut(arg, "=")
-		switch {
-		case seedStringFlags[name]:
-			if !hasVal {
-				if i+1 >= len(args) {
-					continue
-				}
-				i++
-				val = args[i]
-			}
-			f.values[name] = strings.TrimSpace(val)
-		case arg == "-h" || name == "--help":
-			f.help = !hasVal || parseBoolFlag(val)
-		case name == "--reset":
-			f.reset = !hasVal || parseBoolFlag(val)
-		}
+	var f seedFlags
+	fs := pflag.NewFlagSet("seed", pflag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
+	fs.BoolVar(&f.reset, "reset", false, "")
+	fs.StringVar(&f.dir, "dir", "", "")
+	fs.String("dsn", "", "")
+	fs.StringVar(&f.env, "env", "", "")
+	fs.StringVar(&f.envFile, "env-file", "", "")
+	fs.Bool("json", false, "")
+	help := fs.BoolP("help", "h", false, "")
+	if err := fs.Parse(args); err != nil {
+		f.parseErr = err
+		f.help = errors.Is(err, pflag.ErrHelp)
 	}
+	f.envSet, f.envFileSet, f.dirSet = fs.Changed("env"), fs.Changed("env-file"), fs.Changed("dir")
+	f.help = f.help || fs.Changed("help") && *help
 	return f
-}
-
-func parseBoolFlag(v string) bool {
-	on, err := strconv.ParseBool(v)
-	return err == nil && on
 }
 
 // seedDemoLookup maps a caller SEED_DEMO of "true" (any case) to "1", the
@@ -498,35 +499,67 @@ func seedDemoLookup(lookupEnv func(string) (string, bool)) func(string) (string,
 	}
 }
 
-// precheckSeedPaths stats the env file (--env-file, else HUGO_ENV_FILE) and
-// the --dir directory with its 000-index.yaml before internal/seed formats
-// errors as plain text. Failures name the flag, never the value, so a
-// credential passed where a path belongs is not echoed.
-func precheckSeedPaths(flags seedFlags, lookupEnv func(string) (string, bool)) error {
-	envFile, label := flags.values["--env-file"], "--env-file"
-	if envFile == "" {
-		if v, ok := lookupEnv("HUGO_ENV_FILE"); ok {
-			envFile, label = strings.TrimSpace(v), "HUGO_ENV_FILE"
+// precheckSeedPaths opens the env file seed will read (--env-file, else
+// HUGO_ENV_FILE, else config/<env>.env) and, for an explicit --dir, the
+// directory and its 000-index.yaml, before any Secret Manager or database
+// call. Each must be a readable regular file (or directory for --dir); an
+// explicitly empty --env-file or --dir is refused. --env-file is trimmed and
+// --dir is not, as in internal/seed. Failures name the source, never the
+// value, so a credential passed where a path belongs is not echoed.
+func precheckSeedPaths(flags seedFlags, seedEnv string, lookupEnv func(string) (string, bool)) error {
+	switch hugoEnvFile, hasHugoEnvFile := lookupEnv("HUGO_ENV_FILE"); {
+	case flags.envFileSet:
+		path := strings.TrimSpace(flags.envFile)
+		if path == "" {
+			return errors.New("seed: --env-file [REDACTED]: empty path")
+		}
+		if err := checkReadableFile(path); err != nil {
+			return seedPathError("--env-file", err)
+		}
+	case hasHugoEnvFile && strings.TrimSpace(hugoEnvFile) != "":
+		if err := checkReadableFile(strings.TrimSpace(hugoEnvFile)); err != nil {
+			return seedPathError("HUGO_ENV_FILE", err)
+		}
+	default:
+		if path := app.ResolveEnvFile("", seedEnv, lookupEnv); path != "" {
+			if err := checkReadableFile(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return seedPathError("env file", err)
+			}
 		}
 	}
-	if envFile != "" {
-		if _, err := os.Stat(envFile); err != nil {
-			return seedPathError(label, err)
-		}
-	}
-	dir := flags.values["--dir"]
-	if dir == "" {
+
+	if !flags.dirSet {
 		return nil
 	}
-	info, err := os.Stat(dir)
+	if strings.TrimSpace(flags.dir) == "" {
+		return errors.New("seed: --dir [REDACTED]: empty path")
+	}
+	info, err := os.Stat(flags.dir)
 	if err != nil {
 		return seedPathError("--dir", err)
 	}
 	if !info.IsDir() {
 		return errors.New("seed: --dir [REDACTED]: not a directory")
 	}
-	if _, err := os.Stat(filepath.Join(dir, "000-index.yaml")); err != nil {
+	if err := checkReadableFile(filepath.Join(flags.dir, "000-index.yaml")); err != nil {
 		return seedPathError("--dir [REDACTED]/000-index.yaml", err)
+	}
+	return nil
+}
+
+// checkReadableFile opens path and confirms it is not a directory.
+func checkReadableFile(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	info, err := f.Stat()
+	_ = f.Close()
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return errSeedPathIsDir
 	}
 	return nil
 }
@@ -567,7 +600,7 @@ func guardSeedDotenvEnv(flags seedFlags, seedEnv, seedEnvFile string, lookupEnv 
 				return errors.New(app.ScrubError(err))
 			}
 		case !errors.Is(err, fs.ErrNotExist):
-			return errors.New(app.ScrubError(fmt.Errorf("seed: %w", err)))
+			return errors.New("seed: env file [REDACTED] could not be read")
 		}
 	}
 

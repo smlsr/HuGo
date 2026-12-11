@@ -621,6 +621,12 @@ func orDefault(v, def string) string {
 func (a *App) versionHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		if r.Method == http.MethodHead {
+			buildinfo.WriteHealthHeader(w)
+			w.Header().Set("Content-Type", httpx.ContentTypeJSON)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		_ = httpx.WriteJSON(w, http.StatusOK, map[string]any{
 			"service":     a.Config.ServiceName,
 			"role":        string(a.Config.Role),

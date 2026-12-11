@@ -149,6 +149,7 @@ func startCloudRole(t *testing.T, role string, extraEnv map[string]string, appOp
 // Given hugo-cloud starts with --role api before API-BOTS lands,
 // GET /api/v1/bots returns 501 application/problem+json code=not_implemented with x-ticket=API-BOTS.
 func TestAC1_PlannedBotsReturns501ProblemJSON(t *testing.T) {
+	t.Chdir(t.TempDir())
 	api := startCloudRole(t, "api", map[string]string{"HUGO_ENV": "local"})
 
 	resp, err := http.Get(api.baseURL + "/api/v1/bots")
@@ -227,6 +228,8 @@ func TestAC2_UnknownRoleExits2ListingValidRoles(t *testing.T) {
 	cases := [][]string{
 		{"serve", "--role", "unknown"},
 		{"serve", "--role", "postgres://user:" + secretToken + "@host/db"},
+		{"serve", "--role", secretToken},
+		{"serve", "--role=" + secretToken},
 		{"serve"},
 	}
 
@@ -253,6 +256,7 @@ func TestAC2_UnknownRoleExits2ListingValidRoles(t *testing.T) {
 // UP + MATCH parity, web /health fleet registry registration (health-row-hugo-cloud-api),
 // and Compose service/pre-start migration wiring in deploy/compose/services.d/cloud.yaml.
 func TestAC3_HealthRowHugoCloudAPIFleetParityContract(t *testing.T) {
+	t.Chdir(t.TempDir())
 	wantVersion := buildinfo.FullVersion()
 	wantCommit := buildinfo.ShortHash()
 
@@ -372,6 +376,7 @@ func TestAC3_HealthRowHugoCloudAPIFleetParityContract(t *testing.T) {
 // Boots all four roles behind an ingress proxy mirroring Caddyfile and runs
 // scripts/ready.d/10-cloud.sh plus direct /api/v1/bots (501) and /healthz checks.
 func TestAC4_VerifyContractIngressAndReadyScript(t *testing.T) {
+	t.Chdir(t.TempDir())
 	api := startCloudRole(t, "api", map[string]string{"HUGO_ENV": "local"})
 	hub := startCloudRole(t, "hub", map[string]string{"HUGO_ENV": "local"})
 	scheduler := startCloudRole(t, "scheduler", map[string]string{"HUGO_ENV": "local"})
@@ -572,6 +577,14 @@ func TestAC5_G024ZeroEchoWireAndNFRCompliance(t *testing.T) {
 			{"version", "postgres://hugo:" + secret + "@postgres:5432/hugo"},
 			{"version", "--" + secret + "=1"},
 			{"help", "postgres://hugo:" + secret + "@postgres:5432/hugo"},
+			{secret},
+			{"serve", "--role", "api", secret},
+			{"serve", secret},
+			{"seed", secret},
+			{"seed", "--env", "local", secret},
+			{"seed", "-" + secret},
+			{"version", secret},
+			{"help", secret},
 		}
 		for _, args := range cases {
 			var stdout, stderr bytes.Buffer
@@ -727,6 +740,7 @@ func (fakeSeedStore) Reset(_ context.Context, _ string, _ bool) (int, error) {
 }
 
 func TestMigrateAndSeedGSMResolution(t *testing.T) {
+	t.Chdir(t.TempDir())
 	ctx := context.Background()
 
 	// Prepare a real temporary SQLite database for migrate tests.
@@ -1029,14 +1043,7 @@ func TestMigrateAndSeedGSMResolution(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(cfgDir, "local.env"), []byte(localEnv), 0o600); err != nil {
 			t.Fatalf("write config/local.env: %v", err)
 		}
-		origWD, err := os.Getwd()
-		if err != nil {
-			t.Fatalf("getwd: %v", err)
-		}
-		if err := os.Chdir(workDir); err != nil {
-			t.Fatalf("chdir: %v", err)
-		}
-		t.Cleanup(func() { _ = os.Chdir(origWD) })
+		t.Chdir(workDir)
 
 		backend := &fakeCLIGSMBackend{
 			secrets: map[string]string{
@@ -1219,14 +1226,7 @@ func TestMigrateAndSeedGSMResolution(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(workDir, "config", "dev.env"), []byte("GOOGLE_CLOUD_PROJECT=dotenv-proj\nDATABASE_URL=gsm:dotenv-seed-db\n"), 0o600); err != nil {
 			t.Fatalf("write config/dev.env: %v", err)
 		}
-		origWD, err := os.Getwd()
-		if err != nil {
-			t.Fatalf("getwd: %v", err)
-		}
-		if err := os.Chdir(workDir); err != nil {
-			t.Fatalf("chdir: %v", err)
-		}
-		t.Cleanup(func() { _ = os.Chdir(origWD) })
+		t.Chdir(workDir)
 
 		gotSeedDSN = ""
 		stdout.Reset()
@@ -1251,18 +1251,46 @@ func TestMigrateAndSeedGSMResolution(t *testing.T) {
 
 	t.Run("parse_seed_flags_stops_at_double_dash", func(t *testing.T) {
 		f := parseSeedFlags([]string{"--dir", "--env", "--env", "local", "--env-file=config/local.env", "--", "--env", "dev", "--env-file", "config/dev.env"})
-		if f.values["--env"] != "local" || f.values["--env-file"] != "config/local.env" || f.values["--dir"] != "--env" {
-			t.Errorf("parseSeedFlags = %v, want env=local env-file=config/local.env dir=--env", f.values)
+		if f.parseErr != nil || f.env != "local" || f.envFile != "config/local.env" || f.dir != "--env" {
+			t.Errorf("parseSeedFlags = %+v, want env=local env-file=config/local.env dir=--env", f)
 		}
 	})
 
 	t.Run("v8_4c_parse_seed_flags_last_occurrence_and_skips_values", func(t *testing.T) {
 		f := parseSeedFlags([]string{"--dir", "seed/manifests", "--env", "--help", "--dir=SecretTok", "--reset=false", "--dsn", "-h"})
-		if f.values["--dir"] != "SecretTok" || f.values["--env"] != "--help" || f.values["--dsn"] != "-h" || f.help || f.reset {
+		if f.parseErr != nil || f.dir != "SecretTok" || f.env != "--help" || f.help || f.reset {
 			t.Errorf("parseSeedFlags = %+v, want the last --dir, flag values not read as --help/-h, reset=false", f)
 		}
 		if !parseSeedFlags([]string{"--env", "prod", "-h"}).help || !parseSeedFlags([]string{"--reset"}).reset {
 			t.Errorf("-h and bare --reset must be detected")
+		}
+	})
+
+	t.Run("v9_3a_parse_seed_flags_matches_pflag", func(t *testing.T) {
+		for _, tc := range []struct {
+			args []string
+			help bool
+		}{
+			{[]string{"-h=false"}, false},
+			{[]string{"--help", "-h=false"}, false},
+			{[]string{"-h=true"}, true},
+			{[]string{"--help=false", "-h"}, true},
+		} {
+			if f := parseSeedFlags(tc.args); f.parseErr != nil || f.help != tc.help {
+				t.Errorf("%v: help=%v err=%v, want help=%v", tc.args, f.help, f.parseErr, tc.help)
+			}
+		}
+		f := parseSeedFlags([]string{"--env-file=", "--dir=  ", "--env", ""})
+		if f.parseErr != nil || !f.envFileSet || f.envFile != "" || !f.dirSet || f.dir != "  " || !f.envSet {
+			t.Errorf("explicit empty values = %+v, want them recorded as set and kept untrimmed", f)
+		}
+		if f := parseSeedFlags([]string{"--dir= foo "}); f.dir != " foo " {
+			t.Errorf("--dir value = %q, want it untrimmed as internal/seed sees it", f.dir)
+		}
+		for _, args := range [][]string{{"--unknown", "--help"}, {"--dir"}, {"-x"}, {"--reset=maybe"}} {
+			if parseSeedFlags(args).parseErr == nil {
+				t.Errorf("%v: want a parse error", args)
+			}
 		}
 	})
 }
@@ -1284,6 +1312,7 @@ const localEnvWithComposeDatabaseURL = "POSTGRES_USER=hugo\nPOSTGRES_PASSWORD=hu
 	"DATABASE_URL=postgres://hugo:hugo@postgres:5432/hugo?sslmode=disable\n"
 
 func TestMigrateAndSeedDSNPrecedence(t *testing.T) {
+	t.Chdir(t.TempDir())
 	ctx := context.Background()
 	cloudShell := map[string]string{
 		"GOOGLE_CLOUD_PROJECT": "demo-proj",
@@ -1470,12 +1499,12 @@ func TestCLIStderrScrubsCredentials(t *testing.T) {
 		} {
 			var stdout, stderr bytes.Buffer
 			code := runCLIWithOpts(ctx, []string{"migrate", "status"}, &stdout, &stderr, env, opts)
-			for _, leak := range []string{"GsmTypoPw", "GsmPayloadPw", "postgres://user"} {
-				if strings.Contains(stderr.String(), leak) {
-					t.Errorf("%s: stderr=%q leaked %q", name, stderr.String(), leak)
+			for _, leak := range []string{"GsmTypoPw", "GsmPayloadPw", "postgres://user", "BareBackendTok"} {
+				if strings.Contains(stdout.String()+stderr.String(), leak) {
+					t.Errorf("%s: stdout=%q stderr=%q leaked %q", name, stdout.String(), stderr.String(), leak)
 				}
 			}
-			if code != 1 || !strings.Contains(stderr.String(), "resolve secret DATABASE_URL") {
+			if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "resolve secret DATABASE_URL") {
 				t.Errorf("%s: exit=%d stderr=%q, want 1 with a scrubbed secret error", name, code, stderr.String())
 			}
 		}
@@ -1512,7 +1541,7 @@ func (s *leakyCLISecrets) Get(_ context.Context, ref string) (string, error) {
 	s.calls = append(s.calls, ref)
 	s.mu.Unlock()
 	if strings.HasPrefix(ref, "gsm:") {
-		return "", fmt.Errorf("access %s denied; cached payload postgres://user:GsmPayloadPw@db/hugo", ref)
+		return "", fmt.Errorf("access %s denied; cached payload postgres://user:GsmPayloadPw@db/hugo; raw BareBackendTok", ref)
 	}
 	return "", ports.ErrNotFound
 }
@@ -1534,7 +1563,7 @@ func (s *leakyCLISecrets) gsmCalls() int {
 type leakyCLIGSMBackend struct{}
 
 func (leakyCLIGSMBackend) AccessLatest(_ context.Context, project, secretID string) (string, error) {
-	return "", fmt.Errorf("projects/%s/secrets/%s: payload postgres://user:GsmPayloadPw@db/hugo", project, secretID)
+	return "", fmt.Errorf("projects/%s/secrets/%s: payload postgres://user:GsmPayloadPw@db/hugo raw BareBackendTok", project, secretID)
 }
 
 func (leakyCLIGSMBackend) AddVersion(context.Context, string, string, string) error { return nil }
@@ -1715,9 +1744,10 @@ func TestSeedTypedPathScrubbingAndDotenvEnvGuard(t *testing.T) {
 				return fakeSeedStore{}, nil, nil
 			},
 		})
-		got := stderr.String()
-		if code == 0 || strings.Contains(got, "SeedRefTok") || strings.Contains(got, "GsmPayloadPw") || !strings.Contains(got, "resolve secret DATABASE_URL") {
-			t.Errorf("exit=%d stderr=%q, want the scrubbed secret error", code, got)
+		got := stdout.String() + stderr.String()
+		if code == 0 || stdout.Len() != 0 || strings.Contains(got, "SeedRefTok") || strings.Contains(got, "GsmPayloadPw") || strings.Contains(got, "BareBackendTok") ||
+			!strings.Contains(stderr.String(), "resolve secret DATABASE_URL") {
+			t.Errorf("exit=%d stdout=%q stderr=%q, want only the scrubbed secret error", code, stdout.String(), stderr.String())
 		}
 	})
 
@@ -1774,11 +1804,13 @@ func TestSeedTypedPathScrubbingAndDotenvEnvGuard(t *testing.T) {
 			"DATABASE_URL": "postgres://hugo:FactoryDsnPw@10.0.0.9:5432/hugo",
 		}), cliRuntimeOpts{
 			seedStoreFactory: func(_ context.Context, dsn string) (seed.Store, func() error, error) {
-				return nil, nil, errors.Join(fmt.Errorf("dial %s failed", dsn), &fs.PathError{Op: "open", Path: "FactoryPathTok", Err: fs.ErrPermission})
+				return nil, nil, errors.Join(fmt.Errorf("dial %s failed", dsn), &fs.PathError{Op: "open", Path: "FactoryPathTok", Err: fs.ErrPermission},
+					errors.New("driver said BareFactoryTok"))
 			},
 		})
 		got := stderr.String() + stdout.String()
-		if code == 0 || strings.Contains(got, "FactoryDsnPw") || strings.Contains(got, "FactoryPathTok") || !strings.Contains(got, "[REDACTED]") {
+		if code == 0 || strings.Contains(got, "FactoryDsnPw") || strings.Contains(got, "FactoryPathTok") || strings.Contains(got, "BareFactoryTok") ||
+			!strings.Contains(stderr.String(), "seed: open store failed") {
 			t.Errorf("exit=%d output=%q, want a scrubbed store-factory failure", code, got)
 		}
 	})
@@ -1822,6 +1854,161 @@ func TestSeedTypedPathScrubbingAndDotenvEnvGuard(t *testing.T) {
 		}
 		if code, stderr, opened := runSeed([]string{"seed", "--dir", "SecretTok", "--dir", manifestDir}, map[string]string{"HUGO_ENV": "local", "DATABASE_URL": "postgres://hugo@127.0.0.1/hugo"}); code != 0 || opened != 1 {
 			t.Errorf("--dir bad --dir good: exit=%d opened=%d stderr=%q, want the last --dir used", code, opened, stderr)
+		}
+	})
+
+	t.Run("v9_4a_seed_demo_true_with_direct_prod", func(t *testing.T) {
+		for _, demo := range []string{"true", " TRUE ", "True\t"} {
+			for name, tc := range map[string]struct {
+				args []string
+				env  map[string]string
+			}{
+				"caller_hugo_env_prod": {[]string{"seed", "--dir", manifestDir}, map[string]string{"HUGO_ENV": "prod", "SEED_DEMO": demo, "DATABASE_URL": "postgres://hugo@127.0.0.1:5432/hugo"}},
+				"env_flag_prod":        {[]string{"seed", "--env", "prod", "--dir", manifestDir}, map[string]string{"SEED_DEMO": demo, "DATABASE_URL": "postgres://hugo@127.0.0.1:5432/hugo"}},
+			} {
+				code, stderr, opened := runSeed(tc.args, tc.env)
+				if code != 0 || opened != 1 {
+					t.Errorf("%s SEED_DEMO=%q: exit=%d opened=%d stderr=%q, want the guard to pass", name, demo, code, opened, stderr)
+				}
+			}
+		}
+
+		prevSeed := seedRunner
+		t.Cleanup(func() { seedRunner = prevSeed })
+		var gotDemo string
+		var gotArgs []string
+		registerSeedRunner(func(_ context.Context, args []string, _, _ io.Writer, lookupEnv func(string) (string, bool)) int {
+			gotDemo, _ = lookupEnv("SEED_DEMO")
+			gotArgs = args
+			return 0
+		})
+		for _, env := range []map[string]string{{"HUGO_ENV": "prod", "SEED_DEMO": " TRUE "}, {"SEED_DEMO": "true"}} {
+			gotDemo = ""
+			args := []string{"seed", "--dir", manifestDir}
+			if env["HUGO_ENV"] == "" {
+				args = append(args, "--env", "prod")
+			}
+			var stdout, stderr bytes.Buffer
+			if code := runCLIWithOpts(ctx, args, &stdout, &stderr, mapLookup(env), cliRuntimeOpts{}); code != 0 || gotDemo != "1" {
+				t.Errorf("%v %v: exit=%d seedRunner saw SEED_DEMO=%q, want 1 (stderr=%q)", args, env, code, gotDemo, stderr.String())
+			}
+		}
+
+		var stdout, stderr bytes.Buffer
+		helpArgs := []string{"seed", "--env", "prod", "--reset", "--help"}
+		if code := runCLIWithOpts(ctx, helpArgs, &stdout, &stderr, mapLookup(map[string]string{"HUGO_ENV": "prod"}), cliRuntimeOpts{}); code != 0 ||
+			strings.Join(gotArgs, " ") != strings.Join(helpArgs[1:], " ") {
+			t.Errorf("help: exit=%d seedRunner args=%q, want the original args delegated", code, gotArgs)
+		}
+	})
+
+	demoOnlyEnvFile := filepath.Join(t.TempDir(), "demo-only.env")
+	writeDotenv(t, demoOnlyEnvFile, "SEED_DEMO=1\nDATABASE_URL=postgres://hugo:DemoOnlyPw@10.0.0.9:5432/hugo\n")
+
+	t.Run("v9_4b_dotenv_seed_demo_rejected_under_caller_prod", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			args []string
+			env  map[string]string
+		}{
+			"caller_prod_hugo_env_file": {[]string{"seed", "--dir", manifestDir}, map[string]string{"HUGO_ENV": "prod", "HUGO_ENV_FILE": demoOnlyEnvFile}},
+			"caller_prod_env_file_flag": {[]string{"seed", "--dir", manifestDir, "--env-file", demoOnlyEnvFile}, map[string]string{"HUGO_ENV": "prod"}},
+			"env_flag_prod_env_file":    {[]string{"seed", "--env", "prod", "--dir", manifestDir, "--env-file", demoOnlyEnvFile}, nil},
+			"env_flag_prod_hugo_file":   {[]string{"seed", "--env", "prod", "--dir", manifestDir}, map[string]string{"HUGO_ENV_FILE": demoOnlyEnvFile}},
+		} {
+			code, stderr, opened := runSeed(tc.args, tc.env)
+			if code == 0 || opened != 0 || !strings.Contains(stderr, "refused") || strings.Contains(stderr, "DemoOnlyPw") {
+				t.Errorf("%s: exit=%d opened=%d stderr=%q, want a refusal before any DB connection", name, code, opened, stderr)
+			}
+		}
+	})
+
+	t.Run("v9_3a_help_and_flag_errors_are_delegated_with_seed_status", func(t *testing.T) {
+		local := map[string]string{"HUGO_ENV": "local", "DATABASE_URL": "postgres://hugo@127.0.0.1:5432/hugo"}
+		for _, args := range [][]string{{"seed", "--unknown", "--help"}, {"seed", "--reset=SecretTok"}, {"seed", "--dir"}, {"seed", "-x", "-h"}} {
+			code, stderr, opened := runSeed(args, local)
+			if code != 2 || opened != 0 || strings.Contains(stderr, "SecretTok") || !strings.Contains(stderr, "invalid seed flags") {
+				t.Errorf("%v: exit=%d opened=%d stderr=%q, want seed's fixed flag error and exit 2", args, code, opened, stderr)
+			}
+		}
+		for _, args := range [][]string{{"seed", "--unknown"}, {"seed", "--env", "../x", "--unknown"}, {"seed", "--dir=", "-x"}} {
+			code, stderr, opened := runSeed(args, map[string]string{"HUGO_ENV": "prod"})
+			if code != 2 || opened != 0 || !strings.Contains(stderr, "invalid seed flags") {
+				t.Errorf("%v under prod: exit=%d opened=%d stderr=%q, want the flag error (exit 2) ahead of the guards", args, code, opened, stderr)
+			}
+		}
+		for _, args := range [][]string{{"seed", "-h=false", "--dir", manifestDir}, {"seed", "--help", "-h=false", "--dir", manifestDir}} {
+			if code, stderr, opened := runSeed(args, local); code != 0 || opened != 1 {
+				t.Errorf("%v: exit=%d opened=%d stderr=%q, want a normal seed run", args, code, opened, stderr)
+			}
+		}
+		if code, stderr, opened := runSeed([]string{"seed", "-h=false", "--env", "local", "--dir", manifestDir}, map[string]string{"HUGO_ENV_FILE": prodEnvFile}); code == 0 || opened != 0 || !strings.Contains(stderr, "refused") {
+			t.Errorf("-h=false with a prod HUGO_ENV_FILE: exit=%d opened=%d stderr=%q, want the dotenv guard to refuse", code, opened, stderr)
+		}
+		for _, args := range [][]string{{"seed", "--env-file="}, {"seed", "--env-file", "  "}, {"seed", "--dir="}, {"seed", "--dir", " \t"}} {
+			flag := strings.SplitN(strings.TrimPrefix(args[1], "--"), "=", 2)[0]
+			code, stderr, opened := runSeed(args, local)
+			if code != 1 || opened != 0 || !strings.Contains(stderr, "--"+flag+" [REDACTED]: empty path") {
+				t.Errorf("%q: exit=%d opened=%d stderr=%q, want an empty-path refusal before any store", args, code, opened, stderr)
+			}
+		}
+	})
+
+	t.Run("v9_3b_env_files_and_index_must_be_readable_regular_files", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		local := map[string]string{"HUGO_ENV": "local", "DATABASE_URL": "postgres://hugo@127.0.0.1:5432/hugo"}
+		dirEnvFile := filepath.Join(t.TempDir(), "DirEnvTok.env")
+		if err := os.Mkdir(dirEnvFile, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		dirIndex := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dirIndex, "000-index.yaml"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join("config", "staging.env"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cases := map[string]struct {
+			args []string
+			env  map[string]string
+			want string
+		}{
+			"env_file_flag_dir": {[]string{"seed", "--env-file", dirEnvFile, "--dir", manifestDir}, local, "--env-file [REDACTED]: is a directory"},
+			"hugo_env_file_dir": {[]string{"seed", "--dir", manifestDir}, map[string]string{"HUGO_ENV_FILE": dirEnvFile, "DATABASE_URL": local["DATABASE_URL"]}, "HUGO_ENV_FILE [REDACTED]: is a directory"},
+			"fallback_dir":      {[]string{"seed", "--env", "staging", "--dir", manifestDir}, map[string]string{"SEED_DEMO": "1", "DATABASE_URL": local["DATABASE_URL"]}, "env file [REDACTED]: is a directory"},
+			"index_is_dir":      {[]string{"seed", "--dir", dirIndex}, local, "--dir [REDACTED]/000-index.yaml: is a directory"},
+		}
+		if os.Geteuid() != 0 {
+			unreadableEnv := filepath.Join(t.TempDir(), "NoReadTok.env")
+			writeDotenv(t, unreadableEnv, "HUGO_ENV=local\n")
+			unreadableIndexDir := t.TempDir()
+			writeDotenv(t, filepath.Join(unreadableIndexDir, "000-index.yaml"), "version: 1\nmanifests: []\n")
+			writeDotenv(t, filepath.Join("config", "qa.env"), "HUGO_ENV=qa\n")
+			for _, p := range []string{unreadableEnv, filepath.Join(unreadableIndexDir, "000-index.yaml"), filepath.Join("config", "qa.env")} {
+				if err := os.Chmod(p, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cases["env_file_flag_unreadable"] = struct {
+				args []string
+				env  map[string]string
+				want string
+			}{[]string{"seed", "--env-file", unreadableEnv, "--dir", manifestDir}, local, "--env-file [REDACTED]: permission denied"}
+			cases["index_unreadable"] = struct {
+				args []string
+				env  map[string]string
+				want string
+			}{[]string{"seed", "--dir", unreadableIndexDir}, local, "--dir [REDACTED]/000-index.yaml: permission denied"}
+			cases["fallback_unreadable"] = struct {
+				args []string
+				env  map[string]string
+				want string
+			}{[]string{"seed", "--dir", manifestDir}, map[string]string{"HUGO_ENV": "qa", "SEED_DEMO": "1", "DATABASE_URL": local["DATABASE_URL"]}, "env file [REDACTED]: permission denied"}
+		}
+		for name, tc := range cases {
+			code, stderr, opened := runSeed(tc.args, tc.env)
+			if code != 1 || opened != 0 || !strings.Contains(stderr, tc.want) || strings.Contains(stderr, "Tok") || strings.Contains(stderr, "config/") {
+				t.Errorf("%s: exit=%d opened=%d stderr=%q, want %q before any store", name, code, opened, stderr, tc.want)
+			}
 		}
 	})
 

@@ -2246,7 +2246,7 @@ func TestScrubWholeTokenURLsWrappedURLErrorsAndQuotedGSM(t *testing.T) {
 		{"v7_1_path_comma_then_sentence_period", errors.New("got https://h.test/a,CommaPw."),
 			[]string{"CommaPw"}, []string{"https://h.test/REDACTED."}},
 		{"v7_1_path_at_sign_after_punctuation", errors.New("open sftp://h.test/x;user:AtPw@ ok"),
-			[]string{"AtPw"}, []string{"sftp://h.test/REDACTED ok"}},
+			[]string{"AtPw", "h.test"}, []string{"open sftp://[REDACTED] ok"}},
 		{"v7_1_query_with_parens_and_brackets", errors.New("GET https://h.test/p?q=(ParenPw)&x=[BrkPw]&y={BracePw} done"),
 			[]string{"ParenPw", "BrkPw", "BracePw"}, []string{"https://h.test/p?REDACTED done"}},
 		{"v7_1_fragment_with_quotes", errors.New("see https://h.test/p#frag'QuotePw'x end"),
@@ -2342,16 +2342,16 @@ func TestBugbotV8ScrubConfigVersionAndServe(t *testing.T) {
 	}{
 		{"v8_1a_separate_at_tokens_on_one_line", errors.New("GET https://api.example.com/v1 failed password=SepPw@host notify bob@acme.test"),
 			[]string{"SepPw"}, []string{"GET https://api.example.com/v1 failed", "bob@acme.test"}},
-		{"v8_1b_at_in_query_is_not_the_host", errors.New("cb https://api.example.com/cb?email=alice@secret.internal ok"),
-			[]string{"secret.internal", "alice"}, []string{"https://api.example.com/cb?REDACTED ok"}},
-		{"v8_1b_at_in_path_is_not_the_host", errors.New("cb https://api.example.com/u/@secret.internal ok"),
-			[]string{"secret.internal"}, []string{"https://api.example.com/REDACTED ok"}},
-		{"v8_1b_at_in_fragment_is_not_the_host", errors.New("cb https://api.example.com#x@secret.internal ok"),
-			[]string{"secret.internal"}, []string{"https://api.example.com#REDACTED ok"}},
+		{"v9_2a_at_in_query_trusts_neither_side", errors.New("cb https://api.example.com/cb?email=alice@secret.internal ok"),
+			[]string{"secret.internal", "alice", "api.example.com"}, []string{"cb https://[REDACTED] ok"}},
+		{"v9_2a_at_in_path_trusts_neither_side", errors.New("cb https://api.example.com/u/@secret.internal ok"),
+			[]string{"secret.internal", "api.example.com"}, []string{"cb https://[REDACTED] ok"}},
+		{"v9_2a_at_in_fragment_trusts_neither_side", errors.New("cb https://api.example.com#x@secret.internal ok"),
+			[]string{"secret.internal", "api.example.com"}, []string{"cb https://[REDACTED] ok"}},
 		{"v8_1b_ambiguous_authority_is_fully_redacted", errors.New("cb https://u:AmbPw@api.test:8443/cb?e=a@secret.internal ok"),
 			[]string{"AmbPw", "secret.internal", "api.test"}, []string{"https://[REDACTED] ok"}},
 		{"v8_1b_url_error_with_query_at", &url.Error{Op: "Get", URL: "https://api.example.com/cb?email=alice@secret.internal", Err: errors.New("EOF")},
-			[]string{"secret.internal", "alice"}, []string{`Get "https://api.example.com": EOF`}},
+			[]string{"secret.internal", "alice", "api.example.com"}, []string{`Get "https://[REDACTED]": EOF`}},
 		{"v8_1c_errors_join_scrubs_every_url_error_and_carrier", fmt.Errorf("startup: %w", errors.Join(
 			&url.Error{Op: "Get", URL: "https://u:JoinPwA@a.test/x", Err: &net.DNSError{Err: "no such host", Name: "JoinHostA"}},
 			&url.Error{Op: "Post", URL: "https://b.test/y?k=JoinQueryB", Err: errors.New("EOF")},
@@ -2469,6 +2469,73 @@ func TestBugbotV8ScrubConfigVersionAndServe(t *testing.T) {
 		}
 		if accepted, released := pg.accepted.Load(), pg.released.Load(); accepted != released {
 			t.Errorf("fake Postgres accepted %d connections and saw %d closed after Serve failed, want all closed", accepted, released)
+		}
+	})
+}
+
+func TestBugbotV9ScrubSegmentsAndVersionHead(t *testing.T) {
+	cases := []struct {
+		name  string
+		err   error
+		leaks []string
+		keeps []string
+	}{
+		{"v9_2a_colonless_userinfo_with_slash", errors.New("dial postgres://secretTok/part2@db.internal:5432/hugo failed"),
+			[]string{"secretTok", "part2"}, []string{"dial postgres://[REDACTED] failed"}},
+		{"v9_2a_colonless_userinfo_with_query_and_hash", errors.New("dial redis://tok?a#b@cache:6379/0 failed"),
+			[]string{"tok?a", "cache"}, []string{"dial redis://[REDACTED] failed"}},
+		{"v9_2a_url_error_colonless_userinfo", &url.Error{Op: "Get", URL: "postgres://secretTok/part2@db.internal:5432/hugo", Err: errors.New("EOF")},
+			[]string{"secretTok", "part2"}, []string{`Get "postgres://[REDACTED]": EOF`}},
+		{"v9_2b_inner_scheme_in_password", errors.New("dial postgres://user:pw-sub://x@db:5432/app failed"),
+			[]string{"pw-sub", "user:pw", "x@db"}, []string{"dial postgres://[REDACTED] failed"}},
+		{"v9_2b_inner_scheme_in_query", errors.New("GET https://h.test/cb?redirect=tok://InnerSecret ok"),
+			[]string{"tok:", "InnerSecret"}, []string{"GET https://h.test/cb?REDACTED ok"}},
+		{"v9_2b_mid_word_scheme_is_redacted", errors.New("error:postgres://u:MidPw@h/db end"),
+			[]string{"MidPw", "postgres"}, []string{"error:[REDACTED] end"}},
+		{"v9_2b_scheme_after_underscore_is_redacted", errors.New("x_pw://u:UnderPw@h end"),
+			[]string{"UnderPw", "pw://"}, []string{"x_[REDACTED] end"}},
+		{"v9_2b_scheme_after_assignment", errors.New("got password=pw-sub://x@db next"),
+			[]string{"pw-sub", "x@db"}, []string{"got password=REDACTED next"}},
+		{"v9_2c_digit_carrier_does_not_hit_url_error_text", errors.Join(
+			&url.Error{Op: "Get", URL: "https://a.test/x", Err: errors.New("EOF 0")},
+			&net.DNSError{Name: "0", Err: "no such host"}),
+			[]string{"\x00"}, []string{`Get "https://a.test": EOF 0`, "lookup [REDACTED]: no such host"}},
+		{"v9_2c_carrier_equal_to_url_error_word", errors.Join(
+			&url.Error{Op: "Get", URL: "https://a.test/x", Err: errors.New("EOF")},
+			&fs.PathError{Op: "open", Path: "Get", Err: fs.ErrNotExist}),
+			[]string{"\x00", "open Get"}, []string{`Get "https://a.test": EOF`, "open [REDACTED]: file does not exist"}},
+		{"v9_2c_short_value_leaves_unrelated_words", fmt.Errorf("a wrapper around: %w", &fs.PathError{Op: "open", Path: "a", Err: fs.ErrNotExist}),
+			[]string{"\x00", "open a:"}, []string{"a wrapper around: open [REDACTED]: file does not exist"}},
+		{"v9_2c_repeated_value_is_word_bounded", fmt.Errorf("reading SecretPathTok failed, SecretPathTokens kept: %w", &fs.PathError{Op: "open", Path: "SecretPathTok", Err: fs.ErrPermission}),
+			[]string{"\x00", "reading SecretPathTok "}, []string{"reading [REDACTED] failed", "open [REDACTED]: permission denied"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ScrubError(tc.err)
+			for _, leak := range tc.leaks {
+				if strings.Contains(got, leak) {
+					t.Errorf("ScrubError leaked %q: %q", leak, got)
+				}
+			}
+			for _, keep := range tc.keeps {
+				if !strings.Contains(got, keep) {
+					t.Errorf("ScrubError = %q, want it to contain %q", got, keep)
+				}
+			}
+		})
+	}
+
+	t.Run("v9_1_head_version_has_headers_and_no_body", func(t *testing.T) {
+		application, err := New(context.Background(), Config{Role: RoleHub, Env: "test"}, WithTelemetry(testTelemetry(t, "hugo-cloud-hub", nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = application.Close(context.Background()) })
+		rec := httptest.NewRecorder()
+		application.Router.ServeHTTP(rec, httptest.NewRequest(http.MethodHead, "/version", nil))
+		if rec.Code != http.StatusOK || rec.Body.Len() != 0 || rec.Header().Get("Content-Type") != httpx.ContentTypeJSON ||
+			rec.Header().Get(buildinfo.HeaderVersion) == "" || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("HEAD /version = %d body=%q headers=%v, want 200, empty body, JSON content type, version header, no-store", rec.Code, rec.Body.String(), rec.Header())
 		}
 	})
 }
