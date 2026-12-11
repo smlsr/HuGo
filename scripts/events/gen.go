@@ -118,7 +118,10 @@ func run(specPath, goOut, tsOut, dartOut string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", specPath, err)
 	}
-	helpers := collectHelperSchemas(&doc, payloadSchemas)
+	helpers, err := collectHelperSchemas(&doc, payloadSchemas)
+	if err != nil {
+		return fmt.Errorf("%s: %w", specPath, err)
+	}
 
 	if goOut != "" {
 		src, err := generateGo(specPath, helpers, events)
@@ -136,7 +139,10 @@ func run(specPath, goOut, tsOut, dartOut string) error {
 		}
 	}
 	if dartOut != "" {
-		src := generateDart(specPath, helpers, events)
+		src, err := generateDart(specPath, helpers, events)
+		if err != nil {
+			return fmt.Errorf("generate Dart: %w", err)
+		}
 		if err := writeFile(dartOut, src); err != nil {
 			return err
 		}
@@ -183,6 +189,9 @@ func collectEvents(doc *asyncAPIDoc) ([]eventSpec, map[string]bool, error) {
 		if s == nil {
 			return nil, nil, fmt.Errorf("message %q (%s) references unknown schema %q", key, msg.Name, schemaName)
 		}
+		if err := validateObjectSchema(schemaName, s); err != nil {
+			return nil, nil, fmt.Errorf("message %q (%s): %w", key, msg.Name, err)
+		}
 		if len(msg.Examples) == 0 {
 			return nil, nil, fmt.Errorf("message %q (%s) must include at least one example", key, msg.Name)
 		}
@@ -218,18 +227,89 @@ func collectEvents(doc *asyncAPIDoc) ([]eventSpec, map[string]bool, error) {
 	return events, payloadSchemas, nil
 }
 
-func collectHelperSchemas(doc *asyncAPIDoc, payloadSchemas map[string]bool) []helperSchemaSpec {
+func validateObjectSchema(name string, s *schema) error {
+	if s == nil {
+		return fmt.Errorf("components.schemas.%s is nil", name)
+	}
+	if s.Ref != "" {
+		return fmt.Errorf("components.schemas.%s must be a concrete object schema, not a $ref (%q)", name, s.Ref)
+	}
+	if s.Type != "object" {
+		return fmt.Errorf("components.schemas.%s has unsupported type %q (expected object schema with explicit properties)", name, s.Type)
+	}
+	if s.AdditionalProperties != nil {
+		return fmt.Errorf("components.schemas.%s uses additionalProperties, which is not supported for generated struct/class helper schemas", name)
+	}
+	if len(s.Properties) == 0 {
+		return fmt.Errorf("components.schemas.%s has no properties (expected object schema with explicit properties)", name)
+	}
+	return nil
+}
+
+func validateSchemaRefs(doc *asyncAPIDoc, s *schema, path string) error {
+	if s == nil {
+		return nil
+	}
+	if s.Ref != "" {
+		target, err := resolveLocalRef(s.Ref)
+		if err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		if target == "EventEnvelope" {
+			return fmt.Errorf("%s: cannot $ref EventEnvelope inside payload/helper schema", path)
+		}
+		targetSchema := doc.Components.Schemas[target]
+		if err := validateObjectSchema(target, targetSchema); err != nil {
+			return fmt.Errorf("%s references invalid schema %q: %w", path, target, err)
+		}
+		return nil
+	}
+	if s.Items != nil {
+		if err := validateSchemaRefs(doc, s.Items, path+"[]"); err != nil {
+			return err
+		}
+	}
+	propNames := make([]string, 0, len(s.Properties))
+	for k := range s.Properties {
+		propNames = append(propNames, k)
+	}
+	sort.Strings(propNames)
+	for _, k := range propNames {
+		if err := validateSchemaRefs(doc, s.Properties[k], path+"."+k); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func collectHelperSchemas(doc *asyncAPIDoc, payloadSchemas map[string]bool) ([]helperSchemaSpec, error) {
+	names := make([]string, 0, len(doc.Components.Schemas))
+	for name := range doc.Components.Schemas {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
 	var helpers []helperSchemaSpec
-	for name, s := range doc.Components.Schemas {
-		if name == "EventEnvelope" || payloadSchemas[name] || s == nil {
+	for _, name := range names {
+		s := doc.Components.Schemas[name]
+		if name == "EventEnvelope" {
 			continue
+		}
+		if payloadSchemas[name] {
+			if err := validateSchemaRefs(doc, s, name); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if err := validateObjectSchema(name, s); err != nil {
+			return nil, err
+		}
+		if err := validateSchemaRefs(doc, s, name); err != nil {
+			return nil, err
 		}
 		helpers = append(helpers, helperSchemaSpec{Name: name, Schema: s})
 	}
-	sort.Slice(helpers, func(i, j int) bool {
-		return helpers[i].Name < helpers[j].Name
-	})
-	return helpers
+	return helpers, nil
 }
 
 func resolveLocalRef(ref string) (string, error) {
@@ -836,122 +916,212 @@ func dartTypeFor(s *schema, required bool) string {
 	return base
 }
 
-func dartFromJSONExpr(p propSpec) string {
+func dartDecodeItemExpr(item *schema, elemVar, ctxExpr string, depth int) (string, error) {
+	if item == nil {
+		return elemVar, nil
+	}
+	if item.Nullable {
+		nonNull := *item
+		nonNull.Nullable = false
+		inner, err := dartDecodeItemExpr(&nonNull, elemVar, ctxExpr, depth)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("(%s == null ? null : %s)", elemVar, inner), nil
+	}
+	if item.Ref != "" {
+		refName, err := resolveLocalRef(item.Ref)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%s.fromJson(_asStringKeyMap(%s, %s))", refName, elemVar, ctxExpr), nil
+	}
+	switch item.Type {
+	case "string":
+		return fmt.Sprintf("_asString(%s, %s)", elemVar, ctxExpr), nil
+	case "integer":
+		return fmt.Sprintf("_asInt(%s, %s)", elemVar, ctxExpr), nil
+	case "number":
+		return fmt.Sprintf("_asDouble(%s, %s)", elemVar, ctxExpr), nil
+	case "boolean":
+		return fmt.Sprintf("_asBool(%s, %s)", elemVar, ctxExpr), nil
+	case "object":
+		if apType, ok := additionalPropsType(item); ok && apType == "string" {
+			return fmt.Sprintf("_asStringMap(%s, %s)", elemVar, ctxExpr), nil
+		}
+		return fmt.Sprintf("Map<String, Object?>.from(_asStringKeyMap(%s, %s))", elemVar, ctxExpr), nil
+	case "array":
+		if item.Items == nil {
+			return fmt.Sprintf("_asList(%s, %s)", elemVar, ctxExpr), nil
+		}
+		nextVar := fmt.Sprintf("e%d", depth+1)
+		nextCtx := fmt.Sprintf("'%s[]'", strings.Trim(ctxExpr, "'"))
+		inner, err := dartDecodeItemExpr(item.Items, nextVar, nextCtx, depth+1)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("_asMappedList(%s, %s, (%s) => %s)", elemVar, ctxExpr, nextVar, inner), nil
+	default:
+		return "", fmt.Errorf("unsupported Dart array item schema type %q", item.Type)
+	}
+}
+
+func dartFromJSONExpr(p propSpec) (string, error) {
 	key := fmt.Sprintf("'%s'", p.JSONName)
 	s := p.Schema
 	nullable := !p.Required || s.Nullable
 
 	if s.Ref != "" {
-		name, _ := resolveLocalRef(s.Ref)
-		if nullable {
-			return fmt.Sprintf("json[%s] == null ? null : %s.fromJson(_reqMap(json, %s))", key, name, key)
+		name, err := resolveLocalRef(s.Ref)
+		if err != nil {
+			return "", err
 		}
-		return fmt.Sprintf("%s.fromJson(_reqMap(json, %s))", name, key)
+		if nullable {
+			return fmt.Sprintf("json[%s] == null ? null : %s.fromJson(_reqMap(json, %s))", key, name, key), nil
+		}
+		return fmt.Sprintf("%s.fromJson(_reqMap(json, %s))", name, key), nil
 	}
 
 	switch s.Type {
 	case "string":
 		if nullable {
-			return fmt.Sprintf("_optString(json, %s)", key)
+			return fmt.Sprintf("_optString(json, %s)", key), nil
 		}
-		return fmt.Sprintf("_reqString(json, %s)", key)
+		return fmt.Sprintf("_reqString(json, %s)", key), nil
 	case "integer":
 		if nullable {
-			return fmt.Sprintf("_optInt(json, %s)", key)
+			return fmt.Sprintf("_optInt(json, %s)", key), nil
 		}
-		return fmt.Sprintf("_reqInt(json, %s)", key)
+		return fmt.Sprintf("_reqInt(json, %s)", key), nil
 	case "number":
 		if nullable {
-			return fmt.Sprintf("_optDouble(json, %s)", key)
+			return fmt.Sprintf("_optDouble(json, %s)", key), nil
 		}
-		return fmt.Sprintf("_reqDouble(json, %s)", key)
+		return fmt.Sprintf("_reqDouble(json, %s)", key), nil
 	case "boolean":
 		if nullable {
-			return fmt.Sprintf("_optBool(json, %s)", key)
+			return fmt.Sprintf("_optBool(json, %s)", key), nil
 		}
-		return fmt.Sprintf("_reqBool(json, %s)", key)
+		return fmt.Sprintf("_reqBool(json, %s)", key), nil
 	case "array":
-		if s.Items != nil && s.Items.Ref != "" {
-			refName, _ := resolveLocalRef(s.Items.Ref)
+		if s.Items == nil {
 			if nullable {
-				return fmt.Sprintf("_optObjList(json, %s, %s.fromJson)", key, refName)
+				return fmt.Sprintf("_optList(json, %s)", key), nil
 			}
-			return fmt.Sprintf("_reqObjList(json, %s, %s.fromJson)", key, refName)
+			return fmt.Sprintf("_reqList(json, %s)", key), nil
 		}
-		if s.Items != nil && !s.Items.Nullable {
+		if !s.Items.Nullable && s.Items.Type != "array" {
+			if s.Items.Ref != "" {
+				refName, err := resolveLocalRef(s.Items.Ref)
+				if err != nil {
+					return "", err
+				}
+				if nullable {
+					return fmt.Sprintf("_optObjList(json, %s, %s.fromJson)", key, refName), nil
+				}
+				return fmt.Sprintf("_reqObjList(json, %s, %s.fromJson)", key, refName), nil
+			}
 			switch s.Items.Type {
 			case "string":
 				if nullable {
-					return fmt.Sprintf("_optStringList(json, %s)", key)
+					return fmt.Sprintf("_optStringList(json, %s)", key), nil
 				}
-				return fmt.Sprintf("_reqStringList(json, %s)", key)
+				return fmt.Sprintf("_reqStringList(json, %s)", key), nil
 			case "integer":
 				if nullable {
-					return fmt.Sprintf("_optIntList(json, %s)", key)
+					return fmt.Sprintf("_optIntList(json, %s)", key), nil
 				}
-				return fmt.Sprintf("_reqIntList(json, %s)", key)
+				return fmt.Sprintf("_reqIntList(json, %s)", key), nil
 			case "number":
 				if nullable {
-					return fmt.Sprintf("_optDoubleList(json, %s)", key)
+					return fmt.Sprintf("_optDoubleList(json, %s)", key), nil
 				}
-				return fmt.Sprintf("_reqDoubleList(json, %s)", key)
+				return fmt.Sprintf("_reqDoubleList(json, %s)", key), nil
 			case "boolean":
 				if nullable {
-					return fmt.Sprintf("_optBoolList(json, %s)", key)
+					return fmt.Sprintf("_optBoolList(json, %s)", key), nil
 				}
-				return fmt.Sprintf("_reqBoolList(json, %s)", key)
+				return fmt.Sprintf("_reqBoolList(json, %s)", key), nil
 			case "object":
 				if apType, ok := additionalPropsType(s.Items); ok && apType == "string" {
 					if nullable {
-						return fmt.Sprintf("_optStringMapList(json, %s)", key)
+						return fmt.Sprintf("_optStringMapList(json, %s)", key), nil
 					}
-					return fmt.Sprintf("_reqStringMapList(json, %s)", key)
+					return fmt.Sprintf("_reqStringMapList(json, %s)", key), nil
 				}
 				if nullable {
-					return fmt.Sprintf("_optObjMapList(json, %s)", key)
+					return fmt.Sprintf("_optObjMapList(json, %s)", key), nil
 				}
-				return fmt.Sprintf("_reqObjMapList(json, %s)", key)
+				return fmt.Sprintf("_reqObjMapList(json, %s)", key), nil
 			}
 		}
-		if nullable {
-			return fmt.Sprintf("_optList(json, %s)", key)
+		itemExpr, err := dartDecodeItemExpr(s.Items, "e", fmt.Sprintf("'%s[]'", p.JSONName), 0)
+		if err != nil {
+			return "", fmt.Errorf("property %q: %w", p.JSONName, err)
 		}
-		return fmt.Sprintf("_reqList(json, %s)", key)
+		if nullable {
+			return fmt.Sprintf("_optMappedList(json, %s, (e) => %s)", key, itemExpr), nil
+		}
+		return fmt.Sprintf("_reqMappedList(json, %s, (e) => %s)", key, itemExpr), nil
 	case "object":
 		if apType, ok := additionalPropsType(s); ok && apType == "string" {
 			if nullable {
-				return fmt.Sprintf("_optStringMap(json, %s)", key)
+				return fmt.Sprintf("_optStringMap(json, %s)", key), nil
 			}
-			return fmt.Sprintf("_reqStringMap(json, %s)", key)
+			return fmt.Sprintf("_reqStringMap(json, %s)", key), nil
 		}
 		if nullable {
-			return fmt.Sprintf("_optObjMap(json, %s)", key)
+			return fmt.Sprintf("_optObjMap(json, %s)", key), nil
 		}
-		return fmt.Sprintf("_reqObjMap(json, %s)", key)
+		return fmt.Sprintf("_reqObjMap(json, %s)", key), nil
 	default:
-		return fmt.Sprintf("json[%s]", key)
+		if s.Type == "" {
+			return fmt.Sprintf("json[%s]", key), nil
+		}
+		return "", fmt.Errorf("property %q: unsupported Dart schema type %q", p.JSONName, s.Type)
 	}
+}
+
+func dartNeedsItemToJson(s *schema) bool {
+	if s == nil {
+		return false
+	}
+	if s.Ref != "" {
+		return true
+	}
+	if s.Type == "array" {
+		return dartNeedsItemToJson(s.Items)
+	}
+	return false
+}
+
+func dartEncodeValueExpr(s *schema, expr string, nullable bool, depth int) string {
+	if s.Ref != "" {
+		if nullable {
+			return expr + "?.toJson()"
+		}
+		return expr + ".toJson()"
+	}
+	if s.Type == "array" && s.Items != nil && dartNeedsItemToJson(s.Items) {
+		elemVar := "e"
+		if depth > 0 {
+			elemVar = fmt.Sprintf("e%d", depth)
+		}
+		inner := dartEncodeValueExpr(s.Items, elemVar, s.Items.Nullable, depth+1)
+		if nullable {
+			return fmt.Sprintf("%s?.map((%s) => %s).toList()", expr, elemVar, inner)
+		}
+		return fmt.Sprintf("%s.map((%s) => %s).toList()", expr, elemVar, inner)
+	}
+	return expr
 }
 
 func dartToJSONExpr(p propSpec) string {
-	s := p.Schema
-	nullable := !p.Required || s.Nullable
-	if s.Ref != "" {
-		if nullable {
-			return p.DartName + "?.toJson()"
-		}
-		return p.DartName + ".toJson()"
-	}
-	if s.Type == "array" && s.Items != nil && s.Items.Ref != "" {
-		if nullable {
-			return p.DartName + "?.map((e) => e.toJson()).toList()"
-		}
-		return p.DartName + ".map((e) => e.toJson()).toList()"
-	}
-	return p.DartName
+	nullable := !p.Required || p.Schema.Nullable
+	return dartEncodeValueExpr(p.Schema, p.DartName, nullable, 0)
 }
 
-func writeDartDataClass(buf *bytes.Buffer, className string, s *schema) {
+func writeDartDataClass(buf *bytes.Buffer, className string, s *schema) error {
 	props := sortedProps(s)
 	fmt.Fprintf(buf, "class %s {\n", className)
 	fmt.Fprintf(buf, "  const %s({\n", className)
@@ -971,7 +1141,11 @@ func writeDartDataClass(buf *bytes.Buffer, className string, s *schema) {
 
 	fmt.Fprintf(buf, "  factory %s.fromJson(Map<String, dynamic> json) => %s(\n", className, className)
 	for _, p := range props {
-		fmt.Fprintf(buf, "        %s: %s,\n", p.DartName, dartFromJSONExpr(p))
+		expr, err := dartFromJSONExpr(p)
+		if err != nil {
+			return fmt.Errorf("%s.%s: %w", className, p.JSONName, err)
+		}
+		fmt.Fprintf(buf, "        %s: %s,\n", p.DartName, expr)
 	}
 	buf.WriteString("      );\n\n")
 
@@ -986,11 +1160,13 @@ func writeDartDataClass(buf *bytes.Buffer, className string, s *schema) {
 	}
 	buf.WriteString("      };\n")
 	buf.WriteString("}\n\n")
+	return nil
 }
 
-func generateDart(specPath string, helpers []helperSchemaSpec, events []eventSpec) []byte {
+func generateDart(specPath string, helpers []helperSchemaSpec, events []eventSpec) ([]byte, error) {
 	var buf bytes.Buffer
-	fmt.Fprintf(&buf, "// Code generated by scripts/events/gen.go from %s. DO NOT EDIT.\n\n", filepath.ToSlash(specPath))
+	fmt.Fprintf(&buf, "// Code generated by scripts/events/gen.go from %s. DO NOT EDIT.\n", filepath.ToSlash(specPath))
+	buf.WriteString("// ignore_for_file: unused_element\n\n")
 	buf.WriteString(`/// Thrown when decoding an event whose ` + "`type`" + ` is not in [hugoEventTypes].
 class UnknownEventException implements Exception {
   const UnknownEventException(this.eventType);
@@ -1096,11 +1272,15 @@ sealed class HugoEvent {
 `)
 
 	for _, h := range helpers {
-		writeDartDataClass(&buf, h.Name, h.Schema)
+		if err := writeDartDataClass(&buf, h.Name, h.Schema); err != nil {
+			return nil, err
+		}
 	}
 
 	for _, ev := range events {
-		writeDartDataClass(&buf, ev.DartData, ev.Schema)
+		if err := writeDartDataClass(&buf, ev.DartData, ev.Schema); err != nil {
+			return nil, err
+		}
 		fmt.Fprintf(&buf, "final class %s extends HugoEvent {\n", ev.DartEvt)
 		fmt.Fprintf(&buf, "  const %s({\n", ev.DartEvt)
 		buf.WriteString(`    required super.accountId,
@@ -1124,58 +1304,65 @@ sealed class HugoEvent {
 		buf.WriteString("}\n\n")
 	}
 
-	buf.WriteString(`String _reqString(Map<String, dynamic> json, String key) {
-  final v = json[key];
+	buf.WriteString(`String _asString(Object? v, String context) {
   if (v is String) return v;
-  throw FormatException('Expected string for "$key"');
+  throw FormatException('Expected string for "$context"');
+}
+
+String _reqString(Map<String, dynamic> json, String key) {
+  return _asString(json[key], key);
 }
 
 String? _optString(Map<String, dynamic> json, String key) {
   final v = json[key];
   if (v == null) return null;
-  if (v is String) return v;
-  throw FormatException('Expected nullable string for "$key"');
+  return _asString(v, key);
+}
+
+int _asInt(Object? v, String context) {
+  if (v is int) return v;
+  if (v is num && v.isFinite && v.truncateToDouble() == v) return v.toInt();
+  throw FormatException('Expected int for "$context"');
 }
 
 int _reqInt(Map<String, dynamic> json, String key) {
-  final v = json[key];
-  if (v is int) return v;
-  if (v is num && v.isFinite && v.truncateToDouble() == v) return v.toInt();
-  throw FormatException('Expected int for "$key"');
+  return _asInt(json[key], key);
 }
 
 int? _optInt(Map<String, dynamic> json, String key) {
   final v = json[key];
   if (v == null) return null;
-  if (v is int) return v;
-  if (v is num && v.isFinite && v.truncateToDouble() == v) return v.toInt();
-  throw FormatException('Expected nullable int for "$key"');
+  return _asInt(v, key);
+}
+
+double _asDouble(Object? v, String context) {
+  if (v is num && v.isFinite) return v.toDouble();
+  throw FormatException('Expected double for "$context"');
 }
 
 double _reqDouble(Map<String, dynamic> json, String key) {
-  final v = json[key];
-  if (v is num && v.isFinite) return v.toDouble();
-  throw FormatException('Expected double for "$key"');
+  return _asDouble(json[key], key);
 }
 
 double? _optDouble(Map<String, dynamic> json, String key) {
   final v = json[key];
   if (v == null) return null;
-  if (v is num && v.isFinite) return v.toDouble();
-  throw FormatException('Expected nullable double for "$key"');
+  return _asDouble(v, key);
+}
+
+bool _asBool(Object? v, String context) {
+  if (v is bool) return v;
+  throw FormatException('Expected bool for "$context"');
 }
 
 bool _reqBool(Map<String, dynamic> json, String key) {
-  final v = json[key];
-  if (v is bool) return v;
-  throw FormatException('Expected bool for "$key"');
+  return _asBool(json[key], key);
 }
 
 bool? _optBool(Map<String, dynamic> json, String key) {
   final v = json[key];
   if (v == null) return null;
-  if (v is bool) return v;
-  throw FormatException('Expected nullable bool for "$key"');
+  return _asBool(v, key);
 }
 
 Map<String, dynamic> _asStringKeyMap(Object? v, String context) {
@@ -1190,6 +1377,16 @@ Map<String, dynamic> _asStringKeyMap(Object? v, String context) {
     out[entry.key as String] = entry.value;
   }
   return out;
+}
+
+Map<String, String> _asStringMap(Object? v, String context) {
+  final m = _asStringKeyMap(v, context);
+  return m.map((k, val) {
+    if (val is! String) {
+      throw FormatException('Expected string value for "$context.$k"');
+    }
+    return MapEntry(k, val);
+  });
 }
 
 Map<String, dynamic> _reqMap(Map<String, dynamic> json, String key) {
@@ -1207,46 +1404,63 @@ Map<String, Object?>? _optObjMap(Map<String, dynamic> json, String key) {
 }
 
 Map<String, String> _reqStringMap(Map<String, dynamic> json, String key) {
-  final m = _reqMap(json, key);
-  return m.map((k, v) {
-    if (v is! String) {
-      throw FormatException('Expected string value for "$key.$k"');
-    }
-    return MapEntry(k, v);
-  });
+  return _asStringMap(json[key], key);
 }
 
 Map<String, String>? _optStringMap(Map<String, dynamic> json, String key) {
   final v = json[key];
   if (v == null) return null;
-  return _reqStringMap(json, key);
+  return _asStringMap(v, key);
+}
+
+List<Object?> _asList(Object? v, String context) {
+  if (v is! List) {
+    throw FormatException('Expected list for "$context"');
+  }
+  return List<Object?>.from(v);
+}
+
+List<T> _asMappedList<T>(
+  Object? v,
+  String context,
+  T Function(Object?) decodeItem,
+) {
+  if (v is! List) {
+    throw FormatException('Expected list for "$context"');
+  }
+  return v.map<T>(decodeItem).toList();
+}
+
+List<T> _reqMappedList<T>(
+  Map<String, dynamic> json,
+  String key,
+  T Function(Object?) decodeItem,
+) {
+  return _asMappedList<T>(json[key], key, decodeItem);
+}
+
+List<T>? _optMappedList<T>(
+  Map<String, dynamic> json,
+  String key,
+  T Function(Object?) decodeItem,
+) {
+  final v = json[key];
+  if (v == null) return null;
+  return _asMappedList<T>(v, key, decodeItem);
 }
 
 List<Object?> _reqList(Map<String, dynamic> json, String key) {
-  final v = json[key];
-  if (v is! List) {
-    throw FormatException('Expected list for "$key"');
-  }
-  return List<Object?>.from(v);
+  return _asList(json[key], key);
 }
 
 List<Object?>? _optList(Map<String, dynamic> json, String key) {
   final v = json[key];
   if (v == null) return null;
-  return _reqList(json, key);
+  return _asList(v, key);
 }
 
 List<String> _reqStringList(Map<String, dynamic> json, String key) {
-  final v = json[key];
-  if (v is! List) {
-    throw FormatException('Expected string list for "$key"');
-  }
-  return v.map((e) {
-    if (e is! String) {
-      throw FormatException('Expected string item in "$key"');
-    }
-    return e;
-  }).toList();
+  return _asMappedList<String>(json[key], key, (e) => _asString(e, '$key[]'));
 }
 
 List<String>? _optStringList(Map<String, dynamic> json, String key) {
@@ -1256,15 +1470,7 @@ List<String>? _optStringList(Map<String, dynamic> json, String key) {
 }
 
 List<int> _reqIntList(Map<String, dynamic> json, String key) {
-  final v = json[key];
-  if (v is! List) {
-    throw FormatException('Expected int list for "$key"');
-  }
-  return v.map((e) {
-    if (e is int) return e;
-    if (e is num && e.isFinite && e.truncateToDouble() == e) return e.toInt();
-    throw FormatException('Expected int item in "$key"');
-  }).toList();
+  return _asMappedList<int>(json[key], key, (e) => _asInt(e, '$key[]'));
 }
 
 List<int>? _optIntList(Map<String, dynamic> json, String key) {
@@ -1274,14 +1480,7 @@ List<int>? _optIntList(Map<String, dynamic> json, String key) {
 }
 
 List<double> _reqDoubleList(Map<String, dynamic> json, String key) {
-  final v = json[key];
-  if (v is! List) {
-    throw FormatException('Expected double list for "$key"');
-  }
-  return v.map((e) {
-    if (e is num && e.isFinite) return e.toDouble();
-    throw FormatException('Expected double item in "$key"');
-  }).toList();
+  return _asMappedList<double>(json[key], key, (e) => _asDouble(e, '$key[]'));
 }
 
 List<double>? _optDoubleList(Map<String, dynamic> json, String key) {
@@ -1291,16 +1490,7 @@ List<double>? _optDoubleList(Map<String, dynamic> json, String key) {
 }
 
 List<bool> _reqBoolList(Map<String, dynamic> json, String key) {
-  final v = json[key];
-  if (v is! List) {
-    throw FormatException('Expected bool list for "$key"');
-  }
-  return v.map((e) {
-    if (e is! bool) {
-      throw FormatException('Expected bool item in "$key"');
-    }
-    return e;
-  }).toList();
+  return _asMappedList<bool>(json[key], key, (e) => _asBool(e, '$key[]'));
 }
 
 List<bool>? _optBoolList(Map<String, dynamic> json, String key) {
@@ -1310,11 +1500,11 @@ List<bool>? _optBoolList(Map<String, dynamic> json, String key) {
 }
 
 List<Map<String, Object?>> _reqObjMapList(Map<String, dynamic> json, String key) {
-  final v = json[key];
-  if (v is! List) {
-    throw FormatException('Expected object list for "$key"');
-  }
-  return v.map((e) => Map<String, Object?>.from(_asStringKeyMap(e, '$key[]'))).toList();
+  return _asMappedList<Map<String, Object?>>(
+    json[key],
+    key,
+    (e) => Map<String, Object?>.from(_asStringKeyMap(e, '$key[]')),
+  );
 }
 
 List<Map<String, Object?>>? _optObjMapList(Map<String, dynamic> json, String key) {
@@ -1324,19 +1514,11 @@ List<Map<String, Object?>>? _optObjMapList(Map<String, dynamic> json, String key
 }
 
 List<Map<String, String>> _reqStringMapList(Map<String, dynamic> json, String key) {
-  final v = json[key];
-  if (v is! List) {
-    throw FormatException('Expected string-map list for "$key"');
-  }
-  return v.map((e) {
-    final m = _asStringKeyMap(e, '$key[]');
-    return m.map((k, val) {
-      if (val is! String) {
-        throw FormatException('Expected string value for "$key[].$k"');
-      }
-      return MapEntry(k, val);
-    });
-  }).toList();
+  return _asMappedList<Map<String, String>>(
+    json[key],
+    key,
+    (e) => _asStringMap(e, '$key[]'),
+  );
 }
 
 List<Map<String, String>>? _optStringMapList(Map<String, dynamic> json, String key) {
@@ -1350,11 +1532,11 @@ List<T> _reqObjList<T>(
   String key,
   T Function(Map<String, dynamic>) fromJson,
 ) {
-  final v = json[key];
-  if (v is! List) {
-    throw FormatException('Expected list for "$key"');
-  }
-  return v.map((e) => fromJson(_asStringKeyMap(e, '$key[]'))).toList();
+  return _asMappedList<T>(
+    json[key],
+    key,
+    (e) => fromJson(_asStringKeyMap(e, '$key[]')),
+  );
 }
 
 List<T>? _optObjList<T>(
@@ -1368,7 +1550,7 @@ List<T>? _optObjList<T>(
 }
 `)
 
-	return buf.Bytes()
+	return buf.Bytes(), nil
 }
 
 func singleLine(s string) string {
