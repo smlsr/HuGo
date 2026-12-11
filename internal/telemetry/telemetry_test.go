@@ -1763,6 +1763,368 @@ func TestAC4_CatalogInstrumentsNoIDsRedactionAndNoForbiddenImports(t *testing.T)
 		}
 	})
 
+	t.Run("defined_scalar_types_scrubbed_and_detected_as_auth_refusal", func(t *testing.T) {
+		type myToken string
+		type myNote string
+		type myOutcome string
+		type myStatusCode int
+		type myStatusUint uint16
+		type myAuthFlag bool
+		type myScore float64
+		type scalarEvent struct {
+			Note   myNote
+			Status myStatusCode
+			Email  myNote
+		}
+
+		var buf bytes.Buffer
+		logExp := &inMemoryLogExporter{}
+		lp := sdklog.NewLoggerProvider(sdklog.WithProcessor(sdklog.NewSimpleProcessor(logExp)))
+		t.Cleanup(func() { _ = lp.Shutdown(context.Background()) })
+
+		logger := NewLogger("hugo-cloud-api", WithLogOutput(&buf), WithOTelLoggerProvider(lp))
+
+		// Defined string scalar values must be scrubbed even under neutral keys.
+		logger.Info("request handled",
+			slog.Any("header", myToken("Bearer secret-defined-tok-123")),
+			slog.Any("notes", []myNote{myNote("sk-live-defined999999")}),
+			slog.Any("score", myScore(42.5)),
+		)
+		// Defined int/uint/bool/string scalars must trigger auth-refusal email redaction.
+		logger.Warn("check result",
+			slog.Any("status", myStatusCode(401)),
+			slog.Any("contact", myNote("int_scalar@acme.test")),
+		)
+		logger.Warn("check result",
+			slog.Any("http_status", myStatusUint(403)),
+			slog.String("email", "uint_scalar@acme.test"),
+		)
+		logger.Warn("check result",
+			slog.Any("auth_refusal", myAuthFlag(true)),
+			slog.String("email", "bool_scalar@acme.test"),
+		)
+		logger.Warn("check result",
+			slog.Any("outcome", myOutcome("denied")),
+			slog.String("email", "string_scalar@acme.test"),
+		)
+		logger.Warn("struct scalar",
+			slog.Any("event", scalarEvent{
+				Note:   myNote("Bearer struct-scalar-tok"),
+				Status: myStatusCode(401),
+				Email:  myNote("struct_scalar@acme.test"),
+			}),
+		)
+
+		out := buf.String()
+		for _, leak := range []string{
+			"secret-defined-tok-123",
+			"sk-live-defined999999",
+			"struct-scalar-tok",
+			"int_scalar@acme.test",
+			"uint_scalar@acme.test",
+			"bool_scalar@acme.test",
+			"string_scalar@acme.test",
+			"struct_scalar@acme.test",
+		} {
+			if strings.Contains(out, leak) {
+				t.Errorf("defined scalar test leaked %q:\n%s", leak, out)
+			}
+		}
+
+		// Verify bridged OTel log preserves typed defined scalars and scrubbed strings.
+		recs := logExp.Records()
+		if len(recs) != 6 {
+			t.Fatalf("bridged OTel log count = %d, want 6", len(recs))
+		}
+		var sawFloat, sawInt, sawBool bool
+		for _, rec := range recs {
+			rec.WalkAttributes(func(kv attribute.KeyValue) bool {
+				valStr := kv.Value.Emit()
+				for _, leak := range []string{"secret-defined-tok-123", "int_scalar@acme.test", "bool_scalar@acme.test"} {
+					if strings.Contains(valStr, leak) {
+						t.Errorf("bridged OTel log attr %q leaked %q", kv.Key, leak)
+					}
+				}
+				if kv.Key == "score" && kv.Value.Type() == attribute.FLOAT64 && kv.Value.AsFloat64() == 42.5 {
+					sawFloat = true
+				}
+				if kv.Key == "status" && kv.Value.Type() == attribute.INT64 && kv.Value.AsInt64() == 401 {
+					sawInt = true
+				}
+				if kv.Key == "auth_refusal" && kv.Value.Type() == attribute.BOOL && kv.Value.AsBool() {
+					sawBool = true
+				}
+				return true
+			})
+		}
+		if !sawFloat || !sawInt || !sawBool {
+			t.Errorf("expected typed OTel bridged scalar attrs (float=%v int=%v bool=%v)", sawFloat, sawInt, sawBool)
+		}
+	})
+
+	t.Run("camel_and_pascal_case_key_normalization_in_logs_and_metrics", func(t *testing.T) {
+		normCases := map[string]string{
+			"clientSecret":           "client_secret",
+			"ClientSecret":           "client_secret",
+			"accessToken":            "access_token",
+			"UserEmail":              "user_email",
+			"AuthRefusal":            "auth_refusal",
+			"sessionId":              "session_id",
+			"SessionID":              "session_id",
+			"WorkspaceID":            "workspace_id",
+			"tenantId":               "tenant_id",
+			"APIKey":                 "api_key",
+			"HTTPStatus":             "http_status",
+			"HTTPResponseStatusCode": "http_response_status_code",
+			"v2APIKey":               "v2_api_key",
+			"user/id":                "user_id",
+			"X-API-Key":              "x_api_key",
+		}
+		for in, want := range normCases {
+			if got := normalizeKey(in); got != want {
+				t.Errorf("normalizeKey(%q) = %q, want %q", in, got, want)
+			}
+		}
+
+		// Metric cardinality budget must reject camelCase/PascalCase/slash ID keys.
+		for _, banned := range []string{
+			"sessionId", "SessionID", "WorkspaceID", "tenantId",
+			"AccountID", "userId", "HTTPRequestID", "v2DeviceID", "user/id",
+		} {
+			if !IsForbiddenMetricAttrKey(banned) {
+				t.Errorf("IsForbiddenMetricAttrKey(%q) = false, want true", banned)
+			}
+		}
+		for _, allowed := range []string{"statusClass", "HTTPMethod", "provider", "valid", "grid"} {
+			if IsForbiddenMetricAttrKey(allowed) {
+				t.Errorf("IsForbiddenMetricAttrKey(%q) = true, want false", allowed)
+			}
+		}
+		sanitized := SanitizeMetricAttributes(
+			attribute.String("sessionId", "sess_1"),
+			attribute.String("WorkspaceID", "ws_1"),
+			attribute.String("tenantId", "ten_1"),
+			attribute.String("statusClass", "2xx"),
+		)
+		if len(sanitized) != 1 || string(sanitized[0].Key) != "statusClass" {
+			t.Errorf("SanitizeMetricAttributes kept %v, want only statusClass", sanitized)
+		}
+
+		// Log handler must redact camelCase/PascalCase secret and auth-refusal email keys.
+		type camelPayload struct {
+			ClientSecret string
+			AccessToken  string
+			APIKey       string
+			UserEmail    string
+			HTTPStatus   int
+		}
+		var buf bytes.Buffer
+		logger := NewLogger("hugo-cloud-api", WithLogOutput(&buf), WithDisableOTelLogBridge())
+		logger.Warn("camel check",
+			slog.String("clientSecret", "cs-secret-1"),
+			slog.String("accessToken", "at-secret-2"),
+			slog.Bool("AuthRefusal", true),
+			slog.String("UserEmail", "camel_top@acme.test"),
+		)
+		logger.Warn("pascal struct check",
+			slog.Any("payload", camelPayload{
+				ClientSecret: "cs-struct-3",
+				AccessToken:  "at-struct-4",
+				APIKey:       "ak-struct-5",
+				UserEmail:    "pascal_struct@acme.test",
+				HTTPStatus:   401,
+			}),
+		)
+
+		out := buf.String()
+		for _, leak := range []string{
+			"cs-secret-1", "at-secret-2", "camel_top@acme.test",
+			"cs-struct-3", "at-struct-4", "ak-struct-5", "pascal_struct@acme.test",
+		} {
+			if strings.Contains(out, leak) {
+				t.Errorf("camel/Pascal redaction leaked %q:\n%s", leak, out)
+			}
+		}
+	})
+
+	t.Run("with_insecure_false_overrides_otel_exporter_otlp_insecure_env", func(t *testing.T) {
+		t.Setenv("OTEL_EXPORTER_OTLP_INSECURE", "true")
+
+		captureAllSignals := func(t *testing.T, insecureOpt *bool) [][]byte {
+			t.Helper()
+			lis, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("listen: %v", err)
+			}
+			t.Cleanup(func() { _ = lis.Close() })
+
+			ch := make(chan []byte, 8)
+			go func() {
+				for {
+					conn, err := lis.Accept()
+					if err != nil {
+						return
+					}
+					go func(c net.Conn) {
+						defer func() { _ = c.Close() }()
+						_ = c.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+						buf := make([]byte, 5)
+						n, _ := io.ReadFull(c, buf)
+						if n > 0 {
+							select {
+							case ch <- buf[:n]:
+							default:
+							}
+						}
+					}(conn)
+				}
+			}()
+
+			opts := []Option{
+				WithSetGlobal(false),
+				WithEndpoint(lis.Addr().String()),
+				WithExportTimeout(400 * time.Millisecond),
+				WithDisableRetry(),
+				WithLogWriter(io.Discard),
+				WithWarningWriter(io.Discard),
+			}
+			if insecureOpt != nil {
+				opts = append(opts, WithInsecure(*insecureOpt))
+			}
+
+			ctx := context.Background()
+			p, err := Setup(ctx, "hugo-cloud-api", opts...)
+			if err != nil {
+				t.Fatalf("Setup failed: %v", err)
+			}
+			defer func() { _ = p.Shutdown(context.Background()) }()
+
+			_, span := p.TracerProvider.Tracer("test").Start(ctx, "probe")
+			span.End()
+			p.Instruments.HTTPServerDuration.Record(ctx, 1.0, attribute.String("route", "/probe"))
+			p.Logger.InfoContext(ctx, "probe log")
+
+			flushCtx, cancel := context.WithTimeout(ctx, 700*time.Millisecond)
+			defer cancel()
+			_ = p.ForceFlush(flushCtx)
+
+			// All three OTLP gRPC exporters (traces, metrics, logs) establish a connection.
+			out := make([][]byte, 0, 3)
+			deadline := time.After(1 * time.Second)
+			for len(out) < 3 {
+				select {
+				case got := <-ch:
+					out = append(out, got)
+				case <-deadline:
+					t.Fatalf("timed out waiting for all 3 OTLP gRPC exporter dials (got %d)", len(out))
+				}
+			}
+			return out
+		}
+
+		// Control: without WithInsecure(false), env OTEL_EXPORTER_OTLP_INSECURE=true uses plaintext HTTP/2 ("PRI *").
+		for i, got := range captureAllSignals(t, nil) {
+			if string(got) != "PRI *" {
+				t.Fatalf("exporter #%d control without WithInsecure(false) sent %x (%q), want plaintext HTTP/2 preface \"PRI *\"", i, got, string(got))
+			}
+		}
+
+		// WithInsecure(false) MUST override OTEL_EXPORTER_OTLP_INSECURE=true and send TLS ClientHello (0x16 0x03) on all 3 exporters.
+		forceTLS := false
+		for i, got := range captureAllSignals(t, &forceTLS) {
+			if len(got) < 2 || got[0] != 0x16 || got[1] != 0x03 {
+				t.Fatalf("exporter #%d WithInsecure(false) with OTEL_EXPORTER_OTLP_INSECURE=true sent %x (%q), want TLS ClientHello (0x16 0x03 ...)", i, got, string(got))
+			}
+		}
+	})
+
+	t.Run("providers_middleware_honors_with_http_meter_provider_override", func(t *testing.T) {
+		spanExp := tracetest.NewInMemoryExporter()
+		primaryReader := sdkmetric.NewManualReader()
+		logExp := &inMemoryLogExporter{}
+
+		ctx := context.Background()
+		p, err := Setup(
+			ctx,
+			"hugo-cloud-api",
+			WithSetGlobal(false),
+			WithSpanExporter(spanExp),
+			WithMetricReader(primaryReader),
+			WithLogExporter(logExp),
+			WithLogWriter(io.Discard),
+		)
+		if err != nil {
+			t.Fatalf("Setup failed: %v", err)
+		}
+		t.Cleanup(func() { _ = p.Shutdown(context.Background()) })
+
+		overrideReader := sdkmetric.NewManualReader()
+		overrideMP := sdkmetric.NewMeterProvider(sdkmetric.WithReader(overrideReader))
+		t.Cleanup(func() { _ = overrideMP.Shutdown(context.Background()) })
+
+		mux := chi.NewRouter()
+		mux.Use(p.Middleware(WithHTTPMeterProvider(overrideMP)))
+		mux.Get("/items/{id}", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})
+
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/items/it_7", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+
+		countDurationPoints := func(r *sdkmetric.ManualReader) (int, string) {
+			var rm metricdata.ResourceMetrics
+			if err := r.Collect(ctx, &rm); err != nil {
+				t.Fatalf("Collect failed: %v", err)
+			}
+			var count int
+			var route string
+			for _, sm := range rm.ScopeMetrics {
+				for _, m := range sm.Metrics {
+					if m.Name != MetricHTTPServerDuration {
+						continue
+					}
+					hist := m.Data.(metricdata.Histogram[float64])
+					for _, dp := range hist.DataPoints {
+						count += int(dp.Count)
+						route = attrSetMap(dp.Attributes)["route"].AsString()
+					}
+				}
+			}
+			return count, route
+		}
+
+		primaryCount, _ := countDurationPoints(primaryReader)
+		overrideCount, overrideRoute := countDurationPoints(overrideReader)
+		if primaryCount != 0 {
+			t.Errorf("primary MeterProvider recorded %d duration points, want 0 when overridden", primaryCount)
+		}
+		if overrideCount != 1 || overrideRoute != "/items/{id}" {
+			t.Errorf("override MeterProvider recorded count=%d route=%q, want count=1 route=%q", overrideCount, overrideRoute, "/items/{id}")
+		}
+
+		// A subsequent WithHTTPDurationHistogram after WithHTTPMeterProvider still wins.
+		customReader := sdkmetric.NewManualReader()
+		customMP := sdkmetric.NewMeterProvider(sdkmetric.WithReader(customReader))
+		t.Cleanup(func() { _ = customMP.Shutdown(context.Background()) })
+		customHist, err := NewHTTPServerDuration(customMP.Meter(InstrumentationName))
+		if err != nil {
+			t.Fatalf("NewHTTPServerDuration: %v", err)
+		}
+		mux2 := chi.NewRouter()
+		mux2.Use(p.Middleware(WithHTTPMeterProvider(overrideMP), WithHTTPDurationHistogram(customHist)))
+		mux2.Get("/custom/{id}", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})
+		mux2.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/custom/99", nil))
+		customCount, customRoute := countDurationPoints(customReader)
+		if customCount != 1 || customRoute != "/custom/{id}" {
+			t.Errorf("custom duration histogram recorded count=%d route=%q, want count=1 route=%q", customCount, customRoute, "/custom/{id}")
+		}
+	})
+
 	t.Run("no_forbidden_vendor_telemetry_imports_or_metrics_endpoint", func(t *testing.T) {
 		root := repoRoot(t)
 		forbidden := []string{

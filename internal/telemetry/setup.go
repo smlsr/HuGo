@@ -27,6 +27,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"google.golang.org/grpc/credentials"
 )
 
 const (
@@ -590,8 +591,12 @@ func newOTLPTraceExporter(ctx context.Context, cfg *setupConfig) (sdktrace.SpanE
 		opts = append(opts, otlptracegrpc.WithEndpointURL(raw))
 	} else {
 		opts = append(opts, otlptracegrpc.WithEndpoint(raw))
-		if cfg.insecure != nil && *cfg.insecure {
+	}
+	if cfg.insecure != nil {
+		if *cfg.insecure {
 			opts = append(opts, otlptracegrpc.WithInsecure())
+		} else {
+			opts = append(opts, otlptracegrpc.WithTLSCredentials(credentials.NewClientTLSFromCert(nil, "")))
 		}
 	}
 	opts = append(opts, otlptracegrpc.WithTimeout(cfg.exportTimeout))
@@ -612,8 +617,12 @@ func newOTLPMetricExporter(ctx context.Context, cfg *setupConfig) (sdkmetric.Exp
 		opts = append(opts, otlpmetricgrpc.WithEndpointURL(raw))
 	} else {
 		opts = append(opts, otlpmetricgrpc.WithEndpoint(raw))
-		if cfg.insecure != nil && *cfg.insecure {
+	}
+	if cfg.insecure != nil {
+		if *cfg.insecure {
 			opts = append(opts, otlpmetricgrpc.WithInsecure())
+		} else {
+			opts = append(opts, otlpmetricgrpc.WithTLSCredentials(credentials.NewClientTLSFromCert(nil, "")))
 		}
 	}
 	opts = append(opts, otlpmetricgrpc.WithTimeout(cfg.exportTimeout))
@@ -634,8 +643,12 @@ func newOTLPLogExporter(ctx context.Context, cfg *setupConfig) (sdklog.Exporter,
 		opts = append(opts, otlploggrpc.WithEndpointURL(raw))
 	} else {
 		opts = append(opts, otlploggrpc.WithEndpoint(raw))
-		if cfg.insecure != nil && *cfg.insecure {
+	}
+	if cfg.insecure != nil {
+		if *cfg.insecure {
 			opts = append(opts, otlploggrpc.WithInsecure())
+		} else {
+			opts = append(opts, otlploggrpc.WithTLSCredentials(credentials.NewClientTLSFromCert(nil, "")))
 		}
 	}
 	opts = append(opts, otlploggrpc.WithTimeout(cfg.exportTimeout))

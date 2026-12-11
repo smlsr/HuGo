@@ -326,11 +326,10 @@ var forbiddenMetricAttrKeys = map[string]struct{}{
 // IsForbiddenMetricAttrKey reports whether key violates the cardinality budget
 // (no entity or request IDs on metric attributes; IDs belong in spans and logs).
 func IsForbiddenMetricAttrKey(key string) bool {
-	k := strings.ToLower(strings.TrimSpace(key))
-	if k == "" {
+	normalized := normalizeKey(key)
+	if normalized == "" {
 		return true
 	}
-	normalized := strings.NewReplacer(".", "_", "-", "_").Replace(k)
 	if _, banned := forbiddenMetricAttrKeys[normalized]; banned {
 		return true
 	}

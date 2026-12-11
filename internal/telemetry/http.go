@@ -44,10 +44,12 @@ func WithHTTPTracerProvider(tp trace.TracerProvider) HTTPMiddlewareOption {
 }
 
 // WithHTTPMeterProvider overrides the MeterProvider used by Middleware to
-// record hugo.http.server.duration.
+// record hugo.http.server.duration. Any previously supplied duration histogram
+// is cleared so the overridden MeterProvider is used instead.
 func WithHTTPMeterProvider(mp metric.MeterProvider) HTTPMiddlewareOption {
 	return func(c *httpMiddlewareConfig) {
 		c.meterProvider = mp
+		c.duration = nil
 	}
 }
 

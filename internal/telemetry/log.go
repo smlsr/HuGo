@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"go.opentelemetry.io/otel/attribute"
@@ -170,8 +171,33 @@ var reservedRootLogKeys = map[string]struct{}{
 }
 
 func normalizeKey(key string) string {
-	k := strings.ToLower(strings.TrimSpace(key))
-	return strings.NewReplacer("-", "_", ".", "_", " ", "_").Replace(k)
+	trimmed := strings.TrimSpace(key)
+	if trimmed == "" {
+		return ""
+	}
+	runes := []rune(trimmed)
+	var b strings.Builder
+	b.Grow(len(trimmed) + 4)
+	lastUnderscore := false
+	for i, r := range runes {
+		if r == '-' || r == '.' || r == '/' || r == ' ' || r == '_' {
+			if b.Len() > 0 && !lastUnderscore {
+				b.WriteByte('_')
+				lastUnderscore = true
+			}
+			continue
+		}
+		if unicode.IsUpper(r) && b.Len() > 0 && !lastUnderscore {
+			prev := runes[i-1]
+			nextIsLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
+			if unicode.IsLower(prev) || unicode.IsDigit(prev) || (unicode.IsUpper(prev) && nextIsLower) {
+				b.WriteByte('_')
+			}
+		}
+		b.WriteRune(unicode.ToLower(r))
+		lastUnderscore = false
+	}
+	return strings.TrimRight(b.String(), "_")
 }
 
 func isAlwaysRedactedKey(key string) bool {
@@ -330,25 +356,31 @@ func attrLooksLikeAuthRefusal(a slog.Attr, depth int) bool {
 		}
 		return false
 	case slog.KindBool:
-		if v.Bool() && (nk == "auth_refusal" || nk == "auth_denied" || nk == "login_refused") {
-			return true
-		}
+		return boolAttrLooksLikeAuthRefusal(nk, v.Bool())
 	case slog.KindInt64:
-		if (nk == "status" || nk == "http_status" || nk == "status_code" || nk == "http_response_status_code") &&
-			(v.Int64() == 401 || v.Int64() == 403) {
-			return true
-		}
+		return intAttrLooksLikeAuthRefusal(nk, v.Int64())
 	case slog.KindUint64:
-		if (nk == "status" || nk == "http_status" || nk == "status_code" || nk == "http_response_status_code") &&
-			(v.Uint64() == 401 || v.Uint64() == 403) {
-			return true
-		}
+		return uintAttrLooksLikeAuthRefusal(nk, v.Uint64())
 	case slog.KindString:
 		return stringAttrLooksLikeAuthRefusal(nk, v.String())
 	case slog.KindAny:
 		return anyLooksLikeAuthRefusal(nk, v.Any(), depth+1)
 	}
 	return false
+}
+
+func boolAttrLooksLikeAuthRefusal(nk string, v bool) bool {
+	return v && (nk == "auth_refusal" || nk == "auth_denied" || nk == "login_refused")
+}
+
+func intAttrLooksLikeAuthRefusal(nk string, v int64) bool {
+	return (nk == "status" || nk == "http_status" || nk == "status_code" || nk == "http_response_status_code") &&
+		(v == 401 || v == 403)
+}
+
+func uintAttrLooksLikeAuthRefusal(nk string, v uint64) bool {
+	return (nk == "status" || nk == "http_status" || nk == "status_code" || nk == "http_response_status_code") &&
+		(v == 401 || v == 403)
 }
 
 func stringAttrLooksLikeAuthRefusal(nk, val string) bool {
@@ -429,9 +461,15 @@ func anyLooksLikeAuthRefusal(nk string, val any, depth int) bool {
 	case time.Time, *time.Time, time.Duration, *time.Duration:
 		return false
 	case error:
-		return stringAttrLooksLikeAuthRefusal(nk, t.Error())
+		if stringAttrLooksLikeAuthRefusal(nk, t.Error()) {
+			return true
+		}
+		return scalarLooksLikeAuthRefusal(nk, rv)
 	case fmt.Stringer:
-		return stringAttrLooksLikeAuthRefusal(nk, t.String())
+		if stringAttrLooksLikeAuthRefusal(nk, t.String()) {
+			return true
+		}
+		return scalarLooksLikeAuthRefusal(nk, rv)
 	case map[string]any:
 		for k, mv := range t {
 			if attrLooksLikeAuthRefusal(slog.Any(k, mv), depth+1) {
@@ -499,8 +537,25 @@ func anyLooksLikeAuthRefusal(nk string, val any, depth int) bool {
 				return true
 			}
 		}
+	default:
+		return scalarLooksLikeAuthRefusal(nk, rv)
 	}
 	return false
+}
+
+func scalarLooksLikeAuthRefusal(nk string, rv reflect.Value) bool {
+	switch rv.Kind() {
+	case reflect.String:
+		return stringAttrLooksLikeAuthRefusal(nk, rv.String())
+	case reflect.Bool:
+		return boolAttrLooksLikeAuthRefusal(nk, rv.Bool())
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return intAttrLooksLikeAuthRefusal(nk, rv.Int())
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return uintAttrLooksLikeAuthRefusal(nk, rv.Uint())
+	default:
+		return false
+	}
 }
 
 func resolveLogValue(v slog.Value, depth int) slog.Value {
@@ -651,6 +706,8 @@ func redactAny(val any, redactEmails bool, depth int) any {
 	}
 
 	switch rv.Kind() {
+	case reflect.String:
+		return ScrubString(rv.String(), redactEmails)
 	case reflect.Pointer:
 		return redactAny(rv.Elem().Interface(), redactEmails, depth+1)
 	case reflect.Map:
@@ -1118,6 +1175,23 @@ func anyToOTelValue(val any, depth int) attribute.Value {
 		}
 		return attribute.MapValue(kvs...)
 	default:
-		return attribute.StringValue(fmt.Sprint(val))
+		rv := reflect.ValueOf(val)
+		if isNilReflectValue(rv) {
+			return attribute.Value{}
+		}
+		switch rv.Kind() {
+		case reflect.String:
+			return attribute.StringValue(rv.String())
+		case reflect.Bool:
+			return attribute.BoolValue(rv.Bool())
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			return attribute.Int64Value(rv.Int())
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+			return attribute.Int64Value(int64(rv.Uint()))
+		case reflect.Float32, reflect.Float64:
+			return attribute.Float64Value(rv.Float())
+		default:
+			return attribute.StringValue(fmt.Sprint(val))
+		}
 	}
 }
