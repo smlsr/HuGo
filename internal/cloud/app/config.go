@@ -157,8 +157,18 @@ type ConfigFlags struct {
 type LoadOption func(*loadOptions)
 
 type loadOptions struct {
-	gsmBackend   secretsgsm.Backend
-	secretsStore ports.Secrets
+	gsmBackend        secretsgsm.Backend
+	secretsStore      ports.Secrets
+	ignorePostgresEnv bool
+}
+
+// WithoutPostgresEnvPrecedence makes ResolveDatabaseURL ignore POSTGRES_*
+// keys, for dialects such as SQLite that cannot be configured by them, so a
+// gsm: DATABASE_URL is still expanded (or rejected) instead of skipped.
+func WithoutPostgresEnvPrecedence() LoadOption {
+	return func(o *loadOptions) {
+		o.ignorePostgresEnv = true
+	}
 }
 
 // WithGSMBackend injects a secretsgsm.Backend for Secret Manager lookups.
@@ -283,7 +293,8 @@ func (d *DatabaseURLLookup) Err() error {
 // The dotenv file is ResolveEnvFile(envFileOverride, envOverride, lookupEnv),
 // the same file hugo-cloud passes to ResolveDSN. A gsm: reference without a
 // GCP project or injected store, or a value that is still a gsm: reference
-// after resolution, is an error.
+// after resolution, is an error. WithoutPostgresEnvPrecedence drops tiers 2
+// and 4 for non-Postgres dialects.
 func ResolveDatabaseURL(
 	ctx context.Context,
 	lookupEnv func(string) (string, bool),
@@ -351,25 +362,15 @@ func resolveDatabaseURL(
 	if rawEnvDB != "" && !envHasExplicitGSM {
 		return rawEnvDB, nil
 	}
-	if rawEnvDB == "" && callerHasPostgresEnv(lookupEnv) {
+	usePostgresEnv := !lo.ignorePostgresEnv
+	if rawEnvDB == "" && usePostgresEnv && callerHasPostgresEnv(lookupEnv) {
 		return "", nil
 	}
 
-	fileVals := map[string]string{}
 	flagEnv := strings.TrimSpace(envOverride)
-	if path := ResolveEnvFile(envFileOverride, flagEnv, lookupEnv); path != "" {
-		vals, err := secretsenv.ParseEnvFile(path)
-		if err != nil {
-			hugoEnvFile, _ := lookupEnv("HUGO_ENV_FILE")
-			explicitFile := strings.TrimSpace(envFileOverride) != "" || strings.TrimSpace(hugoEnvFile) != ""
-			// A missing config/<--env>.env is left for ResolveDSN to report
-			// when it actually needs the file.
-			if explicitFile || !errors.Is(err, os.ErrNotExist) {
-				return "", err
-			}
-		} else {
-			fileVals = vals
-		}
+	fileVals, err := loadCLIDotenv(envFileOverride, flagEnv, lookupEnv)
+	if err != nil {
+		return "", err
 	}
 
 	get := func(key string) string {
@@ -394,7 +395,7 @@ func resolveDatabaseURL(
 	}
 	explicitGSMRef := envHasExplicitGSM || hasSchemePrefix(rawFileDB, string(ports.SecretSchemeGSM))
 	if !explicitGSMRef {
-		if fileHasPostgresEnv(fileVals) {
+		if usePostgresEnv && fileHasPostgresEnv(fileVals) {
 			return "", nil
 		}
 		if rawFileDB != "" {
@@ -530,7 +531,7 @@ func LoadConfigWithOptions(
 		}
 	}
 
-	fileVals, err := loadDotenvValues(flags.EnvFile, envName)
+	fileVals, err := loadCLIDotenv(flags.EnvFile, flags.EnvName, lookupEnv)
 	if err != nil {
 		return Config{}, nil, err
 	}
@@ -714,9 +715,13 @@ func resolveSecretConfigValue(
 	if err == nil && strings.TrimSpace(val) != "" {
 		trimmed := strings.TrimSpace(val)
 		if hasSchemePrefix(trimmed, string(ports.SecretSchemeGSM)) {
-			resolved, gsmErr := store.Get(ctx, trimmed)
+			ref, ok := normalizeGSMRef(trimmed)
+			if !ok {
+				return "", newSecretResolveError(envKey, "gsm reference", ports.ErrInvalidSecretRef)
+			}
+			resolved, gsmErr := store.Get(ctx, ref)
 			if gsmErr != nil {
-				return "", fmt.Errorf("resolve secret %s from gsm reference: %w", envKey, gsmErr)
+				return "", newSecretResolveError(envKey, "gsm reference", gsmErr)
 			}
 			return strings.TrimSpace(resolved), nil
 		}
@@ -736,16 +741,69 @@ func resolveSecretConfigValue(
 	if !hasSchemePrefix(ref, string(ports.SecretSchemeGSM)) {
 		ref = string(ports.SecretSchemeGSM) + ":" + ref
 	}
+	ref, ok = normalizeGSMRef(ref)
+	if !ok {
+		return "", newSecretResolveError(envKey, "Secret Manager", ports.ErrInvalidSecretRef)
+	}
 	resolved, gsmErr := store.Get(ctx, ref)
 	if gsmErr != nil {
-		return "", fmt.Errorf("resolve secret %s from Secret Manager: %w", envKey, gsmErr)
+		return "", newSecretResolveError(envKey, "Secret Manager", gsmErr)
 	}
 	return strings.TrimSpace(resolved), nil
 }
 
+// hasSchemePrefix reports whether val starts with "<scheme>:" in any case,
+// including a bare "gsm:" with no secret id.
 func hasSchemePrefix(val, scheme string) bool {
 	prefix := scheme + ":"
-	return len(val) > len(prefix) && strings.EqualFold(val[:len(prefix)], prefix)
+	return len(val) >= len(prefix) && strings.EqualFold(val[:len(prefix)], prefix)
+}
+
+// normalizeGSMRef lowercases the gsm: scheme and trims the secret id so
+// "GSM: id" resolves like "gsm:id". It reports false for a bare "gsm:".
+func normalizeGSMRef(ref string) (string, bool) {
+	prefix := string(ports.SecretSchemeGSM) + ":"
+	id := strings.TrimSpace(strings.TrimSpace(ref)[len(prefix):])
+	if id == "" {
+		return "", false
+	}
+	return prefix + id, true
+}
+
+// secretResolveError names only the config key, the source and a fixed
+// reason. Store and backend errors can embed the raw reference (a mistyped
+// "gsm:postgres://user:pass@..."), secret ids or backend payloads, so their
+// text is never kept; only sentinel categories survive for errors.Is.
+type secretResolveError struct {
+	key      string
+	source   string
+	reason   string
+	sentinel error
+}
+
+func (e *secretResolveError) Error() string {
+	return "resolve secret " + e.key + " from " + e.source + ": " + e.reason
+}
+
+func (e *secretResolveError) Unwrap() error { return e.sentinel }
+
+func newSecretResolveError(key, source string, err error) error {
+	e := &secretResolveError{key: key, source: source}
+	switch {
+	case errors.Is(err, ports.ErrInvalidSecretRef):
+		e.reason, e.sentinel = "invalid secret reference", ports.ErrInvalidSecretRef
+	case errors.Is(err, ports.ErrNotFound):
+		e.reason, e.sentinel = "secret not found", ports.ErrNotFound
+	case errors.Is(err, context.DeadlineExceeded):
+		e.reason, e.sentinel = "timed out", context.DeadlineExceeded
+	case errors.Is(err, context.Canceled):
+		e.reason, e.sentinel = "canceled", context.Canceled
+	case errors.Is(err, ports.ErrInvalidInput):
+		e.reason, e.sentinel = "invalid input", ports.ErrInvalidInput
+	default:
+		e.reason = "access failed"
+	}
+	return e
 }
 
 func lookupMappedSecretID(secretIDs map[string]string, candidates []string) (string, bool) {
@@ -766,23 +824,24 @@ func lookupMappedSecretID(secretIDs map[string]string, candidates []string) (str
 	return "", false
 }
 
-func loadDotenvValues(explicitPath, envName string) (map[string]string, error) {
-	if trimmed := strings.TrimSpace(explicitPath); trimmed != "" {
-		return secretsenv.ParseEnvFile(trimmed)
+// loadCLIDotenv parses ResolveEnvFile(envFileFlag, envFlag, lookupEnv). A
+// missing --env-file or HUGO_ENV_FILE is an error; a missing
+// config/<--env>.env yields no values.
+func loadCLIDotenv(envFileFlag, envFlag string, lookupEnv func(string) (string, bool)) (map[string]string, error) {
+	path := ResolveEnvFile(envFileFlag, envFlag, lookupEnv)
+	if path == "" {
+		return map[string]string{}, nil
 	}
-	candidateEnv := strings.TrimSpace(envName)
-	if candidateEnv == "" {
-		candidateEnv = defaultEnv
+	vals, err := secretsenv.ParseEnvFile(path)
+	if err == nil {
+		return vals, nil
 	}
-	candidatePath := filepath.Join("config", strings.ToLower(candidateEnv)+".env")
-	vals, err := secretsenv.ParseEnvFile(candidatePath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return map[string]string{}, nil
-		}
+	hugoEnvFile, _ := lookupEnv("HUGO_ENV_FILE")
+	explicitFile := strings.TrimSpace(envFileFlag) != "" || strings.TrimSpace(hugoEnvFile) != ""
+	if explicitFile || !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	return vals, nil
+	return map[string]string{}, nil
 }
 
 func parseBoolDefault(raw string, fallback bool) bool {

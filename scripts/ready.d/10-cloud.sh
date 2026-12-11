@@ -4,6 +4,8 @@
 #   - migrations status (0 pending) on local Compose
 #   - GET /api/v1/bots planned 501 (or 401 once AUTH/API-BOTS land) through API ingress
 #   - GET /api/v1/tunnel planned 501 (or 101/401/426 once TUN-HUB lands) through API ingress
+#   - every probe requires X-Hugo-Version (or the kubectl /healthz "version") to equal
+#     EXPECTED_VERSION, else HUGO_EXPECTED_VERSION, else scripts/buildinfo.sh --version
 # Emits one JSON check object per line conforming to ready.json's checks[] entry schema:
 #   { "id", "ok", "status", "detail", "fix" }
 set -euo pipefail
@@ -193,10 +195,16 @@ resolve_api_base_url() {
 
 API_BASE_URL="$(resolve_api_base_url)"
 
-EXPECTED_VERSION="${EXPECTED_VERSION:-}"
-if [ -z "$EXPECTED_VERSION" ] && [ "$TARGET_ENV" = "local" ] && [ -x "$REPO_ROOT/scripts/buildinfo.sh" ]; then
+EXPECTED_VERSION="${EXPECTED_VERSION:-${HUGO_EXPECTED_VERSION:-}}"
+if [ -z "$EXPECTED_VERSION" ] && [ -f "$REPO_ROOT/scripts/buildinfo.sh" ]; then
   EXPECTED_VERSION="$(bash "$REPO_ROOT/scripts/buildinfo.sh" --version 2>/dev/null || true)"
 fi
+
+version_matches() {
+  local ver="$1"
+  [ -n "$ver" ] || return 1
+  [ -z "$EXPECTED_VERSION" ] || [ "$ver" = "$EXPECTED_VERSION" ]
+}
 
 CURL_ARGS=(-sS --max-time 5)
 if [ "$TARGET_ENV" = "local" ] || [ "${READY_INSECURE:-0}" = "1" ]; then
@@ -292,15 +300,9 @@ probe_role_via_http() {
   commit="$(header_value "$hdr" "x-hugo-commit")"
   cc="$(header_value "$hdr" "cache-control")"
 
-  local ver_ok=1
-  if [ -n "$EXPECTED_VERSION" ] && [ "$ver" != "$EXPECTED_VERSION" ]; then
-    ver_ok=0
-  fi
-
   if [ "$code" = "200" ] \
-    && [ -n "$ver" ] \
+    && version_matches "$ver" \
     && [ -n "$commit" ] \
-    && [ "$ver_ok" -eq 1 ] \
     && printf '%s' "$cc" | grep -qi 'no-store' \
     && grep -q "\"service\":\"${service}\"" "$body" \
     && grep -q '"status":"ok"' "$body"; then
@@ -349,10 +351,22 @@ probe_role_via_kubectl() {
     return
   fi
 
+  local version_ok=1
   if raw="$(kubectl get --raw "/api/v1/namespaces/${KUBE_NS}/services/http:${service}:8080/proxy${endpoint}" 2>&1)" \
     && printf '%s' "$raw" | grep -q "\"service\":\"${service}\"" \
     && printf '%s' "$raw" | grep -q '"status":"ok"'; then
-    emit_check "$check_id" "true" "200" "kubectl proxy ${service} ${endpoint} ok" ""
+    if [ "$endpoint" = "/healthz" ] && [ -n "$EXPECTED_VERSION" ] \
+      && ! printf '%s' "$raw" | grep -qF "\"version\":\"${EXPECTED_VERSION}\""; then
+      version_ok=0
+    fi
+  else
+    version_ok=-1
+  fi
+  if [ "$version_ok" -eq 1 ]; then
+    emit_check "$check_id" "true" "200" "kubectl proxy ${service} ${endpoint} ok${EXPECTED_VERSION:+ (version=${EXPECTED_VERSION})}" ""
+  elif [ "$version_ok" -eq 0 ]; then
+    failures=$((failures + 1))
+    emit_check "$check_id" "false" "version-mismatch" "kubectl proxy ${service} ${endpoint} did not report version ${EXPECTED_VERSION}: ${raw}" "Deploy the expected release or set EXPECTED_VERSION / HUGO_EXPECTED_VERSION to the deployed version"
   else
     failures=$((failures + 1))
     emit_check "$check_id" "false" "error" "kubectl proxy ${service} ${endpoint} failed: ${raw}" "Check pods and logs: kubectl -n ${KUBE_NS} logs deploy/${service}"
@@ -413,16 +427,16 @@ check_api_planned() {
   ct="$(header_value "$hdr" "content-type")"
 
   if [ "$code" = "501" ] \
-    && [ -n "$ver" ] \
+    && version_matches "$ver" \
     && printf '%s' "$ct" | grep -qi 'application/problem+json' \
     && grep -q '"code":"not_implemented"' "$body" \
     && grep -q '"x-ticket":"API-BOTS"' "$body"; then
     emit_check "api-planned" "true" "$code" "GET ${API_BASE_URL}/api/v1/bots returned 501 application/problem+json (not_implemented, x-ticket=API-BOTS, X-Hugo-Version=${ver})" ""
-  elif [ "$code" = "401" ] && [ -n "$ver" ]; then
+  elif [ "$code" = "401" ] && version_matches "$ver"; then
     emit_check "api-planned" "true" "$code" "GET ${API_BASE_URL}/api/v1/bots returned 401 auth challenge (X-Hugo-Version=${ver})" ""
   else
     failures=$((failures + 1))
-    emit_check "api-planned" "false" "$code" "GET ${API_BASE_URL}/api/v1/bots expected 501 application/problem+json (not_implemented, API-BOTS) or 401 with X-Hugo-Version (got HTTP ${code}, ct='${ct}', ver='${ver}')" "Verify API ingress routing and inspect hugo-cloud-api logs"
+    emit_check "api-planned" "false" "$code" "GET ${API_BASE_URL}/api/v1/bots expected 501 application/problem+json (not_implemented, API-BOTS) or 401 with X-Hugo-Version=${EXPECTED_VERSION:-<non-empty>} (got HTTP ${code}, ct='${ct}', ver='${ver}')" "Verify API ingress routing and inspect hugo-cloud-api logs"
   fi
   rm -f "$hdr" "$body"
 }
@@ -443,16 +457,16 @@ check_hub_tunnel() {
   ct="$(header_value "$hdr" "content-type")"
 
   if [ "$code" = "501" ] \
-    && [ -n "$ver" ] \
+    && version_matches "$ver" \
     && printf '%s' "$ct" | grep -qi 'application/problem+json' \
     && grep -q '"code":"not_implemented"' "$body" \
     && grep -q '"x-ticket":"TUN-HUB"' "$body"; then
     emit_check "hub-tunnel" "true" "$code" "GET ${API_BASE_URL}/api/v1/tunnel returned 501 application/problem+json (not_implemented, x-ticket=TUN-HUB, X-Hugo-Version=${ver})" ""
-  elif { [ "$code" = "401" ] || [ "$code" = "426" ] || [ "$code" = "101" ]; } && [ -n "$ver" ]; then
+  elif { [ "$code" = "401" ] || [ "$code" = "426" ] || [ "$code" = "101" ]; } && version_matches "$ver"; then
     emit_check "hub-tunnel" "true" "$code" "GET ${API_BASE_URL}/api/v1/tunnel reachable on hugo-cloud-hub (HTTP ${code}, X-Hugo-Version=${ver})" ""
   else
     failures=$((failures + 1))
-    emit_check "hub-tunnel" "false" "$code" "GET ${API_BASE_URL}/api/v1/tunnel expected 501 application/problem+json (not_implemented, TUN-HUB) or 101/401/426 with X-Hugo-Version (got HTTP ${code}, ct='${ct}', ver='${ver}')" "Verify hub tunnel ingress routing and inspect hugo-cloud-hub logs"
+    emit_check "hub-tunnel" "false" "$code" "GET ${API_BASE_URL}/api/v1/tunnel expected 501 application/problem+json (not_implemented, TUN-HUB) or 101/401/426 with X-Hugo-Version=${EXPECTED_VERSION:-<non-empty>} (got HTTP ${code}, ct='${ct}', ver='${ver}')" "Verify hub tunnel ingress routing and inspect hugo-cloud-hub logs"
   fi
   rm -f "$hdr" "$body"
 }

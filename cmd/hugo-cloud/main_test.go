@@ -1107,6 +1107,7 @@ func TestMigrateAndSeedGSMResolution(t *testing.T) {
 	})
 
 	t.Run("unset_hugo_env_defaults_to_local_and_skips_gsm_on_migrate_and_seed", func(t *testing.T) {
+		t.Chdir(t.TempDir())
 		backend := &fakeCLIGSMBackend{
 			secrets: map[string]string{
 				"hugo-database-url": "postgres://hugo:cloud@10.20.0.21:5432/hugo",
@@ -1116,17 +1117,32 @@ func TestMigrateAndSeedGSMResolution(t *testing.T) {
 			"GOOGLE_CLOUD_PROJECT": "demo-proj",
 			"HUGO_SECRET_IDS_JSON": `{"DATABASE_URL":"hugo-database-url"}`,
 		})
+		const wantErr = "database DSN not configured"
 
 		var stdout, stderr bytes.Buffer
-		_ = runCLIWithOpts(ctx, []string{"migrate", "status"}, &stdout, &stderr, env, cliRuntimeOpts{
+		code := runCLIWithOpts(ctx, []string{"migrate", "status"}, &stdout, &stderr, env, cliRuntimeOpts{
 			loadOpts: []app.LoadOption{app.WithGSMBackend(backend)},
 		})
-		_ = runCLIWithOpts(ctx, []string{"seed", "--dir", manifestsDir}, &stdout, &stderr, env, cliRuntimeOpts{
+		if code != 1 || !strings.Contains(stderr.String(), wantErr) {
+			t.Errorf("migrate status exit=%d stderr=%q, want 1 with %q (DSN resolution reached, GSM fallback skipped)", code, stderr.String(), wantErr)
+		}
+
+		stdout.Reset()
+		stderr.Reset()
+		storeCalled := false
+		code = runCLIWithOpts(ctx, []string{"seed", "--dir", manifestsDir}, &stdout, &stderr, env, cliRuntimeOpts{
 			loadOpts: []app.LoadOption{app.WithGSMBackend(backend)},
 			seedStoreFactory: func(_ context.Context, _ string) (seed.Store, func() error, error) {
+				storeCalled = true
 				return fakeSeedStore{}, nil, nil
 			},
 		})
+		if code != 1 || !strings.Contains(stderr.String(), wantErr) {
+			t.Errorf("seed exit=%d stderr=%q, want 1 with %q (DSN resolution reached, GSM fallback skipped)", code, stderr.String(), wantErr)
+		}
+		if storeCalled {
+			t.Errorf("seed StoreFactory called without a configured DSN")
+		}
 		if backend.callCount() != 0 {
 			t.Errorf("GSM called %d times when HUGO_ENV is unset (defaults to local), want 0", backend.callCount())
 		}
@@ -1397,5 +1413,57 @@ func TestSeedArgsWithEnvFile(t *testing.T) {
 	got = seedArgsWithEnvFile(args, "", "", mapLookup(map[string]string{"HUGO_ENV_FILE": "/tmp/h.env"}))
 	if len(got) != 3 || got[0] != "--env-file" || got[1] != "/tmp/h.env" {
 		t.Errorf("HUGO_ENV_FILE should be passed to seed, got %v", got)
+	}
+}
+
+func TestCLIStderrScrubsCredentials(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("prod2_migrate_env_file_dsn_is_not_echoed", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := runCLIWithOpts(ctx, []string{"migrate", "status", "--env-file", "postgres://u:CliEnvFilePw@db/hugo"}, &stdout, &stderr, mapLookup(nil), cliRuntimeOpts{})
+		if code == 0 || strings.Contains(stderr.String(), "CliEnvFilePw") {
+			t.Errorf("exit=%d stderr=%q, want a failure without the password", code, stderr.String())
+		}
+	})
+
+	t.Run("prod2_prod4_serve_hugo_env_file_dsn_is_not_echoed", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := runCLIWithOpts(ctx, []string{"serve", "--role", "hub"}, &stdout, &stderr,
+			mapLookup(map[string]string{"HUGO_ENV_FILE": "postgres://u:ServeEnvFilePw@db/hugo"}), cliRuntimeOpts{disableAutoDeps: true})
+		if code != 1 || strings.Contains(stderr.String(), "ServeEnvFilePw") || stderr.Len() == 0 {
+			t.Errorf("exit=%d stderr=%q, want serve to read HUGO_ENV_FILE and fail without the password", code, stderr.String())
+		}
+	})
+
+	t.Run("prod2_migrate_gsm_dsn_typo_is_not_echoed", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := runCLIWithOpts(ctx, []string{"migrate", "status"}, &stdout, &stderr,
+			mapLookup(map[string]string{"DATABASE_URL": "gsm:postgres://user:GsmTypoPw@db/hugo"}), cliRuntimeOpts{})
+		if code != 1 || strings.Contains(stderr.String(), "GsmTypoPw") {
+			t.Errorf("exit=%d stderr=%q, want 1 without the password", code, stderr.String())
+		}
+	})
+}
+
+func TestResolveMigrateDSNSQLiteIgnoresPostgresEnv(t *testing.T) {
+	ctx := context.Background()
+	envFile := filepath.Join(t.TempDir(), "x.env")
+	writeDotenv(t, envFile, "POSTGRES_HOST=10.1.1.1\nDATABASE_URL=gsm:sqlite-db\n")
+	_, opts, _, err := parseMigrateArgs([]string{"status", "--dialect", "sqlite", "--env-file", envFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	backend := &fakeCLIGSMBackend{secrets: map[string]string{"sqlite-db": "/var/lib/hugo/bot.db"}}
+	shell := mapLookup(map[string]string{"POSTGRES_HOST": "10.9.8.7", "GOOGLE_CLOUD_PROJECT": "demo-proj"})
+	dsn, err := resolveMigrateDSN(ctx, opts, migrate.DialectSQLite, shell, app.WithGSMBackend(backend))
+	if err != nil || dsn != "/var/lib/hugo/bot.db" {
+		t.Errorf("sqlite DSN = %q err=%v, want the expanded dotenv gsm: reference", dsn, err)
+	}
+
+	dsn, err = resolveMigrateDSN(ctx, opts, migrate.DialectSQLite, mapLookup(map[string]string{"POSTGRES_HOST": "10.9.8.7"}))
+	if err == nil || strings.HasPrefix(dsn, "gsm:") {
+		t.Errorf("sqlite without project: dsn=%q err=%v, want an error and never a literal gsm: DSN", dsn, err)
 	}
 }

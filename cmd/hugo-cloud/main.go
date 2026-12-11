@@ -136,7 +136,7 @@ func runCLIWithOpts(
 		return 2
 	}
 
-	_, _ = fmt.Fprintf(stderr, "error: %s\n", err.Error())
+	_, _ = fmt.Fprintf(stderr, "error: %s\n", app.ScrubError(err))
 	return 1
 }
 
@@ -609,7 +609,7 @@ func serveLegacyHealth(ctx context.Context, listenAddr string, existing net.List
 		var err error
 		ln, err = net.Listen("tcp", listenAddr)
 		if err != nil {
-			return fmt.Errorf("listen %s: %w", listenAddr, err)
+			return fmt.Errorf("listen %s: %w", app.SafeAddrLabel(listenAddr), err)
 		}
 	}
 

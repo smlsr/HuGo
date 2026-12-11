@@ -56,7 +56,7 @@ func runMigrateWithOpts(
 ) int {
 	code, err := execMigrateWithOpts(ctx, args, stdout, stderr, lookupEnv, loadOpts...)
 	if err != nil {
-		fmt.Fprintf(stderr, "error: %v\n", err)
+		fmt.Fprintf(stderr, "error: %s\n", app.ScrubError(err))
 	}
 	return code
 }
@@ -189,6 +189,9 @@ func resolveMigrateDSN(
 	loadOpts ...app.LoadOption,
 ) (string, error) {
 	envFile := resolveEnvFile(opts.envFile, opts.envName, lookupEnv)
+	if dialect == migrate.DialectSQLite {
+		loadOpts = append(loadOpts[:len(loadOpts):len(loadOpts)], app.WithoutPostgresEnvPrecedence())
+	}
 	dbLookup := app.NewDatabaseURLLookup(ctx, lookupEnv, opts.envName, opts.envFile, loadOpts...)
 	dsn, err := migrate.ResolveDSN(opts.dsn, envFile, dialect, dbLookup.Lookup)
 	if gsmErr := dbLookup.Err(); gsmErr != nil {

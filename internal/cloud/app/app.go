@@ -616,7 +616,7 @@ func (a *App) versionHandler() http.Handler {
 func (a *App) Serve(ctx context.Context) error {
 	ln, err := net.Listen("tcp", a.Config.ListenAddr)
 	if err != nil {
-		return fmt.Errorf("listen %s: %w", a.Config.ListenAddr, err)
+		return fmt.Errorf("listen %s: %w", SafeAddrLabel(a.Config.ListenAddr), err)
 	}
 	return a.ServeListener(ctx, ln)
 }

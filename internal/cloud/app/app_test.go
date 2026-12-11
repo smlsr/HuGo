@@ -15,6 +15,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"math/big"
 	"net"
 	"net/http"
@@ -886,6 +888,15 @@ func TestUninterceptedRouteUsesConcreteUnimplementedNoPanic(t *testing.T) {
 	if got := rec.Header().Get(buildinfo.HeaderVersion); got != buildinfo.FullVersion() {
 		t.Errorf("X-Hugo-Version = %q, want %q", got, buildinfo.FullVersion())
 	}
+	if got := rec.Header().Get("X-Ticket"); got != "" {
+		t.Errorf("X-Ticket = %q, want empty (gen.PlannedMiddleware must not have answered)", got)
+	}
+	if ct := rec.Header().Get("Content-Type"); strings.HasPrefix(ct, "application/problem+json") {
+		t.Errorf("Content-Type = %q, want the concrete gen.Unimplemented response, not the planned problem+json", ct)
+	}
+	if strings.Contains(rec.Body.String(), "x-ticket") {
+		t.Errorf("body carries the planned x-ticket marker: %s", rec.Body.String())
+	}
 }
 
 func TestPingRedisTLSWithPrivateCA(t *testing.T) {
@@ -1487,6 +1498,349 @@ func TestResolveDatabaseURLPrecedenceTiers(t *testing.T) {
 		_, err := ResolveDatabaseURL(ctx, mapLookup(map[string]string{"DATABASE_URL": "gsm:outer"}), "", "", WithLoadSecretsStore(store))
 		if err == nil || !strings.Contains(err.Error(), "unresolved gsm reference") {
 			t.Errorf("err=%v, want an unresolved-reference error", err)
+		}
+	})
+}
+
+func startFakeRedisPONG(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				r := bufio.NewReader(c)
+				for {
+					cmd, readErr := readRESPArray(r)
+					if readErr != nil || len(cmd) == 0 {
+						return
+					}
+					if strings.EqualFold(cmd[0], "PING") {
+						_, _ = c.Write([]byte("+PONG\r\n"))
+						return
+					}
+					_, _ = c.Write([]byte("+OK\r\n"))
+				}
+			}(conn)
+		}
+	}()
+	return ln.Addr().String()
+}
+
+func TestNewWithAutoDeps(t *testing.T) {
+	t.Run("hub_reaches_ready_with_redis_and_no_database_url", func(t *testing.T) {
+		redisAddr := startFakeRedisPONG(t)
+		application, err := New(context.Background(), Config{
+			Role:        RoleHub,
+			Env:         "test",
+			RedisURL:    "redis://" + redisAddr + "/0",
+			DatabaseURL: "postgres://hugo:unused@127.0.0.1:1/hugo?sslmode=disable",
+		}, WithTelemetry(testTelemetry(t, "hugo-cloud-hub", nil)), WithAutoDeps(true))
+		if err != nil {
+			t.Fatalf("New(hub, WithAutoDeps): %v", err)
+		}
+		t.Cleanup(func() { _ = application.Close(context.Background()) })
+
+		rec := httptest.NewRecorder()
+		application.Router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("hub /readyz = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+		}
+		var body struct {
+			Status string            `json:"status"`
+			Checks map[string]string `json:"checks"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode /readyz: %v", err)
+		}
+		if body.Checks["redis"] != "ok" {
+			t.Errorf("hub redis check = %q, want ok", body.Checks["redis"])
+		}
+		if _, ok := body.Checks["postgres"]; ok {
+			t.Errorf("hub must not register a postgres check, checks=%v", body.Checks)
+		}
+	})
+
+	t.Run("hub_unreachable_redis_reports_503_without_credentials", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadAddr := ln.Addr().String()
+		_ = ln.Close()
+
+		application, err := New(context.Background(), Config{
+			Role:             RoleHub,
+			Env:              "test",
+			RedisURL:         "redis://:RedisSecretPw@" + deadAddr + "/0",
+			ReadinessTimeout: time.Second,
+		}, WithTelemetry(testTelemetry(t, "hugo-cloud-hub", nil)), WithAutoDeps(true))
+		if err != nil {
+			t.Fatalf("New(hub) must not dial Redis at startup: %v", err)
+		}
+		t.Cleanup(func() { _ = application.Close(context.Background()) })
+
+		rec := httptest.NewRecorder()
+		application.Router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("hub /readyz with dead Redis = %d, want 503", rec.Code)
+		}
+		if strings.Contains(rec.Body.String(), "RedisSecretPw") || strings.Contains(rec.Body.String(), deadAddr) {
+			t.Errorf("/readyz leaked Redis endpoint or credentials: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("api_postgres_failure_returns_scrubbed_error_and_releases_connection", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		released := make(chan struct{}, 8)
+		accepted := make(chan struct{}, 8)
+		go func() {
+			for {
+				conn, acceptErr := ln.Accept()
+				if acceptErr != nil {
+					return
+				}
+				accepted <- struct{}{}
+				go func(c net.Conn) {
+					defer func() { _ = c.Close() }()
+					// Never answer the startup message; the client must give up
+					// and close its socket.
+					_, _ = io.Copy(io.Discard, c)
+					released <- struct{}{}
+				}(conn)
+			}
+		}()
+
+		application, err := New(context.Background(), Config{
+			Role:        RoleAPI,
+			Env:         "test",
+			DatabaseURL: "postgres://hugo:PgSecretPw@" + ln.Addr().String() + "/hugo?sslmode=disable&connect_timeout=1",
+			RedisURL:    "redis://" + startFakeRedisPONG(t) + "/0",
+		}, WithTelemetry(testTelemetry(t, "hugo-cloud-api", nil)), WithAutoDeps(true))
+		if err == nil {
+			_ = application.Close(context.Background())
+			t.Fatalf("New(api) with unanswering Postgres succeeded, want an error")
+		}
+		if application != nil {
+			t.Errorf("New returned a non-nil App alongside error %v", err)
+		}
+		if strings.Contains(err.Error(), "PgSecretPw") {
+			t.Errorf("dependency error leaked the Postgres password: %v", err)
+		}
+
+		select {
+		case <-accepted:
+		default:
+			t.Fatalf("initDependencies never dialed Postgres")
+		}
+		select {
+		case <-released:
+		case <-time.After(5 * time.Second):
+			t.Errorf("Postgres connection still open after New returned its error")
+		}
+	})
+}
+
+func TestSecretErrorsAndGSMPrefixHandling(t *testing.T) {
+	ctx := context.Background()
+	cloudEnv := func(extra map[string]string) func(string) (string, bool) {
+		m := map[string]string{"HUGO_ENV": "dev", "GOOGLE_CLOUD_PROJECT": "demo-proj"}
+		for k, v := range extra {
+			m[k] = v
+		}
+		return mapLookup(m)
+	}
+
+	t.Run("prod1_backend_error_text_is_not_echoed", func(t *testing.T) {
+		backend := &fakeGSMBackend{denied: map[string]error{
+			"db-secret": errors.New("rpc error: Bearer ya29.LeakedToken for postgres://u:BackendPw@h/db"),
+		}}
+		_, _, err := LoadConfigWithOptions(ctx, ConfigFlags{Role: "api"}, cloudEnv(map[string]string{
+			"DATABASE_URL": "gsm:db-secret",
+		}), WithGSMBackend(backend))
+		if err == nil {
+			t.Fatal("want an access error")
+		}
+		for _, leak := range []string{"LeakedToken", "BackendPw", "db-secret", "rpc error"} {
+			if strings.Contains(err.Error(), leak) {
+				t.Errorf("error %q leaked %q", err, leak)
+			}
+		}
+		if !strings.Contains(err.Error(), "DATABASE_URL") || !strings.Contains(err.Error(), "access failed") {
+			t.Errorf("error %q should name DATABASE_URL and a fixed reason", err)
+		}
+	})
+
+	t.Run("prod1_misconfigured_gsm_dsn_is_not_echoed_and_sentinels_survive", func(t *testing.T) {
+		_, _, err := LoadConfigWithOptions(ctx, ConfigFlags{Role: "api"}, cloudEnv(map[string]string{
+			"DATABASE_URL": "gsm:postgres://user:DsnSecretPw@db:5432/hugo",
+		}), WithGSMBackend(&fakeGSMBackend{}))
+		if err == nil || strings.Contains(err.Error(), "DsnSecretPw") || strings.Contains(err.Error(), "postgres://") {
+			t.Errorf("err=%v, want an error without the raw reference", err)
+		}
+
+		_, _, err = LoadConfigWithOptions(ctx, ConfigFlags{Role: "api"}, cloudEnv(map[string]string{
+			"DATABASE_URL": "gsm:missing-db",
+		}), WithGSMBackend(&fakeGSMBackend{}))
+		if !errors.Is(err, ports.ErrNotFound) || strings.Contains(err.Error(), "missing-db") {
+			t.Errorf("err=%v, want errors.Is(ports.ErrNotFound) without the secret id", err)
+		}
+	})
+
+	t.Run("prod3_bare_gsm_prefix_is_rejected", func(t *testing.T) {
+		for _, raw := range []string{"gsm:", "gsm:   ", "GSM:"} {
+			_, _, err := LoadConfigWithOptions(ctx, ConfigFlags{Role: "api"}, cloudEnv(map[string]string{
+				"DATABASE_URL": raw,
+			}), WithGSMBackend(&fakeGSMBackend{}))
+			if !errors.Is(err, ports.ErrInvalidSecretRef) {
+				t.Errorf("DATABASE_URL=%q: err=%v, want ports.ErrInvalidSecretRef", raw, err)
+			}
+			_, _, err = LoadConfigWithOptions(ctx, ConfigFlags{Role: "api"}, mapLookup(map[string]string{"DATABASE_URL": raw}))
+			if err == nil || !strings.Contains(err.Error(), "GOOGLE_CLOUD_PROJECT") {
+				t.Errorf("DATABASE_URL=%q without project: err=%v, want a GOOGLE_CLOUD_PROJECT error", raw, err)
+			}
+			if _, err := ResolveDatabaseURL(ctx, cloudEnv(map[string]string{"DATABASE_URL": raw}), "", "", WithGSMBackend(&fakeGSMBackend{})); !errors.Is(err, ports.ErrInvalidSecretRef) {
+				t.Errorf("ResolveDatabaseURL(%q): err=%v, want ports.ErrInvalidSecretRef", raw, err)
+			}
+		}
+	})
+
+	t.Run("prod3_uppercase_gsm_prefix_resolves", func(t *testing.T) {
+		backend := &fakeGSMBackend{secrets: map[string]string{
+			"upper-db":    "postgres://hugo:pw@10.0.0.5:5432/hugo",
+			"upper-redis": "redis://10.0.0.6:6379/0",
+		}}
+		cfg, _, err := LoadConfigWithOptions(ctx, ConfigFlags{Role: "api"}, cloudEnv(map[string]string{
+			"DATABASE_URL": "GSM: upper-db",
+			"REDIS_URL":    "Gsm:upper-redis",
+		}), WithGSMBackend(backend))
+		if err != nil || cfg.DatabaseURL != "postgres://hugo:pw@10.0.0.5:5432/hugo" || cfg.RedisURL != "redis://10.0.0.6:6379/0" {
+			t.Errorf("err=%v db=%v redis=%v, want both uppercase refs resolved", err, cfg.DatabaseURL != "", cfg.RedisURL != "")
+		}
+		got, err := ResolveDatabaseURL(ctx, cloudEnv(map[string]string{"DATABASE_URL": "GSM:upper-db"}), "", "", WithGSMBackend(backend))
+		if err != nil || got != "postgres://hugo:pw@10.0.0.5:5432/hugo" {
+			t.Errorf("ResolveDatabaseURL(GSM:) got=%v err=%v", got != "", err)
+		}
+	})
+
+	t.Run("prod4_serve_config_honors_hugo_env_file", func(t *testing.T) {
+		envFile := filepath.Join(t.TempDir(), "custom.env")
+		if err := os.WriteFile(envFile, []byte("HUGO_BASE_URL=https://from-hugo-env-file.test\nPORT=9191\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, _, err := LoadConfigWithOptions(ctx, ConfigFlags{Role: "hub"}, mapLookup(map[string]string{"HUGO_ENV_FILE": envFile}))
+		if err != nil {
+			t.Fatalf("LoadConfigWithOptions: %v", err)
+		}
+		if cfg.BaseURL != "https://from-hugo-env-file.test" || cfg.ListenAddr != ":9191" {
+			t.Errorf("BaseURL=%q ListenAddr=%q, want values from HUGO_ENV_FILE", cfg.BaseURL, cfg.ListenAddr)
+		}
+
+		flagFile := filepath.Join(t.TempDir(), "flag.env")
+		if err := os.WriteFile(flagFile, []byte("PORT=9292\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, _, err = LoadConfigWithOptions(ctx, ConfigFlags{Role: "hub", EnvFile: flagFile}, mapLookup(map[string]string{"HUGO_ENV_FILE": envFile}))
+		if err != nil || cfg.ListenAddr != ":9292" {
+			t.Errorf("--env-file must beat HUGO_ENV_FILE: err=%v ListenAddr=%q", err, cfg.ListenAddr)
+		}
+
+		if _, _, err := LoadConfigWithOptions(ctx, ConfigFlags{Role: "hub"}, mapLookup(map[string]string{"HUGO_ENV_FILE": filepath.Join(t.TempDir(), "missing.env")})); err == nil {
+			t.Errorf("a missing HUGO_ENV_FILE must fail")
+		}
+	})
+
+	t.Run("prod5_sqlite_lookup_ignores_postgres_env", func(t *testing.T) {
+		backend := &fakeGSMBackend{secrets: map[string]string{"sqlite-db": "/var/lib/hugo/bot.db"}}
+		env := mapLookup(map[string]string{"DATABASE_URL": "gsm:sqlite-db", "POSTGRES_HOST": "10.9.8.7", "GOOGLE_CLOUD_PROJECT": "demo-proj"})
+		got, err := ResolveDatabaseURL(ctx, env, "", "", WithGSMBackend(backend), WithoutPostgresEnvPrecedence())
+		if err != nil || got != "/var/lib/hugo/bot.db" {
+			t.Errorf("caller gsm: DATABASE_URL got=%q err=%v", got, err)
+		}
+
+		envFile := filepath.Join(t.TempDir(), "x.env")
+		if err := os.WriteFile(envFile, []byte("POSTGRES_HOST=10.1.1.1\nDATABASE_URL=gsm:sqlite-db\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err = ResolveDatabaseURL(ctx, mapLookup(map[string]string{"POSTGRES_HOST": "10.9.8.7"}), "", envFile, WithoutPostgresEnvPrecedence())
+		if err == nil || got != "" {
+			t.Errorf("dotenv gsm: without project under SQLite: got=%q err=%v, want an error, never a literal gsm: value", got, err)
+		}
+	})
+}
+
+func TestScrubError(t *testing.T) {
+	cases := []struct {
+		name  string
+		err   error
+		leaks []string
+		keeps []string
+	}{
+		{"postgres_url", errors.New("connect postgres (postgres://hugo:PgPw@db.internal:5432/hugo?sslmode=disable&password=Q): refused"),
+			[]string{"PgPw", "password=Q"}, []string{"postgres://hugo:REDACTED@db.internal:5432/hugo", "): refused"}},
+		{"already_redacted_dsn_keeps_host", errors.New("connect postgres (postgres://hugo:REDACTED@127.0.0.1:1/hugo?sslmode=disable): connection refused"),
+			nil, []string{"127.0.0.1:1/hugo"}},
+		{"postgresql_and_rediss", errors.New("a postgresql://u:P1@h/d b rediss://:R1@cache:6378/0?cacert_b64=QUJD"),
+			[]string{"P1", "R1", "QUJD"}, []string{"rediss://:REDACTED@cache:6378/0"}},
+		{"http_userinfo", errors.New("fetch https://svc:HttpPw@api.test/v1"), []string{"HttpPw"}, []string{"https://svc:REDACTED@api.test/v1"}},
+		{"gsm_ref", errors.New("bad ref gsm:projects/p/secrets/db-pass"), []string{"db-pass"}, []string{"gsm:REDACTED"}},
+		{"bearer", errors.New("auth Bearer eyJhbGciOi.payload.sig failed"), []string{"eyJhbGciOi"}, []string{"Bearer REDACTED"}},
+		{"assignments", errors.New("POSTGRES_PASSWORD=hunter2 api_key = k-123 password=\"q w\""), []string{"hunter2", "k-123", "q w"}, []string{"POSTGRES_PASSWORD=REDACTED"}},
+		{"plain_message_untouched", errors.New("resolve secret DATABASE_URL: value is an unresolved gsm reference"), nil,
+			[]string{"resolve secret DATABASE_URL: value is an unresolved gsm reference"}},
+		{"path_error_with_secret_token", &fs.PathError{Op: "open", Path: "TokenLikeSecret", Err: fs.ErrNotExist}, []string{"TokenLikeSecret"}, []string{"open [REDACTED]"}},
+		{"path_error_with_plain_path", &fs.PathError{Op: "open", Path: "config/dev.env", Err: fs.ErrNotExist}, nil, []string{"open config/dev.env"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ScrubError(tc.err)
+			for _, leak := range tc.leaks {
+				if strings.Contains(got, leak) {
+					t.Errorf("ScrubError = %q, leaked %q", got, leak)
+				}
+			}
+			for _, keep := range tc.keeps {
+				if !strings.Contains(got, keep) {
+					t.Errorf("ScrubError = %q, want it to contain %q", got, keep)
+				}
+			}
+		})
+	}
+
+	t.Run("env_file_parse_error_with_dsn_path", func(t *testing.T) {
+		_, _, err := LoadConfigWithOptions(context.Background(), ConfigFlags{Role: "hub", EnvFile: "postgres://u:EnvFilePw@db/hugo"}, mapLookup(nil))
+		if err == nil || strings.Contains(ScrubError(err), "EnvFilePw") {
+			t.Errorf("ScrubError(%v) leaked the --env-file value", err)
+		}
+	})
+
+	t.Run("listen_error_with_secret_address", func(t *testing.T) {
+		application, err := New(context.Background(), Config{Role: RoleHub, Env: "test", ListenAddr: "ListenSecretToken"},
+			WithTelemetry(testTelemetry(t, "hugo-cloud-hub", nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		serveErr := application.Serve(context.Background())
+		if serveErr == nil || strings.Contains(ScrubError(serveErr), "ListenSecretToken") {
+			t.Errorf("ScrubError(%v) leaked the listen address", serveErr)
+		}
+		if got := SafeAddrLabel("0.0.0.0:8080"); got != "0.0.0.0:8080" {
+			t.Errorf("SafeAddrLabel(0.0.0.0:8080) = %q", got)
+		}
+		if got := SafeAddrLabel("[::1]:8080"); got != "[::1]:8080" {
+			t.Errorf("SafeAddrLabel([::1]:8080) = %q", got)
 		}
 	})
 }
