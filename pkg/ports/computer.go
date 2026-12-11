@@ -30,6 +30,10 @@ var (
 	ErrBoxFileTooLarge = errors.New("ports: box file exceeds maximum size")
 	// ErrBoxDirNotEmpty is returned when a non-recursive delete targets a directory that still has entries.
 	ErrBoxDirNotEmpty = errors.New("ports: box directory not empty")
+	// ErrBoxIsDir is returned when a file write targets an existing directory path.
+	ErrBoxIsDir = errors.New("ports: box path is a directory")
+	// ErrBoxNotDir is returned when a path traverses through an existing regular file as a parent directory.
+	ErrBoxNotDir = errors.New("ports: box ancestor path is not a directory")
 )
 
 // ComputerSize names a companion computer hardware tier.

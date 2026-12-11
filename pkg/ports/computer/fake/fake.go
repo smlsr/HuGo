@@ -423,6 +423,7 @@ func (p *Provider) Stop(ctx context.Context, ref ports.Ref) error {
 		m.state = ports.StatePaused
 	} else {
 		m.state = ports.StateStopped
+		m.box.stopVolatile()
 	}
 	return nil
 }
@@ -631,6 +632,7 @@ func (p *Provider) handleIdleTimeout(refID string) {
 		m.state = ports.StatePaused
 	} else {
 		m.state = ports.StateStopped
+		m.box.stopVolatile()
 	}
 }
 
@@ -734,6 +736,11 @@ type vfsFile struct {
 	modTime time.Time
 }
 
+type vfsSymlink struct {
+	target  string
+	modTime time.Time
+}
+
 type fileWatcher struct {
 	id        uint64
 	root      string
@@ -768,7 +775,7 @@ type Box struct {
 
 	files       map[string]*vfsFile
 	dirs        map[string]time.Time
-	symlinks    map[string]string
+	symlinks    map[string]vfsSymlink
 	watchers    map[uint64]*fileWatcher
 	nextWatchID uint64
 
@@ -796,7 +803,7 @@ func NewBox(opts ...BoxOption) *Box {
 		publicKey:      "ZmFrZS1lZDI1NTE5LXB1YmxpYy1rZXk=",
 		files:          make(map[string]*vfsFile),
 		dirs:           make(map[string]time.Time),
-		symlinks:       make(map[string]string),
+		symlinks:       make(map[string]vfsSymlink),
 		watchers:       make(map[uint64]*fileWatcher),
 		browsers:       make(map[string]*browserRecord),
 		nextPID:        1000,
@@ -813,6 +820,22 @@ func NewBox(opts ...BoxOption) *Box {
 	return b
 }
 
+// stopVolatile clears volatile runtime state (screen sessions, leases, browsers) on a non-pause
+// stop or idle halt while keeping persistent VFS contents under BoxHomeDir intact.
+func (b *Box) stopVolatile() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, s := range b.screenSessions {
+		if !s.revoked {
+			s.revoked = true
+			close(s.done)
+		}
+	}
+	b.browsers = make(map[string]*browserRecord)
+	b.screenSessions = make(map[string]*screenSessionRecord)
+	b.leases = make(map[string]ports.ScreenLease)
+}
+
 func (b *Box) reset() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -824,7 +847,7 @@ func (b *Box) reset() {
 	}
 	b.files = make(map[string]*vfsFile)
 	b.dirs = map[string]time.Time{ports.BoxHomeDir: b.clock.Now()}
-	b.symlinks = make(map[string]string)
+	b.symlinks = make(map[string]vfsSymlink)
 	b.browsers = make(map[string]*browserRecord)
 	b.screenSessions = make(map[string]*screenSessionRecord)
 	b.leases = make(map[string]ports.ScreenLease)
@@ -883,7 +906,10 @@ func (b *Box) AddSymlink(linkPath, target string) error {
 		return err
 	}
 	b.ensureParentDirsLocked(cleaned)
-	b.symlinks[cleaned] = target
+	b.symlinks[cleaned] = vfsSymlink{
+		target:  target,
+		modTime: b.clock.Now(),
+	}
 	return nil
 }
 
@@ -970,17 +996,27 @@ func (b *Box) Exec(ctx context.Context, req ports.ExecRequest, out chan<- ports.
 			return nil, matched.Err
 		}
 		if matched.Delay > 0 {
-			var timeoutCh <-chan time.Time
+			waitDur := matched.Delay
+			willTimeout := false
 			if req.TimeoutMs > 0 {
-				timeoutCh = b.clock.After(time.Duration(req.TimeoutMs) * time.Millisecond)
+				timeout := time.Duration(req.TimeoutMs) * time.Millisecond
+				if timeout <= matched.Delay {
+					waitDur = timeout
+					willTimeout = true
+				}
 			}
-			delayCh := b.clock.After(matched.Delay)
+			doneCh := make(chan struct{})
+			tm := b.clock.AfterFunc(waitDur, func() {
+				close(doneCh)
+			})
+			defer tm.Stop()
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
-			case <-timeoutCh:
-				return &ports.ExecResult{ExitCode: -1, TimedOut: true}, nil
-			case <-delayCh:
+			case <-doneCh:
+				if willTimeout {
+					return &ports.ExecResult{ExitCode: -1, TimedOut: true}, nil
+				}
 			}
 		}
 		truncated, err := emitExecChunks(ctx, matched.Chunks, out)
@@ -1277,13 +1313,27 @@ func (f *boxFiles) Write(ctx context.Context, req ports.FileWriteRequest) (*port
 		f.box.mu.Unlock()
 		return nil, ports.ErrPathEscape
 	}
+	if _, isDir := f.box.dirs[resolved]; isDir {
+		f.box.mu.Unlock()
+		return nil, ports.ErrBoxIsDir
+	}
+	if f.box.hasFileAncestorLocked(resolved) {
+		f.box.mu.Unlock()
+		return nil, ports.ErrBoxNotDir
+	}
+	parent := path.Dir(resolved)
+	if req.CreateParents {
+		f.box.ensureParentDirsLocked(resolved)
+	} else if _, ok := f.box.dirs[parent]; !ok {
+		f.box.mu.Unlock()
+		return nil, ports.ErrBoxFileNotFound
+	}
 	_, existed := f.box.files[resolved]
 	now := f.box.clock.Now()
 	mode := req.Mode
 	if mode == 0 {
 		mode = defaultFileMode
 	}
-	f.box.ensureParentDirsLocked(resolved)
 	f.box.files[resolved] = &vfsFile{
 		data:    append([]byte(nil), req.Data...),
 		mode:    mode,
@@ -1362,6 +1412,23 @@ func (f *boxFiles) List(ctx context.Context, req ports.FileListRequest) (*ports.
 			Size:    int64(len(vf.data)),
 			Mode:    vf.mode,
 			ModTime: vf.modTime,
+		})
+	}
+	for linkPath, sym := range f.box.symlinks {
+		if !strings.HasPrefix(linkPath, prefix) {
+			continue
+		}
+		rel := strings.TrimPrefix(linkPath, prefix)
+		if !req.Recursive && strings.Contains(rel, "/") {
+			continue
+		}
+		entries = append(entries, ports.FileEntry{
+			Name:    path.Base(linkPath),
+			Path:    linkPath,
+			IsDir:   false,
+			Size:    int64(len(sym.target)),
+			Mode:    0o777,
+			ModTime: sym.modTime,
 		})
 	}
 	f.box.mu.Unlock()
@@ -1585,6 +1652,17 @@ func watchMatches(root string, recursive bool, target string) bool {
 	return !strings.Contains(rel, "/")
 }
 
+func (b *Box) hasFileAncestorLocked(target string) bool {
+	dir := path.Dir(target)
+	for strings.HasPrefix(dir, ports.BoxHomeDir) && dir != ports.BoxHomeDir {
+		if _, isFile := b.files[dir]; isFile {
+			return true
+		}
+		dir = path.Dir(dir)
+	}
+	return false
+}
+
 func (b *Box) ensureParentDirsLocked(filePath string) {
 	now := b.clock.Now()
 	dir := path.Dir(filePath)
@@ -1651,7 +1729,8 @@ func (b *Box) resolvePathFollowLocked(raw string, allowHomeRoot bool, followFina
 
 		nextPath := joinUnderHome(resolved, seg)
 		isFinal := len(queue) == 0
-		if target, isLink := b.symlinks[nextPath]; isLink && (followFinalSymlink || !isFinal) {
+		if sym, isLink := b.symlinks[nextPath]; isLink && (followFinalSymlink || !isFinal) {
+			target := sym.target
 			hops++
 			if hops > maxSymlinkHops {
 				return "", ports.ErrPathEscape
@@ -1678,6 +1757,11 @@ func (b *Box) resolvePathFollowLocked(raw string, allowHomeRoot bool, followFina
 			nextQueue = append(nextQueue, queue...)
 			queue = nextQueue
 			continue
+		}
+		if !isFinal {
+			if _, isFile := b.files[nextPath]; isFile {
+				return "", ports.ErrBoxNotDir
+			}
 		}
 
 		resolved = append(resolved, seg)

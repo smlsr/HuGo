@@ -88,25 +88,39 @@ const (
 )
 
 // BoxRPCID represents a JSON-RPC 2.0 request/response identifier, which may be a JSON string,
-// number, or null. The zero value marshals as JSON null so BoxRPCResponse always emits "id".
+// number, or null. The zero value is unset (IsSet == false, IsZero == true) so BoxRPCRequest omits
+// "id" for notifications via `omitzero`, while BoxRPCResponse always marshals "id" (emitting "null"
+// when unset or explicitly null).
 type BoxRPCID struct {
 	raw json.RawMessage
+	set bool
 }
 
 // NewBoxRPCStringID constructs a JSON-RPC 2.0 string identifier.
 func NewBoxRPCStringID(id string) BoxRPCID {
 	raw, _ := json.Marshal(id)
-	return BoxRPCID{raw: raw}
+	return BoxRPCID{raw: raw, set: true}
 }
 
 // NewBoxRPCNumberID constructs a JSON-RPC 2.0 integer identifier.
 func NewBoxRPCNumberID(id int64) BoxRPCID {
-	return BoxRPCID{raw: json.RawMessage(strconv.FormatInt(id, 10))}
+	return BoxRPCID{raw: json.RawMessage(strconv.FormatInt(id, 10)), set: true}
 }
 
 // NullBoxRPCID constructs an explicit JSON-RPC 2.0 null identifier.
 func NullBoxRPCID() BoxRPCID {
-	return BoxRPCID{raw: json.RawMessage("null")}
+	return BoxRPCID{raw: json.RawMessage("null"), set: true}
+}
+
+// IsSet reports whether an "id" member was explicitly supplied (including explicit JSON null).
+// On a BoxRPCRequest, !ID.IsSet() indicates a JSON-RPC 2.0 notification.
+func (id BoxRPCID) IsSet() bool {
+	return id.set
+}
+
+// IsZero reports whether id is unset, enabling `json:"id,omitzero"` on BoxRPCRequest.
+func (id BoxRPCID) IsZero() bool {
+	return !id.set
 }
 
 // IsNull reports whether id is unset or JSON null.
@@ -147,10 +161,13 @@ func (id BoxRPCID) MarshalJSON() ([]byte, error) {
 }
 
 // UnmarshalJSON decodes a JSON-RPC 2.0 identifier, rejecting booleans, arrays, and objects.
+// Explicit JSON null marks IsSet() == true and IsNull() == true so requests with "id": null
+// remain distinct from notifications that omit "id".
 func (id *BoxRPCID) UnmarshalJSON(data []byte) error {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		id.raw = json.RawMessage("null")
+		id.set = true
 		return nil
 	}
 	switch trimmed[0] {
@@ -160,6 +177,7 @@ func (id *BoxRPCID) UnmarshalJSON(data []byte) error {
 			return fmt.Errorf("invalid json-rpc string id: %w", err)
 		}
 		id.raw = append(json.RawMessage(nil), trimmed...)
+		id.set = true
 		return nil
 	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
 		var n json.Number
@@ -172,6 +190,7 @@ func (id *BoxRPCID) UnmarshalJSON(data []byte) error {
 			return fmt.Errorf("invalid json-rpc numeric id: trailing tokens")
 		}
 		id.raw = append(json.RawMessage(nil), trimmed...)
+		id.set = true
 		return nil
 	default:
 		return fmt.Errorf("invalid json-rpc id: must be string, number, or null")
@@ -182,12 +201,18 @@ func (id *BoxRPCID) UnmarshalJSON(data []byte) error {
 type BoxRPCRequest struct {
 	// JSONRPC must be BoxRPCVersion ("2.0").
 	JSONRPC string `json:"jsonrpc"`
-	// ID correlates the request with its BoxRPCResponse; nil omits "id" for JSON-RPC notifications.
-	ID *BoxRPCID `json:"id,omitempty"`
+	// ID correlates the request with its BoxRPCResponse; zero value omits "id" for notifications,
+	// whereas NullBoxRPCID() emits explicit "id": null.
+	ID BoxRPCID `json:"id,omitzero"`
 	// Method is one of the BoxMethod* constants.
 	Method string `json:"method"`
 	// Params holds the JSON-encoded request payload.
 	Params json.RawMessage `json:"params,omitempty"`
+}
+
+// IsNotification reports whether the request omits "id" per JSON-RPC 2.0 section 4.1.
+func (r BoxRPCRequest) IsNotification() bool {
+	return !r.ID.IsSet()
 }
 
 // BoxRPCError is a JSON-RPC 2.0 error object returned in BoxRPCResponse.Error.

@@ -131,12 +131,19 @@ func TestAC2_FakePathEscapeReturnsErrPathEscape(t *testing.T) {
 	})
 
 	t.Run("nothing_written_to_vfs", func(t *testing.T) {
+		seededSymlinks := map[string]bool{
+			"/home/hugo/workspace/escape-link": true,
+			"/home/hugo/workspace/rel-bounce":  true,
+			"/home/hugo/workspace/home-link":   true,
+			"/home/hugo/workspace/cycle-a":     true,
+			"/home/hugo/workspace/cycle-b":     true,
+		}
 		ls, err := box.Files().List(ctx, ports.FileListRequest{Path: ports.BoxHomeDir, Recursive: true})
 		if err != nil {
 			t.Fatalf("Files().List() err = %v", err)
 		}
 		for _, entry := range ls.Entries {
-			if !entry.IsDir {
+			if !entry.IsDir && !seededSymlinks[entry.Path] {
 				t.Fatalf("unexpected file written during escape attempts: %+v", entry)
 			}
 		}
@@ -176,7 +183,7 @@ func TestAC3_ContractTypesAndWireJSON(t *testing.T) {
 	strID := ports.NewBoxRPCStringID("req-1")
 	rpcReq := ports.BoxRPCRequest{
 		JSONRPC: ports.BoxRPCVersion,
-		ID:      &strID,
+		ID:      strID,
 		Method:  ports.BoxMethodExec,
 		Params:  params,
 	}
@@ -188,25 +195,54 @@ func TestAC3_ContractTypesAndWireJSON(t *testing.T) {
 	if err := json.Unmarshal(wire, &decoded); err != nil {
 		t.Fatalf("json.Unmarshal(BoxRPCRequest) err = %v", err)
 	}
-	if decoded.JSONRPC != "2.0" || decoded.Method != ports.BoxMethodExec || decoded.ID == nil || !decoded.ID.Equal(strID) || decoded.ID.String() != "req-1" {
+	if decoded.JSONRPC != "2.0" || decoded.Method != ports.BoxMethodExec || decoded.IsNotification() || !decoded.ID.Equal(strID) || decoded.ID.String() != "req-1" {
 		t.Fatalf("decoded BoxRPCRequest = %+v", decoded)
 	}
 
-	// JSON-RPC 2.0 numeric ID and notification (omitted id).
+	// JSON-RPC 2.0 numeric ID.
 	numID := ports.NewBoxRPCNumberID(42)
-	numReq := ports.BoxRPCRequest{JSONRPC: ports.BoxRPCVersion, ID: &numID, Method: ports.BoxMethodHealthGet}
+	numReq := ports.BoxRPCRequest{JSONRPC: ports.BoxRPCVersion, ID: numID, Method: ports.BoxMethodHealthGet}
 	numWire, err := json.Marshal(numReq)
 	if err != nil || !strings.Contains(string(numWire), `"id":42`) {
 		t.Fatalf("numeric BoxRPCRequest wire = (%s, %v)", string(numWire), err)
 	}
 	var decodedNum ports.BoxRPCRequest
-	if err := json.Unmarshal(numWire, &decodedNum); err != nil || decodedNum.ID == nil || !decodedNum.ID.Equal(numID) {
+	if err := json.Unmarshal(numWire, &decodedNum); err != nil || decodedNum.IsNotification() || !decodedNum.ID.Equal(numID) {
 		t.Fatalf("unmarshaled numeric BoxRPCRequest = (%+v, %v)", decodedNum, err)
 	}
 
+	// Notification (omitted "id") vs explicit `"id": null` request must round-trip distinctly.
 	notifWire, err := json.Marshal(ports.BoxRPCRequest{JSONRPC: ports.BoxRPCVersion, Method: ports.BoxMethodExec})
 	if err != nil || strings.Contains(string(notifWire), `"id"`) {
 		t.Fatalf("notification BoxRPCRequest must omit id: (%s, %v)", string(notifWire), err)
+	}
+	var decodedNotif ports.BoxRPCRequest
+	if err := json.Unmarshal(notifWire, &decodedNotif); err != nil {
+		t.Fatalf("unmarshal notification err = %v", err)
+	}
+	if !decodedNotif.IsNotification() || decodedNotif.ID.IsSet() {
+		t.Fatalf("omitted id must decode as notification: %+v", decodedNotif)
+	}
+
+	nullIDReq := ports.BoxRPCRequest{
+		JSONRPC: ports.BoxRPCVersion,
+		ID:      ports.NullBoxRPCID(),
+		Method:  ports.BoxMethodHealthGet,
+	}
+	nullWire, err := json.Marshal(nullIDReq)
+	if err != nil || !strings.Contains(string(nullWire), `"id":null`) {
+		t.Fatalf("explicit null-id BoxRPCRequest must emit id:null, got (%s, %v)", string(nullWire), err)
+	}
+	var decodedNullReq ports.BoxRPCRequest
+	if err := json.Unmarshal(nullWire, &decodedNullReq); err != nil {
+		t.Fatalf("unmarshal null-id request err = %v", err)
+	}
+	if decodedNullReq.IsNotification() || !decodedNullReq.ID.IsSet() || !decodedNullReq.ID.IsNull() {
+		t.Fatalf("explicit id:null must decode as non-notification with IsSet && IsNull, got %+v", decodedNullReq)
+	}
+	reEncodedNull, err := json.Marshal(decodedNullReq)
+	if err != nil || !strings.Contains(string(reEncodedNull), `"id":null`) {
+		t.Fatalf("re-encoded null-id BoxRPCRequest must preserve id:null, got (%s, %v)", string(reEncodedNull), err)
 	}
 
 	// JSON-RPC 2.0 response must always include "id", emitting "id":null when unset/unknown.
@@ -259,8 +295,9 @@ func TestFakeProvider_IdleTimerWithFakeClock(t *testing.T) {
 		t.Fatalf("Box() err = %v", err)
 	}
 	if _, err := box.Files().Write(ctx, ports.FileWriteRequest{
-		Path: "workspace/ping.txt",
-		Data: []byte("alive"),
+		Path:          "workspace/ping.txt",
+		Data:          []byte("alive"),
+		CreateParents: true,
 	}); err != nil {
 		t.Fatalf("Write() err = %v", err)
 	}
@@ -405,7 +442,7 @@ func TestFakeBox_ScriptedExecTimeoutAndCancel(t *testing.T) {
 		t.Fatalf("unexpected chunks: %+v", got)
 	}
 
-	// Deterministic timeout using fake clock.
+	// Deterministic timeout using fake clock, even when Advance crosses both Timeout and Delay in one step.
 	box.ScriptExec(fake.MatchArgv("sleep", "60"), fake.ScriptedExec{
 		Delay:    60 * time.Second,
 		ExitCode: 0,
@@ -420,11 +457,12 @@ func TestFakeBox_ScriptedExecTimeoutAndCancel(t *testing.T) {
 		done <- r
 		errCh <- e
 	}()
-	// Wait until both delay and timeout timers are registered on the fake clock.
-	for clk.PendingTimers() < 2 {
+	// Wait until the single exec timer is registered on the fake clock.
+	for clk.PendingTimers() < 1 {
 		time.Sleep(time.Millisecond)
 	}
-	clk.Advance(time.Second)
+	// Jump past both the 1s timeout and the 60s scripted delay in one step.
+	clk.Advance(120 * time.Second)
 
 	if err := <-errCh; err != nil {
 		t.Fatalf("timed-out Exec err = %v", err)
@@ -433,9 +471,37 @@ func TestFakeBox_ScriptedExecTimeoutAndCancel(t *testing.T) {
 	if tr == nil || !tr.TimedOut {
 		t.Fatalf("ExecResult = %+v, want TimedOut=true", tr)
 	}
+	if got := clk.PendingTimers(); got != 0 {
+		t.Fatalf("PendingTimers after timed-out Exec = %d, want 0", got)
+	}
 
-	if len(box.ExecHistory()) != 2 {
-		t.Fatalf("ExecHistory len = %d, want 2", len(box.ExecHistory()))
+	// Context cancellation during a delayed Exec must also stop its timer without leaking.
+	box.ScriptExec(fake.MatchArgv("sleep", "30"), fake.ScriptedExec{
+		Delay:    30 * time.Second,
+		ExitCode: 0,
+	})
+	cancelCtx, cancel := context.WithCancel(ctx)
+	cancelErrCh := make(chan error, 1)
+	go func() {
+		_, e := box.Exec(cancelCtx, ports.ExecRequest{
+			Argv:      []string{"sleep", "30"},
+			TimeoutMs: 60000,
+		}, nil)
+		cancelErrCh <- e
+	}()
+	for clk.PendingTimers() < 1 {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	if err := <-cancelErrCh; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled Exec err = %v, want context.Canceled", err)
+	}
+	if got := clk.PendingTimers(); got != 0 {
+		t.Fatalf("PendingTimers after cancelled Exec = %d, want 0", got)
+	}
+
+	if len(box.ExecHistory()) != 3 {
+		t.Fatalf("ExecHistory len = %d, want 3", len(box.ExecHistory()))
 	}
 }
 
@@ -568,8 +634,9 @@ func TestFakeBox_FileWatchAndConcurrentAccess(t *testing.T) {
 			path := "workspace/f" + string(rune('0'+idx)) + ".txt"
 			payload := []byte("hello")
 			if _, err := box.Files().Write(context.Background(), ports.FileWriteRequest{
-				Path: path,
-				Data: payload,
+				Path:          path,
+				Data:          payload,
+				CreateParents: true,
 			}); err != nil {
 				t.Errorf("concurrent Write(%s) err = %v", path, err)
 			}
@@ -593,8 +660,9 @@ func TestFakeBox_FilesOffsetDeleteAndScreenFramesAndHealthUptime(t *testing.T) {
 	box := fake.NewBox(fake.WithBoxClock(clk), fake.WithBoxVersion("0.1.0-test"))
 
 	if _, err := box.Files().Write(ctx, ports.FileWriteRequest{
-		Path: "workspace/notes.txt",
-		Data: []byte("abcdefghij"),
+		Path:          "workspace/notes.txt",
+		Data:          []byte("abcdefghij"),
+		CreateParents: true,
 	}); err != nil {
 		t.Fatalf("Write() err = %v", err)
 	}
@@ -704,8 +772,9 @@ func TestFakeBox_InHomeSymlinkDotDotAndDeleteSemantics(t *testing.T) {
 
 	// Step-by-step POSIX semantics: ".." after a symlink applies to the symlink target's parent.
 	if _, err := box.Files().Write(ctx, ports.FileWriteRequest{
-		Path: "a/b/target.txt",
-		Data: []byte("from-a-b"),
+		Path:          "a/b/target.txt",
+		Data:          []byte("from-a-b"),
+		CreateParents: true,
 	}); err != nil {
 		t.Fatalf("Write(a/b/target.txt) err = %v", err)
 	}
@@ -744,7 +813,11 @@ func TestFakeBox_InHomeSymlinkDotDotAndDeleteSemantics(t *testing.T) {
 		t.Fatalf("symlink under recursively deleted dir should be gone, err = %v", err)
 	}
 	// Empty directory can be deleted non-recursively.
-	if _, err := box.Files().Write(ctx, ports.FileWriteRequest{Path: "empty/tmp.txt", Data: []byte("x")}); err != nil {
+	if _, err := box.Files().Write(ctx, ports.FileWriteRequest{
+		Path:          "empty/tmp.txt",
+		Data:          []byte("x"),
+		CreateParents: true,
+	}); err != nil {
 		t.Fatalf("Write(empty/tmp.txt) err = %v", err)
 	}
 	if _, err := box.Files().Delete(ctx, ports.FileDeleteRequest{Path: "empty/tmp.txt"}); err != nil {
@@ -785,5 +858,260 @@ func TestFakeBox_InputRejectsCrossBotSession(t *testing.T) {
 		Y:         20,
 	}); !errors.Is(err, ports.ErrBoxForbidden) {
 		t.Fatalf("cross-bot SessionID Input err = %v, want %v", err, ports.ErrBoxForbidden)
+	}
+}
+
+func TestFakeProvider_StopClearsVolatileBoxStatePreservingVFS(t *testing.T) {
+	ctx := context.Background()
+	clk := fake.NewClock(time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC))
+	prov := fake.NewProvider(
+		fake.WithClock(clk),
+		fake.WithIdleTimeout(15*time.Minute),
+	)
+
+	ref, err := prov.Create(ctx, ports.Spec{
+		ComputerID: "comp-stop-volatile",
+		BotID:      "atlas",
+		Size:       ports.ComputerSizeSmall,
+	})
+	if err != nil {
+		t.Fatalf("Create() err = %v", err)
+	}
+	box, err := prov.Box(*ref)
+	if err != nil {
+		t.Fatalf("Box() err = %v", err)
+	}
+
+	// Persist a file under /home/hugo and start volatile runtime sessions (browser, lease, screen).
+	if _, err := box.Files().Write(ctx, ports.FileWriteRequest{
+		Path:          "workspace/keep.txt",
+		Data:          []byte("persistent"),
+		CreateParents: true,
+	}); err != nil {
+		t.Fatalf("Write() err = %v", err)
+	}
+	if _, err := box.Browser().Ensure(ctx, ports.BrowserEnsureRequest{BotID: "atlas"}); err != nil {
+		t.Fatalf("Browser().Ensure() err = %v", err)
+	}
+	lease, err := box.Screen().AcquireLease(ctx, ports.ScreenLeaseRequest{
+		BotID:      "atlas",
+		Holder:     "owner@acme.test",
+		Kind:       "takeover",
+		TTLSeconds: 600,
+	})
+	if err != nil {
+		t.Fatalf("AcquireLease() err = %v", err)
+	}
+	sess, err := box.Screen().Open(ctx, ports.ScreenOpenRequest{
+		BotID:      "atlas",
+		Mode:       ports.ScreenModeDesktop,
+		Capability: ports.ScreenCapabilityControl,
+	})
+	if err != nil {
+		t.Fatalf("Screen().Open() err = %v", err)
+	}
+	frames := make(chan ports.ScreenFrame, 1)
+	framesDone := make(chan error, 1)
+	go func() {
+		framesDone <- box.Screen().Frames(ctx, sess.SessionID, frames)
+	}()
+	time.Sleep(5 * time.Millisecond)
+
+	// Stopping transitions to StateStopped and must immediately unblock active Frames streams.
+	if err := prov.Stop(ctx, *ref); err != nil {
+		t.Fatalf("Stop() err = %v", err)
+	}
+	if err := <-framesDone; err != nil {
+		t.Fatalf("Frames() after Stop err = %v, want nil", err)
+	}
+	if st, err := prov.State(ctx, *ref); err != nil || st != ports.StateStopped {
+		t.Fatalf("State() after Stop = (%q, %v), want stopped", st, err)
+	}
+
+	// Restarting restores persistent VFS files, while volatile browser/lease/screen sessions are gone.
+	if err := prov.Start(ctx, *ref); err != nil {
+		t.Fatalf("Start() after Stop err = %v", err)
+	}
+	rd, err := box.Files().Read(ctx, ports.FileReadRequest{Path: "workspace/keep.txt"})
+	if err != nil || string(rd.Data) != "persistent" {
+		t.Fatalf("persistent file after Stop/Start = (%+v, %v), want persistent", rd, err)
+	}
+	bstat, err := box.Browser().Status(ctx, ports.BrowserStatusRequest{BotID: "atlas"})
+	if err != nil || bstat.Alive {
+		t.Fatalf("Browser().Status() after Stop/Start = (%+v, %v), want Alive=false", bstat, err)
+	}
+	if _, err := box.Input(ctx, ports.InputRequest{
+		BotID:     "atlas",
+		SessionID: sess.SessionID,
+		Fence:     lease.Fence,
+		Kind:      ports.InputKindClick,
+	}); !errors.Is(err, ports.ErrBoxForbidden) {
+		t.Fatalf("Input() with pre-Stop session err = %v, want %v", err, ports.ErrBoxForbidden)
+	}
+	newSess, err := box.Screen().Open(ctx, ports.ScreenOpenRequest{
+		BotID:      "atlas",
+		Mode:       ports.ScreenModeDesktop,
+		Capability: ports.ScreenCapabilityControl,
+	})
+	if err != nil {
+		t.Fatalf("Screen().Open() after Start err = %v", err)
+	}
+	if _, err := box.Input(ctx, ports.InputRequest{
+		BotID:     "atlas",
+		SessionID: newSess.SessionID,
+		Fence:     lease.Fence,
+		Kind:      ports.InputKindClick,
+	}); !errors.Is(err, ports.ErrBoxLeaseLost) {
+		t.Fatalf("Input() with pre-Stop lease err = %v, want %v", err, ports.ErrBoxLeaseLost)
+	}
+	if err := box.Screen().Revoke(ctx, ports.ScreenRevokeRequest{SessionID: newSess.SessionID}); err != nil {
+		t.Fatalf("Revoke(newSess) err = %v", err)
+	}
+
+	// Idle timeout into StateStopped must also clear volatile runtime state while preserving VFS.
+	if _, err := box.Browser().Ensure(ctx, ports.BrowserEnsureRequest{BotID: "atlas"}); err != nil {
+		t.Fatalf("Browser().Ensure() before idle err = %v", err)
+	}
+	clk.Advance(16 * time.Minute)
+	if st, err := prov.State(ctx, *ref); err != nil || st != ports.StateStopped {
+		t.Fatalf("State() after idle stop = (%q, %v), want stopped", st, err)
+	}
+	if err := prov.Start(ctx, *ref); err != nil {
+		t.Fatalf("Start() after idle stop err = %v", err)
+	}
+	if bstat, err := box.Browser().Status(ctx, ports.BrowserStatusRequest{BotID: "atlas"}); err != nil || bstat.Alive {
+		t.Fatalf("Browser().Status() after idle stop = (%+v, %v), want Alive=false", bstat, err)
+	}
+	if rd, err := box.Files().Read(ctx, ports.FileReadRequest{Path: "workspace/keep.txt"}); err != nil || string(rd.Data) != "persistent" {
+		t.Fatalf("persistent file after idle stop = (%+v, %v), want persistent", rd, err)
+	}
+}
+
+func TestFakeBox_WriteCreateParentsAndPathCollisions(t *testing.T) {
+	ctx := context.Background()
+	box := fake.NewBox()
+
+	// CreateParents=false must reject writes into missing parent directories.
+	if _, err := box.Files().Write(ctx, ports.FileWriteRequest{
+		Path:          "missing/sub/file.txt",
+		Data:          []byte("nope"),
+		CreateParents: false,
+	}); !errors.Is(err, ports.ErrBoxFileNotFound) {
+		t.Fatalf("Write(CreateParents=false, missing parent) err = %v, want %v", err, ports.ErrBoxFileNotFound)
+	}
+
+	// Writing directly under BoxHomeDir works with CreateParents=false because BoxHomeDir exists.
+	if _, err := box.Files().Write(ctx, ports.FileWriteRequest{
+		Path:          "root.txt",
+		Data:          []byte("ok"),
+		CreateParents: false,
+	}); err != nil {
+		t.Fatalf("Write(root.txt, CreateParents=false) err = %v", err)
+	}
+
+	// CreateParents=true creates missing parent directories, after which CreateParents=false succeeds.
+	if _, err := box.Files().Write(ctx, ports.FileWriteRequest{
+		Path:          "dir/sub/first.txt",
+		Data:          []byte("first"),
+		CreateParents: true,
+	}); err != nil {
+		t.Fatalf("Write(CreateParents=true) err = %v", err)
+	}
+	if _, err := box.Files().Write(ctx, ports.FileWriteRequest{
+		Path:          "dir/sub/second.txt",
+		Data:          []byte("second"),
+		CreateParents: false,
+	}); err != nil {
+		t.Fatalf("Write(existing parent, CreateParents=false) err = %v", err)
+	}
+
+	// Writing a file over an existing directory path must fail with ErrBoxIsDir.
+	if _, err := box.Files().Write(ctx, ports.FileWriteRequest{
+		Path:          "dir/sub",
+		Data:          []byte("overwrite dir"),
+		CreateParents: true,
+	}); !errors.Is(err, ports.ErrBoxIsDir) {
+		t.Fatalf("Write over existing dir err = %v, want %v", err, ports.ErrBoxIsDir)
+	}
+
+	// Traversing through an existing regular file as an ancestor directory must fail with ErrBoxNotDir.
+	if _, err := box.Files().Write(ctx, ports.FileWriteRequest{
+		Path:          "root.txt/child.txt",
+		Data:          []byte("under file"),
+		CreateParents: true,
+	}); !errors.Is(err, ports.ErrBoxNotDir) {
+		t.Fatalf("Write traversing regular file err = %v, want %v", err, ports.ErrBoxNotDir)
+	}
+	if _, err := box.Files().Write(ctx, ports.FileWriteRequest{
+		Path:          "dir/sub/first.txt/nested/leaf.txt",
+		Data:          []byte("deep under file"),
+		CreateParents: true,
+	}); !errors.Is(err, ports.ErrBoxNotDir) {
+		t.Fatalf("Write traversing nested regular file err = %v, want %v", err, ports.ErrBoxNotDir)
+	}
+}
+
+func TestFakeBox_ListIncludesSymlinksAndAgreesWithDelete(t *testing.T) {
+	ctx := context.Background()
+	box := fake.NewBox()
+
+	if _, err := box.Files().Write(ctx, ports.FileWriteRequest{
+		Path:          "targets/real.txt",
+		Data:          []byte("real"),
+		CreateParents: true,
+	}); err != nil {
+		t.Fatalf("Write(targets/real.txt) err = %v", err)
+	}
+	if err := box.AddSymlink("links/direct-link", "/home/hugo/targets/real.txt"); err != nil {
+		t.Fatalf("AddSymlink(direct-link) err = %v", err)
+	}
+	if err := box.AddSymlink("links/nested/deep-link", "/home/hugo/targets/real.txt"); err != nil {
+		t.Fatalf("AddSymlink(deep-link) err = %v", err)
+	}
+
+	// Non-recursive List includes direct child symlink and nested directory, omitting nested/deep-link.
+	ls, err := box.Files().List(ctx, ports.FileListRequest{Path: "links", Recursive: false})
+	if err != nil {
+		t.Fatalf("List(links, recursive=false) err = %v", err)
+	}
+	var gotPaths []string
+	for _, e := range ls.Entries {
+		gotPaths = append(gotPaths, e.Path)
+	}
+	wantNonRec := "/home/hugo/links/direct-link,/home/hugo/links/nested"
+	if strings.Join(gotPaths, ",") != wantNonRec {
+		t.Fatalf("List(links, recursive=false) = %v, want [%s]", gotPaths, wantNonRec)
+	}
+
+	// Recursive List includes deep-link as well.
+	recLs, err := box.Files().List(ctx, ports.FileListRequest{Path: "links", Recursive: true})
+	if err != nil {
+		t.Fatalf("List(links, recursive=true) err = %v", err)
+	}
+	var gotRecPaths []string
+	for _, e := range recLs.Entries {
+		gotRecPaths = append(gotRecPaths, e.Path)
+	}
+	wantRec := "/home/hugo/links/direct-link,/home/hugo/links/nested,/home/hugo/links/nested/deep-link"
+	if strings.Join(gotRecPaths, ",") != wantRec {
+		t.Fatalf("List(links, recursive=true) = %v, want [%s]", gotRecPaths, wantRec)
+	}
+
+	// Directory containing only a symlink appears non-empty in List and fails non-recursive Delete.
+	nestedLs, err := box.Files().List(ctx, ports.FileListRequest{Path: "links/nested", Recursive: false})
+	if err != nil || len(nestedLs.Entries) != 1 || nestedLs.Entries[0].Name != "deep-link" {
+		t.Fatalf("List(links/nested) = (%+v, %v), want [deep-link]", nestedLs, err)
+	}
+	if _, err := box.Files().Delete(ctx, ports.FileDeleteRequest{Path: "links/nested", Recursive: false}); !errors.Is(err, ports.ErrBoxDirNotEmpty) {
+		t.Fatalf("non-recursive Delete(links/nested) err = %v, want %v", err, ports.ErrBoxDirNotEmpty)
+	}
+	if _, err := box.Files().Delete(ctx, ports.FileDeleteRequest{Path: "links/nested/deep-link"}); err != nil {
+		t.Fatalf("Delete(deep-link) err = %v", err)
+	}
+	if emptyLs, err := box.Files().List(ctx, ports.FileListRequest{Path: "links/nested", Recursive: false}); err != nil || len(emptyLs.Entries) != 0 {
+		t.Fatalf("List(links/nested) after symlink delete = (%+v, %v), want empty", emptyLs, err)
+	}
+	if del, err := box.Files().Delete(ctx, ports.FileDeleteRequest{Path: "links/nested", Recursive: false}); err != nil || !del.Deleted {
+		t.Fatalf("non-recursive Delete(links/nested) after removing symlink = (%+v, %v), want Deleted=true", del, err)
 	}
 }
