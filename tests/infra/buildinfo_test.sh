@@ -3,6 +3,15 @@
 # tooling/buildinfo.mjs, make/version/version.mk).
 set -euo pipefail
 
+# Clear git hook local env vars (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, etc.)
+# so temp git fixtures never inherit or mutate the caller's repository under hooks.
+while IFS= read -r _git_var; do
+  [ -n "$_git_var" ] && unset "$_git_var"
+done < <(git rev-parse --local-env-vars 2>/dev/null || printf '%s\n' \
+  GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR)
+unset _git_var
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SH_SCRIPT="$REPO_ROOT/scripts/buildinfo.sh"
 JS_SCRIPT="$REPO_ROOT/tooling/buildinfo.mjs"
@@ -52,6 +61,10 @@ run_clean_env() {
     -u BUILD_DATE \
     -u GIT_DIR \
     -u GIT_WORK_TREE \
+    -u GIT_INDEX_FILE \
+    -u GIT_OBJECT_DIRECTORY \
+    -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+    -u GIT_COMMON_DIR \
     "$@"
 }
 
@@ -449,10 +462,10 @@ test_make_version_targets_and_version_file() {
     return 1
   }
 
-  # Verify V8.10 CI GitHub Actions output transformation.
+  # Verify V8.10 CI GitHub Actions output transformation (POSIX-portable awk).
   local gh_out="$TMP_ROOT/gh-out.txt"
   local want_gh="$TMP_ROOT/want-gh.txt"
-  sed -E 's/^([A-Z_]+)=/\L\1=/' "$mk_env" >"$gh_out"
+  awk -F= '{ key = tolower($1); sub(/^[^=]*=/, ""); print key "=" $0 }' "$mk_env" >"$gh_out"
   cat >"$want_gh" <<EOF
 version=0.1.0.184.9d6463c87
 base_version=0.1.0
@@ -461,21 +474,23 @@ commit_hash=$sha
 build_date=$FIXED_DATE
 EOF
   cmp -s "$want_gh" "$gh_out" || {
-    fail "make buildinfo-env CI output transform mismatch"
     diff -u "$want_gh" "$gh_out" >&2 || true
+    fail "make buildinfo-env CI output transform mismatch"
     return 1
   }
 
-  # Verify BUILDINFO Make variable expands to --ldflags.
+  # Verify BUILDINFO Make variable expands to --ldflags (portable across GNU Make 3.81+).
   local mk_ld="$TMP_ROOT/mk-ld.out"
   local sh_ld="$TMP_ROOT/sh-ld.out"
+  local probe_mk="$TMP_ROOT/print-buildinfo.mk"
+  printf 'print-buildinfo:\n\t@printf "%%s" "$(BUILDINFO)"\n' >"$probe_mk"
   run_clean_env BUILD_NUMBER=184 COMMIT_HASH="$sha" BUILD_DATE="$FIXED_DATE" \
-    make -C "$REPO_ROOT" --no-print-directory --eval 'print-buildinfo:; @printf "%s" "$(BUILDINFO)"' print-buildinfo >"$mk_ld"
+    make -C "$REPO_ROOT" --no-print-directory -f Makefile -f "$probe_mk" print-buildinfo >"$mk_ld"
   run_clean_env BUILD_NUMBER=184 COMMIT_HASH="$sha" BUILD_DATE="$FIXED_DATE" \
     "$SH_SCRIPT" --ldflags >"$sh_ld"
   cmp -s "$sh_ld" "$mk_ld" || {
-    fail "Make BUILDINFO variable differs from scripts/buildinfo.sh --ldflags"
     diff -u "$sh_ld" "$mk_ld" >&2 || true
+    fail "Make BUILDINFO variable differs from scripts/buildinfo.sh --ldflags"
     return 1
   }
 
@@ -486,10 +501,31 @@ EOF
   (cd "$TMP_ROOT" && run_clean_env BUILD_DATE="$FIXED_DATE" "$SH_SCRIPT" --json >"$real_sh")
   (cd "$TMP_ROOT" && run_clean_env BUILD_DATE="$FIXED_DATE" "$JS_SCRIPT" --json >"$real_js")
   cmp -s "$real_sh" "$real_js" || {
-    fail "real repo checkout parity failed between bash and node"
     diff -u "$real_sh" "$real_js" >&2 || true
+    fail "real repo checkout parity failed between bash and node"
     return 1
   }
+}
+
+# Verify scripts/buildinfo.sh and tooling/buildinfo.mjs ignore inherited git hook
+# env vars (e.g. GIT_DIR, GIT_WORK_TREE) and resolve metadata from BUILDINFO_ROOT.
+test_git_hook_env_isolation() {
+  local repo2="$TMP_ROOT/git-hook-isolation"
+  make_git_fixture "$repo2" 2
+  local head_sha
+  head_sha="$(git -C "$repo2" rev-parse HEAD | tr '[:upper:]' '[:lower:]')"
+  local head_short="${head_sha:0:9}"
+
+  assert_parity_all_modes "git-hook-poisoned-env" \
+    "0.1.0.2.$head_short" "0.1.0" "2" "$head_sha" "$head_short" "$FIXED_DATE" \
+    BUILDINFO_ROOT="$repo2" \
+    BUILD_DATE="$FIXED_DATE" \
+    GIT_DIR="/nonexistent/git-dir" \
+    GIT_WORK_TREE="/nonexistent/work-tree" \
+    GIT_INDEX_FILE="/nonexistent/index" \
+    GIT_OBJECT_DIRECTORY="/nonexistent/objects" \
+    GIT_ALTERNATE_OBJECT_DIRECTORIES="/nonexistent/alt-objects" \
+    GIT_COMMON_DIR="/nonexistent/common-dir"
 }
 
 run_test test_AC1_version_with_build_number_and_commit_hash
@@ -501,6 +537,7 @@ run_test test_uppercase_sha_and_unknown_commit
 run_test test_default_build_date_rfc3339
 run_test test_error_handling
 run_test test_make_version_targets_and_version_file
+run_test test_git_hook_env_isolation
 
 printf '\nSummary: %d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

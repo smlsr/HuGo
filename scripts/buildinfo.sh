@@ -20,7 +20,10 @@ fi
 git_out() {
   [ -e "$root/.git" ] || return 0
   local out
-  if out="$(git -C "$root" "$@" 2>/dev/null)"; then
+  if out="$(
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
+    git -C "$root" "$@" 2>/dev/null
+  )"; then
     printf '%s\n' "$out"
   fi
 }

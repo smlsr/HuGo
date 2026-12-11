@@ -348,7 +348,10 @@ fi
 git_out() {
   [ -e "$root/.git" ] || return 0
   local out
-  if out="$(git -C "$root" "$@" 2>/dev/null)"; then
+  if out="$(
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
+    git -C "$root" "$@" 2>/dev/null
+  )"; then
     printf '%s\n' "$out"
   fi
 }
@@ -417,15 +420,29 @@ import { fileURLToPath } from "node:url";
 
 const MODULE = "github.com/hugo-ai/hugo";
 
+const GIT_LOCAL_ENV_VARS = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_COMMON_DIR",
+];
+
 class UsageError extends Error {}
 
-function gitOut(root, args) {
+function gitOut(root, args, env = process.env) {
   if (!existsSync(resolve(root, ".git"))) {
     return "";
+  }
+  const childEnv = { ...process.env, ...env };
+  for (const key of GIT_LOCAL_ENV_VARS) {
+    delete childEnv[key];
   }
   try {
     return execFileSync("git", ["-C", root, ...args], {
       encoding: "utf8",
+      env: childEnv,
       stdio: ["ignore", "pipe", "ignore"],
     }).trim();
   } catch {
@@ -449,12 +466,12 @@ export function resolveBuildInfo(env = process.env) {
   if (!baseVersion) {
     throw new Error(`VERSION file is empty: ${versionFile}`);
   }
-  const build = env.BUILD_NUMBER || env.GITHUB_RUN_NUMBER || gitOut(root, ["rev-list", "--count", "HEAD"]) || "0";
+  const build = env.BUILD_NUMBER || env.GITHUB_RUN_NUMBER || gitOut(root, ["rev-list", "--count", "HEAD"], env) || "0";
   const commit = (
     env.RELEASE_SHA ||
     env.COMMIT_HASH ||
     env.GITHUB_SHA ||
-    gitOut(root, ["rev-parse", "HEAD"]) ||
+    gitOut(root, ["rev-parse", "HEAD"], env) ||
     "unknown"
   ).toLowerCase();
   const shortHash = commit === "unknown" ? "dev" : commit.slice(0, 9);
