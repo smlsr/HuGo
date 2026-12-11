@@ -100,6 +100,17 @@ func (r Role) UsesPostgres() bool {
 	}
 }
 
+// UsesRedis reports whether r connects to Redis (aligned with
+// scripts/secrets/manifest.yaml REDIS_URL consumers).
+func (r Role) UsesRedis() bool {
+	switch r {
+	case RoleHub, RoleAPI, RoleScheduler, RoleWorker:
+		return true
+	default:
+		return false
+	}
+}
+
 // Config holds resolved runtime configuration for a hugo-cloud process.
 // Secret fields (DatabaseURL, RedisURL) are resolved via ports.Secrets and
 // excluded from JSON serialization so they cannot leak into diagnostics.
@@ -229,21 +240,12 @@ func (d *DatabaseURLLookup) Lookup(key string) (string, bool) {
 	}
 	d.resolved = true
 
-	resolved, fromPlaintextFile, fileVals, err := resolveDatabaseURL(d.ctx, d.lookupEnv, d.envName, d.envFile, d.opts...)
+	resolved, err := resolveDatabaseURL(d.ctx, d.lookupEnv, d.envName, d.envFile, d.opts...)
 	if err != nil {
 		d.err = err
 		d.val = gsmResolutionErrorSentinel
 		d.ok = true
 		return d.val, d.ok
-	}
-	// Preserve migrate.ResolveDSN's POSTGRES_* precedence (caller POSTGRES_* >
-	// host-local envFile POSTGRES_* > envFile plaintext DATABASE_URL) so
-	// config/local.env's in-network Compose DATABASE_URL does not override host
-	// POSTGRES_* settings when caller DATABASE_URL is unset.
-	if fromPlaintextFile && (callerHasPostgresEnv(d.lookupEnv) || fileHasPostgresEnv(fileVals)) {
-		d.val = ""
-		d.ok = false
-		return "", false
 	}
 	if strings.TrimSpace(resolved) == "" {
 		d.val = ""
@@ -263,12 +265,25 @@ func (d *DatabaseURLLookup) Err() error {
 	return d.err
 }
 
-// ResolveDatabaseURL resolves DATABASE_URL using the same plaintext, dotenv
-// (envFileOverride -> HUGO_ENV_FILE -> config/<env>.env), explicit gsm:<id>,
-// and HUGO_SECRET_IDS_JSON rules as LoadConfigWithOptions. Unset environment
-// defaults to "local" (never falling back to GSM unless DATABASE_URL is an
-// explicit gsm:<id> reference). Returns ("", nil) when no DATABASE_URL or
-// mapped GSM secret is configured.
+// ResolveDatabaseURL resolves DATABASE_URL for hugo-cloud CLI commands
+// (migrate, seed) feeding migrate.ResolveDSN. Precedence after an explicit
+// --dsn (handled by ResolveDSN before this lookup runs):
+//
+//  1. caller DATABASE_URL (a gsm:<id> reference is expanded);
+//  2. any non-empty caller POSTGRES_* key: returns "" so ResolveDSN builds the
+//     DSN from POSTGRES_*, never reading dotenv DATABASE_URL or Secret Manager;
+//  3. dotenv DATABASE_URL that is an explicit gsm:<id> reference;
+//  4. dotenv POSTGRES_*: returns "" so ResolveDSN builds the DSN from them
+//     (a plaintext dotenv DATABASE_URL, such as config/local.env's in-network
+//     Compose host, yields to them);
+//  5. plaintext dotenv DATABASE_URL;
+//  6. HUGO_SECRET_IDS_JSON Secret Manager fallback, only when the effective
+//     environment (envOverride, HUGO_ENV, else "local") is not local.
+//
+// The dotenv file is ResolveEnvFile(envFileOverride, envOverride, lookupEnv),
+// the same file hugo-cloud passes to ResolveDSN. A gsm: reference without a
+// GCP project or injected store, or a value that is still a gsm: reference
+// after resolution, is an error.
 func ResolveDatabaseURL(
 	ctx context.Context,
 	lookupEnv func(string) (string, bool),
@@ -276,8 +291,35 @@ func ResolveDatabaseURL(
 	envFileOverride string,
 	opts ...LoadOption,
 ) (string, error) {
-	resolved, _, _, err := resolveDatabaseURL(ctx, lookupEnv, envOverride, envFileOverride, opts...)
-	return resolved, err
+	return resolveDatabaseURL(ctx, lookupEnv, envOverride, envFileOverride, opts...)
+}
+
+// ResolveEnvFile returns the dotenv path hugo-cloud CLI commands read:
+// envFileFlag, then HUGO_ENV_FILE, then config/<envFlag>.env, then
+// config/<HUGO_ENV or "local">.env. The last tier is returned only when the
+// file exists, so containers without a config directory read no dotenv file.
+func ResolveEnvFile(envFileFlag, envFlag string, lookupEnv func(string) (string, bool)) string {
+	if lookupEnv == nil {
+		lookupEnv = os.LookupEnv
+	}
+	if v := strings.TrimSpace(envFileFlag); v != "" {
+		return v
+	}
+	if v, ok := lookupEnv("HUGO_ENV_FILE"); ok && strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v)
+	}
+	if v := strings.TrimSpace(envFlag); v != "" {
+		return filepath.Join("config", strings.ToLower(v)+".env")
+	}
+	env := defaultEnv
+	if v, ok := lookupEnv("HUGO_ENV"); ok && strings.TrimSpace(v) != "" {
+		env = strings.TrimSpace(v)
+	}
+	path := filepath.Join("config", strings.ToLower(env)+".env")
+	if info, err := os.Stat(path); err == nil && !info.IsDir() {
+		return path
+	}
+	return ""
 }
 
 func resolveDatabaseURL(
@@ -286,7 +328,7 @@ func resolveDatabaseURL(
 	envOverride string,
 	envFileOverride string,
 	opts ...LoadOption,
-) (string, bool, map[string]string, error) {
+) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -307,42 +349,34 @@ func resolveDatabaseURL(
 	}
 	envHasExplicitGSM := hasSchemePrefix(rawEnvDB, string(ports.SecretSchemeGSM))
 	if rawEnvDB != "" && !envHasExplicitGSM {
-		return rawEnvDB, false, nil, nil
+		return rawEnvDB, nil
+	}
+	if rawEnvDB == "" && callerHasPostgresEnv(lookupEnv) {
+		return "", nil
 	}
 
+	fileVals := map[string]string{}
 	flagEnv := strings.TrimSpace(envOverride)
-	callerEnv := ""
-	if v, ok := lookupEnv("HUGO_ENV"); ok {
-		callerEnv = strings.TrimSpace(v)
-	}
-	candidateEnv := flagEnv
-	if candidateEnv == "" {
-		candidateEnv = callerEnv
-	}
-
-	explicitEnvFile := strings.TrimSpace(envFileOverride)
-	if explicitEnvFile == "" {
-		if v, ok := lookupEnv("HUGO_ENV_FILE"); ok && strings.TrimSpace(v) != "" {
-			explicitEnvFile = strings.TrimSpace(v)
+	if path := ResolveEnvFile(envFileOverride, flagEnv, lookupEnv); path != "" {
+		vals, err := secretsenv.ParseEnvFile(path)
+		if err != nil {
+			hugoEnvFile, _ := lookupEnv("HUGO_ENV_FILE")
+			explicitFile := strings.TrimSpace(envFileOverride) != "" || strings.TrimSpace(hugoEnvFile) != ""
+			// A missing config/<--env>.env is left for ResolveDSN to report
+			// when it actually needs the file.
+			if explicitFile || !errors.Is(err, os.ErrNotExist) {
+				return "", err
+			}
+		} else {
+			fileVals = vals
 		}
-	}
-
-	fileVals, err := loadDotenvValues(explicitEnvFile, candidateEnv)
-	if err != nil {
-		if !(errors.Is(err, os.ErrNotExist) && callerHasPostgresEnv(lookupEnv)) {
-			return "", false, nil, err
-		}
-		fileVals = map[string]string{}
 	}
 
 	get := func(key string) string {
 		if v, ok := lookupEnv(key); ok && strings.TrimSpace(v) != "" {
 			return strings.TrimSpace(v)
 		}
-		if v := strings.TrimSpace(fileVals[key]); v != "" {
-			return v
-		}
-		return ""
+		return strings.TrimSpace(fileVals[key])
 	}
 
 	effectiveEnv := strings.ToLower(flagEnv)
@@ -352,50 +386,85 @@ func resolveDatabaseURL(
 	if effectiveEnv == "" {
 		effectiveEnv = defaultEnv
 	}
+	isLocal := strings.EqualFold(effectiveEnv, defaultEnv)
 
-	rawFileDB := strings.TrimSpace(fileVals["DATABASE_URL"])
-	fileHasExplicitGSM := rawEnvDB == "" && hasSchemePrefix(rawFileDB, string(ports.SecretSchemeGSM))
-	if rawEnvDB == "" && rawFileDB != "" && !fileHasExplicitGSM {
-		return rawFileDB, true, fileVals, nil
+	rawFileDB := ""
+	if rawEnvDB == "" {
+		rawFileDB = strings.TrimSpace(fileVals["DATABASE_URL"])
+	}
+	explicitGSMRef := envHasExplicitGSM || hasSchemePrefix(rawFileDB, string(ports.SecretSchemeGSM))
+	if !explicitGSMRef {
+		if fileHasPostgresEnv(fileVals) {
+			return "", nil
+		}
+		if rawFileDB != "" {
+			return rawFileDB, nil
+		}
 	}
 
-	explicitGSMRef := envHasExplicitGSM || fileHasExplicitGSM
 	gcpProject := get("HUGO_SECRET_PROJECT")
 	if gcpProject == "" {
 		gcpProject = get("GOOGLE_CLOUD_PROJECT")
 	}
 	secretIDs := parseSecretIDs(get("HUGO_SECRET_IDS_JSON"))
 
-	if !explicitGSMRef && len(secretIDs) == 0 && lo.secretsStore == nil {
-		return "", false, fileVals, nil
+	if !explicitGSMRef && (isLocal || len(secretIDs) == 0) {
+		return "", nil
 	}
 
-	var secretsStore ports.Secrets
-	var gsmActive bool
-	switch {
-	case lo.secretsStore != nil:
-		secretsStore = lo.secretsStore
-		gsmActive = explicitGSMRef || !strings.EqualFold(effectiveEnv, defaultEnv)
-	case explicitGSMRef:
-		if gcpProject == "" {
-			return "", false, fileVals, errors.New("resolve secret DATABASE_URL from gsm reference: GOOGLE_CLOUD_PROJECT or HUGO_SECRET_PROJECT is required")
-		}
-		secretsStore, gsmActive, err = buildSecretsStore("cloud", gcpProject, secretIDs, lookupEnv, fileVals, lo.gsmBackend)
-		if err != nil {
-			return "", false, fileVals, err
-		}
-	default:
-		if strings.EqualFold(effectiveEnv, defaultEnv) || gcpProject == "" {
-			return "", false, fileVals, nil
-		}
-		secretsStore, gsmActive, err = buildSecretsStore(effectiveEnv, gcpProject, secretIDs, lookupEnv, fileVals, lo.gsmBackend)
-		if err != nil {
-			return "", false, fileVals, err
-		}
+	secretsStore, gsmCapable, err := selectSecretsStore(lo, gcpProject, secretIDs, lookupEnv, fileVals, true)
+	if err != nil {
+		return "", err
+	}
+	if explicitGSMRef && !gsmCapable {
+		return "", errMissingGSMProject("DATABASE_URL")
+	}
+	if !gsmCapable {
+		return "", nil
 	}
 
-	resolved, err := resolveSecretConfigValue(ctx, secretsStore, "DATABASE_URL", secretIDs, gsmActive, databaseURLAliases)
-	return resolved, false, fileVals, err
+	resolved, err := resolveSecretConfigValue(ctx, secretsStore, "DATABASE_URL", secretIDs, !isLocal, databaseURLAliases)
+	if err != nil {
+		return "", err
+	}
+	if err := rejectUnexpandedGSM("DATABASE_URL", resolved); err != nil {
+		return "", err
+	}
+	return resolved, nil
+}
+
+// selectSecretsStore returns the injected store when present, otherwise a
+// Secret Manager router when wantGSM and a GCP project are set, otherwise the
+// env/dotenv store. The bool reports whether gsm: references reach Secret
+// Manager.
+func selectSecretsStore(
+	lo loadOptions,
+	gcpProject string,
+	secretIDs map[string]string,
+	lookupEnv func(string) (string, bool),
+	fileVals map[string]string,
+	wantGSM bool,
+) (ports.Secrets, bool, error) {
+	if lo.secretsStore != nil {
+		return lo.secretsStore, true, nil
+	}
+	if !wantGSM || gcpProject == "" {
+		return buildSecretsStore(defaultEnv, "", nil, lookupEnv, fileVals, nil)
+	}
+	return buildSecretsStore("cloud", gcpProject, secretIDs, lookupEnv, fileVals, lo.gsmBackend)
+}
+
+func errMissingGSMProject(key string) error {
+	return fmt.Errorf("resolve secret %s from gsm reference: GOOGLE_CLOUD_PROJECT or HUGO_SECRET_PROJECT is required", key)
+}
+
+// rejectUnexpandedGSM refuses a value that is still a gsm: reference so a
+// literal "gsm:<id>" never reaches a database or Redis driver.
+func rejectUnexpandedGSM(key, val string) error {
+	if hasSchemePrefix(strings.TrimSpace(val), string(ports.SecretSchemeGSM)) {
+		return fmt.Errorf("resolve secret %s: value is an unresolved gsm reference", key)
+	}
+	return nil
 }
 
 var postgresEnvKeys = []string{
@@ -532,43 +601,69 @@ func LoadConfigWithOptions(
 
 	secretIDs := parseSecretIDs(get("HUGO_SECRET_IDS_JSON", ""))
 
-	var secretsStore ports.Secrets
-	var gsmActive bool
-	if lo.secretsStore != nil {
-		secretsStore = lo.secretsStore
-		gsmActive = true
-	} else {
-		secretsStore, gsmActive, err = buildSecretsStore(envName, gcpProject, secretIDs, lookupEnv, fileVals, lo.gsmBackend)
+	var secretKeys []string
+	if role.UsesPostgres() {
+		secretKeys = append(secretKeys, "DATABASE_URL")
+	}
+	if role.UsesRedis() {
+		secretKeys = append(secretKeys, "REDIS_URL", "REDIS_CA_CERT", "REDIS_CA_PEM")
+	}
+	var explicitGSMKeys []string
+	for _, key := range secretKeys {
+		if hasSchemePrefix(get(key, ""), string(ports.SecretSchemeGSM)) {
+			explicitGSMKeys = append(explicitGSMKeys, key)
+		}
+	}
+
+	isLocal := strings.EqualFold(envName, defaultEnv)
+	secretsStore, gsmCapable, err := selectSecretsStore(lo, gcpProject, secretIDs, lookupEnv, fileVals, len(explicitGSMKeys) > 0 || !isLocal)
+	if err != nil {
+		return Config{}, nil, err
+	}
+	if len(explicitGSMKeys) > 0 && !gsmCapable {
+		return Config{}, nil, errMissingGSMProject(strings.Join(explicitGSMKeys, ", "))
+	}
+	allowGSMFallback := gsmCapable && !isLocal
+
+	resolve := func(key string, ids map[string]string, fallback bool, aliases []string) (string, error) {
+		val, err := resolveSecretConfigValue(ctx, secretsStore, key, ids, fallback, aliases)
+		if err != nil {
+			return "", err
+		}
+		return val, rejectUnexpandedGSM(key, val)
+	}
+
+	var dbURL string
+	if role.UsesPostgres() {
+		dbURL, err = resolve("DATABASE_URL", secretIDs, allowGSMFallback, databaseURLAliases)
 		if err != nil {
 			return Config{}, nil, err
 		}
 	}
 
-	dbURL, err := resolveSecretConfigValue(ctx, secretsStore, "DATABASE_URL", secretIDs, gsmActive && role.UsesPostgres(), databaseURLAliases)
-	if err != nil {
-		return Config{}, nil, err
-	}
-
-	redisURL, err := resolveSecretConfigValue(ctx, secretsStore, "REDIS_URL", secretIDs, gsmActive, redisURLAliases)
-	if err != nil {
-		return Config{}, nil, err
-	}
-	if redisURL == "" {
-		if host := get("REDIS_HOST", ""); host != "" {
-			port := get("REDIS_PORT", "6379")
-			redisURL = "redis://" + net.JoinHostPort(host, port) + "/0"
-		}
-	}
-
-	redisCAFile := get("REDIS_TLS_CA_FILE", "")
-	redisCAPEM, err := resolveSecretConfigValue(ctx, secretsStore, "REDIS_CA_CERT", nil, false, nil)
-	if err != nil {
-		return Config{}, nil, err
-	}
-	if redisCAPEM == "" {
-		redisCAPEM, err = resolveSecretConfigValue(ctx, secretsStore, "REDIS_CA_PEM", secretIDs, gsmActive, redisCACertAliases)
+	var redisURL, redisCAFile, redisCAPEM string
+	if role.UsesRedis() {
+		redisURL, err = resolve("REDIS_URL", secretIDs, allowGSMFallback, redisURLAliases)
 		if err != nil {
 			return Config{}, nil, err
+		}
+		if redisURL == "" {
+			if host := get("REDIS_HOST", ""); host != "" {
+				port := get("REDIS_PORT", "6379")
+				redisURL = "redis://" + net.JoinHostPort(host, port) + "/0"
+			}
+		}
+
+		redisCAFile = get("REDIS_TLS_CA_FILE", "")
+		redisCAPEM, err = resolve("REDIS_CA_CERT", nil, false, nil)
+		if err != nil {
+			return Config{}, nil, err
+		}
+		if redisCAPEM == "" {
+			redisCAPEM, err = resolve("REDIS_CA_PEM", secretIDs, allowGSMFallback, redisCACertAliases)
+			if err != nil {
+				return Config{}, nil, err
+			}
 		}
 	}
 

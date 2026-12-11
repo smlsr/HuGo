@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -353,6 +354,7 @@ func newSeedCommand(stdout, stderr io.Writer, lookupEnv func(string) (string, bo
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if seedRunner != nil {
 				seedEnv, seedEnvFile := extractSeedEnvFlags(args)
+				args = seedArgsWithEnvFile(args, seedEnv, seedEnvFile, lookupEnv)
 				dbLookup := app.NewDatabaseURLLookup(cmd.Context(), lookupEnv, seedEnv, seedEnvFile, rt.loadOpts...)
 				seedCtx := context.WithValue(cmd.Context(), seedRuntimeKey{}, seedRuntime{
 					dbLookup:     dbLookup,
@@ -397,6 +399,21 @@ func newSeedCommand(stdout, stderr io.Writer, lookupEnv func(string) (string, bo
 	}
 
 	return cmd
+}
+
+// seedArgsWithEnvFile prepends --env-file when app.ResolveEnvFile picks a
+// different dotenv file (HUGO_ENV_FILE, a lowercased --env, or an existing
+// config/<HUGO_ENV or local>.env) than internal/seed would, so seed's
+// migrate.ResolveDSN reads the same file as the DATABASE_URL lookup.
+func seedArgsWithEnvFile(args []string, seedEnv, seedEnvFile string, lookupEnv func(string) (string, bool)) []string {
+	if seedEnvFile != "" {
+		return args
+	}
+	path := app.ResolveEnvFile("", seedEnv, lookupEnv)
+	if path == "" || (seedEnv != "" && path == filepath.Join("config", seedEnv+".env")) {
+		return args
+	}
+	return append([]string{"--env-file", path}, args...)
 }
 
 func extractSeedEnvFlags(args []string) (envName, envFile string) {

@@ -1227,3 +1227,266 @@ func TestResolveDatabaseURLSafetyAndDotenv(t *testing.T) {
 		}
 	})
 }
+
+// fakeSecretsStore is an injected ports.Secrets: env: refs read env, gsm: refs
+// read gsm and are recorded.
+type fakeSecretsStore struct {
+	env      map[string]string
+	gsm      map[string]string
+	gsmCalls []string
+}
+
+func (f *fakeSecretsStore) Get(_ context.Context, ref string) (string, error) {
+	parsed, err := ports.ParseSecretRef(ref)
+	if err != nil {
+		return "", err
+	}
+	if parsed.Scheme == ports.SecretSchemeGSM {
+		f.gsmCalls = append(f.gsmCalls, parsed.Key)
+		if v, ok := f.gsm[parsed.Key]; ok {
+			return v, nil
+		}
+		return "", ports.ErrNotFound
+	}
+	if v, ok := f.env[parsed.Key]; ok {
+		return v, nil
+	}
+	return "", ports.ErrNotFound
+}
+
+func (f *fakeSecretsStore) Put(context.Context, string, string) error { return nil }
+
+func TestLoadConfigRoleGuardsAndExplicitGSMRefs(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("AC1_hub_ignores_database_url_gsm_ref_and_plaintext", func(t *testing.T) {
+		backend := &fakeGSMBackend{
+			secrets: map[string]string{"hugo-redis-url": "rediss://:hub@10.20.0.6:6378/0"},
+			denied:  map[string]error{"hub-db": errors.New("permission denied")},
+		}
+		cfg, _, err := LoadConfigWithOptions(ctx, ConfigFlags{Role: "hub"}, mapLookup(map[string]string{
+			"HUGO_ENV":             "dev",
+			"GOOGLE_CLOUD_PROJECT": "demo-proj",
+			"DATABASE_URL":         "gsm:hub-db",
+			"REDIS_URL":            "gsm:hugo-redis-url",
+		}), WithGSMBackend(backend))
+		if err != nil {
+			t.Fatalf("LoadConfigWithOptions(hub): %v", err)
+		}
+		if cfg.DatabaseURL != "" {
+			t.Errorf("hub DatabaseURL must stay empty")
+		}
+		if cfg.RedisURL != "rediss://:hub@10.20.0.6:6378/0" {
+			t.Errorf("hub RedisURL not resolved from gsm ref")
+		}
+		for _, id := range backend.calls {
+			if id == "hub-db" {
+				t.Errorf("hub must never query Secret Manager for DATABASE_URL, calls=%v", backend.calls)
+			}
+		}
+
+		cfg, _, err = LoadConfigWithOptions(ctx, ConfigFlags{Role: "hub"}, mapLookup(map[string]string{
+			"DATABASE_URL": "postgres://u:p@db:5432/hugo",
+		}))
+		if err != nil || cfg.DatabaseURL != "" {
+			t.Errorf("hub with plaintext DATABASE_URL: err=%v DatabaseURL set=%v, want empty", err, cfg.DatabaseURL != "")
+		}
+	})
+
+	t.Run("AC1_hub_gsm_database_url_without_project_is_not_an_error", func(t *testing.T) {
+		if _, _, err := LoadConfigWithOptions(ctx, ConfigFlags{Role: "hub"}, mapLookup(map[string]string{
+			"DATABASE_URL": "gsm:DATABASE_URL",
+		})); err != nil {
+			t.Errorf("hub never reads DATABASE_URL, got err=%v", err)
+		}
+	})
+
+	t.Run("AC2_gsm_ref_without_project_fails_loudly", func(t *testing.T) {
+		for _, tc := range []struct {
+			role, key string
+		}{
+			{"api", "DATABASE_URL"},
+			{"worker", "DATABASE_URL"},
+			{"hub", "REDIS_URL"},
+			{"api", "REDIS_CA_PEM"},
+		} {
+			for _, env := range []string{"local", "dev"} {
+				_, _, err := LoadConfigWithOptions(ctx, ConfigFlags{Role: tc.role, EnvName: env}, mapLookup(map[string]string{
+					tc.key: "gsm:" + tc.key,
+				}))
+				if err == nil || !strings.Contains(err.Error(), "GOOGLE_CLOUD_PROJECT") || !strings.Contains(err.Error(), tc.key) {
+					t.Errorf("%s/%s/%s: err=%v, want a GOOGLE_CLOUD_PROJECT error naming %s", tc.role, env, tc.key, err, tc.key)
+				}
+			}
+		}
+	})
+
+	t.Run("AC2_gsm_ref_in_dotenv_without_project_fails_loudly", func(t *testing.T) {
+		envFile := filepath.Join(t.TempDir(), "local.env")
+		if err := os.WriteFile(envFile, []byte("DATABASE_URL=gsm:DATABASE_URL\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := LoadConfigWithOptions(ctx, ConfigFlags{Role: "api", EnvFile: envFile}, mapLookup(nil))
+		if err == nil || !strings.Contains(err.Error(), "GOOGLE_CLOUD_PROJECT") {
+			t.Errorf("err=%v, want a GOOGLE_CLOUD_PROJECT error", err)
+		}
+	})
+
+	t.Run("AC2_explicit_gsm_ref_resolves_under_env_local_with_project", func(t *testing.T) {
+		backend := &fakeGSMBackend{secrets: map[string]string{
+			"local-db":          "postgres://hugo:pw@10.20.0.9:5432/hugo",
+			"hugo-database-url": "postgres://mapped@10.20.0.10/hugo",
+			"hugo-redis-url":    "redis://mapped:6379/0",
+		}}
+		cfg, _, err := LoadConfigWithOptions(ctx, ConfigFlags{Role: "api", EnvName: "local"}, mapLookup(map[string]string{
+			"GOOGLE_CLOUD_PROJECT": "demo-proj",
+			"DATABASE_URL":         "gsm:local-db",
+			"HUGO_SECRET_IDS_JSON": `{"DATABASE_URL":"hugo-database-url","REDIS_URL":"hugo-redis-url"}`,
+		}), WithGSMBackend(backend))
+		if err != nil {
+			t.Fatalf("LoadConfigWithOptions: %v", err)
+		}
+		if cfg.DatabaseURL != "postgres://hugo:pw@10.20.0.9:5432/hugo" {
+			t.Errorf("explicit gsm: DATABASE_URL not resolved under --env local")
+		}
+		if cfg.RedisURL != "" {
+			t.Errorf("--env local must not use the HUGO_SECRET_IDS_JSON fallback for REDIS_URL")
+		}
+		if len(backend.calls) != 1 || backend.calls[0] != "local-db" {
+			t.Errorf("GSM calls = %v, want only local-db", backend.calls)
+		}
+	})
+
+	t.Run("AC2_env_local_with_injected_store_skips_implicit_fallback", func(t *testing.T) {
+		store := &fakeSecretsStore{
+			env: map[string]string{},
+			gsm: map[string]string{"hugo-database-url": "postgres://mapped@10.20.0.11/hugo"},
+		}
+		cfg, _, err := LoadConfigWithOptions(ctx, ConfigFlags{Role: "api", EnvName: "local"}, mapLookup(map[string]string{
+			"HUGO_SECRET_IDS_JSON": `{"DATABASE_URL":"hugo-database-url"}`,
+		}), WithLoadSecretsStore(store))
+		if err != nil {
+			t.Fatalf("LoadConfigWithOptions: %v", err)
+		}
+		if cfg.DatabaseURL != "" || len(store.gsmCalls) != 0 {
+			t.Errorf("--env local + WithLoadSecretsStore: DatabaseURL set=%v gsmCalls=%v, want no fallback", cfg.DatabaseURL != "", store.gsmCalls)
+		}
+
+		store.env["DATABASE_URL"] = "gsm:explicit-db"
+		store.gsm["explicit-db"] = "postgres://explicit@10.20.0.12/hugo"
+		cfg, _, err = LoadConfigWithOptions(ctx, ConfigFlags{Role: "api", EnvName: "local"}, mapLookup(map[string]string{
+			"DATABASE_URL": "gsm:explicit-db",
+		}), WithLoadSecretsStore(store))
+		if err != nil || cfg.DatabaseURL != "postgres://explicit@10.20.0.12/hugo" {
+			t.Errorf("--env local + injected store explicit ref: err=%v resolved=%v", err, cfg.DatabaseURL == "postgres://explicit@10.20.0.12/hugo")
+		}
+
+		cfg, _, err = LoadConfigWithOptions(ctx, ConfigFlags{Role: "api", EnvName: "dev"}, mapLookup(map[string]string{
+			"HUGO_SECRET_IDS_JSON": `{"DATABASE_URL":"hugo-database-url"}`,
+		}), WithLoadSecretsStore(&fakeSecretsStore{gsm: map[string]string{"hugo-database-url": "postgres://mapped@10.20.0.11/hugo"}}))
+		if err != nil || cfg.DatabaseURL != "postgres://mapped@10.20.0.11/hugo" {
+			t.Errorf("--env dev + injected store must keep the fallback: err=%v", err)
+		}
+	})
+
+	t.Run("AC2_unexpanded_gsm_value_is_rejected", func(t *testing.T) {
+		store := &fakeSecretsStore{
+			env: map[string]string{"REDIS_URL": "gsm:outer"},
+			gsm: map[string]string{"outer": "gsm:inner"},
+		}
+		_, _, err := LoadConfigWithOptions(ctx, ConfigFlags{Role: "hub", EnvName: "dev"}, mapLookup(map[string]string{
+			"REDIS_URL": "gsm:outer",
+		}), WithLoadSecretsStore(store))
+		if err == nil || !strings.Contains(err.Error(), "REDIS_URL") || strings.Contains(err.Error(), "inner") {
+			t.Errorf("err=%v, want an unresolved-reference error naming REDIS_URL without the value", err)
+		}
+	})
+}
+
+func TestResolveDatabaseURLPrecedenceTiers(t *testing.T) {
+	ctx := context.Background()
+	writeEnv := func(t *testing.T, contents string) string {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "x.env")
+		if err := os.WriteFile(p, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	cloud := func(extra map[string]string) func(string) (string, bool) {
+		m := map[string]string{
+			"HUGO_ENV":             "dev",
+			"GOOGLE_CLOUD_PROJECT": "demo-proj",
+			"HUGO_SECRET_IDS_JSON": `{"DATABASE_URL":"hugo-database-url"}`,
+		}
+		for k, v := range extra {
+			m[k] = v
+		}
+		return mapLookup(m)
+	}
+	newBackend := func() *fakeGSMBackend {
+		return &fakeGSMBackend{secrets: map[string]string{
+			"hugo-database-url": "postgres://mapped@10.0.0.3/hugo",
+			"dotenv-db":         "postgres://dotenv@10.0.0.2/hugo",
+		}}
+	}
+
+	t.Run("AC3b_caller_postgres_beats_dotenv_gsm_and_secret_ids", func(t *testing.T) {
+		backend := newBackend()
+		got, err := ResolveDatabaseURL(ctx, cloud(map[string]string{"POSTGRES_HOST": "10.9.8.7"}), "", writeEnv(t, "DATABASE_URL=gsm:dotenv-db\n"), WithGSMBackend(backend))
+		if err != nil || got != "" || len(backend.calls) != 0 {
+			t.Errorf("got=%q err=%v calls=%v, want empty with no GSM call", got, err, backend.calls)
+		}
+	})
+
+	t.Run("AC3b_dotenv_gsm_ref_beats_dotenv_postgres", func(t *testing.T) {
+		backend := newBackend()
+		got, err := ResolveDatabaseURL(ctx, cloud(nil), "", writeEnv(t, "POSTGRES_HOST=10.1.1.1\nDATABASE_URL=gsm:dotenv-db\n"), WithGSMBackend(backend))
+		if err != nil || got != "postgres://dotenv@10.0.0.2/hugo" {
+			t.Errorf("got=%q err=%v, want the dotenv gsm: reference expanded", got, err)
+		}
+	})
+
+	t.Run("AC3b_dotenv_postgres_beats_plaintext_dotenv_database_url_and_gsm_fallback", func(t *testing.T) {
+		backend := newBackend()
+		got, err := ResolveDatabaseURL(ctx, cloud(nil), "", writeEnv(t, "POSTGRES_HOST=10.1.1.1\nDATABASE_URL=postgres://u@postgres/hugo\n"), WithGSMBackend(backend))
+		if err != nil || got != "" || len(backend.calls) != 0 {
+			t.Errorf("got=%q err=%v calls=%v, want empty with no GSM call", got, err, backend.calls)
+		}
+	})
+
+	t.Run("AC3b_plaintext_dotenv_database_url_beats_gsm_fallback", func(t *testing.T) {
+		backend := newBackend()
+		got, err := ResolveDatabaseURL(ctx, cloud(nil), "", writeEnv(t, "DATABASE_URL=postgres://u@file/hugo\n"), WithGSMBackend(backend))
+		if err != nil || got != "postgres://u@file/hugo" || len(backend.calls) != 0 {
+			t.Errorf("got=%q err=%v calls=%v", got, err, backend.calls)
+		}
+	})
+
+	t.Run("AC3b_gsm_fallback_only_outside_local", func(t *testing.T) {
+		backend := newBackend()
+		got, err := ResolveDatabaseURL(ctx, cloud(nil), "", "", WithGSMBackend(backend))
+		if err != nil || got != "postgres://mapped@10.0.0.3/hugo" {
+			t.Errorf("dev fallback got=%q err=%v", got, err)
+		}
+		got, err = ResolveDatabaseURL(ctx, cloud(nil), "LOCAL", "", WithLoadSecretsStore(&fakeSecretsStore{gsm: backend.secrets}))
+		if err != nil || got != "" {
+			t.Errorf("--env LOCAL with injected store got=%q err=%v, want empty", got, err)
+		}
+	})
+
+	t.Run("AC2_gsm_database_url_without_project_fails_loudly", func(t *testing.T) {
+		_, err := ResolveDatabaseURL(ctx, mapLookup(map[string]string{"DATABASE_URL": "gsm:DATABASE_URL"}), "", "")
+		if err == nil || !strings.Contains(err.Error(), "GOOGLE_CLOUD_PROJECT") {
+			t.Errorf("err=%v, want a GOOGLE_CLOUD_PROJECT error", err)
+		}
+	})
+
+	t.Run("AC2_unexpanded_gsm_result_is_rejected", func(t *testing.T) {
+		store := &fakeSecretsStore{env: map[string]string{"DATABASE_URL": "gsm:outer"}, gsm: map[string]string{"outer": "gsm:inner"}}
+		_, err := ResolveDatabaseURL(ctx, mapLookup(map[string]string{"DATABASE_URL": "gsm:outer"}), "", "", WithLoadSecretsStore(store))
+		if err == nil || !strings.Contains(err.Error(), "unresolved gsm reference") {
+			t.Errorf("err=%v, want an unresolved-reference error", err)
+		}
+	})
+}

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -88,12 +87,7 @@ func execMigrateWithOpts(
 		return 2, err
 	}
 
-	envFile := resolveEnvFile(opts.envFile, opts.envName)
-	dbLookup := app.NewDatabaseURLLookup(ctx, lookupEnv, opts.envName, opts.envFile, loadOpts...)
-	dsn, err := migrate.ResolveDSN(opts.dsn, envFile, dialect, dbLookup.Lookup)
-	if gsmErr := dbLookup.Err(); gsmErr != nil {
-		return 1, gsmErr
-	}
+	dsn, err := resolveMigrateDSN(ctx, opts, dialect, lookupEnv, loadOpts...)
 	if err != nil {
 		return 1, err
 	}
@@ -179,14 +173,28 @@ func execMigrateWithOpts(
 	}
 }
 
-func resolveEnvFile(flagEnvFile, flagEnvName string) string {
-	if v := strings.TrimSpace(flagEnvFile); v != "" {
-		return v
+func resolveEnvFile(flagEnvFile, flagEnvName string, lookupEnv func(string) (string, bool)) string {
+	return app.ResolveEnvFile(flagEnvFile, flagEnvName, lookupEnv)
+}
+
+// resolveMigrateDSN applies the hugo-cloud DSN precedence: --dsn, caller
+// DATABASE_URL, caller POSTGRES_*, dotenv gsm: DATABASE_URL, dotenv
+// POSTGRES_*, plaintext dotenv DATABASE_URL, then the non-local Secret Manager
+// fallback (app.ResolveDatabaseURL), reading the same dotenv file for both.
+func resolveMigrateDSN(
+	ctx context.Context,
+	opts migrateOptions,
+	dialect migrate.Dialect,
+	lookupEnv func(string) (string, bool),
+	loadOpts ...app.LoadOption,
+) (string, error) {
+	envFile := resolveEnvFile(opts.envFile, opts.envName, lookupEnv)
+	dbLookup := app.NewDatabaseURLLookup(ctx, lookupEnv, opts.envName, opts.envFile, loadOpts...)
+	dsn, err := migrate.ResolveDSN(opts.dsn, envFile, dialect, dbLookup.Lookup)
+	if gsmErr := dbLookup.Err(); gsmErr != nil {
+		return "", gsmErr
 	}
-	if v := strings.TrimSpace(flagEnvName); v != "" {
-		return filepath.Join("config", v+".env")
-	}
-	return ""
+	return dsn, err
 }
 
 func parseMigrateArgs(args []string) (string, migrateOptions, bool, error) {
@@ -271,5 +279,6 @@ func printMigrateUsage(w io.Writer) {
 	fmt.Fprintln(w, "  status   Report applied and pending migrations (refuses newer schema with exit 1)")
 	fmt.Fprintln(w, "  check    Verify database schema is not newer than this build without mutating")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "DSN precedence: --dsn > DATABASE_URL > caller POSTGRES_* env > --env-file/--env config/<env>.env > local defaults")
+	fmt.Fprintln(w, "DSN precedence: --dsn > DATABASE_URL > caller POSTGRES_* env > dotenv gsm: DATABASE_URL > dotenv POSTGRES_* > dotenv DATABASE_URL > Secret Manager (non-local env)")
+	fmt.Fprintln(w, "Dotenv file: --env-file > HUGO_ENV_FILE > config/<--env>.env > config/<HUGO_ENV or local>.env (if present)")
 }

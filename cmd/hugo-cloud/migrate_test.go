@@ -98,11 +98,37 @@ func TestParseMigrateEnvFlags(t *testing.T) {
 	if subcmd != "up" || opts.envFile != "config/local.env" || opts.envName != "local" {
 		t.Errorf("parsed = (%q, %+v), want up with env-file and env", subcmd, opts)
 	}
-	if got := resolveEnvFile(opts.envFile, opts.envName); got != "config/local.env" {
+	if got := resolveEnvFile(opts.envFile, opts.envName, mapLookup(nil)); got != "config/local.env" {
 		t.Errorf("resolveEnvFile = %q, want config/local.env", got)
 	}
-	if got := resolveEnvFile("", "dev"); got != filepath.Join("config", "dev.env") {
+	if got := resolveEnvFile("", "dev", mapLookup(nil)); got != filepath.Join("config", "dev.env") {
 		t.Errorf("resolveEnvFile('', 'dev') = %q, want config/dev.env", got)
+	}
+	if got := resolveEnvFile("", "LOCAL", mapLookup(nil)); got != filepath.Join("config", "local.env") {
+		t.Errorf("resolveEnvFile('', 'LOCAL') = %q, want config/local.env", got)
+	}
+	if got := resolveEnvFile("", "dev", mapLookup(map[string]string{"HUGO_ENV_FILE": "/tmp/x.env"})); got != "/tmp/x.env" {
+		t.Errorf("resolveEnvFile with HUGO_ENV_FILE = %q, want /tmp/x.env", got)
+	}
+}
+
+func TestResolveEnvFileDefaultsToExistingLocalEnv(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if got := resolveEnvFile("", "", mapLookup(nil)); got != "" {
+		t.Errorf("resolveEnvFile without config/local.env = %q, want empty", got)
+	}
+	if got := resolveEnvFile("", "", mapLookup(map[string]string{"HUGO_ENV": "Dev"})); got != "" {
+		t.Errorf("resolveEnvFile with missing config/dev.env = %q, want empty", got)
+	}
+
+	if err := os.MkdirAll("config", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join("config", "local.env"), []byte("POSTGRES_PORT=5433\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveEnvFile("", "", mapLookup(nil)); got != filepath.Join("config", "local.env") {
+		t.Errorf("resolveEnvFile with zero flags = %q, want config/local.env", got)
 	}
 }
 

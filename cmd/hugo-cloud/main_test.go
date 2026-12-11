@@ -824,7 +824,7 @@ func TestMigrateAndSeedGSMResolution(t *testing.T) {
 		}
 	})
 
-	t.Run("migrate_gsm_error_fails_loudly_without_postgres_fallback", func(t *testing.T) {
+	t.Run("migrate_gsm_error_fails_loudly_without_default_dsn_fallback", func(t *testing.T) {
 		backend := &fakeCLIGSMBackend{secrets: map[string]string{}}
 		var stdout, stderr bytes.Buffer
 		code := runCLIWithOpts(
@@ -835,7 +835,6 @@ func TestMigrateAndSeedGSMResolution(t *testing.T) {
 				"HUGO_ENV":             "dev",
 				"GOOGLE_CLOUD_PROJECT": "demo-proj",
 				"HUGO_SECRET_IDS_JSON": `{"DATABASE_URL":"missing-db-secret"}`,
-				"POSTGRES_HOST":        "127.0.0.1",
 			}),
 			cliRuntimeOpts{
 				loadOpts: []app.LoadOption{app.WithGSMBackend(backend)},
@@ -995,7 +994,6 @@ func TestMigrateAndSeedGSMResolution(t *testing.T) {
 				"HUGO_ENV":             "dev",
 				"GOOGLE_CLOUD_PROJECT": "demo-proj",
 				"HUGO_SECRET_IDS_JSON": `{"DATABASE_URL":"missing-seed-secret"}`,
-				"POSTGRES_HOST":        "127.0.0.1",
 			}),
 			cliRuntimeOpts{
 				loadOpts: []app.LoadOption{app.WithGSMBackend(backend)},
@@ -1236,4 +1234,168 @@ func TestMigrateAndSeedGSMResolution(t *testing.T) {
 			t.Errorf("extractSeedEnvFlags = (%q, %q), want (local, config/local.env)", envName, envFile)
 		}
 	})
+}
+
+func writeDotenv(t *testing.T, path, contents string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// localEnvWithComposeDatabaseURL mirrors config/local.env.example: an
+// in-network Compose DATABASE_URL next to host POSTGRES_* keys. Port 1 keeps
+// any accidental connect attempt fast and refused.
+const localEnvWithComposeDatabaseURL = "POSTGRES_USER=hugo\nPOSTGRES_PASSWORD=hugo\nPOSTGRES_DB=hugo\nPOSTGRES_PORT=1\n" +
+	"DATABASE_URL=postgres://hugo:hugo@postgres:5432/hugo?sslmode=disable\n"
+
+func TestMigrateAndSeedDSNPrecedence(t *testing.T) {
+	ctx := context.Background()
+	cloudShell := map[string]string{
+		"GOOGLE_CLOUD_PROJECT": "demo-proj",
+		"HUGO_SECRET_IDS_JSON": `{"DATABASE_URL":"hugo-database-url"}`,
+	}
+
+	t.Run("AC3a_migrate_status_zero_flags_reads_config_local_env_postgres", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		writeDotenv(t, filepath.Join("config", "local.env"), localEnvWithComposeDatabaseURL)
+		backend := &fakeCLIGSMBackend{secrets: map[string]string{"hugo-database-url": "postgres://gsm@10.0.0.1/hugo"}}
+		loadOpts := []app.LoadOption{app.WithGSMBackend(backend)}
+
+		_, opts, _, err := parseMigrateArgs([]string{"status"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dsn, err := resolveMigrateDSN(ctx, opts, migrate.DialectPostgres, mapLookup(cloudShell), loadOpts...)
+		if err != nil {
+			t.Fatalf("resolveMigrateDSN: %v", err)
+		}
+		if !strings.Contains(dsn, "@127.0.0.1:1/hugo") {
+			t.Errorf("zero-flag DSN host = %q, want config/local.env POSTGRES_* on 127.0.0.1:1", migrate.RedactDSN(dsn))
+		}
+
+		var stdout, stderr bytes.Buffer
+		code := runCLIWithOpts(ctx, []string{"migrate", "status"}, &stdout, &stderr, mapLookup(cloudShell), cliRuntimeOpts{loadOpts: loadOpts})
+		if code != 1 || !strings.Contains(stderr.String(), "127.0.0.1:1/hugo") {
+			t.Errorf("hugo-cloud migrate status exit=%d stderr=%q, want a refused connect to 127.0.0.1:1", code, stderr.String())
+		}
+		if backend.callCount() != 0 {
+			t.Errorf("GSM call count = %d, want 0 for local dotenv POSTGRES_*", backend.callCount())
+		}
+	})
+
+	t.Run("AC3a_migrate_uppercase_env_local_reads_config_local_env", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		writeDotenv(t, filepath.Join("config", "local.env"), localEnvWithComposeDatabaseURL)
+		_, opts, _, err := parseMigrateArgs([]string{"status", "--env", "LOCAL"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dsn, err := resolveMigrateDSN(ctx, opts, migrate.DialectPostgres, mapLookup(nil))
+		if err != nil {
+			t.Fatalf("resolveMigrateDSN: %v", err)
+		}
+		if !strings.Contains(dsn, "@127.0.0.1:1/hugo") {
+			t.Errorf("--env LOCAL DSN = %q, want config/local.env POSTGRES_*", migrate.RedactDSN(dsn))
+		}
+	})
+
+	t.Run("AC3b_caller_postgres_env_beats_dotenv_gsm_and_secret_ids", func(t *testing.T) {
+		envFile := filepath.Join(t.TempDir(), "dev.env")
+		writeDotenv(t, envFile, "DATABASE_URL=gsm:dotenv-db\n")
+		backend := &fakeCLIGSMBackend{secrets: map[string]string{
+			"dotenv-db":         "postgres://dotenv@10.0.0.2/hugo",
+			"hugo-database-url": "postgres://mapped@10.0.0.3/hugo",
+		}}
+		shell := map[string]string{"HUGO_ENV": "dev", "POSTGRES_HOST": "10.9.8.7"}
+		for k, v := range cloudShell {
+			shell[k] = v
+		}
+		_, opts, _, err := parseMigrateArgs([]string{"status", "--env-file", envFile})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dsn, err := resolveMigrateDSN(ctx, opts, migrate.DialectPostgres, mapLookup(shell), app.WithGSMBackend(backend))
+		if err != nil {
+			t.Fatalf("resolveMigrateDSN: %v", err)
+		}
+		if !strings.Contains(dsn, "@10.9.8.7:5432/") {
+			t.Errorf("DSN = %q, want caller POSTGRES_HOST", migrate.RedactDSN(dsn))
+		}
+		if backend.callCount() != 0 {
+			t.Errorf("GSM call count = %d, want 0 when caller POSTGRES_* is set", backend.callCount())
+		}
+	})
+
+	t.Run("AC3b_caller_database_url_gsm_beats_caller_postgres_env", func(t *testing.T) {
+		const wantDSN = "postgres://hugo:pw@10.0.0.4:5432/hugo"
+		backend := &fakeCLIGSMBackend{secrets: map[string]string{"explicit-db": wantDSN}}
+		shell := map[string]string{"DATABASE_URL": "gsm:explicit-db", "POSTGRES_HOST": "10.9.8.7", "GOOGLE_CLOUD_PROJECT": "demo-proj"}
+		_, opts, _, err := parseMigrateArgs([]string{"status"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dsn, err := resolveMigrateDSN(ctx, opts, migrate.DialectPostgres, mapLookup(shell), app.WithGSMBackend(backend))
+		if err != nil || dsn != wantDSN {
+			t.Errorf("DSN = %q err=%v, want the expanded caller gsm: reference", migrate.RedactDSN(dsn), err)
+		}
+	})
+
+	t.Run("AC2_migrate_gsm_database_url_without_project_fails_loudly", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := runCLIWithOpts(ctx, []string{"migrate", "status"}, &stdout, &stderr,
+			mapLookup(map[string]string{"DATABASE_URL": "gsm:DATABASE_URL"}), cliRuntimeOpts{})
+		if code != 1 || !strings.Contains(stderr.String(), "GOOGLE_CLOUD_PROJECT") {
+			t.Errorf("exit=%d stderr=%q, want a GOOGLE_CLOUD_PROJECT error", code, stderr.String())
+		}
+	})
+
+	t.Run("AC3a_seed_zero_flags_reads_config_local_env_postgres", func(t *testing.T) {
+		manifestsDir := t.TempDir()
+		writeDotenv(t, filepath.Join(manifestsDir, "000-index.yaml"), "version: 1\nmanifests: []\n")
+		t.Chdir(t.TempDir())
+		writeDotenv(t, filepath.Join("config", "local.env"), localEnvWithComposeDatabaseURL)
+		backend := &fakeCLIGSMBackend{secrets: map[string]string{}}
+
+		var gotDSN string
+		var stdout, stderr bytes.Buffer
+		code := runCLIWithOpts(ctx, []string{"seed", "--dir", manifestsDir}, &stdout, &stderr, mapLookup(cloudShell),
+			cliRuntimeOpts{
+				loadOpts: []app.LoadOption{app.WithGSMBackend(backend)},
+				seedStoreFactory: func(_ context.Context, dsn string) (seed.Store, func() error, error) {
+					gotDSN = dsn
+					return fakeSeedStore{}, nil, nil
+				},
+			})
+		if code != 0 {
+			t.Fatalf("seed exit = %d, want 0 (stderr=%s)", code, stderr.String())
+		}
+		if !strings.Contains(gotDSN, "@127.0.0.1:1/hugo") {
+			t.Errorf("seed DSN = %q, want config/local.env POSTGRES_*", migrate.RedactDSN(gotDSN))
+		}
+		if backend.callCount() != 0 {
+			t.Errorf("GSM call count = %d, want 0", backend.callCount())
+		}
+	})
+}
+
+func TestSeedArgsWithEnvFile(t *testing.T) {
+	args := []string{"--reset"}
+	if got := seedArgsWithEnvFile(args, "", "x.env", mapLookup(nil)); len(got) != 1 {
+		t.Errorf("explicit --env-file must not be changed, got %v", got)
+	}
+	if got := seedArgsWithEnvFile(args, "dev", "", mapLookup(nil)); len(got) != 1 {
+		t.Errorf("--env dev already maps to config/dev.env in internal/seed, got %v", got)
+	}
+	got := seedArgsWithEnvFile(args, "LOCAL", "", mapLookup(nil))
+	if len(got) != 3 || got[1] != filepath.Join("config", "local.env") {
+		t.Errorf("--env LOCAL should pass config/local.env, got %v", got)
+	}
+	got = seedArgsWithEnvFile(args, "", "", mapLookup(map[string]string{"HUGO_ENV_FILE": "/tmp/h.env"}))
+	if len(got) != 3 || got[0] != "--env-file" || got[1] != "/tmp/h.env" {
+		t.Errorf("HUGO_ENV_FILE should be passed to seed, got %v", got)
+	}
 }
