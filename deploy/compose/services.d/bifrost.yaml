@@ -1,0 +1,45 @@
+# Local Compose service fragment for hugo-bifrost (INF-COMPOSE-BIFROST, D-005).
+# Relative paths resolve from deploy/compose/services.d/.
+# Admin and inference APIs stay internal-only on hugo_default; Caddy routes only
+# /_shim/bifrost/healthz -> hugo-bifrost:8080/healthz.
+services:
+  hugo-bifrost:
+    image: hugo-bifrost:${HUGO_BUILD_VERSION:-0.1.0.0.dev}
+    build:
+      context: ../../..
+      dockerfile: deploy/docker/bifrost.Dockerfile
+      args:
+        VERSION: ${HUGO_BUILD_VERSION:-0.1.0.0.dev}
+        BASE_VERSION: ${HUGO_BUILD_BASE_VERSION:-0.1.0}
+        BUILD_NUMBER: ${HUGO_BUILD_NUMBER:-0}
+        COMMIT_HASH: ${HUGO_BUILD_COMMIT_HASH:-dev}
+        BUILD_DATE: ${HUGO_BUILD_DATE:-1970-01-01T00:00:00Z}
+    restart: unless-stopped
+    depends_on:
+      hugo-fakes:
+        condition: service_healthy
+    environment:
+      BIFROST_ADMIN_KEY: ${BIFROST_ADMIN_KEY:-}
+      APP_DIR: /app/data
+      APP_HOST: 127.0.0.1
+      APP_PORT: "8081"
+      BIFROST_INTERNAL_HOST: 127.0.0.1
+      BIFROST_INTERNAL_PORT: "8081"
+      LISTEN_ADDR: ":8080"
+      SERVICE_NAME: hugo-bifrost
+      UPSTREAM_URL: http://127.0.0.1:8081
+      UPSTREAM_HEALTH_URL: http://127.0.0.1:8081/health
+    expose:
+      - "8080"
+    volumes:
+      - ../bifrost/config.json:/etc/hugo-bifrost/config.json:ro
+      - bifrost_data:/app/data
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/hugo-bifrost-entrypoint.sh", "--healthcheck"]
+      interval: 2s
+      timeout: 3s
+      retries: 45
+      start_period: 10s
+
+volumes:
+  bifrost_data:

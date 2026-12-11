@@ -12,6 +12,9 @@ up: ## Start the local Compose stack idempotently and wait until all services ar
 	@set -euo pipefail; \
 	bash "$(STACK_PREFLIGHT)" check-docker; \
 	bash "$(STACK_PREFLIGHT)" ensure-env "$(CURDIR)"; \
+	for hook in $(STACK_PRE_UP_HOOKS) ""; do \
+		if [ -n "$$hook" ]; then HUGO_STACK_PHASE=pre-up bash "$$hook"; fi; \
+	done; \
 	port="$${HUGO_HTTPS_PORT:-$$(awk -F= '/^HUGO_HTTPS_PORT=/{print $$2; exit}' "$(STACK_ENV_FILE)")}"; \
 	port="$${port:-$(STACK_HTTPS_PORT)}"; \
 	project="$${COMPOSE_PROJECT_NAME:-$$(awk -F= '/^COMPOSE_PROJECT_NAME=/{print $$2; exit}' "$(STACK_ENV_FILE)")}"; \
@@ -21,7 +24,10 @@ up: ## Start the local Compose stack idempotently and wait until all services ar
 	routes_dir="$$(bash "$(STACK_PREFLIGHT)" routes-dir "$(CURDIR)")"; \
 	HUGO_SERVICES_INDEX="$$services_index" HUGO_ROUTES_DIR="$$routes_dir" \
 		docker compose --env-file "$(STACK_ENV_FILE)" -f "$(STACK_COMPOSE_FILE)" up -d; \
-	bash scripts/stack/wait.sh --project "$$project" --timeout "$(STACK_WAIT_TIMEOUT)"
+	bash scripts/stack/wait.sh --project "$$project" --timeout "$(STACK_WAIT_TIMEOUT)"; \
+	for hook in $(STACK_POST_UP_HOOKS) ""; do \
+		if [ -n "$$hook" ]; then HUGO_STACK_PHASE=post-up bash "$$hook"; fi; \
+	done
 
 down: ## Stop the local Compose stack (pass VOLUMES=1 to also remove volumes)
 	@set -euo pipefail; \

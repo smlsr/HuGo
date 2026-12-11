@@ -1,0 +1,8 @@
+*
+!VERSION
+!go.mod
+!go.sum
+!scripts/buildinfo.sh
+!internal/buildinfo/**
+!cmd/hugo-healthshim/**
+!deploy/compose/bifrost/**
