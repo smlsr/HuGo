@@ -358,6 +358,9 @@ func scrubSingleURL(raw string) string {
 // text after it can be the host. An '@' after it means either the text before
 // it is an unescaped password containing '/', '?' or '#', or the text after it
 // sits in the path, query or fragment; neither side is trusted as the host.
+// Userinfo that starts with a whole host followed by ',', ';', '&', ')', ']'
+// or '}' is not trusted either: that may be a finished URL followed by a
+// neighbouring field whose value holds the '@' (example.com;password=a@b).
 func splitURLAuthority(rest string) (host, tail string, ok bool) {
 	firstDelim := strings.IndexAny(rest, "/?#")
 	if firstDelim < 0 {
@@ -368,6 +371,9 @@ func splitURLAuthority(rest string) (host, tail string, ok bool) {
 	case lastAt < 0:
 		host = rest[:firstDelim]
 	case lastAt < firstDelim:
+		if k := strings.IndexAny(rest[:lastAt], ",;&)]}"); k > 0 && validHostList(rest[:k]) {
+			return "", "", false
+		}
 		host = rest[lastAt+1 : firstDelim]
 	default:
 		return "", "", false
@@ -495,18 +501,19 @@ const (
 	scrubURLTokenBounds = scrubSpace + "\"'`<>"
 )
 
-// scrubURLs scrubs every URL in free text. A URL token runs from "scheme://"
-// to whitespace, '"', '<', '>', '`', a JSON escape ('\\' before '"', '\\',
-// 'n', 'r' or 't', kept outside the token so an escaped \" stays intact), or a
-// closing "'" when the URL was opened by one. A URL inside a double-quoted
-// string never runs past that string's closing quote, wherever in the string
-// it starts (enclosingString). Unless it is the quote closing the URL's own
-// opening quote (same character, same escape depth), a stop before a later
-// '@' in the same word is taken as part of an unescaped password (which may
-// also hold '@', '/', '?' or '#'), so the token runs on past that '@' and
-// the userinfo is redacted whole. ',', ';', ')', ']' and '}' do not stop it:
-// they are legal in userinfo, host lists, paths and queries, so stopping
-// there would show the rest of a password or query value. A "://" inside the
+// scrubURLs scrubs every URL in free text. A URL opened right after a quote
+// is bounded by that quote's container (quotedURLEnd): it ends at the same
+// quote at the same escape depth or shallower, whitespace or a JSON escape,
+// and holds deeper-escaped quotes as ordinary characters. Any other URL
+// token runs from "scheme://" to whitespace, '"', '<', '>', '`' or a JSON
+// escape ('\\' before '"', '\\', 'n', 'r' or 't', kept outside the token so
+// an escaped \" stays intact), and runs past such a stop only when it falls
+// inside an unfinished userinfo before a later '@' (bareURLEnd). A URL
+// inside a double-quoted string never runs past that string's closing
+// quote, wherever in the string it starts (enclosingString). ',', ';', ')',
+// ']' and '}' do not stop it: they are legal in userinfo, host lists, paths
+// and queries, so stopping there would show the rest of a password or query
+// value (see splitURLAuthority for a host followed by one). A "://" inside the
 // token stays part of it. Trailing sentence punctuation and unmatched closing
 // delimiters are peeled off and re-attached. A scheme that starts mid-token
 // (not at the start of the text or after whitespace or an opening delimiter
@@ -551,62 +558,96 @@ func scrubURLs(s string) string {
 }
 
 // urlTokenEnd returns where the URL that starts at start, with its scheme
-// ending at schemeEnd, stops.
+// ending at schemeEnd, stops. s already ends at the closing quote of any
+// double-quoted string enclosing the URL.
 func urlTokenEnd(s string, start, schemeEnd int) int {
-	var opener byte
-	if start > 0 {
-		opener = s[start-1]
+	if open, ok := urlOpenQuote(s, start); ok {
+		return quotedURLEnd(s, schemeEnd, open)
 	}
 	word := s[schemeEnd:]
 	if ws := strings.IndexAny(word, scrubSpace); ws >= 0 {
 		word = word[:ws]
 	}
-	hard := indexURLStop(word, opener)
-	if closesQuotedOpener(s, start, schemeEnd+hard) {
-		return schemeEnd + hard
-	}
-	if hard < len(word) {
-		if at := strings.LastIndexByte(word, '@'); at > hard {
-			hard = at + 1 + indexURLStop(word[at+1:], opener)
-		}
-	}
-	return schemeEnd + hard
+	return schemeEnd + bareURLEnd(word)
 }
 
-// closesQuotedOpener reports whether the URL stop at stop is the quote that
-// closes a URL opened right after a quote: the same quote character at the
-// same escape depth, so a JSON-escaped \" closes a URL opened by \" but not
-// one opened by a bare '"'. The token never runs past it, even to reach a
-// later '@'.
-func closesQuotedOpener(s string, start, stop int) bool {
+// urlOpenQuote returns the quote token (its backslash run included) right
+// before start when the URL was opened by a quote.
+func urlOpenQuote(s string, start int) (quoteToken, bool) {
 	if start == 0 || (s[start-1] != '"' && s[start-1] != '\'') {
-		return false
+		return quoteToken{}, false
 	}
-	openAt := start - 1
-	for openAt > 0 && s[openAt-1] == '\\' {
-		openAt--
+	at := start - 1
+	for at > 0 && s[at-1] == '\\' {
+		at--
 	}
-	open, _ := quoteTokenAt(s, openAt, start)
-	for stop > start && s[stop-1] == '\\' {
-		stop--
-	}
-	tok, ok := quoteTokenAt(s, stop, len(s))
-	return ok && tok.q == open.q && tok.depth == open.depth
+	return quoteTokenAt(s, at, start)
 }
 
-// indexURLStop returns the index of the first URL stop in word, or len(word).
-func indexURLStop(word string, opener byte) int {
+// quotedURLEnd returns where a URL opened by the quote token open ends:
+// whitespace, a JSON \n, \r or \t escape, or the first quote of open's
+// character at open's escape depth or shallower (its own closing quote, or
+// one closing an outer string), before that quote's backslash run so the
+// escape stays outside the token. A deeper quote (a %q-escaped \" inside a
+// "..." URL) and the other quote character are ordinary URL characters, in
+// userinfo, host, path, query and fragment alike, so the URL never stops
+// inside them or runs past its container to reach a later '@'.
+func quotedURLEnd(s string, from int, open quoteToken) int {
+	for i := from; i < len(s); {
+		c := s[i]
+		switch {
+		case strings.IndexByte(scrubSpace, c) >= 0, c == open.q:
+			return i
+		case c != '\\':
+			i++
+			continue
+		}
+		j := skipBackslashes(s, i, len(s))
+		if j < len(s) {
+			switch {
+			case strings.IndexByte("nrt", s[j]) >= 0:
+				return i
+			case s[j] == open.q && quoteDepth(j-i) <= open.depth:
+				return i
+			case s[j] == open.q:
+				j++
+			}
+		}
+		i = j
+	}
+	return len(s)
+}
+
+// bareURLEnd returns where a URL not opened by a quote ends within word, its
+// whitespace-free run: at a hard stop ('"', '<', '>', '`', or a JSON escape:
+// '\\' before '"', '\\', 'n', 'r' or 't'), unless the text before the stop is
+// userinfo-shaped (holds ':' or '@') but not yet a complete authority and an
+// '@' follows. The stop then sits inside an unescaped password, and the URL
+// runs on past the next '@'. After a complete authority (and path) the URL
+// never runs across a stop, so text after a closing '>' or an escaped
+// newline is not taken as userinfo.
+func bareURLEnd(word string) int {
 	for i := 0; i < len(word); i++ {
-		switch c := word[i]; {
-		case strings.IndexByte(scrubURLHardStops, c) >= 0:
-			return i
-		case c == '\'' && opener == '\'':
-			return i
-		case c == '\\' && i+1 < len(word) && strings.IndexByte(`"\nrt`, word[i+1]) >= 0:
+		c := word[i]
+		if strings.IndexByte(scrubURLHardStops, c) < 0 &&
+			(c != '\\' || i+1 == len(word) || strings.IndexByte(`"\nrt`, word[i+1]) < 0) {
+			continue
+		}
+		prefix := word[:i]
+		at := strings.IndexByte(word[i+1:], '@')
+		if at < 0 || completeAuthority(prefix) || !strings.ContainsAny(prefix, ":@") {
 			return i
 		}
+		i += at + 1
 	}
 	return len(word)
+}
+
+// completeAuthority reports whether prefix, the start of a URL after
+// "scheme://", already holds a trusted, non-empty host.
+func completeAuthority(prefix string) bool {
+	host, _, ok := splitURLAuthority(prefix)
+	return ok && host != ""
 }
 
 // peelURLSuffix splits trailing sentence punctuation and closing delimiters
@@ -629,7 +670,7 @@ func peelURLSuffix(token string) (inner, trail string) {
 		case '>':
 			peel = strings.Count(body, ">") > strings.Count(body, "<")
 		case '"', '\'':
-			peel = strings.Count(body, string(c))%2 == 1
+			peel = strings.Count(body, string(c))%2 == 1 && (end < 2 || body[end-2] != '\\')
 		}
 		if !peel {
 			break
