@@ -31,6 +31,9 @@ go.work.sum
 /config/local.env
 /.local/
 
+# Build outputs (make build -> dist/<os>_<arch>/ and dist/build.json)
+dist/
+
 # Per-ticket worker run summary (untracked to avoid merge conflicts across parallel PRs; D-004)
 /RESULT.json
 
