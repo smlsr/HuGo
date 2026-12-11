@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Acceptance tests for INF-GCP-BOOTSTRAP:
-#   - AC1: Idempotent re-run reports every resource as existing and exits 0.
-#   - AC2: Missing resourcemanager.projects.setIamPolicy stops at first grant with permission named.
-#   - AC3: --dry-run prints gcloud commands without calling gcloud; make cloud-init writes backend.hcl.
+#   - AC1: Idempotent re-run reports every resource as existing and exits 0 (including large IAM policies and WIF state/drift).
+#   - AC2: Missing resourcemanager.projects.setIamPolicy stops at first grant with permission named and redacts caller emails on auth refusal.
+#   - AC3: --dry-run prints gcloud commands without calling gcloud; make cloud-init writes backend.hcl safely without polluting global Make variables.
 set -euo pipefail
+
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BOOTSTRAP="${ROOT}/install/gcp/bootstrap.sh"
@@ -78,6 +80,11 @@ case "${1:-}" in
         exit 0
         ;;
       enable)
+        if [ "${FAKE_AUTH_401:-0}" = "1" ]; then
+          printf 'ERROR: (gcloud.services.enable) There was a problem refreshing your current auth tokens for account [%s]: invalid_grant (401 UNAUTHENTICATED)\n' \
+            "$CALLER" >&2
+          exit 1
+        fi
         for arg in "$@"; do
           case "$arg" in
             --project) shift ;;
@@ -94,6 +101,16 @@ case "${1:-}" in
     sub="${2:-}"; shift 2
     case "$sub" in
       describe)
+        if [ "${FAKE_DENY_PROJECTS_DESCRIBE:-0}" = "1" ]; then
+          printf 'ERROR: (gcloud.projects.describe) User [%s] does not have permission to access projects instance [%s] (403 PERMISSION_DENIED)\n' \
+            "$CALLER" "${1:-unknown}" >&2
+          exit 1
+        fi
+        if [ "${FAKE_PROJECTS_DESCRIBE_401:-0}" = "1" ]; then
+          printf 'ERROR: (gcloud.projects.describe) Reauthentication failed for account [%s] (%s): 401 UNAUTHENTICATED\n' \
+            "$CALLER" "$CALLER" >&2
+          exit 1
+        fi
         printf '%s\n' "$PROJ_NUM"
         exit 0
         ;;
@@ -105,6 +122,11 @@ case "${1:-}" in
         if [ "${FAKE_DENY_SET_IAM_POLICY:-0}" = "1" ]; then
           printf 'ERROR: (gcloud.projects.add-iam-policy-binding) User [%s] does not have permission to access projects instance [%s:setIamPolicy] (or it may not exist): Policy update access denied.\n' \
             "$CALLER" "${1:-unknown}" >&2
+          exit 1
+        fi
+        if [ "${FAKE_GENERIC_ERROR_WITH_EMAIL:-0}" = "1" ]; then
+          printf 'ERROR: (gcloud.projects.add-iam-policy-binding) Failed for account [%s] (contact %s): transient backend error\n' \
+            "$CALLER" "$CALLER" >&2
           exit 1
         fi
         member="" role=""
@@ -223,12 +245,42 @@ case "${1:-}" in
             describe)
               prov="${1:-}"
               [ -f "$STATE/providers/$prov" ] || { echo "ERROR: not found" >&2; exit 1; }
-              echo "name: $prov"
+              pstate="$(cat "$STATE/providers/${prov}.state" 2>/dev/null || echo "ACTIVE")"
+              pcond="$(cat "$STATE/providers/${prov}.cond" 2>/dev/null || true)"
+              printf '%s|%s\n' "$pstate" "$pcond"
               exit 0
               ;;
             create-oidc)
-              prov="${1:-}"
+              prov="${1:-}"; shift
+              cond=""
+              while [ $# -gt 0 ]; do
+                case "$1" in
+                  --attribute-condition) cond="$2"; shift 2 ;;
+                  --attribute-condition=*) cond="${1#--attribute-condition=}"; shift ;;
+                  *) shift ;;
+                esac
+              done
               touch "$STATE/providers/$prov"
+              echo "ACTIVE" > "$STATE/providers/${prov}.state"
+              printf '%s\n' "$cond" > "$STATE/providers/${prov}.cond"
+              exit 0
+              ;;
+            undelete)
+              prov="${1:-}"
+              echo "ACTIVE" > "$STATE/providers/${prov}.state"
+              exit 0
+              ;;
+            update-oidc)
+              prov="${1:-}"; shift
+              cond=""
+              while [ $# -gt 0 ]; do
+                case "$1" in
+                  --attribute-condition) cond="$2"; shift 2 ;;
+                  --attribute-condition=*) cond="${1#--attribute-condition=}"; shift ;;
+                  *) shift ;;
+                esac
+              done
+              printf '%s\n' "$cond" > "$STATE/providers/${prov}.cond"
               exit 0
               ;;
           esac
@@ -237,12 +289,18 @@ case "${1:-}" in
             describe)
               pool="${1:-}"
               [ -f "$STATE/wip/$pool" ] || { echo "ERROR: not found" >&2; exit 1; }
-              echo "name: $pool"
+              cat "$STATE/wip/${pool}.state" 2>/dev/null || echo "ACTIVE"
               exit 0
               ;;
             create)
               pool="${1:-}"
               touch "$STATE/wip/$pool"
+              echo "ACTIVE" > "$STATE/wip/${pool}.state"
+              exit 0
+              ;;
+            undelete)
+              pool="${1:-}"
+              echo "ACTIVE" > "$STATE/wip/${pool}.state"
               exit 0
               ;;
           esac
@@ -291,6 +349,13 @@ test_AC1_idempotent_second_run_reports_all_existing() {
   assert_contains "$out1" "granted: impersonation binding roles/iam.serviceAccountTokenCreator -> user:owner@acme.test" "run1 output"
   assert_contains "$out1" "make cloud-init PROJECT=demo-proj REGION=us-central1" "run1 output"
 
+  # Pad project_iam past Linux's 64KB pipe buffer (>128KB) to prove no SIGPIPE under pipefail.
+  local i=0
+  while [ "$i" -lt 2500 ]; do
+    printf 'roles/viewer,user:filler-%04d@example-large-iam-policy.invalid\n' "$i"
+    i=$((i + 1))
+  done >> "$state/project_iam"
+
   # Second run against the exact same state: every resource reported as existing, zero mutations.
   : > "$log"
   local out2
@@ -331,7 +396,7 @@ test_AC1_idempotent_second_run_reports_all_existing() {
   assert_not_contains "$log2" "buckets create" "run2 gcloud log"
   assert_not_contains "$log2" "buckets update" "run2 gcloud log"
 
-  # Also verify WIF + serviceAccount caller idempotency across two runs.
+  # Verify WIF + serviceAccount caller idempotency across two runs.
   local out_wif1 out_wif2
   out_wif1="$(PATH="${fake_bin}:$PATH" FAKE_GCLOUD_STATE="$state" FAKE_GCLOUD_LOG="$log" \
     FAKE_GCLOUD_ACCOUNT="deployer@demo-proj.iam.gserviceaccount.com" \
@@ -350,7 +415,21 @@ test_AC1_idempotent_second_run_reports_all_existing() {
   assert_contains "$out_wif2" "exists: workload identity provider github" "wif run2 output"
   assert_contains "$out_wif2" "exists: workload identity binding roles/iam.workloadIdentityUser" "wif run2 output"
   assert_not_contains "$(cat "$log")" "create" "wif run2 gcloud log"
+  assert_not_contains "$(cat "$log")" "update-oidc" "wif run2 gcloud log"
   assert_not_contains "$(cat "$log")" "add-iam-policy-binding" "wif run2 gcloud log"
+
+  # Verify soft-deleted (DELETED) WIF pool & provider are undeleted and --repo drift updates attributeCondition.
+  echo "DELETED" > "$state/wip/hugo-ci.state"
+  echo "DELETED" > "$state/providers/github.state"
+  : > "$log"
+  local out_wif_drift
+  out_wif_drift="$(PATH="${fake_bin}:$PATH" FAKE_GCLOUD_STATE="$state" FAKE_GCLOUD_LOG="$log" \
+    FAKE_GCLOUD_ACCOUNT="deployer@demo-proj.iam.gserviceaccount.com" \
+    bash "$BOOTSTRAP" --project demo-proj --region us-central1 --repo other-org/other-repo 2>&1)"
+  assert_contains "$out_wif_drift" "undeleted: workload identity pool hugo-ci" "wif drift output"
+  assert_contains "$out_wif_drift" "undeleted: workload identity provider github" "wif drift output"
+  assert_contains "$out_wif_drift" "updated: workload identity provider github" "wif drift output"
+  assert_eq "$(cat "$state/providers/github.cond")" "assertion.repository=='other-org/other-repo'" "updated WIF attributeCondition"
 }
 
 # AC-2: Given the caller lacks `resourcemanager.projects.setIamPolicy`, when it runs,
@@ -389,9 +468,55 @@ test_AC2_stops_at_first_grant_when_missing_setIamPolicy() {
   assert_contains "$log_text" "$first_role" "AC2 gcloud log"
   assert_not_contains "$log_text" "$second_role" "AC2 gcloud log (must stop at first grant)"
   assert_not_contains "$log_text" "buckets create" "AC2 gcloud log (must not continue to bucket)"
+
+  # Verify 401/UNAUTHENTICATED refusal redacts caller email.
+  local out_401="" rc_401=0
+  set +e
+  out_401="$(PATH="${fake_bin}:$PATH" FAKE_GCLOUD_STATE="${work}/state401" FAKE_GCLOUD_LOG="${work}/log401" \
+    FAKE_GCLOUD_ACCOUNT="expired@acme.test" FAKE_AUTH_401=1 \
+    bash -c 'mkdir -p "$FAKE_GCLOUD_STATE"/{apis,sas,buckets,wip,providers} && touch "$FAKE_GCLOUD_STATE"/{project_iam,sa_iam} "$FAKE_GCLOUD_LOG" && bash "$1" --project demo-proj --region us-central1' _ "$BOOTSTRAP" 2>&1)"
+  rc_401=$?
+  set -e
+  if [ "$rc_401" -eq 0 ]; then
+    fail "expected non-zero exit on 401 UNAUTHENTICATED"
+  fi
+  assert_contains "$out_401" "401/UNAUTHENTICATED" "401 error output"
+  assert_not_contains "$out_401" "expired@acme.test" "401 error output must redact email"
+
+  # Verify generic gcloud error redacts account [...] and bare email addresses.
+  local out_gen="" rc_gen=0
+  set +e
+  out_gen="$(PATH="${fake_bin}:$PATH" FAKE_GCLOUD_STATE="$state" FAKE_GCLOUD_LOG="$log" \
+    FAKE_GCLOUD_ACCOUNT="bob.smith@acme.test" FAKE_GENERIC_ERROR_WITH_EMAIL=1 \
+    bash "$BOOTSTRAP" --project demo-proj --region us-central1 2>&1)"
+  rc_gen=$?
+  set -e
+  if [ "$rc_gen" -eq 0 ]; then
+    fail "expected non-zero exit on generic error"
+  fi
+  assert_not_contains "$out_gen" "bob.smith@acme.test" "generic error must redact email"
+  assert_contains "$out_gen" "[redacted" "generic error must show redaction marker"
+
+  # Verify gcloud projects describe refusal during --repo captures stderr and redacts caller email.
+  local work_desc="${work}/desc"
+  make_fake_gcloud "${work_desc}/bin" "${work_desc}/state" "${work_desc}/gcloud.log"
+  local err_desc="" rc_desc=0
+  set +e
+  PATH="${work_desc}/bin:$PATH" FAKE_GCLOUD_STATE="${work_desc}/state" FAKE_GCLOUD_LOG="${work_desc}/gcloud.log" \
+    FAKE_GCLOUD_ACCOUNT="carol@acme.test" FAKE_DENY_PROJECTS_DESCRIBE=1 \
+    bash "$BOOTSTRAP" --project demo-proj --region us-central1 --repo smlsr/HuGo \
+    >"${work_desc}/stdout" 2>"${work_desc}/stderr"
+  rc_desc=$?
+  set -e
+  err_desc="$(cat "${work_desc}/stderr")"
+  if [ "$rc_desc" -eq 0 ]; then
+    fail "expected non-zero exit when gcloud projects describe is denied"
+  fi
+  assert_contains "$err_desc" "resourcemanager.projects.get" "projects describe denial stderr"
+  assert_not_contains "$err_desc" "carol@acme.test" "projects describe denial stderr must redact caller email"
 }
 
-# AC-3: --dry-run prints gcloud commands without calling them; make cloud-init writes backend.hcl.
+# AC-3: --dry-run prints gcloud commands without calling them; make cloud-init writes backend.hcl safely.
 test_AC3_dryrun_prints_gcloud_without_calling_and_cloud_init_writes_backend_hcl() {
   local work="${TMPDIR_BASE}/ac3"
   local trap_bin="${work}/trap-bin"
@@ -438,23 +563,58 @@ EOF
     assert_contains "$out" "--role ${role}" "dry-run role binding"
   done < "$ROLES_FILE"
 
-  # Verify make help lists cloud-init and missing PROJECT fails fast.
+  # Verify make/cloud/init.mk does not pollute global Make variables (ENV, REGION, REPO, DRY_RUN, PROJECT).
+  local probe_mk="${work}/probe.mk"
+  cat > "$probe_mk" <<'EOF'
+.PHONY: probe-origins
+probe-origins:
+	@echo "ENV=$(origin ENV) REGION=$(origin REGION) REPO=$(origin REPO) DRY_RUN=$(origin DRY_RUN) PROJECT=$(origin PROJECT)"
+EOF
+  local origins
+  origins="$(env -u ENV -u REGION -u REPO -u DRY_RUN -u PROJECT -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES \
+    make -C "$ROOT" --no-print-directory -f Makefile -f "$probe_mk" probe-origins)"
+  assert_eq "$origins" "ENV=undefined REGION=undefined REPO=undefined DRY_RUN=undefined PROJECT=undefined" "global Make variable origins"
+
+  # Verify make help lists cloud-init.
   local help_out
-  help_out="$(make -C "$ROOT" --no-print-directory help)"
+  help_out="$(env -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES make -C "$ROOT" --no-print-directory help)"
   assert_contains "$help_out" "cloud-init" "make help output"
 
+  # Verify missing PROJECT fails fast under scrubbed env + trap PATH + isolated TF_ENVS_DIR.
   local missing_rc=0
   set +e
-  make -C "$ROOT" --no-print-directory cloud-init >/dev/null 2>&1
+  env -u PROJECT -u ENV -u REGION -u REPO -u DRY_RUN -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES \
+    PATH="${trap_bin}:$PATH" \
+    make -C "$ROOT" --no-print-directory cloud-init TF_ENVS_DIR="${work}/missing-envs" >/dev/null 2>&1
   missing_rc=$?
   set -e
   if [ "$missing_rc" -eq 0 ]; then
     fail "expected make cloud-init without PROJECT to fail"
   fi
+  if [ -e "$trap_hit" ] || [ -e "${work}/missing-envs" ]; then
+    fail "missing PROJECT must not call gcloud or create TF_ENVS_DIR"
+  fi
+
+  # Verify strict validation rejects unsafe PROJECT / ENV values (no shell injection).
+  local bad_rc=0
+  set +e
+  env -u PROJECT -u ENV -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES \
+    PATH="${trap_bin}:$PATH" \
+    make -C "$ROOT" --no-print-directory cloud-init \
+    PROJECT='bad$(touch /tmp/pwn)' ENV='dev' DRY_RUN=1 TF_ENVS_DIR="${work}/bad-envs" >/dev/null 2>&1
+  bad_rc=$?
+  set -e
+  if [ "$bad_rc" -eq 0 ]; then
+    fail "expected unsafe PROJECT value to be rejected"
+  fi
+  if [ -e "$trap_hit" ]; then
+    fail "unsafe PROJECT must fail validation before calling gcloud"
+  fi
 
   # Verify make cloud-init DRY_RUN=1 does not invoke gcloud and does not write files.
   local mk_dry_out
-  mk_dry_out="$(PATH="${trap_bin}:$PATH" make -C "$ROOT" --no-print-directory cloud-init \
+  mk_dry_out="$(env -u PROJECT -u ENV -u REGION -u REPO -u DRY_RUN -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES \
+    PATH="${trap_bin}:$PATH" make -C "$ROOT" --no-print-directory cloud-init \
     PROJECT=demo-proj REGION=us-central1 ENV=dev DRY_RUN=1 TF_ENVS_DIR="${work}/dry-envs" 2>&1)"
   if [ -e "$trap_hit" ]; then
     fail "gcloud was called during make cloud-init DRY_RUN=1"
@@ -468,7 +628,8 @@ EOF
   local fake_bin="${work}/fake-bin" state="${work}/state" log="${work}/gcloud.log"
   make_fake_gcloud "$fake_bin" "$state" "$log"
 
-  PATH="${fake_bin}:$PATH" FAKE_GCLOUD_STATE="$state" FAKE_GCLOUD_LOG="$log" \
+  env -u PROJECT -u ENV -u REGION -u REPO -u DRY_RUN -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES \
+    PATH="${fake_bin}:$PATH" FAKE_GCLOUD_STATE="$state" FAKE_GCLOUD_LOG="$log" \
     make -C "$ROOT" --no-print-directory cloud-init \
     PROJECT=demo-proj REGION=us-central1 ENV=dev TF_ENVS_DIR="${work}/envs" >/dev/null
 
@@ -487,7 +648,8 @@ EOF
   # Re-run make cloud-init: idempotent, identical backend.hcl.
   local before_sha after_sha
   before_sha="$(sha256sum "$backend_file" | awk '{print $1}')"
-  PATH="${fake_bin}:$PATH" FAKE_GCLOUD_STATE="$state" FAKE_GCLOUD_LOG="$log" \
+  env -u PROJECT -u ENV -u REGION -u REPO -u DRY_RUN -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES \
+    PATH="${fake_bin}:$PATH" FAKE_GCLOUD_STATE="$state" FAKE_GCLOUD_LOG="$log" \
     make -C "$ROOT" --no-print-directory cloud-init \
     PROJECT=demo-proj REGION=us-central1 ENV=dev TF_ENVS_DIR="${work}/envs" >/dev/null
   after_sha="$(sha256sum "$backend_file" | awk '{print $1}')"

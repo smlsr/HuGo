@@ -17,7 +17,7 @@ Every target is idempotent, fails fast with an actionable message, and runs from
 install/gcp/bootstrap.sh --project <PROJECT_ID> --region us-central1 --repo <owner>/<repo>
 ```
 
-It creates service account `hugo-installer`, grants the roles in `install/gcp/roles.txt`, creates the versioned Terraform state bucket `<project>-hugo-tfstate`, lets the caller impersonate the installer (supporting both `user:` and `serviceAccount:` principals), and sets up Workload Identity Federation for the GitHub repo (default `smlsr/HuGo` in `make cloud-init` per D-001). Every step is idempotent: a second run reports every resource as existing (`exists:`) with zero mutations, `--dry-run` prints every `gcloud` command without calling `gcloud`, and a missing `resourcemanager.projects.setIamPolicy` permission stops at the first IAM grant with the permission named. The equivalent raw commands:
+It creates service account `hugo-installer`, grants the roles in `install/gcp/roles.txt`, creates the versioned Terraform state bucket `<project>-hugo-tfstate`, lets the caller impersonate the installer (supporting both `user:` and `serviceAccount:` principals), and sets up Workload Identity Federation for the GitHub repo (default `smlsr/HuGo` in `make cloud-init` per D-001; undeletes soft-deleted WIF pools/providers and reconciles `attributeCondition` on `--repo` drift). Every step is idempotent: a second run reports every resource as existing (`exists:`) with zero mutations, `--dry-run` prints every `gcloud` command without calling `gcloud`, and auth/permission refusals redact caller emails and stop at the first IAM grant naming `resourcemanager.projects.setIamPolicy`. The equivalent raw commands:
 
 ```bash
 P=<PROJECT_ID>; SA=hugo-installer@$P.iam.gserviceaccount.com

@@ -64,7 +64,8 @@ if [ "$DRY" = 0 ] && ! command -v gcloud >/dev/null 2>&1; then
 fi
 
 ERR_FILE="$(mktemp)"
-trap 'rm -f "$ERR_FILE"' EXIT
+OUT_FILE="$(mktemp)"
+trap 'rm -f "$ERR_FILE" "$OUT_FILE"' EXIT
 
 SA="hugo-installer"
 SA_EMAIL="${SA}@${PROJECT}.iam.gserviceaccount.com"
@@ -101,9 +102,42 @@ run() {
   "$@"
 }
 
+is_auth_refused() {
+  grep -qiE \
+    'UNAUTHENTICATED|invalid_grant|reauth|reauthentication|refreshing your current auth tokens|not have valid authentication|token has been expired|credentials were not found|gcloud auth login|(^|[^0-9])401([^0-9]|$)' \
+    <<< "$1"
+}
+
 is_perm_denied() {
-  printf '%s' "$1" | grep -qiE \
-    'PERMISSION_DENIED|setIamPolicy|does not have permission|Policy update access denied|Caller does not have required permission|403|Forbidden'
+  grep -qiE \
+    'PERMISSION_DENIED|setIamPolicy|does not have permission|Policy update access denied|Caller does not have required permission|(^|[^0-9])403([^0-9]|$)|Forbidden' \
+    <<< "$1"
+}
+
+redact_err() {
+  sed -E \
+    -e 's/[Uu]ser \[[^]]*\]/User [redacted]/g' \
+    -e 's/[Aa]ccount \[[^]]*\]/account [redacted]/g' \
+    -e 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/[redacted-email]/g' \
+    -e 's/Bearer [A-Za-z0-9._~+\/=-]+/Bearer [redacted]/g' \
+    <<< "$1"
+}
+
+handle_gcloud_error() {
+  local perm="$1" context="$2" err_msg="$3"
+  if is_auth_refused "$err_msg"; then
+    printf 'error: failed to %s: authentication refused (401/UNAUTHENTICATED)\n' "$context" >&2
+    printf "hint: run 'gcloud auth login' or refresh your active credentials\n" >&2
+    exit 1
+  fi
+  if is_perm_denied "$err_msg"; then
+    printf 'error: failed to %s: missing permission %s\n' "$context" "$perm" >&2
+    printf 'hint: re-run as a project Owner or IAM Admin with %s\n' "$perm" >&2
+    exit 1
+  fi
+  printf 'error: failed to %s\n' "$context" >&2
+  redact_err "$err_msg" >&2
+  exit 1
 }
 
 run_with_perm_check() {
@@ -117,17 +151,19 @@ run_with_perm_check() {
   if "$@" >/dev/null 2>"$ERR_FILE"; then
     return 0
   fi
-  local err_msg
-  err_msg="$(cat "$ERR_FILE")"
-  if is_perm_denied "$err_msg"; then
-    printf 'error: failed to %s: missing permission %s\n' "$context" "$perm" >&2
-    printf 'hint: re-run as a project Owner or IAM Admin with %s\n' "$perm" >&2
-    exit 1
+  handle_gcloud_error "$perm" "$context" "$(cat "$ERR_FILE")"
+}
+
+capture_with_perm_check() {
+  local perm="$1" context="$2"
+  shift 2
+  : > "$OUT_FILE"
+  : > "$ERR_FILE"
+  if "$@" >"$OUT_FILE" 2>"$ERR_FILE"; then
+    cat "$OUT_FILE"
+    return 0
   fi
-  printf 'error: failed to %s\n' "$context" >&2
-  # Redact any caller email before echoing raw CLI output.
-  printf '%s\n' "$err_msg" | sed -E 's/User \[[^]]*\]/User [redacted]/g' >&2
-  exit 1
+  handle_gcloud_error "$perm" "$context" "$(cat "$ERR_FILE")"
 }
 
 echo "== enabling bootstrap APIs"
@@ -137,7 +173,7 @@ else
   enabled_apis="$(gcloud services list --enabled --project "$PROJECT" --format='value(config.name)' 2>/dev/null || true)"
   missing_apis=()
   for api in "${BOOTSTRAP_APIS[@]}"; do
-    if [ -n "$enabled_apis" ] && printf '%s\n' "$enabled_apis" | grep -Fxq "$api"; then
+    if [ -n "$enabled_apis" ] && grep -Fxq -- "$api" <<< "$enabled_apis"; then
       echo "exists: api ${api}"
     else
       missing_apis+=("$api")
@@ -186,7 +222,7 @@ while IFS= read -r raw_role || [ -n "$raw_role" ]; do
   if [ "$DRY" = 1 ]; then
     run gcloud projects add-iam-policy-binding "$PROJECT" \
       --member "serviceAccount:${SA_EMAIL}" --role "$role" --condition=None --quiet
-  elif [ -n "$project_iam" ] && printf '%s\n' "$project_iam" | grep -Fxq "${role},serviceAccount:${SA_EMAIL}"; then
+  elif [ -n "$project_iam" ] && grep -Fxq -- "${role},serviceAccount:${SA_EMAIL}" <<< "$project_iam"; then
     echo "exists: role ${role} -> serviceAccount:${SA_EMAIL}"
   else
     run_with_perm_check "resourcemanager.projects.setIamPolicy" \
@@ -212,7 +248,7 @@ else
   fi
 
   versioning="$(gcloud storage buckets describe "gs://${BUCKET}" --project "$PROJECT" --format='value(versioning_enabled)' 2>/dev/null || true)"
-  if [[ "$(printf '%s' "$versioning" | tr '[:upper:]' '[:lower:]')" == "true" ]]; then
+  if [[ "$(tr '[:upper:]' '[:lower:]' <<< "$versioning")" == "true" ]]; then
     echo "exists: bucket versioning on gs://${BUCKET}"
   else
     run_with_perm_check "storage.buckets.update" \
@@ -244,7 +280,7 @@ else
     --flatten='bindings[].members' \
     --format='csv[no-heading](bindings.role,bindings.members)' 2>/dev/null || true)"
 
-  if [ -n "$sa_iam" ] && printf '%s\n' "$sa_iam" | grep -Fxq "roles/iam.serviceAccountTokenCreator,${CALLER_MEMBER}"; then
+  if [ -n "$sa_iam" ] && grep -Fxq -- "roles/iam.serviceAccountTokenCreator,${CALLER_MEMBER}" <<< "$sa_iam"; then
     echo "exists: impersonation binding roles/iam.serviceAccountTokenCreator -> ${CALLER_MEMBER}"
   else
     run_with_perm_check "iam.serviceAccounts.setIamPolicy" \
@@ -257,20 +293,36 @@ fi
 
 if [ -n "$REPO" ]; then
   echo "== workload identity federation for github.com/${REPO}"
+  want_cond="assertion.repository=='${REPO}'"
   if [ "$DRY" = 1 ]; then
     run gcloud iam workload-identity-pools create hugo-ci --project "$PROJECT" --location global --display-name "HUGO CI"
     run gcloud iam workload-identity-pools providers create-oidc github --project "$PROJECT" --location global \
       --workload-identity-pool hugo-ci \
       --issuer-uri "https://token.actions.githubusercontent.com" \
       --attribute-mapping "google.subject=assertion.sub,attribute.repository=assertion.repository" \
-      --attribute-condition "assertion.repository=='${REPO}'"
+      --attribute-condition "$want_cond"
     PN="000000000000"
     WIF_MEMBER="principalSet://iam.googleapis.com/projects/${PN}/locations/global/workloadIdentityPools/hugo-ci/attribute.repository/${REPO}"
     run gcloud iam service-accounts add-iam-policy-binding "$SA_EMAIL" --project "$PROJECT" \
       --role roles/iam.workloadIdentityUser --member "$WIF_MEMBER" --quiet
   else
-    if gcloud iam workload-identity-pools describe hugo-ci --project "$PROJECT" --location global >/dev/null 2>&1; then
-      echo "exists: workload identity pool hugo-ci"
+    pool_state=""
+    if pool_state="$(gcloud iam workload-identity-pools describe hugo-ci --project "$PROJECT" --location global --format='value(state)' 2>/dev/null)"; then
+      case "$pool_state" in
+        DELETED)
+          run_with_perm_check "iam.workloadIdentityPools.undelete" \
+            "undelete workload identity pool hugo-ci in project ${PROJECT}" \
+            gcloud iam workload-identity-pools undelete hugo-ci --project "$PROJECT" --location global
+          echo "undeleted: workload identity pool hugo-ci"
+          ;;
+        ACTIVE|"")
+          echo "exists: workload identity pool hugo-ci"
+          ;;
+        *)
+          echo "error: workload identity pool hugo-ci is in unexpected state '${pool_state}'" >&2
+          exit 1
+          ;;
+      esac
     else
       run_with_perm_check "iam.workloadIdentityPools.create" \
         "create workload identity pool hugo-ci in project ${PROJECT}" \
@@ -278,8 +330,36 @@ if [ -n "$REPO" ]; then
       echo "created: workload identity pool hugo-ci"
     fi
 
-    if gcloud iam workload-identity-pools providers describe github --project "$PROJECT" --location global --workload-identity-pool hugo-ci >/dev/null 2>&1; then
-      echo "exists: workload identity provider github"
+    prov_info=""
+    if prov_info="$(gcloud iam workload-identity-pools providers describe github \
+        --project "$PROJECT" --location global --workload-identity-pool hugo-ci \
+        --format='value[separator=|](state,attributeCondition)' 2>/dev/null)"; then
+      IFS='|' read -r prov_state prov_cond <<< "$prov_info"
+      case "$prov_state" in
+        DELETED)
+          run_with_perm_check "iam.workloadIdentityPoolProviders.undelete" \
+            "undelete workload identity provider github in project ${PROJECT}" \
+            gcloud iam workload-identity-pools providers undelete github \
+            --project "$PROJECT" --location global --workload-identity-pool hugo-ci
+          echo "undeleted: workload identity provider github"
+          ;;
+        ACTIVE|"")
+          ;;
+        *)
+          echo "error: workload identity provider github is in unexpected state '${prov_state}'" >&2
+          exit 1
+          ;;
+      esac
+      if [ "$prov_cond" != "$want_cond" ]; then
+        run_with_perm_check "iam.workloadIdentityPoolProviders.update" \
+          "update workload identity provider github in project ${PROJECT}" \
+          gcloud iam workload-identity-pools providers update-oidc github \
+          --project "$PROJECT" --location global --workload-identity-pool hugo-ci \
+          --attribute-condition "$want_cond"
+        echo "updated: workload identity provider github"
+      elif [ "$prov_state" != "DELETED" ]; then
+        echo "exists: workload identity provider github"
+      fi
     else
       run_with_perm_check "iam.workloadIdentityPoolProviders.create" \
         "create workload identity provider github in project ${PROJECT}" \
@@ -287,18 +367,20 @@ if [ -n "$REPO" ]; then
         --workload-identity-pool hugo-ci \
         --issuer-uri "https://token.actions.githubusercontent.com" \
         --attribute-mapping "google.subject=assertion.sub,attribute.repository=assertion.repository" \
-        --attribute-condition "assertion.repository=='${REPO}'"
+        --attribute-condition "$want_cond"
       echo "created: workload identity provider github"
     fi
 
-    PN="$(gcloud projects describe "$PROJECT" --format='value(projectNumber)')"
+    PN="$(capture_with_perm_check "resourcemanager.projects.get" \
+      "describe project ${PROJECT}" \
+      gcloud projects describe "$PROJECT" --format='value(projectNumber)')"
     if [ -z "$PN" ]; then
       echo "error: could not resolve projectNumber for project ${PROJECT}" >&2
       exit 1
     fi
     WIF_MEMBER="principalSet://iam.googleapis.com/projects/${PN}/locations/global/workloadIdentityPools/hugo-ci/attribute.repository/${REPO}"
 
-    if [ -n "$sa_iam" ] && printf '%s\n' "$sa_iam" | grep -Fxq "roles/iam.workloadIdentityUser,${WIF_MEMBER}"; then
+    if [ -n "$sa_iam" ] && grep -Fxq -- "roles/iam.workloadIdentityUser,${WIF_MEMBER}" <<< "$sa_iam"; then
       echo "exists: workload identity binding roles/iam.workloadIdentityUser -> ${WIF_MEMBER}"
     else
       run_with_perm_check "iam.serviceAccounts.setIamPolicy" \
