@@ -1,0 +1,123 @@
+# Fake OIDC IdP user directory for non-prod verification (docs/spec/SEED.md, docs/spec/FIXTURES.md).
+# One subject per seeded persona across acme, globex, and platform, plus test edge-case personas.
+default_audience: hugo-web
+
+users:
+  # --- Account: acme (Acme Robotics, pro) ---
+  - sub: fake-sub-owner-acme
+    email: owner@acme.test
+    email_verified: true
+    name: Acme Owner
+    account: acme
+    groups:
+      - hugo-owners
+
+  - sub: fake-sub-admin-acme
+    email: admin@acme.test
+    email_verified: true
+    name: Acme Admin
+    account: acme
+    groups:
+      - hugo-admins
+
+  - sub: fake-sub-member-acme
+    email: member@acme.test
+    email_verified: true
+    name: Acme Member
+    account: acme
+    groups:
+      - hugo-members
+
+  - sub: fake-sub-viewer-acme
+    email: viewer@acme.test
+    email_verified: true
+    name: Acme Viewer
+    account: acme
+    groups:
+      - hugo-viewers
+
+  - sub: fake-sub-approver-acme
+    email: approver@acme.test
+    email_verified: true
+    name: Acme Approver
+    account: acme
+    groups:
+      - hugo-approvers
+
+  # --- Account: globex (Globex, free) ---
+  - sub: fake-sub-owner-globex
+    email: owner@globex.test
+    email_verified: true
+    name: Globex Owner
+    account: globex
+    groups:
+      - hugo-owners
+
+  - sub: fake-sub-admin-globex
+    email: admin@globex.test
+    email_verified: true
+    name: Globex Admin
+    account: globex
+    groups:
+      - hugo-admins
+
+  - sub: fake-sub-member-globex
+    email: member@globex.test
+    email_verified: true
+    name: Globex Member
+    account: globex
+    groups:
+      - hugo-members
+
+  - sub: fake-sub-viewer-globex
+    email: viewer@globex.test
+    email_verified: true
+    name: Globex Viewer
+    account: globex
+    groups:
+      - hugo-viewers
+
+  - sub: fake-sub-approver-globex
+    email: approver@globex.test
+    email_verified: true
+    name: Globex Approver
+    account: globex
+    groups:
+      - hugo-approvers
+
+  # --- Platform operator ---
+  - sub: fake-sub-operator-hugo
+    email: operator@hugo.test
+    email_verified: true
+    name: Hugo Platform Operator
+    account: platform
+    groups:
+      - hugo-operators
+
+  # --- Edge-case test personas (AUTH-TENANCY.md / FIXTURES.md) ---
+  - sub: fake-sub-unverified-acme
+    email: unverified@acme.test
+    email_verified: false
+    name: Unverified User
+    account: acme
+    groups:
+      - hugo-members
+
+  - sub: fake-sub-nogroups-acme
+    email: nogroups@acme.test
+    email_verified: true
+    name: No Groups User
+    account: acme
+    groups: []
+
+  - sub: fake-sub-multi-acme
+    email: multi@acme.test
+    email_verified: true
+    name: Multi Account User
+    account: acme
+    accounts:
+      - acme
+      - globex
+    groups:
+      - hugo-owners
+      - hugo-members

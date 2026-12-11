@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 
+	"github.com/hugo-ai/hugo/cmd/hugo-fakes/idp"
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/llm"
 )
 
@@ -16,5 +17,11 @@ func registerFakes(mux *http.ServeMux, fixturesDir string) error {
 		return err
 	}
 	mountFake(mux, "llm", llmHandler)
+
+	idpHandler, err := idp.NewHandlerFromDir(fixturesDir)
+	if err != nil {
+		return err
+	}
+	mountFake(mux, "idp", idpHandler)
 	return nil
 }
