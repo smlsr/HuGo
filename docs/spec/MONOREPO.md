@@ -26,8 +26,8 @@ internal/                    agent, bot, engine, tools, mcp, skills, teach, brow
 pkg/ports/                   every port interface, fakes and conformance suites
 api/openapi/                 hugo.v1.yaml, paths/<tag>.yaml, internal.yaml, .redocly.yaml (single source + Redocly ruleset)
 api/oapi-codegen.yaml        oapi-codegen v2 config (chi strict server, models, client, embedded spec)
-api/gen/                     server.gen.go (generated Go server/models/client), planned.go (501 planned-route router)
-api/asyncapi/events.v1.yaml  events; api/gen/ generated Go
+api/gen/                     server.gen.go (generated Go server/models/client), planned.go (501 planned-route router), events.gen.go (generated AsyncAPI events)
+api/asyncapi/events.v1.yaml  AsyncAPI 3.0.0 event catalog (40 events); scripts/events/gen.go generates Go, TS, and Dart event types
 db/migrations/               Postgres; db/migrations/bot/ SQLite
 config/casbin/               model.conf, policy.csv
 seed/manifests/              NNN-<entity>.yaml
@@ -36,7 +36,7 @@ apps/hugo_app/               Flutter app   · apps/web/  React web + portal · a
 packages/                    tokens, hugo_ui, hugo_chat, hugo_api (Dart), api-client-ts
 images/computer/             computer image
 deploy/{compose,helm,terraform,docker,bifrost}/
-scripts/{buildinfo.sh,build,ci,ready.sh,ready.d,release,deploy,secrets,cloud,gates,openapi,specsync,testplan,lint}/
+scripts/{buildinfo.sh,build,ci,events,ready.sh,ready.d,release,deploy,secrets,cloud,gates,openapi,specsync,testplan,lint}/
 tooling/buildinfo.mjs
 install/gcp/                 bootstrap.sh, roles.txt
 tests/{plan,harness,playwright,contract,parity,e2e,security,load,drills,visual,flutter,infra}/
@@ -63,6 +63,7 @@ Append-only shared files: `cmd/*/wire.go`, `seed/manifests/000-index.yaml`, `con
   - Dart (`gen-dart`): `openapi-generator-cli -g dart-dio` (`serializationLibrary=json_serializable`, Dart SDK `>=3.13.0 <4.0.0`, committed `pubspec.lock`; D-015) + `packages/hugo_api/tool/postgen.dart` + `dart run build_runner build` → `packages/hugo_api/lib/{hugo_api.dart,src/}` (preserving sibling generated files such as `events.gen.dart`).
   - `make gen-check` appends via `GEN_CHECK_PATHS +=` (so sibling `make/gen/*.mk` fragments keep their paths), re-runs `make gen`, and fails non-zero listing every changed or hand-edited path under `GEN_CHECK_PATHS`.
 - **OpenAPI sync gate (`make/gen/openapi.mk`):** `make openapi-sync` runs four sequential checks (D-023): `openapi-lint` (`api/openapi/.redocly.yaml` + `scripts/openapi/redocly-plugin.mjs`), `gen-check`, `openapi-routes-diff` (`scripts/openapi/routes_diff.go` booting fake-wired Chi routers and checking routes bidirectionally), and `openapi-breaking` (`scripts/openapi/breaking.sh` running `oasdiff breaking` against `main` and enforcing `API-Breaking:` + `CR-nnn`/`D-nnn`). `tests/contract/runner_test.go` provides the reusable `kin-openapi` contract harness.
+- **AsyncAPI event generation (`make/gen/events.mk`):** `gen-events` (included as a prerequisite of `gen` and registered in `GEN_CHECK_PATHS`) runs `scripts/events/gen.go` over `api/asyncapi/events.v1.yaml` to generate `api/gen/events.gen.go`, `packages/api-client-ts/src/events.gen.ts` (re-exported by `@hugo/api-client-ts`), and `packages/hugo_api/lib/events.gen.dart` (`package:hugo_api/events.gen.dart`, preserved across `gen-dart`; D-030).
 
 ## Branch rules
 
