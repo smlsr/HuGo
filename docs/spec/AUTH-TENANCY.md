@@ -131,6 +131,8 @@ Error mapping: `ErrInvalidToken`, `ErrUnknownUser`, `ErrNoActiveAccount`, `ErrBi
 
 Fake IdP in `hugo-fakes` (`/fake/idp`) with one subject per seeded persona; recorded id_tokens under `fixtures/data/idp/tokens/` (good, expired, wrong issuer, wrong audience, bad signature, unverified e-mail, unknown user, multi-account, no groups). `G-VERIFY` signs in through the fake IdP for every persona.
 
+`hugo dev token --user <email> [--account acme] [--ttl 15m]` (`cmd/hugo/dev/token.go`) mints EdDSA session JWTs (`alg: EdDSA`, `kid`, `iss`, `aud: hugo-api`, `sub: user:<email>`, `acct`, `account`, `sid`, `email`, `env`, `token_use: test_session`, `iat`, `exp`) signed with `SESSION_SIGNING_KEY` (precedence: env > `config/<env>.env` > deterministic local fallback; see `D-008`). It refuses with exit `1` and zero token/email output whenever `HUGO_ENV` is not `local`, `ci`, or `dev`.
+
 ## 7. Open item
 
 `ssokit` was not attached to this pack and is not reachable from the build workspace. `HUGO/reference/ssokit/` holds a placeholder note. Before AUTH-SSOKIT-DEP starts: copy the kit unchanged into `HUGO/reference/ssokit/`, run `go test ./...` there, and confirm the eight `link.Directory` and four `provider.Store` method names match this page (GAP G-001).
