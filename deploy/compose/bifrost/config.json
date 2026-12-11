@@ -1,0 +1,37 @@
+{
+  "client": {
+    "enable_logging": true,
+    "allow_direct_keys": false,
+    "enforce_auth_on_inference": true
+  },
+  "auth_config": {
+    "is_enabled": true,
+    "admin_username": "admin",
+    "admin_password": "env.BIFROST_ADMIN_KEY",
+    "disable_auth_on_inference": true
+  },
+  "governance": {
+    "is_vk_mandatory": true
+  },
+  "providers": {
+    "openai": {
+      "keys": [
+        {
+          "name": "hugo-fake-llm",
+          "value": "sk-hugo-fake-llm",
+          "models": [
+            "fake-fast",
+            "fake-smart"
+          ],
+          "weight": 1.0
+        }
+      ],
+      "network_config": {
+        "base_url": "http://hugo-fakes:8080/fake/llm",
+        "allow_private_network": true,
+        "default_request_timeout_in_seconds": 30,
+        "max_retries": 0
+      }
+    }
+  }
+}

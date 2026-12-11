@@ -9,9 +9,9 @@
 | `hugo-cloud-hub` | 8080 | `hugo.localtest.me/api/v1/tunnel` | `api.<zone>/api/v1/tunnel` (24 h timeout, affinity) | `/healthz` |
 | `hugo-cloud-scheduler` | 8080 | internal | internal | `/healthz` |
 | `hugo-cloud-worker` | 8080 | internal | internal | `/healthz` |
-| `hugo-bifrost` (+shim) | 8080 | `/_shim/bifrost/healthz` only | internal | shim `/healthz` |
+| `hugo-bifrost` (+shim) | 8080 | `/_shim/bifrost/healthz` only (admin/inference internal-only on `hugo_default`) | internal | shim `/healthz` (`--healthcheck`) |
 | `hugo-otel-collector` (+shim) | 4317, 4318, 8080 (shim) | `/otlp/` and `/_shim/otel/healthz` (host loopback `127.0.0.1:4317`, `127.0.0.1:4318`) | `otlp.<zone>/` | shim `/healthz` (`--healthcheck` -> `127.0.0.1:13133`) |
-| `hugo-healthshim` | 8080 | `/_shim/healthshim/healthz` (and interim `/_shim/bifrost/healthz` alias until `INF-COMPOSE-BIFROST`) | sidecar (internal) | `/healthz` (`--healthcheck`) |
+| `hugo-healthshim` | 8080 | `/_shim/healthshim/healthz` (standalone alias `hugo-healthshim-standalone` now that `hugo-bifrost` owns `/_shim/bifrost/healthz`) | sidecar (internal) | `/healthz` (`--healthcheck`) |
 | `hugo-fakes` (non-prod) | 8080 | `/fake/`, `/_shim/fakes/healthz` | dev and ci only | `/healthz` |
 | `hugod` | 127.0.0.1:7717 + socket | container in the stack | on devices and companions | `/healthz` |
 | `hugo-boxd` | 7718 | per companion | per companion | `/healthz` |
@@ -45,7 +45,8 @@ Workload identities (least privilege): api (Cloud SQL client, Secret accessor, S
 | `migrations` | api pod | `hugo-cloud migrate status` | 0 pending |
 | `secrets` | api pod | every key in `scripts/secrets/manifest.yaml` | resolves |
 | `token-mint` (non-prod) | runner | `hugo dev token` then `GET /api/v1/me` | 200 |
-| `bifrost` | api pod | chat completion with the dev virtual key | 200 |
+| `bifrost-healthz` (local) | outside | `/_shim/bifrost/healthz` | 200, `service: "hugo-bifrost"`, `X-Hugo-Version`, `X-Hugo-Commit`, `Cache-Control: no-store` (`scripts/ready.d/22-bifrost.sh`; skipped when `ENV!=local`) |
+| `bifrost` | api pod / runner | chat completion with the dev virtual key | 200 (`scripts/ready.d/22-bifrost.sh`; skipped when `ENV!=local`) |
 | `vertex` (cloud) | bifrost | one request per enabled model family | 200 |
 | `collector-file` (local) | runner | `.local/otel/*.jsonl` has a span | yes |
 | `hugod` (local) | runner | socket `/healthz` | 200 |
@@ -87,6 +88,13 @@ Workload identities (least privilege): api (Cloud SQL client, Secret accessor, S
 - **Collector config (`deploy/compose/otel/collector.yaml`):** `otlp` receivers (`0.0.0.0:4317`, `0.0.0.0:4318`), `resource` + `batch` processors, `file` exporters to `.local/otel/{metrics,traces,logs}.jsonl` plus `debug` exporter, and `health_check` extension on `127.0.0.1:13133`.
 - **Ingress route & readiness (`deploy/compose/routes.d/otel.caddy`, `scripts/ready.d/25-otel.sh`):** routes `/_shim/otel/healthz` -> `hugo-otel-collector:8080/healthz` and `/otlp/*` -> `hugo-otel-collector:4318`; `25-otel.sh` verifies `/_shim/otel/healthz` when `ENV=local` (skipping cleanly when `ENV!=local`) and `POST /otlp/v1/traces` (`200`).
 - **Verification (`make/stack/otel.mk`, `scripts/stack/otel_assert.py`):** `make up` pre-creates writable `.local/otel`; `make verify-otel` parses `docs/spec/OBSERVABILITY.md` dynamically and asserts emitted instruments, kinds, `service.version`, and absence of undefined instruments or forbidden ID attributes.
+
+## Local Bifrost LLM gateway (`INF-COMPOSE-BIFROST`, `D-021`)
+
+- **Container (`deploy/docker/bifrost.Dockerfile`, `deploy/compose/services.d/bifrost.yaml`):** wraps pinned upstream `maximhq/bifrost:v2.9.0` (bound strictly to loopback `127.0.0.1:8081` with `ENV APP_HOST=127.0.0.1 APP_PORT=8081 LISTEN=:8080`, `PORT` unset in the Bifrost child process, and auto-bump if the shim listens on `8081`) with the stamped `hugo-healthshim` binary (`:8080` by default, honoring `LISTEN_ADDR` > `PORT` > `LISTEN`, `SERVICE_NAME=hugo-bifrost`, `UPSTREAM_URL=http://127.0.0.1:8081`, `UPSTREAM_HEALTH_URL=http://127.0.0.1:8081/health`, entrypoint `deploy/compose/bifrost/entrypoint.sh` supporting `--version`, `--healthcheck`, and fail-fast non-empty `BIFROST_ADMIN_KEY` validation on container startup). Built with the strict 5-part `VERSION` + `test "$(./scripts/buildinfo.sh --version)" = "$VERSION"` assert and OCI labels; persists SQLite state in volume `bifrost_data` and runs cleanly standalone or under Cloud Run / Kubernetes `PORT` injection without port collisions.
+- **Internal-only admin & inference surface:** `hugo-bifrost` exposes port `8080` on `hugo_default` only (no host `ports:` binding) and uses `${BIFROST_ADMIN_KEY:-}` in `bifrost.yaml` so `make down`/`make logs` parse cleanly without `config/local.env`. Caddy routes only `/_shim/bifrost/healthz` -> `hugo-bifrost:8080/healthz` and returns `404` for all other `/_shim/*` paths, keeping `/api/*` and `/v1/*` internal-only. Adding `deploy/compose/services.d/bifrost.yaml` automatically switches standalone `hugo-healthshim`'s network alias to `hugo-healthshim-standalone` (`D-012`).
+- **Provider & governance config (`deploy/compose/bifrost/config.json`):** configures one OpenAI-compatible provider (`openai`, models `fake-fast` and `fake-smart`) with `network_config.base_url: "http://hugo-fakes:8080/fake/llm"` (Bifrost v2.9.0 appends `/v1/chat/completions` and `/v1/models`) and `allow_private_network: true`, enables `governance.is_vk_mandatory: true` + `client.allow_direct_keys: false` (rejecting requests missing `x-bf-vk` with HTTP `401`), and protects `/api/*` admin endpoints via `auth_config` (`admin` + `env.BIFROST_ADMIN_KEY`, `disable_auth_on_inference: true`).
+- **Turnkey bootstrap & reachability (`scripts/stack/bifrost_bootstrap.sh`, `make/stack/bifrost.mk`, `scripts/ready.d/22-bifrost.sh`):** `make/stack/bifrost.mk` exports `HUGO_BUILD_*`, unexports empty/placeholder `BIFROST_ADMIN_KEY` so Docker Compose and `bifrost_bootstrap.sh` always agree on the same admin key, and registers `scripts/stack/bifrost_bootstrap.sh` on both `STACK_PRE_UP_HOOKS` (`HUGO_STACK_PHASE=pre-up` / `--pre-up`, backfilling `BIFROST_ADMIN_KEY` in `config/local.env` before `docker compose up` whenever missing, empty, or `__GENERATE_HEX32__`, while honoring process environment `BIFROST_ADMIN_KEY` precedence per `CONFIG-KEYS.md`) and `STACK_POST_UP_HOOKS` (and exposes `make bifrost-bootstrap`) so `make up` idempotently creates/verifies the `local-dev` virtual key (`allow_all_providers: true`) and writes `BIFROST_LOCAL_DEV_VK` to `config/local.env` (`0600`, no secret output, zero file change on re-run). `scripts/ready.d/22-bifrost.sh` probes `bifrost-healthz` (`/_shim/bifrost/healthz`) and `bifrost` (internal chat completion with `BIFROST_LOCAL_DEV_VK`) when `ENV=local` and skips cleanly when `ENV!=local`.
 
 ## Cloud Terraform foundation (`deploy/terraform/`)
 
