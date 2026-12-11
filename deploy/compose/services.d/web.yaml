@@ -1,0 +1,22 @@
+# Local Compose service fragment for hugo-web (included via D-005).
+# Relative paths resolve from deploy/compose/services.d/.
+services:
+  hugo-web:
+    build:
+      context: ../../..
+      dockerfile: deploy/docker/web.Dockerfile
+      args:
+        VERSION: ${VERSION:-}
+        BASE_VERSION: ${BASE_VERSION:-}
+        BUILD_NUMBER: ${BUILD_NUMBER:-}
+        COMMIT_HASH: ${COMMIT_HASH:-}
+        BUILD_DATE: ${BUILD_DATE:-}
+    restart: unless-stopped
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 3s

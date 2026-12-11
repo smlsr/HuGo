@@ -27,6 +27,7 @@ Workload identities (least privilege): api (Cloud SQL client, Secret accessor, S
 | `ingress` | outside | `/_ready/ingress` | 200 |
 | `web` | outside | `/` | 200 HTML with `ui-version` |
 | `web-health-page` | outside | `/health` | 200 |
+| `web-healthz` | outside | `/healthz` | 200 JSON (`service: "hugo-web"`, `status: "ok"`), `X-Hugo-Version`, `X-Hugo-Commit`, `Cache-Control: no-store` |
 | `api-healthz` | outside | `/api/v1/healthz` | 200, `X-Hugo-Version` |
 | `api-fleet` | outside | `/api/v1/healthz?all=true` | 200, `allUp`, `allVersionMatch` |
 | `api-planned` | outside | `/api/v1/bots` (no session) | 401 |
@@ -60,3 +61,9 @@ Workload identities (least privilege): api (Cloud SQL client, Secret accessor, S
   - `make up` — checks Docker, generates `config/local.env` from `config/local.env.example` with fresh random secrets when absent, fails fast if port `443` is held by a non-HUGO process (naming the port and holder), brings up Compose idempotently, and waits for all container healthchecks via `scripts/stack/wait.sh` (120 s budget, prints the first failing service).
   - `make down` / `make down VOLUMES=1` — stops and removes stack containers (and named volumes when `VOLUMES=1`).
   - `make logs [S=<svc>]` — streams logs for the stack or a single service (`LOGS_FLAGS` defaults to `-f --tail=100`).
+
+## Local `hugo-web` service (`INF-WEB-WORKSPACE`)
+
+- **Compose fragment (`deploy/compose/services.d/web.yaml`):** builds `deploy/docker/web.Dockerfile` (multi-stage Node 22 / pnpm Vite build with `test "$(scripts/buildinfo.sh --version)" = "$VERSION"` assert + `nginx:1.27-alpine` runtime serving on port `8080` via `deploy/docker/web-entrypoint.sh`), joins `hugo_default`, and healthchecks `GET http://127.0.0.1:8080/healthz`.
+- **Ingress route fragment (`deploy/compose/routes.d/web.caddy`):** explicitly routes `handle /healthz` to `hugo-web:8080`, complementing `deploy/compose/core/Caddyfile`'s `/health` and `/` default SPA routes without affecting `/_ready/ingress` or `/api/*`.
+- **Reachability check (`scripts/ready.d/10-web.sh`):** probes `web` (`GET /`), `web-health-page` (`GET /health`), and `web-healthz` (`GET /healthz`) through the ingress, asserting `ui-version`, `service: "hugo-web"`, `X-Hugo-Version`, `X-Hugo-Commit`, and `Cache-Control: no-store`, emitting `ready.json`-compatible JSON lines.

@@ -1,0 +1,6 @@
+# Explicit route registration for hugo-web's /healthz shim (INF-WEB-WORKSPACE).
+# Mounted into Caddy via /etc/caddy/routes.d/*.caddy (D-005) without shadowing
+# /_ready/ingress, /api/*, /health, or the default SPA route.
+handle /healthz {
+	reverse_proxy hugo-web:8080
+}
