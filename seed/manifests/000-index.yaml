@@ -1,0 +1,17 @@
+# HUGO seed manifest index (append-only shared file; see docs/spec/SEED.md).
+#
+# Rules:
+# - Every ticket that adds or alters seeded entities adds its own numbered
+#   manifest file (`NNN-<entity>.yaml`) under `seed/manifests/` and appends its
+#   filename below in dependency order. Never hand-insert rows into Postgres.
+# - `make seed` applies listed manifests top-to-bottom as idempotent natural-key
+#   upserts; running twice changes 0 rows.
+# - `make seed -- --reset` clears seeded entities in reverse dependency order
+#   before reloading all manifests inside a single transaction.
+#
+# Reserved numbering bands (docs/spec/SEED.md):
+#   010-050  SEED-CORE  (010-plans, 020-accounts, 030-users, 040-grants, 050-oidc)
+#   110-160  SEED-BOTS  (110-bots, 120-conversations, 130-skills, 140-routines, 150-mcp, 160-memory)
+#   210-260  SEED-OPS   (210-devices, 220-computers, 230-approvals, 240-audit, 250-billing, 260-registry)
+version: 1
+manifests:
