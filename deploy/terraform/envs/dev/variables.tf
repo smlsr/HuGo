@@ -154,3 +154,21 @@ variable "data_runtime_service_accounts" {
   type        = map(string)
   default     = {}
 }
+
+variable "observability_notification_channels" {
+  description = "Optional Cloud Monitoring notification channel resource names attached to the dev fleet version drift alert policy."
+  type        = list(string)
+  default     = []
+}
+
+variable "observability_fleet_drift_duration" {
+  description = "Duration for which hugo.fleet.version_match must remain below 1 outside an upgrade window before firing in dev."
+  type        = string
+  default     = "900s"
+}
+
+variable "observability_alert_enabled" {
+  description = "Whether the dev fleet version drift Cloud Monitoring alert policy is enabled."
+  type        = bool
+  default     = true
+}
