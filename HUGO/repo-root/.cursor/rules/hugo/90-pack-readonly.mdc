@@ -1,0 +1,7 @@
+---
+description: "The HUGO pack folder is read-only"
+globs: HUGO/**
+alwaysApply: false
+---
+# Pack is read-only
+Never edit anything under `HUGO/`. To change the plan or tickets, edit `HUGO/tools/t_*.py` in a pack-maintenance change and run `python3 HUGO/tools/make_all.py`; product PRs never do this.

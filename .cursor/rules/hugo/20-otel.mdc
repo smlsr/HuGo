@@ -1,0 +1,7 @@
+---
+description: "OpenTelemetry only"
+globs: internal/**,cmd/**,apps/web/src/**
+alwaysApply: false
+---
+# Telemetry
+OpenTelemetry SDK and OTLP only, through `internal/telemetry`. Instruments come from `docs/spec/OBSERVABILITY.md` (add the row first). Never import statsd, dd-trace, datadog, a Prometheus client or expose `/metrics`. No ids in metric attributes. Never log tokens, secrets, passwords, message content, or e-mail on auth refusal.

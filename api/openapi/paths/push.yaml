@@ -1,0 +1,99 @@
+/api/v1/push/tokens:
+  post:
+    operationId: registerPushToken
+    tags:
+    - push
+    summary: Register push token
+    x-audience: external
+    x-status: planned
+    x-ticket: API-PUSH
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: self
+      act: write
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: true
+          example: {}
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PushToken'
+            example: {}
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/push/tokens/{tokenId}:
+  delete:
+    operationId: deletePushToken
+    tags:
+    - push
+    summary: Delete push token
+    x-audience: external
+    x-status: planned
+    x-ticket: API-PUSH
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: self
+      act: write
+    parameters:
+    - name: tokenId
+      in: path
+      required: true
+      schema:
+        type: string
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    responses:
+      '204':
+        description: Deleted
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'

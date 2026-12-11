@@ -1,0 +1,11 @@
+---
+description: "Spec-sync: every code change updates the living spec and docs"
+globs: 
+alwaysApply: true
+---
+# Spec-sync (always on)
+- `docs/spec/**` and the docs are the source of truth. Every prompt or ticket that changes code updates, in the same PR, every affected spec page, technical doc, user doc and seed manifest, or adds the trailer `Spec-Impact: none — <reason of 10+ words>`. An API change can never use that trailer.
+- A question you had to answer to proceed is a decision: add `D-nnn` to `docs/spec/DECISIONS.md` and change the affected pages in the same PR.
+- A request that is not a ticket ("add a button", a hotfix) is a change request: append `CR-nnn` to `docs/spec/CHANGES.md` (request verbatim, scope, pages, docs, seed, tests) BEFORE writing code.
+- Gaps, contradictions and bugs found while building or testing: fix the spec in this PR when in scope, else append to `docs/spec/GAP-REPORT.md` and list a follow-up in RESULT.json.
+- Never edit `HUGO/**`. CI fails PRs that do.

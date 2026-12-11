@@ -1,0 +1,450 @@
+/scim/v2/Users:
+  get:
+    operationId: scimListUsers
+    tags:
+    - scim
+    summary: Scim list users
+    x-audience: external
+    x-status: planned
+    x-ticket: AUTH-SCIM-USERS
+    security:
+    - scimBearer: []
+    x-authz:
+      obj: scim
+      act: admin
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ScimResource'
+            example: {}
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  post:
+    operationId: scimCreateUser
+    tags:
+    - scim
+    summary: Scim create user
+    x-audience: external
+    x-status: planned
+    x-ticket: AUTH-SCIM-USERS
+    security:
+    - scimBearer: []
+    x-authz:
+      obj: scim
+      act: admin
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: true
+          example: {}
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ScimResource'
+            example: {}
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/scim/v2/Users/{id}:
+  get:
+    operationId: scimGetUser
+    tags:
+    - scim
+    summary: Scim get user
+    x-audience: external
+    x-status: planned
+    x-ticket: AUTH-SCIM-USERS
+    security:
+    - scimBearer: []
+    x-authz:
+      obj: scim
+      act: admin
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ScimResource'
+            example: {}
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  patch:
+    operationId: scimPatchUser
+    tags:
+    - scim
+    summary: Scim patch user
+    x-audience: external
+    x-status: planned
+    x-ticket: AUTH-SCIM-USERS
+    security:
+    - scimBearer: []
+    x-authz:
+      obj: scim
+      act: admin
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: true
+          example: {}
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ScimResource'
+            example: {}
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  delete:
+    operationId: scimDeleteUser
+    tags:
+    - scim
+    summary: Scim delete user
+    x-audience: external
+    x-status: planned
+    x-ticket: AUTH-SCIM-USERS
+    security:
+    - scimBearer: []
+    x-authz:
+      obj: scim
+      act: admin
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    responses:
+      '204':
+        description: Deleted
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/scim/v2/Groups:
+  get:
+    operationId: scimListGroups
+    tags:
+    - scim
+    summary: Scim list groups
+    x-audience: external
+    x-status: planned
+    x-ticket: AUTH-SCIM-GROUPS
+    security:
+    - scimBearer: []
+    x-authz:
+      obj: scim
+      act: admin
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ScimResource'
+            example: {}
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  post:
+    operationId: scimCreateGroup
+    tags:
+    - scim
+    summary: Scim create group
+    x-audience: external
+    x-status: planned
+    x-ticket: AUTH-SCIM-GROUPS
+    security:
+    - scimBearer: []
+    x-authz:
+      obj: scim
+      act: admin
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: true
+          example: {}
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ScimResource'
+            example: {}
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/scim/v2/Groups/{id}:
+  patch:
+    operationId: scimPatchGroup
+    tags:
+    - scim
+    summary: Scim patch group
+    x-audience: external
+    x-status: planned
+    x-ticket: AUTH-SCIM-GROUPS
+    security:
+    - scimBearer: []
+    x-authz:
+      obj: scim
+      act: admin
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: true
+          example: {}
+    responses:
+      '200':
+        description: OK
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ScimResource'
+            example: {}
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+  delete:
+    operationId: scimDeleteGroup
+    tags:
+    - scim
+    summary: Scim delete group
+    x-audience: external
+    x-status: planned
+    x-ticket: AUTH-SCIM-GROUPS
+    security:
+    - scimBearer: []
+    x-authz:
+      obj: scim
+      act: admin
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    responses:
+      '204':
+        description: Deleted
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'

@@ -1,0 +1,20 @@
+# HUGO harness preamble (long form; in Cursor the rules replace pasting this)
+
+0. **What HUGO is.** A Go AI bot platform: `hugod` runs named bots locally or on named companions; `hugo-cloud` is the only gateway for remote control, history, scheduling and metered inference; Flutter, web, extension and CLI clients come from one OpenAPI document. A bot must never act without policy allowing it, and one account must never see another's data.
+1. **Repo.** `HUGO/` is the read-only pack; `docs/spec/` is the living spec; live contracts are `api/openapi/`, `api/asyncapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. One ticket = one branch `t/<ID>-<slug>` = one PR `[<ID>] <summary>` with trailer `Ticket: <ID>`. Contracts first: depend on `pkg/ports` and generated types. Change only the ticket's lock folders plus listed paths. Append-only shared files: `cmd/*/wire.go`, `seed/manifests/000-index.yaml`, `config/casbin/policy.csv`, `scripts/specsync/map.yaml`, `scripts/ci/segments.yaml`, `scripts/secrets/manifest.yaml`, `docs/spec/**`. UI follows the design of record in `HUGO/ui/screens/`.
+2. **Languages.** Go 1.26.12 (Chi, GORM, goose, cobra); Flutter (Riverpod, go_router, dio); React 19 + Vite + TanStack + Tailwind v4; WXT. Forbidden: Electron/Tauri/Wails shells, vendor telemetry SDKs, any auth library but ssokit, hand-written API types.
+3. **Monorepo.** MONOREPO.md. `Makefile` only includes `make/*/*.mk`; add your own `.mk`.
+4. **HTTP, auth, tenancy, API-first.** OpenAPI before code for every internal and external API; any API change updates the document in the same PR; generated server validation and clients; no undocumented route; breaking changes need a CR/D entry and the `API-Breaking:` trailer. problem+json errors, request ids, idempotency keys, cursor pagination (`internal/httpx`). Every query scoped by account; other tenant → 404.
+4b. **Identity and authorization.** ssokit for sign-in, never another auth library. Every decision through the Casbin enforcer; no role checks in code; every operation declares `x-authz`.
+5. **Data.** Repositories behind `pkg/ports`; expand-only idempotent migrations; ULIDs; events in the same transaction as state.
+6. **Messaging.** Event log (bot writer) and command log (cloud writer); fence on every event; outbox.
+7. **Observability.** OpenTelemetry SDK and OTLP only; instruments only from OBSERVABILITY.md; required log fields; never log secrets or content.
+8. **Product locks.** Policy gate before every side effect; audit row before dispatch; untrusted text never approves; secrets never reach the model; one writer per bot (lease + fence); one run per fire id; nothing from a plugin enabled before consent; no deploy from a ticket.
+9. **Same PR or not done.** Living spec pages, technical and user docs, or the `Spec-Impact` trailer; gaps and bugs written back; OpenAPI, schemas, events, config docs, seed. Answered questions → DECISIONS; ad hoc requests → CHANGES before code.
+10. **Tests.** One named test per AC; no live vendors (hugo-fakes); every clickable tested; add cases to `tests/plan/cases/**`.
+10b. **Infra and turnkey.** Register route, port, health and reachability in INFRA.md and `scripts/ready.d/`; no hand steps.
+10c. **Verify.** Run the ticket's Verify AC on the running seeded stack through the ingress before the PR opens.
+10d. **Versioning.** VERSIONING.md: one version source; stamp at build; never hard-code; every new process gets `/healthz`, headers, a fleet-registry row and a `/health` row; images from the CI `version` job outputs; promotion moves digests.
+11. **Security.** Fail closed; least privilege; envelope encryption for stored tokens; no secrets in config or fixtures.
+12. **UI.** Five states; test ids from SCREENS.md; permissions hide actions; text labels on status; reduce-motion respected.
+13. **Done.** Test command + `make ci-local` green; Verify evidence; RESULT.json `{ticket, version, tests, verify, spec_updates[], docs_updates[], api_updates[], seed_updates[], follow_ups[]}`; review checklist in the PR template.

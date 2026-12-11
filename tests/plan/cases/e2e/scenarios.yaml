@@ -1,0 +1,55 @@
+scenarios:
+- id: E2E-01
+  name: First slice
+  steps:
+  - create bot
+  - chat with streaming
+  - browse in Docker computer with approval
+  - add MCP server by paste
+  - read and answer from a second client via cloud
+  - queue a message while offline
+- id: E2E-02
+  name: Routine fires once with host off
+  steps:
+  - create weekday schedule
+  - stop host
+  - advance clock
+  - assert one run on the companion
+- id: E2E-03
+  name: Teach and replay
+  steps:
+  - record fixture demo
+  - save draft
+  - run by name
+  - fast replay
+  - rename button and observe guided fallback
+- id: E2E-04
+  name: Plugin lifecycle
+  steps:
+  - pack
+  - sign
+  - publish
+  - install on second account
+  - update with new permission asks again
+  - revoke
+- id: E2E-05
+  name: Inference
+  steps:
+  - keyless chat
+  - ledger matches gateway within 1%
+  - zero balance returns 402
+- id: E2E-06
+  name: Failover
+  steps:
+  - kill host mid-conversation
+  - companion answers within 60 s
+  - stale events rejected
+  - host returns without grabbing the lease
+- id: E2E-07
+  name: Deploy by build id
+  steps:
+  - make images
+  - make deploy REL=<build>
+  - fleet parity
+  - footer version equals fleet reference
+  - drift drill

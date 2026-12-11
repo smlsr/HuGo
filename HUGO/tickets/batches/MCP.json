@@ -1,0 +1,1800 @@
+{
+ "projectKey": "HUGO",
+ "defaultIssueType": "Story",
+ "defaultLabels": [
+  "pack:hugo"
+ ],
+ "source": {
+  "prdTitle": "HUGO: full product and engineering spec",
+  "prdVersion": "0.1.0",
+  "generatedAt": "2026-12-10"
+ },
+ "tickets": [
+  {
+   "tempId": "MCP-REGISTRY",
+   "summary": "MCP server registry and session manager",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:MCP",
+    "phase:svc",
+    "release:R2",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "mcp"
+    }
+   ],
+   "areasProposed": [
+    "MCP"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-PORTS-MCP",
+    "DB-MCP-SKILLS",
+    "RUN-LOOP",
+    "G0-GATE"
+   ],
+   "why": "The registry decides which servers exist, where they run and which bots see them; every other MCP ticket hangs off it. MCP is the only integration mechanism, so the host must be strict about transports, tokens, limits and policy. It builds on CON-PORTS-MCP, DB-MCP-SKILLS, RUN-LOOP, which must be merged first. It unblocks 8 ticket(s), first MCP-STDIO, MCP-HTTP, MCP-PASTE, MCP-POLICY.",
+   "what": "Outcome: MCP server registry and session manager.\nDeliverables:\n1. `internal/mcp/registry/config.go` \u2014 `ServerConfig` with transport, runs_on (host, computer, cloud, gateway), scope, source, secret refs\n2. `internal/mcp/registry/manager.go` \u2014 one live session per enabled server, connect and close, tool namespacing `server__tool`, registration into the loop's tool registry for granted bots\n3. `internal/mcp/registry/appliers.go` \u2014 command appliers for create, update, delete, enable\n4. `internal/mcp/registry/manager_test.go` \u2014 grant visibility, namespacing collisions, restart on config change\nBoundaries: change only files under `internal/mcp/registry/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/mcp/registry/...`.",
+   "outOfScope": [
+    "MCP stdio transport on host and inside a computer \u2014 owned by MCP-STDIO.",
+    "MCP streamable HTTP and SSE transports \u2014 owned by MCP-HTTP.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a server granted to bot atlas only, when another bot lists tools, then the server's tools are absent."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given two servers exposing `search`, when both are granted, then the tools are `a__search` and `b__search` with no collision."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/mcp/registry/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/mcp/registry/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/mcp/registry/config.go`. 4. Create or change `internal/mcp/registry/manager.go`. 5. Create or change `internal/mcp/registry/appliers.go`. 6. Create or change `internal/mcp/registry/manager_test.go`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "MCP server registry and session manager",
+    "description": "The registry decides which servers exist, where they run and which bots see them; every other MCP ticket hangs off it.",
+    "impacts": [
+     "MCP host and gateway"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "mcp.mcp_registry",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. hugo-fakes MCP fixture server at /fake/mcp (plain, ?auth=bearer, ?auth=oauth)."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-PORTS-MCP",
+     "DB-MCP-SKILLS",
+     "RUN-LOOP",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-PORTS-MCP",
+     "provides": "pkg/ports/mcp.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "DB-MCP-SKILLS",
+     "provides": "db/migrations/0006_mcp_skills_plugins.sql",
+     "kind": "data"
+    },
+    {
+     "tempId": "RUN-LOOP",
+     "provides": "internal/agent/loop/runner.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:MCP-REGISTRY",
+    "internal/mcp/registry/config.go",
+    "internal/mcp/registry/manager.go",
+    "internal/mcp/registry/appliers.go",
+    "internal/mcp/registry/manager_test.go"
+   ],
+   "consumes": [
+    "pkg/ports/mcp.go",
+    "db/migrations/0006_mcp_skills_plugins.sql",
+    "internal/agent/loop/runner.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "4 deliverables under internal/mcp/registry/; mcp host and gateway work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "INTEGRATIONS.md",
+     "url": "HUGO/spec/INTEGRATIONS.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "MCP-STDIO",
+   "summary": "MCP stdio transport on host and inside a computer",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:MCP",
+    "phase:svc",
+    "release:R2",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "mcp"
+    }
+   ],
+   "areasProposed": [
+    "MCP"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "MCP-REGISTRY",
+    "G0-GATE"
+   ],
+   "why": "Local servers are commands; they must run sandboxed where possible and inside the companion when they should stay up. MCP is the only integration mechanism, so the host must be strict about transports, tokens, limits and policy. It builds on MCP-REGISTRY, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: MCP stdio transport on host and inside a computer.\nDeliverables:\n1. `internal/mcp/stdio/stdio.go` \u2014 `CommandTransport` launch with resolved secret env, bubblewrap wrap on Linux hosts, restart policy\n2. `internal/mcp/stdio/inbox.go` \u2014 `runs_on: computer` starts the command through `ports.Box.Exec` and bridges stdio\n3. `internal/mcp/stdio/stdio_test.go` \u2014 a fixture stdio server, env secrets never logged\nBoundaries: change only files under `internal/mcp/stdio/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/mcp/stdio/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a fixture stdio server, when connected, then its tools are listed."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the command exits immediately, when connect runs, then the error is `mcp.ErrUnreachable` with the last stderr line and no retry storm."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/mcp/stdio/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/mcp/stdio/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/mcp/stdio/stdio.go`. 4. Create or change `internal/mcp/stdio/inbox.go`. 5. Create or change `internal/mcp/stdio/stdio_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "MCP stdio transport on host and inside a computer",
+    "description": "Local servers are commands; they must run sandboxed where possible and inside the companion when they should stay up.",
+    "impacts": [
+     "MCP host and gateway"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "mcp.mcp_stdio",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. hugo-fakes MCP fixture server at /fake/mcp (plain, ?auth=bearer, ?auth=oauth)."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "MCP-REGISTRY",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "MCP-REGISTRY",
+     "provides": "internal/mcp/registry/config.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:MCP-STDIO",
+    "internal/mcp/stdio/stdio.go",
+    "internal/mcp/stdio/inbox.go",
+    "internal/mcp/stdio/stdio_test.go"
+   ],
+   "consumes": [
+    "internal/mcp/registry/config.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "3 deliverables under internal/mcp/stdio/; mcp host and gateway work with tests and a Verify step",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "INTEGRATIONS.md",
+     "url": "HUGO/spec/INTEGRATIONS.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "MCP-HTTP",
+   "summary": "MCP streamable HTTP and SSE transports",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:MCP",
+    "phase:svc",
+    "release:R2",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "mcp"
+    }
+   ],
+   "areasProposed": [
+    "MCP"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "MCP-REGISTRY",
+    "G0-GATE"
+   ],
+   "why": "Most SaaS servers are remote; both remote transports must work with headers, timeouts and classified errors. MCP is the only integration mechanism, so the host must be strict about transports, tokens, limits and policy. It builds on MCP-REGISTRY, which must be merged first. It unblocks 2 ticket(s), first MCP-OAUTH, G-API.",
+   "what": "Outcome: MCP streamable HTTP and SSE transports.\nDeliverables:\n1. `internal/mcp/http/http.go` \u2014 streamable HTTP and SSE client transports with resolved header secrets, 30 s call timeout, error classes auth_required, unreachable, timeout, protocol\n2. `internal/mcp/http/http_test.go` \u2014 fixture server plain and bearer, 401 classification, timeout\nBoundaries: change only files under `internal/mcp/http/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/mcp/http/...`.",
+   "outOfScope": [
+    "MCP OAuth 2.1 with dynamic client registration \u2014 owned by MCP-OAUTH.",
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the fixture server with a bearer header, when connected, then four tools are listed."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a 401, when connect returns, then the class is `auth_required` and the header names to check are included."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/mcp/http/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/mcp/http/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/mcp/http/http.go`. 4. Create or change `internal/mcp/http/http_test.go`. 5. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 6. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "MCP streamable HTTP and SSE transports",
+    "description": "Most SaaS servers are remote; both remote transports must work with headers, timeouts and classified errors.",
+    "impacts": [
+     "MCP host and gateway"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "mcp.mcp_http",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. hugo-fakes MCP fixture server at /fake/mcp (plain, ?auth=bearer, ?auth=oauth)."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "MCP-REGISTRY",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "MCP-REGISTRY",
+     "provides": "internal/mcp/registry/config.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:MCP-HTTP",
+    "internal/mcp/http/http.go",
+    "internal/mcp/http/http_test.go"
+   ],
+   "consumes": [
+    "internal/mcp/registry/config.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "2 deliverables under internal/mcp/http/; mcp host and gateway work with tests and a Verify step",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "INTEGRATIONS.md",
+     "url": "HUGO/spec/INTEGRATIONS.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "MCP-OAUTH",
+   "summary": "MCP OAuth 2.1 with dynamic client registration",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:MCP",
+    "phase:svc",
+    "release:R2",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "mcp"
+    }
+   ],
+   "areasProposed": [
+    "MCP"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "MCP-HTTP",
+    "G0-GATE"
+   ],
+   "why": "Sign-in to SaaS servers must be one click; tokens stay on the device that holds the connection. MCP is the only integration mechanism, so the host must be strict about transports, tokens, limits and policy. It builds on MCP-HTTP, which must be merged first. It unblocks 3 ticket(s), first MCP-GATEWAY, G-API, EXT-EXTRAS.",
+   "what": "Outcome: MCP OAuth 2.1 with dynamic client registration.\nDeliverables:\n1. `internal/mcp/oauth/flow.go` \u2014 discovery from the 401 resource metadata, dynamic registration with manual client fallback, PKCE, loopback redirect on desktop and the cloud callback for mobile and companions\n2. `internal/mcp/oauth/tokens.go` \u2014 keychain storage, single-flight refresh across processes, one sign-in card on refresh failure\n3. `internal/mcp/oauth/oauth_test.go` \u2014 fixture `?auth=oauth` flow, refresh race, revoked token\nBoundaries: change only files under `internal/mcp/oauth/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/mcp/oauth/...`.",
+   "outOfScope": [
+    "Cloud MCP gateway: account connections and token vault \u2014 owned by MCP-GATEWAY.",
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the OAuth fixture, when `startMcpOAuth` then the callback complete, then the server connects and lists tools."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given two concurrent calls with an expired token, when both run, then exactly one refresh request is made."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/mcp/oauth/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/mcp/oauth/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/mcp/oauth/flow.go`. 4. Create or change `internal/mcp/oauth/tokens.go`. 5. Create or change `internal/mcp/oauth/oauth_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "MCP OAuth 2.1 with dynamic client registration",
+    "description": "Sign-in to SaaS servers must be one click; tokens stay on the device that holds the connection.",
+    "impacts": [
+     "MCP host and gateway"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "mcp.mcp_oauth",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. hugo-fakes MCP fixture server at /fake/mcp (plain, ?auth=bearer, ?auth=oauth)."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "MCP-HTTP",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "MCP-HTTP",
+     "provides": "internal/mcp/http/http.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:MCP-OAUTH",
+    "internal/mcp/oauth/flow.go",
+    "internal/mcp/oauth/tokens.go",
+    "internal/mcp/oauth/oauth_test.go"
+   ],
+   "consumes": [
+    "internal/mcp/http/http.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "3 deliverables under internal/mcp/oauth/; mcp host and gateway work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "INTEGRATIONS.md",
+     "url": "HUGO/spec/INTEGRATIONS.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "MCP-PASTE",
+   "summary": "Paste-anything parser for adding a server",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:MCP",
+    "phase:svc",
+    "release:R2",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "mcp"
+    }
+   ],
+   "areasProposed": [
+    "MCP"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "MCP-REGISTRY",
+    "G0-GATE"
+   ],
+   "why": "People have a URL, a CLI line or a JSON block; one box that understands all of them removes the main setup friction. MCP is the only integration mechanism, so the host must be strict about transports, tokens, limits and policy. It builds on MCP-REGISTRY, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Paste-anything parser for adding a server.\nDeliverables:\n1. `internal/mcp/paste/parse.go` \u2014 parses a URL, `claude mcp add \u2026`, `claude mcp add-json \u2026`, `npx`/`uvx`/`docker run` lines and `mcpServers` JSON into ServerConfig drafts; placeholders and shell variables become requested fields, never saved values\n2. `internal/mcp/paste/parse_test.go` \u2014 20 sample pastes from `fixtures/data/mcp/pastes/`\nBoundaries: change only files under `internal/mcp/paste/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/mcp/paste/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given `npx -y @modelcontextprotocol/server-github`, when parsed, then a stdio draft with that command is returned."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a header value `YOUR_API_KEY`, when parsed, then the draft lists it as a missing secret and does not store the literal."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/mcp/paste/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/mcp/paste/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/mcp/paste/parse.go`. 4. Create or change `internal/mcp/paste/parse_test.go`. 5. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 6. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Paste-anything parser for adding a server",
+    "description": "People have a URL, a CLI line or a JSON block; one box that understands all of them removes the main setup friction.",
+    "impacts": [
+     "MCP host and gateway"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "mcp.mcp_paste",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. hugo-fakes MCP fixture server at /fake/mcp (plain, ?auth=bearer, ?auth=oauth)."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "MCP-REGISTRY",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "MCP-REGISTRY",
+     "provides": "internal/mcp/registry/config.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:MCP-PASTE",
+    "internal/mcp/paste/parse.go",
+    "internal/mcp/paste/parse_test.go"
+   ],
+   "consumes": [
+    "internal/mcp/registry/config.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 6,
+    "size": "M",
+    "complexity": 2,
+    "basis": "2 deliverables under internal/mcp/paste/; mcp host and gateway work with tests and a Verify step",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "INTEGRATIONS.md",
+     "url": "HUGO/spec/INTEGRATIONS.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "MCP-POLICY",
+   "summary": "Per-tool policy, annotations, limits and health",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:MCP",
+    "phase:svc",
+    "release:R2",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "mcp"
+    }
+   ],
+   "areasProposed": [
+    "MCP"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "MCP-REGISTRY",
+    "POL-ENGINE",
+    "G0-GATE"
+   ],
+   "why": "Tool results are untrusted and can be huge; per-tool policy and limits keep a server from flooding context or acting unasked. MCP is the only integration mechanism, so the host must be strict about transports, tokens, limits and policy. It builds on MCP-REGISTRY, POL-ENGINE, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Per-tool policy, annotations, limits and health.\nDeliverables:\n1. `internal/mcp/toolpolicy/policy.go` \u2014 per-tool allow, ask, block with defaults from annotations (readOnlyHint allows; destructive, send, pay ask)\n2. `internal/mcp/toolpolicy/limits.go` \u2014 results over 64 KB saved to the workspace with head, tail and pointer; images downscaled; structured content kept verbatim to the limit\n3. `internal/mcp/toolpolicy/health.go` \u2014 60 s ping, three failures mark unhealthy and post one reconnect card\n4. `internal/mcp/toolpolicy/toolpolicy_test.go` \u2014 `big_result`, annotation defaults, single reconnect card\nAlso in this PR: OTel instruments (rule 20, defined in OBSERVABILITY.md): `hugo.mcp.server.health` (gauge, 1).\nBoundaries: change only files under `internal/mcp/toolpolicy/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/mcp/toolpolicy/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given `big_result`, when called, then the model sees a head, a tail and a file path and the file holds 200 KB."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given `send_note` with default policy, when called in full mode, then the policy engine still asks (kind send)."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Given `make verify-otel` after one pass of the flow, when the collector file exporter is read, then hugo.mcp.server.health are present with `service.version` equal to `make version`."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/mcp/toolpolicy/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/mcp/toolpolicy/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/mcp/toolpolicy/policy.go`. 4. Create or change `internal/mcp/toolpolicy/limits.go`. 5. Create or change `internal/mcp/toolpolicy/health.go`. 6. Create or change `internal/mcp/toolpolicy/toolpolicy_test.go`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Per-tool policy, annotations, limits and health",
+    "description": "Tool results are untrusted and can be huge; per-tool policy and limits keep a server from flooding context or acting unasked.",
+    "impacts": [
+     "MCP host and gateway"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "mcp.mcp_policy",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [
+     {
+      "name": "hugo.mcp.server.health",
+      "type": "gauge",
+      "labels": [
+       "service.name",
+       "deployment.environment"
+      ]
+     }
+    ],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. hugo-fakes MCP fixture server at /fake/mcp (plain, ?auth=bearer, ?auth=oauth)."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "MCP-REGISTRY",
+     "POL-ENGINE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "MCP-REGISTRY",
+     "provides": "internal/mcp/registry/config.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "POL-ENGINE",
+     "provides": "internal/policy/engine/engine.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:MCP-POLICY",
+    "internal/mcp/toolpolicy/policy.go",
+    "internal/mcp/toolpolicy/limits.go",
+    "internal/mcp/toolpolicy/health.go",
+    "internal/mcp/toolpolicy/toolpolicy_test.go"
+   ],
+   "consumes": [
+    "internal/mcp/registry/config.go",
+    "internal/policy/engine/engine.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "4 deliverables under internal/mcp/toolpolicy/; mcp host and gateway work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "INTEGRATIONS.md",
+     "url": "HUGO/spec/INTEGRATIONS.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "MCP-EXTRAS",
+   "summary": "MCP resources, prompts, elicitation and tool budgeting",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:MCP",
+    "phase:svc",
+    "release:R2",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "mcp"
+    }
+   ],
+   "areasProposed": [
+    "MCP"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "MCP-REGISTRY",
+    "RUN-ASK",
+    "G0-GATE"
+   ],
+   "why": "Servers offer more than tools, and a bot with hundreds of tools needs a search tool instead of every schema. MCP is the only integration mechanism, so the host must be strict about transports, tokens, limits and policy. It builds on MCP-REGISTRY, RUN-ASK, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: MCP resources, prompts, elicitation and tool budgeting.\nDeliverables:\n1. `internal/mcp/extras/resources.go` \u2014 list and read resources, attach to a message, subscriptions feeding watch triggers\n2. `internal/mcp/extras/prompts.go` \u2014 prompts as slash commands\n3. `internal/mcp/extras/elicit.go` \u2014 elicitation requests become question cards\n4. `internal/mcp/extras/budget.go` \u2014 above 40 granted tools, expose `tools_search` plus the 15 most recently used\n5. `internal/mcp/extras/extras_test.go` \u2014 each feature against the fixture\nBoundaries: change only files under `internal/mcp/extras/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/mcp/extras/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given 60 granted tools, when context is assembled, then 16 tool specs are sent including `tools_search`."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given an elicitation the person declines, when answered, then the server receives `decline` and the tool call ends cleanly."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/mcp/extras/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/mcp/extras/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/mcp/extras/resources.go`. 4. Create or change `internal/mcp/extras/prompts.go`. 5. Create or change `internal/mcp/extras/elicit.go`. 6. Create or change `internal/mcp/extras/budget.go`. 7. Create or change `internal/mcp/extras/extras_test.go`. 8. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 9. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "MCP resources, prompts, elicitation and tool budgeting",
+    "description": "Servers offer more than tools, and a bot with hundreds of tools needs a search tool instead of every schema.",
+    "impacts": [
+     "MCP host and gateway"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "mcp.mcp_extras",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. hugo-fakes MCP fixture server at /fake/mcp (plain, ?auth=bearer, ?auth=oauth)."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "MCP-REGISTRY",
+     "RUN-ASK",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "MCP-REGISTRY",
+     "provides": "internal/mcp/registry/config.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "RUN-ASK",
+     "provides": "internal/tools/ask/ask.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:MCP-EXTRAS",
+    "internal/mcp/extras/resources.go",
+    "internal/mcp/extras/prompts.go",
+    "internal/mcp/extras/elicit.go",
+    "internal/mcp/extras/budget.go",
+    "internal/mcp/extras/extras_test.go"
+   ],
+   "consumes": [
+    "internal/mcp/registry/config.go",
+    "internal/tools/ask/ask.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "5 deliverables under internal/mcp/extras/; mcp host and gateway work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "INTEGRATIONS.md",
+     "url": "HUGO/spec/INTEGRATIONS.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "MCP-SERVE",
+   "summary": "hugo mcp serve: HUGO as an MCP server",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:MCP",
+    "phase:svc",
+    "release:R2",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "mcp"
+    }
+   ],
+   "areasProposed": [
+    "MCP"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "RUN-CLI",
+    "G0-GATE"
+   ],
+   "why": "Other MCP clients should be able to drive HUGO bots; the exposed surface is limited and excludes approvals and credentials. MCP is the only integration mechanism, so the host must be strict about transports, tokens, limits and policy. It builds on RUN-CLI, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: hugo mcp serve: HUGO as an MCP server.\nDeliverables:\n1. `internal/mcp/serve/server.go` \u2014 stdio MCP server exposing tools to list bots, send a message, read a transcript, list and run routines; no approvals, deletion, settings or credentials\n2. `cmd/hugo/mcp.go` \u2014 `hugo mcp serve`\n3. `internal/mcp/serve/server_test.go` \u2014 tool list is exactly the allowed set\nBoundaries: change only files under `internal/mcp/serve/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/mcp/serve/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given an MCP client, when it calls `send_message` for bot atlas, then the scripted reply text is returned."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the tool list, when inspected, then no tool can answer an approval or read a secret."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/mcp/serve/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/mcp/serve/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/mcp/serve/server.go`. 4. Create or change `cmd/hugo/mcp.go`. 5. Create or change `internal/mcp/serve/server_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "hugo mcp serve: HUGO as an MCP server",
+    "description": "Other MCP clients should be able to drive HUGO bots; the exposed surface is limited and excludes approvals and credentials.",
+    "impacts": [
+     "MCP host and gateway"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "mcp.mcp_serve",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. hugo-fakes MCP fixture server at /fake/mcp (plain, ?auth=bearer, ?auth=oauth)."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "RUN-CLI",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "RUN-CLI",
+     "provides": "cmd/hugo/main.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:MCP-SERVE",
+    "internal/mcp/serve/server.go",
+    "cmd/hugo/mcp.go",
+    "internal/mcp/serve/server_test.go"
+   ],
+   "consumes": [
+    "cmd/hugo/main.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "3 deliverables under internal/mcp/serve/; mcp host and gateway work with tests and a Verify step",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "INTEGRATIONS.md",
+     "url": "HUGO/spec/INTEGRATIONS.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "MCP-GATEWAY",
+   "summary": "Cloud MCP gateway: account connections and token vault",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:MCP",
+    "phase:svc",
+    "release:R2",
+    "size:XL",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "mcp"
+    }
+   ],
+   "areasProposed": [
+    "MCP"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "MCP-OAUTH",
+    "DB-MCP-SKILLS",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "why": "SaaS MCP sign-ins should happen once per account and keep working when a bot fails over to a companion; the gateway holds the connection in the cloud. MCP is the only integration mechanism, so the host must be strict about transports, tokens, limits and policy. It builds on MCP-OAUTH, DB-MCP-SKILLS, AUTH-ENFORCER, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Cloud MCP gateway: account connections and token vault.\nDeliverables:\n1. `internal/cloud/mcpgateway/gateway.go` \u2014 `mcpGateway` endpoint speaking streamable HTTP MCP to devices, multiplexing the account's granted gateway servers with namespaced tools\n2. `internal/cloud/mcpgateway/vault.go` \u2014 OAuth tokens envelope-encrypted with KMS in `mcp_gateway_connections`, single-flight refresh\n3. `internal/cloud/mcpgateway/events.go` \u2014 server-sent events from gateway servers become `app_event` triggers\n4. `internal/cloud/mcpgateway/gateway_test.go` \u2014 two devices share one connection, cross-tenant isolation, direct mode untouched\nAlso in this PR: OpenAPI first (rule 18): in api/openapi/paths/mcpgateway.yaml set `x-status: implemented` for `mcpGateway`, complete request/response schemas and examples, then regenerate with `make gen`. Casbin (rule 21): operations declare `x-authz` {obj: mcp_gateway, act: use}; the matching `p` rows are in `config/casbin/policy.csv`; no role checks in code.\nBoundaries: change only files under `internal/cloud/mcpgateway/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/cloud/mcpgateway/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the OAuth fixture connected once for acme, when host and companion each list tools through the gateway, then both see them without a second sign-in."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a device of account globex, when it calls the gateway, then it sees none of acme's servers."
+    },
+    {
+     "id": "AC-3",
+     "kind": "happy",
+     "text": "Given this branch, when `make openapi-sync` runs, then `api/openapi/` lints clean, mcpGateway are `x-status: implemented`, the route diff is empty in both directions and their contract tests pass against real responses."
+    },
+    {
+     "id": "AC-4",
+     "kind": "happy",
+     "text": "Given seeded `owner@acme.test`, when it performs `use` on `mcp_gateway` in org `acme`, then the Casbin enforcer allows it and the response is 2xx."
+    },
+    {
+     "id": "AC-5",
+     "kind": "negative",
+     "text": "Given seeded `viewer@acme.test` without `use` on `mcp_gateway`, when it makes the same call, then the response is 403 problem+json `forbidden`; and given `owner@globex.test` addressing an acme `mcp_gateway`, then the response is 404 (no existence leak)."
+    },
+    {
+     "id": "AC-6",
+     "kind": "happy",
+     "text": "Verify: on the seeded stack, mint a token with `hugo dev token --user owner@acme.test` and call `POST https://hugo.localtest.me/api/v1/mcp/gateway` through the ingress; expect the documented 2xx body, then confirm the side effect (row, event or command) with the acceptance query in VERIFICATION.md."
+    },
+    {
+     "id": "AC-7",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/cloud/mcpgateway/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/cloud/mcpgateway/"
+    ],
+    "apiContract": "api/openapi/paths/mcpgateway.yaml: mcpGateway",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [
+     "Cloud KMS"
+    ],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/cloud/mcpgateway/gateway.go`. 4. Create or change `internal/cloud/mcpgateway/vault.go`. 5. Create or change `internal/cloud/mcpgateway/events.go`. 6. Create or change `internal/cloud/mcpgateway/gateway_test.go`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Cloud MCP gateway: account connections and token vault",
+    "description": "SaaS MCP sign-ins should happen once per account and keep working when a bot fails over to a companion; the gateway holds the connection in the cloud.",
+    "impacts": [
+     "MCP host and gateway"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "mcp.mcp_gateway",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "MCP-OAUTH",
+     "DB-MCP-SKILLS",
+     "AUTH-ENFORCER",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "MCP-OAUTH",
+     "provides": "internal/mcp/oauth/flow.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "DB-MCP-SKILLS",
+     "provides": "db/migrations/0006_mcp_skills_plugins.sql",
+     "kind": "data"
+    },
+    {
+     "tempId": "AUTH-ENFORCER",
+     "provides": "internal/authz/enforcer/enforcer.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:MCP-GATEWAY",
+    "internal/cloud/mcpgateway/gateway.go",
+    "internal/cloud/mcpgateway/vault.go",
+    "internal/cloud/mcpgateway/events.go",
+    "internal/cloud/mcpgateway/gateway_test.go"
+   ],
+   "consumes": [
+    "internal/mcp/oauth/flow.go",
+    "db/migrations/0006_mcp_skills_plugins.sql",
+    "internal/authz/enforcer/enforcer.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 14,
+    "size": "XL",
+    "complexity": 4,
+    "basis": "4 deliverables under internal/cloud/mcpgateway/; gateway endpoint, vault and events",
+    "agentHours": 16
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "INTEGRATIONS.md",
+     "url": "HUGO/spec/INTEGRATIONS.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    },
+    {
+     "title": "OpenAPI (live)",
+     "url": "api/openapi/hugo.v1.yaml"
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,687 @@
+{
+ "projectKey": "HUGO",
+ "defaultIssueType": "Story",
+ "defaultLabels": [
+  "pack:hugo"
+ ],
+ "source": {
+  "prdTitle": "HUGO: full product and engineering spec",
+  "prdVersion": "0.1.0",
+  "generatedAt": "2026-12-10"
+ },
+ "tickets": [
+  {
+   "tempId": "INFER-BIFROST",
+   "summary": "Bifrost upstream adapter and per-account virtual keys",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:INFER",
+    "phase:svc",
+    "release:R3",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-cloud",
+     "component": "inference"
+    }
+   ],
+   "areasProposed": [
+    "INFER"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-PORTS-MISC",
+    "DB-BILLING",
+    "INF-COMPOSE-BIFROST",
+    "G0-GATE"
+   ],
+   "why": "Customers never see a provider key; each account gets a virtual key whose budget is the backstop for our own ledger. Inference is sold through this path, so metering errors are revenue or trust errors. It builds on CON-PORTS-MISC, DB-BILLING, INF-COMPOSE-BIFROST, which must be merged first. It unblocks 2 ticket(s), first INFER-PROXY, G-API.",
+   "what": "Outcome: Bifrost upstream adapter and per-account virtual keys.\nDeliverables:\n1. `internal/cloud/inference/upstream/bifrost.go` \u2014 `ports.InferenceUpstream` over Bifrost: forward with the virtual-key header, create key, set budget through the governance API\n2. `internal/cloud/inference/upstream/vkeys.go` \u2014 mint on account creation, envelope-encrypt into `virtual_keys`, rotate\n3. `internal/cloud/inference/upstream/upstream_test.go` \u2014 local Bifrost in the stack, missing key minted lazily\nBoundaries: change only files under `internal/cloud/inference/upstream/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/cloud/inference/upstream/...`.",
+   "outOfScope": [
+    "Inference proxy: catalog, reserve, stream, settle \u2014 owned by INFER-PROXY.",
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a new account, when its first inference call arrives, then a virtual key exists encrypted at rest and the call succeeds."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given Bifrost is down, when a call arrives, then the response is 502 `upstream_unavailable` and the reservation is released."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/cloud/inference/upstream/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/cloud/inference/upstream/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [
+     "inference.bifrost_url",
+     "inference.vk_header"
+    ],
+    "vendors": [
+     "Bifrost"
+    ],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/cloud/inference/upstream/bifrost.go`. 4. Create or change `internal/cloud/inference/upstream/vkeys.go`. 5. Create or change `internal/cloud/inference/upstream/upstream_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json. Traps: Confirm the virtual-key header name and governance endpoints against the deployed Bifrost version; keep them in config."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Bifrost upstream adapter and per-account virtual keys",
+    "description": "Customers never see a provider key; each account gets a virtual key whose budget is the backstop for our own ledger.",
+    "impacts": [
+     "HUGO Inference"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "infer.infer_bifrost",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-PORTS-MISC",
+     "DB-BILLING",
+     "INF-COMPOSE-BIFROST",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Confirm the virtual-key header name and governance endpoints against the deployed Bifrost version; keep them in config.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-PORTS-MISC",
+     "provides": "pkg/ports/push.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "DB-BILLING",
+     "provides": "db/migrations/0008_billing.sql",
+     "kind": "data"
+    },
+    {
+     "tempId": "INF-COMPOSE-BIFROST",
+     "provides": "deploy/compose/services.d/bifrost.yaml",
+     "kind": "infra"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:INFER-BIFROST",
+    "internal/cloud/inference/upstream/bifrost.go",
+    "internal/cloud/inference/upstream/vkeys.go",
+    "internal/cloud/inference/upstream/upstream_test.go"
+   ],
+   "consumes": [
+    "pkg/ports/push.go",
+    "db/migrations/0008_billing.sql",
+    "deploy/compose/services.d/bifrost.yaml",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "3 deliverables under internal/cloud/inference/upstream/; hugo inference work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "INTEGRATIONS.md",
+     "url": "HUGO/spec/INTEGRATIONS.md"
+    },
+    {
+     "title": "CONFIG-KEYS.md",
+     "url": "HUGO/spec/CONFIG-KEYS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "INFER-PROXY",
+   "summary": "Inference proxy: catalog, reserve, stream, settle",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:INFER",
+    "phase:svc",
+    "release:R3",
+    "size:XL",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-cloud",
+     "component": "inference"
+    }
+   ],
+   "areasProposed": [
+    "INFER"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "INFER-BIFROST",
+    "AUTH-APIKEYS",
+    "G0-GATE"
+   ],
+   "why": "This is the paid path: authenticate, check balance, forward without buffering, capture usage, settle the ledger. Inference is sold through this path, so metering errors are revenue or trust errors. It builds on INFER-BIFROST, AUTH-APIKEYS, which must be merged first. It unblocks 2 ticket(s), first INFER-CREDITS, G-API.",
+   "what": "Outcome: Inference proxy: catalog, reserve, stream, settle.\nDeliverables:\n1. `internal/cloud/inference/proxy/catalog.go` \u2014 `listInferenceModels` from `price_list` with our model ids (`hugo/fast`, `hugo/smart`, pinned ids) and prices\n2. `internal/cloud/inference/proxy/proxy.go` \u2014 chat completions, responses and embeddings: reserve an estimate, forward, tee the usage block from JSON or SSE, settle with cost and the upstream request id; 402 when credit is short\n3. `internal/cloud/inference/proxy/limits.go` \u2014 per-account and per-key rate limits\n4. `internal/cloud/inference/proxy/proxy_test.go` \u2014 streaming passthrough timing, usage capture, 402, client abort releases the reservation\nAlso in this PR: OpenAPI first (rule 18): in api/openapi/paths/inference.yaml set `x-status: implemented` for `listInferenceModels`, `createChatCompletion`, `createResponse`, `createEmbedding`, complete request/response schemas and examples, then regenerate with `make gen`. Casbin (rule 21): operations declare `x-authz` {obj: inference, act: use}; the matching `p` rows are in `config/casbin/policy.csv`; no role checks in code. OTel instruments (rule 20, defined in OBSERVABILITY.md): `hugo.inference.tokens` (counter, 1), `hugo.inference.cost_micros` (counter, 1).\nBoundaries: change only files under `internal/cloud/inference/proxy/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/cloud/inference/proxy/...`.",
+   "outOfScope": [
+    "Credits, checkout, invoices and nightly reconciliation \u2014 owned by INFER-CREDITS.",
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a funded account, when a streaming completion runs, then the first chunk is forwarded within 100 ms of arrival and the ledger gains one row with tokens 12 in and 7 out."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a zero balance, when a completion is requested, then the response is 402 `insufficient_credit` and Bifrost is not called."
+    },
+    {
+     "id": "AC-3",
+     "kind": "edge",
+     "text": "Given the client disconnects mid-stream, when the upstream ends, then usage so far is settled and the rest of the reservation released."
+    },
+    {
+     "id": "AC-4",
+     "kind": "happy",
+     "text": "Given this branch, when `make openapi-sync` runs, then `api/openapi/` lints clean, listInferenceModels, createChatCompletion, createResponse, createEmbedding are `x-status: implemented`, the route diff is empty in both directions and their contract tests pass against real responses."
+    },
+    {
+     "id": "AC-5",
+     "kind": "happy",
+     "text": "Given seeded `owner@acme.test`, when it performs `use` on `inference` in org `acme`, then the Casbin enforcer allows it and the response is 2xx."
+    },
+    {
+     "id": "AC-6",
+     "kind": "negative",
+     "text": "Given seeded `viewer@acme.test` without `use` on `inference`, when it makes the same call, then the response is 403 problem+json `forbidden`; and given `owner@globex.test` addressing an acme `inference`, then the response is 404 (no existence leak)."
+    },
+    {
+     "id": "AC-7",
+     "kind": "nfr",
+     "text": "Given `make verify-otel` after one pass of the flow, when the collector file exporter is read, then hugo.inference.tokens, hugo.inference.cost_micros are present with `service.version` equal to `make version`."
+    },
+    {
+     "id": "AC-8",
+     "kind": "happy",
+     "text": "Verify: on the seeded stack, mint a token with `hugo dev token --user owner@acme.test` and call `GET https://hugo.localtest.me/api/v1/inference/models` through the ingress; expect the documented 2xx body, then confirm the side effect (row, event or command) with the acceptance query in VERIFICATION.md."
+    },
+    {
+     "id": "AC-9",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/cloud/inference/proxy/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/cloud/inference/proxy/"
+    ],
+    "apiContract": "api/openapi/paths/inference.yaml: listInferenceModels, createChatCompletion, createResponse, createEmbedding",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/cloud/inference/proxy/catalog.go`. 4. Create or change `internal/cloud/inference/proxy/proxy.go`. 5. Create or change `internal/cloud/inference/proxy/limits.go`. 6. Create or change `internal/cloud/inference/proxy/proxy_test.go`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Inference proxy: catalog, reserve, stream, settle",
+    "description": "This is the paid path: authenticate, check balance, forward without buffering, capture usage, settle the ledger.",
+    "impacts": [
+     "HUGO Inference"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "infer.infer_proxy",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [
+     {
+      "name": "hugo.inference.tokens",
+      "type": "counter",
+      "labels": [
+       "service.name",
+       "deployment.environment"
+      ]
+     },
+     {
+      "name": "hugo.inference.cost_micros",
+      "type": "counter",
+      "labels": [
+       "service.name",
+       "deployment.environment"
+      ]
+     }
+    ],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "INFER-BIFROST",
+     "AUTH-APIKEYS",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "INFER-BIFROST",
+     "provides": "internal/cloud/inference/upstream/bifrost.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "AUTH-APIKEYS",
+     "provides": "internal/auth/apikeys/keys.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:INFER-PROXY",
+    "internal/cloud/inference/proxy/catalog.go",
+    "internal/cloud/inference/proxy/proxy.go",
+    "internal/cloud/inference/proxy/limits.go",
+    "internal/cloud/inference/proxy/proxy_test.go"
+   ],
+   "consumes": [
+    "internal/cloud/inference/upstream/bifrost.go",
+    "internal/auth/apikeys/keys.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 14,
+    "size": "XL",
+    "complexity": 4,
+    "basis": "4 deliverables under internal/cloud/inference/proxy/; three endpoints with metering",
+    "agentHours": 16
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "INTEGRATIONS.md",
+     "url": "HUGO/spec/INTEGRATIONS.md"
+    },
+    {
+     "title": "CONFIG-KEYS.md",
+     "url": "HUGO/spec/CONFIG-KEYS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    },
+    {
+     "title": "OpenAPI (live)",
+     "url": "api/openapi/hugo.v1.yaml"
+    }
+   ]
+  },
+  {
+   "tempId": "INFER-CREDITS",
+   "summary": "Credits, checkout, invoices and nightly reconciliation",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:INFER",
+    "phase:svc",
+    "release:R3",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-cloud",
+     "component": "inference"
+    }
+   ],
+   "areasProposed": [
+    "INFER"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "INFER-PROXY",
+    "G0-GATE"
+   ],
+   "why": "People must be able to buy credit and see usage, and our ledger must agree with the gateway's own record. Inference is sold through this path, so metering errors are revenue or trust errors. It builds on INFER-PROXY, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Credits, checkout, invoices and nightly reconciliation.\nDeliverables:\n1. `internal/cloud/inference/billing/handlers.go` \u2014 balance, usage by model and day, checkout through `ports.Billing`, invoices, and the provider webhook crediting the balance idempotently\n2. `internal/cloud/inference/billing/recon.go` \u2014 nightly job comparing the ledger with Bifrost logs per account; differences over 1 percent raise an alert event\n3. `internal/cloud/inference/billing/billing_test.go` \u2014 webhook replay credits once, recon mismatch\nAlso in this PR: OpenAPI first (rule 18): in api/openapi/paths/billing.yaml set `x-status: implemented` for `getBalance`, `listUsage`, `createCheckout`, `listInvoices`, `receiveBillingWebhook`, complete request/response schemas and examples, then regenerate with `make gen`. Casbin (rule 21): operations declare `x-authz` {obj: billing, act: admin}, {obj: billing, act: read}; the matching `p` rows are in `config/casbin/policy.csv`; no role checks in code.\nBoundaries: change only files under `internal/cloud/inference/billing/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/cloud/inference/billing/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a paid checkout webhook, when delivered twice, then the balance increases once."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a webhook with a bad signature, when received, then the response is 401 and the balance is unchanged."
+    },
+    {
+     "id": "AC-3",
+     "kind": "happy",
+     "text": "Given this branch, when `make openapi-sync` runs, then `api/openapi/` lints clean, getBalance, listUsage, createCheckout, listInvoices, receiveBillingWebhook are `x-status: implemented`, the route diff is empty in both directions and their contract tests pass against real responses."
+    },
+    {
+     "id": "AC-4",
+     "kind": "happy",
+     "text": "Given seeded `owner@acme.test`, when it performs `admin` on `billing` in org `acme`, then the Casbin enforcer allows it and the response is 2xx."
+    },
+    {
+     "id": "AC-5",
+     "kind": "negative",
+     "text": "Given seeded `member@acme.test` without `admin` on `billing`, when it makes the same call, then the response is 403 problem+json `forbidden`; and given `owner@globex.test` addressing an acme `billing`, then the response is 404 (no existence leak)."
+    },
+    {
+     "id": "AC-6",
+     "kind": "happy",
+     "text": "Verify: on the seeded stack, mint a token with `hugo dev token --user owner@acme.test` and call `GET https://hugo.localtest.me/api/v1/billing/balance` through the ingress; expect the documented 2xx body, then confirm the side effect (row, event or command) with the acceptance query in VERIFICATION.md."
+    },
+    {
+     "id": "AC-7",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/cloud/inference/billing/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/cloud/inference/billing/"
+    ],
+    "apiContract": "api/openapi/paths/billing.yaml: getBalance, listUsage, createCheckout, listInvoices, receiveBillingWebhook",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [
+     "billing provider behind ports.Billing (fake in tests)"
+    ],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/cloud/inference/billing/handlers.go`. 4. Create or change `internal/cloud/inference/billing/recon.go`. 5. Create or change `internal/cloud/inference/billing/billing_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Credits, checkout, invoices and nightly reconciliation",
+    "description": "People must be able to buy credit and see usage, and our ledger must agree with the gateway's own record.",
+    "impacts": [
+     "HUGO Inference"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "infer.infer_credits",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "INFER-PROXY",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "INFER-PROXY",
+     "provides": "internal/cloud/inference/proxy/catalog.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:INFER-CREDITS",
+    "internal/cloud/inference/billing/handlers.go",
+    "internal/cloud/inference/billing/recon.go",
+    "internal/cloud/inference/billing/billing_test.go"
+   ],
+   "consumes": [
+    "internal/cloud/inference/proxy/catalog.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "3 deliverables under internal/cloud/inference/billing/; five operations plus a job",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "INTEGRATIONS.md",
+     "url": "HUGO/spec/INTEGRATIONS.md"
+    },
+    {
+     "title": "CONFIG-KEYS.md",
+     "url": "HUGO/spec/CONFIG-KEYS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    },
+    {
+     "title": "OpenAPI (live)",
+     "url": "api/openapi/hugo.v1.yaml"
+    }
+   ]
+  }
+ ]
+}

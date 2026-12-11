@@ -1,0 +1,2229 @@
+{
+ "projectKey": "HUGO",
+ "defaultIssueType": "Story",
+ "defaultLabels": [
+  "pack:hugo"
+ ],
+ "source": {
+  "prdTitle": "HUGO: full product and engineering spec",
+  "prdVersion": "0.1.0",
+  "generatedAt": "2026-12-10"
+ },
+ "tickets": [
+  {
+   "tempId": "RUN-EVENTS",
+   "summary": "Bot event log: append, sequence and local fan-out",
+   "issueType": "Story",
+   "priority": "High",
+   "labels": [
+    "lane:RUN",
+    "phase:svc",
+    "release:R1",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "agent"
+    }
+   ],
+   "areasProposed": [
+    "RUN"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-EVENTS",
+    "CON-PORTS-CORE",
+    "G0-GATE"
+   ],
+   "why": "Everything a bot does becomes an event with a per-device sequence; the UI, sync and audit all read this one log, so ordering bugs here appear everywhere. The run loop is the product: each step must be observable, cancellable and replayable from the event log. It builds on CON-EVENTS, CON-PORTS-CORE, which must be merged first. It unblocks 3 ticket(s), first RUN-LOOP, SYNC-OUTBOX, G-API.",
+   "what": "Outcome: Bot event log: append, sequence and local fan-out.\nDeliverables:\n1. `internal/bot/eventlog/log.go` \u2014 `Append(event)` assigning a monotonic `seq` in SQLite inside the caller's transaction, folding deltas into final messages, carrying the current fence\n2. `internal/bot/eventlog/fanout.go` \u2014 in-process subscriptions by bot and conversation with replay from a cursor\n3. `internal/bot/eventlog/log_test.go` \u2014 ordering under concurrency, replay, fence stamping\nAlso in this PR: OTel instruments (rule 20, defined in OBSERVABILITY.md): `hugo.sync.lag_seconds` (gauge, s).\nBoundaries: change only files under `internal/bot/eventlog/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/bot/eventlog/...`.",
+   "outOfScope": [
+    "The run loop with tool dispatch through the policy gate \u2014 owned by RUN-LOOP.",
+    "Bot outbox: batched, idempotent event upload \u2014 owned by SYNC-OUTBOX.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given 1,000 concurrent appends, when they finish, then seq values are 1 to 1,000 with no gap or duplicate."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a subscriber with cursor 500, when it connects, then it receives 501 onward exactly once."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Given `make verify-otel` after one pass of the flow, when the collector file exporter is read, then hugo.sync.lag_seconds are present with `service.version` equal to `make version`."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/bot/eventlog/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/bot/eventlog/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/bot/eventlog/log.go`. 4. Create or change `internal/bot/eventlog/fanout.go`. 5. Create or change `internal/bot/eventlog/log_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Bot event log: append, sequence and local fan-out",
+    "description": "Everything a bot does becomes an event with a per-device sequence; the UI, sync and audit all read this one log, so ordering bugs here appear everywhere.",
+    "impacts": [
+     "Agent runtime"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "run.run_events",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [
+     {
+      "name": "hugo.sync.lag_seconds",
+      "type": "gauge",
+      "labels": [
+       "service.name",
+       "deployment.environment"
+      ]
+     }
+    ],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-EVENTS",
+     "CON-PORTS-CORE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-EVENTS",
+     "provides": "api/asyncapi/events.v1.yaml",
+     "kind": "contract"
+    },
+    {
+     "tempId": "CON-PORTS-CORE",
+     "provides": "pkg/ports/store.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:RUN-EVENTS",
+    "internal/bot/eventlog/log.go",
+    "internal/bot/eventlog/fanout.go",
+    "internal/bot/eventlog/log_test.go"
+   ],
+   "consumes": [
+    "api/asyncapi/events.v1.yaml",
+    "pkg/ports/store.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "3 deliverables under internal/bot/eventlog/; append and fan-out",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "EVENTS.md",
+     "url": "HUGO/spec/EVENTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "RUN-CONTEXT",
+   "summary": "Context assembly and compaction",
+   "issueType": "Story",
+   "priority": "High",
+   "labels": [
+    "lane:RUN",
+    "phase:svc",
+    "release:R1",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "agent"
+    }
+   ],
+   "areasProposed": [
+    "RUN"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-PORTS-ENGINE",
+    "CON-PORTS-CORE",
+    "G0-GATE"
+   ],
+   "why": "What the model sees decides what it does; assembly must be deterministic and bounded, and old screenshots must not blow the window. The run loop is the product: each step must be observable, cancellable and replayable from the event log. It builds on CON-PORTS-ENGINE, CON-PORTS-CORE, which must be merged first. It unblocks 2 ticket(s), first RUN-LOOP, G-API.",
+   "what": "Outcome: Context assembly and compaction.\nDeliverables:\n1. `internal/agent/contextasm/assemble.go` \u2014 builds system blocks from SOUL.md, MEMORY.md, shared memory, the skills index, granted tool specs and channel instructions; wraps untrusted text in labelled blocks\n2. `internal/agent/contextasm/compact.go` \u2014 summarizes turns beyond the budget with the upkeep model, replaces all but the last three screenshots with placeholders, truncates tool results over 64 KB to head, tail and a file pointer\n3. `internal/agent/contextasm/assemble_test.go` \u2014 golden contexts for the seeded bot and compaction thresholds\nBoundaries: change only files under `internal/agent/contextasm/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/agent/contextasm/...`.",
+   "outOfScope": [
+    "The run loop with tool dispatch through the policy gate \u2014 owned by RUN-LOOP.",
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the seeded bot atlas, when context is assembled twice, then the two requests are byte-identical."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a 200 KB tool result, when appended, then the context holds a head, a tail and a workspace file path and the full text is in that file."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/agent/contextasm/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/agent/contextasm/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/agent/contextasm/assemble.go`. 4. Create or change `internal/agent/contextasm/compact.go`. 5. Create or change `internal/agent/contextasm/assemble_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Context assembly and compaction",
+    "description": "What the model sees decides what it does; assembly must be deterministic and bounded, and old screenshots must not blow the window.",
+    "impacts": [
+     "Agent runtime"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "run.run_context",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-PORTS-ENGINE",
+     "CON-PORTS-CORE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-PORTS-ENGINE",
+     "provides": "pkg/ports/engine.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "CON-PORTS-CORE",
+     "provides": "pkg/ports/store.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:RUN-CONTEXT",
+    "internal/agent/contextasm/assemble.go",
+    "internal/agent/contextasm/compact.go",
+    "internal/agent/contextasm/assemble_test.go"
+   ],
+   "consumes": [
+    "pkg/ports/engine.go",
+    "pkg/ports/store.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "3 deliverables under internal/agent/contextasm/; assembly and compaction with goldens",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "EVENTS.md",
+     "url": "HUGO/spec/EVENTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "RUN-LOOP",
+   "summary": "The run loop with tool dispatch through the policy gate",
+   "issueType": "Story",
+   "priority": "High",
+   "labels": [
+    "lane:RUN",
+    "phase:svc",
+    "release:R1",
+    "size:XL",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "agent"
+    }
+   ],
+   "areasProposed": [
+    "RUN"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "RUN-EVENTS",
+    "RUN-CONTEXT",
+    "ENG-CATALOG",
+    "CON-PORTS-ENGINE",
+    "G0-GATE"
+   ],
+   "why": "This is the agent: stream a turn, gate each tool call, dispatch, record, repeat. Every capability ticket plugs into it. The run loop is the product: each step must be observable, cancellable and replayable from the event log. It builds on RUN-EVENTS, RUN-CONTEXT, ENG-CATALOG and others, which must be merged first. It unblocks 11 ticket(s), first RUN-PARK, RUN-TOOLS-FS, RUN-COMPUTER-MODE, RUN-LOCALAPI.",
+   "what": "Outcome: The run loop with tool dispatch through the policy gate.\nDeliverables:\n1. `internal/agent/loop/runner.go` \u2014 `Execute(ctx, run)` as specified in DESIGN.md section 5: step limit, delta forwarding to the event log, policy.Decide before every call, approvals.Await on ask, audit record, compaction\n2. `internal/agent/loop/dispatch.go` \u2014 tool registry (`Register(name, handler, annotations)`) that built-in tools, skills and MCP sessions add to\n3. `internal/agent/loop/queue.go` \u2014 one run at a time per conversation, any number of conversations in parallel, cancel by run id\n4. `internal/agent/loop/runner_test.go` \u2014 scripted fake engine: no tool, one tool, denied tool, ask then allow, ask then deny, step limit, cancel\nAlso in this PR: OTel instruments (rule 20, defined in OBSERVABILITY.md): `hugo.runs` (counter, 1), `hugo.run.duration` (histogram, s), `hugo.tool.calls` (counter, 1).\nBoundaries: change only files under `internal/agent/loop/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/agent/loop/...`.",
+   "outOfScope": [
+    "Park and resume runs on approvals and questions \u2014 owned by RUN-PARK.",
+    "Built-in tools: shell and files on the bot's computer \u2014 owned by RUN-TOOLS-FS.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given script `one-tool-call` and a policy that allows it, when the run executes, then events message, tool.started, tool.finished and run.finished are appended in that order."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the policy denies the call, when the run continues, then the tool handler never runs and the model receives the denial text."
+    },
+    {
+     "id": "AC-3",
+     "kind": "edge",
+     "text": "Given 50 steps without a final answer, when the limit is hit, then the run fails with `step_limit` and is not retried."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Given `make verify-otel` after one pass of the flow, when the collector file exporter is read, then hugo.runs, hugo.run.duration, hugo.tool.calls are present with `service.version` equal to `make version`."
+    },
+    {
+     "id": "AC-5",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/agent/loop/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/agent/loop/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/agent/loop/runner.go`. 4. Create or change `internal/agent/loop/dispatch.go`. 5. Create or change `internal/agent/loop/queue.go`. 6. Create or change `internal/agent/loop/runner_test.go`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "The run loop with tool dispatch through the policy gate",
+    "description": "This is the agent: stream a turn, gate each tool call, dispatch, record, repeat. Every capability ticket plugs into it.",
+    "impacts": [
+     "Agent runtime"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "run.run_loop",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [
+     {
+      "name": "hugo.runs",
+      "type": "counter",
+      "labels": [
+       "service.name",
+       "deployment.environment"
+      ]
+     },
+     {
+      "name": "hugo.run.duration",
+      "type": "histogram",
+      "labels": [
+       "service.name",
+       "deployment.environment"
+      ]
+     },
+     {
+      "name": "hugo.tool.calls",
+      "type": "counter",
+      "labels": [
+       "service.name",
+       "deployment.environment"
+      ]
+     }
+    ],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "RUN-EVENTS",
+     "RUN-CONTEXT",
+     "ENG-CATALOG",
+     "CON-PORTS-ENGINE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "RUN-EVENTS",
+     "provides": "internal/bot/eventlog/log.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "RUN-CONTEXT",
+     "provides": "internal/agent/contextasm/assemble.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "ENG-CATALOG",
+     "provides": "internal/engine/registry/registry.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "CON-PORTS-ENGINE",
+     "provides": "pkg/ports/policy.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:RUN-LOOP",
+    "internal/agent/loop/runner.go",
+    "internal/agent/loop/dispatch.go",
+    "internal/agent/loop/queue.go",
+    "internal/agent/loop/runner_test.go"
+   ],
+   "consumes": [
+    "internal/bot/eventlog/log.go",
+    "internal/agent/contextasm/assemble.go",
+    "internal/engine/registry/registry.go",
+    "pkg/ports/policy.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 14,
+    "size": "XL",
+    "complexity": 4,
+    "basis": "4 deliverables under internal/agent/loop/; core loop with seven scripted scenarios",
+    "agentHours": 16
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "EVENTS.md",
+     "url": "HUGO/spec/EVENTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "RUN-PARK",
+   "summary": "Park and resume runs on approvals and questions",
+   "issueType": "Story",
+   "priority": "High",
+   "labels": [
+    "lane:RUN",
+    "phase:svc",
+    "release:R1",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "agent"
+    }
+   ],
+   "areasProposed": [
+    "RUN"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "RUN-LOOP",
+    "G0-GATE"
+   ],
+   "why": "A run waiting on a person must survive restarts and resume on exactly the model and credentials it started with. The run loop is the product: each step must be observable, cancellable and replayable from the event log. It builds on RUN-LOOP, which must be merged first. It unblocks 5 ticket(s), first RUN-ASK, RUN-LOCALAPI, POL-CARDS, ROS-DELEGATE.",
+   "what": "Outcome: Park and resume runs on approvals and questions.\nDeliverables:\n1. `internal/agent/park/park.go` \u2014 persists a checkpoint (context, pending call, pinned ModelRefs and auth type) when a run enters waiting_approval or waiting_user; resumes on answer; fails cleanly if the pinned model is gone\n2. `internal/agent/park/park_test.go` \u2014 restart between ask and answer, pinned model removed, settings changed meanwhile\nBoundaries: change only files under `internal/agent/park/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/agent/park/...`.",
+   "outOfScope": [
+    "Question cards, request_secret and request_sign_in tools \u2014 owned by RUN-ASK.",
+    "hugod local API: bots, conversations, messages, runs \u2014 owned by RUN-LOCALAPI.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a run parked on an approval and hugod restarts, when the answer arrives, then the run resumes from the checkpoint and finishes."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the pinned engine was deleted while parked, when the answer arrives, then the run fails with `pinned_model_unavailable` and does not fall back silently."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/agent/park/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/agent/park/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/agent/park/park.go`. 4. Create or change `internal/agent/park/park_test.go`. 5. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 6. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Park and resume runs on approvals and questions",
+    "description": "A run waiting on a person must survive restarts and resume on exactly the model and credentials it started with.",
+    "impacts": [
+     "Agent runtime"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "run.run_park",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "RUN-LOOP",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "RUN-LOOP",
+     "provides": "internal/agent/loop/runner.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:RUN-PARK",
+    "internal/agent/park/park.go",
+    "internal/agent/park/park_test.go"
+   ],
+   "consumes": [
+    "internal/agent/loop/runner.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "2 deliverables under internal/agent/park/; checkpoint and resume",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "EVENTS.md",
+     "url": "HUGO/spec/EVENTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "RUN-TOOLS-FS",
+   "summary": "Built-in tools: shell and files on the bot's computer",
+   "issueType": "Story",
+   "priority": "High",
+   "labels": [
+    "lane:RUN",
+    "phase:svc",
+    "release:R1",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "agent"
+    }
+   ],
+   "areasProposed": [
+    "RUN"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "RUN-LOOP",
+    "CON-PORTS-COMPUTER",
+    "G0-GATE"
+   ],
+   "why": "Shell and file tools are the first real side effects; they must go through the computer port so they work on host, Docker and companions alike. The run loop is the product: each step must be observable, cancellable and replayable from the event log. It builds on RUN-LOOP, CON-PORTS-COMPUTER, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Built-in tools: shell and files on the bot's computer.\nDeliverables:\n1. `internal/tools/fs/shell.go` \u2014 `shell` tool calling `ports.Box.Exec` with timeout, streaming output into activity events, exit code in the result\n2. `internal/tools/fs/files.go` \u2014 `read_file`, `write_file`, `list_dir` through `ports.Box.Files` confined to the bot workspace\n3. `internal/tools/fs/fs_test.go` \u2014 fake computer: output streaming, timeout, path escape\nBoundaries: change only files under `internal/tools/fs/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/tools/fs/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the fake computer, when `shell` runs `echo hi`, then the result has exit code 0 and stdout `hi` and one activity event per chunk."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given `write_file` with `../../etc/passwd`, when called, then the tool returns a path-escape error and nothing is written."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/tools/fs/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/tools/fs/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/tools/fs/shell.go`. 4. Create or change `internal/tools/fs/files.go`. 5. Create or change `internal/tools/fs/fs_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Built-in tools: shell and files on the bot's computer",
+    "description": "Shell and file tools are the first real side effects; they must go through the computer port so they work on host, Docker and companions alike.",
+    "impacts": [
+     "Agent runtime"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "run.run_tools_fs",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "RUN-LOOP",
+     "CON-PORTS-COMPUTER",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "RUN-LOOP",
+     "provides": "internal/agent/loop/runner.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "CON-PORTS-COMPUTER",
+     "provides": "pkg/ports/computer.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:RUN-TOOLS-FS",
+    "internal/tools/fs/shell.go",
+    "internal/tools/fs/files.go",
+    "internal/tools/fs/fs_test.go"
+   ],
+   "consumes": [
+    "internal/agent/loop/runner.go",
+    "pkg/ports/computer.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "3 deliverables under internal/tools/fs/; four tools over the port",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "EVENTS.md",
+     "url": "HUGO/spec/EVENTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "RUN-ASK",
+   "summary": "Question cards, request_secret and request_sign_in tools",
+   "issueType": "Story",
+   "priority": "High",
+   "labels": [
+    "lane:RUN",
+    "phase:svc",
+    "release:R1",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "agent"
+    }
+   ],
+   "areasProposed": [
+    "RUN"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "RUN-PARK",
+    "INF-SECRETS",
+    "G0-GATE"
+   ],
+   "why": "Bots must be able to stop and ask without the answer or a secret ever entering the transcript. The run loop is the product: each step must be observable, cancellable and replayable from the event log. It builds on RUN-PARK, INF-SECRETS, which must be merged first. It unblocks 4 ticket(s), first BRW-SIGNIN, MCP-EXTRAS, ROS-CREATE, G-API.",
+   "what": "Outcome: Question cards, request_secret and request_sign_in tools.\nDeliverables:\n1. `internal/tools/ask/ask.go` \u2014 `ask_user` posting a multiple-choice or free-text card and parking the run\n2. `internal/tools/ask/secret.go` \u2014 `request_secret` posting a masked-entry card; the value goes to the keychain under a name and the model receives only the name\n3. `internal/tools/ask/signin.go` \u2014 `request_sign_in` creating a sign-in request and parking until finish or cancel\n4. `internal/tools/ask/ask_test.go` \u2014 transcript contains no secret value; cancel path\nBoundaries: change only files under `internal/tools/ask/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/tools/ask/...`.",
+   "outOfScope": [
+    "Sign-in handoff and secret typing \u2014 owned by BRW-SIGNIN.",
+    "MCP resources, prompts, elicitation and tool budgeting \u2014 owned by MCP-EXTRAS.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given `request_secret(name=crm_password)` is answered, when the transcript and event log are searched, then the value appears nowhere and the tool result is `stored: crm_password`."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the person cancels a sign-in request, when the run resumes, then the tool result is `cancelled` and the bot does not retry on its own."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/tools/ask/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/tools/ask/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/tools/ask/ask.go`. 4. Create or change `internal/tools/ask/secret.go`. 5. Create or change `internal/tools/ask/signin.go`. 6. Create or change `internal/tools/ask/ask_test.go`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Question cards, request_secret and request_sign_in tools",
+    "description": "Bots must be able to stop and ask without the answer or a secret ever entering the transcript.",
+    "impacts": [
+     "Agent runtime"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "run.run_ask",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "RUN-PARK",
+     "INF-SECRETS",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "RUN-PARK",
+     "provides": "internal/agent/park/park.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "INF-SECRETS",
+     "provides": "scripts/secrets/manifest.yaml",
+     "kind": "infra"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:RUN-ASK",
+    "internal/tools/ask/ask.go",
+    "internal/tools/ask/secret.go",
+    "internal/tools/ask/signin.go",
+    "internal/tools/ask/ask_test.go"
+   ],
+   "consumes": [
+    "internal/agent/park/park.go",
+    "scripts/secrets/manifest.yaml",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "4 deliverables under internal/tools/ask/; three tools",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "EVENTS.md",
+     "url": "HUGO/spec/EVENTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "RUN-COMPUTER-MODE",
+   "summary": "Computer-use model handoff",
+   "issueType": "Story",
+   "priority": "High",
+   "labels": [
+    "lane:RUN",
+    "phase:svc",
+    "release:R1",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "agent"
+    }
+   ],
+   "areasProposed": [
+    "RUN"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "RUN-LOOP",
+    "G0-GATE"
+   ],
+   "why": "A text-only main model cannot work a screen; the handoff gives the screen to a vision model and returns a summary. The run loop is the product: each step must be observable, cancellable and replayable from the event log. It builds on RUN-LOOP, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Computer-use model handoff.\nDeliverables:\n1. `internal/agent/computermode/mode.go` \u2014 when `Models.Computer` is set, exposes `enter_computer_mode(goal)` to the main model, runs a sub-loop on the computer model with screen tools, returns via `leave_computer_mode(summary)`\n2. `internal/agent/computermode/mode_test.go` \u2014 handoff, provider outage mid-mode does not switch model, role skipped when it equals main\nBoundaries: change only files under `internal/agent/computermode/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/agent/computermode/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a bot with a computer role, when the main model calls `enter_computer_mode`, then screen tools are offered only to the computer model and the main model receives the summary."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the computer model errors mid-mode, when the sub-loop ends, then the main model receives the error and no other model takes the screen."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/agent/computermode/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/agent/computermode/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/agent/computermode/mode.go`. 4. Create or change `internal/agent/computermode/mode_test.go`. 5. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 6. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Computer-use model handoff",
+    "description": "A text-only main model cannot work a screen; the handoff gives the screen to a vision model and returns a summary.",
+    "impacts": [
+     "Agent runtime"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "run.run_computer_mode",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "RUN-LOOP",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "RUN-LOOP",
+     "provides": "internal/agent/loop/runner.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:RUN-COMPUTER-MODE",
+    "internal/agent/computermode/mode.go",
+    "internal/agent/computermode/mode_test.go"
+   ],
+   "consumes": [
+    "internal/agent/loop/runner.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 6,
+    "size": "M",
+    "complexity": 2,
+    "basis": "2 deliverables under internal/agent/computermode/; sub-loop wrapper",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "EVENTS.md",
+     "url": "HUGO/spec/EVENTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "RUN-LOCALAPI",
+   "summary": "hugod local API: bots, conversations, messages, runs",
+   "issueType": "Story",
+   "priority": "High",
+   "labels": [
+    "lane:RUN",
+    "phase:svc",
+    "release:R1",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "agent"
+    }
+   ],
+   "areasProposed": [
+    "RUN"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "RUN-LOOP",
+    "RUN-PARK",
+    "G0-GATE"
+   ],
+   "why": "The desktop app works with no cloud by calling hugod directly; these handlers are also what the tunnel forwards to, so they are the parity baseline. The run loop is the product: each step must be observable, cancellable and replayable from the event log. It builds on RUN-LOOP, RUN-PARK, which must be merged first. It unblocks 3 ticket(s), first RUN-PARITY, G-API, EXT-SHELL.",
+   "what": "Outcome: hugod local API: bots, conversations, messages, runs.\nDeliverables:\n1. `internal/bot/api/bots.go` \u2014 local implementations of the bots and conversations operations over the SQLite repositories\n2. `internal/bot/api/messages.go` \u2014 `sendMessage` enqueues a run; `streamRunEvents` serves SSE from the event log with resume by `Last-Event-ID`\n3. `internal/bot/api/runs.go` \u2014 `getRun`, `cancelRun`\n4. `internal/bot/api/identity.go` \u2014 trusts `X-Hugo-Actor` and `X-Hugo-Scopes` only on tunnel streams; local callers are the install owner\n5. `internal/bot/api/api_test.go` \u2014 send then stream with the fake engine, resume mid-stream, cancel\nBoundaries: change only files under `internal/bot/api/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/bot/api/...`.",
+   "outOfScope": [
+    "Parity suite: hugod local API equals the cloud API \u2014 owned by RUN-PARITY.",
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the seeded bot, when a message is sent over the socket and events are streamed, then the scripted reply arrives as deltas followed by `run.finished`."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given `X-Hugo-Actor` on a loopback request, when received, then the header is ignored and the caller is the install owner."
+    },
+    {
+     "id": "AC-3",
+     "kind": "happy",
+     "text": "Verify: `hugo --socket /run/hugo/hugod.sock chat atlas 'hello'` on the local stack prints the scripted reply."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/bot/api/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/bot/api/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/bot/api/bots.go`. 4. Create or change `internal/bot/api/messages.go`. 5. Create or change `internal/bot/api/runs.go`. 6. Create or change `internal/bot/api/identity.go`. 7. Create or change `internal/bot/api/api_test.go`. 8. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 9. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "hugod local API: bots, conversations, messages, runs",
+    "description": "The desktop app works with no cloud by calling hugod directly; these handlers are also what the tunnel forwards to, so they are the parity baseline.",
+    "impacts": [
+     "Agent runtime"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "run.run_localapi",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "RUN-LOOP",
+     "RUN-PARK",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "RUN-LOOP",
+     "provides": "internal/agent/loop/runner.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "RUN-PARK",
+     "provides": "internal/agent/park/park.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:RUN-LOCALAPI",
+    "internal/bot/api/bots.go",
+    "internal/bot/api/messages.go",
+    "internal/bot/api/runs.go",
+    "internal/bot/api/identity.go",
+    "internal/bot/api/api_test.go"
+   ],
+   "consumes": [
+    "internal/agent/loop/runner.go",
+    "internal/agent/park/park.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "5 deliverables under internal/bot/api/; local handlers sharing generated interfaces",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "EVENTS.md",
+     "url": "HUGO/spec/EVENTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "RUN-CLI",
+   "summary": "hugo CLI: login, link, bots, chat, runs",
+   "issueType": "Story",
+   "priority": "High",
+   "labels": [
+    "lane:RUN",
+    "phase:svc",
+    "release:R1",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "agent"
+    }
+   ],
+   "areasProposed": [
+    "RUN"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-CODEGEN",
+    "INF-TOKENS",
+    "G0-GATE"
+   ],
+   "why": "The CLI is the scriptable client every Verify step and operator uses; it must speak to a local socket or the cloud with the same commands. The run loop is the product: each step must be observable, cancellable and replayable from the event log. It builds on CON-CODEGEN, INF-TOKENS, which must be merged first. It unblocks 4 ticket(s), first RUN-SERVICE, MCP-SERVE, PLG-CLI, G-API.",
+   "what": "Outcome: hugo CLI: login, link, bots, chat, runs.\nDeliverables:\n1. `cmd/hugo/main.go` \u2014 cobra root, `--socket` or `--cloud` target, `--json` output, `version` printing its 5-part version and the server's fleet reference with match or drift\n2. `cmd/hugo/core/auth.go` \u2014 `login` (device-code style through the browser), `link`, `logout`\n3. `cmd/hugo/core/bots.go` \u2014 `bots list|create|show`, `chat <bot> <text>` streaming, `runs show|cancel`\n4. `cmd/hugo/core/core_test.go` \u2014 golden output against a fake server\nBoundaries: change only files under `cmd/hugo/core/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./cmd/hugo/...`.",
+   "outOfScope": [
+    "Install hugod as a login service on macOS, Linux, Windows \u2014 owned by RUN-SERVICE.",
+    "hugo mcp serve: HUGO as an MCP server \u2014 owned by MCP-SERVE.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the local socket, when `hugo bots list --json` runs, then it prints the seeded bots as JSON."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the server reports another version, when `hugo version` runs, then it prints both and the word `DRIFT` and exits 0."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./cmd/hugo/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "cmd/hugo/core/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `cmd/hugo/main.go`. 4. Create or change `cmd/hugo/core/auth.go`. 5. Create or change `cmd/hugo/core/bots.go`. 6. Create or change `cmd/hugo/core/core_test.go`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "hugo CLI: login, link, bots, chat, runs",
+    "description": "The CLI is the scriptable client every Verify step and operator uses; it must speak to a local socket or the cloud with the same commands.",
+    "impacts": [
+     "Agent runtime"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "run.run_cli",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-CODEGEN",
+     "INF-TOKENS",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-CODEGEN",
+     "provides": "api/oapi-codegen.yaml",
+     "kind": "contract"
+    },
+    {
+     "tempId": "INF-TOKENS",
+     "provides": "cmd/hugo/dev/token.go",
+     "kind": "infra"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:RUN-CLI",
+    "cmd/hugo/main.go",
+    "cmd/hugo/core/auth.go",
+    "cmd/hugo/core/bots.go",
+    "cmd/hugo/core/core_test.go"
+   ],
+   "consumes": [
+    "api/oapi-codegen.yaml",
+    "cmd/hugo/dev/token.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "4 deliverables under cmd/hugo/core/; command tree over the generated client",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "EVENTS.md",
+     "url": "HUGO/spec/EVENTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "RUN-SERVICE",
+   "summary": "Install hugod as a login service on macOS, Linux, Windows",
+   "issueType": "Story",
+   "priority": "High",
+   "labels": [
+    "lane:RUN",
+    "phase:svc",
+    "release:R1",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "agent"
+    }
+   ],
+   "areasProposed": [
+    "RUN"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "RUN-CLI",
+    "G0-GATE"
+   ],
+   "why": "Routines must fire with the desktop app closed; the daemon has to install itself as a service without admin rights where the OS allows. The run loop is the product: each step must be observable, cancellable and replayable from the event log. It builds on RUN-CLI, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Install hugod as a login service on macOS, Linux, Windows.\nDeliverables:\n1. `internal/bot/service/service.go` \u2014 `hugo service install|uninstall|status` writing a launchd agent, a systemd user unit or a Windows service; detects a running instance\n2. `internal/bot/service/service_test.go` \u2014 unit file golden tests per OS and the already-running check\nBoundaries: change only files under `internal/bot/service/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/bot/service/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given Linux with systemd user sessions, when `hugo service install` runs, then `systemctl --user is-active hugod` reports active."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a second `hugod serve` while the service runs, when it starts, then it exits 1 with `already running (pid \u2026)`."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/bot/service/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/bot/service/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/bot/service/service.go`. 4. Create or change `internal/bot/service/service_test.go`. 5. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 6. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Install hugod as a login service on macOS, Linux, Windows",
+    "description": "Routines must fire with the desktop app closed; the daemon has to install itself as a service without admin rights where the OS allows.",
+    "impacts": [
+     "Agent runtime"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "run.run_service",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "RUN-CLI",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "RUN-CLI",
+     "provides": "cmd/hugo/main.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:RUN-SERVICE",
+    "internal/bot/service/service.go",
+    "internal/bot/service/service_test.go"
+   ],
+   "consumes": [
+    "cmd/hugo/main.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "2 deliverables under internal/bot/service/; three service definitions",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "EVENTS.md",
+     "url": "HUGO/spec/EVENTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "RUN-PARITY",
+   "summary": "Parity suite: hugod local API equals the cloud API",
+   "issueType": "Story",
+   "priority": "High",
+   "labels": [
+    "lane:RUN",
+    "phase:verify",
+    "release:R1",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "agent"
+    }
+   ],
+   "areasProposed": [
+    "RUN"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "RUN-LOCALAPI",
+    "TUN-FORWARD",
+    "G-API"
+   ],
+   "why": "One set of generated interfaces serves local and tunnelled calls; a parity test is what proves the same request gives the same answer either way. The run loop is the product: each step must be observable, cancellable and replayable from the event log. It builds on RUN-LOCALAPI, TUN-FORWARD, G-API, which must be merged first. It unblocks 1 ticket(s), first G-VERIFY.",
+   "what": "Outcome: Parity suite: hugod local API equals the cloud API.\nDeliverables:\n1. `tests/parity/parity_test.go` \u2014 runs the same case list against the hugod socket and against the cloud through the tunnel for bots, conversations, messages, runs, approvals, routines, skills and memory; compares status and bodies modulo ids and timestamps\n2. `tests/parity/cases.yaml` \u2014 the shared cases\nBoundaries: change only files under `tests/parity/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./tests/parity/...`.",
+   "outOfScope": [
+    "Gate G-VERIFY: functional delivery green on local and cloud \u2014 owned by G-VERIFY.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the seeded stack, when the parity suite runs, then every case returns the same status and equivalent body from both entry points."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a field present locally and absent through the cloud, when compared, then the suite fails naming the operation and field."
+    },
+    {
+     "id": "AC-3",
+     "kind": "happy",
+     "text": "Verify: `make test FACET=parity` on the seeded stack exits 0."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `go test ./tests/parity/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "tests/parity/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `tests/parity/parity_test.go`. 4. Create or change `tests/parity/cases.yaml`. 5. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 6. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Parity suite: hugod local API equals the cloud API",
+    "description": "One set of generated interfaces serves local and tunnelled calls; a parity test is what proves the same request gives the same answer either way.",
+    "impacts": [
+     "Agent runtime"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "run.run_parity",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "RUN-LOCALAPI",
+     "TUN-FORWARD",
+     "G-API"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "RUN-LOCALAPI",
+     "provides": "internal/bot/api/bots.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "TUN-FORWARD",
+     "provides": "internal/tunnel/forward/forward.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G-API",
+     "provides": "scripts/gates/gapi.sh",
+     "kind": "code"
+    }
+   ],
+   "produces": [
+    "art:RUN-PARITY",
+    "tests/parity/parity_test.go",
+    "tests/parity/cases.yaml"
+   ],
+   "consumes": [
+    "internal/bot/api/bots.go",
+    "internal/tunnel/forward/forward.go",
+    "scripts/gates/gapi.sh"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "2 deliverables under tests/parity/; one comparison harness",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "EVENTS.md",
+     "url": "HUGO/spec/EVENTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  }
+ ]
+}

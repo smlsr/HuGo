@@ -1,0 +1,151 @@
+screens:
+- id: S01
+  route: /login
+  title: Sign in
+  clients: FW
+  ready: root test id visible and no error state
+- id: S02
+  route: /
+  title: Roster
+  clients: FW
+  ready: root test id visible and no error state
+- id: S03
+  route: /bots/:botId/c/:conversationId
+  title: Chat
+  clients: FW
+  ready: root test id visible and no error state
+- id: S04
+  route: /bots/:botId/c/:conversationId#card
+  title: Approval and question cards
+  clients: FW
+  ready: root test id visible and no error state
+- id: S05
+  route: /bots/:botId/panel
+  title: Bot panel
+  clients: FW
+  ready: root test id visible and no error state
+- id: S06
+  route: /bots/new
+  title: Create a bot
+  clients: FW
+  ready: root test id visible and no error state
+- id: S07
+  route: /computers/:computerId/live
+  title: Live computer
+  clients: FW
+  ready: root test id visible and no error state
+- id: S08
+  route: /computers/:computerId/tools
+  title: Terminal and files
+  clients: FW
+  ready: root test id visible and no error state
+- id: S09
+  route: /bots/:botId/teach
+  title: Teach a task
+  clients: FW
+  ready: root test id visible and no error state
+- id: S10
+  route: /approvals
+  title: Approvals inbox
+  clients: FW
+  ready: root test id visible and no error state
+- id: S11
+  route: /routines
+  title: Routines
+  clients: FW
+  ready: root test id visible and no error state
+- id: S12
+  route: /skills
+  title: Skills
+  clients: FW
+  ready: root test id visible and no error state
+- id: S13
+  route: /plugins
+  title: Plugins and registry
+  clients: FW
+  ready: root test id visible and no error state
+- id: S14
+  route: /mcp
+  title: MCP servers
+  clients: FW
+  ready: root test id visible and no error state
+- id: S15
+  route: /companions
+  title: Companions
+  clients: FW
+  ready: root test id visible and no error state
+- id: S16
+  route: /devices
+  title: Devices
+  clients: FW
+  ready: root test id visible and no error state
+- id: S17
+  route: /models
+  title: Models and inference
+  clients: FW
+  ready: root test id visible and no error state
+- id: S18
+  route: /bots/:botId/memory
+  title: Memory
+  clients: FW
+  ready: root test id visible and no error state
+- id: S19
+  route: /channels/:channelId
+  title: Channel
+  clients: FW
+  ready: root test id visible and no error state
+- id: S20
+  route: /audit
+  title: Activity and audit
+  clients: FW
+  ready: root test id visible and no error state
+- id: S21
+  route: /health
+  title: System Health & Build Versions
+  clients: FW
+  ready: root test id visible and no error state
+- id: S22
+  route: /settings
+  title: Account and settings
+  clients: FW
+  ready: root test id visible and no error state
+- id: S23
+  route: /portal/billing
+  title: Billing and usage
+  clients: W
+  ready: root test id visible and no error state
+- id: S24
+  route: /portal/plan
+  title: Plan and limits
+  clients: W
+  ready: root test id visible and no error state
+- id: S25
+  route: /portal/members
+  title: Members and roles
+  clients: W
+  ready: root test id visible and no error state
+- id: S26
+  route: /portal/sso
+  title: SSO providers
+  clients: W
+  ready: root test id visible and no error state
+- id: S27
+  route: /portal/policies
+  title: Approval policies
+  clients: W
+  ready: root test id visible and no error state
+- id: S28
+  route: /portal/publisher
+  title: Publisher console
+  clients: W
+  ready: root test id visible and no error state
+- id: S29
+  route: /operator
+  title: Operator console
+  clients: W
+  ready: root test id visible and no error state
+- id: S30
+  route: /link
+  title: Link a device
+  clients: FW
+  ready: root test id visible and no error state

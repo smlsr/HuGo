@@ -1,0 +1,9 @@
+---
+description: "Infra first and turnkey: no hand steps, register routes and checks"
+globs: 
+alwaysApply: true
+---
+# Infra and turnkey (always on)
+- No hand steps. If a person would have to click or run something by hand, write the script and the make target.
+- Every process or route you add registers its port, ingress path, health check and reachability check in `docs/spec/INFRA.md`, `deploy/compose/services.d/`, the Helm chart and `scripts/ready.d/` in the same PR.
+- Targets: `make up`, `make seed`, `make ready`, `make doctor`, `make verify`, `make cloud-up ENV=`, `make deploy ENV= REL=`, `make down`.

@@ -1,2 +1,2 @@
-# HuGo
-HUGO BOT
+# hugo
+HuGo Bot

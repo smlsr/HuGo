@@ -1,0 +1,399 @@
+{
+ "projectKey": "HUGO",
+ "defaultIssueType": "Story",
+ "defaultLabels": [
+  "pack:hugo"
+ ],
+ "source": {
+  "prdTitle": "HUGO: full product and engineering spec",
+  "prdVersion": "0.1.0",
+  "generatedAt": "2026-12-10"
+ },
+ "tickets": [
+  {
+   "tempId": "MEM-STORE",
+   "summary": "Memory files, journal, undo and the memory tools",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:MEM",
+    "phase:svc",
+    "release:R2",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "memory"
+    }
+   ],
+   "areasProposed": [
+    "MEM"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "DB-BOTS",
+    "RUN-LOOP",
+    "POL-TAINT",
+    "G0-GATE"
+   ],
+   "why": "Notes load into every run; writes must be versioned, journaled and safe against a person editing at the same time. Memory steers every later run, so writes are journaled, bounded and undoable. It builds on DB-BOTS, RUN-LOOP, POL-TAINT, which must be merged first. It unblocks 3 ticket(s), first MEM-UPKEEP, HA-COMPANION, G-API.",
+   "what": "Outcome: Memory files, journal, undo and the memory tools.\nDeliverables:\n1. `internal/memory/store/store.go` \u2014 `Index`, `Read`, `Write` with base revision and conflict error, `Undo`; files SOUL.md, MEMORY.md, memory/*.md, archive, daily log, shared memory\n2. `internal/memory/store/tools.go` \u2014 `memory_read` and `memory_write` tools; tainted writes go through the policy gate\n3. `internal/memory/store/store_test.go` \u2014 conflict, undo, 4 KB index limit, memory switch off\nBoundaries: change only files under `internal/memory/store/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/memory/store/...`.",
+   "outOfScope": [
+    "Memory upkeep and conversation search \u2014 owned by MEM-UPKEEP.",
+    "Companion as a device: headless hugod link and bot activation \u2014 owned by HA-COMPANION.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a write at base revision 3 while the file is at 4, when applied, then `ErrConflict` returns the current content and nothing is overwritten."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the memory switch is off, when a run starts, then MEMORY.md is not loaded and the memory tools are hidden."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/memory/store/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/memory/store/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/memory/store/store.go`. 4. Create or change `internal/memory/store/tools.go`. 5. Create or change `internal/memory/store/store_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Memory files, journal, undo and the memory tools",
+    "description": "Notes load into every run; writes must be versioned, journaled and safe against a person editing at the same time.",
+    "impacts": [
+     "Memory"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "mem.mem_store",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "DB-BOTS",
+     "RUN-LOOP",
+     "POL-TAINT",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "DB-BOTS",
+     "provides": "db/migrations/0003_bots.sql",
+     "kind": "data"
+    },
+    {
+     "tempId": "RUN-LOOP",
+     "provides": "internal/agent/loop/runner.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "POL-TAINT",
+     "provides": "internal/policy/taint/taint.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:MEM-STORE",
+    "internal/memory/store/store.go",
+    "internal/memory/store/tools.go",
+    "internal/memory/store/store_test.go"
+   ],
+   "consumes": [
+    "db/migrations/0003_bots.sql",
+    "internal/agent/loop/runner.go",
+    "internal/policy/taint/taint.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "3 deliverables under internal/memory/store/; memory work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "MEM-UPKEEP",
+   "summary": "Memory upkeep and conversation search",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:MEM",
+    "phase:svc",
+    "release:R2",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "memory"
+    }
+   ],
+   "areasProposed": [
+    "MEM"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "MEM-STORE",
+    "G0-GATE"
+   ],
+   "why": "The index must stay small and old conversations must be findable without loading them. Memory steers every later run, so writes are journaled, bounded and undoable. It builds on MEM-STORE, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Memory upkeep and conversation search.\nDeliverables:\n1. `internal/memory/upkeep/upkeep.go` \u2014 when MEMORY.md passes its limit, the upkeep model merges lines and moves detail to topic files or the archive; never during a person's turn\n2. `internal/memory/upkeep/search.go` \u2014 `session_search` over the bot's own conversations (SQLite FTS5 locally, Postgres full-text in the cloud)\n3. `internal/memory/upkeep/upkeep_test.go` \u2014 over-limit index shrinks, search hits, excluded when memory is off\nBoundaries: change only files under `internal/memory/upkeep/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/memory/upkeep/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a 6 KB MEMORY.md, when upkeep runs, then the index is under 4 KB and every removed line exists in a topic file or the archive."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a run is active for the bot, when upkeep is due, then it waits."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/memory/upkeep/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/memory/upkeep/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/memory/upkeep/upkeep.go`. 4. Create or change `internal/memory/upkeep/search.go`. 5. Create or change `internal/memory/upkeep/upkeep_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Memory upkeep and conversation search",
+    "description": "The index must stay small and old conversations must be findable without loading them.",
+    "impacts": [
+     "Memory"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "mem.mem_upkeep",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "MEM-STORE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "MEM-STORE",
+     "provides": "internal/memory/store/store.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:MEM-UPKEEP",
+    "internal/memory/upkeep/upkeep.go",
+    "internal/memory/upkeep/search.go",
+    "internal/memory/upkeep/upkeep_test.go"
+   ],
+   "consumes": [
+    "internal/memory/store/store.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "3 deliverables under internal/memory/upkeep/; memory work with tests and a Verify step",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  }
+ ]
+}

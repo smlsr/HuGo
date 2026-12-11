@@ -1,0 +1,7 @@
+---
+description: "SSO through ssokit only"
+globs: internal/auth/**,apps/**/login/**
+alwaysApply: false
+---
+# SSO
+Sign-in uses `github.com/ttec-digital-humanify/ssokit` only. Never add Auth0, Okta or Entra SDKs, Keycloak, Cognito, Firebase Auth, NextAuth, Clerk, Supabase Auth or a hand-rolled OIDC client. Never fork or edit the kit. Keep the invariants in `docs/spec/AUTH-TENANCY.md` §4. One 401 body for every link refusal.

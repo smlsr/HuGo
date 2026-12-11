@@ -1,0 +1,1609 @@
+{
+ "projectKey": "HUGO",
+ "defaultIssueType": "Story",
+ "defaultLabels": [
+  "pack:hugo"
+ ],
+ "source": {
+  "prdTitle": "HUGO: full product and engineering spec",
+  "prdVersion": "0.1.0",
+  "generatedAt": "2026-12-10"
+ },
+ "tickets": [
+  {
+   "tempId": "DB-CORE",
+   "summary": "Store: accounts, users, grants, sessions, API keys, SSO tables",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:DB",
+    "phase:svc",
+    "release:R1",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-cloud",
+     "component": "store"
+    }
+   ],
+   "areasProposed": [
+    "DB"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-PORTS-CORE",
+    "INF-MIGRATE",
+    "G0-GATE"
+   ],
+   "why": "Identity, tenancy and grants are read on every request; a missing index or a repository that forgets the account filter is a tenant leak. The same GORM models serve Postgres in the cloud and SQLite in the bot, so a schema slip here shows up as sync corruption later. It builds on CON-PORTS-CORE, INF-MIGRATE, which must be merged first. It unblocks 5 ticket(s), first AUTH-CASBIN-MODEL, AUTH-SSOKIT-DEP, API-ACCOUNTS, API-PUSH.",
+   "what": "Outcome: Store: accounts, users, grants, sessions, API keys, SSO tables.\nDeliverables:\n1. `db/migrations/0001_core.sql` \u2014 live copy of the pack migration for tables accounts, users, memberships, grants, sessions, api_keys, oidc_providers, sso_group_mappings, sso_states, casbin_rule, push_tokens; keep it expand-only\n2. `internal/store/core/models.go` \u2014 GORM models for those tables with ULID primary keys, `account_id` on every tenant row and a `Dialect` switch for SQLite\n3. `internal/store/core/repo.go` \u2014 repository implementations of the PORTS.md interfaces; every query takes `account_id` from context and refuses when it is absent\n4. `internal/store/core/repo_test.go` \u2014 runs the core conformance suite on Postgres (`-tags db`) and SQLite, plus a cross-tenant read test\nBoundaries: change only files under `internal/store/core/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test -tags db ./internal/store/core/...`.",
+   "outOfScope": [
+    "Casbin model, policy.csv, migration and casbin_rule seed \u2014 owned by AUTH-CASBIN-MODEL.",
+    "Add ssokit, directory skeleton and login telemetry spans \u2014 owned by AUTH-SSOKIT-DEP.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the migration is applied, when the conformance suite runs on Postgres and on SQLite, then every case passes on both."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a context for account globex, when a repository reads an acme row by id, then it returns `ports.ErrNotFound`."
+    },
+    {
+     "id": "AC-3",
+     "kind": "edge",
+     "text": "Given the migration runs twice, when it finishes, then no error is raised and the schema is unchanged."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `go test -tags db ./internal/store/core/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/store/core/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "db/migrations/0001_core.sql",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `db/migrations/0001_core.sql`. 4. Create or change `internal/store/core/models.go`. 5. Create or change `internal/store/core/repo.go`. 6. Create or change `internal/store/core/repo_test.go`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Store: accounts, users, grants, sessions, API keys, SSO tables",
+    "description": "Identity, tenancy and grants are read on every request; a missing index or a repository that forgets the account filter is a tenant leak.",
+    "impacts": [
+     "Schema and stores"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "db.db_core",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-PORTS-CORE",
+     "INF-MIGRATE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-PORTS-CORE",
+     "provides": "pkg/ports/store.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "INF-MIGRATE",
+     "provides": "internal/store/migrate/migrate.go",
+     "kind": "infra"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:DB-CORE",
+    "db/migrations/0001_core.sql",
+    "internal/store/core/models.go",
+    "internal/store/core/repo.go",
+    "internal/store/core/repo_test.go"
+   ],
+   "consumes": [
+    "pkg/ports/store.go",
+    "internal/store/migrate/migrate.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "4 deliverables under internal/store/core/; 11 tables with repositories on two dialects",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "SCHEMA.md",
+     "url": "HUGO/spec/SCHEMA.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    }
+   ]
+  },
+  {
+   "tempId": "DB-DEVICES",
+   "summary": "Store: devices, links, event log, commands, leases, blobs",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:DB",
+    "phase:svc",
+    "release:R1",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-cloud",
+     "component": "store"
+    }
+   ],
+   "areasProposed": [
+    "DB"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-PORTS-CORE",
+    "INF-MIGRATE",
+    "G0-GATE"
+   ],
+   "why": "The two sync logs and the lease table carry every remote action; their keys are what make upload and command delivery idempotent. The same GORM models serve Postgres in the cloud and SQLite in the bot, so a schema slip here shows up as sync corruption later. It builds on CON-PORTS-CORE, INF-MIGRATE, which must be merged first. It unblocks 7 ticket(s), first AUTH-DEVICE-CRED, SYNC-INGEST, SYNC-COMMANDS, SYNC-BLOBS.",
+   "what": "Outcome: Store: devices, links, event log, commands, leases, blobs.\nDeliverables:\n1. `db/migrations/0002_devices_sync.sql` \u2014 live copy of the pack migration for tables devices, device_links, device_events, commands, bot_leases, blobs; keep it expand-only\n2. `internal/store/devices/models.go` \u2014 GORM models for those tables with ULID primary keys, `account_id` on every tenant row and a `Dialect` switch for SQLite\n3. `internal/store/devices/repo.go` \u2014 repository implementations of the PORTS.md interfaces; every query takes `account_id` from context and refuses when it is absent\n4. `internal/store/devices/repo_test.go` \u2014 runs the core conformance suite on Postgres (`-tags db`) and SQLite, plus a cross-tenant read test\nBoundaries: change only files under `internal/store/devices/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test -tags db ./internal/store/devices/...`.",
+   "outOfScope": [
+    "Device link flow and Ed25519 device credentials \u2014 owned by AUTH-DEVICE-CRED.",
+    "Cloud ingest: device events to tables with fencing \u2014 owned by SYNC-INGEST.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the migration is applied, when the conformance suite runs on Postgres and on SQLite, then every case passes on both."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a context for account globex, when a repository reads an acme row by id, then it returns `ports.ErrNotFound`."
+    },
+    {
+     "id": "AC-3",
+     "kind": "edge",
+     "text": "Given the migration runs twice, when it finishes, then no error is raised and the schema is unchanged."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `go test -tags db ./internal/store/devices/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/store/devices/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "db/migrations/0002_devices_sync.sql",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `db/migrations/0002_devices_sync.sql`. 4. Create or change `internal/store/devices/models.go`. 5. Create or change `internal/store/devices/repo.go`. 6. Create or change `internal/store/devices/repo_test.go`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Store: devices, links, event log, commands, leases, blobs",
+    "description": "The two sync logs and the lease table carry every remote action; their keys are what make upload and command delivery idempotent.",
+    "impacts": [
+     "Schema and stores"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "db.db_devices",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-PORTS-CORE",
+     "INF-MIGRATE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-PORTS-CORE",
+     "provides": "pkg/ports/store.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "INF-MIGRATE",
+     "provides": "internal/store/migrate/migrate.go",
+     "kind": "infra"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:DB-DEVICES",
+    "db/migrations/0002_devices_sync.sql",
+    "internal/store/devices/models.go",
+    "internal/store/devices/repo.go",
+    "internal/store/devices/repo_test.go"
+   ],
+   "consumes": [
+    "pkg/ports/store.go",
+    "internal/store/migrate/migrate.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "4 deliverables under internal/store/devices/; 6 tables with repositories on two dialects",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "SCHEMA.md",
+     "url": "HUGO/spec/SCHEMA.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    }
+   ]
+  },
+  {
+   "tempId": "DB-BOTS",
+   "summary": "Store: bots, channels, conversations, messages, runs, memory",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:DB",
+    "phase:svc",
+    "release:R1",
+    "size:XL",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-cloud",
+     "component": "store"
+    }
+   ],
+   "areasProposed": [
+    "DB"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-PORTS-CORE",
+    "INF-MIGRATE",
+    "G0-GATE"
+   ],
+   "why": "These are the tables both the bot and the cloud hold; one model package on two dialects is what lets a companion take over with the same history. The same GORM models serve Postgres in the cloud and SQLite in the bot, so a schema slip here shows up as sync corruption later. It builds on CON-PORTS-CORE, INF-MIGRATE, which must be merged first. It unblocks 9 ticket(s), first SYNC-INGEST, MEM-STORE, API-BOTS, API-CONVERSATIONS.",
+   "what": "Outcome: Store: bots, channels, conversations, messages, runs, memory.\nDeliverables:\n1. `db/migrations/0003_bots.sql` \u2014 live copy of the pack migration for tables bots, bot_grants, channels, channel_members, conversations, messages, runs, tool_calls, assignments, memory_files, memory_journal; keep it expand-only\n2. `internal/store/bots/models.go` \u2014 GORM models for those tables with ULID primary keys, `account_id` on every tenant row and a `Dialect` switch for SQLite\n3. `internal/store/bots/repo.go` \u2014 repository implementations of the PORTS.md interfaces; every query takes `account_id` from context and refuses when it is absent\n4. `internal/store/bots/repo_test.go` \u2014 runs the core conformance suite on Postgres (`-tags db`) and SQLite, plus a cross-tenant read test\nBoundaries: change only files under `internal/store/bots/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test -tags db ./internal/store/bots/...`.",
+   "outOfScope": [
+    "Cloud ingest: device events to tables with fencing \u2014 owned by SYNC-INGEST.",
+    "Memory files, journal, undo and the memory tools \u2014 owned by MEM-STORE.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the migration is applied, when the conformance suite runs on Postgres and on SQLite, then every case passes on both."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a context for account globex, when a repository reads an acme row by id, then it returns `ports.ErrNotFound`."
+    },
+    {
+     "id": "AC-3",
+     "kind": "edge",
+     "text": "Given the migration runs twice, when it finishes, then no error is raised and the schema is unchanged."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `go test -tags db ./internal/store/bots/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/store/bots/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "db/migrations/0003_bots.sql",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `db/migrations/0003_bots.sql`. 4. Create or change `internal/store/bots/models.go`. 5. Create or change `internal/store/bots/repo.go`. 6. Create or change `internal/store/bots/repo_test.go`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Store: bots, channels, conversations, messages, runs, memory",
+    "description": "These are the tables both the bot and the cloud hold; one model package on two dialects is what lets a companion take over with the same history.",
+    "impacts": [
+     "Schema and stores"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "db.db_bots",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-PORTS-CORE",
+     "INF-MIGRATE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-PORTS-CORE",
+     "provides": "pkg/ports/store.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "INF-MIGRATE",
+     "provides": "internal/store/migrate/migrate.go",
+     "kind": "infra"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:DB-BOTS",
+    "db/migrations/0003_bots.sql",
+    "internal/store/bots/models.go",
+    "internal/store/bots/repo.go",
+    "internal/store/bots/repo_test.go"
+   ],
+   "consumes": [
+    "pkg/ports/store.go",
+    "internal/store/migrate/migrate.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 14,
+    "size": "XL",
+    "complexity": 4,
+    "basis": "4 deliverables under internal/store/bots/; 11 tables with repositories on two dialects",
+    "agentHours": 16
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "SCHEMA.md",
+     "url": "HUGO/spec/SCHEMA.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    }
+   ]
+  },
+  {
+   "tempId": "DB-APPROVALS",
+   "summary": "Store: approvals, policy rules, audit hash chain",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:DB",
+    "phase:svc",
+    "release:R1",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-cloud",
+     "component": "store"
+    }
+   ],
+   "areasProposed": [
+    "DB"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-PORTS-CORE",
+    "INF-MIGRATE",
+    "G0-GATE"
+   ],
+   "why": "Approvals and the audit trail are the evidence that a bot asked before acting; the audit table is append-only and hash-chained so tampering shows. The same GORM models serve Postgres in the cloud and SQLite in the bot, so a schema slip here shows up as sync corruption later. It builds on CON-PORTS-CORE, INF-MIGRATE, which must be merged first. It unblocks 7 ticket(s), first POL-AUDIT, SYNC-INGEST, API-APPROVALS, API-AUDIT.",
+   "what": "Outcome: Store: approvals, policy rules, audit hash chain.\nDeliverables:\n1. `db/migrations/0004_approvals_audit.sql` \u2014 live copy of the pack migration for tables approvals, policy_rules, audit_events; keep it expand-only\n2. `internal/store/approvals/models.go` \u2014 GORM models for those tables with ULID primary keys, `account_id` on every tenant row and a `Dialect` switch for SQLite\n3. `internal/store/approvals/repo.go` \u2014 repository implementations of the PORTS.md interfaces; every query takes `account_id` from context and refuses when it is absent\n4. `internal/store/approvals/repo_test.go` \u2014 runs the core conformance suite on Postgres (`-tags db`) and SQLite, plus a cross-tenant read test\n5. `internal/store/approvals/audit_chain.go` \u2014 append computing `hash = sha256(hash_prev || canonical row)` in one transaction and a `Verify(accountID)` walker\nBoundaries: change only files under `internal/store/approvals/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test -tags db ./internal/store/approvals/...`.",
+   "outOfScope": [
+    "Audit recorder on every decision and action \u2014 owned by POL-AUDIT.",
+    "Cloud ingest: device events to tables with fencing \u2014 owned by SYNC-INGEST.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the migration is applied, when the conformance suite runs on Postgres and on SQLite, then every case passes on both."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a context for account globex, when a repository reads an acme row by id, then it returns `ports.ErrNotFound`."
+    },
+    {
+     "id": "AC-3",
+     "kind": "edge",
+     "text": "Given the migration runs twice, when it finishes, then no error is raised and the schema is unchanged."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `go test -tags db ./internal/store/approvals/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/store/approvals/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "db/migrations/0004_approvals_audit.sql",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `db/migrations/0004_approvals_audit.sql`. 4. Create or change `internal/store/approvals/models.go`. 5. Create or change `internal/store/approvals/repo.go`. 6. Create or change `internal/store/approvals/repo_test.go`. 7. Create or change `internal/store/approvals/audit_chain.go`. 8. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 9. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Store: approvals, policy rules, audit hash chain",
+    "description": "Approvals and the audit trail are the evidence that a bot asked before acting; the audit table is append-only and hash-chained so tampering shows.",
+    "impacts": [
+     "Schema and stores"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "db.db_approvals",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-PORTS-CORE",
+     "INF-MIGRATE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-PORTS-CORE",
+     "provides": "pkg/ports/store.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "INF-MIGRATE",
+     "provides": "internal/store/migrate/migrate.go",
+     "kind": "infra"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:DB-APPROVALS",
+    "db/migrations/0004_approvals_audit.sql",
+    "internal/store/approvals/models.go",
+    "internal/store/approvals/repo.go",
+    "internal/store/approvals/repo_test.go",
+    "internal/store/approvals/audit_chain.go"
+   ],
+   "consumes": [
+    "pkg/ports/store.go",
+    "internal/store/migrate/migrate.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "5 deliverables under internal/store/approvals/; 3 tables with repositories on two dialects",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "SCHEMA.md",
+     "url": "HUGO/spec/SCHEMA.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    }
+   ]
+  },
+  {
+   "tempId": "DB-ROUTINES",
+   "summary": "Store: routines, triggers, runs with unique fire ids",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:DB",
+    "phase:svc",
+    "release:R1",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-cloud",
+     "component": "store"
+    }
+   ],
+   "areasProposed": [
+    "DB"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-PORTS-CORE",
+    "INF-MIGRATE",
+    "G0-GATE"
+   ],
+   "why": "The unique index on fire_id is the single mechanism that stops a routine running twice across cloud, host and companion. The same GORM models serve Postgres in the cloud and SQLite in the bot, so a schema slip here shows up as sync corruption later. It builds on CON-PORTS-CORE, INF-MIGRATE, which must be merged first. It unblocks 4 ticket(s), first RTN-FIRE, API-ROUTINES, SEED-BOTS, G-API.",
+   "what": "Outcome: Store: routines, triggers, runs with unique fire ids.\nDeliverables:\n1. `db/migrations/0005_routines.sql` \u2014 live copy of the pack migration for tables routines, routine_triggers, routine_runs, routine_items, webhook_endpoints, inbound_emails; keep it expand-only\n2. `internal/store/routines/models.go` \u2014 GORM models for those tables with ULID primary keys, `account_id` on every tenant row and a `Dialect` switch for SQLite\n3. `internal/store/routines/repo.go` \u2014 repository implementations of the PORTS.md interfaces; every query takes `account_id` from context and refuses when it is absent\n4. `internal/store/routines/repo_test.go` \u2014 runs the core conformance suite on Postgres (`-tags db`) and SQLite, plus a cross-tenant read test\n5. `internal/store/routines/claim.go` \u2014 `ClaimFire` as `INSERT \u2026 ON CONFLICT DO NOTHING` returning whether this caller won\nBoundaries: change only files under `internal/store/routines/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test -tags db ./internal/store/routines/...`.",
+   "outOfScope": [
+    "Routine model, fire ids and the claim \u2014 owned by RTN-FIRE.",
+    "Cloud API: routines (7 operations) \u2014 owned by API-ROUTINES.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the migration is applied, when the conformance suite runs on Postgres and on SQLite, then every case passes on both."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a context for account globex, when a repository reads an acme row by id, then it returns `ports.ErrNotFound`."
+    },
+    {
+     "id": "AC-3",
+     "kind": "edge",
+     "text": "Given the migration runs twice, when it finishes, then no error is raised and the schema is unchanged."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `go test -tags db ./internal/store/routines/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/store/routines/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "db/migrations/0005_routines.sql",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `db/migrations/0005_routines.sql`. 4. Create or change `internal/store/routines/models.go`. 5. Create or change `internal/store/routines/repo.go`. 6. Create or change `internal/store/routines/repo_test.go`. 7. Create or change `internal/store/routines/claim.go`. 8. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 9. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Store: routines, triggers, runs with unique fire ids",
+    "description": "The unique index on fire_id is the single mechanism that stops a routine running twice across cloud, host and companion.",
+    "impacts": [
+     "Schema and stores"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "db.db_routines",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-PORTS-CORE",
+     "INF-MIGRATE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-PORTS-CORE",
+     "provides": "pkg/ports/store.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "INF-MIGRATE",
+     "provides": "internal/store/migrate/migrate.go",
+     "kind": "infra"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:DB-ROUTINES",
+    "db/migrations/0005_routines.sql",
+    "internal/store/routines/models.go",
+    "internal/store/routines/repo.go",
+    "internal/store/routines/repo_test.go",
+    "internal/store/routines/claim.go"
+   ],
+   "consumes": [
+    "pkg/ports/store.go",
+    "internal/store/migrate/migrate.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "5 deliverables under internal/store/routines/; 6 tables with repositories on two dialects",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "SCHEMA.md",
+     "url": "HUGO/spec/SCHEMA.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    }
+   ]
+  },
+  {
+   "tempId": "DB-MCP-SKILLS",
+   "summary": "Store: MCP servers, skills, teach recordings, plugins, registry",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:DB",
+    "phase:svc",
+    "release:R1",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-cloud",
+     "component": "store"
+    }
+   ],
+   "areasProposed": [
+    "DB"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-PORTS-CORE",
+    "INF-MIGRATE",
+    "G0-GATE"
+   ],
+   "why": "Capabilities a bot can use are configuration that syncs to every device; versions on these rows are what conflict detection relies on. The same GORM models serve Postgres in the cloud and SQLite in the bot, so a schema slip here shows up as sync corruption later. It builds on CON-PORTS-CORE, INF-MIGRATE, which must be merged first. It unblocks 11 ticket(s), first MCP-REGISTRY, MCP-GATEWAY, SKL-LOADER, TCH-RECORDER.",
+   "what": "Outcome: Store: MCP servers, skills, teach recordings, plugins, registry.\nDeliverables:\n1. `db/migrations/0006_mcp_skills_plugins.sql` \u2014 live copy of the pack migration for tables mcp_servers, mcp_gateway_connections, skills, skill_revisions, teach_recordings, plugins_installed, publishers, publisher_keys, registry_plugins, registry_versions; keep it expand-only\n2. `internal/store/mcp-skills/models.go` \u2014 GORM models for those tables with ULID primary keys, `account_id` on every tenant row and a `Dialect` switch for SQLite\n3. `internal/store/mcp-skills/repo.go` \u2014 repository implementations of the PORTS.md interfaces; every query takes `account_id` from context and refuses when it is absent\n4. `internal/store/mcp-skills/repo_test.go` \u2014 runs the core conformance suite on Postgres (`-tags db`) and SQLite, plus a cross-tenant read test\nBoundaries: change only files under `internal/store/mcp-skills/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test -tags db ./internal/store/mcp-skills/...`.",
+   "outOfScope": [
+    "MCP server registry and session manager \u2014 owned by MCP-REGISTRY.",
+    "Cloud MCP gateway: account connections and token vault \u2014 owned by MCP-GATEWAY.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the migration is applied, when the conformance suite runs on Postgres and on SQLite, then every case passes on both."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a context for account globex, when a repository reads an acme row by id, then it returns `ports.ErrNotFound`."
+    },
+    {
+     "id": "AC-3",
+     "kind": "edge",
+     "text": "Given the migration runs twice, when it finishes, then no error is raised and the schema is unchanged."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `go test -tags db ./internal/store/mcp-skills/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/store/mcp-skills/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "db/migrations/0006_mcp_skills_plugins.sql",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `db/migrations/0006_mcp_skills_plugins.sql`. 4. Create or change `internal/store/mcp-skills/models.go`. 5. Create or change `internal/store/mcp-skills/repo.go`. 6. Create or change `internal/store/mcp-skills/repo_test.go`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Store: MCP servers, skills, teach recordings, plugins, registry",
+    "description": "Capabilities a bot can use are configuration that syncs to every device; versions on these rows are what conflict detection relies on.",
+    "impacts": [
+     "Schema and stores"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "db.db_mcp_skills",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-PORTS-CORE",
+     "INF-MIGRATE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-PORTS-CORE",
+     "provides": "pkg/ports/store.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "INF-MIGRATE",
+     "provides": "internal/store/migrate/migrate.go",
+     "kind": "infra"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:DB-MCP-SKILLS",
+    "db/migrations/0006_mcp_skills_plugins.sql",
+    "internal/store/mcp-skills/models.go",
+    "internal/store/mcp-skills/repo.go",
+    "internal/store/mcp-skills/repo_test.go"
+   ],
+   "consumes": [
+    "pkg/ports/store.go",
+    "internal/store/migrate/migrate.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "4 deliverables under internal/store/mcp-skills/; 10 tables with repositories on two dialects",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "SCHEMA.md",
+     "url": "HUGO/spec/SCHEMA.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    }
+   ]
+  },
+  {
+   "tempId": "DB-COMPUTERS",
+   "summary": "Store: computers, sign-in requests, plans, entitlement overrides",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:DB",
+    "phase:svc",
+    "release:R1",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-cloud",
+     "component": "store"
+    }
+   ],
+   "areasProposed": [
+    "DB"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-PORTS-CORE",
+    "INF-MIGRATE",
+    "G0-GATE"
+   ],
+   "why": "Named companions and the limits on them are account settings enforced at create time; the plan and override tables are the source of those limits. The same GORM models serve Postgres in the cloud and SQLite in the bot, so a schema slip here shows up as sync corruption later. It builds on CON-PORTS-CORE, INF-MIGRATE, which must be merged first. It unblocks 8 ticket(s), first PROV-LIFECYCLE, API-COMPUTERS, API-SIGNIN, API-PLATFORM.",
+   "what": "Outcome: Store: computers, sign-in requests, plans, entitlement overrides.\nDeliverables:\n1. `db/migrations/0007_computers_plans.sql` \u2014 live copy of the pack migration for tables computers, sign_in_requests, plans, account_entitlement_overrides, key_escrow; keep it expand-only\n2. `internal/store/computers/models.go` \u2014 GORM models for those tables with ULID primary keys, `account_id` on every tenant row and a `Dialect` switch for SQLite\n3. `internal/store/computers/repo.go` \u2014 repository implementations of the PORTS.md interfaces; every query takes `account_id` from context and refuses when it is absent\n4. `internal/store/computers/repo_test.go` \u2014 runs the core conformance suite on Postgres (`-tags db`) and SQLite, plus a cross-tenant read test\nBoundaries: change only files under `internal/store/computers/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test -tags db ./internal/store/computers/...`.",
+   "outOfScope": [
+    "Computer lifecycle: lazy start, idle sleep, leases, cleanup sweep \u2014 owned by PROV-LIFECYCLE.",
+    "Cloud API: computers (7 operations) \u2014 owned by API-COMPUTERS.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the migration is applied, when the conformance suite runs on Postgres and on SQLite, then every case passes on both."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a context for account globex, when a repository reads an acme row by id, then it returns `ports.ErrNotFound`."
+    },
+    {
+     "id": "AC-3",
+     "kind": "edge",
+     "text": "Given the migration runs twice, when it finishes, then no error is raised and the schema is unchanged."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `go test -tags db ./internal/store/computers/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/store/computers/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "db/migrations/0007_computers_plans.sql",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `db/migrations/0007_computers_plans.sql`. 4. Create or change `internal/store/computers/models.go`. 5. Create or change `internal/store/computers/repo.go`. 6. Create or change `internal/store/computers/repo_test.go`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Store: computers, sign-in requests, plans, entitlement overrides",
+    "description": "Named companions and the limits on them are account settings enforced at create time; the plan and override tables are the source of those limits.",
+    "impacts": [
+     "Schema and stores"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "db.db_computers",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-PORTS-CORE",
+     "INF-MIGRATE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-PORTS-CORE",
+     "provides": "pkg/ports/store.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "INF-MIGRATE",
+     "provides": "internal/store/migrate/migrate.go",
+     "kind": "infra"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:DB-COMPUTERS",
+    "db/migrations/0007_computers_plans.sql",
+    "internal/store/computers/models.go",
+    "internal/store/computers/repo.go",
+    "internal/store/computers/repo_test.go"
+   ],
+   "consumes": [
+    "pkg/ports/store.go",
+    "internal/store/migrate/migrate.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "4 deliverables under internal/store/computers/; 5 tables with repositories on two dialects",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "SCHEMA.md",
+     "url": "HUGO/spec/SCHEMA.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    }
+   ]
+  },
+  {
+   "tempId": "DB-BILLING",
+   "summary": "Store: price list, virtual keys, balances, usage ledger, invoices",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:DB",
+    "phase:svc",
+    "release:R1",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-cloud",
+     "component": "store"
+    }
+   ],
+   "areasProposed": [
+    "DB"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-PORTS-CORE",
+    "INF-MIGRATE",
+    "G0-GATE"
+   ],
+   "why": "Inference is sold from these tables; reserve and settle must be atomic or accounts overdraw. The same GORM models serve Postgres in the cloud and SQLite in the bot, so a schema slip here shows up as sync corruption later. It builds on CON-PORTS-CORE, INF-MIGRATE, which must be merged first. It unblocks 3 ticket(s), first INFER-BIFROST, SEED-OPS, G-API.",
+   "what": "Outcome: Store: price list, virtual keys, balances, usage ledger, invoices.\nDeliverables:\n1. `db/migrations/0008_billing.sql` \u2014 live copy of the pack migration for tables price_list, virtual_keys, credit_balances, usage_ledger, invoices; keep it expand-only\n2. `internal/store/billing/models.go` \u2014 GORM models for those tables with ULID primary keys, `account_id` on every tenant row and a `Dialect` switch for SQLite\n3. `internal/store/billing/repo.go` \u2014 repository implementations of the PORTS.md interfaces; every query takes `account_id` from context and refuses when it is absent\n4. `internal/store/billing/repo_test.go` \u2014 runs the core conformance suite on Postgres (`-tags db`) and SQLite, plus a cross-tenant read test\n5. `internal/store/billing/ledger.go` \u2014 `Reserve`, `Settle`, `Release` in single transactions with `SELECT \u2026 FOR UPDATE` on the balance row\nBoundaries: change only files under `internal/store/billing/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test -tags db ./internal/store/billing/...`.",
+   "outOfScope": [
+    "Bifrost upstream adapter and per-account virtual keys \u2014 owned by INFER-BIFROST.",
+    "Seed: companions, devices, approvals, audit, ledger, registry \u2014 owned by SEED-OPS.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the migration is applied, when the conformance suite runs on Postgres and on SQLite, then every case passes on both."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a context for account globex, when a repository reads an acme row by id, then it returns `ports.ErrNotFound`."
+    },
+    {
+     "id": "AC-3",
+     "kind": "edge",
+     "text": "Given the migration runs twice, when it finishes, then no error is raised and the schema is unchanged."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `go test -tags db ./internal/store/billing/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/store/billing/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "db/migrations/0008_billing.sql",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `db/migrations/0008_billing.sql`. 4. Create or change `internal/store/billing/models.go`. 5. Create or change `internal/store/billing/repo.go`. 6. Create or change `internal/store/billing/repo_test.go`. 7. Create or change `internal/store/billing/ledger.go`. 8. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 9. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Store: price list, virtual keys, balances, usage ledger, invoices",
+    "description": "Inference is sold from these tables; reserve and settle must be atomic or accounts overdraw.",
+    "impacts": [
+     "Schema and stores"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "db.db_billing",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-PORTS-CORE",
+     "INF-MIGRATE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-PORTS-CORE",
+     "provides": "pkg/ports/store.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "INF-MIGRATE",
+     "provides": "internal/store/migrate/migrate.go",
+     "kind": "infra"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:DB-BILLING",
+    "db/migrations/0008_billing.sql",
+    "internal/store/billing/models.go",
+    "internal/store/billing/repo.go",
+    "internal/store/billing/repo_test.go",
+    "internal/store/billing/ledger.go"
+   ],
+   "consumes": [
+    "pkg/ports/store.go",
+    "internal/store/migrate/migrate.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "5 deliverables under internal/store/billing/; 5 tables with repositories on two dialects",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "SCHEMA.md",
+     "url": "HUGO/spec/SCHEMA.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    }
+   ]
+  }
+ ]
+}

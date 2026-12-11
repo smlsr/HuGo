@@ -1,0 +1,2184 @@
+{
+ "projectKey": "HUGO",
+ "defaultIssueType": "Story",
+ "defaultLabels": [
+  "pack:hugo"
+ ],
+ "source": {
+  "prdTitle": "HUGO: full product and engineering spec",
+  "prdVersion": "0.1.0",
+  "generatedAt": "2026-12-10"
+ },
+ "tickets": [
+  {
+   "tempId": "BOX-IMAGE",
+   "summary": "Computer image: Debian, Xvfb, Chromium, hugo-boxd, headless hugod",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:BOX",
+    "phase:svc",
+    "release:R2",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-boxd",
+     "component": "computer"
+    }
+   ],
+   "areasProposed": [
+    "BOX"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "INF-IMAGES",
+    "CON-PORTS-COMPUTER",
+    "G0-GATE"
+   ],
+   "why": "One image serves every provider; it carries the box agent and a headless bot daemon so a companion is a full device that can run bots when the host is off. A companion is where tools really execute; lifecycle mistakes cost money and leak sessions. It builds on INF-IMAGES, CON-PORTS-COMPUTER, which must be merged first. It unblocks 3 ticket(s), first BOX-TRANSPORT, HA-COMPANION, G-API.",
+   "what": "Outcome: Computer image: Debian, Xvfb, Chromium, hugo-boxd, headless hugod.\nDeliverables:\n1. `images/computer/Dockerfile` \u2014 Debian slim, Xvfb, fluxbox, Chromium with managed policy, xdotool, x11vnc, fonts, Node, Python, git, bubblewrap, `hugo-boxd` and `hugod`; version args, assert and OCI labels\n2. `images/computer/start.sh` \u2014 supervisor starting hugo-boxd, then hugod when `HUGO_COMPANION_LINK` is set; unprivileged user `hugo` with home `/home/hugo`\n3. `images/computer/chrome-policy.json` \u2014 no first-run, no extension installs outside the allowlist, downloads to the workspace\n4. `tests/infra/computer_image_test.sh` \u2014 container starts, `/healthz` of boxd answers, Chromium launches headless\nBoundaries: change only files under `images/computer/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `bash tests/infra/computer_image_test.sh`.",
+   "outOfScope": [
+    "hugo-boxd transport: WebSocket, yamux, token and key pinning \u2014 owned by BOX-TRANSPORT.",
+    "Companion as a device: headless hugod link and bot activation \u2014 owned by HA-COMPANION.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the image, when a container starts with HUGO_BOX_TOKEN, then hugo-boxd answers `/healthz` with the image's 5-part version within 10 s."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given no HUGO_BOX_TOKEN, when it starts, then hugo-boxd exits 1 with `HUGO_BOX_TOKEN required`."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `bash tests/infra/computer_image_test.sh` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "images/computer/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `images/computer/Dockerfile`. 4. Create or change `images/computer/start.sh`. 5. Create or change `images/computer/chrome-policy.json`. 6. Create or change `tests/infra/computer_image_test.sh`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Computer image: Debian, Xvfb, Chromium, hugo-boxd, headless hugod",
+    "description": "One image serves every provider; it carries the box agent and a headless bot daemon so a companion is a full device that can run bots when the host is off.",
+    "impacts": [
+     "Companion computers"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "box.box_image",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "INF-IMAGES",
+     "CON-PORTS-COMPUTER",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "INF-IMAGES",
+     "provides": "deploy/docker/go.Dockerfile",
+     "kind": "infra"
+    },
+    {
+     "tempId": "CON-PORTS-COMPUTER",
+     "provides": "pkg/ports/computer.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:BOX-IMAGE",
+    "images/computer/Dockerfile",
+    "images/computer/start.sh",
+    "images/computer/chrome-policy.json",
+    "tests/infra/computer_image_test.sh"
+   ],
+   "consumes": [
+    "deploy/docker/go.Dockerfile",
+    "pkg/ports/computer.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "4 deliverables under images/computer/; one Dockerfile and supervisor",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "INFRA.md",
+     "url": "HUGO/spec/INFRA.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "BOX-TRANSPORT",
+   "summary": "hugo-boxd transport: WebSocket, yamux, token and key pinning",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:BOX",
+    "phase:svc",
+    "release:R2",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-boxd",
+     "component": "computer"
+    }
+   ],
+   "areasProposed": [
+    "BOX"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "BOX-IMAGE",
+    "G0-GATE"
+   ],
+   "why": "hugod drives the box over one authenticated connection; the token and pinned key are what stop anyone else on the network driving a bot's computer. A companion is where tools really execute; lifecycle mistakes cost money and leak sessions. It builds on BOX-IMAGE, which must be merged first. It unblocks 9 ticket(s), first BOX-EXEC, BOX-FILES, BOX-CHROME, BOX-SCREEN.",
+   "what": "Outcome: hugo-boxd transport: WebSocket, yamux, token and key pinning.\nDeliverables:\n1. `cmd/hugo-boxd/main.go` \u2014 serves `/box` (WebSocket + yamux, JSON-RPC 2.0 per stream) and `/healthz`; bearer `HUGO_BOX_TOKEN`; generates an Ed25519 identity on first start\n2. `internal/boxproto/client.go` \u2014 `ports.Box` client used by hugod with key pinning on first connect and reconnect\n3. `internal/boxproto/relay.go` \u2014 fallback path through the cloud tunnel hub when no direct route exists\n4. `internal/boxproto/boxproto_test.go` \u2014 auth failure, pin mismatch, relay path\nAlso in this PR: New process `hugo-boxd`: `/healthz` with `X-Hugo-Version`/`X-Hugo-Commit`, a fleet-registry row, a `/health` row, Dockerfile build args with the `test \"$(scripts/buildinfo.sh --version)\" = \"$VERSION\"` assert and OCI labels (VERSIONING.md), plus its route, port and reachability check in `docs/spec/INFRA.md` and `scripts/ready.d/`.\nBoundaries: change only files under `cmd/hugo-boxd/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/boxproto/... ./cmd/hugo-boxd/...`.",
+   "outOfScope": [
+    "hugo-boxd service: Exec \u2014 owned by BOX-EXEC.",
+    "hugo-boxd service: Files \u2014 owned by BOX-FILES.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a correct token, when hugod connects, then the Health RPC returns the box version and the key is pinned."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the box presents a different key on reconnect, when hugod connects, then it refuses with `box_key_changed` and raises an event."
+    },
+    {
+     "id": "AC-3",
+     "kind": "happy",
+     "text": "Given a deploy of this build, when `https://hugo.localtest.me/health` loads, then `health-row-hugo-boxd` shows status UP and parity `MATCH`."
+    },
+    {
+     "id": "AC-4",
+     "kind": "happy",
+     "text": "Verify: on the local stack `hugo computers health local` prints UP with the 5-part version."
+    },
+    {
+     "id": "AC-5",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/boxproto/... ./cmd/hugo-boxd/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "cmd/hugo-boxd/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `cmd/hugo-boxd/main.go`. 4. Create or change `internal/boxproto/client.go`. 5. Create or change `internal/boxproto/relay.go`. 6. Create or change `internal/boxproto/boxproto_test.go`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "hugo-boxd transport: WebSocket, yamux, token and key pinning",
+    "description": "hugod drives the box over one authenticated connection; the token and pinned key are what stop anyone else on the network driving a bot's computer.",
+    "impacts": [
+     "Companion computers"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "box.box_transport",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "BOX-IMAGE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "BOX-IMAGE",
+     "provides": "images/computer/Dockerfile",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:BOX-TRANSPORT",
+    "cmd/hugo-boxd/main.go",
+    "internal/boxproto/client.go",
+    "internal/boxproto/relay.go",
+    "internal/boxproto/boxproto_test.go"
+   ],
+   "consumes": [
+    "images/computer/Dockerfile",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "4 deliverables under cmd/hugo-boxd/; server, client and relay",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "INFRA.md",
+     "url": "HUGO/spec/INFRA.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "BOX-EXEC",
+   "summary": "hugo-boxd service: Exec",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:BOX",
+    "phase:svc",
+    "release:R2",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-boxd",
+     "component": "computer"
+    }
+   ],
+   "areasProposed": [
+    "BOX"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "BOX-TRANSPORT",
+    "G0-GATE"
+   ],
+   "why": "Shell is the base tool; commands must stream, time out and die with their process group. A companion is where tools really execute; lifecycle mistakes cost money and leak sessions. It builds on BOX-TRANSPORT, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: hugo-boxd service: Exec.\nDeliverables:\n1. `internal/box/exec/exec.go` \u2014 Exec RPC with argv, cwd, env, timeout, streamed stdout and stderr chunks, process-group kill on cancel, output cap 10 MB\n2. `internal/box/exec/exec_test.go` \u2014 runs inside the computer image in CI (`make test FACET=box`)\nBoundaries: change only files under `internal/box/exec/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/box/exec/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given `sleep 1; echo done`, when executed, then chunks stream and the exit code is 0."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a 1 s timeout on `sleep 60`, when it expires, then the whole process group is gone and `timed_out` is true."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/box/exec/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/box/exec/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/box/exec/exec.go`. 4. Create or change `internal/box/exec/exec_test.go`. 5. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 6. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "hugo-boxd service: Exec",
+    "description": "Shell is the base tool; commands must stream, time out and die with their process group.",
+    "impacts": [
+     "Companion computers"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "box.box_exec",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "BOX-TRANSPORT",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "BOX-TRANSPORT",
+     "provides": "cmd/hugo-boxd/main.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:BOX-EXEC",
+    "internal/box/exec/exec.go",
+    "internal/box/exec/exec_test.go"
+   ],
+   "consumes": [
+    "cmd/hugo-boxd/main.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "2 deliverables under internal/box/exec/; one RPC service",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "INFRA.md",
+     "url": "HUGO/spec/INFRA.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "BOX-FILES",
+   "summary": "hugo-boxd service: Files",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:BOX",
+    "phase:svc",
+    "release:R2",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-boxd",
+     "component": "computer"
+    }
+   ],
+   "areasProposed": [
+    "BOX"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "BOX-TRANSPORT",
+    "G0-GATE"
+   ],
+   "why": "File tools, uploads and the file browser all use this; traversal out of the home directory must be impossible. A companion is where tools really execute; lifecycle mistakes cost money and leak sessions. It builds on BOX-TRANSPORT, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: hugo-boxd service: Files.\nDeliverables:\n1. `internal/box/files/files.go` \u2014 read, write, list, stat, watch under `/home/hugo` with symlink-safe path resolution and 100 MB per file\n2. `internal/box/files/files_test.go` \u2014 runs inside the computer image in CI (`make test FACET=box`)\nBoundaries: change only files under `internal/box/files/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/box/files/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a write then a read of `workspace/a.txt`, when compared, then the bytes match."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a symlink pointing outside home, when read through it, then the RPC returns a path-escape error."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/box/files/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/box/files/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/box/files/files.go`. 4. Create or change `internal/box/files/files_test.go`. 5. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 6. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "hugo-boxd service: Files",
+    "description": "File tools, uploads and the file browser all use this; traversal out of the home directory must be impossible.",
+    "impacts": [
+     "Companion computers"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "box.box_files",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "BOX-TRANSPORT",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "BOX-TRANSPORT",
+     "provides": "cmd/hugo-boxd/main.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:BOX-FILES",
+    "internal/box/files/files.go",
+    "internal/box/files/files_test.go"
+   ],
+   "consumes": [
+    "cmd/hugo-boxd/main.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 6,
+    "size": "M",
+    "complexity": 2,
+    "basis": "2 deliverables under internal/box/files/; one RPC service",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "INFRA.md",
+     "url": "HUGO/spec/INFRA.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "BOX-CHROME",
+   "summary": "hugo-boxd service: Chrome per bot profile over CDP",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:BOX",
+    "phase:svc",
+    "release:R2",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-boxd",
+     "component": "computer"
+    }
+   ],
+   "areasProposed": [
+    "BOX"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "BOX-TRANSPORT",
+    "G0-GATE"
+   ],
+   "why": "Each bot needs its own persistent browser identity, and a hung Chrome must be restarted without losing the profile. A companion is where tools really execute; lifecycle mistakes cost money and leak sessions. It builds on BOX-TRANSPORT, which must be merged first. It unblocks 2 ticket(s), first BRW-SESSION, G-API.",
+   "what": "Outcome: hugo-boxd service: Chrome per bot profile over CDP.\nDeliverables:\n1. `internal/box/chrome/chrome.go` \u2014 starts Chromium per bot with a persistent profile dir and `--remote-debugging-pipe`, proxies CDP sessions to hugod, checks liveness within 2 s before each use, restarts a hung browser at most once per 10 minutes\n2. `internal/box/chrome/chrome_test.go` \u2014 runs inside the computer image in CI (`make test FACET=box`)\nBoundaries: change only files under `internal/box/chrome/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/box/chrome/...`.",
+   "outOfScope": [
+    "Browser sessions over chromedp, one profile per bot \u2014 owned by BRW-SESSION.",
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given two bots, when both open a page, then they run separate Chrome processes with separate profile directories."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given Chrome is SIGSTOPped, when three liveness checks fail, then it is killed and restarted on the same profile and `computer.browser_restarted` is emitted; a second hang inside 10 minutes fails the screen instead."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/box/chrome/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/box/chrome/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/box/chrome/chrome.go`. 4. Create or change `internal/box/chrome/chrome_test.go`. 5. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 6. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "hugo-boxd service: Chrome per bot profile over CDP",
+    "description": "Each bot needs its own persistent browser identity, and a hung Chrome must be restarted without losing the profile.",
+    "impacts": [
+     "Companion computers"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "box.box_chrome",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "BOX-TRANSPORT",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "BOX-TRANSPORT",
+     "provides": "cmd/hugo-boxd/main.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:BOX-CHROME",
+    "internal/box/chrome/chrome.go",
+    "internal/box/chrome/chrome_test.go"
+   ],
+   "consumes": [
+    "cmd/hugo-boxd/main.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "2 deliverables under internal/box/chrome/; one RPC service",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "INFRA.md",
+     "url": "HUGO/spec/INFRA.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "BOX-SCREEN",
+   "summary": "hugo-boxd service: Screen stream and input",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:BOX",
+    "phase:svc",
+    "release:R2",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-boxd",
+     "component": "computer"
+    }
+   ],
+   "areasProposed": [
+    "BOX"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "BOX-TRANSPORT",
+    "G0-GATE"
+   ],
+   "why": "People watch and take over through this stream; view and control must be separate capabilities. A companion is where tools really execute; lifecycle mistakes cost money and leak sessions. It builds on BOX-TRANSPORT, which must be merged first. It unblocks 2 ticket(s), first BRW-LIVE, G-API.",
+   "what": "Outcome: hugo-boxd service: Screen stream and input.\nDeliverables:\n1. `internal/box/screen/screen.go` \u2014 lazy Xvfb display per active bot, x11vnc behind a token-protected gateway with separate revocable view and control capabilities, xdotool pointer and keyboard injection with a fenced control lease\n2. `internal/box/screen/screen_test.go` \u2014 runs inside the computer image in CI (`make test FACET=box`)\nBoundaries: change only files under `internal/box/screen/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/box/screen/...`.",
+   "outOfScope": [
+    "Live view: screencast relay and takeover \u2014 owned by BRW-LIVE.",
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a view capability, when a client connects, then frames arrive and input events are rejected."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a stale control lease, when input is sent, then it is rejected with `lease_lost`."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/box/screen/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/box/screen/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/box/screen/screen.go`. 4. Create or change `internal/box/screen/screen_test.go`. 5. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 6. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "hugo-boxd service: Screen stream and input",
+    "description": "People watch and take over through this stream; view and control must be separate capabilities.",
+    "impacts": [
+     "Companion computers"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "box.box_screen",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "BOX-TRANSPORT",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "BOX-TRANSPORT",
+     "provides": "cmd/hugo-boxd/main.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:BOX-SCREEN",
+    "internal/box/screen/screen.go",
+    "internal/box/screen/screen_test.go"
+   ],
+   "consumes": [
+    "cmd/hugo-boxd/main.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "2 deliverables under internal/box/screen/; one RPC service",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "INFRA.md",
+     "url": "HUGO/spec/INFRA.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "BOX-PTY",
+   "summary": "hugo-boxd service: Interactive terminal",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:BOX",
+    "phase:svc",
+    "release:R2",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-boxd",
+     "component": "computer"
+    }
+   ],
+   "areasProposed": [
+    "BOX"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "BOX-TRANSPORT",
+    "G0-GATE"
+   ],
+   "why": "A person must be able to open a real terminal on a companion from any client. A companion is where tools really execute; lifecycle mistakes cost money and leak sessions. It builds on BOX-TRANSPORT, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: hugo-boxd service: Interactive terminal.\nDeliverables:\n1. `internal/box/pty/pty.go` \u2014 PTY session RPC with resize, 30-minute idle close, audit start and end events with actor\n2. `internal/box/pty/pty_test.go` \u2014 runs inside the computer image in CI (`make test FACET=box`)\nBoundaries: change only files under `internal/box/pty/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/box/pty/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a PTY session, when `whoami` is typed, then `hugo` is echoed back."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given 30 idle minutes, when the timer fires, then the session closes and an audit end event is written."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/box/pty/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/box/pty/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/box/pty/pty.go`. 4. Create or change `internal/box/pty/pty_test.go`. 5. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 6. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "hugo-boxd service: Interactive terminal",
+    "description": "A person must be able to open a real terminal on a companion from any client.",
+    "impacts": [
+     "Companion computers"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "box.box_pty",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "BOX-TRANSPORT",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "BOX-TRANSPORT",
+     "provides": "cmd/hugo-boxd/main.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:BOX-PTY",
+    "internal/box/pty/pty.go",
+    "internal/box/pty/pty_test.go"
+   ],
+   "consumes": [
+    "cmd/hugo-boxd/main.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 6,
+    "size": "M",
+    "complexity": 2,
+    "basis": "2 deliverables under internal/box/pty/; one RPC service",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "INFRA.md",
+     "url": "HUGO/spec/INFRA.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "PROV-DOCKER",
+   "summary": "Computer provider: local Docker",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:BOX",
+    "phase:svc",
+    "release:R2",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-boxd",
+     "component": "computer"
+    }
+   ],
+   "areasProposed": [
+    "BOX"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-PORTS-COMPUTER",
+    "BOX-TRANSPORT",
+    "INF-FAKES-PROVIDERS",
+    "G0-GATE"
+   ],
+   "why": "Bots choose their computer; the local Docker provider only creates, starts, stops and destroys machines and tells hugod how to reach hugo-boxd. A companion is where tools really execute; lifecycle mistakes cost money and leak sessions. It builds on CON-PORTS-COMPUTER, BOX-TRANSPORT, INF-FAKES-PROVIDERS, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Computer provider: local Docker.\nDeliverables:\n1. `internal/computer/docker/docker.go` \u2014 `ports.Provider`: Docker Engine API; named volume per computer for `/home/hugo`; loopback port mapping for the box endpoint; labels for cleanup\n2. `internal/computer/docker/docker_test.go` \u2014 recorded-HTTP or local tests plus the provider conformance suite against the hugo-fakes double\nBoundaries: change only files under `internal/computer/docker/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/computer/docker/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the conformance suite, when it runs against the local Docker provider and its double, then create, exec, stop, start, persistence and destroy all pass."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given Docker is not running, when Create is called, then the error is `computer.ErrProviderUnavailable` with the daemon hint."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/computer/docker/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/computer/docker/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [
+     "Docker"
+    ],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/computer/docker/docker.go`. 4. Create or change `internal/computer/docker/docker_test.go`. 5. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 6. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Computer provider: local Docker",
+    "description": "Bots choose their computer; the local Docker provider only creates, starts, stops and destroys machines and tells hugod how to reach hugo-boxd.",
+    "impacts": [
+     "Companion computers"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "box.prov_docker",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-PORTS-COMPUTER",
+     "BOX-TRANSPORT",
+     "INF-FAKES-PROVIDERS",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-PORTS-COMPUTER",
+     "provides": "pkg/ports/computer.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "BOX-TRANSPORT",
+     "provides": "cmd/hugo-boxd/main.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "INF-FAKES-PROVIDERS",
+     "provides": "cmd/hugo-fakes/providers/fly.go",
+     "kind": "infra"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:PROV-DOCKER",
+    "internal/computer/docker/docker.go",
+    "internal/computer/docker/docker_test.go"
+   ],
+   "consumes": [
+    "pkg/ports/computer.go",
+    "cmd/hugo-boxd/main.go",
+    "cmd/hugo-fakes/providers/fly.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "2 deliverables under internal/computer/docker/; one adapter with conformance",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "INFRA.md",
+     "url": "HUGO/spec/INFRA.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "PROV-FLY",
+   "summary": "Computer provider: Fly Machines",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:BOX",
+    "phase:svc",
+    "release:R2",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-boxd",
+     "component": "computer"
+    }
+   ],
+   "areasProposed": [
+    "BOX"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-PORTS-COMPUTER",
+    "BOX-TRANSPORT",
+    "INF-FAKES-PROVIDERS",
+    "G0-GATE"
+   ],
+   "why": "Bots choose their computer; the Fly Machines provider only creates, starts, stops and destroys machines and tells hugod how to reach hugo-boxd. A companion is where tools really execute; lifecycle mistakes cost money and leak sessions. It builds on CON-PORTS-COMPUTER, BOX-TRANSPORT, INF-FAKES-PROVIDERS, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Computer provider: Fly Machines.\nDeliverables:\n1. `internal/computer/fly/fly.go` \u2014 `ports.Provider`: Machines REST API: one app per account, one volume per computer mounted at `/home/hugo`, service on 443 to port 7718, endpoint `wss://<app>.fly.dev/box` with `fly-force-instance-id`\n2. `internal/computer/fly/fly_test.go` \u2014 recorded-HTTP or local tests plus the provider conformance suite against the hugo-fakes double\nBoundaries: change only files under `internal/computer/fly/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/computer/fly/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the conformance suite, when it runs against the Fly Machines provider and its double, then create, exec, stop, start, persistence and destroy all pass."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a create that returns 5xx after the machine exists, when retried by the lifecycle, then no second machine is created (idempotent by name)."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/computer/fly/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/computer/fly/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [
+     "Fly.io"
+    ],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/computer/fly/fly.go`. 4. Create or change `internal/computer/fly/fly_test.go`. 5. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 6. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Computer provider: Fly Machines",
+    "description": "Bots choose their computer; the Fly Machines provider only creates, starts, stops and destroys machines and tells hugod how to reach hugo-boxd.",
+    "impacts": [
+     "Companion computers"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "box.prov_fly",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-PORTS-COMPUTER",
+     "BOX-TRANSPORT",
+     "INF-FAKES-PROVIDERS",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-PORTS-COMPUTER",
+     "provides": "pkg/ports/computer.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "BOX-TRANSPORT",
+     "provides": "cmd/hugo-boxd/main.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "INF-FAKES-PROVIDERS",
+     "provides": "cmd/hugo-fakes/providers/fly.go",
+     "kind": "infra"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:PROV-FLY",
+    "internal/computer/fly/fly.go",
+    "internal/computer/fly/fly_test.go"
+   ],
+   "consumes": [
+    "pkg/ports/computer.go",
+    "cmd/hugo-boxd/main.go",
+    "cmd/hugo-fakes/providers/fly.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "2 deliverables under internal/computer/fly/; one adapter with conformance",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "INFRA.md",
+     "url": "HUGO/spec/INFRA.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "PROV-E2B",
+   "summary": "Computer provider: E2B sandboxes",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:BOX",
+    "phase:svc",
+    "release:R2",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-boxd",
+     "component": "computer"
+    }
+   ],
+   "areasProposed": [
+    "BOX"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-PORTS-COMPUTER",
+    "BOX-TRANSPORT",
+    "INF-FAKES-PROVIDERS",
+    "G0-GATE"
+   ],
+   "why": "Bots choose their computer; the E2B sandboxes provider only creates, starts, stops and destroys machines and tells hugod how to reach hugo-boxd. A companion is where tools really execute; lifecycle mistakes cost money and leak sessions. It builds on CON-PORTS-COMPUTER, BOX-TRANSPORT, INF-FAKES-PROVIDERS, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Computer provider: E2B sandboxes.\nDeliverables:\n1. `internal/computer/e2b/e2b.go` \u2014 `ports.Provider`: REST API with a custom template built from the computer image; pause and resume; no SDK-level retries; rate limits mapped to `ErrRateLimited`\n2. `internal/computer/e2b/e2b_test.go` \u2014 recorded-HTTP or local tests plus the provider conformance suite against the hugo-fakes double\nBoundaries: change only files under `internal/computer/e2b/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/computer/e2b/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the conformance suite, when it runs against the E2B sandboxes provider and its double, then create, exec, stop, start, persistence and destroy all pass."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a 429 from the API, when Create returns, then the error is `computer.ErrRateLimited` and idle sleep is deferred, not failed."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/computer/e2b/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/computer/e2b/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [
+     "E2B"
+    ],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/computer/e2b/e2b.go`. 4. Create or change `internal/computer/e2b/e2b_test.go`. 5. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 6. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Computer provider: E2B sandboxes",
+    "description": "Bots choose their computer; the E2B sandboxes provider only creates, starts, stops and destroys machines and tells hugod how to reach hugo-boxd.",
+    "impacts": [
+     "Companion computers"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "box.prov_e2b",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-PORTS-COMPUTER",
+     "BOX-TRANSPORT",
+     "INF-FAKES-PROVIDERS",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-PORTS-COMPUTER",
+     "provides": "pkg/ports/computer.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "BOX-TRANSPORT",
+     "provides": "cmd/hugo-boxd/main.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "INF-FAKES-PROVIDERS",
+     "provides": "cmd/hugo-fakes/providers/fly.go",
+     "kind": "infra"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:PROV-E2B",
+    "internal/computer/e2b/e2b.go",
+    "internal/computer/e2b/e2b_test.go"
+   ],
+   "consumes": [
+    "pkg/ports/computer.go",
+    "cmd/hugo-boxd/main.go",
+    "cmd/hugo-fakes/providers/fly.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "2 deliverables under internal/computer/e2b/; one adapter with conformance",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "INFRA.md",
+     "url": "HUGO/spec/INFRA.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "PROV-LIFECYCLE",
+   "summary": "Computer lifecycle: lazy start, idle sleep, leases, cleanup sweep",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:BOX",
+    "phase:svc",
+    "release:R2",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-boxd",
+     "component": "computer"
+    }
+   ],
+   "areasProposed": [
+    "BOX"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-PORTS-COMPUTER",
+    "DB-COMPUTERS",
+    "G0-GATE"
+   ],
+   "why": "Idle machines cost money and orphaned ones leak sessions; lifecycle rules are shared by every provider. A companion is where tools really execute; lifecycle mistakes cost money and leak sessions. It builds on CON-PORTS-COMPUTER, DB-COMPUTERS, which must be merged first. It unblocks 4 ticket(s), first BRW-SESSION, TCH-RECORDER, RTN-SCHED-CLOUD, G-API.",
+   "what": "Outcome: Computer lifecycle: lazy start, idle sleep, leases, cleanup sweep.\nDeliverables:\n1. `internal/computer/lifecycle/manager.go` \u2014 wake on first use, idle sleep after 15 minutes with no run and no viewer (pause, suspend or stop per capability), `always_on` exemption, wake duration metric\n2. `internal/computer/lifecycle/lease.go` \u2014 single-controller lease with a fencing token for bot, takeover and teach\n3. `internal/computer/lifecycle/sweep.go` \u2014 hourly job listing provider machines by label and destroying any without a `computers` row for 24 h\n4. `internal/computer/lifecycle/lifecycle_test.go` \u2014 fake clock: sleep, wake, lease takeover, sweep\nAlso in this PR: OTel instruments (rule 20, defined in OBSERVABILITY.md): `hugo.computer.state` (gauge, 1), `hugo.computer.wake.duration` (histogram, s).\nBoundaries: change only files under `internal/computer/lifecycle/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/computer/lifecycle/...`.",
+   "outOfScope": [
+    "Browser sessions over chromedp, one profile per bot \u2014 owned by BRW-SESSION.",
+    "Teach recorder: DOM-semantic capture over CDP \u2014 owned by TCH-RECORDER.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given no run and no viewer for 15 minutes, when the timer fires, then the computer is stopped and its state event is published."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a person holds the control lease, when the bot tries to act, then it gets `lease_held` and waits for hand-back."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Given `make verify-otel` after one pass of the flow, when the collector file exporter is read, then hugo.computer.state, hugo.computer.wake.duration are present with `service.version` equal to `make version`."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/computer/lifecycle/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/computer/lifecycle/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/computer/lifecycle/manager.go`. 4. Create or change `internal/computer/lifecycle/lease.go`. 5. Create or change `internal/computer/lifecycle/sweep.go`. 6. Create or change `internal/computer/lifecycle/lifecycle_test.go`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Computer lifecycle: lazy start, idle sleep, leases, cleanup sweep",
+    "description": "Idle machines cost money and orphaned ones leak sessions; lifecycle rules are shared by every provider.",
+    "impacts": [
+     "Companion computers"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "box.prov_lifecycle",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [
+     {
+      "name": "hugo.computer.state",
+      "type": "gauge",
+      "labels": [
+       "service.name",
+       "deployment.environment"
+      ]
+     },
+     {
+      "name": "hugo.computer.wake.duration",
+      "type": "histogram",
+      "labels": [
+       "service.name",
+       "deployment.environment"
+      ]
+     }
+    ],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-PORTS-COMPUTER",
+     "DB-COMPUTERS",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-PORTS-COMPUTER",
+     "provides": "pkg/ports/computer.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "DB-COMPUTERS",
+     "provides": "db/migrations/0007_computers_plans.sql",
+     "kind": "data"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:PROV-LIFECYCLE",
+    "internal/computer/lifecycle/manager.go",
+    "internal/computer/lifecycle/lease.go",
+    "internal/computer/lifecycle/sweep.go",
+    "internal/computer/lifecycle/lifecycle_test.go"
+   ],
+   "consumes": [
+    "pkg/ports/computer.go",
+    "db/migrations/0007_computers_plans.sql",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "4 deliverables under internal/computer/lifecycle/; manager, lease and sweep on a fake clock",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "INFRA.md",
+     "url": "HUGO/spec/INFRA.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  }
+ ]
+}

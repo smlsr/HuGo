@@ -1,0 +1,7 @@
+---
+description: "Verify on the running seeded stack before a PR opens"
+globs: 
+alwaysApply: true
+---
+# Verify (always on)
+Before a PR opens: run the ticket's `Verify:` acceptance criterion on the running, seeded stack through the ingress (`https://hugo.localtest.me`) as the named seed persona; attach the evidence. `make ci-local` must be green first. `make verify` must stay green. Never delete or skip a test to pass.

@@ -1,0 +1,7 @@
+---
+description: "Client architecture"
+globs: apps/**,packages/**
+alwaysApply: false
+---
+# Clients
+Read @docs/spec/FRONTEND.md and @docs/spec/SCREENS.md. Flutter features import only `data`, `hugo_ui`, `hugo_chat`. Web routes use the client from context. Generated clients only.

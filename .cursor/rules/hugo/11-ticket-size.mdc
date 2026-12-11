@@ -1,0 +1,7 @@
+---
+description: "Tickets stay within 16 person-hours"
+globs: 
+alwaysApply: true
+---
+# Ticket size (always on)
+Work only the ticket's deliverables. If the work grows past 16 person-hours or needs something no blocker delivered, stop: record a `CR-nnn` follow-up (or a `D-nnn` dependency) and finish the in-scope part. Do not grow the PR.

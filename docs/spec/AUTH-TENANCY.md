@@ -1,0 +1,136 @@
+# AUTH-TENANCY
+
+Identity is the owner's `ssokit` (rule 22). Authorization is one Casbin enforcer (rule 21). No other auth library, no role check in code.
+
+## 1. Tenancy
+
+- **Account** (`accounts`) is the tenant and the kit's `Org`. There is no separate Tenant level. Platform operators act in domain `*`.
+- Casbin domain for every tenant object: `acct:<account id>`. Bots, channels, routines, skills, computers and every other row belong to exactly one account.
+- Isolation: another account's object answers **404** (no existence leak); a visible object without permission answers **403**; no session answers **401** `invalid_credentials`.
+- Default seeded project for every test: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test`; the other tenant is `globex`.
+
+## 2. Roles
+
+`owner`, `admin`, `member`, `viewer`, `approver` (may read conversations and approvals and answer approvals; the default scope of a paired phone) per account, and `operator` in domain `*` for platform staff.
+
+## 3. Decisions recorded (ssokit START_HERE table)
+
+| Decision | HUGO |
+| --- | --- |
+| Org entity / Tenant level | `accounts` is Org; no Tenant level |
+| Accounts before first login | Invite by admin (`inviteMember`), SCIM Users, seed; the kit never provisions |
+| Role and scope vocabulary | Roles above; scope types `acct`; `ScopePolicy`: no `*` scope from a mapping, own account only, role must exist in `policy.csv` |
+| Tables | Adopt HUGO tables: `users`, `memberships`, `grants`, `sso_group_mappings`, `audit_events` behind `link.Directory` (AUTH-DIRECTORY) |
+| Providers | Stored records in `oidc_providers` with admin API and screen S26; `secret_ref` only |
+| Secrets | Secret Manager in cloud, env file locally, through `ports.Secrets`; public PKCE clients allowed |
+| Replicas and StateStore | More than one API replica; shared `sso_states` table, TTL 10 minutes, `Pending.ClientSecret` encrypted with the KMS `tokens` key |
+| Session token | 15-minute EdDSA access JWT (`sub`, `acct`, `sid`) + rotating refresh token hashed in `sessions`; logout revokes |
+| Several accounts | Signed 5-minute chooser ticket, then `chooseAccount` |
+| Error body | problem+json; one 401 body for every link refusal (S4 below) |
+| SAML | Out of scope (deferred, GAP G-031) |
+| SCIM | In scope: Users and Groups (AUTH-SCIM-USERS, AUTH-SCIM-GROUPS) |
+
+Other credentials: **device credential** (Ed25519 key per `hugod`, link by user code, signed challenge on every tunnel connect; AUTH-DEVICE-CRED), **API keys** (`hugo_sk_…`, hashed, scopes capped by the creator; AUTH-APIKEYS), **test tokens** (`hugo dev token`, local/ci/dev only; INF-TOKENS).
+
+## 4. Security invariants (each is an AC in its owning ticket)
+
+1. An e-mail with `email_verified: false` never matches. 2. An account bound to a subject is never matched by e-mail for another subject. 3. A non-SSO account, or one tied to another IdP, is never matched by e-mail. 4. Nobody is provisioned at login; an unknown identity is audited without its e-mail. 5. Subject bind is compare-and-set; a concurrent bind refuses the login. 6. Group sync touches only grants with `granted_by = sso:<idp>`; every change is audited in the same transaction. 7. Every mapping passes `ScopePolicy`. 8. Mapping rows for another account, IdP or group are ignored. 9. State is single use, expires in 10 minutes, bound to IdP, client and redirect URI; the PKCE verifier never leaves the server. 10. `return_to` must be in the provider's redirect allowlist. 11. Nonce is checked in the browser flow. 12. Discovery and JWKS fetches are time-bounded per IdP. 13. No client secret in a provider record or response; secrets are never logged.
+
+Error mapping: `ErrInvalidToken`, `ErrUnknownUser`, `ErrNoActiveAccount`, `ErrBindRace` → 401 `invalid_credentials`; `ErrBrowserState` → 401 `invalid_state`; `ErrReturnTo`, `*provider.FieldError` → 422 `validation_failed` with pointer; `ErrProviderUnavailable` → 503 `upstream_unavailable`; `*scim.Error` → its status and SCIM body.
+
+## 5. Casbin
+
+- Model: `config/casbin/model.conf` (RBAC with domains, deny overrides, `keyMatch2`). Policy rows `p` only from `config/casbin/policy.csv` (pack baseline `HUGO/spec/casbin/`), loaded into `casbin_rule` by migration and `make seed`.
+- Role assignments `g, user:<id>, role:<role>, acct:<id>` are derived from `grants` in the same transaction as the grant (AUTH-GRANT-SYNC); Postgres LISTEN/NOTIFY watcher reloads every replica.
+- Every OpenAPI operation declares `x-authz: {obj, act}` or is public with `security: []` and `x-public-reason`; the `openapi-sync` gate enforces it (AUTH-XAUTHZ-LINT).
+- The UI hides actions using `GET /api/v1/me/permissions`; the server always enforces.
+- `internal/authz/matrix` generates a test asserting every cell below for every role, allow and deny (AUTH-MATRIX-TEST).
+- Policy and grant changes are audited.
+
+### Role × object × action matrix
+
+| obj | act | owner | admin | member | viewer | approver | operator | operations |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `account` | `admin` | allow | allow | deny | deny | deny | deny | updateAccount |
+| `account` | `read` | allow | allow | allow | allow | deny | deny | getAccount |
+| `api_key` | `admin` | allow | allow | deny | deny | deny | deny | listApiKeys, createApiKey, revokeApiKey |
+| `approval` | `answer` | allow | allow | allow | deny | allow | deny | answerApproval |
+| `approval` | `read` | allow | allow | allow | allow | allow | deny | listApprovals, getApproval |
+| `audit` | `read` | allow | allow | deny | deny | deny | deny | listAuditEvents, exportAuditEvents |
+| `billing` | `admin` | allow | allow | deny | deny | deny | deny | createCheckout |
+| `billing` | `read` | allow | allow | deny | deny | deny | deny | getBalance, listUsage, listInvoices |
+| `blob` | `read` | allow | allow | allow | allow | deny | deny | getBlob |
+| `blob` | `write` | allow | allow | allow | deny | deny | deny | createBlobUpload |
+| `bot` | `admin` | allow | allow | deny | deny | deny | deny | deleteBot |
+| `bot` | `read` | allow | allow | allow | allow | allow | deny | listBots, getBot, getBotGrants, exportBot |
+| `bot` | `write` | allow | allow | allow | deny | deny | deny | createBot, importBot, updateBot, putBotInstructions, putBotGrants, setBotPlacement |
+| `channel` | `read` | allow | allow | allow | allow | deny | deny | listChannels, getChannel |
+| `channel` | `write` | allow | allow | allow | deny | deny | deny | createChannel, updateChannel, putChannelMembers, sendChannelMessage |
+| `computer` | `admin` | allow | allow | deny | deny | deny | deny | deleteComputer |
+| `computer` | `control` | allow | allow | allow | deny | deny | deny | restartComputerBrowser, openComputerScreen, openComputerTerminal, listComputerFiles, readComputerFile, writeComputerFile, listComputerProcesses, killComputerProcess |
+| `computer` | `read` | allow | allow | allow | allow | deny | deny | listComputers, getComputer |
+| `computer` | `write` | allow | allow | allow | deny | deny | deny | createComputer, updateComputer, wakeComputer, sleepComputer |
+| `conversation` | `read` | allow | allow | allow | allow | allow | deny | listConversations, getConversation, listMessages |
+| `conversation` | `write` | allow | allow | allow | deny | deny | deny | createConversation, sendMessage |
+| `device` | `admin` | allow | allow | deny | deny | deny | deny | revokeDevice |
+| `device` | `read` | allow | allow | allow | allow | deny | deny | listDevices, getDevice |
+| `device` | `write` | allow | allow | allow | deny | deny | deny | approveDeviceLink |
+| `entitlement` | `read` | allow | allow | allow | allow | deny | deny | getEntitlements |
+| `event` | `read` | allow | allow | allow | allow | allow | deny | openEventStream |
+| `inference` | `use` | allow | allow | allow | deny | deny | deny | listInferenceModels, createChatCompletion, createResponse, createEmbedding |
+| `mcp_gateway` | `use` | allow | allow | allow | deny | deny | deny | mcpGateway |
+| `mcp_server` | `read` | allow | allow | allow | allow | deny | deny | listMcpServers, getMcpServer, listMcpTools |
+| `mcp_server` | `write` | allow | allow | allow | deny | deny | deny | createMcpServer, parseMcpPaste, updateMcpServer, deleteMcpServer, testMcpServer, putMcpToolPolicy, startMcpOAuth |
+| `member` | `admin` | allow | allow | deny | deny | deny | deny | inviteMember, updateMemberRole, removeMember |
+| `member` | `read` | allow | allow | allow | allow | deny | deny | listMembers |
+| `memory` | `read` | allow | allow | allow | allow | deny | deny | listMemoryFiles, readMemoryFile, getSharedMemory |
+| `memory` | `write` | allow | allow | allow | deny | deny | deny | writeMemoryFile, undoMemoryChange, putSharedMemory |
+| `oidc_provider` | `admin` | allow | allow | deny | deny | deny | deny | listOidcProviders, createOidcProvider, updateOidcProvider, testOidcProvider |
+| `platform` | `admin` | deny | deny | deny | deny | deny | allow | putEntitlementOverrides, putPlan |
+| `platform` | `read` | deny | deny | deny | deny | deny | allow | getFleetDetail, listPlans |
+| `plugin` | `admin` | allow | allow | deny | deny | deny | deny | installPlugin, updatePlugin, uninstallPlugin |
+| `plugin` | `read` | allow | allow | allow | allow | deny | deny | listInstalledPlugins, getInstalledPlugin |
+| `policy` | `admin` | allow | allow | deny | deny | deny | deny | putPolicyRules, testPolicyRules |
+| `policy` | `read` | allow | allow | allow | allow | deny | deny | listPolicyRules |
+| `registry` | `admin` | allow | allow | deny | deny | deny | allow | claimPublisher, addPublisherKey, revokeRegistryVersion |
+| `registry` | `read` | allow | allow | allow | allow | deny | deny | searchRegistry, getRegistryPlugin, listRegistryVersions, getMyPublisher |
+| `registry` | `write` | allow | allow | allow | deny | deny | deny | publishPlugin |
+| `routine` | `read` | allow | allow | allow | allow | deny | deny | listRoutines, getRoutine, listRoutineRuns, getRoutineWebhook |
+| `routine` | `write` | allow | allow | allow | deny | deny | deny | createRoutine, updateRoutine, deleteRoutine, runRoutineNow, rotateRoutineWebhook |
+| `run` | `read` | allow | allow | allow | allow | deny | deny | getRun, streamRunEvents |
+| `run` | `write` | allow | allow | allow | deny | deny | deny | cancelRun |
+| `scim` | `admin` | allow | deny | deny | deny | deny | deny | scimListUsers, scimCreateUser, scimGetUser, scimPatchUser, scimDeleteUser, scimListGroups, scimCreateGroup, scimPatchGroup, scimDeleteGroup |
+| `self` | `read` | allow | allow | allow | allow | allow | deny | getMe, getMyPermissions |
+| `self` | `write` | allow | allow | allow | allow | allow | deny | logout, registerPushToken, deletePushToken |
+| `sign_in` | `read` | allow | allow | allow | allow | deny | deny | listSignInRequests |
+| `sign_in` | `write` | allow | allow | allow | deny | deny | deny | takeOverSignIn, finishSignIn, cancelSignIn |
+| `skill` | `read` | allow | allow | allow | allow | deny | deny | listSkills, getSkill, listSkillRevisions |
+| `skill` | `write` | allow | allow | allow | deny | deny | deny | createSkill, importSkill, putSkill, deleteSkill, rollbackSkill, testSkill |
+| `teach` | `read` | allow | allow | allow | allow | deny | deny | getTeachDraft |
+| `teach` | `write` | allow | allow | allow | deny | deny | deny | startTeachSession, stopTeachSession, saveTeachDraft |
+
+### Public operations (`security: []`)
+
+| operationId | Reason |
+| --- | --- |
+| `ssoStart` | starts the OIDC redirect before any session exists |
+| `ssoCallback` | IdP redirect target; authenticated by single-use state |
+| `login` | exchanges an id_token for a session |
+| `chooseAccount` | authenticated by the signed short-lived chooser ticket in the body |
+| `refreshSession` | authenticated by the refresh token in the body |
+| `startDeviceLink` | device has no credential yet; rate limited per IP |
+| `pollDeviceLink` | authenticated by the device code and Ed25519 proof in the body |
+| `receiveWebhook` | authenticated by the per-endpoint HMAC signature header |
+| `receiveInboundEmail` | authenticated by the mail provider signature |
+| `receiveBillingWebhook` | authenticated by the billing provider signature |
+| `mcpOAuthCallback` | OAuth redirect target; authenticated by single-use state |
+| `getFleetHealth` | status page must work logged out (VER-024) |
+| `openTunnel` | authenticated by the Ed25519 device challenge inside the WebSocket handshake |
+
+## 6. Test tokens and fixtures
+
+Fake IdP in `hugo-fakes` (`/fake/idp`) with one subject per seeded persona; recorded id_tokens under `fixtures/data/idp/tokens/` (good, expired, wrong issuer, wrong audience, bad signature, unverified e-mail, unknown user, multi-account, no groups). `G-VERIFY` signs in through the fake IdP for every persona.
+
+## 7. Open item
+
+`ssokit` was not attached to this pack and is not reachable from the build workspace. `HUGO/reference/ssokit/` holds a placeholder note. Before AUTH-SSOKIT-DEP starts: copy the kit unchanged into `HUGO/reference/ssokit/`, run `go test ./...` there, and confirm the eight `link.Directory` and four `provider.Store` method names match this page (GAP G-001).

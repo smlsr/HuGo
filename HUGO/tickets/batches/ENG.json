@@ -1,0 +1,1337 @@
+{
+ "projectKey": "HUGO",
+ "defaultIssueType": "Story",
+ "defaultLabels": [
+  "pack:hugo"
+ ],
+ "source": {
+  "prdTitle": "HUGO: full product and engineering spec",
+  "prdVersion": "0.1.0",
+  "generatedAt": "2026-12-10"
+ },
+ "tickets": [
+  {
+   "tempId": "ENG-ANTHROPIC",
+   "summary": "Engine driver: Anthropic API",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:ENG",
+    "phase:svc",
+    "release:R1",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "engine"
+    }
+   ],
+   "areasProposed": [
+    "ENG"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-PORTS-ENGINE",
+    "G0-GATE"
+   ],
+   "why": "Bots must run on the user's own Anthropic key with native tool use and vision. Every model source sits behind one Driver port so bots can change model per role without touching the run loop. It builds on CON-PORTS-ENGINE, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Engine driver: Anthropic API.\nDeliverables:\n1. `internal/engine/anthropic/driver.go` \u2014 `ports.Driver` implementation: Messages API streaming with the official Go SDK, key from `ports.Secrets`\n2. `internal/engine/anthropic/map.go` \u2014 request and response mapping between `ports.TurnRequest`/`Message` and the provider wire format, including tool calls, images and usage\n3. `internal/engine/anthropic/driver_test.go` \u2014 recorded-HTTP tests under `fixtures/data/engines/anthropic/` and the engine conformance suite\nBoundaries: change only files under `internal/engine/anthropic/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/engine/anthropic/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the recorded exchange, when the Anthropic API driver streams a turn with one tool, then the conformance suite passes and usage is reported."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a 401 from the provider, when Stream returns, then the error is `engine.ErrAuth` and the key value appears in no log line."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/engine/anthropic/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/engine/anthropic/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [
+     "Anthropic API"
+    ],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/engine/anthropic/driver.go`. 4. Create or change `internal/engine/anthropic/map.go`. 5. Create or change `internal/engine/anthropic/driver_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Engine driver: Anthropic API",
+    "description": "Bots must run on the user's own Anthropic key with native tool use and vision.",
+    "impacts": [
+     "Engines and models"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "eng.eng_anthropic",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Recorded HTTP under fixtures/data/engines/anthropic/; no live vendor."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-PORTS-ENGINE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-PORTS-ENGINE",
+     "provides": "pkg/ports/engine.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:ENG-ANTHROPIC",
+    "internal/engine/anthropic/driver.go",
+    "internal/engine/anthropic/map.go",
+    "internal/engine/anthropic/driver_test.go"
+   ],
+   "consumes": [
+    "pkg/ports/engine.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "3 deliverables under internal/engine/anthropic/; one adapter with recorded tests",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "INTEGRATIONS.md",
+     "url": "HUGO/spec/INTEGRATIONS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "ENG-OPENAI",
+   "summary": "Engine driver: OpenAI API",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:ENG",
+    "phase:svc",
+    "release:R1",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "engine"
+    }
+   ],
+   "areasProposed": [
+    "ENG"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-PORTS-ENGINE",
+    "G0-GATE"
+   ],
+   "why": "Bots must run on the user's own OpenAI key. Every model source sits behind one Driver port so bots can change model per role without touching the run loop. It builds on CON-PORTS-ENGINE, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Engine driver: OpenAI API.\nDeliverables:\n1. `internal/engine/openai/driver.go` \u2014 `ports.Driver` implementation: Responses API streaming with the official Go SDK\n2. `internal/engine/openai/map.go` \u2014 request and response mapping between `ports.TurnRequest`/`Message` and the provider wire format, including tool calls, images and usage\n3. `internal/engine/openai/driver_test.go` \u2014 recorded-HTTP tests under `fixtures/data/engines/openai/` and the engine conformance suite\nBoundaries: change only files under `internal/engine/openai/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/engine/openai/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the recorded exchange, when the OpenAI API driver streams a turn with one tool, then the conformance suite passes and usage is reported."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a 429 with Retry-After, when Stream returns, then the error is `engine.ErrRateLimited` carrying the delay."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/engine/openai/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/engine/openai/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [
+     "OpenAI API"
+    ],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/engine/openai/driver.go`. 4. Create or change `internal/engine/openai/map.go`. 5. Create or change `internal/engine/openai/driver_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Engine driver: OpenAI API",
+    "description": "Bots must run on the user's own OpenAI key.",
+    "impacts": [
+     "Engines and models"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "eng.eng_openai",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Recorded HTTP under fixtures/data/engines/openai/; no live vendor."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-PORTS-ENGINE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-PORTS-ENGINE",
+     "provides": "pkg/ports/engine.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:ENG-OPENAI",
+    "internal/engine/openai/driver.go",
+    "internal/engine/openai/map.go",
+    "internal/engine/openai/driver_test.go"
+   ],
+   "consumes": [
+    "pkg/ports/engine.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "3 deliverables under internal/engine/openai/; one adapter with recorded tests",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "INTEGRATIONS.md",
+     "url": "HUGO/spec/INTEGRATIONS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "ENG-GOOGLE",
+   "summary": "Engine driver: Google Gemini API",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:ENG",
+    "phase:svc",
+    "release:R1",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "engine"
+    }
+   ],
+   "areasProposed": [
+    "ENG"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-PORTS-ENGINE",
+    "G0-GATE"
+   ],
+   "why": "Bots must run on the user's own Gemini key. Every model source sits behind one Driver port so bots can change model per role without touching the run loop. It builds on CON-PORTS-ENGINE, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Engine driver: Google Gemini API.\nDeliverables:\n1. `internal/engine/google/driver.go` \u2014 `ports.Driver` implementation: generateContent streaming with `google.golang.org/genai`\n2. `internal/engine/google/map.go` \u2014 request and response mapping between `ports.TurnRequest`/`Message` and the provider wire format, including tool calls, images and usage\n3. `internal/engine/google/driver_test.go` \u2014 recorded-HTTP tests under `fixtures/data/engines/google/` and the engine conformance suite\nBoundaries: change only files under `internal/engine/google/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/engine/google/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the recorded exchange, when the Google Gemini API driver streams a turn with one tool, then the conformance suite passes and usage is reported."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a safety block, when Stream returns, then the final message carries `stop_reason: blocked` and no partial tool call."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/engine/google/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/engine/google/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [
+     "Gemini API"
+    ],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/engine/google/driver.go`. 4. Create or change `internal/engine/google/map.go`. 5. Create or change `internal/engine/google/driver_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Engine driver: Google Gemini API",
+    "description": "Bots must run on the user's own Gemini key.",
+    "impacts": [
+     "Engines and models"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "eng.eng_google",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Recorded HTTP under fixtures/data/engines/google/; no live vendor."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-PORTS-ENGINE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-PORTS-ENGINE",
+     "provides": "pkg/ports/engine.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:ENG-GOOGLE",
+    "internal/engine/google/driver.go",
+    "internal/engine/google/map.go",
+    "internal/engine/google/driver_test.go"
+   ],
+   "consumes": [
+    "pkg/ports/engine.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "3 deliverables under internal/engine/google/; one adapter with recorded tests",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "INTEGRATIONS.md",
+     "url": "HUGO/spec/INTEGRATIONS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "ENG-COMPAT",
+   "summary": "Engine driver: OpenAI-compatible endpoints (Ollama, vLLM, OpenRouter)",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:ENG",
+    "phase:svc",
+    "release:R1",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "engine"
+    }
+   ],
+   "areasProposed": [
+    "ENG"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-PORTS-ENGINE",
+    "G0-GATE"
+   ],
+   "why": "Local and self-hosted models are reached through one generic driver with a base URL. Every model source sits behind one Driver port so bots can change model per role without touching the run loop. It builds on CON-PORTS-ENGINE, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Engine driver: OpenAI-compatible endpoints (Ollama, vLLM, OpenRouter).\nDeliverables:\n1. `internal/engine/openaicompat/driver.go` \u2014 `ports.Driver` implementation: Chat Completions streaming against any base URL, optional key, model list from `/v1/models`\n2. `internal/engine/openaicompat/map.go` \u2014 request and response mapping between `ports.TurnRequest`/`Message` and the provider wire format, including tool calls, images and usage\n3. `internal/engine/openaicompat/driver_test.go` \u2014 recorded-HTTP tests under `fixtures/data/engines/openaicompat/` and the engine conformance suite\nBoundaries: change only files under `internal/engine/openaicompat/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/engine/openaicompat/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the recorded exchange, when the OpenAI-compatible endpoints (Ollama, vLLM, OpenRouter) driver streams a turn with one tool, then the conformance suite passes and usage is reported."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a server without tool-call support, when a turn with tools is sent, then the driver returns `engine.ErrNoToolSupport` before streaming."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/engine/openaicompat/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/engine/openaicompat/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/engine/openaicompat/driver.go`. 4. Create or change `internal/engine/openaicompat/map.go`. 5. Create or change `internal/engine/openaicompat/driver_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Engine driver: OpenAI-compatible endpoints (Ollama, vLLM, OpenRouter)",
+    "description": "Local and self-hosted models are reached through one generic driver with a base URL.",
+    "impacts": [
+     "Engines and models"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "eng.eng_compat",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Recorded HTTP under fixtures/data/engines/openaicompat/; no live vendor."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-PORTS-ENGINE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-PORTS-ENGINE",
+     "provides": "pkg/ports/engine.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:ENG-COMPAT",
+    "internal/engine/openaicompat/driver.go",
+    "internal/engine/openaicompat/map.go",
+    "internal/engine/openaicompat/driver_test.go"
+   ],
+   "consumes": [
+    "pkg/ports/engine.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "3 deliverables under internal/engine/openaicompat/; one adapter with recorded tests",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "INTEGRATIONS.md",
+     "url": "HUGO/spec/INTEGRATIONS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "ENG-HUGOINF",
+   "summary": "Engine driver: HUGO Inference via hugo-cloud",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:ENG",
+    "phase:svc",
+    "release:R1",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "engine"
+    }
+   ],
+   "areasProposed": [
+    "ENG"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-PORTS-ENGINE",
+    "G0-GATE"
+   ],
+   "why": "New accounts chat with no key setup through HUGO Inference; this driver is the default. Every model source sits behind one Driver port so bots can change model per role without touching the run loop. It builds on CON-PORTS-ENGINE, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Engine driver: HUGO Inference via hugo-cloud.\nDeliverables:\n1. `internal/engine/hugoinference/driver.go` \u2014 `ports.Driver` implementation: OpenAI-compatible calls to `/api/v1/inference/*` with the device token and `X-Hugo-Run` header for metering\n2. `internal/engine/hugoinference/map.go` \u2014 request and response mapping between `ports.TurnRequest`/`Message` and the provider wire format, including tool calls, images and usage\n3. `internal/engine/hugoinference/driver_test.go` \u2014 recorded-HTTP tests under `fixtures/data/engines/hugoinference/` and the engine conformance suite\nBoundaries: change only files under `internal/engine/hugoinference/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/engine/hugoinference/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the recorded exchange, when the HUGO Inference via hugo-cloud driver streams a turn with one tool, then the conformance suite passes and usage is reported."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a 402 `insufficient_credit`, when Stream returns, then the error is `engine.ErrNoCredit` and the run posts a top-up card instead of retrying."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/engine/hugoinference/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/engine/hugoinference/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/engine/hugoinference/driver.go`. 4. Create or change `internal/engine/hugoinference/map.go`. 5. Create or change `internal/engine/hugoinference/driver_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Engine driver: HUGO Inference via hugo-cloud",
+    "description": "New accounts chat with no key setup through HUGO Inference; this driver is the default.",
+    "impacts": [
+     "Engines and models"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "eng.eng_hugoinf",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Recorded HTTP under fixtures/data/engines/hugoinference/; no live vendor."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-PORTS-ENGINE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-PORTS-ENGINE",
+     "provides": "pkg/ports/engine.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:ENG-HUGOINF",
+    "internal/engine/hugoinference/driver.go",
+    "internal/engine/hugoinference/map.go",
+    "internal/engine/hugoinference/driver_test.go"
+   ],
+   "consumes": [
+    "pkg/ports/engine.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 6,
+    "size": "M",
+    "complexity": 2,
+    "basis": "3 deliverables under internal/engine/hugoinference/; one adapter with recorded tests",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "INTEGRATIONS.md",
+     "url": "HUGO/spec/INTEGRATIONS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "ENG-ACP",
+   "summary": "Engine driver: Agent CLIs over ACP, behind a per-provider flag",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:ENG",
+    "phase:svc",
+    "release:R1",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "engine"
+    }
+   ],
+   "areasProposed": [
+    "ENG"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-PORTS-ENGINE",
+    "G0-GATE"
+   ],
+   "why": "Some users want bots on a signed-in agent CLI; it must be isolated and off unless its flag is on. Every model source sits behind one Driver port so bots can change model per role without touching the run loop. It builds on CON-PORTS-ENGINE, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Engine driver: Agent CLIs over ACP, behind a per-provider flag.\nDeliverables:\n1. `internal/engine/acp/driver.go` \u2014 `ports.Driver` implementation: spawns an ACP agent process, exposes HUGO tools to it as an MCP server, wraps the process in bubblewrap on Linux; disabled unless `engine.acp.<provider>.enabled`\n2. `internal/engine/acp/map.go` \u2014 request and response mapping between `ports.TurnRequest`/`Message` and the provider wire format, including tool calls, images and usage\n3. `internal/engine/acp/driver_test.go` \u2014 recorded-HTTP tests under `fixtures/data/engines/acp/` and the engine conformance suite\nBoundaries: change only files under `internal/engine/acp/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/engine/acp/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the recorded exchange, when the Agent CLIs over ACP, behind a per-provider flag driver streams a turn with one tool, then the conformance suite passes and usage is reported."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the provider flag is off, when a bot selects that engine, then the model picker hides it and a direct call returns `engine.ErrDisabled`."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/engine/acp/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/engine/acp/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/engine/acp/driver.go`. 4. Create or change `internal/engine/acp/map.go`. 5. Create or change `internal/engine/acp/driver_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Engine driver: Agent CLIs over ACP, behind a per-provider flag",
+    "description": "Some users want bots on a signed-in agent CLI; it must be isolated and off unless its flag is on.",
+    "impacts": [
+     "Engines and models"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "eng.eng_acp",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Recorded HTTP under fixtures/data/engines/acp/; no live vendor."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-PORTS-ENGINE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-PORTS-ENGINE",
+     "provides": "pkg/ports/engine.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:ENG-ACP",
+    "internal/engine/acp/driver.go",
+    "internal/engine/acp/map.go",
+    "internal/engine/acp/driver_test.go"
+   ],
+   "consumes": [
+    "pkg/ports/engine.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "3 deliverables under internal/engine/acp/; one adapter with recorded tests",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "INTEGRATIONS.md",
+     "url": "HUGO/spec/INTEGRATIONS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "ENG-CATALOG",
+   "summary": "Engine registry, model roles and capability checks",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:ENG",
+    "phase:svc",
+    "release:R1",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "engine"
+    }
+   ],
+   "areasProposed": [
+    "ENG"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-PORTS-ENGINE",
+    "G0-GATE"
+   ],
+   "why": "A bot has main, computer, approval and upkeep model roles; the registry decides which engine serves each and rejects a role the model cannot do. Every model source sits behind one Driver port so bots can change model per role without touching the run loop. It builds on CON-PORTS-ENGINE, which must be merged first. It unblocks 2 ticket(s), first RUN-LOOP, G-API.",
+   "what": "Outcome: Engine registry, model roles and capability checks.\nDeliverables:\n1. `internal/engine/registry/registry.go` \u2014 engine instances from config and secrets, `For(ModelRef)`, model catalog cache with 10-minute refresh\n2. `internal/engine/registry/roles.go` \u2014 validation of `ModelRoles` (computer role needs vision, main needs tool calls) and the fallback rules in DOMAIN-FLOWS.md\n3. `internal/engine/registry/registry_test.go` \u2014 role validation and catalog refresh with the fake engine\nBoundaries: change only files under `internal/engine/registry/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/engine/registry/...`.",
+   "outOfScope": [
+    "The run loop with tool dispatch through the policy gate \u2014 owned by RUN-LOOP.",
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a bot whose computer role names a text-only model, when the bot is saved, then validation fails naming the role and the missing capability."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given an engine whose key is missing, when its models are listed, then the engine shows `unavailable` with reason `no_key` rather than an empty list."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/engine/registry/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/engine/registry/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/engine/registry/registry.go`. 4. Create or change `internal/engine/registry/roles.go`. 5. Create or change `internal/engine/registry/registry_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Engine registry, model roles and capability checks",
+    "description": "A bot has main, computer, approval and upkeep model roles; the registry decides which engine serves each and rejects a role the model cannot do.",
+    "impacts": [
+     "Engines and models"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "eng.eng_catalog",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-PORTS-ENGINE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-PORTS-ENGINE",
+     "provides": "pkg/ports/engine.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:ENG-CATALOG",
+    "internal/engine/registry/registry.go",
+    "internal/engine/registry/roles.go",
+    "internal/engine/registry/registry_test.go"
+   ],
+   "consumes": [
+    "pkg/ports/engine.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "3 deliverables under internal/engine/registry/; registry and validation",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "INTEGRATIONS.md",
+     "url": "HUGO/spec/INTEGRATIONS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,10509 @@
+{
+ "cap": 18,
+ "mode": "continuous",
+ "makespanHours": 206.0,
+ "criticalPathHours": 178,
+ "totalAgentHours": 2636,
+ "totalPersonHours": 2607,
+ "peakAgents": 18,
+ "tickets": [
+  {
+   "id": "INF-REPO",
+   "start": 0.0,
+   "end": 7.0,
+   "agent": 1,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": true,
+   "slack": 0,
+   "level": 1,
+   "summary": "Monorepo skeleton: Go module, workspaces, Makefile spine",
+   "blockedBy": [],
+   "unblocks": [
+    "INF-VERSION",
+    "INF-CI-LOCAL",
+    "INF-COMPOSE-CORE",
+    "INF-SECRETS",
+    "INF-GCP-BOOTSTRAP",
+    "CON-PORTS-CORE",
+    "CON-PORTS-ENGINE",
+    "CON-PORTS-COMPUTER",
+    "CON-PORTS-MCP",
+    "CON-PORTS-MISC",
+    "CON-CODEGEN"
+   ],
+   "locks": [
+    "make/core/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-VERSION",
+   "start": 7.0,
+   "end": 14.0,
+   "agent": 2,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": true,
+   "slack": 0,
+   "level": 2,
+   "summary": "VERSION file and the buildinfo script pair",
+   "blockedBy": [
+    "INF-REPO"
+   ],
+   "unblocks": [
+    "INF-BUILDINFO-GO",
+    "INF-CI-CLOUD",
+    "INF-WEB-WORKSPACE",
+    "INF-FLUTTER-WORKSPACE"
+   ],
+   "locks": [
+    "scripts/buildinfo/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-GCP-BOOTSTRAP",
+   "start": 7.0,
+   "end": 14.0,
+   "agent": 4,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": false,
+   "slack": 3,
+   "level": 2,
+   "summary": "One gcloud bootstrap: installer service account and state bucket",
+   "blockedBy": [
+    "INF-REPO"
+   ],
+   "unblocks": [
+    "INF-TF-FOUNDATION"
+   ],
+   "locks": [
+    "install/gcp/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "CON-PORTS-ENGINE",
+   "start": 7.0,
+   "end": 14.0,
+   "agent": 8,
+   "lane": "CON",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": false,
+   "slack": 47,
+   "level": 2,
+   "summary": "Engine driver port, fake engine and conformance suite",
+   "blockedBy": [
+    "INF-REPO"
+   ],
+   "unblocks": [
+    "G0-GATE",
+    "ENG-ANTHROPIC",
+    "ENG-OPENAI",
+    "ENG-GOOGLE",
+    "ENG-COMPAT",
+    "ENG-HUGOINF",
+    "ENG-ACP",
+    "ENG-CATALOG",
+    "RUN-CONTEXT",
+    "RUN-LOOP",
+    "POL-ENGINE",
+    "POL-AUTOREVIEW"
+   ],
+   "locks": [
+    "pkg/ports/engine/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "CON-PORTS-MISC",
+   "start": 7.0,
+   "end": 14.0,
+   "agent": 9,
+   "lane": "CON",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": false,
+   "slack": 47,
+   "level": 2,
+   "summary": "Ports for push, mail, billing, IdP directory and inference upstream",
+   "blockedBy": [
+    "INF-REPO"
+   ],
+   "unblocks": [
+    "G0-GATE",
+    "API-OFFLINE",
+    "RTN-WEBHOOK",
+    "INFER-BIFROST",
+    "API-PUSH",
+    "MOB-PUSH"
+   ],
+   "locks": [
+    "pkg/ports/misc/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "CON-PORTS-MCP",
+   "start": 7.0,
+   "end": 14.0,
+   "agent": 10,
+   "lane": "CON",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": false,
+   "slack": 47,
+   "level": 2,
+   "summary": "MCP session port and fake MCP session",
+   "blockedBy": [
+    "INF-REPO"
+   ],
+   "unblocks": [
+    "G0-GATE",
+    "POL-KINDS",
+    "MCP-REGISTRY"
+   ],
+   "locks": [
+    "pkg/ports/mcp/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "CON-PORTS-CORE",
+   "start": 7.0,
+   "end": 18.0,
+   "agent": 1,
+   "lane": "CON",
+   "phase": "infra",
+   "release": "R0",
+   "size": "L",
+   "critical": false,
+   "slack": 14,
+   "level": 2,
+   "summary": "Core ports with in-memory fakes: store, secrets, blob, bus, clock",
+   "blockedBy": [
+    "INF-REPO"
+   ],
+   "unblocks": [
+    "INF-SECRETS",
+    "CON-HTTPX",
+    "CON-SEED-FW",
+    "DB-CORE",
+    "DB-DEVICES",
+    "DB-BOTS",
+    "DB-APPROVALS",
+    "DB-ROUTINES",
+    "DB-MCP-SKILLS",
+    "DB-COMPUTERS",
+    "DB-BILLING",
+    "RUN-EVENTS",
+    "RUN-CONTEXT",
+    "POL-CEL",
+    "RTN-SCHED-CLOUD",
+    "HA-LEASE",
+    "API-BOTS",
+    "API-CONVERSATIONS",
+    "API-RUNS",
+    "API-APPROVALS",
+    "API-CHANNELS",
+    "API-ROUTINES",
+    "API-SKILLS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-MCP",
+    "API-PLUGINS",
+    "API-MEMORY",
+    "API-POLICIES",
+    "API-COMPUTER-CTRL"
+   ],
+   "locks": [
+    "pkg/ports/core/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-COMPOSE-CORE",
+   "start": 7.0,
+   "end": 18.0,
+   "agent": 3,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "L",
+   "critical": false,
+   "slack": 7,
+   "level": 2,
+   "summary": "Local stack core: Postgres, Redis, object store, mail, ingress",
+   "blockedBy": [
+    "INF-REPO"
+   ],
+   "unblocks": [
+    "INF-COMPOSE-OTEL",
+    "INF-FAKES-LLM",
+    "INF-COMPOSE-BIFROST",
+    "INF-MIGRATE",
+    "INF-READY",
+    "CON-VERIFY-HARNESS"
+   ],
+   "locks": [
+    "deploy/compose/core/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "CON-CODEGEN",
+   "start": 7.0,
+   "end": 18.0,
+   "agent": 5,
+   "lane": "CON",
+   "phase": "infra",
+   "release": "R0",
+   "size": "L",
+   "critical": false,
+   "slack": 21,
+   "level": 2,
+   "summary": "Code generation from OpenAPI: Go server, TypeScript and Dart clients",
+   "blockedBy": [
+    "INF-REPO"
+   ],
+   "unblocks": [
+    "CON-OPENAPI-SYNC",
+    "CON-EVENTS",
+    "INF-CLOUD-SKELETON",
+    "INF-HUGOD-SKELETON",
+    "RUN-CLI",
+    "UIF-FL-DATA",
+    "UIF-WEB-UI"
+   ],
+   "locks": [
+    "api/gen/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-CI-LOCAL",
+   "start": 7.0,
+   "end": 18.0,
+   "agent": 6,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "L",
+   "critical": false,
+   "slack": 25,
+   "level": 2,
+   "summary": "Local CI: make ci-local runs the affected segments first",
+   "blockedBy": [
+    "INF-REPO"
+   ],
+   "unblocks": [
+    "INF-CI-CLOUD",
+    "CON-SPEC-SYNC"
+   ],
+   "locks": [
+    "scripts/ci/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "CON-PORTS-COMPUTER",
+   "start": 7.0,
+   "end": 18.0,
+   "agent": 7,
+   "lane": "CON",
+   "phase": "infra",
+   "release": "R0",
+   "size": "L",
+   "critical": false,
+   "slack": 43,
+   "level": 2,
+   "summary": "Computer provider port, box RPC types and fake computer",
+   "blockedBy": [
+    "INF-REPO"
+   ],
+   "unblocks": [
+    "G0-GATE",
+    "RUN-TOOLS-FS",
+    "BOX-IMAGE",
+    "PROV-DOCKER",
+    "PROV-FLY",
+    "PROV-E2B",
+    "PROV-LIFECYCLE",
+    "API-COMPUTERS",
+    "API-COMPUTER-CTRL"
+   ],
+   "locks": [
+    "pkg/ports/computer/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-BUILDINFO-GO",
+   "start": 14.0,
+   "end": 21.0,
+   "agent": 2,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": true,
+   "slack": 0,
+   "level": 3,
+   "summary": "Go buildinfo package and the /healthz handler",
+   "blockedBy": [
+    "INF-VERSION"
+   ],
+   "unblocks": [
+    "INF-MAKE-BUILD",
+    "INF-HEALTHSHIM",
+    "INF-FAKES-LLM",
+    "INF-MIGRATE",
+    "INF-TOKENS",
+    "INF-TELEMETRY-GO",
+    "CON-HTTPX"
+   ],
+   "locks": [
+    "internal/buildinfo/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-WEB-WORKSPACE",
+   "start": 14.0,
+   "end": 21.0,
+   "agent": 8,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": false,
+   "slack": 29,
+   "level": 3,
+   "summary": "Web workspace with the Vite version define block",
+   "blockedBy": [
+    "INF-VERSION"
+   ],
+   "unblocks": [
+    "G0-GATE",
+    "INF-FLEET",
+    "UIF-TOKENS",
+    "EXT-SHELL"
+   ],
+   "locks": [
+    "apps/web/build/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-FLUTTER-WORKSPACE",
+   "start": 14.0,
+   "end": 21.0,
+   "agent": 9,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": false,
+   "slack": 40,
+   "level": 3,
+   "summary": "Flutter app skeleton stamped with the 5-part version",
+   "blockedBy": [
+    "INF-VERSION"
+   ],
+   "unblocks": [
+    "G0-GATE",
+    "UIF-TOKENS",
+    "UIF-FL-DATA"
+   ],
+   "locks": [
+    "apps/hugo_app/build/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-TF-FOUNDATION",
+   "start": 14.0,
+   "end": 25.0,
+   "agent": 4,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "L",
+   "critical": false,
+   "slack": 3,
+   "level": 3,
+   "summary": "Terraform foundation: APIs, network, registry, KMS",
+   "blockedBy": [
+    "INF-GCP-BOOTSTRAP"
+   ],
+   "unblocks": [
+    "INF-IMAGES",
+    "INF-TF-DATA",
+    "INF-TF-GKE"
+   ],
+   "locks": [
+    "deploy/terraform/modules/foundation/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-SECRETS",
+   "start": 18.0,
+   "end": 25.0,
+   "agent": 1,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": false,
+   "slack": 14,
+   "level": 3,
+   "summary": "Secrets bootstrap by script, local and cloud",
+   "blockedBy": [
+    "INF-REPO",
+    "CON-PORTS-CORE"
+   ],
+   "unblocks": [
+    "INF-READY",
+    "INF-TF-DATA",
+    "INF-CLOUD-SKELETON",
+    "RUN-ASK"
+   ],
+   "locks": [
+    "scripts/secrets/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "CON-EVENTS",
+   "start": 18.0,
+   "end": 25.0,
+   "agent": 5,
+   "lane": "CON",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": false,
+   "slack": 36,
+   "level": 3,
+   "summary": "Event types generated from the AsyncAPI document",
+   "blockedBy": [
+    "CON-CODEGEN"
+   ],
+   "unblocks": [
+    "G0-GATE",
+    "RUN-EVENTS",
+    "SYNC-INGEST",
+    "UIF-FL-DATA"
+   ],
+   "locks": [
+    "api/asyncapi/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "CON-SPEC-SYNC",
+   "start": 18.0,
+   "end": 25.0,
+   "agent": 6,
+   "lane": "CON",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": false,
+   "slack": 36,
+   "level": 3,
+   "summary": "spec-sync gate: code changes must change the living spec",
+   "blockedBy": [
+    "INF-CI-LOCAL"
+   ],
+   "unblocks": [
+    "G0-GATE"
+   ],
+   "locks": [
+    "scripts/specsync/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-CI-CLOUD",
+   "start": 18.0,
+   "end": 29.0,
+   "agent": 3,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "L",
+   "critical": false,
+   "slack": 25,
+   "level": 3,
+   "summary": "Cloud CI fast path: segmented, sharded required checks",
+   "blockedBy": [
+    "INF-CI-LOCAL",
+    "INF-VERSION"
+   ],
+   "unblocks": [
+    "INF-CI-SLOW",
+    "G0-GATE"
+   ],
+   "locks": [
+    ".github/workflows/fast.yml"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-MAKE-BUILD",
+   "start": 21.0,
+   "end": 28.0,
+   "agent": 2,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": true,
+   "slack": 0,
+   "level": 4,
+   "summary": "make build stamps every binary and writes dist/build.json",
+   "blockedBy": [
+    "INF-BUILDINFO-GO"
+   ],
+   "unblocks": [
+    "INF-IMAGES"
+   ],
+   "locks": [
+    "make/build/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-MIGRATE",
+   "start": 21.0,
+   "end": 28.0,
+   "agent": 7,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": false,
+   "slack": 11,
+   "level": 4,
+   "summary": "Migration runner for Postgres and the bot SQLite store",
+   "blockedBy": [
+    "INF-COMPOSE-CORE",
+    "INF-BUILDINFO-GO"
+   ],
+   "unblocks": [
+    "INF-READY",
+    "CON-SEED-FW",
+    "INF-CLOUD-SKELETON",
+    "INF-HUGOD-SKELETON",
+    "DB-CORE",
+    "DB-DEVICES",
+    "DB-BOTS",
+    "DB-APPROVALS",
+    "DB-ROUTINES",
+    "DB-MCP-SKILLS",
+    "DB-COMPUTERS",
+    "DB-BILLING"
+   ],
+   "locks": [
+    "internal/store/migrate/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-FAKES-LLM",
+   "start": 21.0,
+   "end": 28.0,
+   "agent": 8,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": false,
+   "slack": 4,
+   "level": 4,
+   "summary": "hugo-fakes: deterministic OpenAI-compatible LLM double",
+   "blockedBy": [
+    "INF-BUILDINFO-GO",
+    "INF-COMPOSE-CORE"
+   ],
+   "unblocks": [
+    "INF-FAKES-IDP",
+    "INF-FAKES-MCP",
+    "INF-FAKES-PROVIDERS",
+    "INF-COMPOSE-BIFROST"
+   ],
+   "locks": [
+    "cmd/hugo-fakes/llm/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-HEALTHSHIM",
+   "start": 21.0,
+   "end": 28.0,
+   "agent": 9,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": false,
+   "slack": 4,
+   "level": 4,
+   "summary": "hugo-healthshim sidecar for third-party images",
+   "blockedBy": [
+    "INF-BUILDINFO-GO"
+   ],
+   "unblocks": [
+    "INF-COMPOSE-OTEL",
+    "INF-COMPOSE-BIFROST"
+   ],
+   "locks": [
+    "cmd/hugo-healthshim/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-TELEMETRY-GO",
+   "start": 21.0,
+   "end": 28.0,
+   "agent": 10,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": false,
+   "slack": 11,
+   "level": 4,
+   "summary": "Go telemetry package: meter, tracer, logger over OTLP",
+   "blockedBy": [
+    "INF-BUILDINFO-GO"
+   ],
+   "unblocks": [
+    "G0-GATE",
+    "INF-CLOUD-SKELETON",
+    "INF-HUGOD-SKELETON",
+    "OBS-DASH"
+   ],
+   "locks": [
+    "internal/telemetry/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "CON-HTTPX",
+   "start": 21.0,
+   "end": 28.0,
+   "agent": 11,
+   "lane": "CON",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": false,
+   "slack": 11,
+   "level": 4,
+   "summary": "HTTP conventions: problem+json, request id, idempotency, pagination",
+   "blockedBy": [
+    "CON-PORTS-CORE",
+    "INF-BUILDINFO-GO"
+   ],
+   "unblocks": [
+    "CON-OPENAPI-SYNC",
+    "INF-CLOUD-SKELETON",
+    "INF-HUGOD-SKELETON"
+   ],
+   "locks": [
+    "internal/httpx/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-TOKENS",
+   "start": 21.0,
+   "end": 28.0,
+   "agent": 12,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": false,
+   "slack": 26,
+   "level": 4,
+   "summary": "Test token minting for local and CI",
+   "blockedBy": [
+    "INF-BUILDINFO-GO"
+   ],
+   "unblocks": [
+    "INF-READY",
+    "RUN-CLI"
+   ],
+   "locks": [
+    "cmd/hugo/dev/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-TF-GKE",
+   "start": 25.0,
+   "end": 32.0,
+   "agent": 1,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": false,
+   "slack": 7,
+   "level": 4,
+   "summary": "Terraform GKE Autopilot cluster and workload identities",
+   "blockedBy": [
+    "INF-TF-FOUNDATION"
+   ],
+   "unblocks": [
+    "INF-TF-EDGE",
+    "INF-TF-VERTEX",
+    "INF-TF-OTEL"
+   ],
+   "locks": [
+    "deploy/terraform/modules/gke/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-TF-DATA",
+   "start": 25.0,
+   "end": 36.0,
+   "agent": 4,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "L",
+   "critical": false,
+   "slack": 14,
+   "level": 4,
+   "summary": "Terraform data plane: Cloud SQL, Redis, buckets, secrets",
+   "blockedBy": [
+    "INF-TF-FOUNDATION",
+    "INF-SECRETS"
+   ],
+   "unblocks": [
+    "INF-DEPLOY"
+   ],
+   "locks": [
+    "deploy/terraform/modules/data/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-COMPOSE-BIFROST",
+   "start": 28.0,
+   "end": 35.0,
+   "agent": 5,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": false,
+   "slack": 4,
+   "level": 5,
+   "summary": "Local Bifrost wired to the fake LLM, wrapped by the shim",
+   "blockedBy": [
+    "INF-COMPOSE-CORE",
+    "INF-HEALTHSHIM",
+    "INF-FAKES-LLM"
+   ],
+   "unblocks": [
+    "INF-TF-VERTEX",
+    "INF-FLEET",
+    "INFER-BIFROST"
+   ],
+   "locks": [
+    "deploy/compose/bifrost/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-COMPOSE-OTEL",
+   "start": 28.0,
+   "end": 35.0,
+   "agent": 6,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": false,
+   "slack": 8,
+   "level": 5,
+   "summary": "Local OTel collector with the file exporter verify reads",
+   "blockedBy": [
+    "INF-COMPOSE-CORE",
+    "INF-HEALTHSHIM"
+   ],
+   "unblocks": [
+    "INF-TF-OTEL",
+    "INF-FLEET"
+   ],
+   "locks": [
+    "deploy/compose/otel/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-FAKES-IDP",
+   "start": 28.0,
+   "end": 35.0,
+   "agent": 7,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": false,
+   "slack": 8,
+   "level": 5,
+   "summary": "hugo-fakes: fake OIDC IdP with recorded tokens",
+   "blockedBy": [
+    "INF-FAKES-LLM"
+   ],
+   "unblocks": [
+    "CON-VERIFY-HARNESS",
+    "AUTH-SSOKIT-DEP"
+   ],
+   "locks": [
+    "cmd/hugo-fakes/idp/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-FAKES-MCP",
+   "start": 28.0,
+   "end": 35.0,
+   "agent": 13,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": false,
+   "slack": 26,
+   "level": 5,
+   "summary": "hugo-fakes: MCP fixture server and webhook sink",
+   "blockedBy": [
+    "INF-FAKES-LLM"
+   ],
+   "unblocks": [
+    "G0-GATE"
+   ],
+   "locks": [
+    "cmd/hugo-fakes/mcp/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-READY",
+   "start": 28.0,
+   "end": 35.0,
+   "agent": 14,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": false,
+   "slack": 26,
+   "level": 5,
+   "summary": "Readiness contract: scripts/ready.sh writes ready.json",
+   "blockedBy": [
+    "INF-COMPOSE-CORE",
+    "INF-MIGRATE",
+    "INF-SECRETS",
+    "INF-TOKENS"
+   ],
+   "unblocks": [
+    "G0-GATE"
+   ],
+   "locks": [
+    "scripts/ready/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-IMAGES",
+   "start": 28.0,
+   "end": 39.0,
+   "agent": 2,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "L",
+   "critical": true,
+   "slack": 0,
+   "level": 5,
+   "summary": "Images on demand: build once, push by digest, release.json",
+   "blockedBy": [
+    "INF-MAKE-BUILD",
+    "INF-TF-FOUNDATION"
+   ],
+   "unblocks": [
+    "INF-HELM",
+    "INF-RELEASE",
+    "BOX-IMAGE"
+   ],
+   "locks": [
+    "scripts/release/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-CLOUD-SKELETON",
+   "start": 28.0,
+   "end": 39.0,
+   "agent": 8,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "L",
+   "critical": false,
+   "slack": 11,
+   "level": 5,
+   "summary": "hugo-cloud skeleton: four roles, planned router, compose service",
+   "blockedBy": [
+    "CON-CODEGEN",
+    "CON-HTTPX",
+    "INF-TELEMETRY-GO",
+    "INF-MIGRATE",
+    "INF-SECRETS"
+   ],
+   "unblocks": [
+    "INF-FLEET",
+    "AUTH-ENFORCER",
+    "AUTH-START-CB",
+    "TUN-HUB"
+   ],
+   "locks": [
+    "cmd/hugo-cloud/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-FAKES-PROVIDERS",
+   "start": 28.0,
+   "end": 39.0,
+   "agent": 9,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "L",
+   "critical": false,
+   "slack": 22,
+   "level": 5,
+   "summary": "hugo-fakes: Fly and E2B API doubles backed by local Docker",
+   "blockedBy": [
+    "INF-FAKES-LLM"
+   ],
+   "unblocks": [
+    "G0-GATE",
+    "PROV-DOCKER",
+    "PROV-FLY",
+    "PROV-E2B"
+   ],
+   "locks": [
+    "cmd/hugo-fakes/providers/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-HUGOD-SKELETON",
+   "start": 28.0,
+   "end": 39.0,
+   "agent": 10,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "L",
+   "critical": false,
+   "slack": 22,
+   "level": 5,
+   "summary": "hugod skeleton: local API on socket and loopback, bot store",
+   "blockedBy": [
+    "CON-CODEGEN",
+    "CON-HTTPX",
+    "INF-TELEMETRY-GO",
+    "INF-MIGRATE"
+   ],
+   "unblocks": [
+    "G0-GATE",
+    "TUN-CLIENT",
+    "UIF-SIDECAR"
+   ],
+   "locks": [
+    "cmd/hugod/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "CON-OPENAPI-SYNC",
+   "start": 28.0,
+   "end": 39.0,
+   "agent": 11,
+   "lane": "CON",
+   "phase": "infra",
+   "release": "R0",
+   "size": "L",
+   "critical": false,
+   "slack": 22,
+   "level": 5,
+   "summary": "openapi-sync gate: lint, route diff, codegen, breaking changes",
+   "blockedBy": [
+    "CON-CODEGEN",
+    "CON-HTTPX"
+   ],
+   "unblocks": [
+    "G0-GATE",
+    "AUTH-XAUTHZ-LINT"
+   ],
+   "locks": [
+    "scripts/openapi/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "CON-SEED-FW",
+   "start": 28.0,
+   "end": 39.0,
+   "agent": 12,
+   "lane": "CON",
+   "phase": "infra",
+   "release": "R0",
+   "size": "L",
+   "critical": false,
+   "slack": 22,
+   "level": 5,
+   "summary": "Seed framework: manifests to idempotent make seed",
+   "blockedBy": [
+    "CON-PORTS-CORE",
+    "INF-MIGRATE"
+   ],
+   "unblocks": [
+    "G0-GATE",
+    "SEED-CORE"
+   ],
+   "locks": [
+    "internal/seed/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-CI-SLOW",
+   "start": 29.0,
+   "end": 36.0,
+   "agent": 3,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": false,
+   "slack": 25,
+   "level": 4,
+   "summary": "Slow path: scheduled and on-demand full suites, never on merge",
+   "blockedBy": [
+    "INF-CI-CLOUD"
+   ],
+   "unblocks": [
+    "G0-GATE"
+   ],
+   "locks": [
+    ".github/workflows/slow-full.yml"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-TF-EDGE",
+   "start": 32.0,
+   "end": 43.0,
+   "agent": 1,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "L",
+   "critical": false,
+   "slack": 7,
+   "level": 5,
+   "summary": "Terraform edge: Gateway, load balancer, DNS, TLS",
+   "blockedBy": [
+    "INF-TF-GKE"
+   ],
+   "unblocks": [
+    "INF-DEPLOY"
+   ],
+   "locks": [
+    "deploy/terraform/modules/edge/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-TF-OTEL",
+   "start": 35.0,
+   "end": 42.0,
+   "agent": 7,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": false,
+   "slack": 8,
+   "level": 6,
+   "summary": "Cloud OTel collector exporting to Google Cloud",
+   "blockedBy": [
+    "INF-TF-GKE",
+    "INF-COMPOSE-OTEL"
+   ],
+   "unblocks": [
+    "INF-DEPLOY",
+    "OBS-DASH"
+   ],
+   "locks": [
+    "deploy/helm/hugo/otel/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "CON-VERIFY-HARNESS",
+   "start": 35.0,
+   "end": 46.0,
+   "agent": 5,
+   "lane": "CON",
+   "phase": "infra",
+   "release": "R0",
+   "size": "L",
+   "critical": false,
+   "slack": 8,
+   "level": 6,
+   "summary": "Verification harness: Playwright, API contract runner, report",
+   "blockedBy": [
+    "INF-COMPOSE-CORE",
+    "INF-FAKES-IDP"
+   ],
+   "unblocks": [
+    "CON-TESTPLAN",
+    "WEB-LOGIN",
+    "WEB-ROSTER",
+    "WEB-CHAT",
+    "WEB-APPROVAL-CARDS",
+    "WEB-BOT-PANEL",
+    "WEB-CREATE-BOT",
+    "WEB-LIVE-COMPUTER",
+    "WEB-TERMINAL-FILES",
+    "WEB-TEACH",
+    "WEB-APPROVALS-INBOX",
+    "WEB-ROUTINES",
+    "WEB-SKILLS",
+    "WEB-PLUGINS",
+    "WEB-MCP-SERVERS",
+    "WEB-COMPANIONS",
+    "WEB-DEVICES",
+    "WEB-MODELS",
+    "WEB-MEMORY",
+    "WEB-CHANNELS",
+    "WEB-AUDIT",
+    "WEB-HEALTH",
+    "WEB-ACCOUNT-SETTINGS",
+    "WEB-BILLING",
+    "WEB-PLAN-LIMITS",
+    "WEB-ORG-MEMBERS",
+    "WEB-SSO-PROVIDERS",
+    "WEB-POLICIES",
+    "WEB-PUBLISHER",
+    "WEB-OPERATOR",
+    "WEB-DEVICE-LINK",
+    "VER-PW-JOURNEYS"
+   ],
+   "locks": [
+    "tests/harness/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-TF-VERTEX",
+   "start": 35.0,
+   "end": 46.0,
+   "agent": 6,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "L",
+   "critical": false,
+   "slack": 4,
+   "level": 6,
+   "summary": "Enable Vertex AI and every available model for Bifrost",
+   "blockedBy": [
+    "INF-TF-GKE",
+    "INF-COMPOSE-BIFROST"
+   ],
+   "unblocks": [
+    "INF-DEPLOY"
+   ],
+   "locks": [
+    "deploy/terraform/modules/vertex/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-RELEASE",
+   "start": 39.0,
+   "end": 46.0,
+   "agent": 4,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": false,
+   "slack": 15,
+   "level": 6,
+   "summary": "Releases are groups of tickets: manifests, cut and notes",
+   "blockedBy": [
+    "INF-IMAGES"
+   ],
+   "unblocks": [
+    "G0-GATE"
+   ],
+   "locks": [
+    "releases/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-HELM",
+   "start": 39.0,
+   "end": 50.0,
+   "agent": 2,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "L",
+   "critical": true,
+   "slack": 0,
+   "level": 6,
+   "summary": "Helm chart for every HUGO deployment",
+   "blockedBy": [
+    "INF-IMAGES"
+   ],
+   "unblocks": [
+    "INF-DEPLOY"
+   ],
+   "locks": [
+    "deploy/helm/hugo/core/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-FLEET",
+   "start": 39.0,
+   "end": 50.0,
+   "agent": 3,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "L",
+   "critical": false,
+   "slack": 11,
+   "level": 6,
+   "summary": "Fleet prober and GET /api/v1/healthz?all=true",
+   "blockedBy": [
+    "INF-CLOUD-SKELETON",
+    "INF-COMPOSE-BIFROST",
+    "INF-COMPOSE-OTEL",
+    "INF-WEB-WORKSPACE"
+   ],
+   "unblocks": [
+    "G0-GATE"
+   ],
+   "locks": [
+    "internal/cloud/fleet/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "CON-TESTPLAN",
+   "start": 46.0,
+   "end": 53.0,
+   "agent": 1,
+   "lane": "CON",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": false,
+   "slack": 8,
+   "level": 7,
+   "summary": "Test plan folder wired to one command per test facet",
+   "blockedBy": [
+    "CON-VERIFY-HARNESS"
+   ],
+   "unblocks": [
+    "G0-GATE",
+    "VER-FL-INTEG",
+    "VER-ISOLATION",
+    "VER-INJECTION",
+    "VER-E2E-CORE",
+    "VER-E2E-FAILOVER",
+    "VER-LOAD",
+    "VER-DEPLOY-DRILLS",
+    "VER-A11Y-VISUAL",
+    "VER-DOCS"
+   ],
+   "locks": [
+    "tests/plan/runner/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INF-DEPLOY",
+   "start": 50.0,
+   "end": 61.0,
+   "agent": 2,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "L",
+   "critical": true,
+   "slack": 0,
+   "level": 7,
+   "summary": "Deploy on demand by build id, hash or version",
+   "blockedBy": [
+    "INF-HELM",
+    "INF-TF-EDGE",
+    "INF-TF-DATA",
+    "INF-TF-VERTEX",
+    "INF-TF-OTEL"
+   ],
+   "unblocks": [
+    "G0-GATE"
+   ],
+   "locks": [
+    "scripts/deploy/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "G0-GATE",
+   "start": 61.0,
+   "end": 68.0,
+   "agent": 1,
+   "lane": "INF",
+   "phase": "infra",
+   "release": "R0",
+   "size": "M",
+   "critical": true,
+   "slack": 0,
+   "level": 8,
+   "summary": "Gate G0 Infra: local and cloud up, every route reachable",
+   "blockedBy": [
+    "INF-READY",
+    "INF-DEPLOY",
+    "INF-RELEASE",
+    "INF-CI-CLOUD",
+    "INF-CI-SLOW",
+    "INF-TELEMETRY-GO",
+    "INF-WEB-WORKSPACE",
+    "INF-FLUTTER-WORKSPACE",
+    "INF-FAKES-MCP",
+    "INF-FAKES-PROVIDERS",
+    "CON-OPENAPI-SYNC",
+    "CON-SPEC-SYNC",
+    "CON-EVENTS",
+    "CON-SEED-FW",
+    "CON-TESTPLAN",
+    "CON-PORTS-ENGINE",
+    "CON-PORTS-COMPUTER",
+    "CON-PORTS-MCP",
+    "CON-PORTS-MISC",
+    "INF-FLEET",
+    "INF-HUGOD-SKELETON"
+   ],
+   "unblocks": [
+    "DB-CORE",
+    "DB-DEVICES",
+    "DB-BOTS",
+    "DB-APPROVALS",
+    "DB-ROUTINES",
+    "DB-MCP-SKILLS",
+    "DB-COMPUTERS",
+    "DB-BILLING",
+    "AUTH-CASBIN-MODEL",
+    "AUTH-ENFORCER",
+    "AUTH-MATRIX-TEST",
+    "AUTH-XAUTHZ-LINT",
+    "AUTH-SSOKIT-DEP",
+    "AUTH-DIRECTORY",
+    "AUTH-PROVIDER-STORE",
+    "AUTH-START-CB",
+    "AUTH-LOGIN-CHOOSER",
+    "AUTH-PROVIDER-API",
+    "AUTH-GRANT-SYNC",
+    "AUTH-APIKEYS",
+    "AUTH-DEVICE-CRED",
+    "AUTH-SCIM-USERS",
+    "AUTH-SCIM-GROUPS",
+    "ENG-ANTHROPIC",
+    "ENG-OPENAI",
+    "ENG-GOOGLE",
+    "ENG-COMPAT",
+    "ENG-HUGOINF",
+    "ENG-ACP",
+    "ENG-CATALOG",
+    "RUN-EVENTS",
+    "RUN-CONTEXT",
+    "RUN-LOOP",
+    "RUN-PARK",
+    "RUN-TOOLS-FS",
+    "RUN-ASK",
+    "RUN-COMPUTER-MODE",
+    "RUN-LOCALAPI",
+    "RUN-CLI",
+    "RUN-SERVICE",
+    "POL-KINDS",
+    "POL-CEL",
+    "POL-ENGINE",
+    "POL-AUTOREVIEW",
+    "POL-CARDS",
+    "POL-AUDIT",
+    "POL-TAINT",
+    "TUN-CLIENT",
+    "TUN-HUB",
+    "TUN-ROUTING",
+    "TUN-FORWARD",
+    "SYNC-OUTBOX",
+    "SYNC-INGEST",
+    "SYNC-COMMANDS",
+    "SYNC-CONFLICT",
+    "SYNC-BLOBS",
+    "API-EVENTS",
+    "API-OFFLINE",
+    "OBS-DASH",
+    "BOX-IMAGE",
+    "BOX-TRANSPORT",
+    "BOX-EXEC",
+    "BOX-FILES",
+    "BOX-CHROME",
+    "BOX-SCREEN",
+    "BOX-PTY",
+    "PROV-DOCKER",
+    "PROV-FLY",
+    "PROV-E2B",
+    "PROV-LIFECYCLE",
+    "BRW-SESSION",
+    "BRW-SNAPSHOT",
+    "BRW-ACTIONS",
+    "BRW-EXTRACT",
+    "BRW-LIVE",
+    "BRW-SIGNIN",
+    "BRW-SITEPOLICY",
+    "MCP-REGISTRY",
+    "MCP-STDIO",
+    "MCP-HTTP",
+    "MCP-OAUTH",
+    "MCP-PASTE",
+    "MCP-POLICY",
+    "MCP-EXTRAS",
+    "MCP-SERVE",
+    "MCP-GATEWAY",
+    "SKL-LOADER",
+    "SKL-STORE",
+    "SKL-IMPORT",
+    "TCH-RECORDER",
+    "TCH-COMPILE",
+    "TCH-REPLAY",
+    "TCH-SESSION",
+    "RTN-FIRE",
+    "RTN-SCHED-CLOUD",
+    "RTN-SCHED-LOCAL",
+    "RTN-WATCH",
+    "RTN-WEBHOOK",
+    "RTN-RUN",
+    "RTN-TOOLS",
+    "MEM-STORE",
+    "MEM-UPKEEP",
+    "ROS-CREATE",
+    "ROS-CHANNELS",
+    "ROS-DELEGATE",
+    "HA-LEASE",
+    "HA-COMPANION",
+    "HA-PLACEMENT",
+    "PLG-BUNDLE",
+    "PLG-INSTALL",
+    "PLG-CLI",
+    "PLG-REGISTRY-API",
+    "PLG-FIRSTPARTY",
+    "INFER-BIFROST",
+    "INFER-PROXY",
+    "INFER-CREDITS",
+    "API-ACCOUNTS",
+    "API-BOTS",
+    "API-CONVERSATIONS",
+    "API-RUNS",
+    "API-APPROVALS",
+    "API-CHANNELS",
+    "API-ROUTINES",
+    "API-SKILLS",
+    "API-TEACH",
+    "API-COMPUTERS",
+    "API-SIGNIN",
+    "API-MCP",
+    "API-PLUGINS",
+    "API-MEMORY",
+    "API-AUDIT",
+    "API-POLICIES",
+    "API-PUSH",
+    "API-PLATFORM",
+    "API-ENTITLEMENTS",
+    "API-COMPUTER-CTRL",
+    "SEED-CORE",
+    "SEED-BOTS",
+    "SEED-OPS",
+    "G-SEED",
+    "G-API",
+    "UIF-TOKENS",
+    "UIF-FL-UI",
+    "UIF-FL-CHAT",
+    "UIF-FL-DATA",
+    "UIF-FL-SHELL",
+    "UIF-WEB-UI",
+    "UIF-WEB-SHELL",
+    "UIF-SIDECAR",
+    "PKG-MACOS",
+    "PKG-WINDOWS",
+    "PKG-LINUX",
+    "PKG-UPDATE",
+    "EXT-SHELL"
+   ],
+   "locks": [
+    "scripts/gates/g0/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "RUN-EVENTS",
+   "start": 68.0,
+   "end": 75.0,
+   "agent": 3,
+   "lane": "RUN",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 4,
+   "level": 9,
+   "summary": "Bot event log: append, sequence and local fan-out",
+   "blockedBy": [
+    "CON-EVENTS",
+    "CON-PORTS-CORE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "RUN-LOOP",
+    "SYNC-OUTBOX",
+    "G-API"
+   ],
+   "locks": [
+    "internal/bot/eventlog/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "ENG-CATALOG",
+   "start": 68.0,
+   "end": 75.0,
+   "agent": 4,
+   "lane": "ENG",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 4,
+   "level": 9,
+   "summary": "Engine registry, model roles and capability checks",
+   "blockedBy": [
+    "CON-PORTS-ENGINE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "RUN-LOOP",
+    "G-API"
+   ],
+   "locks": [
+    "internal/engine/registry/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "DB-COMPUTERS",
+   "start": 68.0,
+   "end": 75.0,
+   "agent": 6,
+   "lane": "DB",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 14,
+   "level": 9,
+   "summary": "Store: computers, sign-in requests, plans, entitlement overrides",
+   "blockedBy": [
+    "CON-PORTS-CORE",
+    "INF-MIGRATE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "PROV-LIFECYCLE",
+    "API-COMPUTERS",
+    "API-SIGNIN",
+    "API-PLATFORM",
+    "API-ENTITLEMENTS",
+    "API-COMPUTER-CTRL",
+    "SEED-CORE",
+    "G-API"
+   ],
+   "locks": [
+    "internal/store/computers/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "UIF-TOKENS",
+   "start": 68.0,
+   "end": 75.0,
+   "agent": 7,
+   "lane": "UIF",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 11,
+   "level": 9,
+   "summary": "Design tokens: one JSON source to Dart and CSS",
+   "blockedBy": [
+    "INF-WEB-WORKSPACE",
+    "INF-FLUTTER-WORKSPACE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API",
+    "UIF-FL-UI",
+    "UIF-WEB-UI"
+   ],
+   "locks": [
+    "packages/tokens/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "POL-KINDS",
+   "start": 68.0,
+   "end": 75.0,
+   "agent": 8,
+   "lane": "POL",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 16,
+   "level": 9,
+   "summary": "Action kinds and classification",
+   "blockedBy": [
+    "CON-PORTS-MCP",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "POL-ENGINE",
+    "BRW-ACTIONS",
+    "G-API"
+   ],
+   "locks": [
+    "internal/policy/kinds/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "POL-CEL",
+   "start": 68.0,
+   "end": 75.0,
+   "agent": 9,
+   "lane": "POL",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 16,
+   "level": 9,
+   "summary": "CEL rule compile and evaluation, fail closed",
+   "blockedBy": [
+    "CON-PORTS-CORE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "POL-ENGINE",
+    "G-API"
+   ],
+   "locks": [
+    "internal/policy/cel/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "DB-BILLING",
+   "start": 68.0,
+   "end": 75.0,
+   "agent": 14,
+   "lane": "DB",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 38,
+   "level": 9,
+   "summary": "Store: price list, virtual keys, balances, usage ledger, invoices",
+   "blockedBy": [
+    "CON-PORTS-CORE",
+    "INF-MIGRATE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "INFER-BIFROST",
+    "SEED-OPS",
+    "G-API"
+   ],
+   "locks": [
+    "internal/store/billing/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "DB-ROUTINES",
+   "start": 68.0,
+   "end": 75.0,
+   "agent": 15,
+   "lane": "DB",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 40,
+   "level": 9,
+   "summary": "Store: routines, triggers, runs with unique fire ids",
+   "blockedBy": [
+    "CON-PORTS-CORE",
+    "INF-MIGRATE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "RTN-FIRE",
+    "API-ROUTINES",
+    "SEED-BOTS",
+    "G-API"
+   ],
+   "locks": [
+    "internal/store/routines/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "DB-APPROVALS",
+   "start": 68.0,
+   "end": 75.0,
+   "agent": 16,
+   "lane": "DB",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 54,
+   "level": 9,
+   "summary": "Store: approvals, policy rules, audit hash chain",
+   "blockedBy": [
+    "CON-PORTS-CORE",
+    "INF-MIGRATE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "POL-AUDIT",
+    "SYNC-INGEST",
+    "API-APPROVALS",
+    "API-AUDIT",
+    "API-POLICIES",
+    "SEED-OPS",
+    "G-API"
+   ],
+   "locks": [
+    "internal/store/approvals/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "RUN-CONTEXT",
+   "start": 68.0,
+   "end": 79.0,
+   "agent": 1,
+   "lane": "RUN",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": true,
+   "slack": 0,
+   "level": 9,
+   "summary": "Context assembly and compaction",
+   "blockedBy": [
+    "CON-PORTS-ENGINE",
+    "CON-PORTS-CORE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "RUN-LOOP",
+    "G-API"
+   ],
+   "locks": [
+    "internal/agent/contextasm/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "BOX-IMAGE",
+   "start": 68.0,
+   "end": 79.0,
+   "agent": 2,
+   "lane": "BOX",
+   "phase": "svc",
+   "release": "R2",
+   "size": "L",
+   "critical": false,
+   "slack": 3,
+   "level": 9,
+   "summary": "Computer image: Debian, Xvfb, Chromium, hugo-boxd, headless hugod",
+   "blockedBy": [
+    "INF-IMAGES",
+    "CON-PORTS-COMPUTER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "BOX-TRANSPORT",
+    "HA-COMPANION",
+    "G-API"
+   ],
+   "locks": [
+    "images/computer/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "DB-CORE",
+   "start": 68.0,
+   "end": 79.0,
+   "agent": 5,
+   "lane": "DB",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 10,
+   "level": 9,
+   "summary": "Store: accounts, users, grants, sessions, API keys, SSO tables",
+   "blockedBy": [
+    "CON-PORTS-CORE",
+    "INF-MIGRATE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "AUTH-CASBIN-MODEL",
+    "AUTH-SSOKIT-DEP",
+    "API-ACCOUNTS",
+    "API-PUSH",
+    "G-API"
+   ],
+   "locks": [
+    "internal/store/core/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "DB-MCP-SKILLS",
+   "start": 68.0,
+   "end": 79.0,
+   "agent": 10,
+   "lane": "DB",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 27,
+   "level": 9,
+   "summary": "Store: MCP servers, skills, teach recordings, plugins, registry",
+   "blockedBy": [
+    "CON-PORTS-CORE",
+    "INF-MIGRATE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "MCP-REGISTRY",
+    "MCP-GATEWAY",
+    "SKL-LOADER",
+    "TCH-RECORDER",
+    "PLG-REGISTRY-API",
+    "API-SKILLS",
+    "API-TEACH",
+    "API-MCP",
+    "API-PLUGINS",
+    "SEED-BOTS",
+    "G-API"
+   ],
+   "locks": [
+    "internal/store/mcp-skills/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "DB-DEVICES",
+   "start": 68.0,
+   "end": 79.0,
+   "agent": 11,
+   "lane": "DB",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 28,
+   "level": 9,
+   "summary": "Store: devices, links, event log, commands, leases, blobs",
+   "blockedBy": [
+    "CON-PORTS-CORE",
+    "INF-MIGRATE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "AUTH-DEVICE-CRED",
+    "SYNC-INGEST",
+    "SYNC-COMMANDS",
+    "SYNC-BLOBS",
+    "HA-LEASE",
+    "SEED-OPS",
+    "G-API"
+   ],
+   "locks": [
+    "internal/store/devices/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "RUN-CLI",
+   "start": 68.0,
+   "end": 79.0,
+   "agent": 17,
+   "lane": "RUN",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 65,
+   "level": 9,
+   "summary": "hugo CLI: login, link, bots, chat, runs",
+   "blockedBy": [
+    "CON-CODEGEN",
+    "INF-TOKENS",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "RUN-SERVICE",
+    "MCP-SERVE",
+    "PLG-CLI",
+    "G-API"
+   ],
+   "locks": [
+    "cmd/hugo/core/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "ENG-ACP",
+   "start": 68.0,
+   "end": 79.0,
+   "agent": 18,
+   "lane": "ENG",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 72,
+   "level": 9,
+   "summary": "Engine driver: Agent CLIs over ACP, behind a per-provider flag",
+   "blockedBy": [
+    "CON-PORTS-ENGINE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/engine/acp/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "DB-BOTS",
+   "start": 68.0,
+   "end": 84.0,
+   "agent": 12,
+   "lane": "DB",
+   "phase": "svc",
+   "release": "R1",
+   "size": "XL",
+   "critical": false,
+   "slack": 34,
+   "level": 9,
+   "summary": "Store: bots, channels, conversations, messages, runs, memory",
+   "blockedBy": [
+    "CON-PORTS-CORE",
+    "INF-MIGRATE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "SYNC-INGEST",
+    "MEM-STORE",
+    "API-BOTS",
+    "API-CONVERSATIONS",
+    "API-RUNS",
+    "API-CHANNELS",
+    "API-MEMORY",
+    "SEED-BOTS",
+    "G-API"
+   ],
+   "locks": [
+    "internal/store/bots/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "UIF-FL-DATA",
+   "start": 68.0,
+   "end": 84.0,
+   "agent": 13,
+   "lane": "UIF",
+   "phase": "svc",
+   "release": "R1",
+   "size": "XL",
+   "critical": false,
+   "slack": 34,
+   "level": 9,
+   "summary": "Flutter data layer: generated client, repositories, offline cache, realtime",
+   "blockedBy": [
+    "CON-CODEGEN",
+    "INF-FLUTTER-WORKSPACE",
+    "CON-EVENTS",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API",
+    "UIF-FL-SHELL",
+    "UIF-SIDECAR"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/data/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "RTN-FIRE",
+   "start": 75.0,
+   "end": 82.0,
+   "agent": 7,
+   "lane": "RTN",
+   "phase": "svc",
+   "release": "R2",
+   "size": "M",
+   "critical": false,
+   "slack": 40,
+   "level": 10,
+   "summary": "Routine model, fire ids and the claim",
+   "blockedBy": [
+    "DB-ROUTINES",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "RTN-SCHED-CLOUD",
+    "RTN-SCHED-LOCAL",
+    "RTN-WATCH",
+    "RTN-RUN",
+    "PLG-INSTALL",
+    "G-API"
+   ],
+   "locks": [
+    "internal/routines/fire/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "ENG-ANTHROPIC",
+   "start": 75.0,
+   "end": 82.0,
+   "agent": 14,
+   "lane": "ENG",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 76,
+   "level": 9,
+   "summary": "Engine driver: Anthropic API",
+   "blockedBy": [
+    "CON-PORTS-ENGINE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/engine/anthropic/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "ENG-OPENAI",
+   "start": 75.0,
+   "end": 82.0,
+   "agent": 15,
+   "lane": "ENG",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 76,
+   "level": 9,
+   "summary": "Engine driver: OpenAI API",
+   "blockedBy": [
+    "CON-PORTS-ENGINE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/engine/openai/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "ENG-GOOGLE",
+   "start": 75.0,
+   "end": 82.0,
+   "agent": 16,
+   "lane": "ENG",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 76,
+   "level": 9,
+   "summary": "Engine driver: Google Gemini API",
+   "blockedBy": [
+    "CON-PORTS-ENGINE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/engine/google/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "POL-ENGINE",
+   "start": 75.0,
+   "end": 86.0,
+   "agent": 3,
+   "lane": "POL",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 16,
+   "level": 10,
+   "summary": "Policy engine: the five-step decision order",
+   "blockedBy": [
+    "POL-KINDS",
+    "POL-CEL",
+    "CON-PORTS-ENGINE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "POL-AUTOREVIEW",
+    "POL-CARDS",
+    "POL-AUDIT",
+    "POL-TAINT",
+    "BRW-SITEPOLICY",
+    "MCP-POLICY",
+    "ROS-DELEGATE",
+    "G-API"
+   ],
+   "locks": [
+    "internal/policy/engine/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "PROV-LIFECYCLE",
+   "start": 75.0,
+   "end": 86.0,
+   "agent": 6,
+   "lane": "BOX",
+   "phase": "svc",
+   "release": "R2",
+   "size": "L",
+   "critical": false,
+   "slack": 14,
+   "level": 10,
+   "summary": "Computer lifecycle: lazy start, idle sleep, leases, cleanup sweep",
+   "blockedBy": [
+    "CON-PORTS-COMPUTER",
+    "DB-COMPUTERS",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "BRW-SESSION",
+    "TCH-RECORDER",
+    "RTN-SCHED-CLOUD",
+    "G-API"
+   ],
+   "locks": [
+    "internal/computer/lifecycle/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INFER-BIFROST",
+   "start": 75.0,
+   "end": 86.0,
+   "agent": 8,
+   "lane": "INFER",
+   "phase": "svc",
+   "release": "R3",
+   "size": "L",
+   "critical": false,
+   "slack": 38,
+   "level": 10,
+   "summary": "Bifrost upstream adapter and per-account virtual keys",
+   "blockedBy": [
+    "CON-PORTS-MISC",
+    "DB-BILLING",
+    "INF-COMPOSE-BIFROST",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "INFER-PROXY",
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/inference/upstream/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "UIF-WEB-UI",
+   "start": 75.0,
+   "end": 86.0,
+   "agent": 9,
+   "lane": "UIF",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 54,
+   "level": 10,
+   "summary": "Web components from the shared platform and tokens",
+   "blockedBy": [
+    "UIF-TOKENS",
+    "CON-CODEGEN",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API",
+    "UIF-WEB-SHELL",
+    "EXT-SEND"
+   ],
+   "locks": [
+    "apps/web/src/components/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "UIF-FL-UI",
+   "start": 75.0,
+   "end": 91.0,
+   "agent": 4,
+   "lane": "UIF",
+   "phase": "svc",
+   "release": "R1",
+   "size": "XL",
+   "critical": false,
+   "slack": 11,
+   "level": 10,
+   "summary": "Flutter design system: core components and motion",
+   "blockedBy": [
+    "UIF-TOKENS",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API",
+    "UIF-FL-CHAT"
+   ],
+   "locks": [
+    "packages/hugo_ui/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "BOX-TRANSPORT",
+   "start": 79.0,
+   "end": 86.0,
+   "agent": 2,
+   "lane": "BOX",
+   "phase": "svc",
+   "release": "R2",
+   "size": "M",
+   "critical": false,
+   "slack": 3,
+   "level": 10,
+   "summary": "hugo-boxd transport: WebSocket, yamux, token and key pinning",
+   "blockedBy": [
+    "BOX-IMAGE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "BOX-EXEC",
+    "BOX-FILES",
+    "BOX-CHROME",
+    "BOX-SCREEN",
+    "BOX-PTY",
+    "PROV-DOCKER",
+    "PROV-FLY",
+    "PROV-E2B",
+    "G-API"
+   ],
+   "locks": [
+    "cmd/hugo-boxd/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "AUTH-CASBIN-MODEL",
+   "start": 79.0,
+   "end": 86.0,
+   "agent": 5,
+   "lane": "AUTH",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 10,
+   "level": 10,
+   "summary": "Casbin model, policy.csv, migration and casbin_rule seed",
+   "blockedBy": [
+    "DB-CORE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "AUTH-ENFORCER",
+    "AUTH-MATRIX-TEST",
+    "AUTH-XAUTHZ-LINT",
+    "G-API"
+   ],
+   "locks": [
+    "config/casbin/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "AUTH-SSOKIT-DEP",
+   "start": 79.0,
+   "end": 86.0,
+   "agent": 10,
+   "lane": "AUTH",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 10,
+   "level": 10,
+   "summary": "Add ssokit, directory skeleton and login telemetry spans",
+   "blockedBy": [
+    "DB-CORE",
+    "INF-FAKES-IDP",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "AUTH-DIRECTORY",
+    "AUTH-PROVIDER-STORE",
+    "G-API"
+   ],
+   "locks": [
+    "internal/auth/kit/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "ENG-COMPAT",
+   "start": 79.0,
+   "end": 86.0,
+   "agent": 17,
+   "lane": "ENG",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 76,
+   "level": 9,
+   "summary": "Engine driver: OpenAI-compatible endpoints (Ollama, vLLM, OpenRouter)",
+   "blockedBy": [
+    "CON-PORTS-ENGINE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/engine/openaicompat/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "ENG-HUGOINF",
+   "start": 79.0,
+   "end": 86.0,
+   "agent": 18,
+   "lane": "ENG",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 76,
+   "level": 9,
+   "summary": "Engine driver: HUGO Inference via hugo-cloud",
+   "blockedBy": [
+    "CON-PORTS-ENGINE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/engine/hugoinference/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "HA-LEASE",
+   "start": 79.0,
+   "end": 90.0,
+   "agent": 11,
+   "lane": "HA",
+   "phase": "svc",
+   "release": "R3",
+   "size": "L",
+   "critical": false,
+   "slack": 39,
+   "level": 10,
+   "summary": "Bot leases with fencing in the cloud",
+   "blockedBy": [
+    "DB-DEVICES",
+    "CON-PORTS-CORE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "HA-COMPANION",
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/lease/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "RUN-LOOP",
+   "start": 79.0,
+   "end": 95.0,
+   "agent": 1,
+   "lane": "RUN",
+   "phase": "svc",
+   "release": "R1",
+   "size": "XL",
+   "critical": true,
+   "slack": 0,
+   "level": 10,
+   "summary": "The run loop with tool dispatch through the policy gate",
+   "blockedBy": [
+    "RUN-EVENTS",
+    "RUN-CONTEXT",
+    "ENG-CATALOG",
+    "CON-PORTS-ENGINE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "RUN-PARK",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "RUN-LOCALAPI",
+    "BRW-SESSION",
+    "MCP-REGISTRY",
+    "SKL-LOADER",
+    "RTN-RUN",
+    "MEM-STORE",
+    "ROS-CHANNELS",
+    "G-API"
+   ],
+   "locks": [
+    "internal/agent/loop/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "RUN-SERVICE",
+   "start": 82.0,
+   "end": 89.0,
+   "agent": 7,
+   "lane": "RUN",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 65,
+   "level": 10,
+   "summary": "Install hugod as a login service on macOS, Linux, Windows",
+   "blockedBy": [
+    "RUN-CLI",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/bot/service/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "OBS-DASH",
+   "start": 82.0,
+   "end": 89.0,
+   "agent": 14,
+   "lane": "OBS",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 76,
+   "level": 9,
+   "summary": "Instrument catalog check and cloud dashboards",
+   "blockedBy": [
+    "INF-TELEMETRY-GO",
+    "INF-TF-OTEL",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/telemetry/catalog/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "MCP-SERVE",
+   "start": 82.0,
+   "end": 89.0,
+   "agent": 15,
+   "lane": "MCP",
+   "phase": "svc",
+   "release": "R2",
+   "size": "M",
+   "critical": false,
+   "slack": 65,
+   "level": 10,
+   "summary": "hugo mcp serve: HUGO as an MCP server",
+   "blockedBy": [
+    "RUN-CLI",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/mcp/serve/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "UIF-SIDECAR",
+   "start": 84.0,
+   "end": 95.0,
+   "agent": 12,
+   "lane": "UIF",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 34,
+   "level": 10,
+   "summary": "Desktop sidecar supervisor for hugod",
+   "blockedBy": [
+    "UIF-FL-DATA",
+    "INF-HUGOD-SKELETON",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API",
+    "PKG-MACOS",
+    "PKG-WINDOWS",
+    "PKG-LINUX"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/platform/sidecar/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "AUTH-PROVIDER-STORE",
+   "start": 86.0,
+   "end": 93.0,
+   "agent": 6,
+   "lane": "AUTH",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 14,
+   "level": 11,
+   "summary": "provider.Store and the shared SSO StateStore",
+   "blockedBy": [
+    "AUTH-SSOKIT-DEP",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "AUTH-START-CB",
+    "AUTH-PROVIDER-API",
+    "G-API"
+   ],
+   "locks": [
+    "internal/auth/providers/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "POL-TAINT",
+   "start": 86.0,
+   "end": 93.0,
+   "agent": 8,
+   "lane": "POL",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 25,
+   "level": 11,
+   "summary": "Untrusted-content taint tracking",
+   "blockedBy": [
+    "POL-ENGINE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "MEM-STORE",
+    "G-API"
+   ],
+   "locks": [
+    "internal/policy/taint/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "AUTH-MATRIX-TEST",
+   "start": 86.0,
+   "end": 93.0,
+   "agent": 18,
+   "lane": "AUTH",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 58,
+   "level": 11,
+   "summary": "Generated policy matrix test for every role and cell",
+   "blockedBy": [
+    "AUTH-CASBIN-MODEL",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/authz/matrix/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "AUTH-ENFORCER",
+   "start": 86.0,
+   "end": 97.0,
+   "agent": 2,
+   "lane": "AUTH",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 10,
+   "level": 11,
+   "summary": "Casbin enforcer, middleware, watcher and /me/permissions",
+   "blockedBy": [
+    "AUTH-CASBIN-MODEL",
+    "INF-CLOUD-SKELETON",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "AUTH-PROVIDER-API",
+    "AUTH-GRANT-SYNC",
+    "AUTH-APIKEYS",
+    "AUTH-DEVICE-CRED",
+    "TUN-FORWARD",
+    "SYNC-BLOBS",
+    "API-EVENTS",
+    "MCP-GATEWAY",
+    "PLG-REGISTRY-API",
+    "API-ACCOUNTS",
+    "API-BOTS",
+    "API-CONVERSATIONS",
+    "API-RUNS",
+    "API-APPROVALS",
+    "API-CHANNELS",
+    "API-ROUTINES",
+    "API-SKILLS",
+    "API-TEACH",
+    "API-COMPUTERS",
+    "API-SIGNIN",
+    "API-MCP",
+    "API-PLUGINS",
+    "API-MEMORY",
+    "API-AUDIT",
+    "API-POLICIES",
+    "API-PUSH",
+    "API-PLATFORM",
+    "API-ENTITLEMENTS",
+    "API-COMPUTER-CTRL",
+    "G-API"
+   ],
+   "locks": [
+    "internal/authz/enforcer/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "BOX-CHROME",
+   "start": 86.0,
+   "end": 97.0,
+   "agent": 3,
+   "lane": "BOX",
+   "phase": "svc",
+   "release": "R2",
+   "size": "L",
+   "critical": false,
+   "slack": 3,
+   "level": 11,
+   "summary": "hugo-boxd service: Chrome per bot profile over CDP",
+   "blockedBy": [
+    "BOX-TRANSPORT",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "BRW-SESSION",
+    "G-API"
+   ],
+   "locks": [
+    "internal/box/chrome/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "AUTH-DIRECTORY",
+   "start": 86.0,
+   "end": 97.0,
+   "agent": 5,
+   "lane": "AUTH",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 10,
+   "level": 11,
+   "summary": "link.Directory over HUGO tables with ScopePolicy",
+   "blockedBy": [
+    "AUTH-SSOKIT-DEP",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "AUTH-START-CB",
+    "AUTH-GRANT-SYNC",
+    "AUTH-SCIM-USERS",
+    "G-API"
+   ],
+   "locks": [
+    "internal/auth/directory/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "UIF-WEB-SHELL",
+   "start": 86.0,
+   "end": 97.0,
+   "agent": 9,
+   "lane": "UIF",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 54,
+   "level": 11,
+   "summary": "Web app shell: router, auth context, API client, footer, PWA",
+   "blockedBy": [
+    "UIF-WEB-UI",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API",
+    "WEB-LOGIN",
+    "WEB-ROSTER",
+    "WEB-CHAT",
+    "WEB-APPROVAL-CARDS",
+    "WEB-BOT-PANEL",
+    "WEB-CREATE-BOT",
+    "WEB-LIVE-COMPUTER",
+    "WEB-TERMINAL-FILES",
+    "WEB-TEACH",
+    "WEB-APPROVALS-INBOX",
+    "WEB-ROUTINES",
+    "WEB-SKILLS",
+    "WEB-PLUGINS",
+    "WEB-MCP-SERVERS",
+    "WEB-COMPANIONS",
+    "WEB-DEVICES",
+    "WEB-MODELS",
+    "WEB-MEMORY",
+    "WEB-CHANNELS",
+    "WEB-AUDIT",
+    "WEB-HEALTH",
+    "WEB-ACCOUNT-SETTINGS",
+    "WEB-BILLING",
+    "WEB-PLAN-LIMITS",
+    "WEB-ORG-MEMBERS",
+    "WEB-SSO-PROVIDERS",
+    "WEB-POLICIES",
+    "WEB-PUBLISHER",
+    "WEB-OPERATOR",
+    "WEB-DEVICE-LINK"
+   ],
+   "locks": [
+    "apps/web/src/app/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "BOX-SCREEN",
+   "start": 86.0,
+   "end": 97.0,
+   "agent": 10,
+   "lane": "BOX",
+   "phase": "svc",
+   "release": "R2",
+   "size": "L",
+   "critical": false,
+   "slack": 36,
+   "level": 11,
+   "summary": "hugo-boxd service: Screen stream and input",
+   "blockedBy": [
+    "BOX-TRANSPORT",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "BRW-LIVE",
+    "G-API"
+   ],
+   "locks": [
+    "internal/box/screen/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "RTN-SCHED-CLOUD",
+   "start": 86.0,
+   "end": 97.0,
+   "agent": 13,
+   "lane": "RTN",
+   "phase": "svc",
+   "release": "R2",
+   "size": "L",
+   "critical": false,
+   "slack": 43,
+   "level": 11,
+   "summary": "Cloud scheduler with dispatch to the lease holder",
+   "blockedBy": [
+    "RTN-FIRE",
+    "CON-PORTS-CORE",
+    "PROV-LIFECYCLE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "RTN-WEBHOOK",
+    "G-API"
+   ],
+   "locks": [
+    "internal/routines/cloud/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "PROV-FLY",
+   "start": 86.0,
+   "end": 97.0,
+   "agent": 16,
+   "lane": "BOX",
+   "phase": "svc",
+   "release": "R2",
+   "size": "L",
+   "critical": false,
+   "slack": 54,
+   "level": 11,
+   "summary": "Computer provider: Fly Machines",
+   "blockedBy": [
+    "CON-PORTS-COMPUTER",
+    "BOX-TRANSPORT",
+    "INF-FAKES-PROVIDERS",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/computer/fly/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "PROV-E2B",
+   "start": 86.0,
+   "end": 97.0,
+   "agent": 17,
+   "lane": "BOX",
+   "phase": "svc",
+   "release": "R2",
+   "size": "L",
+   "critical": false,
+   "slack": 54,
+   "level": 11,
+   "summary": "Computer provider: E2B sandboxes",
+   "blockedBy": [
+    "CON-PORTS-COMPUTER",
+    "BOX-TRANSPORT",
+    "INF-FAKES-PROVIDERS",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/computer/e2b/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "AUTH-XAUTHZ-LINT",
+   "start": 89.0,
+   "end": 96.0,
+   "agent": 7,
+   "lane": "AUTH",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 58,
+   "level": 11,
+   "summary": "x-authz lint and generated operation-to-policy table",
+   "blockedBy": [
+    "CON-OPENAPI-SYNC",
+    "AUTH-CASBIN-MODEL",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "scripts/openapi/authz/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "POL-AUTOREVIEW",
+   "start": 89.0,
+   "end": 96.0,
+   "agent": 14,
+   "lane": "POL",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 58,
+   "level": 11,
+   "summary": "Auto mode: approval model review",
+   "blockedBy": [
+    "POL-ENGINE",
+    "CON-PORTS-ENGINE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/policy/autoreview/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "POL-AUDIT",
+   "start": 89.0,
+   "end": 96.0,
+   "agent": 15,
+   "lane": "POL",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 58,
+   "level": 11,
+   "summary": "Audit recorder on every decision and action",
+   "blockedBy": [
+    "POL-ENGINE",
+    "DB-APPROVALS",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/policy/audit/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "BOX-EXEC",
+   "start": 90.0,
+   "end": 97.0,
+   "agent": 11,
+   "lane": "BOX",
+   "phase": "svc",
+   "release": "R2",
+   "size": "M",
+   "critical": false,
+   "slack": 58,
+   "level": 11,
+   "summary": "hugo-boxd service: Exec",
+   "blockedBy": [
+    "BOX-TRANSPORT",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/box/exec/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "UIF-FL-CHAT",
+   "start": 91.0,
+   "end": 107.0,
+   "agent": 4,
+   "lane": "UIF",
+   "phase": "svc",
+   "release": "R1",
+   "size": "XL",
+   "critical": false,
+   "slack": 11,
+   "level": 11,
+   "summary": "Flutter chat kit: message list, cards, composer, live screen widget",
+   "blockedBy": [
+    "UIF-FL-UI",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API",
+    "UIF-FL-SHELL",
+    "PKG-NATIVE"
+   ],
+   "locks": [
+    "packages/hugo_chat/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "BOX-FILES",
+   "start": 93.0,
+   "end": 100.0,
+   "agent": 6,
+   "lane": "BOX",
+   "phase": "svc",
+   "release": "R2",
+   "size": "M",
+   "critical": false,
+   "slack": 58,
+   "level": 11,
+   "summary": "hugo-boxd service: Files",
+   "blockedBy": [
+    "BOX-TRANSPORT",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/box/files/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "BOX-PTY",
+   "start": 93.0,
+   "end": 100.0,
+   "agent": 8,
+   "lane": "BOX",
+   "phase": "svc",
+   "release": "R2",
+   "size": "M",
+   "critical": false,
+   "slack": 58,
+   "level": 11,
+   "summary": "hugo-boxd service: Interactive terminal",
+   "blockedBy": [
+    "BOX-TRANSPORT",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/box/pty/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "PROV-DOCKER",
+   "start": 93.0,
+   "end": 100.0,
+   "agent": 18,
+   "lane": "BOX",
+   "phase": "svc",
+   "release": "R2",
+   "size": "M",
+   "critical": false,
+   "slack": 58,
+   "level": 11,
+   "summary": "Computer provider: local Docker",
+   "blockedBy": [
+    "CON-PORTS-COMPUTER",
+    "BOX-TRANSPORT",
+    "INF-FAKES-PROVIDERS",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/computer/docker/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "RUN-PARK",
+   "start": 95.0,
+   "end": 102.0,
+   "agent": 1,
+   "lane": "RUN",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": true,
+   "slack": 0,
+   "level": 11,
+   "summary": "Park and resume runs on approvals and questions",
+   "blockedBy": [
+    "RUN-LOOP",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "RUN-ASK",
+    "RUN-LOCALAPI",
+    "POL-CARDS",
+    "ROS-DELEGATE",
+    "G-API"
+   ],
+   "locks": [
+    "internal/agent/park/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "MCP-REGISTRY",
+   "start": 95.0,
+   "end": 106.0,
+   "agent": 12,
+   "lane": "MCP",
+   "phase": "svc",
+   "release": "R2",
+   "size": "L",
+   "critical": false,
+   "slack": 11,
+   "level": 11,
+   "summary": "MCP server registry and session manager",
+   "blockedBy": [
+    "CON-PORTS-MCP",
+    "DB-MCP-SKILLS",
+    "RUN-LOOP",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "MCP-STDIO",
+    "MCP-HTTP",
+    "MCP-PASTE",
+    "MCP-POLICY",
+    "MCP-EXTRAS",
+    "RTN-WATCH",
+    "PLG-INSTALL",
+    "G-API"
+   ],
+   "locks": [
+    "internal/mcp/registry/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "SKL-LOADER",
+   "start": 96.0,
+   "end": 103.0,
+   "agent": 7,
+   "lane": "SKL",
+   "phase": "svc",
+   "release": "R2",
+   "size": "M",
+   "critical": false,
+   "slack": 11,
+   "level": 11,
+   "summary": "Skill loader: SKILL.md, manifest.json, replay.yaml",
+   "blockedBy": [
+    "DB-MCP-SKILLS",
+    "RUN-LOOP",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "SKL-STORE",
+    "TCH-COMPILE",
+    "TCH-REPLAY",
+    "ROS-CREATE",
+    "HA-COMPANION",
+    "PLG-BUNDLE",
+    "G-API"
+   ],
+   "locks": [
+    "internal/skills/loader/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "MEM-STORE",
+   "start": 96.0,
+   "end": 107.0,
+   "agent": 14,
+   "lane": "MEM",
+   "phase": "svc",
+   "release": "R2",
+   "size": "L",
+   "critical": false,
+   "slack": 23,
+   "level": 12,
+   "summary": "Memory files, journal, undo and the memory tools",
+   "blockedBy": [
+    "DB-BOTS",
+    "RUN-LOOP",
+    "POL-TAINT",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "MEM-UPKEEP",
+    "HA-COMPANION",
+    "G-API"
+   ],
+   "locks": [
+    "internal/memory/store/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "RTN-RUN",
+   "start": 96.0,
+   "end": 107.0,
+   "agent": 15,
+   "lane": "RTN",
+   "phase": "svc",
+   "release": "R2",
+   "size": "L",
+   "critical": false,
+   "slack": 27,
+   "level": 11,
+   "summary": "Routine runs: checks, remembered items, backoff, coalescing",
+   "blockedBy": [
+    "RTN-FIRE",
+    "RUN-LOOP",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "RTN-TOOLS",
+    "G-API"
+   ],
+   "locks": [
+    "internal/routines/run/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "BRW-SESSION",
+   "start": 97.0,
+   "end": 104.0,
+   "agent": 2,
+   "lane": "BRW",
+   "phase": "svc",
+   "release": "R2",
+   "size": "M",
+   "critical": false,
+   "slack": 3,
+   "level": 12,
+   "summary": "Browser sessions over chromedp, one profile per bot",
+   "blockedBy": [
+    "BOX-CHROME",
+    "PROV-LIFECYCLE",
+    "RUN-LOOP",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "BRW-SNAPSHOT",
+    "BRW-LIVE",
+    "TCH-RECORDER",
+    "G-API"
+   ],
+   "locks": [
+    "internal/browser/session/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "AUTH-GRANT-SYNC",
+   "start": 97.0,
+   "end": 104.0,
+   "agent": 9,
+   "lane": "AUTH",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 14,
+   "level": 12,
+   "summary": "Grants to Casbin g rows in the same transaction",
+   "blockedBy": [
+    "AUTH-ENFORCER",
+    "AUTH-DIRECTORY",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "AUTH-SCIM-GROUPS",
+    "SEED-CORE",
+    "G-API"
+   ],
+   "locks": [
+    "internal/authz/grants/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "AUTH-APIKEYS",
+   "start": 97.0,
+   "end": 104.0,
+   "agent": 10,
+   "lane": "AUTH",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 20,
+   "level": 12,
+   "summary": "Account API keys with scopes",
+   "blockedBy": [
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "AUTH-SCIM-USERS",
+    "INFER-PROXY",
+    "G-API"
+   ],
+   "locks": [
+    "internal/auth/apikeys/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "SYNC-BLOBS",
+   "start": 97.0,
+   "end": 104.0,
+   "agent": 13,
+   "lane": "TUN",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 31,
+   "level": 12,
+   "summary": "Blob uploads with signed URLs and dedupe",
+   "blockedBy": [
+    "DB-DEVICES",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "RTN-WEBHOOK",
+    "PLG-REGISTRY-API",
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/blobs/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "AUTH-DEVICE-CRED",
+   "start": 97.0,
+   "end": 108.0,
+   "agent": 3,
+   "lane": "AUTH",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 10,
+   "level": 12,
+   "summary": "Device link flow and Ed25519 device credentials",
+   "blockedBy": [
+    "AUTH-ENFORCER",
+    "DB-DEVICES",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "TUN-CLIENT",
+    "TUN-HUB",
+    "G-API",
+    "EXT-SHELL"
+   ],
+   "locks": [
+    "internal/auth/devices/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "AUTH-START-CB",
+   "start": 97.0,
+   "end": 108.0,
+   "agent": 5,
+   "lane": "AUTH",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 10,
+   "level": 12,
+   "summary": "SSO start and callback handlers, session issuer, refresh",
+   "blockedBy": [
+    "AUTH-DIRECTORY",
+    "AUTH-PROVIDER-STORE",
+    "INF-CLOUD-SKELETON",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "AUTH-LOGIN-CHOOSER",
+    "SEED-CORE",
+    "G-API"
+   ],
+   "locks": [
+    "internal/auth/web/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "API-ENTITLEMENTS",
+   "start": 97.0,
+   "end": 108.0,
+   "agent": 11,
+   "lane": "API",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 27,
+   "level": 12,
+   "summary": "Entitlements: plans, overrides and limit checks",
+   "blockedBy": [
+    "DB-COMPUTERS",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "API-COMPUTERS",
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/entitlements/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "API-BOTS",
+   "start": 97.0,
+   "end": 113.0,
+   "agent": 16,
+   "lane": "API",
+   "phase": "svc",
+   "release": "R1",
+   "size": "XL",
+   "critical": false,
+   "slack": 38,
+   "level": 12,
+   "summary": "Cloud API: bots (11 operations)",
+   "blockedBy": [
+    "DB-BOTS",
+    "CON-PORTS-CORE",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/api/bots/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "API-MCP",
+   "start": 97.0,
+   "end": 113.0,
+   "agent": 17,
+   "lane": "API",
+   "phase": "svc",
+   "release": "R1",
+   "size": "XL",
+   "critical": false,
+   "slack": 38,
+   "level": 12,
+   "summary": "Cloud API: mcp (11 operations)",
+   "blockedBy": [
+    "DB-MCP-SKILLS",
+    "CON-PORTS-CORE",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/api/mcp/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "ROS-CHANNELS",
+   "start": 100.0,
+   "end": 111.0,
+   "agent": 6,
+   "lane": "ROS",
+   "phase": "svc",
+   "release": "R2",
+   "size": "L",
+   "critical": false,
+   "slack": 45,
+   "level": 11,
+   "summary": "Channels with lead and auto routing and turn limits",
+   "blockedBy": [
+    "RUN-LOOP",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/roster/channels/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "API-ACCOUNTS",
+   "start": 100.0,
+   "end": 111.0,
+   "agent": 8,
+   "lane": "API",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 43,
+   "level": 12,
+   "summary": "Cloud API: accounts (6 operations)",
+   "blockedBy": [
+    "DB-CORE",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/api/accounts/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "API-CONVERSATIONS",
+   "start": 100.0,
+   "end": 111.0,
+   "agent": 18,
+   "lane": "API",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 43,
+   "level": 12,
+   "summary": "Cloud API: conversations (5 operations)",
+   "blockedBy": [
+    "DB-BOTS",
+    "CON-PORTS-CORE",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/api/conversations/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "POL-CARDS",
+   "start": 102.0,
+   "end": 113.0,
+   "agent": 1,
+   "lane": "POL",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": true,
+   "slack": 0,
+   "level": 12,
+   "summary": "Approval cards: await, answer, grants and expiry",
+   "blockedBy": [
+    "POL-ENGINE",
+    "RUN-PARK",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "SKL-STORE",
+    "TCH-REPLAY",
+    "RTN-TOOLS",
+    "G-API"
+   ],
+   "locks": [
+    "internal/policy/cards/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "PLG-BUNDLE",
+   "start": 103.0,
+   "end": 114.0,
+   "agent": 7,
+   "lane": "PLG",
+   "phase": "svc",
+   "release": "R3",
+   "size": "L",
+   "critical": false,
+   "slack": 11,
+   "level": 12,
+   "summary": "Plugin bundle: read, validate, digest",
+   "blockedBy": [
+    "SKL-LOADER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "PLG-INSTALL",
+    "G-API"
+   ],
+   "locks": [
+    "internal/plugins/bundle/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "BRW-SNAPSHOT",
+   "start": 104.0,
+   "end": 115.0,
+   "agent": 2,
+   "lane": "BRW",
+   "phase": "svc",
+   "release": "R2",
+   "size": "L",
+   "critical": false,
+   "slack": 3,
+   "level": 13,
+   "summary": "browser_snapshot: accessibility tree with stable refs",
+   "blockedBy": [
+    "BRW-SESSION",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "BRW-ACTIONS",
+    "G-API"
+   ],
+   "locks": [
+    "internal/browser/snapshot/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "TCH-RECORDER",
+   "start": 104.0,
+   "end": 115.0,
+   "agent": 9,
+   "lane": "TCH",
+   "phase": "svc",
+   "release": "R2",
+   "size": "L",
+   "critical": false,
+   "slack": 18,
+   "level": 13,
+   "summary": "Teach recorder: DOM-semantic capture over CDP",
+   "blockedBy": [
+    "BRW-SESSION",
+    "PROV-LIFECYCLE",
+    "DB-MCP-SKILLS",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "TCH-COMPILE",
+    "G-API"
+   ],
+   "locks": [
+    "internal/teach/recorder/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "RUN-LOCALAPI",
+   "start": 104.0,
+   "end": 115.0,
+   "agent": 13,
+   "lane": "RUN",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 27,
+   "level": 12,
+   "summary": "hugod local API: bots, conversations, messages, runs",
+   "blockedBy": [
+    "RUN-LOOP",
+    "RUN-PARK",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "RUN-PARITY",
+    "G-API",
+    "EXT-SHELL"
+   ],
+   "locks": [
+    "internal/bot/api/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INFER-PROXY",
+   "start": 104.0,
+   "end": 120.0,
+   "agent": 10,
+   "lane": "INFER",
+   "phase": "svc",
+   "release": "R3",
+   "size": "XL",
+   "critical": false,
+   "slack": 20,
+   "level": 13,
+   "summary": "Inference proxy: catalog, reserve, stream, settle",
+   "blockedBy": [
+    "INFER-BIFROST",
+    "AUTH-APIKEYS",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "INFER-CREDITS",
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/inference/proxy/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "MCP-HTTP",
+   "start": 106.0,
+   "end": 113.0,
+   "agent": 12,
+   "lane": "MCP",
+   "phase": "svc",
+   "release": "R2",
+   "size": "M",
+   "critical": false,
+   "slack": 11,
+   "level": 12,
+   "summary": "MCP streamable HTTP and SSE transports",
+   "blockedBy": [
+    "MCP-REGISTRY",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "MCP-OAUTH",
+    "G-API"
+   ],
+   "locks": [
+    "internal/mcp/http/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "RUN-ASK",
+   "start": 107.0,
+   "end": 114.0,
+   "agent": 14,
+   "lane": "RUN",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 31,
+   "level": 12,
+   "summary": "Question cards, request_secret and request_sign_in tools",
+   "blockedBy": [
+    "RUN-PARK",
+    "INF-SECRETS",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "BRW-SIGNIN",
+    "MCP-EXTRAS",
+    "ROS-CREATE",
+    "G-API"
+   ],
+   "locks": [
+    "internal/tools/ask/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "UIF-FL-SHELL",
+   "start": 107.0,
+   "end": 118.0,
+   "agent": 4,
+   "lane": "UIF",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 11,
+   "level": 12,
+   "summary": "Flutter app shell: router, adaptive layout, auth, version footer",
+   "blockedBy": [
+    "UIF-FL-DATA",
+    "UIF-FL-CHAT",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API",
+    "FL-LOGIN",
+    "FL-ROSTER",
+    "FL-CHAT",
+    "FL-APPROVAL-CARDS",
+    "FL-BOT-PANEL",
+    "FL-CREATE-BOT",
+    "FL-LIVE-COMPUTER",
+    "FL-TERMINAL-FILES",
+    "FL-TEACH",
+    "FL-APPROVALS-INBOX",
+    "FL-ROUTINES",
+    "FL-SKILLS",
+    "FL-PLUGINS",
+    "FL-MCP-SERVERS",
+    "FL-COMPANIONS",
+    "FL-DEVICES",
+    "FL-MODELS",
+    "FL-MEMORY",
+    "FL-CHANNELS",
+    "FL-AUDIT",
+    "FL-HEALTH",
+    "FL-ACCOUNT-SETTINGS",
+    "FL-DEVICE-LINK",
+    "PKG-MACOS",
+    "PKG-WINDOWS",
+    "PKG-LINUX",
+    "PKG-NATIVE",
+    "MOB-PUSH",
+    "MOB-NATIVE"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/app/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "AUTH-SCIM-USERS",
+   "start": 107.0,
+   "end": 118.0,
+   "agent": 15,
+   "lane": "AUTH",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 29,
+   "level": 13,
+   "summary": "SCIM 2.0 Users provisioning",
+   "blockedBy": [
+    "AUTH-APIKEYS",
+    "AUTH-DIRECTORY",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "AUTH-SCIM-GROUPS",
+    "G-API"
+   ],
+   "locks": [
+    "internal/auth/scim/users/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "SEED-CORE",
+   "start": 108.0,
+   "end": 115.0,
+   "agent": 11,
+   "lane": "SEED",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 10,
+   "level": 13,
+   "summary": "Seed: orgs, plans, personas, roles, SSO provider",
+   "blockedBy": [
+    "CON-SEED-FW",
+    "AUTH-GRANT-SYNC",
+    "AUTH-START-CB",
+    "DB-COMPUTERS",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "SEED-BOTS",
+    "G-API"
+   ],
+   "locks": [
+    "seed/seed-core/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "TUN-CLIENT",
+   "start": 108.0,
+   "end": 119.0,
+   "agent": 3,
+   "lane": "TUN",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 10,
+   "level": 13,
+   "summary": "Tunnel client in hugod with reconnect",
+   "blockedBy": [
+    "AUTH-DEVICE-CRED",
+    "INF-HUGOD-SKELETON",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "SYNC-OUTBOX",
+    "SYNC-COMMANDS",
+    "RTN-SCHED-LOCAL",
+    "HA-COMPANION",
+    "G-API"
+   ],
+   "locks": [
+    "internal/tunnel/client/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "TUN-HUB",
+   "start": 108.0,
+   "end": 119.0,
+   "agent": 5,
+   "lane": "TUN",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 10,
+   "level": 13,
+   "summary": "Tunnel hub in hugo-cloud: sessions and handshake",
+   "blockedBy": [
+    "AUTH-DEVICE-CRED",
+    "INF-CLOUD-SKELETON",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "TUN-ROUTING",
+    "TUN-FORWARD",
+    "SYNC-INGEST",
+    "SYNC-COMMANDS",
+    "G-API"
+   ],
+   "locks": [
+    "internal/tunnel/hub/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "BRW-LIVE",
+   "start": 111.0,
+   "end": 122.0,
+   "agent": 6,
+   "lane": "BRW",
+   "phase": "svc",
+   "release": "R2",
+   "size": "L",
+   "critical": false,
+   "slack": 29,
+   "level": 13,
+   "summary": "Live view: screencast relay and takeover",
+   "blockedBy": [
+    "BRW-SESSION",
+    "BOX-SCREEN",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "BRW-SIGNIN",
+    "G-API"
+   ],
+   "locks": [
+    "internal/browser/live/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "MCP-POLICY",
+   "start": 111.0,
+   "end": 122.0,
+   "agent": 18,
+   "lane": "MCP",
+   "phase": "svc",
+   "release": "R2",
+   "size": "L",
+   "critical": false,
+   "slack": 34,
+   "level": 12,
+   "summary": "Per-tool policy, annotations, limits and health",
+   "blockedBy": [
+    "MCP-REGISTRY",
+    "POL-ENGINE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/mcp/toolpolicy/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "API-COMPUTERS",
+   "start": 111.0,
+   "end": 127.0,
+   "agent": 8,
+   "lane": "API",
+   "phase": "svc",
+   "release": "R1",
+   "size": "XL",
+   "critical": false,
+   "slack": 27,
+   "level": 13,
+   "summary": "Cloud API: computers (7 operations)",
+   "blockedBy": [
+    "DB-COMPUTERS",
+    "CON-PORTS-COMPUTER",
+    "API-ENTITLEMENTS",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/api/computers/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "RTN-TOOLS",
+   "start": 113.0,
+   "end": 120.0,
+   "agent": 16,
+   "lane": "RTN",
+   "phase": "svc",
+   "release": "R2",
+   "size": "M",
+   "critical": false,
+   "slack": 20,
+   "level": 13,
+   "summary": "Routine tools in chat: routine_create, routine_update, check_back",
+   "blockedBy": [
+    "RTN-RUN",
+    "POL-CARDS",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "ROS-CREATE",
+    "G-API"
+   ],
+   "locks": [
+    "internal/routines/tools/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "SKL-STORE",
+   "start": 113.0,
+   "end": 124.0,
+   "agent": 1,
+   "lane": "SKL",
+   "phase": "svc",
+   "release": "R2",
+   "size": "L",
+   "critical": true,
+   "slack": 0,
+   "level": 13,
+   "summary": "Skill revisions, save-by-bot with approval, rollback",
+   "blockedBy": [
+    "SKL-LOADER",
+    "POL-CARDS",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "SKL-IMPORT",
+    "TCH-SESSION",
+    "PLG-INSTALL",
+    "G-API"
+   ],
+   "locks": [
+    "internal/skills/store/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "MCP-OAUTH",
+   "start": 113.0,
+   "end": 124.0,
+   "agent": 12,
+   "lane": "MCP",
+   "phase": "svc",
+   "release": "R2",
+   "size": "L",
+   "critical": false,
+   "slack": 11,
+   "level": 13,
+   "summary": "MCP OAuth 2.1 with dynamic client registration",
+   "blockedBy": [
+    "MCP-HTTP",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "MCP-GATEWAY",
+    "G-API",
+    "EXT-EXTRAS"
+   ],
+   "locks": [
+    "internal/mcp/oauth/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "RTN-WATCH",
+   "start": 113.0,
+   "end": 124.0,
+   "agent": 17,
+   "lane": "RTN",
+   "phase": "svc",
+   "release": "R2",
+   "size": "L",
+   "critical": false,
+   "slack": 34,
+   "level": 12,
+   "summary": "Watch triggers: URL, command, files and MCP tool output",
+   "blockedBy": [
+    "RTN-FIRE",
+    "MCP-REGISTRY",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/routines/watch/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "MCP-EXTRAS",
+   "start": 114.0,
+   "end": 125.0,
+   "agent": 7,
+   "lane": "MCP",
+   "phase": "svc",
+   "release": "R2",
+   "size": "L",
+   "critical": false,
+   "slack": 31,
+   "level": 13,
+   "summary": "MCP resources, prompts, elicitation and tool budgeting",
+   "blockedBy": [
+    "MCP-REGISTRY",
+    "RUN-ASK",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/mcp/extras/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "RTN-WEBHOOK",
+   "start": 114.0,
+   "end": 125.0,
+   "agent": 14,
+   "lane": "RTN",
+   "phase": "svc",
+   "release": "R2",
+   "size": "L",
+   "critical": false,
+   "slack": 36,
+   "level": 13,
+   "summary": "Webhook and inbound email ingress",
+   "blockedBy": [
+    "RTN-SCHED-CLOUD",
+    "SYNC-BLOBS",
+    "CON-PORTS-MISC",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/routines/ingress/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "BRW-ACTIONS",
+   "start": 115.0,
+   "end": 126.0,
+   "agent": 2,
+   "lane": "BRW",
+   "phase": "svc",
+   "release": "R2",
+   "size": "L",
+   "critical": false,
+   "slack": 3,
+   "level": 14,
+   "summary": "Browser actions: navigate, click, type, select, press, wait",
+   "blockedBy": [
+    "BRW-SNAPSHOT",
+    "POL-KINDS",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "BRW-EXTRACT",
+    "BRW-SIGNIN",
+    "BRW-SITEPOLICY",
+    "TCH-REPLAY",
+    "G-API",
+    "EXT-TAB"
+   ],
+   "locks": [
+    "internal/browser/actions/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "SEED-BOTS",
+   "start": 115.0,
+   "end": 126.0,
+   "agent": 9,
+   "lane": "SEED",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 10,
+   "level": 14,
+   "summary": "Seed: bots, channel, conversations, skills, routines, MCP, memory",
+   "blockedBy": [
+    "SEED-CORE",
+    "DB-BOTS",
+    "DB-ROUTINES",
+    "DB-MCP-SKILLS",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "SEED-OPS",
+    "G-API"
+   ],
+   "locks": [
+    "seed/seed-bots/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "TCH-COMPILE",
+   "start": 115.0,
+   "end": 126.0,
+   "agent": 11,
+   "lane": "TCH",
+   "phase": "svc",
+   "release": "R2",
+   "size": "L",
+   "critical": false,
+   "slack": 18,
+   "level": 14,
+   "summary": "Teach compile: deterministic pass and model pass to a draft skill",
+   "blockedBy": [
+    "TCH-RECORDER",
+    "SKL-LOADER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "TCH-SESSION",
+    "G-API",
+    "EXT-EXTRAS"
+   ],
+   "locks": [
+    "internal/teach/compile/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "EXT-SHELL",
+   "start": 115.0,
+   "end": 126.0,
+   "agent": 13,
+   "lane": "EXT",
+   "phase": "svc",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 27,
+   "level": 13,
+   "summary": "Extension shell: WXT, pairing, native messaging and cloud fallback",
+   "blockedBy": [
+    "RUN-LOCALAPI",
+    "AUTH-DEVICE-CRED",
+    "INF-WEB-WORKSPACE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API",
+    "EXT-SEND",
+    "EXT-TAB",
+    "EXT-EXTRAS"
+   ],
+   "locks": [
+    "apps/extension/src/core/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "PKG-MACOS",
+   "start": 118.0,
+   "end": 129.0,
+   "agent": 4,
+   "lane": "PKG",
+   "phase": "svc",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 11,
+   "level": 13,
+   "summary": "Desktop packaging and signing: macOS",
+   "blockedBy": [
+    "UIF-SIDECAR",
+    "UIF-FL-SHELL",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API",
+    "PKG-UPDATE"
+   ],
+   "locks": [
+    "apps/hugo_app/packaging/macos/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "PKG-WINDOWS",
+   "start": 118.0,
+   "end": 129.0,
+   "agent": 15,
+   "lane": "PKG",
+   "phase": "svc",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 11,
+   "level": 13,
+   "summary": "Desktop packaging and signing: Windows",
+   "blockedBy": [
+    "UIF-SIDECAR",
+    "UIF-FL-SHELL",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API",
+    "PKG-UPDATE"
+   ],
+   "locks": [
+    "apps/hugo_app/packaging/windows/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "SYNC-INGEST",
+   "start": 119.0,
+   "end": 130.0,
+   "agent": 3,
+   "lane": "TUN",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 10,
+   "level": 14,
+   "summary": "Cloud ingest: device events to tables with fencing",
+   "blockedBy": [
+    "DB-DEVICES",
+    "DB-BOTS",
+    "DB-APPROVALS",
+    "TUN-HUB",
+    "CON-EVENTS",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "SYNC-CONFLICT",
+    "API-EVENTS",
+    "HA-PLACEMENT",
+    "G-API"
+   ],
+   "locks": [
+    "internal/sync/ingest/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "HA-COMPANION",
+   "start": 119.0,
+   "end": 130.0,
+   "agent": 5,
+   "lane": "HA",
+   "phase": "svc",
+   "release": "R3",
+   "size": "L",
+   "critical": false,
+   "slack": 10,
+   "level": 14,
+   "summary": "Companion as a device: headless hugod link and bot activation",
+   "blockedBy": [
+    "HA-LEASE",
+    "BOX-IMAGE",
+    "TUN-CLIENT",
+    "MEM-STORE",
+    "SKL-LOADER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "HA-PLACEMENT",
+    "G-API"
+   ],
+   "locks": [
+    "internal/bot/companion/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "TUN-ROUTING",
+   "start": 120.0,
+   "end": 127.0,
+   "agent": 16,
+   "lane": "TUN",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 11,
+   "level": 14,
+   "summary": "Multi-replica tunnel routing over Redis",
+   "blockedBy": [
+    "TUN-HUB",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "TUN-FORWARD",
+    "G-API"
+   ],
+   "locks": [
+    "internal/tunnel/routing/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "PKG-LINUX",
+   "start": 120.0,
+   "end": 131.0,
+   "agent": 10,
+   "lane": "PKG",
+   "phase": "svc",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 11,
+   "level": 13,
+   "summary": "Desktop packaging and signing: Linux",
+   "blockedBy": [
+    "UIF-SIDECAR",
+    "UIF-FL-SHELL",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API",
+    "PKG-UPDATE"
+   ],
+   "locks": [
+    "apps/hugo_app/packaging/linux/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "SYNC-OUTBOX",
+   "start": 122.0,
+   "end": 129.0,
+   "agent": 18,
+   "lane": "TUN",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 18,
+   "level": 14,
+   "summary": "Bot outbox: batched, idempotent event upload",
+   "blockedBy": [
+    "RUN-EVENTS",
+    "TUN-CLIENT",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "RTN-SCHED-LOCAL",
+    "G-API"
+   ],
+   "locks": [
+    "internal/sync/outbox/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "SYNC-COMMANDS",
+   "start": 122.0,
+   "end": 133.0,
+   "agent": 6,
+   "lane": "TUN",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 14,
+   "level": 14,
+   "summary": "Command log: cloud queue and bot inbox",
+   "blockedBy": [
+    "DB-DEVICES",
+    "TUN-HUB",
+    "TUN-CLIENT",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "SYNC-CONFLICT",
+    "API-OFFLINE",
+    "G-API"
+   ],
+   "locks": [
+    "internal/sync/commands/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "PLG-INSTALL",
+   "start": 124.0,
+   "end": 135.0,
+   "agent": 1,
+   "lane": "PLG",
+   "phase": "svc",
+   "release": "R3",
+   "size": "L",
+   "critical": true,
+   "slack": 0,
+   "level": 14,
+   "summary": "Plugin sign, verify, install with consent, update, revoke",
+   "blockedBy": [
+    "PLG-BUNDLE",
+    "MCP-REGISTRY",
+    "SKL-STORE",
+    "RTN-FIRE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "PLG-CLI",
+    "PLG-REGISTRY-API",
+    "PLG-FIRSTPARTY",
+    "G-API"
+   ],
+   "locks": [
+    "internal/plugins/install/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "ROS-CREATE",
+   "start": 124.0,
+   "end": 135.0,
+   "agent": 17,
+   "lane": "ROS",
+   "phase": "svc",
+   "release": "R2",
+   "size": "L",
+   "critical": false,
+   "slack": 20,
+   "level": 14,
+   "summary": "Create a bot: describe, templates, import and export",
+   "blockedBy": [
+    "RUN-ASK",
+    "RTN-TOOLS",
+    "SKL-LOADER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/roster/create/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "MCP-GATEWAY",
+   "start": 124.0,
+   "end": 140.0,
+   "agent": 12,
+   "lane": "MCP",
+   "phase": "svc",
+   "release": "R2",
+   "size": "XL",
+   "critical": false,
+   "slack": 11,
+   "level": 14,
+   "summary": "Cloud MCP gateway: account connections and token vault",
+   "blockedBy": [
+    "MCP-OAUTH",
+    "DB-MCP-SKILLS",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/mcpgateway/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "ROS-DELEGATE",
+   "start": 125.0,
+   "end": 136.0,
+   "agent": 7,
+   "lane": "ROS",
+   "phase": "svc",
+   "release": "R2",
+   "size": "L",
+   "critical": false,
+   "slack": 38,
+   "level": 12,
+   "summary": "Delegation: assignments, subagents and the board",
+   "blockedBy": [
+    "RUN-PARK",
+    "POL-ENGINE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/roster/delegate/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "INFER-CREDITS",
+   "start": 125.0,
+   "end": 136.0,
+   "agent": 14,
+   "lane": "INFER",
+   "phase": "svc",
+   "release": "R3",
+   "size": "L",
+   "critical": false,
+   "slack": 20,
+   "level": 14,
+   "summary": "Credits, checkout, invoices and nightly reconciliation",
+   "blockedBy": [
+    "INFER-PROXY",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/inference/billing/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "TCH-REPLAY",
+   "start": 126.0,
+   "end": 137.0,
+   "agent": 2,
+   "lane": "TCH",
+   "phase": "svc",
+   "release": "R2",
+   "size": "L",
+   "critical": false,
+   "slack": 3,
+   "level": 15,
+   "summary": "Replay runner: fast replay with guided fallback",
+   "blockedBy": [
+    "SKL-LOADER",
+    "BRW-ACTIONS",
+    "POL-CARDS",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "TCH-SESSION",
+    "PLG-FIRSTPARTY",
+    "G-API"
+   ],
+   "locks": [
+    "internal/teach/replay/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "SEED-OPS",
+   "start": 126.0,
+   "end": 137.0,
+   "agent": 9,
+   "lane": "SEED",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 10,
+   "level": 15,
+   "summary": "Seed: companions, devices, approvals, audit, ledger, registry",
+   "blockedBy": [
+    "SEED-BOTS",
+    "DB-APPROVALS",
+    "DB-BILLING",
+    "DB-DEVICES",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-SEED",
+    "G-API"
+   ],
+   "locks": [
+    "seed/seed-ops/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "BRW-EXTRACT",
+   "start": 126.0,
+   "end": 137.0,
+   "agent": 11,
+   "lane": "BRW",
+   "phase": "svc",
+   "release": "R2",
+   "size": "L",
+   "critical": false,
+   "slack": 14,
+   "level": 15,
+   "summary": "Structured extract, screenshot, tabs, upload and download",
+   "blockedBy": [
+    "BRW-ACTIONS",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/browser/extract/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "API-APPROVALS",
+   "start": 126.0,
+   "end": 137.0,
+   "agent": 13,
+   "lane": "API",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 43,
+   "level": 12,
+   "summary": "Cloud API: approvals (3 operations)",
+   "blockedBy": [
+    "DB-APPROVALS",
+    "CON-PORTS-CORE",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/api/approvals/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "TUN-FORWARD",
+   "start": 127.0,
+   "end": 134.0,
+   "agent": 8,
+   "lane": "TUN",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 11,
+   "level": 15,
+   "summary": "Forwarding middleware from cloud routes to the bot",
+   "blockedBy": [
+    "TUN-HUB",
+    "TUN-ROUTING",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "RUN-PARITY",
+    "API-OFFLINE",
+    "G-API"
+   ],
+   "locks": [
+    "internal/tunnel/forward/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "API-CHANNELS",
+   "start": 127.0,
+   "end": 138.0,
+   "agent": 16,
+   "lane": "API",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 43,
+   "level": 12,
+   "summary": "Cloud API: channels (6 operations)",
+   "blockedBy": [
+    "DB-BOTS",
+    "CON-PORTS-CORE",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/api/channels/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "API-ROUTINES",
+   "start": 129.0,
+   "end": 140.0,
+   "agent": 4,
+   "lane": "API",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 43,
+   "level": 12,
+   "summary": "Cloud API: routines (7 operations)",
+   "blockedBy": [
+    "DB-ROUTINES",
+    "CON-PORTS-CORE",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/api/routines/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "API-SKILLS",
+   "start": 129.0,
+   "end": 140.0,
+   "agent": 15,
+   "lane": "API",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 43,
+   "level": 12,
+   "summary": "Cloud API: skills (9 operations)",
+   "blockedBy": [
+    "DB-MCP-SKILLS",
+    "CON-PORTS-CORE",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/api/skills/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "API-PLUGINS",
+   "start": 129.0,
+   "end": 140.0,
+   "agent": 18,
+   "lane": "API",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 43,
+   "level": 12,
+   "summary": "Cloud API: plugins (5 operations)",
+   "blockedBy": [
+    "DB-MCP-SKILLS",
+    "CON-PORTS-CORE",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/api/plugins/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "API-EVENTS",
+   "start": 130.0,
+   "end": 141.0,
+   "agent": 3,
+   "lane": "API",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 10,
+   "level": 15,
+   "summary": "Event stream WebSocket with replay",
+   "blockedBy": [
+    "SYNC-INGEST",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/events/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "HA-PLACEMENT",
+   "start": 130.0,
+   "end": 141.0,
+   "agent": 5,
+   "lane": "HA",
+   "phase": "svc",
+   "release": "R3",
+   "size": "L",
+   "critical": false,
+   "slack": 10,
+   "level": 15,
+   "summary": "Placements, key escrow and interrupted runs",
+   "blockedBy": [
+    "HA-COMPANION",
+    "SYNC-INGEST",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/placement/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "API-MEMORY",
+   "start": 131.0,
+   "end": 142.0,
+   "agent": 10,
+   "lane": "API",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 43,
+   "level": 12,
+   "summary": "Cloud API: memory (6 operations)",
+   "blockedBy": [
+    "DB-BOTS",
+    "CON-PORTS-CORE",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/api/memory/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "API-POLICIES",
+   "start": 133.0,
+   "end": 144.0,
+   "agent": 6,
+   "lane": "API",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 43,
+   "level": 12,
+   "summary": "Cloud API: policies (3 operations)",
+   "blockedBy": [
+    "DB-APPROVALS",
+    "CON-PORTS-CORE",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/api/policies/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "API-COMPUTER-CTRL",
+   "start": 134.0,
+   "end": 145.0,
+   "agent": 8,
+   "lane": "API",
+   "phase": "svc",
+   "release": "R1",
+   "size": "L",
+   "critical": false,
+   "slack": 43,
+   "level": 12,
+   "summary": "Computer control API: screen, terminal, files, processes",
+   "blockedBy": [
+    "CON-PORTS-CORE",
+    "CON-PORTS-COMPUTER",
+    "AUTH-ENFORCER",
+    "DB-COMPUTERS",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/api/computerctl/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "PKG-UPDATE",
+   "start": 135.0,
+   "end": 146.0,
+   "agent": 17,
+   "lane": "PKG",
+   "phase": "svc",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 11,
+   "level": 14,
+   "summary": "Staged auto-update with app and daemon in step",
+   "blockedBy": [
+    "PKG-MACOS",
+    "PKG-WINDOWS",
+    "PKG-LINUX",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/platform/update/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "PLG-REGISTRY-API",
+   "start": 135.0,
+   "end": 151.0,
+   "agent": 1,
+   "lane": "PLG",
+   "phase": "svc",
+   "release": "R3",
+   "size": "XL",
+   "critical": true,
+   "slack": 0,
+   "level": 15,
+   "summary": "Plugin registry: search, publish, publishers, revoke",
+   "blockedBy": [
+    "PLG-INSTALL",
+    "DB-MCP-SKILLS",
+    "SYNC-BLOBS",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/registry/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "BRW-SITEPOLICY",
+   "start": 136.0,
+   "end": 143.0,
+   "agent": 7,
+   "lane": "BRW",
+   "phase": "svc",
+   "release": "R2",
+   "size": "M",
+   "critical": false,
+   "slack": 18,
+   "level": 15,
+   "summary": "Per-site allow, ask and block lists",
+   "blockedBy": [
+    "BRW-ACTIONS",
+    "POL-ENGINE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API",
+    "EXT-TAB"
+   ],
+   "locks": [
+    "internal/browser/sitepolicy/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "AUTH-LOGIN-CHOOSER",
+   "start": 136.0,
+   "end": 143.0,
+   "agent": 14,
+   "lane": "AUTH",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 36,
+   "level": 13,
+   "summary": "Token login, account chooser and logout with revocation",
+   "blockedBy": [
+    "AUTH-START-CB",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/auth/token/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "AUTH-PROVIDER-API",
+   "start": 137.0,
+   "end": 144.0,
+   "agent": 9,
+   "lane": "AUTH",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 47,
+   "level": 12,
+   "summary": "OIDC provider admin API with issuer probe",
+   "blockedBy": [
+    "AUTH-PROVIDER-STORE",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/auth/provideradmin/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "AUTH-SCIM-GROUPS",
+   "start": 137.0,
+   "end": 144.0,
+   "agent": 11,
+   "lane": "AUTH",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 29,
+   "level": 14,
+   "summary": "SCIM 2.0 Groups mapped to grants",
+   "blockedBy": [
+    "AUTH-SCIM-USERS",
+    "AUTH-GRANT-SYNC",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/auth/scim/groups/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "RUN-TOOLS-FS",
+   "start": 137.0,
+   "end": 144.0,
+   "agent": 13,
+   "lane": "RUN",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 49,
+   "level": 11,
+   "summary": "Built-in tools: shell and files on the bot's computer",
+   "blockedBy": [
+    "RUN-LOOP",
+    "CON-PORTS-COMPUTER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/tools/fs/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "PLG-FIRSTPARTY",
+   "start": 137.0,
+   "end": 148.0,
+   "agent": 2,
+   "lane": "PLG",
+   "phase": "svc",
+   "release": "R3",
+   "size": "L",
+   "critical": false,
+   "slack": 3,
+   "level": 16,
+   "summary": "First-party plugins: github, slack, filesystem, postgres, social-web",
+   "blockedBy": [
+    "PLG-INSTALL",
+    "TCH-REPLAY",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/plugins/firstparty/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "RUN-COMPUTER-MODE",
+   "start": 138.0,
+   "end": 145.0,
+   "agent": 16,
+   "lane": "RUN",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 49,
+   "level": 11,
+   "summary": "Computer-use model handoff",
+   "blockedBy": [
+    "RUN-LOOP",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/agent/computermode/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "SYNC-CONFLICT",
+   "start": 140.0,
+   "end": 147.0,
+   "agent": 4,
+   "lane": "TUN",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 14,
+   "level": 15,
+   "summary": "Config versions and conflict cards",
+   "blockedBy": [
+    "SYNC-INGEST",
+    "SYNC-COMMANDS",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/sync/conflict/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "API-OFFLINE",
+   "start": 140.0,
+   "end": 147.0,
+   "agent": 12,
+   "lane": "API",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 11,
+   "level": 16,
+   "summary": "Offline behaviour: queued messages and late delivery notices",
+   "blockedBy": [
+    "TUN-FORWARD",
+    "SYNC-COMMANDS",
+    "CON-PORTS-MISC",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/offline/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "BRW-SIGNIN",
+   "start": 140.0,
+   "end": 147.0,
+   "agent": 15,
+   "lane": "BRW",
+   "phase": "svc",
+   "release": "R2",
+   "size": "M",
+   "critical": false,
+   "slack": 18,
+   "level": 15,
+   "summary": "Sign-in handoff and secret typing",
+   "blockedBy": [
+    "BRW-LIVE",
+    "RUN-ASK",
+    "BRW-ACTIONS",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/browser/signin/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "MCP-STDIO",
+   "start": 140.0,
+   "end": 147.0,
+   "agent": 18,
+   "lane": "MCP",
+   "phase": "svc",
+   "release": "R2",
+   "size": "M",
+   "critical": false,
+   "slack": 38,
+   "level": 12,
+   "summary": "MCP stdio transport on host and inside a computer",
+   "blockedBy": [
+    "MCP-REGISTRY",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/mcp/stdio/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "MCP-PASTE",
+   "start": 141.0,
+   "end": 148.0,
+   "agent": 3,
+   "lane": "MCP",
+   "phase": "svc",
+   "release": "R2",
+   "size": "M",
+   "critical": false,
+   "slack": 38,
+   "level": 12,
+   "summary": "Paste-anything parser for adding a server",
+   "blockedBy": [
+    "MCP-REGISTRY",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/mcp/paste/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "SKL-IMPORT",
+   "start": 141.0,
+   "end": 148.0,
+   "agent": 5,
+   "lane": "SKL",
+   "phase": "svc",
+   "release": "R2",
+   "size": "M",
+   "critical": false,
+   "slack": 20,
+   "level": 14,
+   "summary": "Import skills from GitHub and propose skills automatically",
+   "blockedBy": [
+    "SKL-STORE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/skills/importer/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "TCH-SESSION",
+   "start": 142.0,
+   "end": 149.0,
+   "agent": 10,
+   "lane": "TCH",
+   "phase": "svc",
+   "release": "R2",
+   "size": "M",
+   "critical": false,
+   "slack": 7,
+   "level": 16,
+   "summary": "Teach sessions: start, stop, draft card, save, test",
+   "blockedBy": [
+    "TCH-COMPILE",
+    "TCH-REPLAY",
+    "SKL-STORE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/teach/session/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "RTN-SCHED-LOCAL",
+   "start": 143.0,
+   "end": 150.0,
+   "agent": 7,
+   "lane": "RTN",
+   "phase": "svc",
+   "release": "R2",
+   "size": "M",
+   "critical": false,
+   "slack": 18,
+   "level": 15,
+   "summary": "Local scheduler and offline clock triggers",
+   "blockedBy": [
+    "RTN-FIRE",
+    "TUN-CLIENT",
+    "SYNC-OUTBOX",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/routines/local/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "MEM-UPKEEP",
+   "start": 143.0,
+   "end": 150.0,
+   "agent": 14,
+   "lane": "MEM",
+   "phase": "svc",
+   "release": "R2",
+   "size": "M",
+   "critical": false,
+   "slack": 38,
+   "level": 13,
+   "summary": "Memory upkeep and conversation search",
+   "blockedBy": [
+    "MEM-STORE",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/memory/upkeep/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "PLG-CLI",
+   "start": 144.0,
+   "end": 151.0,
+   "agent": 6,
+   "lane": "PLG",
+   "phase": "svc",
+   "release": "R3",
+   "size": "M",
+   "critical": false,
+   "slack": 9,
+   "level": 15,
+   "summary": "hugo plugin init, validate, pack, publish, install",
+   "blockedBy": [
+    "PLG-INSTALL",
+    "RUN-CLI",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/plugins/cli/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "API-RUNS",
+   "start": 144.0,
+   "end": 151.0,
+   "agent": 9,
+   "lane": "API",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 47,
+   "level": 12,
+   "summary": "Cloud API: runs (3 operations)",
+   "blockedBy": [
+    "DB-BOTS",
+    "CON-PORTS-CORE",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/api/runs/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "API-TEACH",
+   "start": 144.0,
+   "end": 151.0,
+   "agent": 11,
+   "lane": "API",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 47,
+   "level": 12,
+   "summary": "Cloud API: teach (4 operations)",
+   "blockedBy": [
+    "DB-MCP-SKILLS",
+    "CON-PORTS-CORE",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/api/teach/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "API-SIGNIN",
+   "start": 144.0,
+   "end": 151.0,
+   "agent": 13,
+   "lane": "API",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 47,
+   "level": 12,
+   "summary": "Cloud API: signin (4 operations)",
+   "blockedBy": [
+    "DB-COMPUTERS",
+    "CON-PORTS-CORE",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/api/signin/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "API-AUDIT",
+   "start": 145.0,
+   "end": 152.0,
+   "agent": 8,
+   "lane": "API",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 47,
+   "level": 12,
+   "summary": "Cloud API: audit (2 operations)",
+   "blockedBy": [
+    "DB-APPROVALS",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/api/audit/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "API-PUSH",
+   "start": 145.0,
+   "end": 152.0,
+   "agent": 16,
+   "lane": "API",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 47,
+   "level": 12,
+   "summary": "Cloud API: push (2 operations)",
+   "blockedBy": [
+    "DB-CORE",
+    "CON-PORTS-MISC",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/api/push/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "API-PLATFORM",
+   "start": 146.0,
+   "end": 153.0,
+   "agent": 17,
+   "lane": "API",
+   "phase": "svc",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 47,
+   "level": 12,
+   "summary": "Cloud API: platform (3 operations)",
+   "blockedBy": [
+    "DB-COMPUTERS",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "internal/cloud/api/platform/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "G-SEED",
+   "start": 147.0,
+   "end": 151.0,
+   "agent": 4,
+   "lane": "SEED",
+   "phase": "svc",
+   "release": "R1",
+   "size": "S",
+   "critical": false,
+   "slack": 10,
+   "level": 16,
+   "summary": "Gate G-SEED: demo loads and every persona signs in",
+   "blockedBy": [
+    "SEED-OPS",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "G-API"
+   ],
+   "locks": [
+    "scripts/gates/gseed/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "G-API",
+   "start": 153.0,
+   "end": 157.0,
+   "agent": 1,
+   "lane": "API",
+   "phase": "svc",
+   "release": "R1",
+   "size": "S",
+   "critical": true,
+   "slack": 0,
+   "level": 17,
+   "summary": "Gate G-API: every operation implemented and contract-tested",
+   "blockedBy": [
+    "G-SEED",
+    "DB-CORE",
+    "DB-DEVICES",
+    "DB-BOTS",
+    "DB-APPROVALS",
+    "DB-ROUTINES",
+    "DB-MCP-SKILLS",
+    "DB-COMPUTERS",
+    "DB-BILLING",
+    "AUTH-CASBIN-MODEL",
+    "AUTH-ENFORCER",
+    "AUTH-MATRIX-TEST",
+    "AUTH-XAUTHZ-LINT",
+    "AUTH-SSOKIT-DEP",
+    "AUTH-DIRECTORY",
+    "AUTH-PROVIDER-STORE",
+    "AUTH-START-CB",
+    "AUTH-LOGIN-CHOOSER",
+    "AUTH-PROVIDER-API",
+    "AUTH-GRANT-SYNC",
+    "AUTH-APIKEYS",
+    "AUTH-DEVICE-CRED",
+    "AUTH-SCIM-USERS",
+    "AUTH-SCIM-GROUPS",
+    "ENG-ANTHROPIC",
+    "ENG-OPENAI",
+    "ENG-GOOGLE",
+    "ENG-COMPAT",
+    "ENG-HUGOINF",
+    "ENG-ACP",
+    "ENG-CATALOG",
+    "RUN-EVENTS",
+    "RUN-CONTEXT",
+    "RUN-LOOP",
+    "RUN-PARK",
+    "RUN-TOOLS-FS",
+    "RUN-ASK",
+    "RUN-COMPUTER-MODE",
+    "RUN-LOCALAPI",
+    "RUN-CLI",
+    "RUN-SERVICE",
+    "POL-KINDS",
+    "POL-CEL",
+    "POL-ENGINE",
+    "POL-AUTOREVIEW",
+    "POL-CARDS",
+    "POL-AUDIT",
+    "POL-TAINT",
+    "TUN-CLIENT",
+    "TUN-HUB",
+    "TUN-ROUTING",
+    "TUN-FORWARD",
+    "SYNC-OUTBOX",
+    "SYNC-INGEST",
+    "SYNC-COMMANDS",
+    "SYNC-CONFLICT",
+    "SYNC-BLOBS",
+    "API-EVENTS",
+    "API-OFFLINE",
+    "OBS-DASH",
+    "BOX-IMAGE",
+    "BOX-TRANSPORT",
+    "BOX-EXEC",
+    "BOX-FILES",
+    "BOX-CHROME",
+    "BOX-SCREEN",
+    "BOX-PTY",
+    "PROV-DOCKER",
+    "PROV-FLY",
+    "PROV-E2B",
+    "PROV-LIFECYCLE",
+    "BRW-SESSION",
+    "BRW-SNAPSHOT",
+    "BRW-ACTIONS",
+    "BRW-EXTRACT",
+    "BRW-LIVE",
+    "BRW-SIGNIN",
+    "BRW-SITEPOLICY",
+    "MCP-REGISTRY",
+    "MCP-STDIO",
+    "MCP-HTTP",
+    "MCP-OAUTH",
+    "MCP-PASTE",
+    "MCP-POLICY",
+    "MCP-EXTRAS",
+    "MCP-SERVE",
+    "MCP-GATEWAY",
+    "SKL-LOADER",
+    "SKL-STORE",
+    "SKL-IMPORT",
+    "TCH-RECORDER",
+    "TCH-COMPILE",
+    "TCH-REPLAY",
+    "TCH-SESSION",
+    "RTN-FIRE",
+    "RTN-SCHED-CLOUD",
+    "RTN-SCHED-LOCAL",
+    "RTN-WATCH",
+    "RTN-WEBHOOK",
+    "RTN-RUN",
+    "RTN-TOOLS",
+    "MEM-STORE",
+    "MEM-UPKEEP",
+    "ROS-CREATE",
+    "ROS-CHANNELS",
+    "ROS-DELEGATE",
+    "HA-LEASE",
+    "HA-COMPANION",
+    "HA-PLACEMENT",
+    "PLG-BUNDLE",
+    "PLG-INSTALL",
+    "PLG-CLI",
+    "PLG-REGISTRY-API",
+    "PLG-FIRSTPARTY",
+    "INFER-BIFROST",
+    "INFER-PROXY",
+    "INFER-CREDITS",
+    "API-ACCOUNTS",
+    "API-BOTS",
+    "API-CONVERSATIONS",
+    "API-RUNS",
+    "API-APPROVALS",
+    "API-CHANNELS",
+    "API-ROUTINES",
+    "API-SKILLS",
+    "API-TEACH",
+    "API-COMPUTERS",
+    "API-SIGNIN",
+    "API-MCP",
+    "API-PLUGINS",
+    "API-MEMORY",
+    "API-AUDIT",
+    "API-POLICIES",
+    "API-PUSH",
+    "API-PLATFORM",
+    "API-ENTITLEMENTS",
+    "API-COMPUTER-CTRL",
+    "SEED-CORE",
+    "SEED-BOTS",
+    "SEED-OPS",
+    "UIF-TOKENS",
+    "UIF-FL-UI",
+    "UIF-FL-CHAT",
+    "UIF-FL-DATA",
+    "UIF-FL-SHELL",
+    "UIF-WEB-UI",
+    "UIF-WEB-SHELL",
+    "UIF-SIDECAR",
+    "PKG-MACOS",
+    "PKG-WINDOWS",
+    "PKG-LINUX",
+    "PKG-UPDATE",
+    "EXT-SHELL",
+    "G0-GATE"
+   ],
+   "unblocks": [
+    "RUN-PARITY",
+    "FL-LOGIN",
+    "WEB-LOGIN",
+    "FL-ROSTER",
+    "WEB-ROSTER",
+    "FL-CHAT",
+    "WEB-CHAT",
+    "FL-APPROVAL-CARDS",
+    "WEB-APPROVAL-CARDS",
+    "FL-BOT-PANEL",
+    "WEB-BOT-PANEL",
+    "FL-CREATE-BOT",
+    "WEB-CREATE-BOT",
+    "FL-LIVE-COMPUTER",
+    "WEB-LIVE-COMPUTER",
+    "FL-TERMINAL-FILES",
+    "WEB-TERMINAL-FILES",
+    "FL-TEACH",
+    "WEB-TEACH",
+    "FL-APPROVALS-INBOX",
+    "WEB-APPROVALS-INBOX",
+    "FL-ROUTINES",
+    "WEB-ROUTINES",
+    "FL-SKILLS",
+    "WEB-SKILLS",
+    "FL-PLUGINS",
+    "WEB-PLUGINS",
+    "FL-MCP-SERVERS",
+    "WEB-MCP-SERVERS",
+    "FL-COMPANIONS",
+    "WEB-COMPANIONS",
+    "FL-DEVICES",
+    "WEB-DEVICES",
+    "FL-MODELS",
+    "WEB-MODELS",
+    "FL-MEMORY",
+    "WEB-MEMORY",
+    "FL-CHANNELS",
+    "WEB-CHANNELS",
+    "FL-AUDIT",
+    "WEB-AUDIT",
+    "FL-HEALTH",
+    "WEB-HEALTH",
+    "FL-ACCOUNT-SETTINGS",
+    "WEB-ACCOUNT-SETTINGS",
+    "WEB-BILLING",
+    "WEB-PLAN-LIMITS",
+    "WEB-ORG-MEMBERS",
+    "WEB-SSO-PROVIDERS",
+    "WEB-POLICIES",
+    "WEB-PUBLISHER",
+    "WEB-OPERATOR",
+    "FL-DEVICE-LINK",
+    "WEB-DEVICE-LINK",
+    "PKG-NATIVE",
+    "MOB-PUSH",
+    "MOB-NATIVE",
+    "EXT-SEND",
+    "EXT-TAB",
+    "EXT-EXTRAS",
+    "VER-PW-JOURNEYS",
+    "VER-FL-INTEG",
+    "VER-ISOLATION",
+    "VER-INJECTION",
+    "VER-E2E-CORE",
+    "VER-E2E-FAILOVER",
+    "VER-LOAD",
+    "VER-DEPLOY-DRILLS",
+    "VER-A11Y-VISUAL",
+    "VER-DOCS",
+    "G-VERIFY"
+   ],
+   "locks": [
+    "scripts/gates/gapi/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "FL-ROSTER",
+   "start": 157.0,
+   "end": 168.0,
+   "agent": 13,
+   "lane": "FL",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Flutter screen S02: Roster",
+   "blockedBy": [
+    "UIF-FL-SHELL",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/features/roster/"
+   ],
+   "screens": [
+    "S02-roster"
+   ]
+  },
+  {
+   "id": "WEB-ROSTER",
+   "start": 157.0,
+   "end": 168.0,
+   "agent": 14,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Web screen S02: Roster",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/roster/"
+   ],
+   "screens": [
+    "S02-roster"
+   ]
+  },
+  {
+   "id": "WEB-BOT-PANEL",
+   "start": 157.0,
+   "end": 168.0,
+   "agent": 15,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Web screen S05: Bot panel",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/bot-panel/"
+   ],
+   "screens": [
+    "S05-bot-panel"
+   ]
+  },
+  {
+   "id": "FL-CREATE-BOT",
+   "start": 157.0,
+   "end": 168.0,
+   "agent": 16,
+   "lane": "FL",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Flutter screen S06: Create a bot",
+   "blockedBy": [
+    "UIF-FL-SHELL",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/features/create_bot/"
+   ],
+   "screens": [
+    "S06-create-bot"
+   ]
+  },
+  {
+   "id": "FL-TERMINAL-FILES",
+   "start": 157.0,
+   "end": 168.0,
+   "agent": 17,
+   "lane": "FL",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Flutter screen S08: Terminal and files",
+   "blockedBy": [
+    "UIF-FL-SHELL",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/features/terminal_files/"
+   ],
+   "screens": [
+    "S08-terminal-files"
+   ]
+  },
+  {
+   "id": "WEB-TERMINAL-FILES",
+   "start": 157.0,
+   "end": 168.0,
+   "agent": 18,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Web screen S08: Terminal and files",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/terminal-files/"
+   ],
+   "screens": [
+    "S08-terminal-files"
+   ]
+  },
+  {
+   "id": "FL-CHAT",
+   "start": 157.0,
+   "end": 173.0,
+   "agent": 1,
+   "lane": "FL",
+   "phase": "ui",
+   "release": "R4",
+   "size": "XL",
+   "critical": true,
+   "slack": 0,
+   "level": 18,
+   "summary": "Flutter screen S03: Chat",
+   "blockedBy": [
+    "UIF-FL-SHELL",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/features/chat/"
+   ],
+   "screens": [
+    "S03-chat"
+   ]
+  },
+  {
+   "id": "WEB-CHAT",
+   "start": 157.0,
+   "end": 173.0,
+   "agent": 2,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "XL",
+   "critical": true,
+   "slack": 0,
+   "level": 18,
+   "summary": "Web screen S03: Chat",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/chat/"
+   ],
+   "screens": [
+    "S03-chat"
+   ]
+  },
+  {
+   "id": "FL-BOT-PANEL",
+   "start": 157.0,
+   "end": 173.0,
+   "agent": 3,
+   "lane": "FL",
+   "phase": "ui",
+   "release": "R4",
+   "size": "XL",
+   "critical": true,
+   "slack": 0,
+   "level": 18,
+   "summary": "Flutter screen S05: Bot panel",
+   "blockedBy": [
+    "UIF-FL-SHELL",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/features/bot_panel/"
+   ],
+   "screens": [
+    "S05-bot-panel"
+   ]
+  },
+  {
+   "id": "FL-LIVE-COMPUTER",
+   "start": 157.0,
+   "end": 173.0,
+   "agent": 4,
+   "lane": "FL",
+   "phase": "ui",
+   "release": "R4",
+   "size": "XL",
+   "critical": true,
+   "slack": 0,
+   "level": 18,
+   "summary": "Flutter screen S07: Live computer",
+   "blockedBy": [
+    "UIF-FL-SHELL",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/features/live_computer/"
+   ],
+   "screens": [
+    "S07-live-computer"
+   ]
+  },
+  {
+   "id": "WEB-LIVE-COMPUTER",
+   "start": 157.0,
+   "end": 173.0,
+   "agent": 5,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "XL",
+   "critical": true,
+   "slack": 0,
+   "level": 18,
+   "summary": "Web screen S07: Live computer",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/live-computer/"
+   ],
+   "screens": [
+    "S07-live-computer"
+   ]
+  },
+  {
+   "id": "FL-ROUTINES",
+   "start": 157.0,
+   "end": 173.0,
+   "agent": 6,
+   "lane": "FL",
+   "phase": "ui",
+   "release": "R4",
+   "size": "XL",
+   "critical": true,
+   "slack": 0,
+   "level": 18,
+   "summary": "Flutter screen S11: Routines",
+   "blockedBy": [
+    "UIF-FL-SHELL",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/features/routines/"
+   ],
+   "screens": [
+    "S11-routines"
+   ]
+  },
+  {
+   "id": "WEB-ROUTINES",
+   "start": 157.0,
+   "end": 173.0,
+   "agent": 7,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "XL",
+   "critical": true,
+   "slack": 0,
+   "level": 18,
+   "summary": "Web screen S11: Routines",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/routines/"
+   ],
+   "screens": [
+    "S11-routines"
+   ]
+  },
+  {
+   "id": "FL-MCP-SERVERS",
+   "start": 157.0,
+   "end": 173.0,
+   "agent": 8,
+   "lane": "FL",
+   "phase": "ui",
+   "release": "R4",
+   "size": "XL",
+   "critical": true,
+   "slack": 0,
+   "level": 18,
+   "summary": "Flutter screen S14: MCP servers",
+   "blockedBy": [
+    "UIF-FL-SHELL",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/features/mcp_servers/"
+   ],
+   "screens": [
+    "S14-mcp-servers"
+   ]
+  },
+  {
+   "id": "WEB-MCP-SERVERS",
+   "start": 157.0,
+   "end": 173.0,
+   "agent": 9,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "XL",
+   "critical": true,
+   "slack": 0,
+   "level": 18,
+   "summary": "Web screen S14: MCP servers",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/mcp-servers/"
+   ],
+   "screens": [
+    "S14-mcp-servers"
+   ]
+  },
+  {
+   "id": "MOB-NATIVE",
+   "start": 157.0,
+   "end": 173.0,
+   "agent": 10,
+   "lane": "PKG",
+   "phase": "ui",
+   "release": "R4",
+   "size": "XL",
+   "critical": true,
+   "slack": 0,
+   "level": 18,
+   "summary": "Mobile extras: share sheet, widgets, Live Activities, store builds",
+   "blockedBy": [
+    "UIF-FL-SHELL",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/hugo_app/ios/Extras/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "EXT-TAB",
+   "start": 157.0,
+   "end": 173.0,
+   "agent": 11,
+   "lane": "EXT",
+   "phase": "ui",
+   "release": "R4",
+   "size": "XL",
+   "critical": true,
+   "slack": 0,
+   "level": 18,
+   "summary": "Work in my tab: consented control of the person's own tab",
+   "blockedBy": [
+    "EXT-SHELL",
+    "BRW-ACTIONS",
+    "BRW-SITEPOLICY",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/extension/src/tab/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "VER-E2E-CORE",
+   "start": 157.0,
+   "end": 173.0,
+   "agent": 12,
+   "lane": "VER",
+   "phase": "verify",
+   "release": "R5",
+   "size": "XL",
+   "critical": true,
+   "slack": 0,
+   "level": 18,
+   "summary": "End-to-end: first slice, routines, teach, plugins, inference",
+   "blockedBy": [
+    "CON-TESTPLAN",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "tests/e2e/core/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "FL-TEACH",
+   "start": 168.0,
+   "end": 179.0,
+   "agent": 13,
+   "lane": "FL",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Flutter screen S09: Teach a task",
+   "blockedBy": [
+    "UIF-FL-SHELL",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/features/teach/"
+   ],
+   "screens": [
+    "S09-teach"
+   ]
+  },
+  {
+   "id": "WEB-TEACH",
+   "start": 168.0,
+   "end": 179.0,
+   "agent": 14,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Web screen S09: Teach a task",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/teach/"
+   ],
+   "screens": [
+    "S09-teach"
+   ]
+  },
+  {
+   "id": "FL-SKILLS",
+   "start": 168.0,
+   "end": 179.0,
+   "agent": 15,
+   "lane": "FL",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Flutter screen S12: Skills",
+   "blockedBy": [
+    "UIF-FL-SHELL",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/features/skills/"
+   ],
+   "screens": [
+    "S12-skills"
+   ]
+  },
+  {
+   "id": "WEB-SKILLS",
+   "start": 168.0,
+   "end": 179.0,
+   "agent": 16,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Web screen S12: Skills",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/skills/"
+   ],
+   "screens": [
+    "S12-skills"
+   ]
+  },
+  {
+   "id": "FL-PLUGINS",
+   "start": 168.0,
+   "end": 179.0,
+   "agent": 17,
+   "lane": "FL",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Flutter screen S13: Plugins and registry",
+   "blockedBy": [
+    "UIF-FL-SHELL",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/features/plugins/"
+   ],
+   "screens": [
+    "S13-plugins"
+   ]
+  },
+  {
+   "id": "WEB-PLUGINS",
+   "start": 168.0,
+   "end": 179.0,
+   "agent": 18,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Web screen S13: Plugins and registry",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/plugins/"
+   ],
+   "screens": [
+    "S13-plugins"
+   ]
+  },
+  {
+   "id": "FL-COMPANIONS",
+   "start": 173.0,
+   "end": 184.0,
+   "agent": 1,
+   "lane": "FL",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Flutter screen S15: Companions",
+   "blockedBy": [
+    "UIF-FL-SHELL",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/features/companions/"
+   ],
+   "screens": [
+    "S15-companions"
+   ]
+  },
+  {
+   "id": "WEB-COMPANIONS",
+   "start": 173.0,
+   "end": 184.0,
+   "agent": 2,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Web screen S15: Companions",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/companions/"
+   ],
+   "screens": [
+    "S15-companions"
+   ]
+  },
+  {
+   "id": "FL-MODELS",
+   "start": 173.0,
+   "end": 184.0,
+   "agent": 3,
+   "lane": "FL",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Flutter screen S17: Models and inference",
+   "blockedBy": [
+    "UIF-FL-SHELL",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/features/models/"
+   ],
+   "screens": [
+    "S17-models"
+   ]
+  },
+  {
+   "id": "WEB-MODELS",
+   "start": 173.0,
+   "end": 184.0,
+   "agent": 4,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Web screen S17: Models and inference",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/models/"
+   ],
+   "screens": [
+    "S17-models"
+   ]
+  },
+  {
+   "id": "FL-CHANNELS",
+   "start": 173.0,
+   "end": 184.0,
+   "agent": 5,
+   "lane": "FL",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Flutter screen S19: Channel",
+   "blockedBy": [
+    "UIF-FL-SHELL",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/features/channels/"
+   ],
+   "screens": [
+    "S19-channels"
+   ]
+  },
+  {
+   "id": "WEB-CHANNELS",
+   "start": 173.0,
+   "end": 184.0,
+   "agent": 6,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Web screen S19: Channel",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/channels/"
+   ],
+   "screens": [
+    "S19-channels"
+   ]
+  },
+  {
+   "id": "WEB-BILLING",
+   "start": 173.0,
+   "end": 184.0,
+   "agent": 7,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Web screen S23: Billing and usage",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/billing/"
+   ],
+   "screens": [
+    "S23-billing"
+   ]
+  },
+  {
+   "id": "WEB-SSO-PROVIDERS",
+   "start": 173.0,
+   "end": 184.0,
+   "agent": 8,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Web screen S26: SSO providers",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/sso-providers/"
+   ],
+   "screens": [
+    "S26-sso-providers"
+   ]
+  },
+  {
+   "id": "WEB-POLICIES",
+   "start": 173.0,
+   "end": 184.0,
+   "agent": 9,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Web screen S27: Approval policies",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/policies/"
+   ],
+   "screens": [
+    "S27-policies"
+   ]
+  },
+  {
+   "id": "WEB-PUBLISHER",
+   "start": 173.0,
+   "end": 184.0,
+   "agent": 10,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Web screen S28: Publisher console",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/publisher/"
+   ],
+   "screens": [
+    "S28-publisher"
+   ]
+  },
+  {
+   "id": "WEB-OPERATOR",
+   "start": 173.0,
+   "end": 184.0,
+   "agent": 11,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Web screen S29: Operator console",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/operator/"
+   ],
+   "screens": [
+    "S29-operator"
+   ]
+  },
+  {
+   "id": "PKG-NATIVE",
+   "start": 173.0,
+   "end": 184.0,
+   "agent": 12,
+   "lane": "PKG",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Desktop native integrations: tray, hotkey, notifications, deep links",
+   "blockedBy": [
+    "UIF-FL-SHELL",
+    "UIF-FL-CHAT",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/platform/native/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "MOB-PUSH",
+   "start": 179.0,
+   "end": 190.0,
+   "agent": 13,
+   "lane": "PKG",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Mobile push for approvals, questions and finished runs",
+   "blockedBy": [
+    "UIF-FL-SHELL",
+    "CON-PORTS-MISC",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/platform/push/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "EXT-SEND",
+   "start": 179.0,
+   "end": 190.0,
+   "agent": 14,
+   "lane": "EXT",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Send to HUGO and the side panel chat",
+   "blockedBy": [
+    "EXT-SHELL",
+    "UIF-WEB-UI",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/extension/src/send/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "EXT-EXTRAS",
+   "start": 179.0,
+   "end": 190.0,
+   "agent": 15,
+   "lane": "EXT",
+   "phase": "ui",
+   "release": "R4",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Extension teach, OAuth sign-in helper and page rules",
+   "blockedBy": [
+    "EXT-SHELL",
+    "TCH-COMPILE",
+    "MCP-OAUTH",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/extension/src/extras/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "VER-PW-JOURNEYS",
+   "start": 179.0,
+   "end": 190.0,
+   "agent": 16,
+   "lane": "VER",
+   "phase": "verify",
+   "release": "R5",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Playwright: every persona, every web screen, every clickable",
+   "blockedBy": [
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "tests/playwright/suite/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "VER-FL-INTEG",
+   "start": 179.0,
+   "end": 190.0,
+   "agent": 17,
+   "lane": "VER",
+   "phase": "verify",
+   "release": "R5",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Flutter integration suite on desktop and a mobile emulator",
+   "blockedBy": [
+    "CON-TESTPLAN",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "tests/flutter/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "VER-INJECTION",
+   "start": 179.0,
+   "end": 190.0,
+   "agent": 18,
+   "lane": "VER",
+   "phase": "verify",
+   "release": "R5",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Prompt-injection suite across pages, MCP results and email",
+   "blockedBy": [
+    "CON-TESTPLAN",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "tests/security/injection/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "RUN-PARITY",
+   "start": 184.0,
+   "end": 191.0,
+   "agent": 5,
+   "lane": "RUN",
+   "phase": "verify",
+   "release": "R1",
+   "size": "M",
+   "critical": false,
+   "slack": 9,
+   "level": 18,
+   "summary": "Parity suite: hugod local API equals the cloud API",
+   "blockedBy": [
+    "RUN-LOCALAPI",
+    "TUN-FORWARD",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "tests/parity/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "FL-LOGIN",
+   "start": 184.0,
+   "end": 191.0,
+   "agent": 6,
+   "lane": "FL",
+   "phase": "ui",
+   "release": "R4",
+   "size": "M",
+   "critical": false,
+   "slack": 9,
+   "level": 18,
+   "summary": "Flutter screen S01: Sign in",
+   "blockedBy": [
+    "UIF-FL-SHELL",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/features/login/"
+   ],
+   "screens": [
+    "S01-login"
+   ]
+  },
+  {
+   "id": "WEB-LOGIN",
+   "start": 184.0,
+   "end": 191.0,
+   "agent": 7,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "M",
+   "critical": false,
+   "slack": 9,
+   "level": 18,
+   "summary": "Web screen S01: Sign in",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/login/"
+   ],
+   "screens": [
+    "S01-login"
+   ]
+  },
+  {
+   "id": "FL-APPROVAL-CARDS",
+   "start": 184.0,
+   "end": 191.0,
+   "agent": 8,
+   "lane": "FL",
+   "phase": "ui",
+   "release": "R4",
+   "size": "M",
+   "critical": false,
+   "slack": 9,
+   "level": 18,
+   "summary": "Flutter screen S04: Approval and question cards",
+   "blockedBy": [
+    "UIF-FL-SHELL",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/features/approval_cards/"
+   ],
+   "screens": [
+    "S04-approval-cards"
+   ]
+  },
+  {
+   "id": "WEB-APPROVAL-CARDS",
+   "start": 184.0,
+   "end": 191.0,
+   "agent": 9,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "M",
+   "critical": false,
+   "slack": 9,
+   "level": 18,
+   "summary": "Web screen S04: Approval and question cards",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/approval-cards/"
+   ],
+   "screens": [
+    "S04-approval-cards"
+   ]
+  },
+  {
+   "id": "WEB-CREATE-BOT",
+   "start": 184.0,
+   "end": 191.0,
+   "agent": 10,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "M",
+   "critical": false,
+   "slack": 9,
+   "level": 18,
+   "summary": "Web screen S06: Create a bot",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/create-bot/"
+   ],
+   "screens": [
+    "S06-create-bot"
+   ]
+  },
+  {
+   "id": "FL-APPROVALS-INBOX",
+   "start": 184.0,
+   "end": 191.0,
+   "agent": 11,
+   "lane": "FL",
+   "phase": "ui",
+   "release": "R4",
+   "size": "M",
+   "critical": false,
+   "slack": 9,
+   "level": 18,
+   "summary": "Flutter screen S10: Approvals inbox",
+   "blockedBy": [
+    "UIF-FL-SHELL",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/features/approvals_inbox/"
+   ],
+   "screens": [
+    "S10-approvals-inbox"
+   ]
+  },
+  {
+   "id": "WEB-APPROVALS-INBOX",
+   "start": 184.0,
+   "end": 191.0,
+   "agent": 12,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "M",
+   "critical": false,
+   "slack": 9,
+   "level": 18,
+   "summary": "Web screen S10: Approvals inbox",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/approvals-inbox/"
+   ],
+   "screens": [
+    "S10-approvals-inbox"
+   ]
+  },
+  {
+   "id": "VER-E2E-FAILOVER",
+   "start": 184.0,
+   "end": 195.0,
+   "agent": 1,
+   "lane": "VER",
+   "phase": "verify",
+   "release": "R5",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Failover drill: kill the host, companion takes over once",
+   "blockedBy": [
+    "CON-TESTPLAN",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "tests/e2e/failover/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "VER-LOAD",
+   "start": 184.0,
+   "end": 195.0,
+   "agent": 2,
+   "lane": "VER",
+   "phase": "verify",
+   "release": "R5",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Load and limits: tunnel sessions, event stream, inference proxy",
+   "blockedBy": [
+    "CON-TESTPLAN",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "tests/load/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "VER-DEPLOY-DRILLS",
+   "start": 184.0,
+   "end": 195.0,
+   "agent": 3,
+   "lane": "VER",
+   "phase": "verify",
+   "release": "R5",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Deploy drills: install from scratch, version drift, rollback",
+   "blockedBy": [
+    "CON-TESTPLAN",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "tests/drills/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "VER-DOCS",
+   "start": 184.0,
+   "end": 195.0,
+   "agent": 4,
+   "lane": "VER",
+   "phase": "verify",
+   "release": "R5",
+   "size": "L",
+   "critical": false,
+   "slack": 5,
+   "level": 18,
+   "summary": "Technical docs, user docs, runbooks and ADRs",
+   "blockedBy": [
+    "CON-TESTPLAN",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "tests/docs/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "FL-DEVICES",
+   "start": 190.0,
+   "end": 197.0,
+   "agent": 13,
+   "lane": "FL",
+   "phase": "ui",
+   "release": "R4",
+   "size": "M",
+   "critical": false,
+   "slack": 9,
+   "level": 18,
+   "summary": "Flutter screen S16: Devices",
+   "blockedBy": [
+    "UIF-FL-SHELL",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/features/devices/"
+   ],
+   "screens": [
+    "S16-devices"
+   ]
+  },
+  {
+   "id": "WEB-DEVICES",
+   "start": 190.0,
+   "end": 197.0,
+   "agent": 14,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "M",
+   "critical": false,
+   "slack": 9,
+   "level": 18,
+   "summary": "Web screen S16: Devices",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/devices/"
+   ],
+   "screens": [
+    "S16-devices"
+   ]
+  },
+  {
+   "id": "FL-MEMORY",
+   "start": 190.0,
+   "end": 197.0,
+   "agent": 15,
+   "lane": "FL",
+   "phase": "ui",
+   "release": "R4",
+   "size": "M",
+   "critical": false,
+   "slack": 9,
+   "level": 18,
+   "summary": "Flutter screen S18: Memory",
+   "blockedBy": [
+    "UIF-FL-SHELL",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/features/memory/"
+   ],
+   "screens": [
+    "S18-memory"
+   ]
+  },
+  {
+   "id": "WEB-MEMORY",
+   "start": 190.0,
+   "end": 197.0,
+   "agent": 16,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "M",
+   "critical": false,
+   "slack": 9,
+   "level": 18,
+   "summary": "Web screen S18: Memory",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/memory/"
+   ],
+   "screens": [
+    "S18-memory"
+   ]
+  },
+  {
+   "id": "FL-AUDIT",
+   "start": 190.0,
+   "end": 197.0,
+   "agent": 17,
+   "lane": "FL",
+   "phase": "ui",
+   "release": "R4",
+   "size": "M",
+   "critical": false,
+   "slack": 9,
+   "level": 18,
+   "summary": "Flutter screen S20: Activity and audit",
+   "blockedBy": [
+    "UIF-FL-SHELL",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/features/audit/"
+   ],
+   "screens": [
+    "S20-audit"
+   ]
+  },
+  {
+   "id": "WEB-AUDIT",
+   "start": 190.0,
+   "end": 197.0,
+   "agent": 18,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "M",
+   "critical": false,
+   "slack": 9,
+   "level": 18,
+   "summary": "Web screen S20: Activity and audit",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/audit/"
+   ],
+   "screens": [
+    "S20-audit"
+   ]
+  },
+  {
+   "id": "FL-HEALTH",
+   "start": 191.0,
+   "end": 198.0,
+   "agent": 5,
+   "lane": "FL",
+   "phase": "ui",
+   "release": "R4",
+   "size": "M",
+   "critical": false,
+   "slack": 9,
+   "level": 18,
+   "summary": "Flutter screen S21: System Health & Build Versions",
+   "blockedBy": [
+    "UIF-FL-SHELL",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/features/health/"
+   ],
+   "screens": [
+    "S21-health"
+   ]
+  },
+  {
+   "id": "WEB-HEALTH",
+   "start": 191.0,
+   "end": 198.0,
+   "agent": 6,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "M",
+   "critical": false,
+   "slack": 9,
+   "level": 18,
+   "summary": "Web screen S21: System Health & Build Versions",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/health/"
+   ],
+   "screens": [
+    "S21-health"
+   ]
+  },
+  {
+   "id": "FL-ACCOUNT-SETTINGS",
+   "start": 191.0,
+   "end": 198.0,
+   "agent": 7,
+   "lane": "FL",
+   "phase": "ui",
+   "release": "R4",
+   "size": "M",
+   "critical": false,
+   "slack": 9,
+   "level": 18,
+   "summary": "Flutter screen S22: Account and settings",
+   "blockedBy": [
+    "UIF-FL-SHELL",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/features/account_settings/"
+   ],
+   "screens": [
+    "S22-account-settings"
+   ]
+  },
+  {
+   "id": "WEB-ACCOUNT-SETTINGS",
+   "start": 191.0,
+   "end": 198.0,
+   "agent": 8,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "M",
+   "critical": false,
+   "slack": 9,
+   "level": 18,
+   "summary": "Web screen S22: Account and settings",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/account-settings/"
+   ],
+   "screens": [
+    "S22-account-settings"
+   ]
+  },
+  {
+   "id": "WEB-PLAN-LIMITS",
+   "start": 191.0,
+   "end": 198.0,
+   "agent": 9,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "M",
+   "critical": false,
+   "slack": 9,
+   "level": 18,
+   "summary": "Web screen S24: Plan and limits",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/plan-limits/"
+   ],
+   "screens": [
+    "S24-plan-limits"
+   ]
+  },
+  {
+   "id": "WEB-ORG-MEMBERS",
+   "start": 191.0,
+   "end": 198.0,
+   "agent": 10,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "M",
+   "critical": false,
+   "slack": 9,
+   "level": 18,
+   "summary": "Web screen S25: Members and roles",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/org-members/"
+   ],
+   "screens": [
+    "S25-org-members"
+   ]
+  },
+  {
+   "id": "VER-ISOLATION",
+   "start": 191.0,
+   "end": 198.0,
+   "agent": 11,
+   "lane": "VER",
+   "phase": "verify",
+   "release": "R5",
+   "size": "M",
+   "critical": false,
+   "slack": 9,
+   "level": 18,
+   "summary": "Tenant isolation and IDOR suite over every operation",
+   "blockedBy": [
+    "CON-TESTPLAN",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "tests/security/isolation/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "VER-A11Y-VISUAL",
+   "start": 191.0,
+   "end": 198.0,
+   "agent": 12,
+   "lane": "VER",
+   "phase": "verify",
+   "release": "R5",
+   "size": "M",
+   "critical": false,
+   "slack": 9,
+   "level": 18,
+   "summary": "Accessibility and visual baselines for every screen",
+   "blockedBy": [
+    "CON-TESTPLAN",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "tests/visual/"
+   ],
+   "screens": []
+  },
+  {
+   "id": "FL-DEVICE-LINK",
+   "start": 195.0,
+   "end": 199.0,
+   "agent": 1,
+   "lane": "FL",
+   "phase": "ui",
+   "release": "R4",
+   "size": "S",
+   "critical": false,
+   "slack": 12,
+   "level": 18,
+   "summary": "Flutter screen S30: Link a device",
+   "blockedBy": [
+    "UIF-FL-SHELL",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/hugo_app/lib/features/device_link/"
+   ],
+   "screens": [
+    "S30-device-link"
+   ]
+  },
+  {
+   "id": "WEB-DEVICE-LINK",
+   "start": 195.0,
+   "end": 199.0,
+   "agent": 2,
+   "lane": "WEB",
+   "phase": "ui",
+   "release": "R4",
+   "size": "S",
+   "critical": false,
+   "slack": 12,
+   "level": 18,
+   "summary": "Web screen S30: Link a device",
+   "blockedBy": [
+    "UIF-WEB-SHELL",
+    "CON-VERIFY-HARNESS",
+    "G-API"
+   ],
+   "unblocks": [
+    "G-VERIFY"
+   ],
+   "locks": [
+    "apps/web/src/routes/device-link/"
+   ],
+   "screens": [
+    "S30-device-link"
+   ]
+  },
+  {
+   "id": "G-VERIFY",
+   "start": 199.0,
+   "end": 206.0,
+   "agent": 1,
+   "lane": "VER",
+   "phase": "verify",
+   "release": "R5",
+   "size": "M",
+   "critical": true,
+   "slack": 0,
+   "level": 19,
+   "summary": "Gate G-VERIFY: functional delivery green on local and cloud",
+   "blockedBy": [
+    "RUN-PARITY",
+    "FL-LOGIN",
+    "WEB-LOGIN",
+    "FL-ROSTER",
+    "WEB-ROSTER",
+    "FL-CHAT",
+    "WEB-CHAT",
+    "FL-APPROVAL-CARDS",
+    "WEB-APPROVAL-CARDS",
+    "FL-BOT-PANEL",
+    "WEB-BOT-PANEL",
+    "FL-CREATE-BOT",
+    "WEB-CREATE-BOT",
+    "FL-LIVE-COMPUTER",
+    "WEB-LIVE-COMPUTER",
+    "FL-TERMINAL-FILES",
+    "WEB-TERMINAL-FILES",
+    "FL-TEACH",
+    "WEB-TEACH",
+    "FL-APPROVALS-INBOX",
+    "WEB-APPROVALS-INBOX",
+    "FL-ROUTINES",
+    "WEB-ROUTINES",
+    "FL-SKILLS",
+    "WEB-SKILLS",
+    "FL-PLUGINS",
+    "WEB-PLUGINS",
+    "FL-MCP-SERVERS",
+    "WEB-MCP-SERVERS",
+    "FL-COMPANIONS",
+    "WEB-COMPANIONS",
+    "FL-DEVICES",
+    "WEB-DEVICES",
+    "FL-MODELS",
+    "WEB-MODELS",
+    "FL-MEMORY",
+    "WEB-MEMORY",
+    "FL-CHANNELS",
+    "WEB-CHANNELS",
+    "FL-AUDIT",
+    "WEB-AUDIT",
+    "FL-HEALTH",
+    "WEB-HEALTH",
+    "FL-ACCOUNT-SETTINGS",
+    "WEB-ACCOUNT-SETTINGS",
+    "WEB-BILLING",
+    "WEB-PLAN-LIMITS",
+    "WEB-ORG-MEMBERS",
+    "WEB-SSO-PROVIDERS",
+    "WEB-POLICIES",
+    "WEB-PUBLISHER",
+    "WEB-OPERATOR",
+    "FL-DEVICE-LINK",
+    "WEB-DEVICE-LINK",
+    "PKG-NATIVE",
+    "MOB-PUSH",
+    "MOB-NATIVE",
+    "EXT-SEND",
+    "EXT-TAB",
+    "EXT-EXTRAS",
+    "VER-PW-JOURNEYS",
+    "VER-FL-INTEG",
+    "VER-ISOLATION",
+    "VER-INJECTION",
+    "VER-E2E-CORE",
+    "VER-E2E-FAILOVER",
+    "VER-LOAD",
+    "VER-DEPLOY-DRILLS",
+    "VER-A11Y-VISUAL",
+    "VER-DOCS",
+    "G-API"
+   ],
+   "unblocks": [],
+   "locks": [
+    "scripts/gates/gverify/"
+   ],
+   "screens": []
+  }
+ ],
+ "steps": [
+  {
+   "t": 0.0,
+   "merges": [],
+   "starts": [
+    "INF-REPO"
+   ],
+   "queued": [],
+   "running": 1,
+   "free": 17
+  },
+  {
+   "t": 7.0,
+   "merges": [
+    "INF-REPO"
+   ],
+   "starts": [
+    "CON-PORTS-CORE",
+    "INF-VERSION",
+    "INF-COMPOSE-CORE",
+    "INF-GCP-BOOTSTRAP",
+    "CON-CODEGEN",
+    "INF-CI-LOCAL",
+    "CON-PORTS-COMPUTER",
+    "CON-PORTS-ENGINE",
+    "CON-PORTS-MISC",
+    "CON-PORTS-MCP"
+   ],
+   "queued": [],
+   "running": 10,
+   "free": 8
+  },
+  {
+   "t": 14.0,
+   "merges": [
+    "CON-PORTS-ENGINE",
+    "CON-PORTS-MCP",
+    "CON-PORTS-MISC",
+    "INF-GCP-BOOTSTRAP",
+    "INF-VERSION"
+   ],
+   "starts": [
+    "INF-BUILDINFO-GO",
+    "INF-TF-FOUNDATION",
+    "INF-WEB-WORKSPACE",
+    "INF-FLUTTER-WORKSPACE"
+   ],
+   "queued": [],
+   "running": 9,
+   "free": 9
+  },
+  {
+   "t": 18.0,
+   "merges": [
+    "CON-CODEGEN",
+    "CON-PORTS-COMPUTER",
+    "CON-PORTS-CORE",
+    "INF-CI-LOCAL",
+    "INF-COMPOSE-CORE"
+   ],
+   "starts": [
+    "INF-SECRETS",
+    "INF-CI-CLOUD",
+    "CON-EVENTS",
+    "CON-SPEC-SYNC"
+   ],
+   "queued": [],
+   "running": 8,
+   "free": 10
+  },
+  {
+   "t": 21.0,
+   "merges": [
+    "INF-BUILDINFO-GO",
+    "INF-FLUTTER-WORKSPACE",
+    "INF-WEB-WORKSPACE"
+   ],
+   "starts": [
+    "INF-MAKE-BUILD",
+    "INF-MIGRATE",
+    "INF-FAKES-LLM",
+    "INF-HEALTHSHIM",
+    "INF-TELEMETRY-GO",
+    "CON-HTTPX",
+    "INF-TOKENS"
+   ],
+   "queued": [],
+   "running": 12,
+   "free": 6
+  },
+  {
+   "t": 25.0,
+   "merges": [
+    "CON-EVENTS",
+    "CON-SPEC-SYNC",
+    "INF-SECRETS",
+    "INF-TF-FOUNDATION"
+   ],
+   "starts": [
+    "INF-TF-GKE",
+    "INF-TF-DATA"
+   ],
+   "queued": [],
+   "running": 10,
+   "free": 8
+  },
+  {
+   "t": 28.0,
+   "merges": [
+    "CON-HTTPX",
+    "INF-FAKES-LLM",
+    "INF-HEALTHSHIM",
+    "INF-MAKE-BUILD",
+    "INF-MIGRATE",
+    "INF-TELEMETRY-GO",
+    "INF-TOKENS"
+   ],
+   "starts": [
+    "INF-IMAGES",
+    "INF-COMPOSE-BIFROST",
+    "INF-COMPOSE-OTEL",
+    "INF-FAKES-IDP",
+    "INF-CLOUD-SKELETON",
+    "INF-FAKES-PROVIDERS",
+    "INF-HUGOD-SKELETON",
+    "CON-OPENAPI-SYNC",
+    "CON-SEED-FW",
+    "INF-FAKES-MCP",
+    "INF-READY"
+   ],
+   "queued": [],
+   "running": 14,
+   "free": 4
+  },
+  {
+   "t": 29.0,
+   "merges": [
+    "INF-CI-CLOUD"
+   ],
+   "starts": [
+    "INF-CI-SLOW"
+   ],
+   "queued": [],
+   "running": 14,
+   "free": 4
+  },
+  {
+   "t": 32.0,
+   "merges": [
+    "INF-TF-GKE"
+   ],
+   "starts": [
+    "INF-TF-EDGE"
+   ],
+   "queued": [],
+   "running": 14,
+   "free": 4
+  },
+  {
+   "t": 35.0,
+   "merges": [
+    "INF-COMPOSE-BIFROST",
+    "INF-COMPOSE-OTEL",
+    "INF-FAKES-IDP",
+    "INF-FAKES-MCP",
+    "INF-READY"
+   ],
+   "starts": [
+    "CON-VERIFY-HARNESS",
+    "INF-TF-VERTEX",
+    "INF-TF-OTEL"
+   ],
+   "queued": [],
+   "running": 12,
+   "free": 6
+  },
+  {
+   "t": 36.0,
+   "merges": [
+    "INF-CI-SLOW",
+    "INF-TF-DATA"
+   ],
+   "starts": [],
+   "queued": [],
+   "running": 10,
+   "free": 8
+  },
+  {
+   "t": 39.0,
+   "merges": [
+    "CON-OPENAPI-SYNC",
+    "CON-SEED-FW",
+    "INF-CLOUD-SKELETON",
+    "INF-FAKES-PROVIDERS",
+    "INF-HUGOD-SKELETON",
+    "INF-IMAGES"
+   ],
+   "starts": [
+    "INF-HELM",
+    "INF-FLEET",
+    "INF-RELEASE"
+   ],
+   "queued": [],
+   "running": 7,
+   "free": 11
+  },
+  {
+   "t": 42.0,
+   "merges": [
+    "INF-TF-OTEL"
+   ],
+   "starts": [],
+   "queued": [],
+   "running": 6,
+   "free": 12
+  },
+  {
+   "t": 43.0,
+   "merges": [
+    "INF-TF-EDGE"
+   ],
+   "starts": [],
+   "queued": [],
+   "running": 5,
+   "free": 13
+  },
+  {
+   "t": 46.0,
+   "merges": [
+    "CON-VERIFY-HARNESS",
+    "INF-RELEASE",
+    "INF-TF-VERTEX"
+   ],
+   "starts": [
+    "CON-TESTPLAN"
+   ],
+   "queued": [],
+   "running": 3,
+   "free": 15
+  },
+  {
+   "t": 50.0,
+   "merges": [
+    "INF-FLEET",
+    "INF-HELM"
+   ],
+   "starts": [
+    "INF-DEPLOY"
+   ],
+   "queued": [],
+   "running": 2,
+   "free": 16
+  },
+  {
+   "t": 53.0,
+   "merges": [
+    "CON-TESTPLAN"
+   ],
+   "starts": [],
+   "queued": [],
+   "running": 1,
+   "free": 17
+  },
+  {
+   "t": 61.0,
+   "merges": [
+    "INF-DEPLOY"
+   ],
+   "starts": [
+    "G0-GATE"
+   ],
+   "queued": [],
+   "running": 1,
+   "free": 17
+  },
+  {
+   "t": 68.0,
+   "merges": [
+    "G0-GATE"
+   ],
+   "starts": [
+    "RUN-CONTEXT",
+    "BOX-IMAGE",
+    "RUN-EVENTS",
+    "ENG-CATALOG",
+    "DB-CORE",
+    "DB-COMPUTERS",
+    "UIF-TOKENS",
+    "POL-KINDS",
+    "POL-CEL",
+    "DB-MCP-SKILLS",
+    "DB-DEVICES",
+    "DB-BOTS",
+    "UIF-FL-DATA",
+    "DB-BILLING",
+    "DB-ROUTINES",
+    "DB-APPROVALS",
+    "RUN-CLI",
+    "ENG-ACP"
+   ],
+   "queued": [
+    "ENG-ANTHROPIC",
+    "ENG-OPENAI",
+    "ENG-GOOGLE",
+    "ENG-COMPAT",
+    "ENG-HUGOINF",
+    "OBS-DASH"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 75.0,
+   "merges": [
+    "DB-APPROVALS",
+    "DB-BILLING",
+    "DB-COMPUTERS",
+    "DB-ROUTINES",
+    "ENG-CATALOG",
+    "POL-CEL",
+    "POL-KINDS",
+    "RUN-EVENTS",
+    "UIF-TOKENS"
+   ],
+   "starts": [
+    "POL-ENGINE",
+    "UIF-FL-UI",
+    "PROV-LIFECYCLE",
+    "RTN-FIRE",
+    "INFER-BIFROST",
+    "UIF-WEB-UI",
+    "ENG-ANTHROPIC",
+    "ENG-OPENAI",
+    "ENG-GOOGLE"
+   ],
+   "queued": [
+    "ENG-COMPAT",
+    "ENG-HUGOINF",
+    "OBS-DASH"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 79.0,
+   "merges": [
+    "BOX-IMAGE",
+    "DB-CORE",
+    "DB-DEVICES",
+    "DB-MCP-SKILLS",
+    "ENG-ACP",
+    "RUN-CLI",
+    "RUN-CONTEXT"
+   ],
+   "starts": [
+    "RUN-LOOP",
+    "BOX-TRANSPORT",
+    "AUTH-CASBIN-MODEL",
+    "AUTH-SSOKIT-DEP",
+    "HA-LEASE",
+    "ENG-COMPAT",
+    "ENG-HUGOINF"
+   ],
+   "queued": [
+    "RUN-SERVICE",
+    "OBS-DASH",
+    "MCP-SERVE"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 82.0,
+   "merges": [
+    "ENG-ANTHROPIC",
+    "ENG-GOOGLE",
+    "ENG-OPENAI",
+    "RTN-FIRE"
+   ],
+   "starts": [
+    "RUN-SERVICE",
+    "OBS-DASH",
+    "MCP-SERVE"
+   ],
+   "queued": [],
+   "running": 17,
+   "free": 1
+  },
+  {
+   "t": 84.0,
+   "merges": [
+    "DB-BOTS",
+    "UIF-FL-DATA"
+   ],
+   "starts": [
+    "UIF-SIDECAR"
+   ],
+   "queued": [],
+   "running": 16,
+   "free": 2
+  },
+  {
+   "t": 86.0,
+   "merges": [
+    "AUTH-CASBIN-MODEL",
+    "AUTH-SSOKIT-DEP",
+    "BOX-TRANSPORT",
+    "ENG-COMPAT",
+    "ENG-HUGOINF",
+    "INFER-BIFROST",
+    "POL-ENGINE",
+    "PROV-LIFECYCLE",
+    "UIF-WEB-UI"
+   ],
+   "starts": [
+    "AUTH-ENFORCER",
+    "BOX-CHROME",
+    "AUTH-DIRECTORY",
+    "AUTH-PROVIDER-STORE",
+    "POL-TAINT",
+    "UIF-WEB-SHELL",
+    "BOX-SCREEN",
+    "RTN-SCHED-CLOUD",
+    "PROV-FLY",
+    "PROV-E2B",
+    "AUTH-MATRIX-TEST"
+   ],
+   "queued": [
+    "AUTH-XAUTHZ-LINT",
+    "POL-AUTOREVIEW",
+    "POL-AUDIT",
+    "BOX-EXEC",
+    "BOX-FILES",
+    "BOX-PTY",
+    "PROV-DOCKER"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 89.0,
+   "merges": [
+    "MCP-SERVE",
+    "OBS-DASH",
+    "RUN-SERVICE"
+   ],
+   "starts": [
+    "AUTH-XAUTHZ-LINT",
+    "POL-AUTOREVIEW",
+    "POL-AUDIT"
+   ],
+   "queued": [
+    "BOX-EXEC",
+    "BOX-FILES",
+    "BOX-PTY",
+    "PROV-DOCKER"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 90.0,
+   "merges": [
+    "HA-LEASE"
+   ],
+   "starts": [
+    "BOX-EXEC"
+   ],
+   "queued": [
+    "BOX-FILES",
+    "BOX-PTY",
+    "PROV-DOCKER"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 91.0,
+   "merges": [
+    "UIF-FL-UI"
+   ],
+   "starts": [
+    "UIF-FL-CHAT"
+   ],
+   "queued": [
+    "BOX-FILES",
+    "BOX-PTY",
+    "PROV-DOCKER"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 93.0,
+   "merges": [
+    "AUTH-MATRIX-TEST",
+    "AUTH-PROVIDER-STORE",
+    "POL-TAINT"
+   ],
+   "starts": [
+    "BOX-FILES",
+    "BOX-PTY",
+    "PROV-DOCKER"
+   ],
+   "queued": [],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 95.0,
+   "merges": [
+    "RUN-LOOP",
+    "UIF-SIDECAR"
+   ],
+   "starts": [
+    "RUN-PARK",
+    "MCP-REGISTRY"
+   ],
+   "queued": [
+    "SKL-LOADER",
+    "MEM-STORE",
+    "RTN-RUN",
+    "ROS-CHANNELS",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 96.0,
+   "merges": [
+    "AUTH-XAUTHZ-LINT",
+    "POL-AUDIT",
+    "POL-AUTOREVIEW"
+   ],
+   "starts": [
+    "SKL-LOADER",
+    "MEM-STORE",
+    "RTN-RUN"
+   ],
+   "queued": [
+    "ROS-CHANNELS",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 97.0,
+   "merges": [
+    "AUTH-DIRECTORY",
+    "AUTH-ENFORCER",
+    "BOX-CHROME",
+    "BOX-EXEC",
+    "BOX-SCREEN",
+    "PROV-E2B",
+    "PROV-FLY",
+    "RTN-SCHED-CLOUD",
+    "UIF-WEB-SHELL"
+   ],
+   "starts": [
+    "BRW-SESSION",
+    "AUTH-DEVICE-CRED",
+    "AUTH-START-CB",
+    "AUTH-GRANT-SYNC",
+    "AUTH-APIKEYS",
+    "API-ENTITLEMENTS",
+    "SYNC-BLOBS",
+    "API-BOTS",
+    "API-MCP"
+   ],
+   "queued": [
+    "ROS-CHANNELS",
+    "API-ACCOUNTS",
+    "API-CONVERSATIONS",
+    "API-APPROVALS",
+    "API-CHANNELS",
+    "API-ROUTINES",
+    "API-SKILLS",
+    "API-PLUGINS",
+    "API-MEMORY",
+    "API-POLICIES",
+    "API-COMPUTER-CTRL",
+    "AUTH-PROVIDER-API",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 100.0,
+   "merges": [
+    "BOX-FILES",
+    "BOX-PTY",
+    "PROV-DOCKER"
+   ],
+   "starts": [
+    "ROS-CHANNELS",
+    "API-ACCOUNTS",
+    "API-CONVERSATIONS"
+   ],
+   "queued": [
+    "API-APPROVALS",
+    "API-CHANNELS",
+    "API-ROUTINES",
+    "API-SKILLS",
+    "API-PLUGINS",
+    "API-MEMORY",
+    "API-POLICIES",
+    "API-COMPUTER-CTRL",
+    "AUTH-PROVIDER-API",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 102.0,
+   "merges": [
+    "RUN-PARK"
+   ],
+   "starts": [
+    "POL-CARDS"
+   ],
+   "queued": [
+    "RUN-LOCALAPI",
+    "RUN-ASK",
+    "ROS-DELEGATE",
+    "API-APPROVALS",
+    "API-CHANNELS",
+    "API-ROUTINES",
+    "API-SKILLS",
+    "API-PLUGINS",
+    "API-MEMORY",
+    "API-POLICIES",
+    "API-COMPUTER-CTRL",
+    "AUTH-PROVIDER-API",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 103.0,
+   "merges": [
+    "SKL-LOADER"
+   ],
+   "starts": [
+    "PLG-BUNDLE"
+   ],
+   "queued": [
+    "RUN-LOCALAPI",
+    "RUN-ASK",
+    "ROS-DELEGATE",
+    "API-APPROVALS",
+    "API-CHANNELS",
+    "API-ROUTINES",
+    "API-SKILLS",
+    "API-PLUGINS",
+    "API-MEMORY",
+    "API-POLICIES",
+    "API-COMPUTER-CTRL",
+    "AUTH-PROVIDER-API",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 104.0,
+   "merges": [
+    "AUTH-APIKEYS",
+    "AUTH-GRANT-SYNC",
+    "BRW-SESSION",
+    "SYNC-BLOBS"
+   ],
+   "starts": [
+    "BRW-SNAPSHOT",
+    "TCH-RECORDER",
+    "INFER-PROXY",
+    "RUN-LOCALAPI"
+   ],
+   "queued": [
+    "RUN-ASK",
+    "AUTH-SCIM-USERS",
+    "BRW-LIVE",
+    "RTN-WEBHOOK",
+    "ROS-DELEGATE",
+    "API-APPROVALS",
+    "API-CHANNELS",
+    "API-ROUTINES",
+    "API-SKILLS",
+    "API-PLUGINS",
+    "API-MEMORY",
+    "API-POLICIES",
+    "API-COMPUTER-CTRL",
+    "AUTH-PROVIDER-API",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 106.0,
+   "merges": [
+    "MCP-REGISTRY"
+   ],
+   "starts": [
+    "MCP-HTTP"
+   ],
+   "queued": [
+    "RUN-ASK",
+    "AUTH-SCIM-USERS",
+    "BRW-LIVE",
+    "MCP-POLICY",
+    "RTN-WATCH",
+    "RTN-WEBHOOK",
+    "ROS-DELEGATE",
+    "API-APPROVALS",
+    "API-CHANNELS",
+    "API-ROUTINES",
+    "API-SKILLS",
+    "API-PLUGINS",
+    "API-MEMORY",
+    "API-POLICIES",
+    "API-COMPUTER-CTRL",
+    "AUTH-PROVIDER-API",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "MCP-STDIO",
+    "MCP-PASTE",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 107.0,
+   "merges": [
+    "MEM-STORE",
+    "RTN-RUN",
+    "UIF-FL-CHAT"
+   ],
+   "starts": [
+    "UIF-FL-SHELL",
+    "RUN-ASK",
+    "AUTH-SCIM-USERS"
+   ],
+   "queued": [
+    "BRW-LIVE",
+    "MCP-POLICY",
+    "RTN-WATCH",
+    "RTN-WEBHOOK",
+    "ROS-DELEGATE",
+    "API-APPROVALS",
+    "API-CHANNELS",
+    "API-ROUTINES",
+    "API-SKILLS",
+    "API-PLUGINS",
+    "API-MEMORY",
+    "API-POLICIES",
+    "API-COMPUTER-CTRL",
+    "AUTH-PROVIDER-API",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "MCP-STDIO",
+    "MCP-PASTE",
+    "MEM-UPKEEP",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 108.0,
+   "merges": [
+    "API-ENTITLEMENTS",
+    "AUTH-DEVICE-CRED",
+    "AUTH-START-CB"
+   ],
+   "starts": [
+    "TUN-CLIENT",
+    "TUN-HUB",
+    "SEED-CORE"
+   ],
+   "queued": [
+    "BRW-LIVE",
+    "API-COMPUTERS",
+    "MCP-POLICY",
+    "RTN-WATCH",
+    "RTN-WEBHOOK",
+    "ROS-DELEGATE",
+    "API-APPROVALS",
+    "API-CHANNELS",
+    "API-ROUTINES",
+    "API-SKILLS",
+    "API-PLUGINS",
+    "API-MEMORY",
+    "API-POLICIES",
+    "API-COMPUTER-CTRL",
+    "AUTH-LOGIN-CHOOSER",
+    "AUTH-PROVIDER-API",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "MCP-STDIO",
+    "MCP-PASTE",
+    "MEM-UPKEEP",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 111.0,
+   "merges": [
+    "API-ACCOUNTS",
+    "API-CONVERSATIONS",
+    "ROS-CHANNELS"
+   ],
+   "starts": [
+    "BRW-LIVE",
+    "API-COMPUTERS",
+    "MCP-POLICY"
+   ],
+   "queued": [
+    "RTN-WATCH",
+    "RTN-WEBHOOK",
+    "ROS-DELEGATE",
+    "API-APPROVALS",
+    "API-CHANNELS",
+    "API-ROUTINES",
+    "API-SKILLS",
+    "API-PLUGINS",
+    "API-MEMORY",
+    "API-POLICIES",
+    "API-COMPUTER-CTRL",
+    "AUTH-LOGIN-CHOOSER",
+    "AUTH-PROVIDER-API",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "MCP-STDIO",
+    "MCP-PASTE",
+    "MEM-UPKEEP",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 113.0,
+   "merges": [
+    "API-BOTS",
+    "API-MCP",
+    "MCP-HTTP",
+    "POL-CARDS"
+   ],
+   "starts": [
+    "SKL-STORE",
+    "MCP-OAUTH",
+    "RTN-TOOLS",
+    "RTN-WATCH"
+   ],
+   "queued": [
+    "RTN-WEBHOOK",
+    "ROS-DELEGATE",
+    "API-APPROVALS",
+    "API-CHANNELS",
+    "API-ROUTINES",
+    "API-SKILLS",
+    "API-PLUGINS",
+    "API-MEMORY",
+    "API-POLICIES",
+    "API-COMPUTER-CTRL",
+    "AUTH-LOGIN-CHOOSER",
+    "AUTH-PROVIDER-API",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "MCP-STDIO",
+    "MCP-PASTE",
+    "MEM-UPKEEP",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 114.0,
+   "merges": [
+    "PLG-BUNDLE",
+    "RUN-ASK"
+   ],
+   "starts": [
+    "MCP-EXTRAS",
+    "RTN-WEBHOOK"
+   ],
+   "queued": [
+    "ROS-DELEGATE",
+    "API-APPROVALS",
+    "API-CHANNELS",
+    "API-ROUTINES",
+    "API-SKILLS",
+    "API-PLUGINS",
+    "API-MEMORY",
+    "API-POLICIES",
+    "API-COMPUTER-CTRL",
+    "AUTH-LOGIN-CHOOSER",
+    "AUTH-PROVIDER-API",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "MCP-STDIO",
+    "MCP-PASTE",
+    "MEM-UPKEEP",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 115.0,
+   "merges": [
+    "BRW-SNAPSHOT",
+    "RUN-LOCALAPI",
+    "SEED-CORE",
+    "TCH-RECORDER"
+   ],
+   "starts": [
+    "BRW-ACTIONS",
+    "SEED-BOTS",
+    "TCH-COMPILE",
+    "EXT-SHELL"
+   ],
+   "queued": [
+    "ROS-DELEGATE",
+    "API-APPROVALS",
+    "API-CHANNELS",
+    "API-ROUTINES",
+    "API-SKILLS",
+    "API-PLUGINS",
+    "API-MEMORY",
+    "API-POLICIES",
+    "API-COMPUTER-CTRL",
+    "AUTH-LOGIN-CHOOSER",
+    "AUTH-PROVIDER-API",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "MCP-STDIO",
+    "MCP-PASTE",
+    "MEM-UPKEEP",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 118.0,
+   "merges": [
+    "AUTH-SCIM-USERS",
+    "UIF-FL-SHELL"
+   ],
+   "starts": [
+    "PKG-MACOS",
+    "PKG-WINDOWS"
+   ],
+   "queued": [
+    "PKG-LINUX",
+    "ROS-DELEGATE",
+    "API-APPROVALS",
+    "API-CHANNELS",
+    "API-ROUTINES",
+    "API-SKILLS",
+    "API-PLUGINS",
+    "API-MEMORY",
+    "API-POLICIES",
+    "API-COMPUTER-CTRL",
+    "AUTH-LOGIN-CHOOSER",
+    "AUTH-PROVIDER-API",
+    "AUTH-SCIM-GROUPS",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "MCP-STDIO",
+    "MCP-PASTE",
+    "MEM-UPKEEP",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 119.0,
+   "merges": [
+    "TUN-CLIENT",
+    "TUN-HUB"
+   ],
+   "starts": [
+    "SYNC-INGEST",
+    "HA-COMPANION"
+   ],
+   "queued": [
+    "PKG-LINUX",
+    "TUN-ROUTING",
+    "SYNC-COMMANDS",
+    "SYNC-OUTBOX",
+    "ROS-DELEGATE",
+    "API-APPROVALS",
+    "API-CHANNELS",
+    "API-ROUTINES",
+    "API-SKILLS",
+    "API-PLUGINS",
+    "API-MEMORY",
+    "API-POLICIES",
+    "API-COMPUTER-CTRL",
+    "AUTH-LOGIN-CHOOSER",
+    "AUTH-PROVIDER-API",
+    "AUTH-SCIM-GROUPS",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "MCP-STDIO",
+    "MCP-PASTE",
+    "MEM-UPKEEP",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 120.0,
+   "merges": [
+    "INFER-PROXY",
+    "RTN-TOOLS"
+   ],
+   "starts": [
+    "PKG-LINUX",
+    "TUN-ROUTING"
+   ],
+   "queued": [
+    "SYNC-COMMANDS",
+    "SYNC-OUTBOX",
+    "ROS-CREATE",
+    "ROS-DELEGATE",
+    "INFER-CREDITS",
+    "API-APPROVALS",
+    "API-CHANNELS",
+    "API-ROUTINES",
+    "API-SKILLS",
+    "API-PLUGINS",
+    "API-MEMORY",
+    "API-POLICIES",
+    "API-COMPUTER-CTRL",
+    "AUTH-LOGIN-CHOOSER",
+    "AUTH-PROVIDER-API",
+    "AUTH-SCIM-GROUPS",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "MCP-STDIO",
+    "MCP-PASTE",
+    "MEM-UPKEEP",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 122.0,
+   "merges": [
+    "BRW-LIVE",
+    "MCP-POLICY"
+   ],
+   "starts": [
+    "SYNC-COMMANDS",
+    "SYNC-OUTBOX"
+   ],
+   "queued": [
+    "ROS-CREATE",
+    "ROS-DELEGATE",
+    "INFER-CREDITS",
+    "API-APPROVALS",
+    "API-CHANNELS",
+    "API-ROUTINES",
+    "API-SKILLS",
+    "API-PLUGINS",
+    "API-MEMORY",
+    "API-POLICIES",
+    "API-COMPUTER-CTRL",
+    "AUTH-LOGIN-CHOOSER",
+    "AUTH-PROVIDER-API",
+    "AUTH-SCIM-GROUPS",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "MCP-STDIO",
+    "MCP-PASTE",
+    "MEM-UPKEEP",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 124.0,
+   "merges": [
+    "MCP-OAUTH",
+    "RTN-WATCH",
+    "SKL-STORE"
+   ],
+   "starts": [
+    "PLG-INSTALL",
+    "MCP-GATEWAY",
+    "ROS-CREATE"
+   ],
+   "queued": [
+    "ROS-DELEGATE",
+    "INFER-CREDITS",
+    "API-APPROVALS",
+    "API-CHANNELS",
+    "API-ROUTINES",
+    "API-SKILLS",
+    "API-PLUGINS",
+    "API-MEMORY",
+    "API-POLICIES",
+    "API-COMPUTER-CTRL",
+    "AUTH-LOGIN-CHOOSER",
+    "AUTH-PROVIDER-API",
+    "AUTH-SCIM-GROUPS",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "MCP-STDIO",
+    "MCP-PASTE",
+    "SKL-IMPORT",
+    "MEM-UPKEEP",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 125.0,
+   "merges": [
+    "MCP-EXTRAS",
+    "RTN-WEBHOOK"
+   ],
+   "starts": [
+    "ROS-DELEGATE",
+    "INFER-CREDITS"
+   ],
+   "queued": [
+    "API-APPROVALS",
+    "API-CHANNELS",
+    "API-ROUTINES",
+    "API-SKILLS",
+    "API-PLUGINS",
+    "API-MEMORY",
+    "API-POLICIES",
+    "API-COMPUTER-CTRL",
+    "AUTH-LOGIN-CHOOSER",
+    "AUTH-PROVIDER-API",
+    "AUTH-SCIM-GROUPS",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "MCP-STDIO",
+    "MCP-PASTE",
+    "SKL-IMPORT",
+    "MEM-UPKEEP",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 126.0,
+   "merges": [
+    "BRW-ACTIONS",
+    "EXT-SHELL",
+    "SEED-BOTS",
+    "TCH-COMPILE"
+   ],
+   "starts": [
+    "TCH-REPLAY",
+    "SEED-OPS",
+    "BRW-EXTRACT",
+    "API-APPROVALS"
+   ],
+   "queued": [
+    "API-CHANNELS",
+    "API-ROUTINES",
+    "API-SKILLS",
+    "API-PLUGINS",
+    "API-MEMORY",
+    "API-POLICIES",
+    "API-COMPUTER-CTRL",
+    "BRW-SITEPOLICY",
+    "AUTH-LOGIN-CHOOSER",
+    "AUTH-PROVIDER-API",
+    "AUTH-SCIM-GROUPS",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "BRW-SIGNIN",
+    "MCP-STDIO",
+    "MCP-PASTE",
+    "SKL-IMPORT",
+    "MEM-UPKEEP",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 127.0,
+   "merges": [
+    "API-COMPUTERS",
+    "TUN-ROUTING"
+   ],
+   "starts": [
+    "TUN-FORWARD",
+    "API-CHANNELS"
+   ],
+   "queued": [
+    "API-ROUTINES",
+    "API-SKILLS",
+    "API-PLUGINS",
+    "API-MEMORY",
+    "API-POLICIES",
+    "API-COMPUTER-CTRL",
+    "BRW-SITEPOLICY",
+    "AUTH-LOGIN-CHOOSER",
+    "AUTH-PROVIDER-API",
+    "AUTH-SCIM-GROUPS",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "BRW-SIGNIN",
+    "MCP-STDIO",
+    "MCP-PASTE",
+    "SKL-IMPORT",
+    "MEM-UPKEEP",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 129.0,
+   "merges": [
+    "PKG-MACOS",
+    "PKG-WINDOWS",
+    "SYNC-OUTBOX"
+   ],
+   "starts": [
+    "API-ROUTINES",
+    "API-SKILLS",
+    "API-PLUGINS"
+   ],
+   "queued": [
+    "API-MEMORY",
+    "API-POLICIES",
+    "API-COMPUTER-CTRL",
+    "BRW-SITEPOLICY",
+    "AUTH-LOGIN-CHOOSER",
+    "AUTH-PROVIDER-API",
+    "AUTH-SCIM-GROUPS",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "BRW-SIGNIN",
+    "MCP-STDIO",
+    "MCP-PASTE",
+    "SKL-IMPORT",
+    "RTN-SCHED-LOCAL",
+    "MEM-UPKEEP",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 130.0,
+   "merges": [
+    "HA-COMPANION",
+    "SYNC-INGEST"
+   ],
+   "starts": [
+    "API-EVENTS",
+    "HA-PLACEMENT"
+   ],
+   "queued": [
+    "API-MEMORY",
+    "API-POLICIES",
+    "API-COMPUTER-CTRL",
+    "BRW-SITEPOLICY",
+    "AUTH-LOGIN-CHOOSER",
+    "AUTH-PROVIDER-API",
+    "AUTH-SCIM-GROUPS",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "BRW-SIGNIN",
+    "MCP-STDIO",
+    "MCP-PASTE",
+    "SKL-IMPORT",
+    "RTN-SCHED-LOCAL",
+    "MEM-UPKEEP",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 131.0,
+   "merges": [
+    "PKG-LINUX"
+   ],
+   "starts": [
+    "API-MEMORY"
+   ],
+   "queued": [
+    "API-POLICIES",
+    "API-COMPUTER-CTRL",
+    "PKG-UPDATE",
+    "BRW-SITEPOLICY",
+    "AUTH-LOGIN-CHOOSER",
+    "AUTH-PROVIDER-API",
+    "AUTH-SCIM-GROUPS",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "BRW-SIGNIN",
+    "MCP-STDIO",
+    "MCP-PASTE",
+    "SKL-IMPORT",
+    "RTN-SCHED-LOCAL",
+    "MEM-UPKEEP",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 133.0,
+   "merges": [
+    "SYNC-COMMANDS"
+   ],
+   "starts": [
+    "API-POLICIES"
+   ],
+   "queued": [
+    "API-COMPUTER-CTRL",
+    "PKG-UPDATE",
+    "BRW-SITEPOLICY",
+    "AUTH-LOGIN-CHOOSER",
+    "AUTH-PROVIDER-API",
+    "AUTH-SCIM-GROUPS",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "SYNC-CONFLICT",
+    "BRW-SIGNIN",
+    "MCP-STDIO",
+    "MCP-PASTE",
+    "SKL-IMPORT",
+    "RTN-SCHED-LOCAL",
+    "MEM-UPKEEP",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 134.0,
+   "merges": [
+    "TUN-FORWARD"
+   ],
+   "starts": [
+    "API-COMPUTER-CTRL"
+   ],
+   "queued": [
+    "PKG-UPDATE",
+    "BRW-SITEPOLICY",
+    "AUTH-LOGIN-CHOOSER",
+    "AUTH-PROVIDER-API",
+    "AUTH-SCIM-GROUPS",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "SYNC-CONFLICT",
+    "API-OFFLINE",
+    "BRW-SIGNIN",
+    "MCP-STDIO",
+    "MCP-PASTE",
+    "SKL-IMPORT",
+    "RTN-SCHED-LOCAL",
+    "MEM-UPKEEP",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 135.0,
+   "merges": [
+    "PLG-INSTALL",
+    "ROS-CREATE"
+   ],
+   "starts": [
+    "PLG-REGISTRY-API",
+    "PKG-UPDATE"
+   ],
+   "queued": [
+    "BRW-SITEPOLICY",
+    "AUTH-LOGIN-CHOOSER",
+    "AUTH-PROVIDER-API",
+    "AUTH-SCIM-GROUPS",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "SYNC-CONFLICT",
+    "API-OFFLINE",
+    "BRW-SIGNIN",
+    "MCP-STDIO",
+    "MCP-PASTE",
+    "SKL-IMPORT",
+    "RTN-SCHED-LOCAL",
+    "MEM-UPKEEP",
+    "PLG-CLI",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 136.0,
+   "merges": [
+    "INFER-CREDITS",
+    "ROS-DELEGATE"
+   ],
+   "starts": [
+    "BRW-SITEPOLICY",
+    "AUTH-LOGIN-CHOOSER"
+   ],
+   "queued": [
+    "AUTH-PROVIDER-API",
+    "AUTH-SCIM-GROUPS",
+    "RUN-TOOLS-FS",
+    "RUN-COMPUTER-MODE",
+    "SYNC-CONFLICT",
+    "API-OFFLINE",
+    "BRW-SIGNIN",
+    "MCP-STDIO",
+    "MCP-PASTE",
+    "SKL-IMPORT",
+    "RTN-SCHED-LOCAL",
+    "MEM-UPKEEP",
+    "PLG-CLI",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 137.0,
+   "merges": [
+    "API-APPROVALS",
+    "BRW-EXTRACT",
+    "SEED-OPS",
+    "TCH-REPLAY"
+   ],
+   "starts": [
+    "PLG-FIRSTPARTY",
+    "AUTH-PROVIDER-API",
+    "AUTH-SCIM-GROUPS",
+    "RUN-TOOLS-FS"
+   ],
+   "queued": [
+    "RUN-COMPUTER-MODE",
+    "SYNC-CONFLICT",
+    "API-OFFLINE",
+    "BRW-SIGNIN",
+    "MCP-STDIO",
+    "MCP-PASTE",
+    "SKL-IMPORT",
+    "TCH-SESSION",
+    "RTN-SCHED-LOCAL",
+    "MEM-UPKEEP",
+    "PLG-CLI",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM",
+    "G-SEED"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 138.0,
+   "merges": [
+    "API-CHANNELS"
+   ],
+   "starts": [
+    "RUN-COMPUTER-MODE"
+   ],
+   "queued": [
+    "SYNC-CONFLICT",
+    "API-OFFLINE",
+    "BRW-SIGNIN",
+    "MCP-STDIO",
+    "MCP-PASTE",
+    "SKL-IMPORT",
+    "TCH-SESSION",
+    "RTN-SCHED-LOCAL",
+    "MEM-UPKEEP",
+    "PLG-CLI",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM",
+    "G-SEED"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 140.0,
+   "merges": [
+    "API-PLUGINS",
+    "API-ROUTINES",
+    "API-SKILLS",
+    "MCP-GATEWAY"
+   ],
+   "starts": [
+    "SYNC-CONFLICT",
+    "API-OFFLINE",
+    "BRW-SIGNIN",
+    "MCP-STDIO"
+   ],
+   "queued": [
+    "MCP-PASTE",
+    "SKL-IMPORT",
+    "TCH-SESSION",
+    "RTN-SCHED-LOCAL",
+    "MEM-UPKEEP",
+    "PLG-CLI",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM",
+    "G-SEED"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 141.0,
+   "merges": [
+    "API-EVENTS",
+    "HA-PLACEMENT"
+   ],
+   "starts": [
+    "MCP-PASTE",
+    "SKL-IMPORT"
+   ],
+   "queued": [
+    "TCH-SESSION",
+    "RTN-SCHED-LOCAL",
+    "MEM-UPKEEP",
+    "PLG-CLI",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM",
+    "G-SEED"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 142.0,
+   "merges": [
+    "API-MEMORY"
+   ],
+   "starts": [
+    "TCH-SESSION"
+   ],
+   "queued": [
+    "RTN-SCHED-LOCAL",
+    "MEM-UPKEEP",
+    "PLG-CLI",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM",
+    "G-SEED"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 143.0,
+   "merges": [
+    "AUTH-LOGIN-CHOOSER",
+    "BRW-SITEPOLICY"
+   ],
+   "starts": [
+    "RTN-SCHED-LOCAL",
+    "MEM-UPKEEP"
+   ],
+   "queued": [
+    "PLG-CLI",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN",
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM",
+    "G-SEED"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 144.0,
+   "merges": [
+    "API-POLICIES",
+    "AUTH-PROVIDER-API",
+    "AUTH-SCIM-GROUPS",
+    "RUN-TOOLS-FS"
+   ],
+   "starts": [
+    "PLG-CLI",
+    "API-RUNS",
+    "API-TEACH",
+    "API-SIGNIN"
+   ],
+   "queued": [
+    "API-AUDIT",
+    "API-PUSH",
+    "API-PLATFORM",
+    "G-SEED"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 145.0,
+   "merges": [
+    "API-COMPUTER-CTRL",
+    "RUN-COMPUTER-MODE"
+   ],
+   "starts": [
+    "API-AUDIT",
+    "API-PUSH"
+   ],
+   "queued": [
+    "API-PLATFORM",
+    "G-SEED"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 146.0,
+   "merges": [
+    "PKG-UPDATE"
+   ],
+   "starts": [
+    "API-PLATFORM"
+   ],
+   "queued": [
+    "G-SEED"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 147.0,
+   "merges": [
+    "API-OFFLINE",
+    "BRW-SIGNIN",
+    "MCP-STDIO",
+    "SYNC-CONFLICT"
+   ],
+   "starts": [
+    "G-SEED"
+   ],
+   "queued": [],
+   "running": 15,
+   "free": 3
+  },
+  {
+   "t": 148.0,
+   "merges": [
+    "MCP-PASTE",
+    "PLG-FIRSTPARTY",
+    "SKL-IMPORT"
+   ],
+   "starts": [],
+   "queued": [],
+   "running": 12,
+   "free": 6
+  },
+  {
+   "t": 149.0,
+   "merges": [
+    "TCH-SESSION"
+   ],
+   "starts": [],
+   "queued": [],
+   "running": 11,
+   "free": 7
+  },
+  {
+   "t": 150.0,
+   "merges": [
+    "MEM-UPKEEP",
+    "RTN-SCHED-LOCAL"
+   ],
+   "starts": [],
+   "queued": [],
+   "running": 9,
+   "free": 9
+  },
+  {
+   "t": 151.0,
+   "merges": [
+    "API-RUNS",
+    "API-SIGNIN",
+    "API-TEACH",
+    "G-SEED",
+    "PLG-CLI",
+    "PLG-REGISTRY-API"
+   ],
+   "starts": [],
+   "queued": [],
+   "running": 3,
+   "free": 15
+  },
+  {
+   "t": 152.0,
+   "merges": [
+    "API-AUDIT",
+    "API-PUSH"
+   ],
+   "starts": [],
+   "queued": [],
+   "running": 1,
+   "free": 17
+  },
+  {
+   "t": 153.0,
+   "merges": [
+    "API-PLATFORM"
+   ],
+   "starts": [
+    "G-API"
+   ],
+   "queued": [],
+   "running": 1,
+   "free": 17
+  },
+  {
+   "t": 157.0,
+   "merges": [
+    "G-API"
+   ],
+   "starts": [
+    "FL-CHAT",
+    "WEB-CHAT",
+    "FL-BOT-PANEL",
+    "FL-LIVE-COMPUTER",
+    "WEB-LIVE-COMPUTER",
+    "FL-ROUTINES",
+    "WEB-ROUTINES",
+    "FL-MCP-SERVERS",
+    "WEB-MCP-SERVERS",
+    "MOB-NATIVE",
+    "EXT-TAB",
+    "VER-E2E-CORE",
+    "FL-ROSTER",
+    "WEB-ROSTER",
+    "WEB-BOT-PANEL",
+    "FL-CREATE-BOT",
+    "FL-TERMINAL-FILES",
+    "WEB-TERMINAL-FILES"
+   ],
+   "queued": [
+    "FL-TEACH",
+    "WEB-TEACH",
+    "FL-SKILLS",
+    "WEB-SKILLS",
+    "FL-PLUGINS",
+    "WEB-PLUGINS",
+    "FL-COMPANIONS",
+    "WEB-COMPANIONS",
+    "FL-MODELS",
+    "WEB-MODELS",
+    "FL-CHANNELS",
+    "WEB-CHANNELS",
+    "WEB-BILLING",
+    "WEB-SSO-PROVIDERS",
+    "WEB-POLICIES",
+    "WEB-PUBLISHER",
+    "WEB-OPERATOR",
+    "PKG-NATIVE",
+    "MOB-PUSH",
+    "EXT-SEND",
+    "EXT-EXTRAS",
+    "VER-PW-JOURNEYS",
+    "VER-FL-INTEG",
+    "VER-INJECTION",
+    "VER-E2E-FAILOVER",
+    "VER-LOAD",
+    "VER-DEPLOY-DRILLS",
+    "VER-DOCS",
+    "RUN-PARITY",
+    "FL-LOGIN",
+    "WEB-LOGIN",
+    "FL-APPROVAL-CARDS",
+    "WEB-APPROVAL-CARDS",
+    "WEB-CREATE-BOT",
+    "FL-APPROVALS-INBOX",
+    "WEB-APPROVALS-INBOX",
+    "FL-DEVICES",
+    "WEB-DEVICES",
+    "FL-MEMORY",
+    "WEB-MEMORY",
+    "FL-AUDIT",
+    "WEB-AUDIT",
+    "FL-HEALTH",
+    "WEB-HEALTH",
+    "FL-ACCOUNT-SETTINGS",
+    "WEB-ACCOUNT-SETTINGS",
+    "WEB-PLAN-LIMITS",
+    "WEB-ORG-MEMBERS",
+    "VER-ISOLATION",
+    "VER-A11Y-VISUAL",
+    "FL-DEVICE-LINK",
+    "WEB-DEVICE-LINK"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 168.0,
+   "merges": [
+    "FL-CREATE-BOT",
+    "FL-ROSTER",
+    "FL-TERMINAL-FILES",
+    "WEB-BOT-PANEL",
+    "WEB-ROSTER",
+    "WEB-TERMINAL-FILES"
+   ],
+   "starts": [
+    "FL-TEACH",
+    "WEB-TEACH",
+    "FL-SKILLS",
+    "WEB-SKILLS",
+    "FL-PLUGINS",
+    "WEB-PLUGINS"
+   ],
+   "queued": [
+    "FL-COMPANIONS",
+    "WEB-COMPANIONS",
+    "FL-MODELS",
+    "WEB-MODELS",
+    "FL-CHANNELS",
+    "WEB-CHANNELS",
+    "WEB-BILLING",
+    "WEB-SSO-PROVIDERS",
+    "WEB-POLICIES",
+    "WEB-PUBLISHER",
+    "WEB-OPERATOR",
+    "PKG-NATIVE",
+    "MOB-PUSH",
+    "EXT-SEND",
+    "EXT-EXTRAS",
+    "VER-PW-JOURNEYS",
+    "VER-FL-INTEG",
+    "VER-INJECTION",
+    "VER-E2E-FAILOVER",
+    "VER-LOAD",
+    "VER-DEPLOY-DRILLS",
+    "VER-DOCS",
+    "RUN-PARITY",
+    "FL-LOGIN",
+    "WEB-LOGIN",
+    "FL-APPROVAL-CARDS",
+    "WEB-APPROVAL-CARDS",
+    "WEB-CREATE-BOT",
+    "FL-APPROVALS-INBOX",
+    "WEB-APPROVALS-INBOX",
+    "FL-DEVICES",
+    "WEB-DEVICES",
+    "FL-MEMORY",
+    "WEB-MEMORY",
+    "FL-AUDIT",
+    "WEB-AUDIT",
+    "FL-HEALTH",
+    "WEB-HEALTH",
+    "FL-ACCOUNT-SETTINGS",
+    "WEB-ACCOUNT-SETTINGS",
+    "WEB-PLAN-LIMITS",
+    "WEB-ORG-MEMBERS",
+    "VER-ISOLATION",
+    "VER-A11Y-VISUAL",
+    "FL-DEVICE-LINK",
+    "WEB-DEVICE-LINK"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 173.0,
+   "merges": [
+    "EXT-TAB",
+    "FL-BOT-PANEL",
+    "FL-CHAT",
+    "FL-LIVE-COMPUTER",
+    "FL-MCP-SERVERS",
+    "FL-ROUTINES",
+    "MOB-NATIVE",
+    "VER-E2E-CORE",
+    "WEB-CHAT",
+    "WEB-LIVE-COMPUTER",
+    "WEB-MCP-SERVERS",
+    "WEB-ROUTINES"
+   ],
+   "starts": [
+    "FL-COMPANIONS",
+    "WEB-COMPANIONS",
+    "FL-MODELS",
+    "WEB-MODELS",
+    "FL-CHANNELS",
+    "WEB-CHANNELS",
+    "WEB-BILLING",
+    "WEB-SSO-PROVIDERS",
+    "WEB-POLICIES",
+    "WEB-PUBLISHER",
+    "WEB-OPERATOR",
+    "PKG-NATIVE"
+   ],
+   "queued": [
+    "MOB-PUSH",
+    "EXT-SEND",
+    "EXT-EXTRAS",
+    "VER-PW-JOURNEYS",
+    "VER-FL-INTEG",
+    "VER-INJECTION",
+    "VER-E2E-FAILOVER",
+    "VER-LOAD",
+    "VER-DEPLOY-DRILLS",
+    "VER-DOCS",
+    "RUN-PARITY",
+    "FL-LOGIN",
+    "WEB-LOGIN",
+    "FL-APPROVAL-CARDS",
+    "WEB-APPROVAL-CARDS",
+    "WEB-CREATE-BOT",
+    "FL-APPROVALS-INBOX",
+    "WEB-APPROVALS-INBOX",
+    "FL-DEVICES",
+    "WEB-DEVICES",
+    "FL-MEMORY",
+    "WEB-MEMORY",
+    "FL-AUDIT",
+    "WEB-AUDIT",
+    "FL-HEALTH",
+    "WEB-HEALTH",
+    "FL-ACCOUNT-SETTINGS",
+    "WEB-ACCOUNT-SETTINGS",
+    "WEB-PLAN-LIMITS",
+    "WEB-ORG-MEMBERS",
+    "VER-ISOLATION",
+    "VER-A11Y-VISUAL",
+    "FL-DEVICE-LINK",
+    "WEB-DEVICE-LINK"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 179.0,
+   "merges": [
+    "FL-PLUGINS",
+    "FL-SKILLS",
+    "FL-TEACH",
+    "WEB-PLUGINS",
+    "WEB-SKILLS",
+    "WEB-TEACH"
+   ],
+   "starts": [
+    "MOB-PUSH",
+    "EXT-SEND",
+    "EXT-EXTRAS",
+    "VER-PW-JOURNEYS",
+    "VER-FL-INTEG",
+    "VER-INJECTION"
+   ],
+   "queued": [
+    "VER-E2E-FAILOVER",
+    "VER-LOAD",
+    "VER-DEPLOY-DRILLS",
+    "VER-DOCS",
+    "RUN-PARITY",
+    "FL-LOGIN",
+    "WEB-LOGIN",
+    "FL-APPROVAL-CARDS",
+    "WEB-APPROVAL-CARDS",
+    "WEB-CREATE-BOT",
+    "FL-APPROVALS-INBOX",
+    "WEB-APPROVALS-INBOX",
+    "FL-DEVICES",
+    "WEB-DEVICES",
+    "FL-MEMORY",
+    "WEB-MEMORY",
+    "FL-AUDIT",
+    "WEB-AUDIT",
+    "FL-HEALTH",
+    "WEB-HEALTH",
+    "FL-ACCOUNT-SETTINGS",
+    "WEB-ACCOUNT-SETTINGS",
+    "WEB-PLAN-LIMITS",
+    "WEB-ORG-MEMBERS",
+    "VER-ISOLATION",
+    "VER-A11Y-VISUAL",
+    "FL-DEVICE-LINK",
+    "WEB-DEVICE-LINK"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 184.0,
+   "merges": [
+    "FL-CHANNELS",
+    "FL-COMPANIONS",
+    "FL-MODELS",
+    "PKG-NATIVE",
+    "WEB-BILLING",
+    "WEB-CHANNELS",
+    "WEB-COMPANIONS",
+    "WEB-MODELS",
+    "WEB-OPERATOR",
+    "WEB-POLICIES",
+    "WEB-PUBLISHER",
+    "WEB-SSO-PROVIDERS"
+   ],
+   "starts": [
+    "VER-E2E-FAILOVER",
+    "VER-LOAD",
+    "VER-DEPLOY-DRILLS",
+    "VER-DOCS",
+    "RUN-PARITY",
+    "FL-LOGIN",
+    "WEB-LOGIN",
+    "FL-APPROVAL-CARDS",
+    "WEB-APPROVAL-CARDS",
+    "WEB-CREATE-BOT",
+    "FL-APPROVALS-INBOX",
+    "WEB-APPROVALS-INBOX"
+   ],
+   "queued": [
+    "FL-DEVICES",
+    "WEB-DEVICES",
+    "FL-MEMORY",
+    "WEB-MEMORY",
+    "FL-AUDIT",
+    "WEB-AUDIT",
+    "FL-HEALTH",
+    "WEB-HEALTH",
+    "FL-ACCOUNT-SETTINGS",
+    "WEB-ACCOUNT-SETTINGS",
+    "WEB-PLAN-LIMITS",
+    "WEB-ORG-MEMBERS",
+    "VER-ISOLATION",
+    "VER-A11Y-VISUAL",
+    "FL-DEVICE-LINK",
+    "WEB-DEVICE-LINK"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 190.0,
+   "merges": [
+    "EXT-EXTRAS",
+    "EXT-SEND",
+    "MOB-PUSH",
+    "VER-FL-INTEG",
+    "VER-INJECTION",
+    "VER-PW-JOURNEYS"
+   ],
+   "starts": [
+    "FL-DEVICES",
+    "WEB-DEVICES",
+    "FL-MEMORY",
+    "WEB-MEMORY",
+    "FL-AUDIT",
+    "WEB-AUDIT"
+   ],
+   "queued": [
+    "FL-HEALTH",
+    "WEB-HEALTH",
+    "FL-ACCOUNT-SETTINGS",
+    "WEB-ACCOUNT-SETTINGS",
+    "WEB-PLAN-LIMITS",
+    "WEB-ORG-MEMBERS",
+    "VER-ISOLATION",
+    "VER-A11Y-VISUAL",
+    "FL-DEVICE-LINK",
+    "WEB-DEVICE-LINK"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 191.0,
+   "merges": [
+    "FL-APPROVAL-CARDS",
+    "FL-APPROVALS-INBOX",
+    "FL-LOGIN",
+    "RUN-PARITY",
+    "WEB-APPROVAL-CARDS",
+    "WEB-APPROVALS-INBOX",
+    "WEB-CREATE-BOT",
+    "WEB-LOGIN"
+   ],
+   "starts": [
+    "FL-HEALTH",
+    "WEB-HEALTH",
+    "FL-ACCOUNT-SETTINGS",
+    "WEB-ACCOUNT-SETTINGS",
+    "WEB-PLAN-LIMITS",
+    "WEB-ORG-MEMBERS",
+    "VER-ISOLATION",
+    "VER-A11Y-VISUAL"
+   ],
+   "queued": [
+    "FL-DEVICE-LINK",
+    "WEB-DEVICE-LINK"
+   ],
+   "running": 18,
+   "free": 0
+  },
+  {
+   "t": 195.0,
+   "merges": [
+    "VER-DEPLOY-DRILLS",
+    "VER-DOCS",
+    "VER-E2E-FAILOVER",
+    "VER-LOAD"
+   ],
+   "starts": [
+    "FL-DEVICE-LINK",
+    "WEB-DEVICE-LINK"
+   ],
+   "queued": [],
+   "running": 16,
+   "free": 2
+  },
+  {
+   "t": 197.0,
+   "merges": [
+    "FL-AUDIT",
+    "FL-DEVICES",
+    "FL-MEMORY",
+    "WEB-AUDIT",
+    "WEB-DEVICES",
+    "WEB-MEMORY"
+   ],
+   "starts": [],
+   "queued": [],
+   "running": 10,
+   "free": 8
+  },
+  {
+   "t": 198.0,
+   "merges": [
+    "FL-ACCOUNT-SETTINGS",
+    "FL-HEALTH",
+    "VER-A11Y-VISUAL",
+    "VER-ISOLATION",
+    "WEB-ACCOUNT-SETTINGS",
+    "WEB-HEALTH",
+    "WEB-ORG-MEMBERS",
+    "WEB-PLAN-LIMITS"
+   ],
+   "starts": [],
+   "queued": [],
+   "running": 2,
+   "free": 16
+  },
+  {
+   "t": 199.0,
+   "merges": [
+    "FL-DEVICE-LINK",
+    "WEB-DEVICE-LINK"
+   ],
+   "starts": [
+    "G-VERIFY"
+   ],
+   "queued": [],
+   "running": 1,
+   "free": 17
+  },
+  {
+   "t": 206.0,
+   "merges": [
+    "G-VERIFY"
+   ],
+   "starts": [],
+   "queued": [],
+   "running": 0,
+   "free": 18
+  }
+ ],
+ "grid": {
+  "6": {
+   "makespanHours": 466.0,
+   "peak": 6
+  },
+  "12": {
+   "makespanHours": 266.0,
+   "peak": 12
+  },
+  "18": {
+   "makespanHours": 206.0,
+   "peak": 18
+  },
+  "24": {
+   "makespanHours": 196.0,
+   "peak": 24
+  },
+  "36": {
+   "makespanHours": 185.0,
+   "peak": 36
+  }
+ }
+}

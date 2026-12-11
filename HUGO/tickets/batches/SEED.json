@@ -1,0 +1,859 @@
+{
+ "projectKey": "HUGO",
+ "defaultIssueType": "Story",
+ "defaultLabels": [
+  "pack:hugo"
+ ],
+ "source": {
+  "prdTitle": "HUGO: full product and engineering spec",
+  "prdVersion": "0.1.0",
+  "generatedAt": "2026-12-10"
+ },
+ "tickets": [
+  {
+   "tempId": "SEED-CORE",
+   "summary": "Seed: orgs, plans, personas, roles, SSO provider",
+   "issueType": "Story",
+   "priority": "High",
+   "labels": [
+    "lane:SEED",
+    "phase:svc",
+    "release:R1",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "platform",
+     "component": "seed"
+    }
+   ],
+   "areasProposed": [
+    "SEED"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-SEED-FW",
+    "AUTH-GRANT-SYNC",
+    "AUTH-START-CB",
+    "DB-COMPUTERS",
+    "G0-GATE"
+   ],
+   "why": "Every screen, report and Verify step needs realistic data on first login; one manifest per entity keeps the demo generated, never hand-inserted. Every Verify step runs against the seeded default project; a feature without seed data is not done. It builds on CON-SEED-FW, AUTH-GRANT-SYNC, AUTH-START-CB and others, which must be merged first. It unblocks 2 ticket(s), first SEED-BOTS, G-API.",
+   "what": "Outcome: Seed: orgs, plans, personas, roles, SSO provider.\nDeliverables:\n1. `seed/manifests/010-plans.yaml` \u2014 plans free, pro, team with entitlements\n2. `seed/manifests/020-accounts.yaml` \u2014 accounts acme (Acme Robotics, plan pro) and globex (Globex, plan free)\n3. `seed/manifests/030-users.yaml` \u2014 one user per role per account: owner, admin, member, viewer, approver @acme.test and @globex.test, plus operator@hugo.test\n4. `seed/manifests/040-grants.yaml` \u2014 grants for each persona and group mappings hugo-owners \u2026 hugo-approvers\n5. `seed/manifests/050-oidc.yaml` \u2014 OIDC provider `fake` per account pointing at the local fake IdP\n6. `seed/seed-core/README.md` \u2014 what each manifest creates and which ACs cite it\n7. `internal/seed/seedcore_test.go` \u2014 loads these manifests on an empty database and asserts counts and natural keys\nAlso in this PR: Seed (rule 16): update `seed/manifests/010-plans.yaml`, `seed/manifests/020-accounts.yaml`, `seed/manifests/030-users.yaml`, `seed/manifests/040-grants.yaml`, `seed/manifests/050-oidc.yaml` and `docs/spec/SEED.md`.\nBoundaries: change only files under `seed/seed-core/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/seed/... -run SEEDCORE`.",
+   "outOfScope": [
+    "Seed: bots, channel, conversations, skills, routines, MCP, memory \u2014 owned by SEED-BOTS.",
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given an empty database, when `make seed` runs, then all eleven personas can sign in through the fake IdP and `GET /api/v1/me/permissions` matches the matrix for each."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given `make seed` runs a second time, when it finishes, then it reports 0 rows changed for these manifests."
+    },
+    {
+     "id": "AC-3",
+     "kind": "happy",
+     "text": "Given `make seed -- --reset`, when the demo loads, then manifests 010-plans, 020-accounts, 030-users, 040-grants, 050-oidc are applied idempotently (second run changes 0 rows) and the feature is usable as `owner@acme.test`."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/seed/... -run SEEDCORE` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "seed/seed-core/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `seed/manifests/010-plans.yaml`. 4. Create or change `seed/manifests/020-accounts.yaml`. 5. Create or change `seed/manifests/030-users.yaml`. 6. Create or change `seed/manifests/040-grants.yaml`. 7. Create or change `seed/manifests/050-oidc.yaml`. 8. Create or change `seed/seed-core/README.md`. 9. Create or change `internal/seed/seedcore_test.go`. 10. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Seed: orgs, plans, personas, roles, SSO provider",
+    "description": "Every screen, report and Verify step needs realistic data on first login; one manifest per entity keeps the demo generated, never hand-inserted.",
+    "impacts": [
+     "Demo seed"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "seed.seed_core",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-SEED-FW",
+     "AUTH-GRANT-SYNC",
+     "AUTH-START-CB",
+     "DB-COMPUTERS",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-SEED-FW",
+     "provides": "internal/seed/seed.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "AUTH-GRANT-SYNC",
+     "provides": "internal/authz/grants/sync.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "AUTH-START-CB",
+     "provides": "internal/auth/web/start.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "DB-COMPUTERS",
+     "provides": "db/migrations/0007_computers_plans.sql",
+     "kind": "data"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:SEED-CORE",
+    "seed/manifests/010-plans.yaml",
+    "seed/manifests/020-accounts.yaml",
+    "seed/manifests/030-users.yaml",
+    "seed/manifests/040-grants.yaml",
+    "seed/manifests/050-oidc.yaml",
+    "seed/seed-core/README.md",
+    "internal/seed/seedcore_test.go"
+   ],
+   "consumes": [
+    "internal/seed/seed.go",
+    "internal/authz/grants/sync.go",
+    "internal/auth/web/start.go",
+    "db/migrations/0007_computers_plans.sql",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "7 deliverables under seed/seed-core/; 5 manifests",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "SEED.md",
+     "url": "HUGO/spec/SEED.md"
+    },
+    {
+     "title": "FIXTURES.md",
+     "url": "HUGO/spec/FIXTURES.md"
+    }
+   ]
+  },
+  {
+   "tempId": "SEED-BOTS",
+   "summary": "Seed: bots, channel, conversations, skills, routines, MCP, memory",
+   "issueType": "Story",
+   "priority": "High",
+   "labels": [
+    "lane:SEED",
+    "phase:svc",
+    "release:R1",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "platform",
+     "component": "seed"
+    }
+   ],
+   "areasProposed": [
+    "SEED"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "SEED-CORE",
+    "DB-BOTS",
+    "DB-ROUTINES",
+    "DB-MCP-SKILLS",
+    "G0-GATE"
+   ],
+   "why": "Every screen, report and Verify step needs realistic data on first login; one manifest per entity keeps the demo generated, never hand-inserted. Every Verify step runs against the seeded default project; a feature without seed data is not done. It builds on SEED-CORE, DB-BOTS, DB-ROUTINES and others, which must be merged first. It unblocks 2 ticket(s), first SEED-OPS, G-API.",
+   "what": "Outcome: Seed: bots, channel, conversations, skills, routines, MCP, memory.\nDeliverables:\n1. `seed/manifests/110-bots.yaml` \u2014 bots atlas, scout, ledger, relay in acme and one bot in globex, with model roles on `fake-smart`\n2. `seed/manifests/120-conversations.yaml` \u2014 three conversations for atlas with tool activity, one channel `ops` with three bots\n3. `seed/manifests/130-skills.yaml` \u2014 skills export-leads (taught), weekly-report (authored), linkedin-post (plugin)\n4. `seed/manifests/140-routines.yaml` \u2014 routines morning-brief (schedule) and build-watch (webhook) with run history\n5. `seed/manifests/150-mcp.yaml` \u2014 MCP servers `fixture` (fake MCP, granted to atlas) and `fixture-oauth` (gateway)\n6. `seed/manifests/160-memory.yaml` \u2014 MEMORY.md, two topic files and three journal entries for atlas; shared memory\n7. `seed/seed-bots/README.md` \u2014 what each manifest creates and which ACs cite it\n8. `internal/seed/seedbots_test.go` \u2014 loads these manifests on an empty database and asserts counts and natural keys\nAlso in this PR: Seed (rule 16): update `seed/manifests/110-bots.yaml`, `seed/manifests/120-conversations.yaml`, `seed/manifests/130-skills.yaml`, `seed/manifests/140-routines.yaml`, `seed/manifests/150-mcp.yaml`, `seed/manifests/160-memory.yaml` and `docs/spec/SEED.md`.\nBoundaries: change only files under `seed/seed-bots/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/seed/... -run SEEDBOTS`.",
+   "outOfScope": [
+    "Seed: companions, devices, approvals, audit, ledger, registry \u2014 owned by SEED-OPS.",
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given an empty database, when `make seed` runs, then the roster shows four acme bots, atlas has history, three skills, two routines and one connected MCP server."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given `make seed` runs a second time, when it finishes, then it reports 0 rows changed for these manifests."
+    },
+    {
+     "id": "AC-3",
+     "kind": "happy",
+     "text": "Given `make seed -- --reset`, when the demo loads, then manifests 110-bots, 120-conversations, 130-skills, 140-routines, 150-mcp, 160-memory are applied idempotently (second run changes 0 rows) and the feature is usable as `owner@acme.test`."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/seed/... -run SEEDBOTS` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "seed/seed-bots/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `seed/manifests/110-bots.yaml`. 4. Create or change `seed/manifests/120-conversations.yaml`. 5. Create or change `seed/manifests/130-skills.yaml`. 6. Create or change `seed/manifests/140-routines.yaml`. 7. Create or change `seed/manifests/150-mcp.yaml`. 8. Create or change `seed/manifests/160-memory.yaml`. 9. Create or change `seed/seed-bots/README.md`. 10. Create or change `internal/seed/seedbots_test.go`."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Seed: bots, channel, conversations, skills, routines, MCP, memory",
+    "description": "Every screen, report and Verify step needs realistic data on first login; one manifest per entity keeps the demo generated, never hand-inserted.",
+    "impacts": [
+     "Demo seed"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "seed.seed_bots",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "SEED-CORE",
+     "DB-BOTS",
+     "DB-ROUTINES",
+     "DB-MCP-SKILLS",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "SEED-CORE",
+     "provides": "seed/manifests/010-plans.yaml",
+     "kind": "data"
+    },
+    {
+     "tempId": "DB-BOTS",
+     "provides": "db/migrations/0003_bots.sql",
+     "kind": "data"
+    },
+    {
+     "tempId": "DB-ROUTINES",
+     "provides": "db/migrations/0005_routines.sql",
+     "kind": "data"
+    },
+    {
+     "tempId": "DB-MCP-SKILLS",
+     "provides": "db/migrations/0006_mcp_skills_plugins.sql",
+     "kind": "data"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:SEED-BOTS",
+    "seed/manifests/110-bots.yaml",
+    "seed/manifests/120-conversations.yaml",
+    "seed/manifests/130-skills.yaml",
+    "seed/manifests/140-routines.yaml",
+    "seed/manifests/150-mcp.yaml",
+    "seed/manifests/160-memory.yaml",
+    "seed/seed-bots/README.md",
+    "internal/seed/seedbots_test.go"
+   ],
+   "consumes": [
+    "seed/manifests/010-plans.yaml",
+    "db/migrations/0003_bots.sql",
+    "db/migrations/0005_routines.sql",
+    "db/migrations/0006_mcp_skills_plugins.sql",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "8 deliverables under seed/seed-bots/; 6 manifests",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "SEED.md",
+     "url": "HUGO/spec/SEED.md"
+    },
+    {
+     "title": "FIXTURES.md",
+     "url": "HUGO/spec/FIXTURES.md"
+    }
+   ]
+  },
+  {
+   "tempId": "SEED-OPS",
+   "summary": "Seed: companions, devices, approvals, audit, ledger, registry",
+   "issueType": "Story",
+   "priority": "High",
+   "labels": [
+    "lane:SEED",
+    "phase:svc",
+    "release:R1",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "platform",
+     "component": "seed"
+    }
+   ],
+   "areasProposed": [
+    "SEED"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "SEED-BOTS",
+    "DB-APPROVALS",
+    "DB-BILLING",
+    "DB-DEVICES",
+    "G0-GATE"
+   ],
+   "why": "Every screen, report and Verify step needs realistic data on first login; one manifest per entity keeps the demo generated, never hand-inserted. Every Verify step runs against the seeded default project; a feature without seed data is not done. It builds on SEED-BOTS, DB-APPROVALS, DB-BILLING and others, which must be merged first. It unblocks 2 ticket(s), first G-SEED, G-API.",
+   "what": "Outcome: Seed: companions, devices, approvals, audit, ledger, registry.\nDeliverables:\n1. `seed/manifests/210-devices.yaml` \u2014 one host device and one companion device for acme\n2. `seed/manifests/220-computers.yaml` \u2014 companions `Atlas box` (docker, primary) and `Research box` (fake fly), at the plan limit minus one\n3. `seed/manifests/230-approvals.yaml` \u2014 two open approval cards (send, pay) and five answered\n4. `seed/manifests/240-audit.yaml` \u2014 fifty audit events across kinds with a valid hash chain\n5. `seed/manifests/250-billing.yaml` \u2014 price list, a funded balance for acme, a zero balance for globex, thirty days of usage\n6. `seed/manifests/260-registry.yaml` \u2014 publisher `acme`, plugin `acme/acme-crm` with two versions, one revoked\n7. `seed/seed-ops/README.md` \u2014 what each manifest creates and which ACs cite it\n8. `internal/seed/seedops_test.go` \u2014 loads these manifests on an empty database and asserts counts and natural keys\nAlso in this PR: Seed (rule 16): update `seed/manifests/210-devices.yaml`, `seed/manifests/220-computers.yaml`, `seed/manifests/230-approvals.yaml`, `seed/manifests/240-audit.yaml`, `seed/manifests/250-billing.yaml`, `seed/manifests/260-registry.yaml` and `docs/spec/SEED.md`.\nBoundaries: change only files under `seed/seed-ops/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/seed/... -run SEEDOPS`.",
+   "outOfScope": [
+    "Gate G-SEED: demo loads and every persona signs in \u2014 owned by G-SEED.",
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given an empty database, when `make seed` runs, then the approvals inbox shows two open cards, billing shows thirty days of usage and the registry lists acme-crm."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given `make seed` runs a second time, when it finishes, then it reports 0 rows changed for these manifests."
+    },
+    {
+     "id": "AC-3",
+     "kind": "happy",
+     "text": "Given `make seed -- --reset`, when the demo loads, then manifests 210-devices, 220-computers, 230-approvals, 240-audit, 250-billing, 260-registry are applied idempotently (second run changes 0 rows) and the feature is usable as `owner@acme.test`."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/seed/... -run SEEDOPS` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "seed/seed-ops/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `seed/manifests/210-devices.yaml`. 4. Create or change `seed/manifests/220-computers.yaml`. 5. Create or change `seed/manifests/230-approvals.yaml`. 6. Create or change `seed/manifests/240-audit.yaml`. 7. Create or change `seed/manifests/250-billing.yaml`. 8. Create or change `seed/manifests/260-registry.yaml`. 9. Create or change `seed/seed-ops/README.md`. 10. Create or change `internal/seed/seedops_test.go`."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Seed: companions, devices, approvals, audit, ledger, registry",
+    "description": "Every screen, report and Verify step needs realistic data on first login; one manifest per entity keeps the demo generated, never hand-inserted.",
+    "impacts": [
+     "Demo seed"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "seed.seed_ops",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "SEED-BOTS",
+     "DB-APPROVALS",
+     "DB-BILLING",
+     "DB-DEVICES",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "SEED-BOTS",
+     "provides": "seed/manifests/110-bots.yaml",
+     "kind": "data"
+    },
+    {
+     "tempId": "DB-APPROVALS",
+     "provides": "db/migrations/0004_approvals_audit.sql",
+     "kind": "data"
+    },
+    {
+     "tempId": "DB-BILLING",
+     "provides": "db/migrations/0008_billing.sql",
+     "kind": "data"
+    },
+    {
+     "tempId": "DB-DEVICES",
+     "provides": "db/migrations/0002_devices_sync.sql",
+     "kind": "data"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:SEED-OPS",
+    "seed/manifests/210-devices.yaml",
+    "seed/manifests/220-computers.yaml",
+    "seed/manifests/230-approvals.yaml",
+    "seed/manifests/240-audit.yaml",
+    "seed/manifests/250-billing.yaml",
+    "seed/manifests/260-registry.yaml",
+    "seed/seed-ops/README.md",
+    "internal/seed/seedops_test.go"
+   ],
+   "consumes": [
+    "seed/manifests/110-bots.yaml",
+    "db/migrations/0004_approvals_audit.sql",
+    "db/migrations/0008_billing.sql",
+    "db/migrations/0002_devices_sync.sql",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "8 deliverables under seed/seed-ops/; 6 manifests",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "SEED.md",
+     "url": "HUGO/spec/SEED.md"
+    },
+    {
+     "title": "FIXTURES.md",
+     "url": "HUGO/spec/FIXTURES.md"
+    }
+   ]
+  },
+  {
+   "tempId": "G-SEED",
+   "summary": "Gate G-SEED: demo loads and every persona signs in",
+   "issueType": "Story",
+   "priority": "High",
+   "labels": [
+    "lane:SEED",
+    "phase:svc",
+    "release:R1",
+    "size:S",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "platform",
+     "component": "seed"
+    }
+   ],
+   "areasProposed": [
+    "SEED"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "SEED-OPS",
+    "G0-GATE"
+   ],
+   "why": "Screens and verification run against the seeded default project; this gate proves the demo is complete before any screen ticket starts. Every Verify step runs against the seeded default project; a feature without seed data is not done. It builds on SEED-OPS, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Gate G-SEED: demo loads and every persona signs in.\nDeliverables:\n1. `scripts/gates/gseed.sh` \u2014 `make up && make seed -- --reset`, signs in every persona through the fake IdP, checks seed coverage (every table, role and screen has data or a listed exclusion), writes `gates/G-SEED.json`\n2. `scripts/gates/seed_coverage.py` \u2014 compares tables and screens in the spec with the manifests\nBoundaries: change only files under `scripts/gates/gseed/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `bash scripts/gates/gseed.sh --dry-run`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given all seed tickets are merged, when the gate runs, then all eleven personas sign in and coverage reports no table or screen without data."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a table with no manifest and no exclusion, when coverage runs, then the gate fails naming the table."
+    },
+    {
+     "id": "AC-3",
+     "kind": "happy",
+     "text": "Verify: `scripts/gates/gseed.sh` exits 0 and `https://hugo.localtest.me/` shows four bots for owner@acme.test."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `bash scripts/gates/gseed.sh --dry-run` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "scripts/gates/gseed/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `scripts/gates/gseed.sh`. 4. Create or change `scripts/gates/seed_coverage.py`. 5. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 6. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Gate G-SEED: demo loads and every persona signs in",
+    "description": "Screens and verification run against the seeded default project; this gate proves the demo is complete before any screen ticket starts.",
+    "impacts": [
+     "Demo seed"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "seed.g_seed",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "SEED-OPS",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "SEED-OPS",
+     "provides": "seed/manifests/210-devices.yaml",
+     "kind": "data"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:G-SEED",
+    "scripts/gates/gseed.sh",
+    "scripts/gates/seed_coverage.py",
+    "gate:seed"
+   ],
+   "consumes": [
+    "seed/manifests/210-devices.yaml",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 4,
+    "size": "S",
+    "complexity": 2,
+    "basis": "2 deliverables under scripts/gates/gseed/; gate script",
+    "agentHours": 4
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "SEED.md",
+     "url": "HUGO/spec/SEED.md"
+    },
+    {
+     "title": "FIXTURES.md",
+     "url": "HUGO/spec/FIXTURES.md"
+    }
+   ]
+  }
+ ]
+}

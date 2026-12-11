@@ -1,0 +1,412 @@
+# SCREENS
+
+Every screen of the Flutter app (F) and the React web app and portal (W). Design of record: `HUGO/ui/screens/<id>-<slug>.html` and `.png`.
+
+UX rules: five states on every screen (loading, empty, error, ready, offline); every clickable below has the `data-testid` (web) or widget `Key` (Flutter) shown and a user-event test asserting the stated result; actions the caller lacks in `getMyPermissions` are hidden or disabled; status is never shown by colour alone; the version footer `ui-version` is on every screen.
+
+Shell navigation: Roster · Approvals · Routines · Skills · Plugins · MCP · Companions · Devices · Models · Audit · Settings; portal adds Billing · Plan · Members · SSO · Policies · Publisher; operators add Operator.
+
+## S01 Sign in
+
+- Route: `/login` · Clients: FW · Tickets: FL-LOGIN, WEB-LOGIN
+- Job: Pick an identity provider and sign in with SSO; test-token login in non-prod.
+- Binds to: `ssoStart`, `ssoCallback`, `login`, `chooseAccount`, `getMe`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `login-sso` | redirects to the IdP |
+| `login-account-pick` | selects an account and opens the roster |
+| `login-error-retry` | returns to the provider list |
+
+## S02 Roster
+
+- Route: `/` · Clients: FW · Tickets: FL-ROSTER, WEB-ROSTER
+- Job: See every named bot and channel with live status, unread count and device badge.
+- Binds to: `listBots`, `listChannels`, `openEventStream`, `createBot`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `roster-row` | opens the bot chat |
+| `roster-new-bot` | opens the create-bot flow |
+| `roster-filter` | filters by status |
+| `cmdk-open` | opens the command palette |
+
+## S03 Chat
+
+- Route: `/bots/:botId/c/:conversationId` · Clients: FW · Tickets: FL-CHAT, WEB-CHAT
+- Job: Talk to a bot with streaming text, tool-activity rows and inline cards.
+- Binds to: `listMessages`, `sendMessage`, `streamRunEvents`, `cancelRun`, `createBlobUpload`, `listConversations`, `createConversation`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `composer-send` | posts the message and shows a streaming reply |
+| `run-cancel` | stops the run |
+| `activity-row` | expands tool detail |
+| `conv-new` | starts a new conversation |
+| `attach-file` | uploads and attaches |
+
+## S04 Approval and question cards
+
+- Route: `/bots/:botId/c/:conversationId#card` · Clients: FW · Tickets: FL-APPROVAL-CARDS, WEB-APPROVAL-CARDS
+- Job: Answer what a bot is about to do in plain words.
+- Binds to: `getApproval`, `answerApproval`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `approval-allow-once` | run continues |
+| `approval-allow-conversation` | run continues and banner shows the grant |
+| `approval-allow-always` | rule saved |
+| `approval-deny` | bot is told no |
+
+## S05 Bot panel
+
+- Route: `/bots/:botId/panel` · Clients: FW · Tickets: FL-BOT-PANEL, WEB-BOT-PANEL
+- Job: Configure one bot: computer, routines, skills, memory, tools, model and approval mode.
+- Binds to: `getBot`, `updateBot`, `putBotInstructions`, `getBotGrants`, `putBotGrants`, `setBotPlacement`, `exportBot`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `panel-tab` | switches section |
+| `bot-model-pick` | saves the model role |
+| `bot-mode-pick` | saves the approval mode |
+| `bot-placement-pick` | saves placement |
+| `bot-export` | downloads the export file |
+
+## S06 Create a bot
+
+- Route: `/bots/new` · Clients: FW · Tickets: FL-CREATE-BOT, WEB-CREATE-BOT
+- Job: Describe a job and accept a proposed bot, or pick a template or import one.
+- Binds to: `createBot`, `importBot`, `searchRegistry`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `newbot-describe-send` | shows question cards |
+| `newbot-accept` | creates the bot and opens chat |
+| `newbot-template` | prefills from a template |
+| `newbot-import` | imports a bot file |
+
+## S07 Live computer
+
+- Route: `/computers/:computerId/live` · Clients: FW · Tickets: FL-LIVE-COMPUTER, WEB-LIVE-COMPUTER
+- Job: Watch a bot's browser or desktop, take over, and hand back.
+- Binds to: `openComputerScreen`, `restartComputerBrowser`, `listSignInRequests`, `takeOverSignIn`, `finishSignIn`, `cancelSignIn`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `screen-takeover` | input goes to the computer |
+| `screen-handback` | bot resumes |
+| `signin-finish` | sign-in card closes |
+| `browser-restart` | Chrome restarts on the same profile |
+
+## S08 Terminal and files
+
+- Route: `/computers/:computerId/tools` · Clients: FW · Tickets: FL-TERMINAL-FILES, WEB-TERMINAL-FILES
+- Job: Run commands and browse, upload or download files on a companion.
+- Binds to: `openComputerTerminal`, `listComputerFiles`, `readComputerFile`, `writeComputerFile`, `listComputerProcesses`, `killComputerProcess`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `term-input` | command output streams |
+| `file-open` | shows content |
+| `file-upload` | file appears in the list |
+| `proc-kill` | process leaves the list |
+
+## S09 Teach a task
+
+- Route: `/bots/:botId/teach` · Clients: FW · Tickets: FL-TEACH, WEB-TEACH
+- Job: Record a demonstration and turn it into a skill.
+- Binds to: `startTeachSession`, `stopTeachSession`, `getTeachDraft`, `saveTeachDraft`, `testSkill`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `teach-start` | recording chrome and timer appear |
+| `teach-protected-input` | keys are not recorded |
+| `teach-stop` | draft skill card appears |
+| `draft-save` | skill saved |
+| `draft-test` | test run starts |
+
+## S10 Approvals inbox
+
+- Route: `/approvals` · Clients: FW · Tickets: FL-APPROVALS-INBOX, WEB-APPROVALS-INBOX
+- Job: Answer every open card across bots in one place.
+- Binds to: `listApprovals`, `answerApproval`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `inbox-row` | opens the card |
+| `inbox-bulk-allow` | answers identical actions |
+| `inbox-filter-bot` | filters by bot |
+
+## S11 Routines
+
+- Route: `/routines` · Clients: FW · Tickets: FL-ROUTINES, WEB-ROUTINES
+- Job: List, create, pause and inspect routines and their runs.
+- Binds to: `listRoutines`, `createRoutine`, `getRoutine`, `updateRoutine`, `deleteRoutine`, `runRoutineNow`, `listRoutineRuns`, `getRoutineWebhook`, `rotateRoutineWebhook`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `routine-new` | opens the editor |
+| `routine-save` | routine listed with next three fire times |
+| `routine-pause` | status paused |
+| `routine-run-now` | a run appears in history |
+| `trigger-add` | adds a trigger row |
+| `webhook-rotate` | new secret shown once |
+
+## S12 Skills
+
+- Route: `/skills` · Clients: FW · Tickets: FL-SKILLS, WEB-SKILLS
+- Job: Browse, write, import and roll back skills.
+- Binds to: `listSkills`, `createSkill`, `getSkill`, `putSkill`, `deleteSkill`, `listSkillRevisions`, `rollbackSkill`, `importSkill`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `skill-new` | opens the editor |
+| `skill-save` | new revision listed |
+| `skill-rollback` | previous revision active |
+| `skill-import` | preview then added |
+
+## S13 Plugins and registry
+
+- Route: `/plugins` · Clients: FW · Tickets: FL-PLUGINS, WEB-PLUGINS
+- Job: Install, update and remove plugins; browse the registry.
+- Binds to: `listInstalledPlugins`, `installPlugin`, `getInstalledPlugin`, `updatePlugin`, `uninstallPlugin`, `searchRegistry`, `getRegistryPlugin`, `listRegistryVersions`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `registry-search` | results update |
+| `plugin-install` | install card with permissions |
+| `install-consent` | plugin listed as installed |
+| `plugin-update` | permission diff shown |
+| `plugin-remove` | plugin removed |
+
+## S14 MCP servers
+
+- Route: `/mcp` · Clients: FW · Tickets: FL-MCP-SERVERS, WEB-MCP-SERVERS
+- Job: Add a server by pasting anything, test it, sign in, and set per-tool policy.
+- Binds to: `listMcpServers`, `parseMcpPaste`, `createMcpServer`, `getMcpServer`, `updateMcpServer`, `deleteMcpServer`, `testMcpServer`, `listMcpTools`, `putMcpToolPolicy`, `startMcpOAuth`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `mcp-paste-add` | parsed form with missing values requested |
+| `mcp-test` | Connected: N tools or a named failure |
+| `mcp-signin` | opens the sign-in page |
+| `mcp-tool-policy` | policy saved |
+| `mcp-toggle` | server on or off |
+
+## S15 Companions
+
+- Route: `/companions` · Clients: FW · Tickets: FL-COMPANIONS, WEB-COMPANIONS
+- Job: Create, name, resize, wake, sleep and destroy companion computers; see limits.
+- Binds to: `listComputers`, `createComputer`, `getComputer`, `updateComputer`, `deleteComputer`, `wakeComputer`, `sleepComputer`, `getEntitlements`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `companion-new` | create form with provider, size, region |
+| `companion-create` | companion listed as creating then running |
+| `companion-wake` | state running |
+| `companion-sleep` | state stopped |
+| `companion-destroy` | removed after confirm |
+| `companion-limit` | limit message with plan link |
+
+## S16 Devices
+
+- Route: `/devices` · Clients: FW · Tickets: FL-DEVICES, WEB-DEVICES
+- Job: See hosts, companions, phones and browsers linked to the account; approve links and revoke.
+- Binds to: `listDevices`, `getDevice`, `approveDeviceLink`, `revokeDevice`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `device-approve` | device listed as linked |
+| `device-revoke` | device marked revoked |
+
+## S17 Models and inference
+
+- Route: `/models` · Clients: FW · Tickets: FL-MODELS, WEB-MODELS
+- Job: Set engines and keys, model roles, and see the HUGO Inference catalog and balance.
+- Binds to: `listInferenceModels`, `getBalance`, `listApiKeys`, `createApiKey`, `revokeApiKey`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `engine-add-key` | engine shows connected |
+| `apikey-create` | key shown once |
+| `apikey-revoke` | key listed revoked |
+
+## S18 Memory
+
+- Route: `/bots/:botId/memory` · Clients: FW · Tickets: FL-MEMORY, WEB-MEMORY
+- Job: Read, edit and undo what a bot remembers.
+- Binds to: `listMemoryFiles`, `readMemoryFile`, `writeMemoryFile`, `undoMemoryChange`, `getSharedMemory`, `putSharedMemory`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `memory-save` | new revision; conflict notice if the bot wrote meanwhile |
+| `memory-undo` | previous content restored |
+| `memory-toggle` | memory switch saved |
+
+## S19 Channel
+
+- Route: `/channels/:channelId` · Clients: FW · Tickets: FL-CHANNELS, WEB-CHANNELS
+- Job: Work with several bots in one conversation with routing and limits.
+- Binds to: `getChannel`, `updateChannel`, `putChannelMembers`, `sendChannelMessage`, `createChannel`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `channel-send` | routed bot replies |
+| `channel-members-save` | member list updated |
+| `channel-routing-pick` | routing saved |
+
+## S20 Activity and audit
+
+- Route: `/audit` · Clients: FW · Tickets: FL-AUDIT, WEB-AUDIT
+- Job: Filter every action and decision and export it.
+- Binds to: `listAuditEvents`, `exportAuditEvents`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `audit-filter` | rows filtered |
+| `audit-export` | CSV downloads |
+
+## S21 System Health & Build Versions
+
+- Route: `/health` · Clients: FW · Tickets: FL-HEALTH, WEB-HEALTH
+- Job: Public fleet health and version parity page (VERSIONING V5).
+- Binds to: `getFleetHealth`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `system-health-refresh` | report refetched |
+| `ui-version` | opens /health |
+| `ui-version-update` | reloads the app |
+
+## S22 Account and settings
+
+- Route: `/settings` · Clients: FW · Tickets: FL-ACCOUNT-SETTINGS, WEB-ACCOUNT-SETTINGS
+- Job: Profile, notifications, theme, sign out, push registration.
+- Binds to: `getMe`, `getMyPermissions`, `logout`, `registerPushToken`, `deletePushToken`, `getAccount`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `settings-theme` | theme changes |
+| `settings-logout` | returns to sign in |
+| `settings-push-toggle` | push registered or removed |
+
+## S23 Billing and usage
+
+- Route: `/portal/billing` · Clients: W · Tickets: WEB-BILLING
+- Job: Balance, usage by model and day, invoices, buy credit.
+- Binds to: `getBalance`, `listUsage`, `createCheckout`, `listInvoices`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `billing-buy` | opens checkout |
+| `usage-range` | usage table updates |
+| `invoice-open` | invoice opens |
+
+## S24 Plan and limits
+
+- Route: `/portal/plan` · Clients: W · Tickets: WEB-PLAN-LIMITS
+- Job: See entitlements and usage against them.
+- Binds to: `getEntitlements`, `getAccount`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `plan-upgrade` | opens checkout |
+
+## S25 Members and roles
+
+- Route: `/portal/members` · Clients: W · Tickets: WEB-ORG-MEMBERS
+- Job: Invite people and set roles.
+- Binds to: `listMembers`, `inviteMember`, `updateMemberRole`, `removeMember`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `member-invite` | invite listed |
+| `member-role-save` | role updated |
+| `member-remove` | member removed after confirm |
+
+## S26 SSO providers
+
+- Route: `/portal/sso` · Clients: W · Tickets: WEB-SSO-PROVIDERS
+- Job: Configure OIDC providers and group mappings; test a provider.
+- Binds to: `listOidcProviders`, `createOidcProvider`, `updateOidcProvider`, `testOidcProvider`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `oidc-new` | provider form |
+| `oidc-save` | provider listed; secret never shown |
+| `oidc-test` | probe result shown |
+
+## S27 Approval policies
+
+- Route: `/portal/policies` · Clients: W · Tickets: WEB-POLICIES
+- Job: Edit CEL rules, test them against sample actions.
+- Binds to: `listPolicyRules`, `putPolicyRules`, `testPolicyRules`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `policy-save` | rules saved with version |
+| `policy-test` | decision and matching rule shown |
+
+## S28 Publisher console
+
+- Route: `/portal/publisher` · Clients: W · Tickets: WEB-PUBLISHER
+- Job: Claim a namespace, add keys, publish and revoke plugin versions.
+- Binds to: `getMyPublisher`, `claimPublisher`, `addPublisherKey`, `publishPlugin`, `revokeRegistryVersion`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `publisher-claim` | namespace claimed |
+| `publisher-key-add` | key listed |
+| `publish-upload` | version listed |
+| `version-revoke` | version marked revoked |
+
+## S29 Operator console
+
+- Route: `/operator` · Clients: W · Tickets: WEB-OPERATOR
+- Job: Fleet detail, plans and per-account entitlement overrides (platform operators).
+- Binds to: `getFleetDetail`, `listPlans`, `putPlan`, `putEntitlementOverrides`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `plan-save` | plan saved |
+| `override-save` | override listed with reason |
+
+## S30 Link a device
+
+- Route: `/link` · Clients: FW · Tickets: FL-DEVICE-LINK, WEB-DEVICE-LINK
+- Job: Approve a device or extension by entering its code or scanning a QR.
+- Binds to: `approveDeviceLink`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `link-code-submit` | device linked message |

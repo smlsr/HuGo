@@ -1,0 +1,28 @@
+{
+ "hugo": "1",
+ "minHugoVersion": "0.1.0",
+ "permissions": {
+  "sites": [
+   "hugo.localtest.me"
+  ],
+  "actionKinds": [
+   "read",
+   "change",
+   "send"
+  ],
+  "stdioServers": [],
+  "secrets": [
+   {
+    "name": "ACME_API_KEY",
+    "label": "Acme API key",
+    "help": "Settings > API"
+   }
+  ]
+ },
+ "routines": [
+  "routines/weekly-pipeline.yaml"
+ ],
+ "botTemplates": [],
+ "policies": [],
+ "pageRules": []
+}

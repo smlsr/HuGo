@@ -1,0 +1,20 @@
+version: 1
+start_url: https://www.linkedin.com/feed/
+steps:
+  - id: open-composer
+    do: click
+    find:
+      - {role: button, name: "Start a post"}
+    expect: {role: dialog, name_contains: "Create a post", within_ms: 5000}
+  - id: write
+    do: type
+    find: [{role: textbox, name_contains: "Text editor"}]
+    value: "{{ text }}"
+  - id: confirm
+    do: approve
+    summary: "Post to LinkedIn"
+  - id: post
+    do: click
+    find: [{role: button, name: "Post"}]
+    expect: {text_contains: "Post successful", within_ms: 10000}
+    no_retry: true

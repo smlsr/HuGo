@@ -1,0 +1,7 @@
+---
+description: "Backend conventions"
+globs: internal/**,cmd/**,pkg/**
+alwaysApply: false
+---
+# Backend
+Read @docs/spec/DOMAIN-FLOWS.md, @docs/spec/PORTS.md, @docs/spec/EVENTS.md. Handlers implement the generated strict interface; errors through `internal/httpx`; every query scoped by account; events written in the same transaction as the state change; idempotent mutations.

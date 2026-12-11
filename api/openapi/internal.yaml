@@ -1,0 +1,309 @@
+openapi: 3.1.0
+info:
+  title: HUGO internal and non-versioned endpoints
+  version: v1
+paths:
+  /healthz:
+    get:
+      operationId: getHealthz
+      tags:
+      - every-process
+      summary: liveness, HealthInfo (VER section V3)
+      x-audience: internal
+      x-status: planned
+      x-process: every-process
+      x-nonprod: false
+      security: []
+      x-public-reason: liveness and test doubles are unauthenticated; fakes refuse to start in prod
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: hugo.v1.yaml#/components/schemas/HealthInfo
+              example: {}
+        '500':
+          $ref: hugo.v1.yaml#/components/responses/Internal
+  /readyz:
+    get:
+      operationId: getReadyz
+      tags:
+      - every-process
+      summary: 'readiness: db, migrations, dependencies'
+      x-audience: internal
+      x-status: planned
+      x-process: every-process
+      x-nonprod: false
+      security: []
+      x-public-reason: liveness and test doubles are unauthenticated; fakes refuse to start in prod
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+              example: {}
+        '500':
+          $ref: hugo.v1.yaml#/components/responses/Internal
+  /version:
+    get:
+      operationId: getVersion
+      tags:
+      - every-process
+      summary: 5-part version string
+      x-audience: internal
+      x-status: planned
+      x-process: every-process
+      x-nonprod: false
+      security: []
+      x-public-reason: liveness and test doubles are unauthenticated; fakes refuse to start in prod
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+              example: {}
+        '500':
+          $ref: hugo.v1.yaml#/components/responses/Internal
+  /box:
+    get:
+      operationId: openBoxSession
+      tags:
+      - hugo-boxd
+      summary: WebSocket + yamux JSON-RPC session; bearer HUGO_BOX_TOKEN
+      x-audience: internal
+      x-status: planned
+      x-process: hugo-boxd
+      x-nonprod: false
+      security: []
+      x-public-reason: bearer HUGO_BOX_TOKEN checked in the WebSocket handshake
+      responses:
+        '101':
+          description: WebSocket
+        '500':
+          $ref: hugo.v1.yaml#/components/responses/Internal
+  /fake/llm/v1/chat/completions:
+    post:
+      operationId: fakeChatCompletion
+      tags:
+      - hugo-fakes
+      summary: deterministic OpenAI-compatible replies from fixtures (non-prod)
+      x-audience: internal
+      x-status: planned
+      x-process: hugo-fakes
+      x-nonprod: true
+      security: []
+      x-public-reason: liveness and test doubles are unauthenticated; fakes refuse to start in prod
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+              example: {}
+        '500':
+          $ref: hugo.v1.yaml#/components/responses/Internal
+  /fake/idp/.well-known/openid-configuration:
+    get:
+      operationId: fakeIdpDiscovery
+      tags:
+      - hugo-fakes
+      summary: OIDC discovery of the fake IdP (non-prod)
+      x-audience: internal
+      x-status: planned
+      x-process: hugo-fakes
+      x-nonprod: true
+      security: []
+      x-public-reason: liveness and test doubles are unauthenticated; fakes refuse to start in prod
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+              example: {}
+        '500':
+          $ref: hugo.v1.yaml#/components/responses/Internal
+  /fake/idp/authorize:
+    get:
+      operationId: fakeIdpAuthorize
+      tags:
+      - hugo-fakes
+      summary: auto-approving authorize endpoint (non-prod)
+      x-audience: internal
+      x-status: planned
+      x-process: hugo-fakes
+      x-nonprod: true
+      security: []
+      x-public-reason: liveness and test doubles are unauthenticated; fakes refuse to start in prod
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+              example: {}
+        '500':
+          $ref: hugo.v1.yaml#/components/responses/Internal
+  /fake/idp/token:
+    post:
+      operationId: fakeIdpToken
+      tags:
+      - hugo-fakes
+      summary: token endpoint issuing recorded id_tokens (non-prod)
+      x-audience: internal
+      x-status: planned
+      x-process: hugo-fakes
+      x-nonprod: true
+      security: []
+      x-public-reason: liveness and test doubles are unauthenticated; fakes refuse to start in prod
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+              example: {}
+        '500':
+          $ref: hugo.v1.yaml#/components/responses/Internal
+  /fake/idp/jwks:
+    get:
+      operationId: fakeIdpJwks
+      tags:
+      - hugo-fakes
+      summary: JWKS (non-prod)
+      x-audience: internal
+      x-status: planned
+      x-process: hugo-fakes
+      x-nonprod: true
+      security: []
+      x-public-reason: liveness and test doubles are unauthenticated; fakes refuse to start in prod
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+              example: {}
+        '500':
+          $ref: hugo.v1.yaml#/components/responses/Internal
+  /fake/mcp:
+    post:
+      operationId: fakeMcp
+      tags:
+      - hugo-fakes
+      summary: streamable-HTTP MCP fixture server with 4 tools (non-prod)
+      x-audience: internal
+      x-status: planned
+      x-process: hugo-fakes
+      x-nonprod: true
+      security: []
+      x-public-reason: liveness and test doubles are unauthenticated; fakes refuse to start in prod
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+              example: {}
+        '500':
+          $ref: hugo.v1.yaml#/components/responses/Internal
+  /fake/providers/fly/v1/apps/{app}/machines:
+    post:
+      operationId: fakeFlyCreateMachine
+      tags:
+      - hugo-fakes
+      summary: Fly Machines API double (non-prod)
+      x-audience: internal
+      x-status: planned
+      x-process: hugo-fakes
+      x-nonprod: true
+      security: []
+      x-public-reason: liveness and test doubles are unauthenticated; fakes refuse to start in prod
+      parameters:
+      - name: app
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+              example: {}
+        '500':
+          $ref: hugo.v1.yaml#/components/responses/Internal
+  /fake/providers/e2b/sandboxes:
+    post:
+      operationId: fakeE2bCreateSandbox
+      tags:
+      - hugo-fakes
+      summary: E2B API double (non-prod)
+      x-audience: internal
+      x-status: planned
+      x-process: hugo-fakes
+      x-nonprod: true
+      security: []
+      x-public-reason: bearer HUGO_BOX_TOKEN checked in the WebSocket handshake
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+              example: {}
+        '500':
+          $ref: hugo.v1.yaml#/components/responses/Internal
+  /fake/sink/{name}:
+    post:
+      operationId: fakeSink
+      tags:
+      - hugo-fakes
+      summary: records inbound webhooks and mail for assertions (non-prod)
+      x-audience: internal
+      x-status: planned
+      x-process: hugo-fakes
+      x-nonprod: true
+      security: []
+      x-public-reason: liveness and test doubles are unauthenticated; fakes refuse to start in prod
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+              example: {}
+        '500':
+          $ref: hugo.v1.yaml#/components/responses/Internal

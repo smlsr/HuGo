@@ -1,0 +1,30 @@
+/api/v1/tunnel:
+  get:
+    operationId: openTunnel
+    tags:
+    - tunnel
+    summary: Open tunnel
+    x-audience: internal
+    x-status: planned
+    x-ticket: TUN-HUB
+    security: []
+    x-public-reason: authenticated by the Ed25519 device challenge inside the WebSocket handshake
+    responses:
+      '101':
+        description: Switching Protocols (WebSocket); frames are defined in api/asyncapi/events.v1.yaml
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'

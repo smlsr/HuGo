@@ -1,0 +1,1184 @@
+openapi: 3.1.0
+info:
+  title: HUGO API
+  version: v1
+  description: Single source of truth for every HUGO HTTP API (rule 18). hugo-cloud and hugod serve the same operations. Generated baseline; edit
+    the live copy under api/openapi/.
+servers:
+- url: https://hugo.localtest.me
+  description: local stack
+tags:
+- name: auth
+- name: oidc
+- name: scim
+- name: me
+- name: accounts
+- name: apikeys
+- name: devices
+- name: bots
+- name: conversations
+- name: runs
+- name: approvals
+- name: events
+- name: channels
+- name: routines
+- name: skills
+- name: teach
+- name: computers
+- name: computerctl
+- name: signin
+- name: mcp
+- name: mcpgateway
+- name: plugins
+- name: registry
+- name: memory
+- name: blobs
+- name: inference
+- name: billing
+- name: entitlements
+- name: audit
+- name: policies
+- name: hooks
+- name: push
+- name: health
+- name: platform
+- name: tunnel
+paths:
+  /api/v1/auth/sso/start:
+    $ref: paths/auth.yaml#/~1api~1v1~1auth~1sso~1start
+  /api/v1/auth/sso/callback:
+    $ref: paths/auth.yaml#/~1api~1v1~1auth~1sso~1callback
+  /api/v1/auth/login:
+    $ref: paths/auth.yaml#/~1api~1v1~1auth~1login
+  /api/v1/auth/choose-account:
+    $ref: paths/auth.yaml#/~1api~1v1~1auth~1choose-account
+  /api/v1/auth/refresh:
+    $ref: paths/auth.yaml#/~1api~1v1~1auth~1refresh
+  /api/v1/auth/logout:
+    $ref: paths/auth.yaml#/~1api~1v1~1auth~1logout
+  /api/v1/me:
+    $ref: paths/me.yaml#/~1api~1v1~1me
+  /api/v1/me/permissions:
+    $ref: paths/me.yaml#/~1api~1v1~1me~1permissions
+  /api/v1/oidc-providers:
+    $ref: paths/oidc.yaml#/~1api~1v1~1oidc-providers
+  /api/v1/oidc-providers/{providerId}:
+    $ref: paths/oidc.yaml#/~1api~1v1~1oidc-providers~1{providerId}
+  /api/v1/oidc-providers/{providerId}:test:
+    $ref: paths/oidc.yaml#/~1api~1v1~1oidc-providers~1{providerId}:test
+  /api/v1/accounts/{accountId}:
+    $ref: paths/accounts.yaml#/~1api~1v1~1accounts~1{accountId}
+  /api/v1/accounts/{accountId}/members:
+    $ref: paths/accounts.yaml#/~1api~1v1~1accounts~1{accountId}~1members
+  /api/v1/accounts/{accountId}/members/{userId}:
+    $ref: paths/accounts.yaml#/~1api~1v1~1accounts~1{accountId}~1members~1{userId}
+  /api/v1/api-keys:
+    $ref: paths/apikeys.yaml#/~1api~1v1~1api-keys
+  /api/v1/api-keys/{keyId}:
+    $ref: paths/apikeys.yaml#/~1api~1v1~1api-keys~1{keyId}
+  /api/v1/devices:
+    $ref: paths/devices.yaml#/~1api~1v1~1devices
+  /api/v1/devices/link/start:
+    $ref: paths/devices.yaml#/~1api~1v1~1devices~1link~1start
+  /api/v1/devices/link/poll:
+    $ref: paths/devices.yaml#/~1api~1v1~1devices~1link~1poll
+  /api/v1/devices/link/approve:
+    $ref: paths/devices.yaml#/~1api~1v1~1devices~1link~1approve
+  /api/v1/devices/{deviceId}:
+    $ref: paths/devices.yaml#/~1api~1v1~1devices~1{deviceId}
+  /api/v1/devices/{deviceId}/revoke:
+    $ref: paths/devices.yaml#/~1api~1v1~1devices~1{deviceId}~1revoke
+  /api/v1/bots:
+    $ref: paths/bots.yaml#/~1api~1v1~1bots
+  /api/v1/bots/import:
+    $ref: paths/bots.yaml#/~1api~1v1~1bots~1import
+  /api/v1/bots/{botId}:
+    $ref: paths/bots.yaml#/~1api~1v1~1bots~1{botId}
+  /api/v1/bots/{botId}/instructions:
+    $ref: paths/bots.yaml#/~1api~1v1~1bots~1{botId}~1instructions
+  /api/v1/bots/{botId}/grants:
+    $ref: paths/bots.yaml#/~1api~1v1~1bots~1{botId}~1grants
+  /api/v1/bots/{botId}/placement:
+    $ref: paths/bots.yaml#/~1api~1v1~1bots~1{botId}~1placement
+  /api/v1/bots/{botId}/export:
+    $ref: paths/bots.yaml#/~1api~1v1~1bots~1{botId}~1export
+  /api/v1/bots/{botId}/conversations:
+    $ref: paths/conversations.yaml#/~1api~1v1~1bots~1{botId}~1conversations
+  /api/v1/conversations/{conversationId}:
+    $ref: paths/conversations.yaml#/~1api~1v1~1conversations~1{conversationId}
+  /api/v1/conversations/{conversationId}/messages:
+    $ref: paths/conversations.yaml#/~1api~1v1~1conversations~1{conversationId}~1messages
+  /api/v1/runs/{runId}:
+    $ref: paths/runs.yaml#/~1api~1v1~1runs~1{runId}
+  /api/v1/runs/{runId}/cancel:
+    $ref: paths/runs.yaml#/~1api~1v1~1runs~1{runId}~1cancel
+  /api/v1/runs/{runId}/events:
+    $ref: paths/runs.yaml#/~1api~1v1~1runs~1{runId}~1events
+  /api/v1/approvals:
+    $ref: paths/approvals.yaml#/~1api~1v1~1approvals
+  /api/v1/approvals/{approvalId}:
+    $ref: paths/approvals.yaml#/~1api~1v1~1approvals~1{approvalId}
+  /api/v1/approvals/{approvalId}/answer:
+    $ref: paths/approvals.yaml#/~1api~1v1~1approvals~1{approvalId}~1answer
+  /api/v1/events:
+    $ref: paths/events.yaml#/~1api~1v1~1events
+  /api/v1/channels:
+    $ref: paths/channels.yaml#/~1api~1v1~1channels
+  /api/v1/channels/{channelId}:
+    $ref: paths/channels.yaml#/~1api~1v1~1channels~1{channelId}
+  /api/v1/channels/{channelId}/members:
+    $ref: paths/channels.yaml#/~1api~1v1~1channels~1{channelId}~1members
+  /api/v1/channels/{channelId}/messages:
+    $ref: paths/channels.yaml#/~1api~1v1~1channels~1{channelId}~1messages
+  /api/v1/bots/{botId}/routines:
+    $ref: paths/routines.yaml#/~1api~1v1~1bots~1{botId}~1routines
+  /api/v1/routines/{routineId}:
+    $ref: paths/routines.yaml#/~1api~1v1~1routines~1{routineId}
+  /api/v1/routines/{routineId}/run:
+    $ref: paths/routines.yaml#/~1api~1v1~1routines~1{routineId}~1run
+  /api/v1/routines/{routineId}/runs:
+    $ref: paths/routines.yaml#/~1api~1v1~1routines~1{routineId}~1runs
+  /api/v1/routines/{routineId}/webhook:
+    $ref: paths/hooks.yaml#/~1api~1v1~1routines~1{routineId}~1webhook
+  /api/v1/routines/{routineId}/webhook:rotate:
+    $ref: paths/hooks.yaml#/~1api~1v1~1routines~1{routineId}~1webhook:rotate
+  /api/v1/hooks/{endpointId}:
+    $ref: paths/hooks.yaml#/~1api~1v1~1hooks~1{endpointId}
+  /api/v1/inbound-email:
+    $ref: paths/hooks.yaml#/~1api~1v1~1inbound-email
+  /api/v1/skills:
+    $ref: paths/skills.yaml#/~1api~1v1~1skills
+  /api/v1/skills/import:
+    $ref: paths/skills.yaml#/~1api~1v1~1skills~1import
+  /api/v1/skills/{skillId}:
+    $ref: paths/skills.yaml#/~1api~1v1~1skills~1{skillId}
+  /api/v1/skills/{skillId}/revisions:
+    $ref: paths/skills.yaml#/~1api~1v1~1skills~1{skillId}~1revisions
+  /api/v1/skills/{skillId}/rollback:
+    $ref: paths/skills.yaml#/~1api~1v1~1skills~1{skillId}~1rollback
+  /api/v1/skills/{skillId}/test:
+    $ref: paths/skills.yaml#/~1api~1v1~1skills~1{skillId}~1test
+  /api/v1/bots/{botId}/teach/sessions:
+    $ref: paths/teach.yaml#/~1api~1v1~1bots~1{botId}~1teach~1sessions
+  /api/v1/teach/sessions/{sessionId}/stop:
+    $ref: paths/teach.yaml#/~1api~1v1~1teach~1sessions~1{sessionId}~1stop
+  /api/v1/teach/sessions/{sessionId}/draft:
+    $ref: paths/teach.yaml#/~1api~1v1~1teach~1sessions~1{sessionId}~1draft
+  /api/v1/teach/sessions/{sessionId}/save:
+    $ref: paths/teach.yaml#/~1api~1v1~1teach~1sessions~1{sessionId}~1save
+  /api/v1/computers:
+    $ref: paths/computers.yaml#/~1api~1v1~1computers
+  /api/v1/computers/{computerId}:
+    $ref: paths/computers.yaml#/~1api~1v1~1computers~1{computerId}
+  /api/v1/computers/{computerId}/wake:
+    $ref: paths/computers.yaml#/~1api~1v1~1computers~1{computerId}~1wake
+  /api/v1/computers/{computerId}/sleep:
+    $ref: paths/computers.yaml#/~1api~1v1~1computers~1{computerId}~1sleep
+  /api/v1/computers/{computerId}/restart-browser:
+    $ref: paths/computerctl.yaml#/~1api~1v1~1computers~1{computerId}~1restart-browser
+  /api/v1/computers/{computerId}/screen:
+    $ref: paths/computerctl.yaml#/~1api~1v1~1computers~1{computerId}~1screen
+  /api/v1/computers/{computerId}/terminal:
+    $ref: paths/computerctl.yaml#/~1api~1v1~1computers~1{computerId}~1terminal
+  /api/v1/computers/{computerId}/files:
+    $ref: paths/computerctl.yaml#/~1api~1v1~1computers~1{computerId}~1files
+  /api/v1/computers/{computerId}/files/content:
+    $ref: paths/computerctl.yaml#/~1api~1v1~1computers~1{computerId}~1files~1content
+  /api/v1/computers/{computerId}/processes:
+    $ref: paths/computerctl.yaml#/~1api~1v1~1computers~1{computerId}~1processes
+  /api/v1/computers/{computerId}/processes/{pid}/kill:
+    $ref: paths/computerctl.yaml#/~1api~1v1~1computers~1{computerId}~1processes~1{pid}~1kill
+  /api/v1/sign-in-requests:
+    $ref: paths/signin.yaml#/~1api~1v1~1sign-in-requests
+  /api/v1/sign-in-requests/{requestId}/take-over:
+    $ref: paths/signin.yaml#/~1api~1v1~1sign-in-requests~1{requestId}~1take-over
+  /api/v1/sign-in-requests/{requestId}/finish:
+    $ref: paths/signin.yaml#/~1api~1v1~1sign-in-requests~1{requestId}~1finish
+  /api/v1/sign-in-requests/{requestId}/cancel:
+    $ref: paths/signin.yaml#/~1api~1v1~1sign-in-requests~1{requestId}~1cancel
+  /api/v1/mcp/servers:
+    $ref: paths/mcp.yaml#/~1api~1v1~1mcp~1servers
+  /api/v1/mcp/parse:
+    $ref: paths/mcp.yaml#/~1api~1v1~1mcp~1parse
+  /api/v1/mcp/servers/{serverId}:
+    $ref: paths/mcp.yaml#/~1api~1v1~1mcp~1servers~1{serverId}
+  /api/v1/mcp/servers/{serverId}/test:
+    $ref: paths/mcp.yaml#/~1api~1v1~1mcp~1servers~1{serverId}~1test
+  /api/v1/mcp/servers/{serverId}/tools:
+    $ref: paths/mcp.yaml#/~1api~1v1~1mcp~1servers~1{serverId}~1tools
+  /api/v1/mcp/servers/{serverId}/tools/{tool}/policy:
+    $ref: paths/mcp.yaml#/~1api~1v1~1mcp~1servers~1{serverId}~1tools~1{tool}~1policy
+  /api/v1/mcp/servers/{serverId}/oauth/start:
+    $ref: paths/mcp.yaml#/~1api~1v1~1mcp~1servers~1{serverId}~1oauth~1start
+  /api/v1/mcp/oauth/callback:
+    $ref: paths/mcp.yaml#/~1api~1v1~1mcp~1oauth~1callback
+  /api/v1/mcp/gateway:
+    $ref: paths/mcpgateway.yaml#/~1api~1v1~1mcp~1gateway
+  /api/v1/plugins:
+    $ref: paths/plugins.yaml#/~1api~1v1~1plugins
+  /api/v1/plugins/install:
+    $ref: paths/plugins.yaml#/~1api~1v1~1plugins~1install
+  /api/v1/plugins/{name}:
+    $ref: paths/plugins.yaml#/~1api~1v1~1plugins~1{name}
+  /api/v1/plugins/{name}/update:
+    $ref: paths/plugins.yaml#/~1api~1v1~1plugins~1{name}~1update
+  /api/v1/registry/plugins:
+    $ref: paths/registry.yaml#/~1api~1v1~1registry~1plugins
+  /api/v1/registry/plugins/{name}:
+    $ref: paths/registry.yaml#/~1api~1v1~1registry~1plugins~1{name}
+  /api/v1/registry/plugins/{name}/versions:
+    $ref: paths/registry.yaml#/~1api~1v1~1registry~1plugins~1{name}~1versions
+  /api/v1/registry/publish:
+    $ref: paths/registry.yaml#/~1api~1v1~1registry~1publish
+  /api/v1/registry/publishers/me:
+    $ref: paths/registry.yaml#/~1api~1v1~1registry~1publishers~1me
+  /api/v1/registry/publishers:
+    $ref: paths/registry.yaml#/~1api~1v1~1registry~1publishers
+  /api/v1/registry/publishers/{publisherId}/keys:
+    $ref: paths/registry.yaml#/~1api~1v1~1registry~1publishers~1{publisherId}~1keys
+  /api/v1/registry/plugins/{name}/versions/{version}/revoke:
+    $ref: paths/registry.yaml#/~1api~1v1~1registry~1plugins~1{name}~1versions~1{version}~1revoke
+  /api/v1/bots/{botId}/memory:
+    $ref: paths/memory.yaml#/~1api~1v1~1bots~1{botId}~1memory
+  /api/v1/bots/{botId}/memory/file:
+    $ref: paths/memory.yaml#/~1api~1v1~1bots~1{botId}~1memory~1file
+  /api/v1/bots/{botId}/memory/undo:
+    $ref: paths/memory.yaml#/~1api~1v1~1bots~1{botId}~1memory~1undo
+  /api/v1/memory/shared:
+    $ref: paths/memory.yaml#/~1api~1v1~1memory~1shared
+  /api/v1/blobs/uploads:
+    $ref: paths/blobs.yaml#/~1api~1v1~1blobs~1uploads
+  /api/v1/blobs/{sha}:
+    $ref: paths/blobs.yaml#/~1api~1v1~1blobs~1{sha}
+  /api/v1/inference/models:
+    $ref: paths/inference.yaml#/~1api~1v1~1inference~1models
+  /api/v1/inference/chat/completions:
+    $ref: paths/inference.yaml#/~1api~1v1~1inference~1chat~1completions
+  /api/v1/inference/responses:
+    $ref: paths/inference.yaml#/~1api~1v1~1inference~1responses
+  /api/v1/inference/embeddings:
+    $ref: paths/inference.yaml#/~1api~1v1~1inference~1embeddings
+  /api/v1/billing/balance:
+    $ref: paths/billing.yaml#/~1api~1v1~1billing~1balance
+  /api/v1/billing/usage:
+    $ref: paths/billing.yaml#/~1api~1v1~1billing~1usage
+  /api/v1/billing/checkout:
+    $ref: paths/billing.yaml#/~1api~1v1~1billing~1checkout
+  /api/v1/billing/invoices:
+    $ref: paths/billing.yaml#/~1api~1v1~1billing~1invoices
+  /api/v1/billing/webhook:
+    $ref: paths/billing.yaml#/~1api~1v1~1billing~1webhook
+  /api/v1/entitlements:
+    $ref: paths/entitlements.yaml#/~1api~1v1~1entitlements
+  /api/v1/admin/accounts/{accountId}/entitlement-overrides:
+    $ref: paths/entitlements.yaml#/~1api~1v1~1admin~1accounts~1{accountId}~1entitlement-overrides
+  /api/v1/audit/events:
+    $ref: paths/audit.yaml#/~1api~1v1~1audit~1events
+  /api/v1/audit/export:
+    $ref: paths/audit.yaml#/~1api~1v1~1audit~1export
+  /api/v1/policies:
+    $ref: paths/policies.yaml#/~1api~1v1~1policies
+  /api/v1/policies/test:
+    $ref: paths/policies.yaml#/~1api~1v1~1policies~1test
+  /api/v1/push/tokens:
+    $ref: paths/push.yaml#/~1api~1v1~1push~1tokens
+  /api/v1/push/tokens/{tokenId}:
+    $ref: paths/push.yaml#/~1api~1v1~1push~1tokens~1{tokenId}
+  /api/v1/healthz:
+    $ref: paths/health.yaml#/~1api~1v1~1healthz
+  /api/v1/admin/fleet:
+    $ref: paths/platform.yaml#/~1api~1v1~1admin~1fleet
+  /api/v1/admin/plans:
+    $ref: paths/platform.yaml#/~1api~1v1~1admin~1plans
+  /api/v1/admin/plans/{planId}:
+    $ref: paths/platform.yaml#/~1api~1v1~1admin~1plans~1{planId}
+  /api/v1/tunnel:
+    $ref: paths/tunnel.yaml#/~1api~1v1~1tunnel
+  /scim/v2/Users:
+    $ref: paths/scim.yaml#/~1scim~1v2~1Users
+  /scim/v2/Users/{id}:
+    $ref: paths/scim.yaml#/~1scim~1v2~1Users~1{id}
+  /scim/v2/Groups:
+    $ref: paths/scim.yaml#/~1scim~1v2~1Groups
+  /scim/v2/Groups/{id}:
+    $ref: paths/scim.yaml#/~1scim~1v2~1Groups~1{id}
+components:
+  securitySchemes:
+    session:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    apiKey:
+      type: http
+      scheme: bearer
+      description: hugo_sk_ account API key
+    scimBearer:
+      type: http
+      scheme: bearer
+  parameters:
+    Cursor:
+      name: cursor
+      in: query
+      schema:
+        type: string
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      schema:
+        type: string
+        maxLength: 128
+  headers:
+    Version:
+      schema:
+        type: string
+      description: 5-part version of the build that served the request
+    RateRemaining:
+      schema:
+        type: integer
+  responses:
+    BadRequest:
+      description: Bad request
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Bad request
+            status: 0
+            code: invalid_request
+    Unauthorized:
+      description: Unauthorized
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Unauthorized
+            status: 0
+            code: invalid_credentials
+    Forbidden:
+      description: Forbidden
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Forbidden
+            status: 0
+            code: forbidden
+    NotFound:
+      description: Not found
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Not found
+            status: 0
+            code: not_found
+    Conflict:
+      description: Conflict
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Conflict
+            status: 0
+            code: conflict
+    Validation:
+      description: Validation failed
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Validation failed
+            status: 0
+            code: validation_failed
+    RateLimited:
+      description: Rate limited
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Rate limited
+            status: 0
+            code: RATE_LIMITED
+    Internal:
+      description: Internal error
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Internal error
+            status: 0
+            code: internal
+    Unavailable:
+      description: Bot offline or upstream unavailable
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Bot offline or upstream unavailable
+            status: 0
+            code: bot_offline
+  schemas:
+    Problem:
+      type: object
+      required:
+      - type
+      - title
+      - status
+      - code
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+        code:
+          type: string
+        detail:
+          type: string
+        pointer:
+          type: string
+        trace_id:
+          type: string
+    HealthInfo:
+      type: object
+      required:
+      - status
+      - service
+      - version
+      - baseVersion
+      - build
+      - hash
+      - shortHash
+      - commit
+      - buildDate
+      - runtime
+      - os
+      - hostname
+      - startedAt
+      - uptimeSec
+      properties:
+        status:
+          type: string
+        service:
+          type: string
+        version:
+          type: string
+        baseVersion:
+          type: string
+        build:
+          type: string
+        hash:
+          type: string
+        shortHash:
+          type: string
+        commit:
+          type: string
+        buildDate:
+          type: string
+        runtime:
+          type: string
+        os:
+          type: string
+        hostname:
+          type: string
+        startedAt:
+          type: string
+        uptimeSec:
+          type: string
+    FleetServiceRow:
+      type: object
+      required:
+      - service
+      - program
+      - module
+      - kind
+      - status
+      - version
+      - versionMatch
+      properties:
+        service:
+          type: string
+        program:
+          type: string
+        module:
+          type: string
+        kind:
+          type: string
+        status:
+          type: string
+        version:
+          type: string
+        baseVersion:
+          type: string
+        build:
+          type: string
+        hash:
+          type: string
+        shortHash:
+          type: string
+        buildDate:
+          type: string
+        go:
+          type: string
+        startedAt:
+          type: string
+        uptimeSec:
+          type: string
+        message:
+          type: string
+        latencyMs:
+          type: integer
+        versionMatch:
+          type: boolean
+    FleetReport:
+      type: object
+      required:
+      - status
+      - service
+      - mode
+      - checkedAt
+      - version
+      - allUp
+      - allVersionMatch
+      - totalServices
+      - upServices
+      - matchedServices
+      - services
+      - runnerd
+      properties:
+        status:
+          type: string
+        service:
+          type: string
+        mode:
+          type: string
+        checkedAt:
+          type: string
+        version:
+          type: string
+        baseVersion:
+          type: string
+        build:
+          type: string
+        hash:
+          type: string
+        shortHash:
+          type: string
+        buildDate:
+          type: string
+        go:
+          type: string
+        startedAt:
+          type: string
+        uptimeSec:
+          type: string
+        schemaVersion:
+          type: string
+        skillsBundleVersion:
+          type: string
+        allUp:
+          type: boolean
+        allVersionMatch:
+          type: boolean
+        totalServices:
+          type: integer
+        upServices:
+          type: integer
+        matchedServices:
+          type: integer
+        services:
+          type: array
+          items:
+            $ref: '#/components/schemas/FleetServiceRow'
+        runnerd:
+          type: array
+          items:
+            $ref: '#/components/schemas/FleetServiceRow'
+    Session:
+      type: object
+      description: 'Session: fields are completed by the owning ticket before code (rule 18).'
+      additionalProperties: true
+    OidcProvider:
+      type: object
+      description: Projection of table `oidc_providers` (secret and tenant columns never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        idp:
+          type: string
+        issuer:
+          type: string
+        client_id:
+          type: string
+        redirect_uris: {}
+        enabled:
+          type: boolean
+    ScimResource:
+      type: object
+      description: 'ScimResource: fields are completed by the owning ticket before code (rule 18).'
+      additionalProperties: true
+    Me:
+      type: object
+      description: 'Me: fields are completed by the owning ticket before code (rule 18).'
+      additionalProperties: true
+    Account:
+      type: object
+      description: Projection of table `accounts` (secret and tenant columns never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        name:
+          type: string
+        slug:
+          type: string
+        plan_id:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    ApiKey:
+      type: object
+      description: Projection of table `api_keys` (secret and tenant columns never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        name:
+          type: string
+        scopes: {}
+        last_used_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    Device:
+      type: object
+      description: Projection of table `devices` (secret and tenant columns never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        name:
+          type: string
+        kind:
+          type: string
+        version:
+          type: string
+        last_seen_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    Bot:
+      type: object
+      description: Projection of table `bots` (secret and tenant columns never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        name:
+          type: string
+        avatar:
+          type: string
+        instructions:
+          type: string
+        models: {}
+        computer_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        placement:
+          type: string
+        approval_mode:
+          type: string
+        memory_on:
+          type: boolean
+        version:
+          type: integer
+          format: int64
+        deleted_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    Conversation:
+      type: object
+      description: Projection of table `conversations` (secret and tenant columns never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        channel_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        kind:
+          type: string
+        title:
+          type: string
+        parent_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        created_at:
+          type: string
+          format: date-time
+    Run:
+      type: object
+      description: Projection of table `runs` (secret and tenant columns never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        conversation_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        origin:
+          type: string
+        parent_run:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        status:
+          type: string
+        fence:
+          type: integer
+          format: int64
+        usage: {}
+        started_at:
+          type: string
+          format: date-time
+        ended_at:
+          type: string
+          format: date-time
+    Approval:
+      type: object
+      description: Projection of table `approvals` (secret and tenant columns never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        tool_call_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        kind:
+          type: string
+        summary:
+          type: string
+        detail: {}
+        status:
+          type: string
+        answer:
+          type: string
+        answered_by:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        answered_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    Event:
+      type: object
+      description: 'Event: fields are completed by the owning ticket before code (rule 18).'
+      additionalProperties: true
+    Channel:
+      type: object
+      description: Projection of table `channels` (secret and tenant columns never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        name:
+          type: string
+        instructions:
+          type: string
+        lead_bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        routing:
+          type: string
+        version:
+          type: integer
+          format: int64
+    Routine:
+      type: object
+      description: Projection of table `routines` (secret and tenant columns never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        name:
+          type: string
+        instruction:
+          type: string
+        model: {}
+        enabled:
+          type: boolean
+        remember_items:
+          type: boolean
+        retry:
+          type: string
+        version:
+          type: integer
+          format: int64
+    Skill:
+      type: object
+      description: Projection of table `skills` (secret and tenant columns never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        name:
+          type: string
+        description:
+          type: string
+        source:
+          type: string
+        revision:
+          type: integer
+        digest:
+          type: string
+        content_ref:
+          type: string
+        enabled:
+          type: boolean
+    TeachSession:
+      type: object
+      description: Projection of table `teach_recordings` (secret and tenant columns never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        goal:
+          type: string
+        status:
+          type: string
+        events_ref:
+          type: string
+        skill_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        started_at:
+          type: string
+          format: date-time
+        stopped_at:
+          type: string
+          format: date-time
+    Computer:
+      type: object
+      description: Projection of table `computers` (secret and tenant columns never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        name:
+          type: string
+        provider:
+          type: string
+        provider_ref:
+          type: string
+        size:
+          type: string
+        region:
+          type: string
+        state:
+          type: string
+        role:
+          type: string
+        always_on:
+          type: boolean
+        device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        last_active_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    ComputerControl:
+      type: object
+      description: 'ComputerControl: fields are completed by the owning ticket before code (rule 18).'
+      additionalProperties: true
+    SignInRequest:
+      type: object
+      description: Projection of table `sign_in_requests` (secret and tenant columns never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        computer_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        site:
+          type: string
+        reason:
+          type: string
+        status:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    McpServer:
+      type: object
+      description: Projection of table `mcp_servers` (secret and tenant columns never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        name:
+          type: string
+        transport:
+          type: string
+        command:
+          type: string
+        args: {}
+        url:
+          type: string
+        runs_on:
+          type: string
+        scope:
+          type: string
+        source:
+          type: string
+        enabled:
+          type: boolean
+        sampling:
+          type: boolean
+        tools: {}
+        health:
+          type: string
+        version:
+          type: integer
+          format: int64
+    McpGateway:
+      type: object
+      description: 'McpGateway: fields are completed by the owning ticket before code (rule 18).'
+      additionalProperties: true
+    PluginInstall:
+      type: object
+      description: Projection of table `plugins_installed` (secret and tenant columns never returned).
+      properties:
+        name:
+          type: string
+        version:
+          type: string
+        digest:
+          type: string
+        publisher:
+          type: string
+        signature_ok:
+          type: boolean
+        consent: {}
+        installed_at:
+          type: string
+          format: date-time
+    RegistryPlugin:
+      type: object
+      description: Projection of table `registry_plugins` (secret and tenant columns never returned).
+      properties:
+        name:
+          type: string
+        publisher_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        description:
+          type: string
+        keywords: {}
+        listing:
+          type: string
+    MemoryFile:
+      type: object
+      description: Projection of table `memory_files` (secret and tenant columns never returned).
+      properties:
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        path:
+          type: string
+        content:
+          type: string
+        rev:
+          type: integer
+          format: int64
+        updated_at:
+          type: string
+          format: date-time
+    Blob:
+      type: object
+      description: Projection of table `blobs` (secret and tenant columns never returned).
+      properties:
+        sha256:
+          type: string
+        size:
+          type: integer
+          format: int64
+        content_type:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    InferenceModel:
+      type: object
+      description: 'InferenceModel: fields are completed by the owning ticket before code (rule 18).'
+      additionalProperties: true
+    Balance:
+      type: object
+      description: 'Balance: fields are completed by the owning ticket before code (rule 18).'
+      additionalProperties: true
+    Entitlements:
+      type: object
+      description: 'Entitlements: fields are completed by the owning ticket before code (rule 18).'
+      additionalProperties: true
+    AuditEvent:
+      type: object
+      description: Projection of table `audit_events` (secret and tenant columns never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        at:
+          type: string
+          format: date-time
+        actor:
+          type: string
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        action:
+          type: string
+        kind:
+          type: string
+        target:
+          type: string
+        rule_id:
+          type: string
+        outcome:
+          type: string
+        hash_prev:
+          type: string
+        hash:
+          type: string
+    PolicyRule:
+      type: object
+      description: Projection of table `policy_rules` (secret and tenant columns never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        scope:
+          type: string
+        rule_id:
+          type: string
+        when_cel:
+          type: string
+        then:
+          type: string
+        reason:
+          type: string
+        granted_on_kind_card:
+          type: boolean
+        version:
+          type: integer
+          format: int64
+    WebhookEndpoint:
+      type: object
+      description: Projection of table `webhook_endpoints` (secret and tenant columns never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        routine_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        created_at:
+          type: string
+          format: date-time
+    PushToken:
+      type: object
+      description: Projection of table `push_tokens` (secret and tenant columns never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        user_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        platform:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    Plan:
+      type: object
+      description: Projection of table `plans` (secret and tenant columns never returned).
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        entitlements: {}
+    Tunnel:
+      type: object
+      description: 'Tunnel: fields are completed by the owning ticket before code (rule 18).'
+      additionalProperties: true

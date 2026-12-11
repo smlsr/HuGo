@@ -1,0 +1,36 @@
+{
+ "id": "linkedin-post",
+ "version": "1.2.0",
+ "triggerTerms": [
+  "linkedin post",
+  "post on linkedin"
+ ],
+ "requiredCapabilities": [
+  "browser"
+ ],
+ "sites": [
+  "linkedin.com"
+ ],
+ "actionKinds": [
+  "publish"
+ ],
+ "parameters": {
+  "type": "object",
+  "required": [
+   "text"
+  ],
+  "properties": {
+   "text": {
+    "type": "string",
+    "maxLength": 3000
+   },
+   "image_path": {
+    "type": "string"
+   }
+  }
+ },
+ "pace": {
+  "minDelayMs": 800,
+  "maxActionsPerMinute": 20
+ }
+}

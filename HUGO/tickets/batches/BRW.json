@@ -1,0 +1,1377 @@
+{
+ "projectKey": "HUGO",
+ "defaultIssueType": "Story",
+ "defaultLabels": [
+  "pack:hugo"
+ ],
+ "source": {
+  "prdTitle": "HUGO: full product and engineering spec",
+  "prdVersion": "0.1.0",
+  "generatedAt": "2026-12-10"
+ },
+ "tickets": [
+  {
+   "tempId": "BRW-SESSION",
+   "summary": "Browser sessions over chromedp, one profile per bot",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:BRW",
+    "phase:svc",
+    "release:R2",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "browser"
+    }
+   ],
+   "areasProposed": [
+    "BRW"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "BOX-CHROME",
+    "PROV-LIFECYCLE",
+    "RUN-LOOP",
+    "G0-GATE"
+   ],
+   "why": "Every browser tool needs a session bound to the right bot profile on the right computer. Bots act on the web through accessibility snapshots and refs, never raw HTML, and secrets never reach the model. It builds on BOX-CHROME, PROV-LIFECYCLE, RUN-LOOP, which must be merged first. It unblocks 4 ticket(s), first BRW-SNAPSHOT, BRW-LIVE, TCH-RECORDER, G-API.",
+   "what": "Outcome: Browser sessions over chromedp, one profile per bot.\nDeliverables:\n1. `internal/browser/session/session.go` \u2014 opens a chromedp allocator over the box CDP proxy for a bot, tracks tabs and frames, closes on run end, exposes `Run(actions\u2026)`\n2. `internal/browser/session/session_test.go` \u2014 two bots in parallel keep separate cookies on the fixture login site\nBoundaries: change only files under `internal/browser/session/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/browser/session/...`.",
+   "outOfScope": [
+    "browser_snapshot: accessibility tree with stable refs \u2014 owned by BRW-SNAPSHOT.",
+    "Live view: screencast relay and takeover \u2014 owned by BRW-LIVE.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given two bots signed in as different fixture users, when each loads the account page, then each sees its own user."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the computer is asleep, when a session is requested, then lifecycle wakes it and the session opens, or fails with `computer_unavailable` after 90 s."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/browser/session/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/browser/session/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/browser/session/session.go`. 4. Create or change `internal/browser/session/session_test.go`. 5. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 6. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Browser sessions over chromedp, one profile per bot",
+    "description": "Every browser tool needs a session bound to the right bot profile on the right computer.",
+    "impacts": [
+     "Browser tools"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "brw.brw_session",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixture sites served by hugo-fakes under /fake/sites/ (crm, shop, login)."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "BOX-CHROME",
+     "PROV-LIFECYCLE",
+     "RUN-LOOP",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "BOX-CHROME",
+     "provides": "internal/box/chrome/chrome.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "PROV-LIFECYCLE",
+     "provides": "internal/computer/lifecycle/manager.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "RUN-LOOP",
+     "provides": "internal/agent/loop/runner.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:BRW-SESSION",
+    "internal/browser/session/session.go",
+    "internal/browser/session/session_test.go"
+   ],
+   "consumes": [
+    "internal/box/chrome/chrome.go",
+    "internal/computer/lifecycle/manager.go",
+    "internal/agent/loop/runner.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "2 deliverables under internal/browser/session/; browser tools work with tests and a Verify step",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "BRW-SNAPSHOT",
+   "summary": "browser_snapshot: accessibility tree with stable refs",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:BRW",
+    "phase:svc",
+    "release:R2",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "browser"
+    }
+   ],
+   "areasProposed": [
+    "BRW"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "BRW-SESSION",
+    "G0-GATE"
+   ],
+   "why": "The model never sees raw HTML; refs are how it names an element, and sensitive values must never appear. Bots act on the web through accessibility snapshots and refs, never raw HTML, and secrets never reach the model. It builds on BRW-SESSION, which must be merged first. It unblocks 2 ticket(s), first BRW-ACTIONS, G-API.",
+   "what": "Outcome: browser_snapshot: accessibility tree with stable refs.\nDeliverables:\n1. `internal/browser/snapshot/snapshot.go` \u2014 builds the compact tree from `Accessibility.getFullAXTree` including iframes, with roles, names, states\n2. `internal/browser/snapshot/refs.go` \u2014 one ref counter per browser, refs stable while the backend node lives, stale ref error telling the model to snapshot again\n3. `internal/browser/snapshot/sensitive.go` \u2014 masks values of password, OTP, card, token and similar fields by type, autocomplete, name, id, placeholder and label\n4. `internal/browser/snapshot/snapshot_test.go` \u2014 golden snapshots of the fixture CRM, ref stability across two snapshots, masking\nBoundaries: change only files under `internal/browser/snapshot/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/browser/snapshot/...`.",
+   "outOfScope": [
+    "Browser actions: navigate, click, type, select, press, wait \u2014 owned by BRW-ACTIONS.",
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the fixture CRM leads page, when snapshotted twice, then the Export button has the same ref both times."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a filled password field, when snapshotted, then its value is empty in the tree and in the event log."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/browser/snapshot/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/browser/snapshot/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/browser/snapshot/snapshot.go`. 4. Create or change `internal/browser/snapshot/refs.go`. 5. Create or change `internal/browser/snapshot/sensitive.go`. 6. Create or change `internal/browser/snapshot/snapshot_test.go`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "browser_snapshot: accessibility tree with stable refs",
+    "description": "The model never sees raw HTML; refs are how it names an element, and sensitive values must never appear.",
+    "impacts": [
+     "Browser tools"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "brw.brw_snapshot",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixture sites served by hugo-fakes under /fake/sites/ (crm, shop, login)."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "BRW-SESSION",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "BRW-SESSION",
+     "provides": "internal/browser/session/session.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:BRW-SNAPSHOT",
+    "internal/browser/snapshot/snapshot.go",
+    "internal/browser/snapshot/refs.go",
+    "internal/browser/snapshot/sensitive.go",
+    "internal/browser/snapshot/snapshot_test.go"
+   ],
+   "consumes": [
+    "internal/browser/session/session.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "4 deliverables under internal/browser/snapshot/; browser tools work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "BRW-ACTIONS",
+   "summary": "Browser actions: navigate, click, type, select, press, wait",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:BRW",
+    "phase:svc",
+    "release:R2",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "browser"
+    }
+   ],
+   "areasProposed": [
+    "BRW"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "BRW-SNAPSHOT",
+    "POL-KINDS",
+    "G0-GATE"
+   ],
+   "why": "Actions resolve refs to nodes and dispatch trusted input; each is a tool the policy gate classifies. Bots act on the web through accessibility snapshots and refs, never raw HTML, and secrets never reach the model. It builds on BRW-SNAPSHOT, POL-KINDS, which must be merged first. It unblocks 6 ticket(s), first BRW-EXTRACT, BRW-SIGNIN, BRW-SITEPOLICY, TCH-REPLAY.",
+   "what": "Outcome: Browser actions: navigate, click, type, select, press, wait.\nDeliverables:\n1. `internal/browser/actions/actions.go` \u2014 tools `browser_navigate`, `browser_click`, `browser_type`, `browser_select`, `browser_press`, `browser_wait` registered with the loop, each returning a short result and a fresh ref hint\n2. `internal/browser/actions/pageinfo.go` \u2014 `PageInfo` (button label, field names, URL path) handed to policy classification\n3. `internal/browser/actions/actions_test.go` \u2014 the three-step fixture task end to end with the fake engine\nBoundaries: change only files under `internal/browser/actions/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/browser/actions/...`.",
+   "outOfScope": [
+    "Structured extract, screenshot, tabs, upload and download \u2014 owned by BRW-EXTRACT.",
+    "Sign-in handoff and secret typing \u2014 owned by BRW-SIGNIN.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the scripted three-step task, when the run executes, then the fixture CRM shows the export as requested."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a stale ref, when clicked, then the tool returns `stale_ref` and performs no click."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/browser/actions/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/browser/actions/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/browser/actions/actions.go`. 4. Create or change `internal/browser/actions/pageinfo.go`. 5. Create or change `internal/browser/actions/actions_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Browser actions: navigate, click, type, select, press, wait",
+    "description": "Actions resolve refs to nodes and dispatch trusted input; each is a tool the policy gate classifies.",
+    "impacts": [
+     "Browser tools"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "brw.brw_actions",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixture sites served by hugo-fakes under /fake/sites/ (crm, shop, login)."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "BRW-SNAPSHOT",
+     "POL-KINDS",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "BRW-SNAPSHOT",
+     "provides": "internal/browser/snapshot/snapshot.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "POL-KINDS",
+     "provides": "internal/policy/kinds/kinds.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:BRW-ACTIONS",
+    "internal/browser/actions/actions.go",
+    "internal/browser/actions/pageinfo.go",
+    "internal/browser/actions/actions_test.go"
+   ],
+   "consumes": [
+    "internal/browser/snapshot/snapshot.go",
+    "internal/policy/kinds/kinds.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "3 deliverables under internal/browser/actions/; browser tools work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "BRW-EXTRACT",
+   "summary": "Structured extract, screenshot, tabs, upload and download",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:BRW",
+    "phase:svc",
+    "release:R2",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "browser"
+    }
+   ],
+   "areasProposed": [
+    "BRW"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "BRW-ACTIONS",
+    "G0-GATE"
+   ],
+   "why": "Bots need data out of tables and files in and out of pages without another model call or a path outside the workspace. Bots act on the web through accessibility snapshots and refs, never raw HTML, and secrets never reach the model. It builds on BRW-ACTIONS, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Structured extract, screenshot, tabs, upload and download.\nDeliverables:\n1. `internal/browser/extract/extract.go` \u2014 `browser_extract(ref, schema)` returning rows from tables and lists; `browser_screenshot`\n2. `internal/browser/extract/files.go` \u2014 `browser_upload` from the workspace and `browser_download` into it; `browser_tabs`\n3. `internal/browser/extract/extract_test.go` \u2014 25-row fixture table to JSON, download lands in the workspace\nBoundaries: change only files under `internal/browser/extract/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/browser/extract/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the 25-row leads table, when extracted with a three-field schema, then 25 objects are returned."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given an upload path outside the workspace, when called, then the tool refuses."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/browser/extract/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/browser/extract/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/browser/extract/extract.go`. 4. Create or change `internal/browser/extract/files.go`. 5. Create or change `internal/browser/extract/extract_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Structured extract, screenshot, tabs, upload and download",
+    "description": "Bots need data out of tables and files in and out of pages without another model call or a path outside the workspace.",
+    "impacts": [
+     "Browser tools"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "brw.brw_extract",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixture sites served by hugo-fakes under /fake/sites/ (crm, shop, login)."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "BRW-ACTIONS",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "BRW-ACTIONS",
+     "provides": "internal/browser/actions/actions.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:BRW-EXTRACT",
+    "internal/browser/extract/extract.go",
+    "internal/browser/extract/files.go",
+    "internal/browser/extract/extract_test.go"
+   ],
+   "consumes": [
+    "internal/browser/actions/actions.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "3 deliverables under internal/browser/extract/; browser tools work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "BRW-LIVE",
+   "summary": "Live view: screencast relay and takeover",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:BRW",
+    "phase:svc",
+    "release:R2",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "browser"
+    }
+   ],
+   "areasProposed": [
+    "BRW"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "BRW-SESSION",
+    "BOX-SCREEN",
+    "G0-GATE"
+   ],
+   "why": "Watching a bot work and taking over to sign in are core to trust; frames and input must flow through the same fenced lease. Bots act on the web through accessibility snapshots and refs, never raw HTML, and secrets never reach the model. It builds on BRW-SESSION, BOX-SCREEN, which must be merged first. It unblocks 2 ticket(s), first BRW-SIGNIN, G-API.",
+   "what": "Outcome: Live view: screencast relay and takeover.\nDeliverables:\n1. `internal/browser/live/screencast.go` \u2014 `Page.startScreencast` frames relayed at up to 10 fps to subscribers\n2. `internal/browser/live/takeover.go` \u2014 takeover acquires the control lease, forwards pointer and keyboard events, hand-back releases it\n3. `internal/browser/live/live_test.go` \u2014 frame rate cap, input rejected without the lease\nAlso in this PR: OTel instruments (rule 20, defined in OBSERVABILITY.md): `hugo.browser.frames` (counter, 1).\nBoundaries: change only files under `internal/browser/live/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/browser/live/...`.",
+   "outOfScope": [
+    "Sign-in handoff and secret typing \u2014 owned by BRW-SIGNIN.",
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a viewer, when the bot navigates, then at least one new frame arrives within 1 s."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given no takeover, when a viewer sends input, then it is dropped and logged once."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Given `make verify-otel` after one pass of the flow, when the collector file exporter is read, then hugo.browser.frames are present with `service.version` equal to `make version`."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/browser/live/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/browser/live/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/browser/live/screencast.go`. 4. Create or change `internal/browser/live/takeover.go`. 5. Create or change `internal/browser/live/live_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Live view: screencast relay and takeover",
+    "description": "Watching a bot work and taking over to sign in are core to trust; frames and input must flow through the same fenced lease.",
+    "impacts": [
+     "Browser tools"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "brw.brw_live",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [
+     {
+      "name": "hugo.browser.frames",
+      "type": "counter",
+      "labels": [
+       "service.name",
+       "deployment.environment"
+      ]
+     }
+    ],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixture sites served by hugo-fakes under /fake/sites/ (crm, shop, login)."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "BRW-SESSION",
+     "BOX-SCREEN",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "BRW-SESSION",
+     "provides": "internal/browser/session/session.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "BOX-SCREEN",
+     "provides": "internal/box/screen/screen.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:BRW-LIVE",
+    "internal/browser/live/screencast.go",
+    "internal/browser/live/takeover.go",
+    "internal/browser/live/live_test.go"
+   ],
+   "consumes": [
+    "internal/browser/session/session.go",
+    "internal/box/screen/screen.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "3 deliverables under internal/browser/live/; browser tools work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "BRW-SIGNIN",
+   "summary": "Sign-in handoff and secret typing",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:BRW",
+    "phase:svc",
+    "release:R2",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "browser"
+    }
+   ],
+   "areasProposed": [
+    "BRW"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "BRW-LIVE",
+    "RUN-ASK",
+    "BRW-ACTIONS",
+    "G0-GATE"
+   ],
+   "why": "Bots never solve CAPTCHAs or see passwords; the person signs in and saved secrets are typed by the daemon. Bots act on the web through accessibility snapshots and refs, never raw HTML, and secrets never reach the model. It builds on BRW-LIVE, RUN-ASK, BRW-ACTIONS, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Sign-in handoff and secret typing.\nDeliverables:\n1. `internal/browser/signin/requests.go` \u2014 sign-in request lifecycle (open, taken over, finished, cancelled) backing `request_sign_in`\n2. `internal/browser/signin/secret_type.go` \u2014 `browser_type` with `{secret: name}` reads the keychain and types it; the model and the log see only the name\n3. `internal/browser/signin/signin_test.go` \u2014 fixture login flow with takeover; secret never in events\nBoundaries: change only files under `internal/browser/signin/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/browser/signin/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the fixture login page, when the person takes over, signs in and finishes, then the run resumes on the signed-in page."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given `browser_type` with a secret name that does not exist, when called, then the tool returns `unknown_secret` and types nothing."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/browser/signin/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/browser/signin/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/browser/signin/requests.go`. 4. Create or change `internal/browser/signin/secret_type.go`. 5. Create or change `internal/browser/signin/signin_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Sign-in handoff and secret typing",
+    "description": "Bots never solve CAPTCHAs or see passwords; the person signs in and saved secrets are typed by the daemon.",
+    "impacts": [
+     "Browser tools"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "brw.brw_signin",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixture sites served by hugo-fakes under /fake/sites/ (crm, shop, login)."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "BRW-LIVE",
+     "RUN-ASK",
+     "BRW-ACTIONS",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "BRW-LIVE",
+     "provides": "internal/browser/live/screencast.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "RUN-ASK",
+     "provides": "internal/tools/ask/ask.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "BRW-ACTIONS",
+     "provides": "internal/browser/actions/actions.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:BRW-SIGNIN",
+    "internal/browser/signin/requests.go",
+    "internal/browser/signin/secret_type.go",
+    "internal/browser/signin/signin_test.go"
+   ],
+   "consumes": [
+    "internal/browser/live/screencast.go",
+    "internal/tools/ask/ask.go",
+    "internal/browser/actions/actions.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "3 deliverables under internal/browser/signin/; browser tools work with tests and a Verify step",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "BRW-SITEPOLICY",
+   "summary": "Per-site allow, ask and block lists",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:BRW",
+    "phase:svc",
+    "release:R2",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "browser"
+    }
+   ],
+   "areasProposed": [
+    "BRW"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "BRW-ACTIONS",
+    "POL-ENGINE",
+    "G0-GATE"
+   ],
+   "why": "A bot must not wander onto banking or health sites; the default blocklist cannot be overridden by a bot. Bots act on the web through accessibility snapshots and refs, never raw HTML, and secrets never reach the model. It builds on BRW-ACTIONS, POL-ENGINE, which must be merged first. It unblocks 2 ticket(s), first G-API, EXT-TAB.",
+   "what": "Outcome: Per-site allow, ask and block lists.\nDeliverables:\n1. `internal/browser/sitepolicy/policy.go` \u2014 evaluates navigation and typing against per-bot site lists and the built-in blocklist, feeding `action.site` to the policy engine\n2. `internal/browser/sitepolicy/defaults.yaml` \u2014 default blocked categories with domain patterns\n3. `internal/browser/sitepolicy/policy_test.go` \u2014 allow, ask, block, redirect into a blocked site\nBoundaries: change only files under `internal/browser/sitepolicy/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/browser/sitepolicy/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work in my tab: consented control of the person's own tab \u2014 owned by EXT-TAB.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a site on the bot's allow list, when navigated, then no card is shown."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a redirect that lands on a blocked domain, when it completes, then the tab is closed and the tool returns `blocked_site`."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/browser/sitepolicy/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/browser/sitepolicy/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/browser/sitepolicy/policy.go`. 4. Create or change `internal/browser/sitepolicy/defaults.yaml`. 5. Create or change `internal/browser/sitepolicy/policy_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Per-site allow, ask and block lists",
+    "description": "A bot must not wander onto banking or health sites; the default blocklist cannot be overridden by a bot.",
+    "impacts": [
+     "Browser tools"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "brw.brw_sitepolicy",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixture sites served by hugo-fakes under /fake/sites/ (crm, shop, login)."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "BRW-ACTIONS",
+     "POL-ENGINE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "BRW-ACTIONS",
+     "provides": "internal/browser/actions/actions.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "POL-ENGINE",
+     "provides": "internal/policy/engine/engine.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:BRW-SITEPOLICY",
+    "internal/browser/sitepolicy/policy.go",
+    "internal/browser/sitepolicy/defaults.yaml",
+    "internal/browser/sitepolicy/policy_test.go"
+   ],
+   "consumes": [
+    "internal/browser/actions/actions.go",
+    "internal/policy/engine/engine.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 6,
+    "size": "M",
+    "complexity": 2,
+    "basis": "3 deliverables under internal/browser/sitepolicy/; browser tools work with tests and a Verify step",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  }
+ ]
+}

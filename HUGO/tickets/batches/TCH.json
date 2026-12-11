@@ -1,0 +1,834 @@
+{
+ "projectKey": "HUGO",
+ "defaultIssueType": "Story",
+ "defaultLabels": [
+  "pack:hugo"
+ ],
+ "source": {
+  "prdTitle": "HUGO: full product and engineering spec",
+  "prdVersion": "0.1.0",
+  "generatedAt": "2026-12-10"
+ },
+ "tickets": [
+  {
+   "tempId": "TCH-RECORDER",
+   "summary": "Teach recorder: DOM-semantic capture over CDP",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:TCH",
+    "phase:svc",
+    "release:R2",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "teach"
+    }
+   ],
+   "areasProposed": [
+    "TCH"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "BRW-SESSION",
+    "PROV-LIFECYCLE",
+    "DB-MCP-SKILLS",
+    "G0-GATE"
+   ],
+   "why": "The recorder captures the element each action hit so skills survive layout changes; it must never record secrets. Teach turns one demonstration into a reviewable skill; the recorder must capture meaning and never capture secrets. It builds on BRW-SESSION, PROV-LIFECYCLE, DB-MCP-SKILLS, which must be merged first. It unblocks 2 ticket(s), first TCH-COMPILE, G-API.",
+   "what": "Outcome: Teach recorder: DOM-semantic capture over CDP.\nDeliverables:\n1. `internal/teach/recorder/recorder.go` \u2014 `Start` adds the `__hugoTeach` binding and the injected script on every new document, ingests events, attaches a pre-action frame, enforces the 10-minute limit; the bot holds no control lease while recording\n2. `internal/teach/recorder/recorder.js` \u2014 click, change, key and navigation listeners producing Target descriptors (role, name, test id, CSS, label, landmarks) and a sensitivity check\n3. `internal/teach/recorder/event.go` \u2014 `Event` and `Target` types and the redactor\n4. `internal/teach/recorder/protected.go` \u2014 Protected input mode routing keystrokes to the page without recording\n5. `internal/teach/recorder/recorder_test.go` \u2014 fixture CRM demo produces the expected event list; password field recorded as sensitive with empty value\nBoundaries: change only files under `internal/teach/recorder/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/teach/recorder/...`.",
+   "outOfScope": [
+    "Teach compile: deterministic pass and model pass to a draft skill \u2014 owned by TCH-COMPILE.",
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a demo on the fixture CRM (open leads, filter, export), when recording stops, then events.jsonl holds navigate, click, input and click with role and name targets."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given typing into a password field, when recorded, then the event has `sensitive: true` and no value."
+    },
+    {
+     "id": "AC-3",
+     "kind": "edge",
+     "text": "Given 10 minutes elapse, when the limit hits, then recording stops by itself and a draft is still produced."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/teach/recorder/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/teach/recorder/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/teach/recorder/recorder.go`. 4. Create or change `internal/teach/recorder/recorder.js`. 5. Create or change `internal/teach/recorder/event.go`. 6. Create or change `internal/teach/recorder/protected.go`. 7. Create or change `internal/teach/recorder/recorder_test.go`. 8. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 9. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Teach recorder: DOM-semantic capture over CDP",
+    "description": "The recorder captures the element each action hit so skills survive layout changes; it must never record secrets.",
+    "impacts": [
+     "Teach"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "tch.tch_recorder",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "BRW-SESSION",
+     "PROV-LIFECYCLE",
+     "DB-MCP-SKILLS",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "BRW-SESSION",
+     "provides": "internal/browser/session/session.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "PROV-LIFECYCLE",
+     "provides": "internal/computer/lifecycle/manager.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "DB-MCP-SKILLS",
+     "provides": "db/migrations/0006_mcp_skills_plugins.sql",
+     "kind": "data"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:TCH-RECORDER",
+    "internal/teach/recorder/recorder.go",
+    "internal/teach/recorder/recorder.js",
+    "internal/teach/recorder/event.go",
+    "internal/teach/recorder/protected.go",
+    "internal/teach/recorder/recorder_test.go"
+   ],
+   "consumes": [
+    "internal/browser/session/session.go",
+    "internal/computer/lifecycle/manager.go",
+    "db/migrations/0006_mcp_skills_plugins.sql",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "5 deliverables under internal/teach/recorder/; teach work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "EXTENSIONS.md",
+     "url": "HUGO/spec/EXTENSIONS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "TCH-COMPILE",
+   "summary": "Teach compile: deterministic pass and model pass to a draft skill",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:TCH",
+    "phase:svc",
+    "release:R2",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "teach"
+    }
+   ],
+   "areasProposed": [
+    "TCH"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "TCH-RECORDER",
+    "SKL-LOADER",
+    "G0-GATE"
+   ],
+   "why": "A raw recording is noise; two passes turn it into a readable skill with parameters, checks and approval boundaries. Teach turns one demonstration into a reviewable skill; the recorder must capture meaning and never capture secrets. It builds on TCH-RECORDER, SKL-LOADER, which must be merged first. It unblocks 3 ticket(s), first TCH-SESSION, G-API, EXT-EXTRAS.",
+   "what": "Outcome: Teach compile: deterministic pass and model pass to a draft skill.\nDeliverables:\n1. `internal/teach/compile/normalize.go` \u2014 merge keystrokes, collapse drags, drop no-op clicks, redact, emit `replay.yaml`\n2. `internal/teach/compile/draft.go` \u2014 upkeep-model pass producing SKILL.md with when to use, inputs, steps, how to check, what to return, approval boundaries, failure handling\n3. `internal/teach/compile/prompt.md` \u2014 the compile prompt with the default approval and failure wording\n4. `internal/teach/compile/compile_test.go` \u2014 golden replay.yaml for the fixture demo; draft has all seven sections with the fake engine\nBoundaries: change only files under `internal/teach/compile/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/teach/compile/...`.",
+   "outOfScope": [
+    "Teach sessions: start, stop, draft card, save, test \u2014 owned by TCH-SESSION.",
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the fixture recording, when compiled, then replay.yaml has three steps with role and name finders and the draft lists `date range` as an input."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a recording with zero actionable events, when compiled, then the result is `empty_recording` and no skill is drafted."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/teach/compile/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/teach/compile/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/teach/compile/normalize.go`. 4. Create or change `internal/teach/compile/draft.go`. 5. Create or change `internal/teach/compile/prompt.md`. 6. Create or change `internal/teach/compile/compile_test.go`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Teach compile: deterministic pass and model pass to a draft skill",
+    "description": "A raw recording is noise; two passes turn it into a readable skill with parameters, checks and approval boundaries.",
+    "impacts": [
+     "Teach"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "tch.tch_compile",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "TCH-RECORDER",
+     "SKL-LOADER",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "TCH-RECORDER",
+     "provides": "internal/teach/recorder/recorder.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "SKL-LOADER",
+     "provides": "internal/skills/loader/loader.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:TCH-COMPILE",
+    "internal/teach/compile/normalize.go",
+    "internal/teach/compile/draft.go",
+    "internal/teach/compile/prompt.md",
+    "internal/teach/compile/compile_test.go"
+   ],
+   "consumes": [
+    "internal/teach/recorder/recorder.go",
+    "internal/skills/loader/loader.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "4 deliverables under internal/teach/compile/; teach work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "EXTENSIONS.md",
+     "url": "HUGO/spec/EXTENSIONS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "TCH-REPLAY",
+   "summary": "Replay runner: fast replay with guided fallback",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:TCH",
+    "phase:svc",
+    "release:R2",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "teach"
+    }
+   ],
+   "areasProposed": [
+    "TCH"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "SKL-LOADER",
+    "BRW-ACTIONS",
+    "POL-CARDS",
+    "G0-GATE"
+   ],
+   "why": "A taught skill should run without a model when the page has not changed and fall back to the model when it has. Teach turns one demonstration into a reviewable skill; the recorder must capture meaning and never capture secrets. It builds on SKL-LOADER, BRW-ACTIONS, POL-CARDS, which must be merged first. It unblocks 3 ticket(s), first TCH-SESSION, PLG-FIRSTPARTY, G-API.",
+   "what": "Outcome: Replay runner: fast replay with guided fallback.\nDeliverables:\n1. `internal/teach/replay/runner.go` \u2014 executes replay.yaml steps (click, type, select, upload, approve, expect) with finder strategies in order, parameter templating and `no_retry`\n2. `internal/teach/replay/fallback.go` \u2014 on a missing target or failed expect, hands the remaining steps to the guided loop with the step context\n3. `internal/teach/replay/tool.go` \u2014 `skill_use` chooses fast or guided; `testSkill` forces approvals to ask\n4. `internal/teach/replay/replay_test.go` \u2014 happy fast replay, renamed button triggers fallback, approve step reaches the policy gate\nBoundaries: change only files under `internal/teach/replay/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/teach/replay/...`.",
+   "outOfScope": [
+    "Teach sessions: start, stop, draft card, save, test \u2014 owned by TCH-SESSION.",
+    "First-party plugins: github, slack, filesystem, postgres, social-web \u2014 owned by PLG-FIRSTPARTY.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the compiled fixture skill, when run fast, then it completes with zero model calls."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the Export button is renamed, when run fast, then the runner falls back to guided at that step and the run still completes with the fake engine."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/teach/replay/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/teach/replay/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/teach/replay/runner.go`. 4. Create or change `internal/teach/replay/fallback.go`. 5. Create or change `internal/teach/replay/tool.go`. 6. Create or change `internal/teach/replay/replay_test.go`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Replay runner: fast replay with guided fallback",
+    "description": "A taught skill should run without a model when the page has not changed and fall back to the model when it has.",
+    "impacts": [
+     "Teach"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "tch.tch_replay",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "SKL-LOADER",
+     "BRW-ACTIONS",
+     "POL-CARDS",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "SKL-LOADER",
+     "provides": "internal/skills/loader/loader.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "BRW-ACTIONS",
+     "provides": "internal/browser/actions/actions.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "POL-CARDS",
+     "provides": "internal/policy/cards/await.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:TCH-REPLAY",
+    "internal/teach/replay/runner.go",
+    "internal/teach/replay/fallback.go",
+    "internal/teach/replay/tool.go",
+    "internal/teach/replay/replay_test.go"
+   ],
+   "consumes": [
+    "internal/skills/loader/loader.go",
+    "internal/browser/actions/actions.go",
+    "internal/policy/cards/await.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "4 deliverables under internal/teach/replay/; teach work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "EXTENSIONS.md",
+     "url": "HUGO/spec/EXTENSIONS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "TCH-SESSION",
+   "summary": "Teach sessions: start, stop, draft card, save, test",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:TCH",
+    "phase:svc",
+    "release:R2",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "teach"
+    }
+   ],
+   "areasProposed": [
+    "TCH"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "TCH-COMPILE",
+    "TCH-REPLAY",
+    "SKL-STORE",
+    "G0-GATE"
+   ],
+   "why": "The flow a person sees ties recorder, compile and replay together and ends in a draft card they can edit. Teach turns one demonstration into a reviewable skill; the recorder must capture meaning and never capture secrets. It builds on TCH-COMPILE, TCH-REPLAY, SKL-STORE, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Teach sessions: start, stop, draft card, save, test.\nDeliverables:\n1. `internal/teach/session/session.go` \u2014 session state machine recording, compiling, drafted, saved, expired; local handlers for the four teach operations\n2. `internal/teach/session/card.go` \u2014 draft-skill card event with editable fields and actions Save, Test, Add to routine\n3. `internal/teach/session/session_test.go` \u2014 full flow with fakes, expiry\nBoundaries: change only files under `internal/teach/session/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/teach/session/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a stopped session, when the draft is fetched, saved and tested, then a skill exists and a test run is started in ask mode."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a second start while one is recording for the same bot, when called, then the response is 409 `teach_in_progress`."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/teach/session/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/teach/session/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/teach/session/session.go`. 4. Create or change `internal/teach/session/card.go`. 5. Create or change `internal/teach/session/session_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Teach sessions: start, stop, draft card, save, test",
+    "description": "The flow a person sees ties recorder, compile and replay together and ends in a draft card they can edit.",
+    "impacts": [
+     "Teach"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "tch.tch_session",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "TCH-COMPILE",
+     "TCH-REPLAY",
+     "SKL-STORE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "TCH-COMPILE",
+     "provides": "internal/teach/compile/normalize.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "TCH-REPLAY",
+     "provides": "internal/teach/replay/runner.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "SKL-STORE",
+     "provides": "internal/skills/store/store.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:TCH-SESSION",
+    "internal/teach/session/session.go",
+    "internal/teach/session/card.go",
+    "internal/teach/session/session_test.go"
+   ],
+   "consumes": [
+    "internal/teach/compile/normalize.go",
+    "internal/teach/replay/runner.go",
+    "internal/skills/store/store.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "3 deliverables under internal/teach/session/; teach work with tests and a Verify step",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "EXTENSIONS.md",
+     "url": "HUGO/spec/EXTENSIONS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  }
+ ]
+}

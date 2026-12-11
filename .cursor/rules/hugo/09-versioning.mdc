@@ -1,0 +1,9 @@
+---
+description: "5-part versioning and fleet health"
+globs: 
+alwaysApply: true
+---
+# Versioning (always on) — see @docs/spec/VERSIONING.md
+- One version source: root `VERSION` + `scripts/buildinfo.sh` / `tooling/buildinfo.mjs`. Stamp at build time. Never hard-code a version, never read git or CI at runtime.
+- Every new process: `/healthz` with `X-Hugo-Version` and `X-Hugo-Commit`, a fleet-registry row, a `/health` row, Dockerfile build args with the version assert and OCI labels.
+- Images are built once per commit and pushed by digest; promotion and deploy move digests and never rebuild.

@@ -1,0 +1,2480 @@
+{
+ "projectKey": "HUGO",
+ "defaultIssueType": "Story",
+ "defaultLabels": [
+  "pack:hugo"
+ ],
+ "source": {
+  "prdTitle": "HUGO: full product and engineering spec",
+  "prdVersion": "0.1.0",
+  "generatedAt": "2026-12-10"
+ },
+ "tickets": [
+  {
+   "tempId": "CON-PORTS-CORE",
+   "summary": "Core ports with in-memory fakes: store, secrets, blob, bus, clock",
+   "issueType": "Task",
+   "priority": "Highest",
+   "labels": [
+    "lane:CON",
+    "phase:infra",
+    "release:R0",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "platform",
+     "component": "contracts"
+    }
+   ],
+   "areasProposed": [
+    "CON"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "INF-REPO"
+   ],
+   "why": "Every service ticket depends on these interfaces instead of on Postgres, GCS or Redis; without them the build is a chain, with them it is a fan. Contracts land before code so that every later ticket depends on an interface, a generated type or a gate rather than on another team's implementation, which keeps the build wide instead of serial. It builds on INF-REPO, which must be merged first. It unblocks 30 ticket(s), first INF-SECRETS, CON-HTTPX, CON-SEED-FW, DB-CORE.",
+   "what": "Outcome: Core ports with in-memory fakes: store, secrets, blob, bus, clock.\nDeliverables:\n1. `pkg/ports/store.go` \u2014 `Tx`, `Repo[T]` and per-aggregate repository interfaces named in PORTS.md\n2. `pkg/ports/secrets.go` \u2014 `Secrets{Get, Put}` with secret refs `keychain:`, `gsm:`, `env:`\n3. `pkg/ports/blob.go` \u2014 `Blobs{Put, Get, SignedUploadURL, Exists}` content-addressed by sha256\n4. `pkg/ports/bus.go` \u2014 `Bus{Publish, Subscribe}` and `Clock{Now, After}`\n5. `pkg/ports/remote.go` \u2014 `Commands{Enqueue}` (cloud to bot command log), `Appliers{Register}` (bot-side command appliers) and `Forwarder{Forward}` (live forward to a bot), so API and feature tickets never wait on the tunnel implementation\n6. `pkg/ports/core/fakes/fakes.go` \u2014 in-memory fakes for all of the above with a controllable clock\n7. `pkg/ports/core/conformance/conformance.go` \u2014 suites any implementation must pass, run here against the fakes\nBoundaries: change only files under `pkg/ports/core/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./pkg/ports/core/...`.",
+   "outOfScope": [
+    "Secrets bootstrap by script, local and cloud \u2014 owned by INF-SECRETS.",
+    "HTTP conventions: problem+json, request id, idempotency, pagination \u2014 owned by CON-HTTPX.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the in-memory fakes, when the conformance suites run, then all pass."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given `Blobs.Get` for an unknown sha, when called, then it returns `ports.ErrNotFound` and never a nil reader with nil error."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./pkg/ports/core/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "pkg/ports/core/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `pkg/ports/store.go`. 4. Create or change `pkg/ports/secrets.go`. 5. Create or change `pkg/ports/blob.go`. 6. Create or change `pkg/ports/bus.go`. 7. Create or change `pkg/ports/remote.go`. 8. Create or change `pkg/ports/core/fakes/fakes.go`. 9. Create or change `pkg/ports/core/conformance/conformance.go`. 10. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Core ports with in-memory fakes: store, secrets, blob, bus, clock",
+    "description": "Every service ticket depends on these interfaces instead of on Postgres, GCS or Redis; without them the build is a chain, with them it is a fan.",
+    "impacts": [
+     "Contracts first"
+    ],
+    "audience": "internal",
+    "visibility": "silent"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "con.con_ports_core",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "INF-REPO"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "INF-REPO",
+     "provides": "make/core/core.mk",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:CON-PORTS-CORE",
+    "pkg/ports/store.go",
+    "pkg/ports/secrets.go",
+    "pkg/ports/blob.go",
+    "pkg/ports/bus.go",
+    "pkg/ports/remote.go",
+    "pkg/ports/core/fakes/fakes.go",
+    "pkg/ports/core/conformance/conformance.go"
+   ],
+   "consumes": [
+    "make/core/core.mk"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "7 deliverables under pkg/ports/core/; interfaces, fakes, suites",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "DOCS-IN-CODE.md",
+     "url": "HUGO/spec/DOCS-IN-CODE.md"
+    },
+    {
+     "title": "VERIFICATION.md",
+     "url": "HUGO/spec/VERIFICATION.md"
+    },
+    {
+     "title": "CICD.md",
+     "url": "HUGO/spec/CICD.md"
+    }
+   ]
+  },
+  {
+   "tempId": "CON-PORTS-ENGINE",
+   "summary": "Engine driver port, fake engine and conformance suite",
+   "issueType": "Task",
+   "priority": "Highest",
+   "labels": [
+    "lane:CON",
+    "phase:infra",
+    "release:R0",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "platform",
+     "component": "contracts"
+    }
+   ],
+   "areasProposed": [
+    "CON"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "INF-REPO"
+   ],
+   "why": "The run loop, routines, teach compile and approvals all call a model; they must be testable against a scripted fake long before any real driver exists. Contracts land before code so that every later ticket depends on an interface, a generated type or a gate rather than on another team's implementation, which keeps the build wide instead of serial. It builds on INF-REPO, which must be merged first. It unblocks 12 ticket(s), first G0-GATE, ENG-ANTHROPIC, ENG-OPENAI, ENG-GOOGLE.",
+   "what": "Outcome: Engine driver port, fake engine and conformance suite.\nDeliverables:\n1. `pkg/ports/engine.go` \u2014 `Driver`, `TurnRequest`, `Message`, `Delta`, `ToolSpec`, `ModelInfo`, `Kind` exactly as PORTS.md lists them\n2. `pkg/ports/policy.go` \u2014 `Policy{Decide}` and `Approvals{Await, Answer}` interfaces with an allow-all and a scripted fake, so the run loop never waits on the policy implementation\n3. `pkg/ports/engine/fake/fake.go` \u2014 scripted driver reading the same YAML as the fake LLM, with injectable errors and delays\n4. `pkg/ports/engine/conformance/conformance.go` \u2014 streaming order, tool-call shape, cancellation, usage reporting\nBoundaries: change only files under `pkg/ports/engine/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./pkg/ports/engine/...`.",
+   "outOfScope": [
+    "Gate G0 Infra: local and cloud up, every route reachable \u2014 owned by G0-GATE.",
+    "Engine driver: Anthropic API \u2014 owned by ENG-ANTHROPIC.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given script `one-tool-call`, when the fake driver streams, then deltas arrive before the final message and the tool call matches the script."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a cancelled context mid-stream, when Stream returns, then the error is context.Canceled and the channel is closed."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./pkg/ports/engine/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "pkg/ports/engine/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `pkg/ports/engine.go`. 4. Create or change `pkg/ports/policy.go`. 5. Create or change `pkg/ports/engine/fake/fake.go`. 6. Create or change `pkg/ports/engine/conformance/conformance.go`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Engine driver port, fake engine and conformance suite",
+    "description": "The run loop, routines, teach compile and approvals all call a model; they must be testable against a scripted fake long before any real driver exists.",
+    "impacts": [
+     "Contracts first"
+    ],
+    "audience": "internal",
+    "visibility": "silent"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "con.con_ports_engine",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "INF-REPO"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "INF-REPO",
+     "provides": "make/core/core.mk",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:CON-PORTS-ENGINE",
+    "pkg/ports/engine.go",
+    "pkg/ports/policy.go",
+    "pkg/ports/engine/fake/fake.go",
+    "pkg/ports/engine/conformance/conformance.go"
+   ],
+   "consumes": [
+    "make/core/core.mk"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "4 deliverables under pkg/ports/engine/; one port",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "DOCS-IN-CODE.md",
+     "url": "HUGO/spec/DOCS-IN-CODE.md"
+    },
+    {
+     "title": "VERIFICATION.md",
+     "url": "HUGO/spec/VERIFICATION.md"
+    },
+    {
+     "title": "CICD.md",
+     "url": "HUGO/spec/CICD.md"
+    }
+   ]
+  },
+  {
+   "tempId": "CON-PORTS-COMPUTER",
+   "summary": "Computer provider port, box RPC types and fake computer",
+   "issueType": "Task",
+   "priority": "Highest",
+   "labels": [
+    "lane:CON",
+    "phase:infra",
+    "release:R0",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "platform",
+     "component": "contracts"
+    }
+   ],
+   "areasProposed": [
+    "CON"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "INF-REPO"
+   ],
+   "why": "Browser, shell, teach and failover tickets all need a computer; the fake lets them run without Docker and fixes the RPC shapes before hugo-boxd is written. Contracts land before code so that every later ticket depends on an interface, a generated type or a gate rather than on another team's implementation, which keeps the build wide instead of serial. It builds on INF-REPO, which must be merged first. It unblocks 9 ticket(s), first G0-GATE, RUN-TOOLS-FS, BOX-IMAGE, PROV-DOCKER.",
+   "what": "Outcome: Computer provider port, box RPC types and fake computer.\nDeliverables:\n1. `pkg/ports/computer.go` \u2014 `Provider`, `Spec`, `Ref`, `Endpoint`, `Capabilities`, `State`\n2. `pkg/ports/box.go` \u2014 `Box{Exec, Files, Browser, Screen, Input, Health}` client interface and the JSON-RPC request and result structs\n3. `pkg/ports/computer/fake/fake.go` \u2014 provider and box fakes with a virtual filesystem, scripted exec results and a fake clock for idle timers\n4. `pkg/ports/computer/conformance/conformance.go` \u2014 create, exec, write, stop, start, file persists, destroy, state gone\nBoundaries: change only files under `pkg/ports/computer/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./pkg/ports/computer/...`.",
+   "outOfScope": [
+    "Gate G0 Infra: local and cloud up, every route reachable \u2014 owned by G0-GATE.",
+    "Built-in tools: shell and files on the bot's computer \u2014 owned by RUN-TOOLS-FS.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the fake provider, when the conformance suite runs, then every lifecycle step passes."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given Exec with a path outside the home directory in Files.Write, when called on the fake, then it returns `ports.ErrPathEscape`."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./pkg/ports/computer/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "pkg/ports/computer/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `pkg/ports/computer.go`. 4. Create or change `pkg/ports/box.go`. 5. Create or change `pkg/ports/computer/fake/fake.go`. 6. Create or change `pkg/ports/computer/conformance/conformance.go`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Computer provider port, box RPC types and fake computer",
+    "description": "Browser, shell, teach and failover tickets all need a computer; the fake lets them run without Docker and fixes the RPC shapes before hugo-boxd is written.",
+    "impacts": [
+     "Contracts first"
+    ],
+    "audience": "internal",
+    "visibility": "silent"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "con.con_ports_computer",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "INF-REPO"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "INF-REPO",
+     "provides": "make/core/core.mk",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:CON-PORTS-COMPUTER",
+    "pkg/ports/computer.go",
+    "pkg/ports/box.go",
+    "pkg/ports/computer/fake/fake.go",
+    "pkg/ports/computer/conformance/conformance.go"
+   ],
+   "consumes": [
+    "make/core/core.mk"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "4 deliverables under pkg/ports/computer/; two interfaces and fakes",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "DOCS-IN-CODE.md",
+     "url": "HUGO/spec/DOCS-IN-CODE.md"
+    },
+    {
+     "title": "VERIFICATION.md",
+     "url": "HUGO/spec/VERIFICATION.md"
+    },
+    {
+     "title": "CICD.md",
+     "url": "HUGO/spec/CICD.md"
+    }
+   ]
+  },
+  {
+   "tempId": "CON-PORTS-MCP",
+   "summary": "MCP session port and fake MCP session",
+   "issueType": "Task",
+   "priority": "Highest",
+   "labels": [
+    "lane:CON",
+    "phase:infra",
+    "release:R0",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "platform",
+     "component": "contracts"
+    }
+   ],
+   "areasProposed": [
+    "CON"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "INF-REPO"
+   ],
+   "why": "Policy, tool budgeting and routines need MCP tools as data; a fake session lets them be built without transports. Contracts land before code so that every later ticket depends on an interface, a generated type or a gate rather than on another team's implementation, which keeps the build wide instead of serial. It builds on INF-REPO, which must be merged first. It unblocks 3 ticket(s), first G0-GATE, POL-KINDS, MCP-REGISTRY.",
+   "what": "Outcome: MCP session port and fake MCP session.\nDeliverables:\n1. `pkg/ports/mcp.go` \u2014 `MCPSession{Tools, Call, Resources, ReadResource, Prompts, Close}` and `ToolAnnotations`\n2. `pkg/ports/mcp/fake/fake.go` \u2014 session with the same four tools as the fixture server\nBoundaries: change only files under `pkg/ports/mcp/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./pkg/ports/mcp/...`.",
+   "outOfScope": [
+    "Gate G0 Infra: local and cloud up, every route reachable \u2014 owned by G0-GATE.",
+    "Action kinds and classification \u2014 owned by POL-KINDS.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the fake session, when Tools is called, then four tools with annotations are returned."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given Call on an unknown tool, when invoked, then the error is `ports.ErrUnknownTool`."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./pkg/ports/mcp/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "pkg/ports/mcp/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `pkg/ports/mcp.go`. 4. Create or change `pkg/ports/mcp/fake/fake.go`. 5. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 6. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "MCP session port and fake MCP session",
+    "description": "Policy, tool budgeting and routines need MCP tools as data; a fake session lets them be built without transports.",
+    "impacts": [
+     "Contracts first"
+    ],
+    "audience": "internal",
+    "visibility": "silent"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "con.con_ports_mcp",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "INF-REPO"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "INF-REPO",
+     "provides": "make/core/core.mk",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:CON-PORTS-MCP",
+    "pkg/ports/mcp.go",
+    "pkg/ports/mcp/fake/fake.go"
+   ],
+   "consumes": [
+    "make/core/core.mk"
+   ],
+   "estimate": {
+    "personHours": 6,
+    "size": "M",
+    "complexity": 2,
+    "basis": "2 deliverables under pkg/ports/mcp/; one small port",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "DOCS-IN-CODE.md",
+     "url": "HUGO/spec/DOCS-IN-CODE.md"
+    },
+    {
+     "title": "VERIFICATION.md",
+     "url": "HUGO/spec/VERIFICATION.md"
+    },
+    {
+     "title": "CICD.md",
+     "url": "HUGO/spec/CICD.md"
+    }
+   ]
+  },
+  {
+   "tempId": "CON-PORTS-MISC",
+   "summary": "Ports for push, mail, billing, IdP directory and inference upstream",
+   "issueType": "Task",
+   "priority": "Highest",
+   "labels": [
+    "lane:CON",
+    "phase:infra",
+    "release:R0",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "platform",
+     "component": "contracts"
+    }
+   ],
+   "areasProposed": [
+    "CON"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "INF-REPO"
+   ],
+   "why": "Outbound vendors must be swappable and silent in tests; each gets a port and a recording fake now so no ticket ever calls a live vendor. Contracts land before code so that every later ticket depends on an interface, a generated type or a gate rather than on another team's implementation, which keeps the build wide instead of serial. It builds on INF-REPO, which must be merged first. It unblocks 6 ticket(s), first G0-GATE, API-OFFLINE, RTN-WEBHOOK, INFER-BIFROST.",
+   "what": "Outcome: Ports for push, mail, billing, IdP directory and inference upstream.\nDeliverables:\n1. `pkg/ports/push.go` \u2014 `Push{Send}` for APNs, FCM and web push\n2. `pkg/ports/mail.go` \u2014 `Mail{Send}` and `InboundMailVerifier{Verify}`\n3. `pkg/ports/billing.go` \u2014 `Billing{CreateCheckout, VerifyWebhook}`\n4. `pkg/ports/inference.go` \u2014 `InferenceUpstream{Do, CreateVirtualKey, SetBudget}` (Bifrost is one implementation)\n5. `pkg/ports/misc/fakes/fakes.go` \u2014 recording fakes for each\nBoundaries: change only files under `pkg/ports/misc/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./pkg/ports/misc/...`.",
+   "outOfScope": [
+    "Gate G0 Infra: local and cloud up, every route reachable \u2014 owned by G0-GATE.",
+    "Offline behaviour: queued messages and late delivery notices \u2014 owned by API-OFFLINE.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the recording fakes, when Send is called, then the message is retrievable from the fake for assertions."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given VerifyWebhook with a bad signature, when called on the fake, then it returns `ports.ErrBadSignature`."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./pkg/ports/misc/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "pkg/ports/misc/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `pkg/ports/push.go`. 4. Create or change `pkg/ports/mail.go`. 5. Create or change `pkg/ports/billing.go`. 6. Create or change `pkg/ports/inference.go`. 7. Create or change `pkg/ports/misc/fakes/fakes.go`. 8. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 9. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Ports for push, mail, billing, IdP directory and inference upstream",
+    "description": "Outbound vendors must be swappable and silent in tests; each gets a port and a recording fake now so no ticket ever calls a live vendor.",
+    "impacts": [
+     "Contracts first"
+    ],
+    "audience": "internal",
+    "visibility": "silent"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "con.con_ports_misc",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "INF-REPO"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "INF-REPO",
+     "provides": "make/core/core.mk",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:CON-PORTS-MISC",
+    "pkg/ports/push.go",
+    "pkg/ports/mail.go",
+    "pkg/ports/billing.go",
+    "pkg/ports/inference.go",
+    "pkg/ports/misc/fakes/fakes.go"
+   ],
+   "consumes": [
+    "make/core/core.mk"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "5 deliverables under pkg/ports/misc/; five thin ports",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "DOCS-IN-CODE.md",
+     "url": "HUGO/spec/DOCS-IN-CODE.md"
+    },
+    {
+     "title": "VERIFICATION.md",
+     "url": "HUGO/spec/VERIFICATION.md"
+    },
+    {
+     "title": "CICD.md",
+     "url": "HUGO/spec/CICD.md"
+    }
+   ]
+  },
+  {
+   "tempId": "CON-CODEGEN",
+   "summary": "Code generation from OpenAPI: Go server, TypeScript and Dart clients",
+   "issueType": "Task",
+   "priority": "Highest",
+   "labels": [
+    "lane:CON",
+    "phase:infra",
+    "release:R0",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "platform",
+     "component": "contracts"
+    }
+   ],
+   "areasProposed": [
+    "CON"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "INF-REPO"
+   ],
+   "why": "Nobody hand-writes a request or response type; generated servers and clients are what make the OpenAPI document the single source of truth. Contracts land before code so that every later ticket depends on an interface, a generated type or a gate rather than on another team's implementation, which keeps the build wide instead of serial. It builds on INF-REPO, which must be merged first. It unblocks 7 ticket(s), first CON-OPENAPI-SYNC, CON-EVENTS, INF-CLOUD-SKELETON, INF-HUGOD-SKELETON.",
+   "what": "Outcome: Code generation from OpenAPI: Go server, TypeScript and Dart clients.\nDeliverables:\n1. `api/oapi-codegen.yaml` \u2014 strict-server and types config for Chi, output `api/gen/server.gen.go`\n2. `make/gen/gen.mk` \u2014 `make gen` runs oapi-codegen, `openapi-typescript` into `packages/api-client-ts/`, and openapi-generator dart-dio into `packages/hugo_api/`; `make gen-check` fails on a dirty tree\n3. `api/gen/planned.go` \u2014 a Chi router that mounts the generated interface and answers 501 problem+json `not_implemented` for operations marked `x-status: planned`\n4. `packages/api-client-ts/package.json` \u2014 typed client package consumed by web and extension\n5. `packages/hugo_api/pubspec.yaml` \u2014 Dart client package consumed by the Flutter app\nBoundaries: change only files under `api/gen/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `make gen-check && go build ./api/gen/...`.",
+   "outOfScope": [
+    "openapi-sync gate: lint, route diff, codegen, breaking changes \u2014 owned by CON-OPENAPI-SYNC.",
+    "Event types generated from the AsyncAPI document \u2014 owned by CON-EVENTS.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the seeded OpenAPI document, when `make gen` runs, then the Go server interface, the TypeScript client and the Dart client compile."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a hand edit inside a generated file, when `make gen-check` runs, then it fails naming the file."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `make gen-check && go build ./api/gen/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "api/gen/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `api/oapi-codegen.yaml`. 4. Create or change `make/gen/gen.mk`. 5. Create or change `api/gen/planned.go`. 6. Create or change `packages/api-client-ts/package.json`. 7. Create or change `packages/hugo_api/pubspec.yaml`. 8. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 9. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Code generation from OpenAPI: Go server, TypeScript and Dart clients",
+    "description": "Nobody hand-writes a request or response type; generated servers and clients are what make the OpenAPI document the single source of truth.",
+    "impacts": [
+     "Contracts first"
+    ],
+    "audience": "internal",
+    "visibility": "silent"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "con.con_codegen",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "INF-REPO"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "INF-REPO",
+     "provides": "make/core/core.mk",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:CON-CODEGEN",
+    "api/oapi-codegen.yaml",
+    "make/gen/gen.mk",
+    "api/gen/planned.go",
+    "packages/api-client-ts/package.json",
+    "packages/hugo_api/pubspec.yaml"
+   ],
+   "consumes": [
+    "make/core/core.mk"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "5 deliverables under api/gen/; three generators",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "DOCS-IN-CODE.md",
+     "url": "HUGO/spec/DOCS-IN-CODE.md"
+    },
+    {
+     "title": "VERIFICATION.md",
+     "url": "HUGO/spec/VERIFICATION.md"
+    },
+    {
+     "title": "CICD.md",
+     "url": "HUGO/spec/CICD.md"
+    }
+   ]
+  },
+  {
+   "tempId": "CON-HTTPX",
+   "summary": "HTTP conventions: problem+json, request id, idempotency, pagination",
+   "issueType": "Task",
+   "priority": "Highest",
+   "labels": [
+    "lane:CON",
+    "phase:infra",
+    "release:R0",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "platform",
+     "component": "contracts"
+    }
+   ],
+   "areasProposed": [
+    "CON"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-PORTS-CORE",
+    "INF-BUILDINFO-GO"
+   ],
+   "why": "Every handler needs the same error body, ids and paging; if each ticket improvises, clients cannot handle errors uniformly and contract tests cannot assert them. Contracts land before code so that every later ticket depends on an interface, a generated type or a gate rather than on another team's implementation, which keeps the build wide instead of serial. It builds on CON-PORTS-CORE, INF-BUILDINFO-GO, which must be merged first. It unblocks 3 ticket(s), first CON-OPENAPI-SYNC, INF-CLOUD-SKELETON, INF-HUGOD-SKELETON.",
+   "what": "Outcome: HTTP conventions: problem+json, request id, idempotency, pagination.\nDeliverables:\n1. `internal/httpx/problem.go` \u2014 `Error(w, status, code, err)` writing the shared problem+json with `code`, `detail`, `trace_id`; maps ports errors to 404, 409, 422\n2. `internal/httpx/middleware.go` \u2014 request id, recover, version headers on every response, body size limit, rate limit returning 429 with Retry-After\n3. `internal/httpx/idempotency.go` \u2014 Idempotency-Key store over `ports.Repo` with replay of the first response for 24 h\n4. `internal/httpx/page.go` \u2014 cursor pagination helpers and `Link` header\n5. `internal/httpx/httpx_test.go` \u2014 each helper\nBoundaries: change only files under `internal/httpx/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/httpx/...`.",
+   "outOfScope": [
+    "openapi-sync gate: lint, route diff, codegen, breaking changes \u2014 owned by CON-OPENAPI-SYNC.",
+    "hugo-cloud skeleton: four roles, planned router, compose service \u2014 owned by INF-CLOUD-SKELETON.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the same Idempotency-Key and body twice, when a POST is replayed, then the second response equals the first and the handler ran once."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the same key with a different body, when replayed, then the response is 409 `idempotency_key_reuse`."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/httpx/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/httpx/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/httpx/problem.go`. 4. Create or change `internal/httpx/middleware.go`. 5. Create or change `internal/httpx/idempotency.go`. 6. Create or change `internal/httpx/page.go`. 7. Create or change `internal/httpx/httpx_test.go`. 8. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 9. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "HTTP conventions: problem+json, request id, idempotency, pagination",
+    "description": "Every handler needs the same error body, ids and paging; if each ticket improvises, clients cannot handle errors uniformly and contract tests cannot assert them.",
+    "impacts": [
+     "Contracts first"
+    ],
+    "audience": "internal",
+    "visibility": "silent"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "con.con_httpx",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-PORTS-CORE",
+     "INF-BUILDINFO-GO"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-PORTS-CORE",
+     "provides": "pkg/ports/store.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "INF-BUILDINFO-GO",
+     "provides": "internal/buildinfo/buildinfo.go",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:CON-HTTPX",
+    "internal/httpx/problem.go",
+    "internal/httpx/middleware.go",
+    "internal/httpx/idempotency.go",
+    "internal/httpx/page.go",
+    "internal/httpx/httpx_test.go"
+   ],
+   "consumes": [
+    "pkg/ports/store.go",
+    "internal/buildinfo/buildinfo.go"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "5 deliverables under internal/httpx/; shared middleware",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "DOCS-IN-CODE.md",
+     "url": "HUGO/spec/DOCS-IN-CODE.md"
+    },
+    {
+     "title": "VERIFICATION.md",
+     "url": "HUGO/spec/VERIFICATION.md"
+    },
+    {
+     "title": "CICD.md",
+     "url": "HUGO/spec/CICD.md"
+    }
+   ]
+  },
+  {
+   "tempId": "CON-OPENAPI-SYNC",
+   "summary": "openapi-sync gate: lint, route diff, codegen, breaking changes",
+   "issueType": "Task",
+   "priority": "Highest",
+   "labels": [
+    "lane:CON",
+    "phase:infra",
+    "release:R0",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "platform",
+     "component": "contracts"
+    }
+   ],
+   "areasProposed": [
+    "CON"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-CODEGEN",
+    "CON-HTTPX"
+   ],
+   "why": "The OpenAPI document is law only if a machine enforces it; without the gate, undocumented routes and drifting schemas merge within days. Contracts land before code so that every later ticket depends on an interface, a generated type or a gate rather than on another team's implementation, which keeps the build wide instead of serial. It builds on CON-CODEGEN, CON-HTTPX, which must be merged first. It unblocks 2 ticket(s), first G0-GATE, AUTH-XAUTHZ-LINT.",
+   "what": "Outcome: openapi-sync gate: lint, route diff, codegen, breaking changes.\nDeliverables:\n1. `api/openapi/.redocly.yaml` \u2014 ruleset requiring operationId, x-audience, security or `security: []` with `x-public-reason`, `x-authz`, error responses and one example per operation\n2. `scripts/openapi/routes_diff.go` \u2014 boots each server with fakes, walks the Chi routers and compares with the document in both directions; `x-status: planned` operations must name `x-ticket`\n3. `scripts/openapi/breaking.sh` \u2014 `oasdiff breaking` against main; a breaking change needs the `API-Breaking:` trailer and a CR or D entry\n4. `make/gen/openapi.mk` \u2014 `make openapi-sync` runs lint, gen-check, routes diff, breaking check\n5. `tests/contract/runner_test.go` \u2014 contract test harness validating real responses against the document with kin-openapi\nBoundaries: change only files under `scripts/openapi/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `make openapi-sync`.",
+   "outOfScope": [
+    "Gate G0 Infra: local and cloud up, every route reachable \u2014 owned by G0-GATE.",
+    "x-authz lint and generated operation-to-policy table \u2014 owned by AUTH-XAUTHZ-LINT.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the seeded document and the planned router, when `make openapi-sync` runs, then it passes with every operation either implemented or planned with a ticket id."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a handler registers a route missing from the document, when it runs, then it fails naming the method and path."
+    },
+    {
+     "id": "AC-3",
+     "kind": "negative",
+     "text": "Given an operation without `x-authz` and without `security: []`, when lint runs, then it fails on that operation."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `make openapi-sync` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "scripts/openapi/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `api/openapi/.redocly.yaml`. 4. Create or change `scripts/openapi/routes_diff.go`. 5. Create or change `scripts/openapi/breaking.sh`. 6. Create or change `make/gen/openapi.mk`. 7. Create or change `tests/contract/runner_test.go`. 8. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 9. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "openapi-sync gate: lint, route diff, codegen, breaking changes",
+    "description": "The OpenAPI document is law only if a machine enforces it; without the gate, undocumented routes and drifting schemas merge within days.",
+    "impacts": [
+     "Contracts first"
+    ],
+    "audience": "internal",
+    "visibility": "silent"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "con.con_openapi_sync",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-CODEGEN",
+     "CON-HTTPX"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-CODEGEN",
+     "provides": "api/oapi-codegen.yaml",
+     "kind": "contract"
+    },
+    {
+     "tempId": "CON-HTTPX",
+     "provides": "internal/httpx/problem.go",
+     "kind": "contract"
+    }
+   ],
+   "produces": [
+    "art:CON-OPENAPI-SYNC",
+    "api/openapi/.redocly.yaml",
+    "scripts/openapi/routes_diff.go",
+    "scripts/openapi/breaking.sh",
+    "make/gen/openapi.mk",
+    "tests/contract/runner_test.go"
+   ],
+   "consumes": [
+    "api/oapi-codegen.yaml",
+    "internal/httpx/problem.go"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "5 deliverables under scripts/openapi/; four checks and a harness",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "DOCS-IN-CODE.md",
+     "url": "HUGO/spec/DOCS-IN-CODE.md"
+    },
+    {
+     "title": "VERIFICATION.md",
+     "url": "HUGO/spec/VERIFICATION.md"
+    },
+    {
+     "title": "CICD.md",
+     "url": "HUGO/spec/CICD.md"
+    }
+   ]
+  },
+  {
+   "tempId": "CON-SPEC-SYNC",
+   "summary": "spec-sync gate: code changes must change the living spec",
+   "issueType": "Task",
+   "priority": "Highest",
+   "labels": [
+    "lane:CON",
+    "phase:infra",
+    "release:R0",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "platform",
+     "component": "contracts"
+    }
+   ],
+   "areasProposed": [
+    "CON"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "INF-CI-LOCAL"
+   ],
+   "why": "The spec drifts silently when a PR changes behaviour without changing the page that describes it; the gate turns that into a failed check. Contracts land before code so that every later ticket depends on an interface, a generated type or a gate rather than on another team's implementation, which keeps the build wide instead of serial. It builds on INF-CI-LOCAL, which must be merged first. It unblocks 1 ticket(s), first G0-GATE.",
+   "what": "Outcome: spec-sync gate: code changes must change the living spec.\nDeliverables:\n1. `scripts/specsync/map.yaml` \u2014 path globs to the `docs/spec/**` pages, docs and seed manifests they must touch\n2. `scripts/specsync/check.sh` \u2014 fails a PR that changes mapped code without a matching doc change or a valid `Spec-Impact: none \u2014 <10+ words>` trailer; always fails a PR that edits `HUGO/**`; API paths can never use the trailer\n3. `.github/pull_request_template.md` \u2014 sections Ticket, Spec & docs updated, Seed updated, Verify evidence\n4. `tests/infra/specsync_test.sh` \u2014 fixtures for each rule\nBoundaries: change only files under `scripts/specsync/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `bash tests/infra/specsync_test.sh`.",
+   "outOfScope": [
+    "Gate G0 Infra: local and cloud up, every route reachable \u2014 owned by G0-GATE.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a PR changing `internal/policy/` and `docs/spec/DOMAIN-FLOWS.md`, when the check runs, then it passes."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a PR changing `api/openapi/paths/bots.yaml` with a Spec-Impact none trailer, when it runs, then it fails with `API changes cannot use Spec-Impact: none`."
+    },
+    {
+     "id": "AC-3",
+     "kind": "negative",
+     "text": "Given a PR editing `HUGO/spec/PRODUCT.md`, when it runs, then it fails with `pack is read-only`."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `bash tests/infra/specsync_test.sh` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "scripts/specsync/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `scripts/specsync/map.yaml`. 4. Create or change `scripts/specsync/check.sh`. 5. Create or change `.github/pull_request_template.md`. 6. Create or change `tests/infra/specsync_test.sh`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "spec-sync gate: code changes must change the living spec",
+    "description": "The spec drifts silently when a PR changes behaviour without changing the page that describes it; the gate turns that into a failed check.",
+    "impacts": [
+     "Contracts first"
+    ],
+    "audience": "internal",
+    "visibility": "silent"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "con.con_spec_sync",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "INF-CI-LOCAL"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "INF-CI-LOCAL",
+     "provides": "scripts/ci/segments.yaml",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:CON-SPEC-SYNC",
+    "scripts/specsync/map.yaml",
+    "scripts/specsync/check.sh",
+    ".github/pull_request_template.md",
+    "tests/infra/specsync_test.sh"
+   ],
+   "consumes": [
+    "scripts/ci/segments.yaml"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "4 deliverables under scripts/specsync/; map plus one script",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "DOCS-IN-CODE.md",
+     "url": "HUGO/spec/DOCS-IN-CODE.md"
+    },
+    {
+     "title": "VERIFICATION.md",
+     "url": "HUGO/spec/VERIFICATION.md"
+    },
+    {
+     "title": "CICD.md",
+     "url": "HUGO/spec/CICD.md"
+    }
+   ]
+  },
+  {
+   "tempId": "CON-EVENTS",
+   "summary": "Event types generated from the AsyncAPI document",
+   "issueType": "Task",
+   "priority": "Highest",
+   "labels": [
+    "lane:CON",
+    "phase:infra",
+    "release:R0",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "platform",
+     "component": "contracts"
+    }
+   ],
+   "areasProposed": [
+    "CON"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-CODEGEN"
+   ],
+   "why": "The sync log, the event stream and three clients share event shapes; one generated type set prevents each side from guessing fields. Contracts land before code so that every later ticket depends on an interface, a generated type or a gate rather than on another team's implementation, which keeps the build wide instead of serial. It builds on CON-CODEGEN, which must be merged first. It unblocks 4 ticket(s), first G0-GATE, RUN-EVENTS, SYNC-INGEST, UIF-FL-DATA.",
+   "what": "Outcome: Event types generated from the AsyncAPI document.\nDeliverables:\n1. `api/asyncapi/events.v1.yaml` \u2014 every event in EVENTS.md with payload schema\n2. `scripts/events/gen.go` \u2014 generates `api/gen/events.gen.go` (Go structs with a `Type()` method and a registry) and TypeScript and Dart unions\n3. `api/gen/events_test.go` \u2014 round-trip of every event and rejection of unknown types\nBoundaries: change only files under `api/asyncapi/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./api/gen/...`.",
+   "outOfScope": [
+    "Gate G0 Infra: local and cloud up, every route reachable \u2014 owned by G0-GATE.",
+    "Bot event log: append, sequence and local fan-out \u2014 owned by RUN-EVENTS.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the AsyncAPI document, when `make gen` runs, then one Go struct per event exists and round-trips its example."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given an event whose type is not in the registry, when decoded, then the decoder returns `ErrUnknownEvent`."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./api/gen/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "api/asyncapi/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `api/asyncapi/events.v1.yaml`. 4. Create or change `scripts/events/gen.go`. 5. Create or change `api/gen/events_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Event types generated from the AsyncAPI document",
+    "description": "The sync log, the event stream and three clients share event shapes; one generated type set prevents each side from guessing fields.",
+    "impacts": [
+     "Contracts first"
+    ],
+    "audience": "internal",
+    "visibility": "silent"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "con.con_events",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-CODEGEN"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-CODEGEN",
+     "provides": "api/oapi-codegen.yaml",
+     "kind": "contract"
+    }
+   ],
+   "produces": [
+    "art:CON-EVENTS",
+    "api/asyncapi/events.v1.yaml",
+    "scripts/events/gen.go",
+    "api/gen/events_test.go"
+   ],
+   "consumes": [
+    "api/oapi-codegen.yaml"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "3 deliverables under api/asyncapi/; one generator",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "DOCS-IN-CODE.md",
+     "url": "HUGO/spec/DOCS-IN-CODE.md"
+    },
+    {
+     "title": "VERIFICATION.md",
+     "url": "HUGO/spec/VERIFICATION.md"
+    },
+    {
+     "title": "CICD.md",
+     "url": "HUGO/spec/CICD.md"
+    }
+   ]
+  },
+  {
+   "tempId": "CON-SEED-FW",
+   "summary": "Seed framework: manifests to idempotent make seed",
+   "issueType": "Task",
+   "priority": "Highest",
+   "labels": [
+    "lane:CON",
+    "phase:infra",
+    "release:R0",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "platform",
+     "component": "contracts"
+    }
+   ],
+   "areasProposed": [
+    "CON"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-PORTS-CORE",
+    "INF-MIGRATE"
+   ],
+   "why": "Every Verify step and every screen needs data; the framework must exist before features so each ticket only adds a manifest. Contracts land before code so that every later ticket depends on an interface, a generated type or a gate rather than on another team's implementation, which keeps the build wide instead of serial. It builds on CON-PORTS-CORE, INF-MIGRATE, which must be merged first. It unblocks 2 ticket(s), first G0-GATE, SEED-CORE.",
+   "what": "Outcome: Seed framework: manifests to idempotent make seed.\nDeliverables:\n1. `internal/seed/seed.go` \u2014 loads `seed/manifests/*.yaml` in dependency order, upserts by natural key through the repositories, supports `--reset`, reports rows changed per manifest\n2. `internal/seed/command.go` \u2014 cobra command `hugo-cloud seed [--reset]`; refuses in prod unless `SEED_DEMO=1`\n3. `make/stack/seed.mk` \u2014 `make seed` and `make seed -- --reset`\n4. `seed/manifests/000-index.yaml` \u2014 load order and the rule that each later ticket adds its own numbered file\n5. `internal/seed/seed_test.go` \u2014 idempotency, reset, refusal\nBoundaries: change only files under `internal/seed/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/seed/...`.",
+   "outOfScope": [
+    "Gate G0 Infra: local and cloud up, every route reachable \u2014 owned by G0-GATE.",
+    "Seed: orgs, plans, personas, roles, SSO provider \u2014 owned by SEED-CORE.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given manifests are loaded, when `make seed` runs twice, then the second run reports 0 rows changed."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given HUGO_ENV=prod without SEED_DEMO=1, when seed runs, then it exits 1 and writes nothing."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/seed/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/seed/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/seed/seed.go`. 4. Create or change `internal/seed/command.go`. 5. Create or change `make/stack/seed.mk`. 6. Create or change `seed/manifests/000-index.yaml`. 7. Create or change `internal/seed/seed_test.go`. 8. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 9. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Seed framework: manifests to idempotent make seed",
+    "description": "Every Verify step and every screen needs data; the framework must exist before features so each ticket only adds a manifest.",
+    "impacts": [
+     "Contracts first"
+    ],
+    "audience": "internal",
+    "visibility": "silent"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "con.con_seed_fw",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-PORTS-CORE",
+     "INF-MIGRATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-PORTS-CORE",
+     "provides": "pkg/ports/store.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "INF-MIGRATE",
+     "provides": "internal/store/migrate/migrate.go",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:CON-SEED-FW",
+    "internal/seed/seed.go",
+    "internal/seed/command.go",
+    "make/stack/seed.mk",
+    "seed/manifests/000-index.yaml",
+    "internal/seed/seed_test.go"
+   ],
+   "consumes": [
+    "pkg/ports/store.go",
+    "internal/store/migrate/migrate.go"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "5 deliverables under internal/seed/; loader plus command",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "DOCS-IN-CODE.md",
+     "url": "HUGO/spec/DOCS-IN-CODE.md"
+    },
+    {
+     "title": "VERIFICATION.md",
+     "url": "HUGO/spec/VERIFICATION.md"
+    },
+    {
+     "title": "CICD.md",
+     "url": "HUGO/spec/CICD.md"
+    }
+   ]
+  },
+  {
+   "tempId": "CON-VERIFY-HARNESS",
+   "summary": "Verification harness: Playwright, API contract runner, report",
+   "issueType": "Task",
+   "priority": "Highest",
+   "labels": [
+    "lane:CON",
+    "phase:infra",
+    "release:R0",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "platform",
+     "component": "contracts"
+    }
+   ],
+   "areasProposed": [
+    "CON"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "INF-COMPOSE-CORE",
+    "INF-FAKES-IDP"
+   ],
+   "why": "Delivered means the functional suite is green on the running stack; the harness must exist first so every ticket adds its checks to one runner. Contracts land before code so that every later ticket depends on an interface, a generated type or a gate rather than on another team's implementation, which keeps the build wide instead of serial. It builds on INF-COMPOSE-CORE, INF-FAKES-IDP, which must be merged first. It unblocks 32 ticket(s), first CON-TESTPLAN, WEB-LOGIN, WEB-ROSTER, WEB-CHAT.",
+   "what": "Outcome: Verification harness: Playwright, API contract runner, report.\nDeliverables:\n1. `tests/playwright/playwright.config.ts` \u2014 projects chromium, firefox, webkit; baseURL from `HUGO_BASE_URL`; shards from `--shard`; storage states per persona under `tests/playwright/.auth/`\n2. `tests/playwright/fixtures/personas.ts` \u2014 signs in each seeded persona through the fake IdP once and saves storage state\n3. `tests/harness/api/runner.go` \u2014 runs every case in `tests/plan/cases/api/*.yaml` (method, path, persona, expected status and schema) against the ingress\n4. `tests/harness/report/report.go` \u2014 merges Playwright, API and data-check results into `verification/report.json` and `report.html` with screenshots\n5. `make/verify/verify.mk` \u2014 `make verify [ENV=] [AREA=] [SHARD=i/n]` and `make verify-smoke`\n6. `tests/harness/README.md` \u2014 how to add a case, a persona and an area\nBoundaries: change only files under `tests/harness/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./tests/harness/... && pnpm --filter playwright exec playwright test --list`.",
+   "outOfScope": [
+    "Test plan folder wired to one command per test facet \u2014 owned by CON-TESTPLAN.",
+    "Web screen S01: Sign in \u2014 owned by WEB-LOGIN.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the seeded local stack, when `make verify-smoke` runs, then `verification/report.json` exists with a pass for login of every persona."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given one case fails, when `make verify` finishes, then it exits 1 and the report names the case, persona, URL and screenshot path."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./tests/harness/... && pnpm --filter playwright exec playwright test --list` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "tests/harness/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `tests/playwright/playwright.config.ts`. 4. Create or change `tests/playwright/fixtures/personas.ts`. 5. Create or change `tests/harness/api/runner.go`. 6. Create or change `tests/harness/report/report.go`. 7. Create or change `make/verify/verify.mk`. 8. Create or change `tests/harness/README.md`. 9. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 10. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Verification harness: Playwright, API contract runner, report",
+    "description": "Delivered means the functional suite is green on the running stack; the harness must exist first so every ticket adds its checks to one runner.",
+    "impacts": [
+     "Contracts first"
+    ],
+    "audience": "internal",
+    "visibility": "silent"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "con.con_verify_harness",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "INF-COMPOSE-CORE",
+     "INF-FAKES-IDP"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "INF-COMPOSE-CORE",
+     "provides": "deploy/compose/core/compose.yaml",
+     "kind": "infra"
+    },
+    {
+     "tempId": "INF-FAKES-IDP",
+     "provides": "cmd/hugo-fakes/idp/idp.go",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:CON-VERIFY-HARNESS",
+    "tests/playwright/playwright.config.ts",
+    "tests/playwright/fixtures/personas.ts",
+    "tests/harness/api/runner.go",
+    "tests/harness/report/report.go",
+    "make/verify/verify.mk",
+    "tests/harness/README.md"
+   ],
+   "consumes": [
+    "deploy/compose/core/compose.yaml",
+    "cmd/hugo-fakes/idp/idp.go"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "6 deliverables under tests/harness/; config, two runners, report",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "DOCS-IN-CODE.md",
+     "url": "HUGO/spec/DOCS-IN-CODE.md"
+    },
+    {
+     "title": "VERIFICATION.md",
+     "url": "HUGO/spec/VERIFICATION.md"
+    },
+    {
+     "title": "CICD.md",
+     "url": "HUGO/spec/CICD.md"
+    }
+   ]
+  },
+  {
+   "tempId": "CON-TESTPLAN",
+   "summary": "Test plan folder wired to one command per test facet",
+   "issueType": "Task",
+   "priority": "Highest",
+   "labels": [
+    "lane:CON",
+    "phase:infra",
+    "release:R0",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "platform",
+     "component": "contracts"
+    }
+   ],
+   "areasProposed": [
+    "CON"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-VERIFY-HARNESS"
+   ],
+   "why": "The test plan must be runnable again and again and grow with the product; if it is only a document it rots, so each facet gets a folder, a catalog and a make target. Contracts land before code so that every later ticket depends on an interface, a generated type or a gate rather than on another team's implementation, which keeps the build wide instead of serial. It builds on CON-VERIFY-HARNESS, which must be merged first. It unblocks 10 ticket(s), first G0-GATE, VER-FL-INTEG, VER-ISOLATION, VER-INJECTION.",
+   "what": "Outcome: Test plan folder wired to one command per test facet.\nDeliverables:\n1. `tests/plan/runner/matrix.yaml` \u2014 facets unit, contract, conformance, integration, browser, e2e, security, failover, load, install, visual, accessibility, each with its command, where it runs (local CI, fast path, slow path) and its catalog folder\n2. `make/verify/testplan.mk` \u2014 `make test-plan` prints the matrix; `make test FACET=<name>`; `make test-all` runs every facet in order and writes `tests/plan/results/<version>/summary.json`\n3. `scripts/testplan/coverage.py` \u2014 fails when a ticket AC id in the pack JSON has no case or test name referencing it\n4. `tests/plan/CONTRIBUTING.md` \u2014 how to add a case file, a facet and a persona\nBoundaries: change only files under `tests/plan/runner/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `python3 scripts/testplan/coverage.py --selftest`.",
+   "outOfScope": [
+    "Gate G0 Infra: local and cloud up, every route reachable \u2014 owned by G0-GATE.",
+    "Flutter integration suite on desktop and a mobile emulator \u2014 owned by VER-FL-INTEG.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the repo at any commit, when `make test-plan` runs, then it lists every facet with its command and catalog count."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given an AC with no referencing test, when `scripts/testplan/coverage.py` runs, then it exits 1 listing the ticket and AC id."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `python3 scripts/testplan/coverage.py --selftest` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "tests/plan/runner/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `tests/plan/runner/matrix.yaml`. 4. Create or change `make/verify/testplan.mk`. 5. Create or change `scripts/testplan/coverage.py`. 6. Create or change `tests/plan/CONTRIBUTING.md`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Test plan folder wired to one command per test facet",
+    "description": "The test plan must be runnable again and again and grow with the product; if it is only a document it rots, so each facet gets a folder, a catalog and a make target.",
+    "impacts": [
+     "Contracts first"
+    ],
+    "audience": "internal",
+    "visibility": "silent"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "con.con_testplan",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-VERIFY-HARNESS"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-VERIFY-HARNESS",
+     "provides": "tests/playwright/playwright.config.ts",
+     "kind": "contract"
+    }
+   ],
+   "produces": [
+    "art:CON-TESTPLAN",
+    "tests/plan/runner/matrix.yaml",
+    "make/verify/testplan.mk",
+    "scripts/testplan/coverage.py",
+    "tests/plan/CONTRIBUTING.md"
+   ],
+   "consumes": [
+    "tests/playwright/playwright.config.ts"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "4 deliverables under tests/plan/runner/; matrix and coverage script",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "PORTS.md",
+     "url": "HUGO/spec/PORTS.md"
+    },
+    {
+     "title": "DOCS-IN-CODE.md",
+     "url": "HUGO/spec/DOCS-IN-CODE.md"
+    },
+    {
+     "title": "VERIFICATION.md",
+     "url": "HUGO/spec/VERIFICATION.md"
+    },
+    {
+     "title": "CICD.md",
+     "url": "HUGO/spec/CICD.md"
+    }
+   ]
+  }
+ ]
+}

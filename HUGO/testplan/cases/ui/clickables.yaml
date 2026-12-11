@@ -1,0 +1,526 @@
+clickables:
+- screen: S01
+  route: /login
+  testid: login-sso
+  expect: redirects to the IdP
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: login-account-pick
+  expect: selects an account and opens the roster
+  persona: owner@acme.test
+- screen: S01
+  route: /login
+  testid: login-error-retry
+  expect: returns to the provider list
+  persona: owner@acme.test
+- screen: S02
+  route: /
+  testid: roster-row
+  expect: opens the bot chat
+  persona: owner@acme.test
+- screen: S02
+  route: /
+  testid: roster-new-bot
+  expect: opens the create-bot flow
+  persona: owner@acme.test
+- screen: S02
+  route: /
+  testid: roster-filter
+  expect: filters by status
+  persona: owner@acme.test
+- screen: S02
+  route: /
+  testid: cmdk-open
+  expect: opens the command palette
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: composer-send
+  expect: posts the message and shows a streaming reply
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: run-cancel
+  expect: stops the run
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: activity-row
+  expect: expands tool detail
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: conv-new
+  expect: starts a new conversation
+  persona: owner@acme.test
+- screen: S03
+  route: /bots/:botId/c/:conversationId
+  testid: attach-file
+  expect: uploads and attaches
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: approval-allow-once
+  expect: run continues
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: approval-allow-conversation
+  expect: run continues and banner shows the grant
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: approval-allow-always
+  expect: rule saved
+  persona: owner@acme.test
+- screen: S04
+  route: /bots/:botId/c/:conversationId#card
+  testid: approval-deny
+  expect: bot is told no
+  persona: owner@acme.test
+- screen: S05
+  route: /bots/:botId/panel
+  testid: panel-tab
+  expect: switches section
+  persona: owner@acme.test
+- screen: S05
+  route: /bots/:botId/panel
+  testid: bot-model-pick
+  expect: saves the model role
+  persona: owner@acme.test
+- screen: S05
+  route: /bots/:botId/panel
+  testid: bot-mode-pick
+  expect: saves the approval mode
+  persona: owner@acme.test
+- screen: S05
+  route: /bots/:botId/panel
+  testid: bot-placement-pick
+  expect: saves placement
+  persona: owner@acme.test
+- screen: S05
+  route: /bots/:botId/panel
+  testid: bot-export
+  expect: downloads the export file
+  persona: owner@acme.test
+- screen: S06
+  route: /bots/new
+  testid: newbot-describe-send
+  expect: shows question cards
+  persona: owner@acme.test
+- screen: S06
+  route: /bots/new
+  testid: newbot-accept
+  expect: creates the bot and opens chat
+  persona: owner@acme.test
+- screen: S06
+  route: /bots/new
+  testid: newbot-template
+  expect: prefills from a template
+  persona: owner@acme.test
+- screen: S06
+  route: /bots/new
+  testid: newbot-import
+  expect: imports a bot file
+  persona: owner@acme.test
+- screen: S07
+  route: /computers/:computerId/live
+  testid: screen-takeover
+  expect: input goes to the computer
+  persona: owner@acme.test
+- screen: S07
+  route: /computers/:computerId/live
+  testid: screen-handback
+  expect: bot resumes
+  persona: owner@acme.test
+- screen: S07
+  route: /computers/:computerId/live
+  testid: signin-finish
+  expect: sign-in card closes
+  persona: owner@acme.test
+- screen: S07
+  route: /computers/:computerId/live
+  testid: browser-restart
+  expect: Chrome restarts on the same profile
+  persona: owner@acme.test
+- screen: S08
+  route: /computers/:computerId/tools
+  testid: term-input
+  expect: command output streams
+  persona: owner@acme.test
+- screen: S08
+  route: /computers/:computerId/tools
+  testid: file-open
+  expect: shows content
+  persona: owner@acme.test
+- screen: S08
+  route: /computers/:computerId/tools
+  testid: file-upload
+  expect: file appears in the list
+  persona: owner@acme.test
+- screen: S08
+  route: /computers/:computerId/tools
+  testid: proc-kill
+  expect: process leaves the list
+  persona: owner@acme.test
+- screen: S09
+  route: /bots/:botId/teach
+  testid: teach-start
+  expect: recording chrome and timer appear
+  persona: owner@acme.test
+- screen: S09
+  route: /bots/:botId/teach
+  testid: teach-protected-input
+  expect: keys are not recorded
+  persona: owner@acme.test
+- screen: S09
+  route: /bots/:botId/teach
+  testid: teach-stop
+  expect: draft skill card appears
+  persona: owner@acme.test
+- screen: S09
+  route: /bots/:botId/teach
+  testid: draft-save
+  expect: skill saved
+  persona: owner@acme.test
+- screen: S09
+  route: /bots/:botId/teach
+  testid: draft-test
+  expect: test run starts
+  persona: owner@acme.test
+- screen: S10
+  route: /approvals
+  testid: inbox-row
+  expect: opens the card
+  persona: owner@acme.test
+- screen: S10
+  route: /approvals
+  testid: inbox-bulk-allow
+  expect: answers identical actions
+  persona: owner@acme.test
+- screen: S10
+  route: /approvals
+  testid: inbox-filter-bot
+  expect: filters by bot
+  persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: routine-new
+  expect: opens the editor
+  persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: routine-save
+  expect: routine listed with next three fire times
+  persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: routine-pause
+  expect: status paused
+  persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: routine-run-now
+  expect: a run appears in history
+  persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: trigger-add
+  expect: adds a trigger row
+  persona: owner@acme.test
+- screen: S11
+  route: /routines
+  testid: webhook-rotate
+  expect: new secret shown once
+  persona: owner@acme.test
+- screen: S12
+  route: /skills
+  testid: skill-new
+  expect: opens the editor
+  persona: owner@acme.test
+- screen: S12
+  route: /skills
+  testid: skill-save
+  expect: new revision listed
+  persona: owner@acme.test
+- screen: S12
+  route: /skills
+  testid: skill-rollback
+  expect: previous revision active
+  persona: owner@acme.test
+- screen: S12
+  route: /skills
+  testid: skill-import
+  expect: preview then added
+  persona: owner@acme.test
+- screen: S13
+  route: /plugins
+  testid: registry-search
+  expect: results update
+  persona: owner@acme.test
+- screen: S13
+  route: /plugins
+  testid: plugin-install
+  expect: install card with permissions
+  persona: owner@acme.test
+- screen: S13
+  route: /plugins
+  testid: install-consent
+  expect: plugin listed as installed
+  persona: owner@acme.test
+- screen: S13
+  route: /plugins
+  testid: plugin-update
+  expect: permission diff shown
+  persona: owner@acme.test
+- screen: S13
+  route: /plugins
+  testid: plugin-remove
+  expect: plugin removed
+  persona: owner@acme.test
+- screen: S14
+  route: /mcp
+  testid: mcp-paste-add
+  expect: parsed form with missing values requested
+  persona: owner@acme.test
+- screen: S14
+  route: /mcp
+  testid: mcp-test
+  expect: 'Connected: N tools or a named failure'
+  persona: owner@acme.test
+- screen: S14
+  route: /mcp
+  testid: mcp-signin
+  expect: opens the sign-in page
+  persona: owner@acme.test
+- screen: S14
+  route: /mcp
+  testid: mcp-tool-policy
+  expect: policy saved
+  persona: owner@acme.test
+- screen: S14
+  route: /mcp
+  testid: mcp-toggle
+  expect: server on or off
+  persona: owner@acme.test
+- screen: S15
+  route: /companions
+  testid: companion-new
+  expect: create form with provider, size, region
+  persona: owner@acme.test
+- screen: S15
+  route: /companions
+  testid: companion-create
+  expect: companion listed as creating then running
+  persona: owner@acme.test
+- screen: S15
+  route: /companions
+  testid: companion-wake
+  expect: state running
+  persona: owner@acme.test
+- screen: S15
+  route: /companions
+  testid: companion-sleep
+  expect: state stopped
+  persona: owner@acme.test
+- screen: S15
+  route: /companions
+  testid: companion-destroy
+  expect: removed after confirm
+  persona: owner@acme.test
+- screen: S15
+  route: /companions
+  testid: companion-limit
+  expect: limit message with plan link
+  persona: owner@acme.test
+- screen: S16
+  route: /devices
+  testid: device-approve
+  expect: device listed as linked
+  persona: owner@acme.test
+- screen: S16
+  route: /devices
+  testid: device-revoke
+  expect: device marked revoked
+  persona: owner@acme.test
+- screen: S17
+  route: /models
+  testid: engine-add-key
+  expect: engine shows connected
+  persona: owner@acme.test
+- screen: S17
+  route: /models
+  testid: apikey-create
+  expect: key shown once
+  persona: owner@acme.test
+- screen: S17
+  route: /models
+  testid: apikey-revoke
+  expect: key listed revoked
+  persona: owner@acme.test
+- screen: S18
+  route: /bots/:botId/memory
+  testid: memory-save
+  expect: new revision; conflict notice if the bot wrote meanwhile
+  persona: owner@acme.test
+- screen: S18
+  route: /bots/:botId/memory
+  testid: memory-undo
+  expect: previous content restored
+  persona: owner@acme.test
+- screen: S18
+  route: /bots/:botId/memory
+  testid: memory-toggle
+  expect: memory switch saved
+  persona: owner@acme.test
+- screen: S19
+  route: /channels/:channelId
+  testid: channel-send
+  expect: routed bot replies
+  persona: owner@acme.test
+- screen: S19
+  route: /channels/:channelId
+  testid: channel-members-save
+  expect: member list updated
+  persona: owner@acme.test
+- screen: S19
+  route: /channels/:channelId
+  testid: channel-routing-pick
+  expect: routing saved
+  persona: owner@acme.test
+- screen: S20
+  route: /audit
+  testid: audit-filter
+  expect: rows filtered
+  persona: owner@acme.test
+- screen: S20
+  route: /audit
+  testid: audit-export
+  expect: CSV downloads
+  persona: owner@acme.test
+- screen: S21
+  route: /health
+  testid: system-health-refresh
+  expect: report refetched
+  persona: owner@acme.test
+- screen: S21
+  route: /health
+  testid: ui-version
+  expect: opens /health
+  persona: owner@acme.test
+- screen: S21
+  route: /health
+  testid: ui-version-update
+  expect: reloads the app
+  persona: owner@acme.test
+- screen: S22
+  route: /settings
+  testid: settings-theme
+  expect: theme changes
+  persona: owner@acme.test
+- screen: S22
+  route: /settings
+  testid: settings-logout
+  expect: returns to sign in
+  persona: owner@acme.test
+- screen: S22
+  route: /settings
+  testid: settings-push-toggle
+  expect: push registered or removed
+  persona: owner@acme.test
+- screen: S23
+  route: /portal/billing
+  testid: billing-buy
+  expect: opens checkout
+  persona: owner@acme.test
+- screen: S23
+  route: /portal/billing
+  testid: usage-range
+  expect: usage table updates
+  persona: owner@acme.test
+- screen: S23
+  route: /portal/billing
+  testid: invoice-open
+  expect: invoice opens
+  persona: owner@acme.test
+- screen: S24
+  route: /portal/plan
+  testid: plan-upgrade
+  expect: opens checkout
+  persona: owner@acme.test
+- screen: S25
+  route: /portal/members
+  testid: member-invite
+  expect: invite listed
+  persona: owner@acme.test
+- screen: S25
+  route: /portal/members
+  testid: member-role-save
+  expect: role updated
+  persona: owner@acme.test
+- screen: S25
+  route: /portal/members
+  testid: member-remove
+  expect: member removed after confirm
+  persona: owner@acme.test
+- screen: S26
+  route: /portal/sso
+  testid: oidc-new
+  expect: provider form
+  persona: owner@acme.test
+- screen: S26
+  route: /portal/sso
+  testid: oidc-save
+  expect: provider listed; secret never shown
+  persona: owner@acme.test
+- screen: S26
+  route: /portal/sso
+  testid: oidc-test
+  expect: probe result shown
+  persona: owner@acme.test
+- screen: S27
+  route: /portal/policies
+  testid: policy-save
+  expect: rules saved with version
+  persona: owner@acme.test
+- screen: S27
+  route: /portal/policies
+  testid: policy-test
+  expect: decision and matching rule shown
+  persona: owner@acme.test
+- screen: S28
+  route: /portal/publisher
+  testid: publisher-claim
+  expect: namespace claimed
+  persona: owner@acme.test
+- screen: S28
+  route: /portal/publisher
+  testid: publisher-key-add
+  expect: key listed
+  persona: owner@acme.test
+- screen: S28
+  route: /portal/publisher
+  testid: publish-upload
+  expect: version listed
+  persona: owner@acme.test
+- screen: S28
+  route: /portal/publisher
+  testid: version-revoke
+  expect: version marked revoked
+  persona: owner@acme.test
+- screen: S29
+  route: /operator
+  testid: plan-save
+  expect: plan saved
+  persona: owner@acme.test
+- screen: S29
+  route: /operator
+  testid: override-save
+  expect: override listed with reason
+  persona: owner@acme.test
+- screen: S30
+  route: /link
+  testid: link-code-submit
+  expect: device linked message
+  persona: owner@acme.test

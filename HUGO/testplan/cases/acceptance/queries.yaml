@@ -1,0 +1,21 @@
+queries:
+- id: Q1
+  run: go test ./tests/security/isolation/...
+- id: Q2
+  run: go test ./tests/security/injection/...
+- id: Q3
+  run: go test ./tests/e2e/core/... -run Routines
+- id: Q4
+  run: go test ./tests/parity/...
+- id: Q5
+  run: go test ./tests/e2e/failover/...
+- id: Q6
+  run: go test ./tests/e2e/core/... -run Inference
+- id: Q7
+  run: go test ./internal/cloud/entitlements/...
+- id: Q8
+  run: go test ./internal/plugins/install/...
+- id: Q9
+  run: bash tests/drills/drift.sh
+- id: Q10
+  run: bash scripts/gates/gverify.sh

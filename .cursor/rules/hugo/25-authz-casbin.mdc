@@ -1,0 +1,7 @@
+---
+description: "Casbin RBAC for every decision"
+globs: internal/**,api/openapi/**,config/casbin/**
+alwaysApply: false
+---
+# Authorization
+Every decision goes through the Casbin enforcer (`internal/authz/enforcer`). No role checks in code (`if role == …`). Every OpenAPI operation declares `x-authz: {obj, act}` or is public with `security: []` and `x-public-reason`. Add `p` rows to `config/casbin/policy.csv` and the matrix in `docs/spec/AUTH-TENANCY.md`; write an allow test and a deny test. Other tenant's object → 404; visible without permission → 403.

@@ -1,0 +1,594 @@
+{
+ "projectKey": "HUGO",
+ "defaultIssueType": "Story",
+ "defaultLabels": [
+  "pack:hugo"
+ ],
+ "source": {
+  "prdTitle": "HUGO: full product and engineering spec",
+  "prdVersion": "0.1.0",
+  "generatedAt": "2026-12-10"
+ },
+ "tickets": [
+  {
+   "tempId": "ROS-CREATE",
+   "summary": "Create a bot: describe, templates, import and export",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:ROS",
+    "phase:svc",
+    "release:R2",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "roster"
+    }
+   ],
+   "areasProposed": [
+    "ROS"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "RUN-ASK",
+    "RTN-TOOLS",
+    "SKL-LOADER",
+    "G0-GATE"
+   ],
+   "why": "Creating a bot should take one sentence; templates and import make bots shareable without credentials. Bots hand work to each other through one assignment record; authority must never grow down the tree. It builds on RUN-ASK, RTN-TOOLS, SKL-LOADER, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Create a bot: describe, templates, import and export.\nDeliverables:\n1. `internal/roster/create/setup.go` \u2014 setup flow: up to three question cards, then a proposal card (name, instructions, model, computer, tools, first routine) to accept or edit\n2. `internal/roster/create/template.go` \u2014 bot template YAML load and apply (also the export format, minus secrets and connections)\n3. `internal/roster/create/importer.go` \u2014 import of a HUGO export file or an agent folder with SOUL.md and skills\n4. `internal/roster/create/create_test.go` \u2014 describe flow with the fake engine, round-trip export and import\nBoundaries: change only files under `internal/roster/create/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/roster/create/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given `I need a bot that triages my inbox every morning`, when the flow completes and the proposal is accepted, then a named bot with one routine exists."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given an export file, when inspected, then it contains no secret, token or connection."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/roster/create/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/roster/create/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/roster/create/setup.go`. 4. Create or change `internal/roster/create/template.go`. 5. Create or change `internal/roster/create/importer.go`. 6. Create or change `internal/roster/create/create_test.go`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Create a bot: describe, templates, import and export",
+    "description": "Creating a bot should take one sentence; templates and import make bots shareable without credentials.",
+    "impacts": [
+     "Roster and delegation"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "ros.ros_create",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "RUN-ASK",
+     "RTN-TOOLS",
+     "SKL-LOADER",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "RUN-ASK",
+     "provides": "internal/tools/ask/ask.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "RTN-TOOLS",
+     "provides": "internal/routines/tools/tools.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "SKL-LOADER",
+     "provides": "internal/skills/loader/loader.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:ROS-CREATE",
+    "internal/roster/create/setup.go",
+    "internal/roster/create/template.go",
+    "internal/roster/create/importer.go",
+    "internal/roster/create/create_test.go"
+   ],
+   "consumes": [
+    "internal/tools/ask/ask.go",
+    "internal/routines/tools/tools.go",
+    "internal/skills/loader/loader.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "4 deliverables under internal/roster/create/; roster and delegation work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "ROS-CHANNELS",
+   "summary": "Channels with lead and auto routing and turn limits",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:ROS",
+    "phase:svc",
+    "release:R2",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "roster"
+    }
+   ],
+   "areasProposed": [
+    "ROS"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "RUN-LOOP",
+    "G0-GATE"
+   ],
+   "why": "Several bots in one conversation need a rule for who answers and a guard against bots talking forever. Bots hand work to each other through one assignment record; authority must never grow down the tree. It builds on RUN-LOOP, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Channels with lead and auto routing and turn limits.\nDeliverables:\n1. `internal/roster/channels/channels.go` \u2014 channel conversations with instructions, members and a shared folder\n2. `internal/roster/channels/routing.go` \u2014 @mention, lead bot, or auto routing by a cheap model over bot descriptions\n3. `internal/roster/channels/limits.go` \u2014 2 to 6 bots, at most 3 rounds and 10 bot messages per person message, loop guard, `@user` escalation\n4. `internal/roster/channels/channels_test.go` \u2014 routing choices and the limits\nBoundaries: change only files under `internal/roster/channels/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/roster/channels/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a channel with three bots and auto routing, when a billing question is posted, then the bot whose description mentions billing answers."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given bots keep replying to each other, when the tenth bot message is sent, then the exchange stops with a notice."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/roster/channels/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/roster/channels/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/roster/channels/channels.go`. 4. Create or change `internal/roster/channels/routing.go`. 5. Create or change `internal/roster/channels/limits.go`. 6. Create or change `internal/roster/channels/channels_test.go`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Channels with lead and auto routing and turn limits",
+    "description": "Several bots in one conversation need a rule for who answers and a guard against bots talking forever.",
+    "impacts": [
+     "Roster and delegation"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "ros.ros_channels",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "RUN-LOOP",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "RUN-LOOP",
+     "provides": "internal/agent/loop/runner.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:ROS-CHANNELS",
+    "internal/roster/channels/channels.go",
+    "internal/roster/channels/routing.go",
+    "internal/roster/channels/limits.go",
+    "internal/roster/channels/channels_test.go"
+   ],
+   "consumes": [
+    "internal/agent/loop/runner.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "4 deliverables under internal/roster/channels/; roster and delegation work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "ROS-DELEGATE",
+   "summary": "Delegation: assignments, subagents and the board",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:ROS",
+    "phase:svc",
+    "release:R2",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "roster"
+    }
+   ],
+   "areasProposed": [
+    "ROS"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "RUN-PARK",
+    "POL-ENGINE",
+    "G0-GATE"
+   ],
+   "why": "One record covers every hand-off; authority and origin must never change down the tree. Bots hand work to each other through one assignment record; authority must never grow down the tree. It builds on RUN-PARK, POL-ENGINE, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Delegation: assignments, subagents and the board.\nDeliverables:\n1. `internal/roster/delegate/assignment.go` \u2014 `delegate`, `message_bot` and assignment lifecycle with depth limit 3; origin copied from the root\n2. `internal/roster/delegate/subagents.go` \u2014 `spawn_subagents` up to five parallel short-lived copies with a narrowed tool set\n3. `internal/roster/delegate/authority.go` \u2014 a delegated run uses the approval level of the starting conversation, never the assignee's more permissive one\n4. `internal/roster/delegate/board.go` \u2014 query of open assignments by status for the board\n5. `internal/roster/delegate/delegate_test.go` \u2014 result wakes the requester, depth limit, authority rule, cost attributed to the root\nBoundaries: change only files under `internal/roster/delegate/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/roster/delegate/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given bot A delegates to bot B, when B finishes, then A's run is woken with the result and usage is attributed to A's root run."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a conversation in ask mode delegates to a bot saved in full mode, when the assignee acts, then it still asks."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/roster/delegate/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/roster/delegate/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/roster/delegate/assignment.go`. 4. Create or change `internal/roster/delegate/subagents.go`. 5. Create or change `internal/roster/delegate/authority.go`. 6. Create or change `internal/roster/delegate/board.go`. 7. Create or change `internal/roster/delegate/delegate_test.go`. 8. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 9. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Delegation: assignments, subagents and the board",
+    "description": "One record covers every hand-off; authority and origin must never change down the tree.",
+    "impacts": [
+     "Roster and delegation"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "ros.ros_delegate",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "RUN-PARK",
+     "POL-ENGINE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "RUN-PARK",
+     "provides": "internal/agent/park/park.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "POL-ENGINE",
+     "provides": "internal/policy/engine/engine.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:ROS-DELEGATE",
+    "internal/roster/delegate/assignment.go",
+    "internal/roster/delegate/subagents.go",
+    "internal/roster/delegate/authority.go",
+    "internal/roster/delegate/board.go",
+    "internal/roster/delegate/delegate_test.go"
+   ],
+   "consumes": [
+    "internal/agent/park/park.go",
+    "internal/policy/engine/engine.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "5 deliverables under internal/roster/delegate/; roster and delegation work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  }
+ ]
+}

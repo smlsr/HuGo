@@ -1,0 +1,36 @@
+/api/v1/events:
+  get:
+    operationId: openEventStream
+    tags:
+    - events
+    summary: Open event stream
+    x-audience: external
+    x-status: planned
+    x-ticket: API-EVENTS
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: event
+      act: read
+    responses:
+      '101':
+        description: Switching Protocols (WebSocket); frames are defined in api/asyncapi/events.v1.yaml
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'

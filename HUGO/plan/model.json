@@ -1,0 +1,4225 @@
+[
+ {
+  "id": "INF-REPO",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "make/core/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-VERSION",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "scripts/buildinfo/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-BUILDINFO-GO",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "internal/buildinfo/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-MAKE-BUILD",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "make/build/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-CI-LOCAL",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "scripts/ci/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-CI-CLOUD",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   ".github/workflows/fast.yml"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-CI-SLOW",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   ".github/workflows/slow-full.yml"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-IMAGES",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "scripts/release/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-HEALTHSHIM",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "cmd/hugo-healthshim/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": "hugo-healthshim",
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-COMPOSE-CORE",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "deploy/compose/core/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-COMPOSE-OTEL",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "deploy/compose/otel/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": "hugo-otel-collector",
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-FAKES-LLM",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "cmd/hugo-fakes/llm/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": "hugo-fakes",
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-FAKES-IDP",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "cmd/hugo-fakes/idp/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-FAKES-MCP",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "cmd/hugo-fakes/mcp/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-FAKES-PROVIDERS",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "cmd/hugo-fakes/providers/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-COMPOSE-BIFROST",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "deploy/compose/bifrost/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": "hugo-bifrost",
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-SECRETS",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "scripts/secrets/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-MIGRATE",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "internal/store/migrate/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-TOKENS",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "cmd/hugo/dev/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-READY",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "scripts/ready/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-GCP-BOOTSTRAP",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "install/gcp/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-TF-FOUNDATION",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "deploy/terraform/modules/foundation/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-TF-DATA",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "deploy/terraform/modules/data/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-TF-GKE",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "deploy/terraform/modules/gke/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-TF-EDGE",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "deploy/terraform/modules/edge/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-TF-VERTEX",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "deploy/terraform/modules/vertex/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-TF-OTEL",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "deploy/helm/hugo/otel/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": "hugo-otel-collector",
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-HELM",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "deploy/helm/hugo/core/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-DEPLOY",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "scripts/deploy/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-RELEASE",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "releases/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-TELEMETRY-GO",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "internal/telemetry/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": [
+   "hugo.http.server.duration:histogram:ms"
+  ]
+ },
+ {
+  "id": "INF-WEB-WORKSPACE",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "apps/web/build/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": "hugo-web",
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-FLUTTER-WORKSPACE",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "apps/hugo_app/build/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "CON-PORTS-CORE",
+  "lane": "CON",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "pkg/ports/core/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "CON-PORTS-ENGINE",
+  "lane": "CON",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "pkg/ports/engine/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "CON-PORTS-COMPUTER",
+  "lane": "CON",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "pkg/ports/computer/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "CON-PORTS-MCP",
+  "lane": "CON",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "pkg/ports/mcp/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "CON-PORTS-MISC",
+  "lane": "CON",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "pkg/ports/misc/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "CON-CODEGEN",
+  "lane": "CON",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "api/gen/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "CON-HTTPX",
+  "lane": "CON",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "internal/httpx/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "CON-OPENAPI-SYNC",
+  "lane": "CON",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "scripts/openapi/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "CON-SPEC-SYNC",
+  "lane": "CON",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "scripts/specsync/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "CON-EVENTS",
+  "lane": "CON",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "api/asyncapi/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "CON-SEED-FW",
+  "lane": "CON",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "internal/seed/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "CON-VERIFY-HARNESS",
+  "lane": "CON",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "tests/harness/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "CON-TESTPLAN",
+  "lane": "CON",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "tests/plan/runner/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "G0-GATE",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "scripts/gates/g0/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-CLOUD-SKELETON",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "cmd/hugo-cloud/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": "hugo-cloud-api",
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-HUGOD-SKELETON",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "cmd/hugod/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": "hugod",
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INF-FLEET",
+  "lane": "INF",
+  "phase": "infra",
+  "release": "R0",
+  "lock": [
+   "internal/cloud/fleet/"
+  ],
+  "ops": [
+   "getFleetHealth"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": [
+   "hugo.fleet.version_match:gauge:1"
+  ]
+ },
+ {
+  "id": "DB-CORE",
+  "lane": "DB",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/store/core/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "DB-DEVICES",
+  "lane": "DB",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/store/devices/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "DB-BOTS",
+  "lane": "DB",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/store/bots/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "DB-APPROVALS",
+  "lane": "DB",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/store/approvals/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "DB-ROUTINES",
+  "lane": "DB",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/store/routines/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "DB-MCP-SKILLS",
+  "lane": "DB",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/store/mcp-skills/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "DB-COMPUTERS",
+  "lane": "DB",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/store/computers/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "DB-BILLING",
+  "lane": "DB",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/store/billing/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "AUTH-CASBIN-MODEL",
+  "lane": "AUTH",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "config/casbin/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "AUTH-ENFORCER",
+  "lane": "AUTH",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/authz/enforcer/"
+  ],
+  "ops": [
+   "getMe",
+   "getMyPermissions"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": [
+   "hugo.authz.decisions:counter:1"
+  ]
+ },
+ {
+  "id": "AUTH-MATRIX-TEST",
+  "lane": "AUTH",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/authz/matrix/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "AUTH-XAUTHZ-LINT",
+  "lane": "AUTH",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "scripts/openapi/authz/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "AUTH-SSOKIT-DEP",
+  "lane": "AUTH",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/auth/kit/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": [
+   "hugo.auth.logins:counter:1"
+  ]
+ },
+ {
+  "id": "AUTH-DIRECTORY",
+  "lane": "AUTH",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/auth/directory/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "AUTH-PROVIDER-STORE",
+  "lane": "AUTH",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/auth/providers/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "AUTH-START-CB",
+  "lane": "AUTH",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/auth/web/"
+  ],
+  "ops": [
+   "ssoStart",
+   "ssoCallback",
+   "refreshSession"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "AUTH-LOGIN-CHOOSER",
+  "lane": "AUTH",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/auth/token/"
+  ],
+  "ops": [
+   "login",
+   "chooseAccount",
+   "logout"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "AUTH-PROVIDER-API",
+  "lane": "AUTH",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/auth/provideradmin/"
+  ],
+  "ops": [
+   "listOidcProviders",
+   "createOidcProvider",
+   "updateOidcProvider",
+   "testOidcProvider"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "AUTH-GRANT-SYNC",
+  "lane": "AUTH",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/authz/grants/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "AUTH-APIKEYS",
+  "lane": "AUTH",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/auth/apikeys/"
+  ],
+  "ops": [
+   "listApiKeys",
+   "createApiKey",
+   "revokeApiKey"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "AUTH-DEVICE-CRED",
+  "lane": "AUTH",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/auth/devices/"
+  ],
+  "ops": [
+   "listDevices",
+   "startDeviceLink",
+   "pollDeviceLink",
+   "approveDeviceLink",
+   "getDevice",
+   "revokeDevice"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "AUTH-SCIM-USERS",
+  "lane": "AUTH",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/auth/scim/users/"
+  ],
+  "ops": [
+   "scimListUsers",
+   "scimCreateUser",
+   "scimGetUser",
+   "scimPatchUser",
+   "scimDeleteUser"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "AUTH-SCIM-GROUPS",
+  "lane": "AUTH",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/auth/scim/groups/"
+  ],
+  "ops": [
+   "scimListGroups",
+   "scimCreateGroup",
+   "scimPatchGroup",
+   "scimDeleteGroup"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "ENG-ANTHROPIC",
+  "lane": "ENG",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/engine/anthropic/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "ENG-OPENAI",
+  "lane": "ENG",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/engine/openai/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "ENG-GOOGLE",
+  "lane": "ENG",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/engine/google/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "ENG-COMPAT",
+  "lane": "ENG",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/engine/openaicompat/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "ENG-HUGOINF",
+  "lane": "ENG",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/engine/hugoinference/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "ENG-ACP",
+  "lane": "ENG",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/engine/acp/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "ENG-CATALOG",
+  "lane": "ENG",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/engine/registry/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "RUN-EVENTS",
+  "lane": "RUN",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/bot/eventlog/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": [
+   "hugo.sync.lag_seconds:gauge:s"
+  ]
+ },
+ {
+  "id": "RUN-CONTEXT",
+  "lane": "RUN",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/agent/contextasm/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "RUN-LOOP",
+  "lane": "RUN",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/agent/loop/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": [
+   "hugo.runs:counter:1",
+   "hugo.run.duration:histogram:s",
+   "hugo.tool.calls:counter:1"
+  ]
+ },
+ {
+  "id": "RUN-PARK",
+  "lane": "RUN",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/agent/park/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "RUN-TOOLS-FS",
+  "lane": "RUN",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/tools/fs/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "RUN-ASK",
+  "lane": "RUN",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/tools/ask/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "RUN-COMPUTER-MODE",
+  "lane": "RUN",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/agent/computermode/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "RUN-LOCALAPI",
+  "lane": "RUN",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/bot/api/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "RUN-CLI",
+  "lane": "RUN",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "cmd/hugo/core/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "RUN-SERVICE",
+  "lane": "RUN",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/bot/service/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "RUN-PARITY",
+  "lane": "RUN",
+  "phase": "verify",
+  "release": "R1",
+  "lock": [
+   "tests/parity/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "POL-KINDS",
+  "lane": "POL",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/policy/kinds/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "POL-CEL",
+  "lane": "POL",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/policy/cel/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "POL-ENGINE",
+  "lane": "POL",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/policy/engine/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": [
+   "hugo.policy.decisions:counter:1"
+  ]
+ },
+ {
+  "id": "POL-AUTOREVIEW",
+  "lane": "POL",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/policy/autoreview/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "POL-CARDS",
+  "lane": "POL",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/policy/cards/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": [
+   "hugo.approvals:counter:1",
+   "hugo.approval.wait:histogram:s"
+  ]
+ },
+ {
+  "id": "POL-AUDIT",
+  "lane": "POL",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/policy/audit/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "POL-TAINT",
+  "lane": "POL",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/policy/taint/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "TUN-CLIENT",
+  "lane": "TUN",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/tunnel/client/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": [
+   "hugo.tunnel.reconnects:counter:1"
+  ]
+ },
+ {
+  "id": "TUN-HUB",
+  "lane": "TUN",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/tunnel/hub/"
+  ],
+  "ops": [
+   "openTunnel"
+  ],
+  "screens": [],
+  "process": "hugo-cloud-hub",
+  "seed": [],
+  "metrics": [
+   "hugo.tunnel.sessions:gauge:1"
+  ]
+ },
+ {
+  "id": "TUN-ROUTING",
+  "lane": "TUN",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/tunnel/routing/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "TUN-FORWARD",
+  "lane": "TUN",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/tunnel/forward/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": [
+   "hugo.tunnel.forward.latency:histogram:ms"
+  ]
+ },
+ {
+  "id": "SYNC-OUTBOX",
+  "lane": "TUN",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/sync/outbox/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "SYNC-INGEST",
+  "lane": "TUN",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/sync/ingest/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": [
+   "hugo.sync.events:counter:1"
+  ]
+ },
+ {
+  "id": "SYNC-COMMANDS",
+  "lane": "TUN",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/sync/commands/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "SYNC-CONFLICT",
+  "lane": "TUN",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/sync/conflict/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "SYNC-BLOBS",
+  "lane": "TUN",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/cloud/blobs/"
+  ],
+  "ops": [
+   "createBlobUpload",
+   "getBlob"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "API-EVENTS",
+  "lane": "API",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/cloud/events/"
+  ],
+  "ops": [
+   "openEventStream"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": [
+   "hugo.events.connections:gauge:1"
+  ]
+ },
+ {
+  "id": "API-OFFLINE",
+  "lane": "API",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/cloud/offline/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "OBS-DASH",
+  "lane": "OBS",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/telemetry/catalog/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "BOX-IMAGE",
+  "lane": "BOX",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "images/computer/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "BOX-TRANSPORT",
+  "lane": "BOX",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "cmd/hugo-boxd/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": "hugo-boxd",
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "BOX-EXEC",
+  "lane": "BOX",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/box/exec/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "BOX-FILES",
+  "lane": "BOX",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/box/files/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "BOX-CHROME",
+  "lane": "BOX",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/box/chrome/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "BOX-SCREEN",
+  "lane": "BOX",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/box/screen/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "BOX-PTY",
+  "lane": "BOX",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/box/pty/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "PROV-DOCKER",
+  "lane": "BOX",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/computer/docker/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "PROV-FLY",
+  "lane": "BOX",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/computer/fly/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "PROV-E2B",
+  "lane": "BOX",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/computer/e2b/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "PROV-LIFECYCLE",
+  "lane": "BOX",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/computer/lifecycle/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": [
+   "hugo.computer.state:gauge:1",
+   "hugo.computer.wake.duration:histogram:s"
+  ]
+ },
+ {
+  "id": "BRW-SESSION",
+  "lane": "BRW",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/browser/session/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "BRW-SNAPSHOT",
+  "lane": "BRW",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/browser/snapshot/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "BRW-ACTIONS",
+  "lane": "BRW",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/browser/actions/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "BRW-EXTRACT",
+  "lane": "BRW",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/browser/extract/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "BRW-LIVE",
+  "lane": "BRW",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/browser/live/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": [
+   "hugo.browser.frames:counter:1"
+  ]
+ },
+ {
+  "id": "BRW-SIGNIN",
+  "lane": "BRW",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/browser/signin/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "BRW-SITEPOLICY",
+  "lane": "BRW",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/browser/sitepolicy/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "MCP-REGISTRY",
+  "lane": "MCP",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/mcp/registry/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "MCP-STDIO",
+  "lane": "MCP",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/mcp/stdio/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "MCP-HTTP",
+  "lane": "MCP",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/mcp/http/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "MCP-OAUTH",
+  "lane": "MCP",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/mcp/oauth/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "MCP-PASTE",
+  "lane": "MCP",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/mcp/paste/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "MCP-POLICY",
+  "lane": "MCP",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/mcp/toolpolicy/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": [
+   "hugo.mcp.server.health:gauge:1"
+  ]
+ },
+ {
+  "id": "MCP-EXTRAS",
+  "lane": "MCP",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/mcp/extras/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "MCP-SERVE",
+  "lane": "MCP",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/mcp/serve/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "MCP-GATEWAY",
+  "lane": "MCP",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/cloud/mcpgateway/"
+  ],
+  "ops": [
+   "mcpGateway"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "SKL-LOADER",
+  "lane": "SKL",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/skills/loader/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "SKL-STORE",
+  "lane": "SKL",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/skills/store/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "SKL-IMPORT",
+  "lane": "SKL",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/skills/importer/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "TCH-RECORDER",
+  "lane": "TCH",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/teach/recorder/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "TCH-COMPILE",
+  "lane": "TCH",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/teach/compile/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "TCH-REPLAY",
+  "lane": "TCH",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/teach/replay/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "TCH-SESSION",
+  "lane": "TCH",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/teach/session/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "RTN-FIRE",
+  "lane": "RTN",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/routines/fire/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "RTN-SCHED-CLOUD",
+  "lane": "RTN",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/routines/cloud/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": "hugo-cloud-scheduler",
+  "seed": [],
+  "metrics": [
+   "hugo.routine.fires:counter:1",
+   "hugo.routine.fire.lateness:histogram:s"
+  ]
+ },
+ {
+  "id": "RTN-SCHED-LOCAL",
+  "lane": "RTN",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/routines/local/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "RTN-WATCH",
+  "lane": "RTN",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/routines/watch/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "RTN-WEBHOOK",
+  "lane": "RTN",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/routines/ingress/"
+  ],
+  "ops": [
+   "getRoutineWebhook",
+   "rotateRoutineWebhook",
+   "receiveWebhook",
+   "receiveInboundEmail"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "RTN-RUN",
+  "lane": "RTN",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/routines/run/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "RTN-TOOLS",
+  "lane": "RTN",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/routines/tools/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "MEM-STORE",
+  "lane": "MEM",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/memory/store/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "MEM-UPKEEP",
+  "lane": "MEM",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/memory/upkeep/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "ROS-CREATE",
+  "lane": "ROS",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/roster/create/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "ROS-CHANNELS",
+  "lane": "ROS",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/roster/channels/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "ROS-DELEGATE",
+  "lane": "ROS",
+  "phase": "svc",
+  "release": "R2",
+  "lock": [
+   "internal/roster/delegate/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "HA-LEASE",
+  "lane": "HA",
+  "phase": "svc",
+  "release": "R3",
+  "lock": [
+   "internal/cloud/lease/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": [
+   "hugo.lease.takeovers:counter:1"
+  ]
+ },
+ {
+  "id": "HA-COMPANION",
+  "lane": "HA",
+  "phase": "svc",
+  "release": "R3",
+  "lock": [
+   "internal/bot/companion/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "HA-PLACEMENT",
+  "lane": "HA",
+  "phase": "svc",
+  "release": "R3",
+  "lock": [
+   "internal/cloud/placement/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "PLG-BUNDLE",
+  "lane": "PLG",
+  "phase": "svc",
+  "release": "R3",
+  "lock": [
+   "internal/plugins/bundle/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "PLG-INSTALL",
+  "lane": "PLG",
+  "phase": "svc",
+  "release": "R3",
+  "lock": [
+   "internal/plugins/install/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "PLG-CLI",
+  "lane": "PLG",
+  "phase": "svc",
+  "release": "R3",
+  "lock": [
+   "internal/plugins/cli/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "PLG-REGISTRY-API",
+  "lane": "PLG",
+  "phase": "svc",
+  "release": "R3",
+  "lock": [
+   "internal/cloud/registry/"
+  ],
+  "ops": [
+   "searchRegistry",
+   "getRegistryPlugin",
+   "listRegistryVersions",
+   "publishPlugin",
+   "getMyPublisher",
+   "claimPublisher",
+   "addPublisherKey",
+   "revokeRegistryVersion"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "PLG-FIRSTPARTY",
+  "lane": "PLG",
+  "phase": "svc",
+  "release": "R3",
+  "lock": [
+   "internal/plugins/firstparty/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INFER-BIFROST",
+  "lane": "INFER",
+  "phase": "svc",
+  "release": "R3",
+  "lock": [
+   "internal/cloud/inference/upstream/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "INFER-PROXY",
+  "lane": "INFER",
+  "phase": "svc",
+  "release": "R3",
+  "lock": [
+   "internal/cloud/inference/proxy/"
+  ],
+  "ops": [
+   "listInferenceModels",
+   "createChatCompletion",
+   "createResponse",
+   "createEmbedding"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": [
+   "hugo.inference.tokens:counter:1",
+   "hugo.inference.cost_micros:counter:1"
+  ]
+ },
+ {
+  "id": "INFER-CREDITS",
+  "lane": "INFER",
+  "phase": "svc",
+  "release": "R3",
+  "lock": [
+   "internal/cloud/inference/billing/"
+  ],
+  "ops": [
+   "getBalance",
+   "listUsage",
+   "createCheckout",
+   "listInvoices",
+   "receiveBillingWebhook"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "API-ACCOUNTS",
+  "lane": "API",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/cloud/api/accounts/"
+  ],
+  "ops": [
+   "getAccount",
+   "updateAccount",
+   "listMembers",
+   "inviteMember",
+   "updateMemberRole",
+   "removeMember"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "API-BOTS",
+  "lane": "API",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/cloud/api/bots/"
+  ],
+  "ops": [
+   "listBots",
+   "createBot",
+   "importBot",
+   "getBot",
+   "updateBot",
+   "deleteBot",
+   "putBotInstructions",
+   "getBotGrants",
+   "putBotGrants",
+   "setBotPlacement",
+   "exportBot"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "API-CONVERSATIONS",
+  "lane": "API",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/cloud/api/conversations/"
+  ],
+  "ops": [
+   "listConversations",
+   "createConversation",
+   "getConversation",
+   "listMessages",
+   "sendMessage"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "API-RUNS",
+  "lane": "API",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/cloud/api/runs/"
+  ],
+  "ops": [
+   "getRun",
+   "cancelRun",
+   "streamRunEvents"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "API-APPROVALS",
+  "lane": "API",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/cloud/api/approvals/"
+  ],
+  "ops": [
+   "listApprovals",
+   "getApproval",
+   "answerApproval"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "API-CHANNELS",
+  "lane": "API",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/cloud/api/channels/"
+  ],
+  "ops": [
+   "listChannels",
+   "createChannel",
+   "getChannel",
+   "updateChannel",
+   "putChannelMembers",
+   "sendChannelMessage"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "API-ROUTINES",
+  "lane": "API",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/cloud/api/routines/"
+  ],
+  "ops": [
+   "listRoutines",
+   "createRoutine",
+   "getRoutine",
+   "updateRoutine",
+   "deleteRoutine",
+   "runRoutineNow",
+   "listRoutineRuns"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "API-SKILLS",
+  "lane": "API",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/cloud/api/skills/"
+  ],
+  "ops": [
+   "listSkills",
+   "createSkill",
+   "importSkill",
+   "getSkill",
+   "putSkill",
+   "deleteSkill",
+   "listSkillRevisions",
+   "rollbackSkill",
+   "testSkill"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "API-TEACH",
+  "lane": "API",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/cloud/api/teach/"
+  ],
+  "ops": [
+   "startTeachSession",
+   "stopTeachSession",
+   "getTeachDraft",
+   "saveTeachDraft"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "API-COMPUTERS",
+  "lane": "API",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/cloud/api/computers/"
+  ],
+  "ops": [
+   "listComputers",
+   "createComputer",
+   "getComputer",
+   "updateComputer",
+   "deleteComputer",
+   "wakeComputer",
+   "sleepComputer"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "API-SIGNIN",
+  "lane": "API",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/cloud/api/signin/"
+  ],
+  "ops": [
+   "listSignInRequests",
+   "takeOverSignIn",
+   "finishSignIn",
+   "cancelSignIn"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "API-MCP",
+  "lane": "API",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/cloud/api/mcp/"
+  ],
+  "ops": [
+   "listMcpServers",
+   "createMcpServer",
+   "parseMcpPaste",
+   "getMcpServer",
+   "updateMcpServer",
+   "deleteMcpServer",
+   "testMcpServer",
+   "listMcpTools",
+   "putMcpToolPolicy",
+   "startMcpOAuth",
+   "mcpOAuthCallback"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "API-PLUGINS",
+  "lane": "API",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/cloud/api/plugins/"
+  ],
+  "ops": [
+   "listInstalledPlugins",
+   "installPlugin",
+   "getInstalledPlugin",
+   "updatePlugin",
+   "uninstallPlugin"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "API-MEMORY",
+  "lane": "API",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/cloud/api/memory/"
+  ],
+  "ops": [
+   "listMemoryFiles",
+   "readMemoryFile",
+   "writeMemoryFile",
+   "undoMemoryChange",
+   "getSharedMemory",
+   "putSharedMemory"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "API-AUDIT",
+  "lane": "API",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/cloud/api/audit/"
+  ],
+  "ops": [
+   "listAuditEvents",
+   "exportAuditEvents"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "API-POLICIES",
+  "lane": "API",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/cloud/api/policies/"
+  ],
+  "ops": [
+   "listPolicyRules",
+   "putPolicyRules",
+   "testPolicyRules"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "API-PUSH",
+  "lane": "API",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/cloud/api/push/"
+  ],
+  "ops": [
+   "registerPushToken",
+   "deletePushToken"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "API-PLATFORM",
+  "lane": "API",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/cloud/api/platform/"
+  ],
+  "ops": [
+   "getFleetDetail",
+   "listPlans",
+   "putPlan"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "API-ENTITLEMENTS",
+  "lane": "API",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/cloud/entitlements/"
+  ],
+  "ops": [
+   "getEntitlements",
+   "putEntitlementOverrides"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [
+   "010-plans"
+  ],
+  "metrics": []
+ },
+ {
+  "id": "API-COMPUTER-CTRL",
+  "lane": "API",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "internal/cloud/api/computerctl/"
+  ],
+  "ops": [
+   "restartComputerBrowser",
+   "openComputerScreen",
+   "openComputerTerminal",
+   "listComputerFiles",
+   "readComputerFile",
+   "writeComputerFile",
+   "listComputerProcesses",
+   "killComputerProcess"
+  ],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "SEED-CORE",
+  "lane": "SEED",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "seed/seed-core/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [
+   "010-plans",
+   "020-accounts",
+   "030-users",
+   "040-grants",
+   "050-oidc"
+  ],
+  "metrics": []
+ },
+ {
+  "id": "SEED-BOTS",
+  "lane": "SEED",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "seed/seed-bots/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [
+   "110-bots",
+   "120-conversations",
+   "130-skills",
+   "140-routines",
+   "150-mcp",
+   "160-memory"
+  ],
+  "metrics": []
+ },
+ {
+  "id": "SEED-OPS",
+  "lane": "SEED",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "seed/seed-ops/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [
+   "210-devices",
+   "220-computers",
+   "230-approvals",
+   "240-audit",
+   "250-billing",
+   "260-registry"
+  ],
+  "metrics": []
+ },
+ {
+  "id": "G-SEED",
+  "lane": "SEED",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "scripts/gates/gseed/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "G-API",
+  "lane": "API",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "scripts/gates/gapi/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "UIF-TOKENS",
+  "lane": "UIF",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "packages/tokens/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "UIF-FL-UI",
+  "lane": "UIF",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "packages/hugo_ui/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "UIF-FL-CHAT",
+  "lane": "UIF",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "packages/hugo_chat/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "UIF-FL-DATA",
+  "lane": "UIF",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "apps/hugo_app/lib/data/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "UIF-FL-SHELL",
+  "lane": "UIF",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "apps/hugo_app/lib/app/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "UIF-WEB-UI",
+  "lane": "UIF",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "apps/web/src/components/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "UIF-WEB-SHELL",
+  "lane": "UIF",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "apps/web/src/app/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "UIF-SIDECAR",
+  "lane": "UIF",
+  "phase": "svc",
+  "release": "R1",
+  "lock": [
+   "apps/hugo_app/lib/platform/sidecar/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "FL-LOGIN",
+  "lane": "FL",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/lib/features/login/"
+  ],
+  "ops": [],
+  "screens": [
+   "S01-login"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-LOGIN",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/login/"
+  ],
+  "ops": [],
+  "screens": [
+   "S01-login"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "FL-ROSTER",
+  "lane": "FL",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/lib/features/roster/"
+  ],
+  "ops": [],
+  "screens": [
+   "S02-roster"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-ROSTER",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/roster/"
+  ],
+  "ops": [],
+  "screens": [
+   "S02-roster"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "FL-CHAT",
+  "lane": "FL",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/lib/features/chat/"
+  ],
+  "ops": [],
+  "screens": [
+   "S03-chat"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-CHAT",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/chat/"
+  ],
+  "ops": [],
+  "screens": [
+   "S03-chat"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "FL-APPROVAL-CARDS",
+  "lane": "FL",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/lib/features/approval_cards/"
+  ],
+  "ops": [],
+  "screens": [
+   "S04-approval-cards"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-APPROVAL-CARDS",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/approval-cards/"
+  ],
+  "ops": [],
+  "screens": [
+   "S04-approval-cards"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "FL-BOT-PANEL",
+  "lane": "FL",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/lib/features/bot_panel/"
+  ],
+  "ops": [],
+  "screens": [
+   "S05-bot-panel"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-BOT-PANEL",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/bot-panel/"
+  ],
+  "ops": [],
+  "screens": [
+   "S05-bot-panel"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "FL-CREATE-BOT",
+  "lane": "FL",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/lib/features/create_bot/"
+  ],
+  "ops": [],
+  "screens": [
+   "S06-create-bot"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-CREATE-BOT",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/create-bot/"
+  ],
+  "ops": [],
+  "screens": [
+   "S06-create-bot"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "FL-LIVE-COMPUTER",
+  "lane": "FL",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/lib/features/live_computer/"
+  ],
+  "ops": [],
+  "screens": [
+   "S07-live-computer"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-LIVE-COMPUTER",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/live-computer/"
+  ],
+  "ops": [],
+  "screens": [
+   "S07-live-computer"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "FL-TERMINAL-FILES",
+  "lane": "FL",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/lib/features/terminal_files/"
+  ],
+  "ops": [],
+  "screens": [
+   "S08-terminal-files"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-TERMINAL-FILES",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/terminal-files/"
+  ],
+  "ops": [],
+  "screens": [
+   "S08-terminal-files"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "FL-TEACH",
+  "lane": "FL",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/lib/features/teach/"
+  ],
+  "ops": [],
+  "screens": [
+   "S09-teach"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-TEACH",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/teach/"
+  ],
+  "ops": [],
+  "screens": [
+   "S09-teach"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "FL-APPROVALS-INBOX",
+  "lane": "FL",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/lib/features/approvals_inbox/"
+  ],
+  "ops": [],
+  "screens": [
+   "S10-approvals-inbox"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-APPROVALS-INBOX",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/approvals-inbox/"
+  ],
+  "ops": [],
+  "screens": [
+   "S10-approvals-inbox"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "FL-ROUTINES",
+  "lane": "FL",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/lib/features/routines/"
+  ],
+  "ops": [],
+  "screens": [
+   "S11-routines"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-ROUTINES",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/routines/"
+  ],
+  "ops": [],
+  "screens": [
+   "S11-routines"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "FL-SKILLS",
+  "lane": "FL",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/lib/features/skills/"
+  ],
+  "ops": [],
+  "screens": [
+   "S12-skills"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-SKILLS",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/skills/"
+  ],
+  "ops": [],
+  "screens": [
+   "S12-skills"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "FL-PLUGINS",
+  "lane": "FL",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/lib/features/plugins/"
+  ],
+  "ops": [],
+  "screens": [
+   "S13-plugins"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-PLUGINS",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/plugins/"
+  ],
+  "ops": [],
+  "screens": [
+   "S13-plugins"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "FL-MCP-SERVERS",
+  "lane": "FL",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/lib/features/mcp_servers/"
+  ],
+  "ops": [],
+  "screens": [
+   "S14-mcp-servers"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-MCP-SERVERS",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/mcp-servers/"
+  ],
+  "ops": [],
+  "screens": [
+   "S14-mcp-servers"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "FL-COMPANIONS",
+  "lane": "FL",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/lib/features/companions/"
+  ],
+  "ops": [],
+  "screens": [
+   "S15-companions"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-COMPANIONS",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/companions/"
+  ],
+  "ops": [],
+  "screens": [
+   "S15-companions"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "FL-DEVICES",
+  "lane": "FL",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/lib/features/devices/"
+  ],
+  "ops": [],
+  "screens": [
+   "S16-devices"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-DEVICES",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/devices/"
+  ],
+  "ops": [],
+  "screens": [
+   "S16-devices"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "FL-MODELS",
+  "lane": "FL",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/lib/features/models/"
+  ],
+  "ops": [],
+  "screens": [
+   "S17-models"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-MODELS",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/models/"
+  ],
+  "ops": [],
+  "screens": [
+   "S17-models"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "FL-MEMORY",
+  "lane": "FL",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/lib/features/memory/"
+  ],
+  "ops": [],
+  "screens": [
+   "S18-memory"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-MEMORY",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/memory/"
+  ],
+  "ops": [],
+  "screens": [
+   "S18-memory"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "FL-CHANNELS",
+  "lane": "FL",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/lib/features/channels/"
+  ],
+  "ops": [],
+  "screens": [
+   "S19-channels"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-CHANNELS",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/channels/"
+  ],
+  "ops": [],
+  "screens": [
+   "S19-channels"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "FL-AUDIT",
+  "lane": "FL",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/lib/features/audit/"
+  ],
+  "ops": [],
+  "screens": [
+   "S20-audit"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-AUDIT",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/audit/"
+  ],
+  "ops": [],
+  "screens": [
+   "S20-audit"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "FL-HEALTH",
+  "lane": "FL",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/lib/features/health/"
+  ],
+  "ops": [],
+  "screens": [
+   "S21-health"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-HEALTH",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/health/"
+  ],
+  "ops": [],
+  "screens": [
+   "S21-health"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "FL-ACCOUNT-SETTINGS",
+  "lane": "FL",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/lib/features/account_settings/"
+  ],
+  "ops": [],
+  "screens": [
+   "S22-account-settings"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-ACCOUNT-SETTINGS",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/account-settings/"
+  ],
+  "ops": [],
+  "screens": [
+   "S22-account-settings"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-BILLING",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/billing/"
+  ],
+  "ops": [],
+  "screens": [
+   "S23-billing"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-PLAN-LIMITS",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/plan-limits/"
+  ],
+  "ops": [],
+  "screens": [
+   "S24-plan-limits"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-ORG-MEMBERS",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/org-members/"
+  ],
+  "ops": [],
+  "screens": [
+   "S25-org-members"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-SSO-PROVIDERS",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/sso-providers/"
+  ],
+  "ops": [],
+  "screens": [
+   "S26-sso-providers"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-POLICIES",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/policies/"
+  ],
+  "ops": [],
+  "screens": [
+   "S27-policies"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-PUBLISHER",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/publisher/"
+  ],
+  "ops": [],
+  "screens": [
+   "S28-publisher"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-OPERATOR",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/operator/"
+  ],
+  "ops": [],
+  "screens": [
+   "S29-operator"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "FL-DEVICE-LINK",
+  "lane": "FL",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/lib/features/device_link/"
+  ],
+  "ops": [],
+  "screens": [
+   "S30-device-link"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "WEB-DEVICE-LINK",
+  "lane": "WEB",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/web/src/routes/device-link/"
+  ],
+  "ops": [],
+  "screens": [
+   "S30-device-link"
+  ],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "PKG-MACOS",
+  "lane": "PKG",
+  "phase": "svc",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/packaging/macos/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "PKG-WINDOWS",
+  "lane": "PKG",
+  "phase": "svc",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/packaging/windows/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "PKG-LINUX",
+  "lane": "PKG",
+  "phase": "svc",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/packaging/linux/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "PKG-UPDATE",
+  "lane": "PKG",
+  "phase": "svc",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/lib/platform/update/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "PKG-NATIVE",
+  "lane": "PKG",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/lib/platform/native/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "MOB-PUSH",
+  "lane": "PKG",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/lib/platform/push/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "MOB-NATIVE",
+  "lane": "PKG",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/hugo_app/ios/Extras/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "EXT-SHELL",
+  "lane": "EXT",
+  "phase": "svc",
+  "release": "R4",
+  "lock": [
+   "apps/extension/src/core/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "EXT-SEND",
+  "lane": "EXT",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/extension/src/send/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "EXT-TAB",
+  "lane": "EXT",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/extension/src/tab/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "EXT-EXTRAS",
+  "lane": "EXT",
+  "phase": "ui",
+  "release": "R4",
+  "lock": [
+   "apps/extension/src/extras/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "VER-PW-JOURNEYS",
+  "lane": "VER",
+  "phase": "verify",
+  "release": "R5",
+  "lock": [
+   "tests/playwright/suite/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "VER-FL-INTEG",
+  "lane": "VER",
+  "phase": "verify",
+  "release": "R5",
+  "lock": [
+   "tests/flutter/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "VER-ISOLATION",
+  "lane": "VER",
+  "phase": "verify",
+  "release": "R5",
+  "lock": [
+   "tests/security/isolation/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "VER-INJECTION",
+  "lane": "VER",
+  "phase": "verify",
+  "release": "R5",
+  "lock": [
+   "tests/security/injection/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "VER-E2E-CORE",
+  "lane": "VER",
+  "phase": "verify",
+  "release": "R5",
+  "lock": [
+   "tests/e2e/core/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "VER-E2E-FAILOVER",
+  "lane": "VER",
+  "phase": "verify",
+  "release": "R5",
+  "lock": [
+   "tests/e2e/failover/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "VER-LOAD",
+  "lane": "VER",
+  "phase": "verify",
+  "release": "R5",
+  "lock": [
+   "tests/load/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "VER-DEPLOY-DRILLS",
+  "lane": "VER",
+  "phase": "verify",
+  "release": "R5",
+  "lock": [
+   "tests/drills/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "VER-A11Y-VISUAL",
+  "lane": "VER",
+  "phase": "verify",
+  "release": "R5",
+  "lock": [
+   "tests/visual/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "VER-DOCS",
+  "lane": "VER",
+  "phase": "verify",
+  "release": "R5",
+  "lock": [
+   "tests/docs/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ },
+ {
+  "id": "G-VERIFY",
+  "lane": "VER",
+  "phase": "verify",
+  "release": "R5",
+  "lock": [
+   "scripts/gates/gverify/"
+  ],
+  "ops": [],
+  "screens": [],
+  "process": null,
+  "seed": [],
+  "metrics": []
+ }
+]

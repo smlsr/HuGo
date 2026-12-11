@@ -1,0 +1,43 @@
+# CICD — build, CI, deploy and release model
+
+The goal: push a lot of work without being slowed by CI or deploys. Four rules.
+
+## 1. Local CI first
+
+- `make ci-local` runs lint, unit and contract checks for the **segments a branch touched** (`scripts/ci/affected.sh` over `scripts/ci/segments.yaml`), in parallel, inside a 10-minute budget. `make ci-fast` is lint + unit. `make ci-local ALL=1` runs everything.
+- A lefthook pre-push hook runs it. Agents run it before opening a PR (rule `08-verify`).
+- Segments: `go-core`, `go-cloud`, `go-bot`, `go-box`, `web`, `extension`, `flutter`, `openapi`, `infra`, `spec`.
+
+## 2. Cloud CI fast path (required checks)
+
+- One workflow, `fast.yml`: `version` job (computed once), `plan` job (affected segments), a matrix job per affected segment, sharded (Go tests in 8 shards by package hash, web tests in 4, Playwright by `--shard`). One job, `fast-required`, is the only required check.
+- Budget: green in under 10 minutes. Client apps (Flutter desktop/mobile) are **not** built on PRs or merges unless the PR has label `build:clients`.
+- A merge queue (batch 10) merges green PRs continuously; no merge windows.
+- Gates in the fast path: `spec-sync`, `openapi-sync` (lint, route diff, codegen, breaking change), policy matrix test, telemetry and auth-library lints.
+
+## 3. Slow path (never on the merge path)
+
+- `slow-full.yml` every 3 hours on main and on demand: `make up && make seed && make verify`, every segment, client builds.
+- `slow-install.yml` nightly: install from scratch locally and `make cloud-up ENV=ci && make verify ENV=ci && make cloud-down ENV=ci`.
+- `slow-clients.yml`, `slow-pkg-*.yml`: on label, on demand, or inside the full run.
+- A red slow run opens or updates one issue `slow-path red`; it never blocks merges by itself.
+
+## 4. Build, version, deploy, release
+
+- **Version on `make build`.** Every build stamps `Major.Minor.Rel.Build.Hash` (VERSIONING.md). `dist/build.json` records it.
+- **Images on demand, built once.** `make images PUSH=1` (and the non-required `images.yml` after merge, asynchronously) builds each image once per commit, pushes by digest, signs, and writes `release.json`, indexed in the releases bucket by version, `by-build/<build>` and `by-hash/<shortHash>`.
+- **Deploy when you choose.** `make deploy ENV=<env> REL=<build number | short hash | 5-part version | latest>` resolves a release.json and moves digests with Helm; it never rebuilds and is never triggered by a merge. `deploy.yml` is `workflow_dispatch` only. After rollout, `tier-parity` waits for `/api/v1/healthz?all=true` to report the release on every service, then runs the smoke suite; failure rolls back.
+- **A release is a group of tickets.** `releases/R0.yaml … R5.yaml` list ticket ids. `make release-status` shows progress; `make release-cut R=R1` checks every ticket is merged and the release's gates are green, tags `v<version>`, writes `releases/R1.lock.json`, and `make release-notes R=R1` builds notes from the tickets' `releaseNotes`.
+
+| Release | Contents | Gate |
+| --- | --- | --- |
+| R0 Foundation | Infra, contracts, CI, versioning | G0 Infra |
+| R1 Core | Store, auth, engines, runtime, policy, tunnel/sync, cloud API, seed, client foundations | G-SEED, G-API (partial) |
+| R2 Capabilities | Computers, browser, MCP, skills, teach, routines, memory, roster | G-API |
+| R3 Platform | Failover, plugins/registry, HUGO Inference, MCP gateway | G-API |
+| R4 Clients | Flutter and web screens, packaging, mobile, extension | — |
+| R5 GA | Verification, hardening, docs | G-VERIFY |
+
+## Commands
+
+`make help` · `make build` · `make version` · `make gen` · `make ci-local` · `make up` / `down` · `make seed` · `make ready` / `doctor` · `make verify` · `make test FACET=` / `test-all` / `test-plan` · `make images` · `make cloud-init` / `cloud-up` / `cloud-down` · `make deploy` / `rollback` · `make release-status` / `release-cut` / `release-notes` · `make openapi-sync` · `make verify-otel`.

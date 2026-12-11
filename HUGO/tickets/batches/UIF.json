@@ -1,0 +1,1551 @@
+{
+ "projectKey": "HUGO",
+ "defaultIssueType": "Story",
+ "defaultLabels": [
+  "pack:hugo"
+ ],
+ "source": {
+  "prdTitle": "HUGO: full product and engineering spec",
+  "prdVersion": "0.1.0",
+  "generatedAt": "2026-12-10"
+ },
+ "tickets": [
+  {
+   "tempId": "UIF-TOKENS",
+   "summary": "Design tokens: one JSON source to Dart and CSS",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:UIF",
+    "phase:svc",
+    "release:R1",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "clients",
+     "component": "foundation"
+    }
+   ],
+   "areasProposed": [
+    "UIF"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "INF-WEB-WORKSPACE",
+    "INF-FLUTTER-WORKSPACE",
+    "G0-GATE"
+   ],
+   "why": "Two clients must look like one product; a single token source generating Dart constants and CSS variables is what keeps them together. Both clients are generated from the OpenAPI document and one token set, so foundations can start long before the API is finished. It builds on INF-WEB-WORKSPACE, INF-FLUTTER-WORKSPACE, which must be merged first. It unblocks 3 ticket(s), first G-API, UIF-FL-UI, UIF-WEB-UI.",
+   "what": "Outcome: Design tokens: one JSON source to Dart and CSS.\nDeliverables:\n1. `packages/tokens/tokens.json` \u2014 surfaces, fills, ink, status, bot identity colours, type scale, radii, control sizes, motion durations for dark, light and high-contrast\n2. `packages/tokens/build.mjs` \u2014 generates `packages/hugo_ui/lib/src/tokens.g.dart` and `packages/tokens/dist/tokens.css`\n3. `packages/tokens/build.test.mjs` \u2014 every token appears in both outputs with equal values\nBoundaries: change only files under `packages/tokens/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `node packages/tokens/build.test.mjs`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Flutter design system: core components and motion \u2014 owned by UIF-FL-UI.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given tokens.json, when the build runs, then the Dart and CSS outputs carry the same value for every token."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a token missing its high-contrast value, when the build runs, then it fails naming the token."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `node packages/tokens/build.test.mjs` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "packages/tokens/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `packages/tokens/tokens.json`. 4. Create or change `packages/tokens/build.mjs`. 5. Create or change `packages/tokens/build.test.mjs`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Design tokens: one JSON source to Dart and CSS",
+    "description": "Two clients must look like one product; a single token source generating Dart constants and CSS variables is what keeps them together.",
+    "impacts": [
+     "Client foundations"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "uif.uif_tokens",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "INF-WEB-WORKSPACE",
+     "INF-FLUTTER-WORKSPACE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "INF-WEB-WORKSPACE",
+     "provides": "apps/web/vite.config.ts",
+     "kind": "infra"
+    },
+    {
+     "tempId": "INF-FLUTTER-WORKSPACE",
+     "provides": "apps/hugo_app/pubspec.yaml",
+     "kind": "infra"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:UIF-TOKENS",
+    "packages/tokens/tokens.json",
+    "packages/tokens/build.mjs",
+    "packages/tokens/build.test.mjs"
+   ],
+   "consumes": [
+    "apps/web/vite.config.ts",
+    "apps/hugo_app/pubspec.yaml",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 6,
+    "size": "M",
+    "complexity": 2,
+    "basis": "3 deliverables under packages/tokens/; client foundations work with tests and a Verify step",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "FRONTEND.md",
+     "url": "HUGO/spec/FRONTEND.md"
+    },
+    {
+     "title": "SCREENS.md",
+     "url": "HUGO/spec/SCREENS.md"
+    }
+   ]
+  },
+  {
+   "tempId": "UIF-FL-UI",
+   "summary": "Flutter design system: core components and motion",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:UIF",
+    "phase:svc",
+    "release:R1",
+    "size:XL",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "clients",
+     "component": "foundation"
+    }
+   ],
+   "areasProposed": [
+    "UIF"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "UIF-TOKENS",
+    "G0-GATE"
+   ],
+   "why": "Every Flutter screen is assembled from these components; building them once with golden tests is what makes the app feel finished. Both clients are generated from the OpenAPI document and one token set, so foundations can start long before the API is finished. It builds on UIF-TOKENS, which must be merged first. It unblocks 2 ticket(s), first G-API, UIF-FL-CHAT.",
+   "what": "Outcome: Flutter design system: core components and motion.\nDeliverables:\n1. `packages/hugo_ui/lib/src/components/` \u2014 button, text field, chip, pill with text label, list row, dialog, sheet, tabs, skeleton, toast, command palette\n2. `packages/hugo_ui/lib/src/motion.dart` \u2014 spring presets, shared-element route transitions, reduce-motion handling\n3. `packages/hugo_ui/lib/src/theme.dart` \u2014 themes from generated tokens with per-bot accent\n4. `packages/hugo_ui/test/golden/` \u2014 golden tests for every component in dark, light and high-contrast\nBoundaries: change only files under `packages/hugo_ui/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `cd packages/hugo_ui && flutter test`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Flutter chat kit: message list, cards, composer, live screen widget \u2014 owned by UIF-FL-CHAT.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given each component, when its golden test runs in three themes, then it matches."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the OS reduce-motion setting, when a route changes, then no spring animation runs."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `cd packages/hugo_ui && flutter test` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "packages/hugo_ui/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `packages/hugo_ui/lib/src/components/`. 4. Create or change `packages/hugo_ui/lib/src/motion.dart`. 5. Create or change `packages/hugo_ui/lib/src/theme.dart`. 6. Create or change `packages/hugo_ui/test/golden/`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Flutter design system: core components and motion",
+    "description": "Every Flutter screen is assembled from these components; building them once with golden tests is what makes the app feel finished.",
+    "impacts": [
+     "Client foundations"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "uif.uif_fl_ui",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "UIF-TOKENS",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "UIF-TOKENS",
+     "provides": "packages/tokens/tokens.json",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:UIF-FL-UI",
+    "packages/hugo_ui/lib/src/components/",
+    "packages/hugo_ui/lib/src/motion.dart",
+    "packages/hugo_ui/lib/src/theme.dart",
+    "packages/hugo_ui/test/golden/"
+   ],
+   "consumes": [
+    "packages/tokens/tokens.json",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 14,
+    "size": "XL",
+    "complexity": 4,
+    "basis": "4 deliverables under packages/hugo_ui/; client foundations work with tests and a Verify step",
+    "agentHours": 16
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "FRONTEND.md",
+     "url": "HUGO/spec/FRONTEND.md"
+    },
+    {
+     "title": "SCREENS.md",
+     "url": "HUGO/spec/SCREENS.md"
+    }
+   ]
+  },
+  {
+   "tempId": "UIF-FL-CHAT",
+   "summary": "Flutter chat kit: message list, cards, composer, live screen widget",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:UIF",
+    "phase:svc",
+    "release:R1",
+    "size:XL",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "clients",
+     "component": "foundation"
+    }
+   ],
+   "areasProposed": [
+    "UIF"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "UIF-FL-UI",
+    "G0-GATE"
+   ],
+   "why": "Chat, cards and the live screen are reused by several screens; they need to hold frame rate with thousands of messages. Both clients are generated from the OpenAPI document and one token set, so foundations can start long before the API is finished. It builds on UIF-FL-UI, which must be merged first. It unblocks 3 ticket(s), first G-API, UIF-FL-SHELL, PKG-NATIVE.",
+   "what": "Outcome: Flutter chat kit: message list, cards, composer, live screen widget.\nDeliverables:\n1. `packages/hugo_chat/lib/src/message_list.dart` \u2014 virtualized list with streaming text, collapsible activity rows\n2. `packages/hugo_chat/lib/src/cards/` \u2014 approval, question, draft-skill, install, conflict and sign-in cards with keys matching SCREENS.md test ids\n3. `packages/hugo_chat/lib/src/composer.dart` \u2014 composer with attachments, slash menu, model and mode chips\n4. `packages/hugo_chat/lib/src/live_screen.dart` \u2014 frame stream view with pinch zoom and input capture\n5. `packages/hugo_chat/test/` \u2014 widget tests for each card action and a 5,000-message scroll benchmark\nBoundaries: change only files under `packages/hugo_chat/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `cd packages/hugo_chat && flutter test`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Flutter app shell: router, adaptive layout, auth, version footer \u2014 owned by UIF-FL-SHELL.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given 5,000 messages, when the list is scrolled in the benchmark, then no frame exceeds the budget on the CI device profile."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given an approval card already answered elsewhere, when it re-renders, then its buttons are disabled and show the recorded answer."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `cd packages/hugo_chat && flutter test` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "packages/hugo_chat/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `packages/hugo_chat/lib/src/message_list.dart`. 4. Create or change `packages/hugo_chat/lib/src/cards/`. 5. Create or change `packages/hugo_chat/lib/src/composer.dart`. 6. Create or change `packages/hugo_chat/lib/src/live_screen.dart`. 7. Create or change `packages/hugo_chat/test/`. 8. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 9. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Flutter chat kit: message list, cards, composer, live screen widget",
+    "description": "Chat, cards and the live screen are reused by several screens; they need to hold frame rate with thousands of messages.",
+    "impacts": [
+     "Client foundations"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "uif.uif_fl_chat",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "UIF-FL-UI",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "UIF-FL-UI",
+     "provides": "packages/hugo_ui/lib/src/components/",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:UIF-FL-CHAT",
+    "packages/hugo_chat/lib/src/message_list.dart",
+    "packages/hugo_chat/lib/src/cards/",
+    "packages/hugo_chat/lib/src/composer.dart",
+    "packages/hugo_chat/lib/src/live_screen.dart",
+    "packages/hugo_chat/test/"
+   ],
+   "consumes": [
+    "packages/hugo_ui/lib/src/components/",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 14,
+    "size": "XL",
+    "complexity": 4,
+    "basis": "5 deliverables under packages/hugo_chat/; client foundations work with tests and a Verify step",
+    "agentHours": 16
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "FRONTEND.md",
+     "url": "HUGO/spec/FRONTEND.md"
+    },
+    {
+     "title": "SCREENS.md",
+     "url": "HUGO/spec/SCREENS.md"
+    }
+   ]
+  },
+  {
+   "tempId": "UIF-FL-DATA",
+   "summary": "Flutter data layer: generated client, repositories, offline cache, realtime",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:UIF",
+    "phase:svc",
+    "release:R1",
+    "size:XL",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "clients",
+     "component": "foundation"
+    }
+   ],
+   "areasProposed": [
+    "UIF"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-CODEGEN",
+    "INF-FLUTTER-WORKSPACE",
+    "CON-EVENTS",
+    "G0-GATE"
+   ],
+   "why": "Screens bind to repositories, not to HTTP; the cache makes history readable offline and one socket feeds every live view. Both clients are generated from the OpenAPI document and one token set, so foundations can start long before the API is finished. It builds on CON-CODEGEN, INF-FLUTTER-WORKSPACE, CON-EVENTS, which must be merged first. It unblocks 3 ticket(s), first G-API, UIF-FL-SHELL, UIF-SIDECAR.",
+   "what": "Outcome: Flutter data layer: generated client, repositories, offline cache, realtime.\nDeliverables:\n1. `apps/hugo_app/lib/data/api_provider.dart` \u2014 Dio client from `hugo_api` choosing the local hugod socket when present, else hugo-cloud; auth interceptor with refresh\n2. `apps/hugo_app/lib/data/repos/` \u2014 repositories per resource returning cache first then network\n3. `apps/hugo_app/lib/data/cache/db.dart` \u2014 drift database for conversations, messages, bots, approvals\n4. `apps/hugo_app/lib/realtime/event_stream.dart` \u2014 one WebSocket with auto-reconnect, cursor resume and fan-out to providers\n5. `apps/hugo_app/test/data/` \u2014 repository tests against a mock server and reducer tests for run events\nBoundaries: change only files under `apps/hugo_app/lib/data/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `cd apps/hugo_app && flutter test test/data`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Flutter app shell: router, adaptive layout, auth, version footer \u2014 owned by UIF-FL-SHELL.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the network is down, when the chat opens, then cached messages render and a banner says offline."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the socket drops for 30 s, when it reconnects, then no event is missed or duplicated in the reducer."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `cd apps/hugo_app && flutter test test/data` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "apps/hugo_app/lib/data/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `apps/hugo_app/lib/data/api_provider.dart`. 4. Create or change `apps/hugo_app/lib/data/repos/`. 5. Create or change `apps/hugo_app/lib/data/cache/db.dart`. 6. Create or change `apps/hugo_app/lib/realtime/event_stream.dart`. 7. Create or change `apps/hugo_app/test/data/`. 8. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 9. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Flutter data layer: generated client, repositories, offline cache, realtime",
+    "description": "Screens bind to repositories, not to HTTP; the cache makes history readable offline and one socket feeds every live view.",
+    "impacts": [
+     "Client foundations"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "uif.uif_fl_data",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-CODEGEN",
+     "INF-FLUTTER-WORKSPACE",
+     "CON-EVENTS",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-CODEGEN",
+     "provides": "api/oapi-codegen.yaml",
+     "kind": "contract"
+    },
+    {
+     "tempId": "INF-FLUTTER-WORKSPACE",
+     "provides": "apps/hugo_app/pubspec.yaml",
+     "kind": "infra"
+    },
+    {
+     "tempId": "CON-EVENTS",
+     "provides": "api/asyncapi/events.v1.yaml",
+     "kind": "contract"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:UIF-FL-DATA",
+    "apps/hugo_app/lib/data/api_provider.dart",
+    "apps/hugo_app/lib/data/repos/",
+    "apps/hugo_app/lib/data/cache/db.dart",
+    "apps/hugo_app/lib/realtime/event_stream.dart",
+    "apps/hugo_app/test/data/"
+   ],
+   "consumes": [
+    "api/oapi-codegen.yaml",
+    "apps/hugo_app/pubspec.yaml",
+    "api/asyncapi/events.v1.yaml",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 14,
+    "size": "XL",
+    "complexity": 4,
+    "basis": "5 deliverables under apps/hugo_app/lib/data/; client foundations work with tests and a Verify step",
+    "agentHours": 16
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "FRONTEND.md",
+     "url": "HUGO/spec/FRONTEND.md"
+    },
+    {
+     "title": "SCREENS.md",
+     "url": "HUGO/spec/SCREENS.md"
+    }
+   ]
+  },
+  {
+   "tempId": "UIF-FL-SHELL",
+   "summary": "Flutter app shell: router, adaptive layout, auth, version footer",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:UIF",
+    "phase:svc",
+    "release:R1",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "clients",
+     "component": "foundation"
+    }
+   ],
+   "areasProposed": [
+    "UIF"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "UIF-FL-DATA",
+    "UIF-FL-CHAT",
+    "G0-GATE"
+   ],
+   "why": "The shell is where every screen mounts; it also carries the version footer and the reload prompt on every screen. Both clients are generated from the OpenAPI document and one token set, so foundations can start long before the API is finished. It builds on UIF-FL-DATA, UIF-FL-CHAT, which must be merged first. It unblocks 30 ticket(s), first G-API, FL-LOGIN, FL-ROSTER, FL-CHAT.",
+   "what": "Outcome: Flutter app shell: router, adaptive layout, auth, version footer.\nDeliverables:\n1. `apps/hugo_app/lib/app/router.dart` \u2014 go_router routes for every screen in SCREENS.md with auth redirect\n2. `apps/hugo_app/lib/app/shell.dart` \u2014 sidebar on wide layouts, tabs on narrow, command palette, permissions from `getMyPermissions` hiding disallowed actions\n3. `apps/hugo_app/lib/app/version_footer.dart` \u2014 `ui-version` footer opening /health and the `ui-version-update` prompt every 5 minutes\n4. `apps/hugo_app/test/app/` \u2014 route guard, permission hiding, footer drift prompt\nBoundaries: change only files under `apps/hugo_app/lib/app/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `cd apps/hugo_app && flutter test test/app`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Flutter screen S01: Sign in \u2014 owned by FL-LOGIN.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a signed-out user, when any route is opened, then the app redirects to /login."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the fleet reference version differs, when the 5-minute check runs, then `ui-version-update` appears and `ui-version` text is unchanged."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `cd apps/hugo_app && flutter test test/app` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "apps/hugo_app/lib/app/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `apps/hugo_app/lib/app/router.dart`. 4. Create or change `apps/hugo_app/lib/app/shell.dart`. 5. Create or change `apps/hugo_app/lib/app/version_footer.dart`. 6. Create or change `apps/hugo_app/test/app/`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Flutter app shell: router, adaptive layout, auth, version footer",
+    "description": "The shell is where every screen mounts; it also carries the version footer and the reload prompt on every screen.",
+    "impacts": [
+     "Client foundations"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "uif.uif_fl_shell",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "UIF-FL-DATA",
+     "UIF-FL-CHAT",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "UIF-FL-DATA",
+     "provides": "apps/hugo_app/lib/data/api_provider.dart",
+     "kind": "code"
+    },
+    {
+     "tempId": "UIF-FL-CHAT",
+     "provides": "packages/hugo_chat/lib/src/message_list.dart",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:UIF-FL-SHELL",
+    "apps/hugo_app/lib/app/router.dart",
+    "apps/hugo_app/lib/app/shell.dart",
+    "apps/hugo_app/lib/app/version_footer.dart",
+    "apps/hugo_app/test/app/"
+   ],
+   "consumes": [
+    "apps/hugo_app/lib/data/api_provider.dart",
+    "packages/hugo_chat/lib/src/message_list.dart",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "4 deliverables under apps/hugo_app/lib/app/; client foundations work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "FRONTEND.md",
+     "url": "HUGO/spec/FRONTEND.md"
+    },
+    {
+     "title": "SCREENS.md",
+     "url": "HUGO/spec/SCREENS.md"
+    }
+   ]
+  },
+  {
+   "tempId": "UIF-WEB-UI",
+   "summary": "Web components from the shared platform and tokens",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:UIF",
+    "phase:svc",
+    "release:R1",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "clients",
+     "component": "foundation"
+    }
+   ],
+   "areasProposed": [
+    "UIF"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "UIF-TOKENS",
+    "CON-CODEGEN",
+    "G0-GATE"
+   ],
+   "why": "The lightweight web client reuses the existing React platform; its components must match the Flutter ones in look and test ids. Both clients are generated from the OpenAPI document and one token set, so foundations can start long before the API is finished. It builds on UIF-TOKENS, CON-CODEGEN, which must be merged first. It unblocks 3 ticket(s), first G-API, UIF-WEB-SHELL, EXT-SEND.",
+   "what": "Outcome: Web components from the shared platform and tokens.\nDeliverables:\n1. `apps/web/src/components/ui/` \u2014 shadcn on Base UI components themed by `tokens.css`\n2. `apps/web/src/components/chat/` \u2014 message list, cards and composer with the same test ids as SCREENS.md\n3. `apps/web/src/components/live/` \u2014 canvas screen stream with input and an xterm.js terminal\n4. `apps/web/src/components/__tests__/` \u2014 vitest user-event tests for every card action\nBoundaries: change only files under `apps/web/src/components/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `pnpm --filter web test`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Web app shell: router, auth context, API client, footer, PWA \u2014 owned by UIF-WEB-SHELL.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given each card, when its buttons are clicked in tests, then the callbacks fire once with the right answer."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a 403 from an action, when it resolves, then the card shows the error text and re-enables."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `pnpm --filter web test` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "apps/web/src/components/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `apps/web/src/components/ui/`. 4. Create or change `apps/web/src/components/chat/`. 5. Create or change `apps/web/src/components/live/`. 6. Create or change `apps/web/src/components/__tests__/`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Web components from the shared platform and tokens",
+    "description": "The lightweight web client reuses the existing React platform; its components must match the Flutter ones in look and test ids.",
+    "impacts": [
+     "Client foundations"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "uif.uif_web_ui",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "UIF-TOKENS",
+     "CON-CODEGEN",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "UIF-TOKENS",
+     "provides": "packages/tokens/tokens.json",
+     "kind": "code"
+    },
+    {
+     "tempId": "CON-CODEGEN",
+     "provides": "api/oapi-codegen.yaml",
+     "kind": "contract"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:UIF-WEB-UI",
+    "apps/web/src/components/ui/",
+    "apps/web/src/components/chat/",
+    "apps/web/src/components/live/",
+    "apps/web/src/components/__tests__/"
+   ],
+   "consumes": [
+    "packages/tokens/tokens.json",
+    "api/oapi-codegen.yaml",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "4 deliverables under apps/web/src/components/; client foundations work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "FRONTEND.md",
+     "url": "HUGO/spec/FRONTEND.md"
+    },
+    {
+     "title": "SCREENS.md",
+     "url": "HUGO/spec/SCREENS.md"
+    }
+   ]
+  },
+  {
+   "tempId": "UIF-WEB-SHELL",
+   "summary": "Web app shell: router, auth context, API client, footer, PWA",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:UIF",
+    "phase:svc",
+    "release:R1",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "clients",
+     "component": "foundation"
+    }
+   ],
+   "areasProposed": [
+    "UIF"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "UIF-WEB-UI",
+    "G0-GATE"
+   ],
+   "why": "The web shell mirrors the Flutter shell and makes the portal installable with nothing to download. Both clients are generated from the OpenAPI document and one token set, so foundations can start long before the API is finished. It builds on UIF-WEB-UI, which must be merged first. It unblocks 31 ticket(s), first G-API, WEB-LOGIN, WEB-ROSTER, WEB-CHAT.",
+   "what": "Outcome: Web app shell: router, auth context, API client, footer, PWA.\nDeliverables:\n1. `apps/web/src/app/router.tsx` \u2014 TanStack Router routes for every W screen with an auth guard\n2. `apps/web/src/app/api.ts` \u2014 typed client from `packages/api-client-ts` provided through context with refresh\n3. `apps/web/src/app/VersionFooter.tsx` \u2014 footer from VERSIONING V8.8\n4. `apps/web/src/app/pwa.ts` \u2014 manifest, service worker for shell caching, web push registration\n5. `apps/web/src/app/__tests__/` \u2014 guard, footer drift, permission hiding\nBoundaries: change only files under `apps/web/src/app/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `pnpm --filter web test`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Web screen S01: Sign in \u2014 owned by WEB-LOGIN.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a signed-out visitor, when a protected route loads, then the app shows /login."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the bundle version differs from the fleet reference, when checked, then the reload prompt shows."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `pnpm --filter web test` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "apps/web/src/app/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `apps/web/src/app/router.tsx`. 4. Create or change `apps/web/src/app/api.ts`. 5. Create or change `apps/web/src/app/VersionFooter.tsx`. 6. Create or change `apps/web/src/app/pwa.ts`. 7. Create or change `apps/web/src/app/__tests__/`. 8. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 9. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Web app shell: router, auth context, API client, footer, PWA",
+    "description": "The web shell mirrors the Flutter shell and makes the portal installable with nothing to download.",
+    "impacts": [
+     "Client foundations"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "uif.uif_web_shell",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "UIF-WEB-UI",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "UIF-WEB-UI",
+     "provides": "apps/web/src/components/ui/",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:UIF-WEB-SHELL",
+    "apps/web/src/app/router.tsx",
+    "apps/web/src/app/api.ts",
+    "apps/web/src/app/VersionFooter.tsx",
+    "apps/web/src/app/pwa.ts",
+    "apps/web/src/app/__tests__/"
+   ],
+   "consumes": [
+    "apps/web/src/components/ui/",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "5 deliverables under apps/web/src/app/; client foundations work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "FRONTEND.md",
+     "url": "HUGO/spec/FRONTEND.md"
+    },
+    {
+     "title": "SCREENS.md",
+     "url": "HUGO/spec/SCREENS.md"
+    }
+   ]
+  },
+  {
+   "tempId": "UIF-SIDECAR",
+   "summary": "Desktop sidecar supervisor for hugod",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:UIF",
+    "phase:svc",
+    "release:R1",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "clients",
+     "component": "foundation"
+    }
+   ],
+   "areasProposed": [
+    "UIF"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "UIF-FL-DATA",
+    "INF-HUGOD-SKELETON",
+    "G0-GATE"
+   ],
+   "why": "The desktop app is useless without its daemon; the supervisor starts, watches and restarts it, or attaches to an installed service. Both clients are generated from the OpenAPI document and one token set, so foundations can start long before the API is finished. It builds on UIF-FL-DATA, INF-HUGOD-SKELETON, which must be merged first. It unblocks 4 ticket(s), first G-API, PKG-MACOS, PKG-WINDOWS, PKG-LINUX.",
+   "what": "Outcome: Desktop sidecar supervisor for hugod.\nDeliverables:\n1. `apps/hugo_app/lib/platform/sidecar/supervisor.dart` \u2014 locates the bundled hugod for the platform, starts it, health-checks over the socket, restarts with backoff, attaches when a service is already running\n2. `apps/hugo_app/lib/platform/sidecar/version_check.dart` \u2014 refuses a daemon whose first three version parts differ from the app\n3. `apps/hugo_app/test/platform/sidecar_test.dart` \u2014 start, crash and restart, attach, version mismatch\nBoundaries: change only files under `apps/hugo_app/lib/platform/sidecar/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `cd apps/hugo_app && flutter test test/platform`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Desktop packaging and signing: macOS \u2014 owned by PKG-MACOS.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the app starts with no daemon running, when the shell loads, then hugod is running and healthy within 5 s."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a daemon of another minor version, when detected, then the app shows an update prompt and does not use it."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `cd apps/hugo_app && flutter test test/platform` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "apps/hugo_app/lib/platform/sidecar/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `apps/hugo_app/lib/platform/sidecar/supervisor.dart`. 4. Create or change `apps/hugo_app/lib/platform/sidecar/version_check.dart`. 5. Create or change `apps/hugo_app/test/platform/sidecar_test.dart`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Desktop sidecar supervisor for hugod",
+    "description": "The desktop app is useless without its daemon; the supervisor starts, watches and restarts it, or attaches to an installed service.",
+    "impacts": [
+     "Client foundations"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "uif.uif_sidecar",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "UIF-FL-DATA",
+     "INF-HUGOD-SKELETON",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "UIF-FL-DATA",
+     "provides": "apps/hugo_app/lib/data/api_provider.dart",
+     "kind": "code"
+    },
+    {
+     "tempId": "INF-HUGOD-SKELETON",
+     "provides": "cmd/hugod/main.go",
+     "kind": "infra"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:UIF-SIDECAR",
+    "apps/hugo_app/lib/platform/sidecar/supervisor.dart",
+    "apps/hugo_app/lib/platform/sidecar/version_check.dart",
+    "apps/hugo_app/test/platform/sidecar_test.dart"
+   ],
+   "consumes": [
+    "apps/hugo_app/lib/data/api_provider.dart",
+    "cmd/hugod/main.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "3 deliverables under apps/hugo_app/lib/platform/sidecar/; client foundations work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "FRONTEND.md",
+     "url": "HUGO/spec/FRONTEND.md"
+    },
+    {
+     "title": "SCREENS.md",
+     "url": "HUGO/spec/SCREENS.md"
+    }
+   ]
+  }
+ ]
+}

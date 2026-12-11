@@ -1,0 +1,1028 @@
+{
+ "projectKey": "HUGO",
+ "defaultIssueType": "Story",
+ "defaultLabels": [
+  "pack:hugo"
+ ],
+ "source": {
+  "prdTitle": "HUGO: full product and engineering spec",
+  "prdVersion": "0.1.0",
+  "generatedAt": "2026-12-10"
+ },
+ "tickets": [
+  {
+   "tempId": "PLG-BUNDLE",
+   "summary": "Plugin bundle: read, validate, digest",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:PLG",
+    "phase:svc",
+    "release:R3",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-cloud",
+     "component": "plugins"
+    }
+   ],
+   "areasProposed": [
+    "PLG"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "SKL-LOADER",
+    "G0-GATE"
+   ],
+   "why": "A plugin is untrusted input; validation is the first safety boundary and must list what it skipped. Plugins are how capabilities are shared; validation, signing and consent are the safety boundary. It builds on SKL-LOADER, which must be merged first. It unblocks 2 ticket(s), first PLG-INSTALL, G-API.",
+   "what": "Outcome: Plugin bundle: read, validate, digest.\nDeliverables:\n1. `internal/plugins/bundle/bundle.go` \u2014 reads plugin.json, mcp.json, hugo.json, skills, routines, bot templates, policies from a folder or a tar.zst; canonical sha256 digest; 20 MB cap, no symlinks or absolute paths\n2. `internal/plugins/bundle/validate.go` \u2014 name rules, `${VAR}` placeholders rejected, remote endpoints public HTTPS and not private ranges, skill front matter, pinned package versions for stdio servers; unsupported parts listed as skipped\n3. `internal/plugins/bundle/bundle_test.go` \u2014 the example plugin from `examples/plugins/acme-crm/` and ten invalid fixtures\nBoundaries: change only files under `internal/plugins/bundle/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/plugins/bundle/...`.",
+   "outOfScope": [
+    "Plugin sign, verify, install with consent, update, revoke \u2014 owned by PLG-INSTALL.",
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the example plugin, when validated, then it passes with one MCP server, one skill and one routine."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given an MCP URL resolving to 10.0.0.5, when validated, then it fails with `private_endpoint`."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/plugins/bundle/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/plugins/bundle/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/plugins/bundle/bundle.go`. 4. Create or change `internal/plugins/bundle/validate.go`. 5. Create or change `internal/plugins/bundle/bundle_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Plugin bundle: read, validate, digest",
+    "description": "A plugin is untrusted input; validation is the first safety boundary and must list what it skipped.",
+    "impacts": [
+     "Plugins and registry"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "plg.plg_bundle",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "SKL-LOADER",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "SKL-LOADER",
+     "provides": "internal/skills/loader/loader.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:PLG-BUNDLE",
+    "internal/plugins/bundle/bundle.go",
+    "internal/plugins/bundle/validate.go",
+    "internal/plugins/bundle/bundle_test.go"
+   ],
+   "consumes": [
+    "internal/skills/loader/loader.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "3 deliverables under internal/plugins/bundle/; plugins and registry work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "EXTENSIONS.md",
+     "url": "HUGO/spec/EXTENSIONS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "PLG-INSTALL",
+   "summary": "Plugin sign, verify, install with consent, update, revoke",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:PLG",
+    "phase:svc",
+    "release:R3",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-cloud",
+     "component": "plugins"
+    }
+   ],
+   "areasProposed": [
+    "PLG"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "PLG-BUNDLE",
+    "MCP-REGISTRY",
+    "SKL-STORE",
+    "RTN-FIRE",
+    "G0-GATE"
+   ],
+   "why": "Nothing a plugin brings is enabled until a person has seen exactly what it asks for and its signature checks out. Plugins are how capabilities are shared; validation, signing and consent are the safety boundary. It builds on PLG-BUNDLE, MCP-REGISTRY, SKL-STORE and others, which must be merged first. It unblocks 4 ticket(s), first PLG-CLI, PLG-REGISTRY-API, PLG-FIRSTPARTY, G-API.",
+   "what": "Outcome: Plugin sign, verify, install with consent, update, revoke.\nDeliverables:\n1. `internal/plugins/install/sign.go` \u2014 Ed25519 sign and verify over the bundle digest\n2. `internal/plugins/install/install.go` \u2014 transactional install: verify, consent covers permissions, unpack, MCP servers added disabled until tested, skills and paused routines added, record\n3. `internal/plugins/install/update.go` \u2014 update with a permission diff (more permissions needs consent again), uninstall, revocation disables on next sync\n4. `internal/plugins/install/install_test.go` \u2014 bad signature, missing consent, update diff, revoked digest\nBoundaries: change only files under `internal/plugins/install/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/plugins/install/...`.",
+   "outOfScope": [
+    "hugo plugin init, validate, pack, publish, install \u2014 owned by PLG-CLI.",
+    "Plugin registry: search, publish, publishers, revoke \u2014 owned by PLG-REGISTRY-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a signed example plugin and consent, when installed, then its server is listed disabled, its skill is available and its routine is paused."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a bundle whose signature does not verify, when install runs, then nothing is written and the error is `bad_signature`."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/plugins/install/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/plugins/install/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/plugins/install/sign.go`. 4. Create or change `internal/plugins/install/install.go`. 5. Create or change `internal/plugins/install/update.go`. 6. Create or change `internal/plugins/install/install_test.go`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Plugin sign, verify, install with consent, update, revoke",
+    "description": "Nothing a plugin brings is enabled until a person has seen exactly what it asks for and its signature checks out.",
+    "impacts": [
+     "Plugins and registry"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "plg.plg_install",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "PLG-BUNDLE",
+     "MCP-REGISTRY",
+     "SKL-STORE",
+     "RTN-FIRE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "PLG-BUNDLE",
+     "provides": "internal/plugins/bundle/bundle.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "MCP-REGISTRY",
+     "provides": "internal/mcp/registry/config.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "SKL-STORE",
+     "provides": "internal/skills/store/store.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "RTN-FIRE",
+     "provides": "internal/routines/fire/fire.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:PLG-INSTALL",
+    "internal/plugins/install/sign.go",
+    "internal/plugins/install/install.go",
+    "internal/plugins/install/update.go",
+    "internal/plugins/install/install_test.go"
+   ],
+   "consumes": [
+    "internal/plugins/bundle/bundle.go",
+    "internal/mcp/registry/config.go",
+    "internal/skills/store/store.go",
+    "internal/routines/fire/fire.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "4 deliverables under internal/plugins/install/; plugins and registry work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "EXTENSIONS.md",
+     "url": "HUGO/spec/EXTENSIONS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "PLG-CLI",
+   "summary": "hugo plugin init, validate, pack, publish, install",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:PLG",
+    "phase:svc",
+    "release:R3",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-cloud",
+     "component": "plugins"
+    }
+   ],
+   "areasProposed": [
+    "PLG"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "PLG-INSTALL",
+    "RUN-CLI",
+    "G0-GATE"
+   ],
+   "why": "Authors need a five-command path from a folder to a published plugin. Plugins are how capabilities are shared; validation, signing and consent are the safety boundary. It builds on PLG-INSTALL, RUN-CLI, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: hugo plugin init, validate, pack, publish, install.\nDeliverables:\n1. `cmd/hugo/plugin.go` \u2014 `plugin init|validate|pack|publish|install` over the bundle and registry clients\n2. `internal/plugins/cli/scaffold.go` \u2014 scaffold of a minimal plugin with one MCP server and one skill\n3. `internal/plugins/cli/cli_test.go` \u2014 init then validate then pack round-trip\nBoundaries: change only files under `internal/plugins/cli/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/plugins/cli/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given `hugo plugin init demo && hugo plugin pack`, when run, then `demo-0.1.0.hugoplugin` and `.sig` exist and validate."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given `publish` without a publisher key, when run, then it exits 2 with the command to add one."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/plugins/cli/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/plugins/cli/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `cmd/hugo/plugin.go`. 4. Create or change `internal/plugins/cli/scaffold.go`. 5. Create or change `internal/plugins/cli/cli_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "hugo plugin init, validate, pack, publish, install",
+    "description": "Authors need a five-command path from a folder to a published plugin.",
+    "impacts": [
+     "Plugins and registry"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "plg.plg_cli",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "PLG-INSTALL",
+     "RUN-CLI",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "PLG-INSTALL",
+     "provides": "internal/plugins/install/sign.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "RUN-CLI",
+     "provides": "cmd/hugo/main.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:PLG-CLI",
+    "cmd/hugo/plugin.go",
+    "internal/plugins/cli/scaffold.go",
+    "internal/plugins/cli/cli_test.go"
+   ],
+   "consumes": [
+    "internal/plugins/install/sign.go",
+    "cmd/hugo/main.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 6,
+    "size": "M",
+    "complexity": 2,
+    "basis": "3 deliverables under internal/plugins/cli/; plugins and registry work with tests and a Verify step",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "EXTENSIONS.md",
+     "url": "HUGO/spec/EXTENSIONS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "PLG-REGISTRY-API",
+   "summary": "Plugin registry: search, publish, publishers, revoke",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:PLG",
+    "phase:svc",
+    "release:R3",
+    "size:XL",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-cloud",
+     "component": "plugins"
+    }
+   ],
+   "areasProposed": [
+    "PLG"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "PLG-INSTALL",
+    "DB-MCP-SKILLS",
+    "SYNC-BLOBS",
+    "AUTH-ENFORCER",
+    "G0-GATE"
+   ],
+   "why": "Sharing plugins needs a place to publish and find them; publishers and signatures are what make a listing trustworthy. Plugins are how capabilities are shared; validation, signing and consent are the safety boundary. It builds on PLG-INSTALL, DB-MCP-SKILLS, SYNC-BLOBS and others, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Plugin registry: search, publish, publishers, revoke.\nDeliverables:\n1. `internal/cloud/registry/handlers.go` \u2014 search, get, versions, publish (verify signature against the publisher's keys, store the blob by digest), revoke\n2. `internal/cloud/registry/publishers.go` \u2014 claim a namespace, DNS TXT domain verification, add and revoke keys\n3. `internal/cloud/registry/registry_test.go` \u2014 publish and install round-trip, wrong publisher key, revoked version refused\nAlso in this PR: OpenAPI first (rule 18): in api/openapi/paths/registry.yaml set `x-status: implemented` for `searchRegistry`, `getRegistryPlugin`, `listRegistryVersions`, `publishPlugin`, `getMyPublisher`, `claimPublisher`, `addPublisherKey`, `revokeRegistryVersion`, complete request/response schemas and examples, then regenerate with `make gen`. Casbin (rule 21): operations declare `x-authz` {obj: registry, act: admin}, {obj: registry, act: read}, {obj: registry, act: write}; the matching `p` rows are in `config/casbin/policy.csv`; no role checks in code.\nBoundaries: change only files under `internal/cloud/registry/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/cloud/registry/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a claimed namespace and key, when a signed bundle is published, then it appears in search and installs on a second account."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a bundle signed by a key that is not the publisher's, when published, then the response is 422 `bad_signature`."
+    },
+    {
+     "id": "AC-3",
+     "kind": "happy",
+     "text": "Given this branch, when `make openapi-sync` runs, then `api/openapi/` lints clean, searchRegistry, getRegistryPlugin, listRegistryVersions, publishPlugin, getMyPublisher, claimPublisher and the rest are `x-status: implemented`, the route diff is empty in both directions and their contract tests pass against real responses."
+    },
+    {
+     "id": "AC-4",
+     "kind": "happy",
+     "text": "Given seeded `owner@acme.test`, when it performs `admin` on `registry` in org `acme`, then the Casbin enforcer allows it and the response is 2xx."
+    },
+    {
+     "id": "AC-5",
+     "kind": "negative",
+     "text": "Given seeded `member@acme.test` without `admin` on `registry`, when it makes the same call, then the response is 403 problem+json `forbidden`; and given `owner@globex.test` addressing an acme `registry`, then the response is 404 (no existence leak)."
+    },
+    {
+     "id": "AC-6",
+     "kind": "happy",
+     "text": "Verify: on the seeded stack, mint a token with `hugo dev token --user owner@acme.test` and call `GET https://hugo.localtest.me/api/v1/registry/plugins` through the ingress; expect the documented 2xx body, then confirm the side effect (row, event or command) with the acceptance query in VERIFICATION.md."
+    },
+    {
+     "id": "AC-7",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/cloud/registry/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/cloud/registry/"
+    ],
+    "apiContract": "api/openapi/paths/registry.yaml: searchRegistry, getRegistryPlugin, listRegistryVersions, publishPlugin, getMyPublisher, claimPublisher, addPublisherKey, revokeRegistryVersion",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/cloud/registry/handlers.go`. 4. Create or change `internal/cloud/registry/publishers.go`. 5. Create or change `internal/cloud/registry/registry_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Plugin registry: search, publish, publishers, revoke",
+    "description": "Sharing plugins needs a place to publish and find them; publishers and signatures are what make a listing trustworthy.",
+    "impacts": [
+     "Plugins and registry"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "plg.plg_registry_api",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "PLG-INSTALL",
+     "DB-MCP-SKILLS",
+     "SYNC-BLOBS",
+     "AUTH-ENFORCER",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "PLG-INSTALL",
+     "provides": "internal/plugins/install/sign.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "DB-MCP-SKILLS",
+     "provides": "db/migrations/0006_mcp_skills_plugins.sql",
+     "kind": "data"
+    },
+    {
+     "tempId": "SYNC-BLOBS",
+     "provides": "internal/cloud/blobs/handlers.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "AUTH-ENFORCER",
+     "provides": "internal/authz/enforcer/enforcer.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:PLG-REGISTRY-API",
+    "internal/cloud/registry/handlers.go",
+    "internal/cloud/registry/publishers.go",
+    "internal/cloud/registry/registry_test.go"
+   ],
+   "consumes": [
+    "internal/plugins/install/sign.go",
+    "db/migrations/0006_mcp_skills_plugins.sql",
+    "internal/cloud/blobs/handlers.go",
+    "internal/authz/enforcer/enforcer.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 14,
+    "size": "XL",
+    "complexity": 4,
+    "basis": "3 deliverables under internal/cloud/registry/; eight operations with verification",
+    "agentHours": 16
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "EXTENSIONS.md",
+     "url": "HUGO/spec/EXTENSIONS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    },
+    {
+     "title": "OpenAPI (live)",
+     "url": "api/openapi/hugo.v1.yaml"
+    }
+   ]
+  },
+  {
+   "tempId": "PLG-FIRSTPARTY",
+   "summary": "First-party plugins: github, slack, filesystem, postgres, social-web",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:PLG",
+    "phase:svc",
+    "release:R3",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-cloud",
+     "component": "plugins"
+    }
+   ],
+   "areasProposed": [
+    "PLG"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "PLG-INSTALL",
+    "TCH-REPLAY",
+    "G0-GATE"
+   ],
+   "why": "Built-ins shipped as ordinary plugins prove the format and give authors working examples. Plugins are how capabilities are shared; validation, signing and consent are the safety boundary. It builds on PLG-INSTALL, TCH-REPLAY, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: First-party plugins: github, slack, filesystem, postgres, social-web.\nDeliverables:\n1. `plugins/hugo-github/plugin.json` \u2014 plugin wrapping the GitHub MCP server with a skill for triaging issues\n2. `plugins/hugo-slack/plugin.json` \u2014 plugin wrapping a Slack MCP server with a skill for channel summaries\n3. `plugins/hugo-filesystem/plugin.json` \u2014 stdio filesystem server pinned by version, runs_on host\n4. `plugins/hugo-postgres/plugin.json` \u2014 stdio Postgres server pinned by version with a read-only default\n5. `plugins/hugo-social-web/plugin.json` \u2014 site skills linkedin-post, linkedin-notifications, facebook-page-post, x-post with replay.yaml and pace limits\n6. `internal/plugins/firstparty/firstparty_test.go` \u2014 every first-party plugin validates and installs; site skills run against fixture sites\nBoundaries: change only files under `internal/plugins/firstparty/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/plugins/firstparty/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the five plugin folders, when each is validated and installed on the seeded stack, then all succeed."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the linkedin-post skill, when it reaches the post step, then it always requests a publish approval regardless of mode."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/plugins/firstparty/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/plugins/firstparty/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `plugins/hugo-github/plugin.json`. 4. Create or change `plugins/hugo-slack/plugin.json`. 5. Create or change `plugins/hugo-filesystem/plugin.json`. 6. Create or change `plugins/hugo-postgres/plugin.json`. 7. Create or change `plugins/hugo-social-web/plugin.json`. 8. Create or change `internal/plugins/firstparty/firstparty_test.go`. 9. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 10. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "First-party plugins: github, slack, filesystem, postgres, social-web",
+    "description": "Built-ins shipped as ordinary plugins prove the format and give authors working examples.",
+    "impacts": [
+     "Plugins and registry"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "plg.plg_firstparty",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "PLG-INSTALL",
+     "TCH-REPLAY",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "PLG-INSTALL",
+     "provides": "internal/plugins/install/sign.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "TCH-REPLAY",
+     "provides": "internal/teach/replay/runner.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:PLG-FIRSTPARTY",
+    "plugins/hugo-github/plugin.json",
+    "plugins/hugo-slack/plugin.json",
+    "plugins/hugo-filesystem/plugin.json",
+    "plugins/hugo-postgres/plugin.json",
+    "plugins/hugo-social-web/plugin.json",
+    "internal/plugins/firstparty/firstparty_test.go"
+   ],
+   "consumes": [
+    "internal/plugins/install/sign.go",
+    "internal/teach/replay/runner.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "6 deliverables under internal/plugins/firstparty/; plugins and registry work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "EXTENSIONS.md",
+     "url": "HUGO/spec/EXTENSIONS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,586 @@
+{
+ "projectKey": "HUGO",
+ "defaultIssueType": "Story",
+ "defaultLabels": [
+  "pack:hugo"
+ ],
+ "source": {
+  "prdTitle": "HUGO: full product and engineering spec",
+  "prdVersion": "0.1.0",
+  "generatedAt": "2026-12-10"
+ },
+ "tickets": [
+  {
+   "tempId": "SKL-LOADER",
+   "summary": "Skill loader: SKILL.md, manifest.json, replay.yaml",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:SKL",
+    "phase:svc",
+    "release:R2",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "skills"
+    }
+   ],
+   "areasProposed": [
+    "SKL"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "DB-MCP-SKILLS",
+    "RUN-LOOP",
+    "G0-GATE"
+   ],
+   "why": "Skills are folders other tools also read; the loader must accept the common format exactly and reject broken ones loudly. Skills are portable SKILL.md folders; loading and revisions must be exact or bots follow stale instructions. It builds on DB-MCP-SKILLS, RUN-LOOP, which must be merged first. It unblocks 7 ticket(s), first SKL-STORE, TCH-COMPILE, TCH-REPLAY, ROS-CREATE.",
+   "what": "Outcome: Skill loader: SKILL.md, manifest.json, replay.yaml.\nDeliverables:\n1. `internal/skills/loader/loader.go` \u2014 front-matter parse (name up to 80, description up to 2000), optional manifest and replay, folder digest, sources authored, taught, saved_by_bot, plugin, builtin\n2. `internal/skills/loader/index.go` \u2014 per-bot index of name and description for the system prompt; `skill_use(name)` loads the body\n3. `internal/skills/loader/loader_test.go` \u2014 the example skill from `examples/skills/linkedin-post/`, missing front matter, oversized description\nBoundaries: change only files under `internal/skills/loader/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/skills/loader/...`.",
+   "outOfScope": [
+    "Skill revisions, save-by-bot with approval, rollback \u2014 owned by SKL-STORE.",
+    "Teach compile: deterministic pass and model pass to a draft skill \u2014 owned by TCH-COMPILE.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the example skill folder, when loaded, then name, description, manifest and replay are populated and the digest is stable."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a SKILL.md without `description`, when loaded, then the error is `ErrMissingFrontMatter` naming the folder."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/skills/loader/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/skills/loader/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/skills/loader/loader.go`. 4. Create or change `internal/skills/loader/index.go`. 5. Create or change `internal/skills/loader/loader_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Skill loader: SKILL.md, manifest.json, replay.yaml",
+    "description": "Skills are folders other tools also read; the loader must accept the common format exactly and reject broken ones loudly.",
+    "impacts": [
+     "Skills"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "skl.skl_loader",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "DB-MCP-SKILLS",
+     "RUN-LOOP",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "DB-MCP-SKILLS",
+     "provides": "db/migrations/0006_mcp_skills_plugins.sql",
+     "kind": "data"
+    },
+    {
+     "tempId": "RUN-LOOP",
+     "provides": "internal/agent/loop/runner.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:SKL-LOADER",
+    "internal/skills/loader/loader.go",
+    "internal/skills/loader/index.go",
+    "internal/skills/loader/loader_test.go"
+   ],
+   "consumes": [
+    "db/migrations/0006_mcp_skills_plugins.sql",
+    "internal/agent/loop/runner.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "3 deliverables under internal/skills/loader/; skills work with tests and a Verify step",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "EXTENSIONS.md",
+     "url": "HUGO/spec/EXTENSIONS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "SKL-STORE",
+   "summary": "Skill revisions, save-by-bot with approval, rollback",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:SKL",
+    "phase:svc",
+    "release:R2",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "skills"
+    }
+   ],
+   "areasProposed": [
+    "SKL"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "SKL-LOADER",
+    "POL-CARDS",
+    "G0-GATE"
+   ],
+   "why": "A bot can rewrite its own skills; every save is a revision a person approved, with one-click rollback. Skills are portable SKILL.md folders; loading and revisions must be exact or bots follow stale instructions. It builds on SKL-LOADER, POL-CARDS, which must be merged first. It unblocks 4 ticket(s), first SKL-IMPORT, TCH-SESSION, PLG-INSTALL, G-API.",
+   "what": "Outcome: Skill revisions, save-by-bot with approval, rollback.\nDeliverables:\n1. `internal/skills/store/store.go` \u2014 create, update, delete with revisions and digests; sync as events and command appliers\n2. `internal/skills/store/save_tool.go` \u2014 `skill_save` tool showing the whole text bound to its hash on an approval card; tainted runs always ask\n3. `internal/skills/store/store_test.go` \u2014 revision history, rollback, tainted save asks in full mode\nBoundaries: change only files under `internal/skills/store/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/skills/store/...`.",
+   "outOfScope": [
+    "Import skills from GitHub and propose skills automatically \u2014 owned by SKL-IMPORT.",
+    "Teach sessions: start, stop, draft card, save, test \u2014 owned by TCH-SESSION.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a bot calls `skill_save`, when the card is approved, then revision 2 exists and the bot's index shows the new description."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the text on the card differs from the text saved (hash mismatch), when applied, then the save is refused."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/skills/store/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/skills/store/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/skills/store/store.go`. 4. Create or change `internal/skills/store/save_tool.go`. 5. Create or change `internal/skills/store/store_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Skill revisions, save-by-bot with approval, rollback",
+    "description": "A bot can rewrite its own skills; every save is a revision a person approved, with one-click rollback.",
+    "impacts": [
+     "Skills"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "skl.skl_store",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "SKL-LOADER",
+     "POL-CARDS",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "SKL-LOADER",
+     "provides": "internal/skills/loader/loader.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "POL-CARDS",
+     "provides": "internal/policy/cards/await.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:SKL-STORE",
+    "internal/skills/store/store.go",
+    "internal/skills/store/save_tool.go",
+    "internal/skills/store/store_test.go"
+   ],
+   "consumes": [
+    "internal/skills/loader/loader.go",
+    "internal/policy/cards/await.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "3 deliverables under internal/skills/store/; skills work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "EXTENSIONS.md",
+     "url": "HUGO/spec/EXTENSIONS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "SKL-IMPORT",
+   "summary": "Import skills from GitHub and propose skills automatically",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:SKL",
+    "phase:svc",
+    "release:R2",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "skills"
+    }
+   ],
+   "areasProposed": [
+    "SKL"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "SKL-STORE",
+    "G0-GATE"
+   ],
+   "why": "People bring existing skill catalogs, and bots should propose skills from successful work without ever activating them on their own. Skills are portable SKILL.md folders; loading and revisions must be exact or bots follow stale instructions. It builds on SKL-STORE, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Import skills from GitHub and propose skills automatically.\nDeliverables:\n1. `internal/skills/importer/github.go` \u2014 fetch a repo or folder URL at a pinned commit, preview supported skills, add; scripts in imported skills are never executed\n2. `internal/skills/importer/autolearn.go` \u2014 after a successful run of five or more tool calls with no matching skill, the upkeep model drafts a proposal queued for review\n3. `internal/skills/importer/importer_test.go` \u2014 recorded GitHub fixture, proposal never auto-enabled\nBoundaries: change only files under `internal/skills/importer/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/skills/importer/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a fixture repo with three skills, when previewed and added, then three skills exist pinned to the commit."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given an auto-learned proposal, when created, then it is disabled until a person accepts it."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/skills/importer/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/skills/importer/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [
+     "GitHub API (recorded)"
+    ],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/skills/importer/github.go`. 4. Create or change `internal/skills/importer/autolearn.go`. 5. Create or change `internal/skills/importer/importer_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Import skills from GitHub and propose skills automatically",
+    "description": "People bring existing skill catalogs, and bots should propose skills from successful work without ever activating them on their own.",
+    "impacts": [
+     "Skills"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "skl.skl_import",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "SKL-STORE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "SKL-STORE",
+     "provides": "internal/skills/store/store.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:SKL-IMPORT",
+    "internal/skills/importer/github.go",
+    "internal/skills/importer/autolearn.go",
+    "internal/skills/importer/importer_test.go"
+   ],
+   "consumes": [
+    "internal/skills/store/store.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "3 deliverables under internal/skills/importer/; skills work with tests and a Verify step",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "EXTENSIONS.md",
+     "url": "HUGO/spec/EXTENSIONS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  }
+ ]
+}

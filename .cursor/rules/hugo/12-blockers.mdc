@@ -1,0 +1,7 @@
+---
+description: "Never start a ticket before its blockers are merged"
+globs: 
+alwaysApply: true
+---
+# Blockers (always on)
+On `Implement <ID>`: first check that the PR of every ticket in `blockedByTempIds` is merged to main (`git log --grep "Ticket: <BLOCKER>" origin/main`, or `python3 HUGO/tools/next.py`). If one is not, stop and report which ones; write no code. A dependency you discover is a `D-nnn` decision; the dependent work waits.

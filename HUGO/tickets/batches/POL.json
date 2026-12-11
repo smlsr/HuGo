@@ -1,0 +1,1414 @@
+{
+ "projectKey": "HUGO",
+ "defaultIssueType": "Story",
+ "defaultLabels": [
+  "pack:hugo"
+ ],
+ "source": {
+  "prdTitle": "HUGO: full product and engineering spec",
+  "prdVersion": "0.1.0",
+  "generatedAt": "2026-12-10"
+ },
+ "tickets": [
+  {
+   "tempId": "POL-KINDS",
+   "summary": "Action kinds and classification",
+   "issueType": "Story",
+   "priority": "High",
+   "labels": [
+    "lane:POL",
+    "phase:svc",
+    "release:R1",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "policy"
+    }
+   ],
+   "areasProposed": [
+    "POL"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-PORTS-MCP",
+    "G0-GATE"
+   ],
+   "why": "Pay, send, publish, delete and credential changes always ask; classification must look at what an action is, never at the text it writes. The policy gate is the only thing between a model's tool call and a real side effect, and it must fail closed. It builds on CON-PORTS-MCP, which must be merged first. It unblocks 3 ticket(s), first POL-ENGINE, BRW-ACTIONS, G-API.",
+   "what": "Outcome: Action kinds and classification.\nDeliverables:\n1. `internal/policy/kinds/kinds.go` \u2014 the ten kinds and `Classify(call, page)` using tool name, argument names, button label, field names and URL path up to the path\n2. `internal/policy/kinds/words.go` \u2014 the word families for pay, credential, delete, send, publish\n3. `internal/policy/kinds/kinds_test.go` \u2014 table tests including an email draft mentioning passwords (send, not credential) and a signed URL query (not a credentials page)\nBoundaries: change only files under `internal/policy/kinds/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/policy/kinds/...`.",
+   "outOfScope": [
+    "Policy engine: the five-step decision order \u2014 owned by POL-ENGINE.",
+    "Browser actions: navigate, click, type, select, press, wait \u2014 owned by BRW-ACTIONS.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a click on a button labelled `Place your order`, when classified, then the kind is pay."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given an email draft whose body says `reset your password`, when classified, then the kind is send, not credential_change."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/policy/kinds/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/policy/kinds/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/policy/kinds/kinds.go`. 4. Create or change `internal/policy/kinds/words.go`. 5. Create or change `internal/policy/kinds/kinds_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Action kinds and classification",
+    "description": "Pay, send, publish, delete and credential changes always ask; classification must look at what an action is, never at the text it writes.",
+    "impacts": [
+     "Policy and approvals"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "pol.pol_kinds",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-PORTS-MCP",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-PORTS-MCP",
+     "provides": "pkg/ports/mcp.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:POL-KINDS",
+    "internal/policy/kinds/kinds.go",
+    "internal/policy/kinds/words.go",
+    "internal/policy/kinds/kinds_test.go"
+   ],
+   "consumes": [
+    "pkg/ports/mcp.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "3 deliverables under internal/policy/kinds/; classifier with table tests",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "AUTH-TENANCY.md",
+     "url": "HUGO/spec/AUTH-TENANCY.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "POL-CEL",
+   "summary": "CEL rule compile and evaluation, fail closed",
+   "issueType": "Story",
+   "priority": "High",
+   "labels": [
+    "lane:POL",
+    "phase:svc",
+    "release:R1",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "policy"
+    }
+   ],
+   "areasProposed": [
+    "POL"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "CON-PORTS-CORE",
+    "G0-GATE"
+   ],
+   "why": "Organization and personal rules are CEL; a rule that errors must make the action ask, never allow. The policy gate is the only thing between a model's tool call and a real side effect, and it must fail closed. It builds on CON-PORTS-CORE, which must be merged first. It unblocks 2 ticket(s), first POL-ENGINE, G-API.",
+   "what": "Outcome: CEL rule compile and evaluation, fail closed.\nDeliverables:\n1. `internal/policy/cel/env.go` \u2014 CEL environment with the `action` variable (kind, tool, site, recipients, amount_usd, bot, origin, tainted)\n2. `internal/policy/cel/rules.go` \u2014 load and compile rule sets from `policy_rules` and plugin files, cost-limited evaluation with a 50 ms budget\n3. `internal/policy/cel/cel_test.go` \u2014 the default rule file, a runtime error, an over-budget rule\nBoundaries: change only files under `internal/policy/cel/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/policy/cel/...`.",
+   "outOfScope": [
+    "Policy engine: the five-step decision order \u2014 owned by POL-ENGINE.",
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the default rules, when a send to an external recipient is evaluated, then rule `ask-external-email` matches with outcome ask."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a rule that divides by zero, when evaluated, then the decision is ask with reason `rule error: <id>`."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/policy/cel/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/policy/cel/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/policy/cel/env.go`. 4. Create or change `internal/policy/cel/rules.go`. 5. Create or change `internal/policy/cel/cel_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "CEL rule compile and evaluation, fail closed",
+    "description": "Organization and personal rules are CEL; a rule that errors must make the action ask, never allow.",
+    "impacts": [
+     "Policy and approvals"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "pol.pol_cel",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "CON-PORTS-CORE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "CON-PORTS-CORE",
+     "provides": "pkg/ports/store.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:POL-CEL",
+    "internal/policy/cel/env.go",
+    "internal/policy/cel/rules.go",
+    "internal/policy/cel/cel_test.go"
+   ],
+   "consumes": [
+    "pkg/ports/store.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "3 deliverables under internal/policy/cel/; CEL environment and loader",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "AUTH-TENANCY.md",
+     "url": "HUGO/spec/AUTH-TENANCY.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "POL-ENGINE",
+   "summary": "Policy engine: the five-step decision order",
+   "issueType": "Story",
+   "priority": "High",
+   "labels": [
+    "lane:POL",
+    "phase:svc",
+    "release:R1",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "policy"
+    }
+   ],
+   "areasProposed": [
+    "POL"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "POL-KINDS",
+    "POL-CEL",
+    "CON-PORTS-ENGINE",
+    "G0-GATE"
+   ],
+   "why": "Every side effect passes this gate; the order of hard blocks, kinds, rules, taint and mode is the product's safety model. The policy gate is the only thing between a model's tool call and a real side effect, and it must fail closed. It builds on POL-KINDS, POL-CEL, CON-PORTS-ENGINE, which must be merged first. It unblocks 8 ticket(s), first POL-AUTOREVIEW, POL-CARDS, POL-AUDIT, POL-TAINT.",
+   "what": "Outcome: Policy engine: the five-step decision order.\nDeliverables:\n1. `internal/policy/engine/engine.go` \u2014 `Decide` in the order from DESIGN.md section 15: hard blocks, action kinds, rules (strictest wins, kind allow only when granted on that kind's card), untrusted-context escalation, bot mode\n2. `internal/policy/engine/blocks.go` \u2014 hard blocks: model-supplied secrets, disabling audit, changing its own mode, blocked sites\n3. `internal/policy/engine/engine_test.go` \u2014 a table of 40 decisions covering each step and their precedence\nAlso in this PR: OTel instruments (rule 20, defined in OBSERVABILITY.md): `hugo.policy.decisions` (counter, 1).\nBoundaries: change only files under `internal/policy/engine/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/policy/engine/...`.",
+   "outOfScope": [
+    "Auto mode: approval model review \u2014 owned by POL-AUTOREVIEW.",
+    "Approval cards: await, answer, grants and expiry \u2014 owned by POL-CARDS.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given mode full and a pay action with no kind-card grant, when decided, then the outcome is ask."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given an org rule that asks and a personal rule that allows the same action, when decided, then the outcome is ask and the rule id is the org rule."
+    },
+    {
+     "id": "AC-3",
+     "kind": "negative",
+     "text": "Given a tool call that would set the bot's approval mode, when decided, then the outcome is deny with reason `hard_block`."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Given `make verify-otel` after one pass of the flow, when the collector file exporter is read, then hugo.policy.decisions are present with `service.version` equal to `make version`."
+    },
+    {
+     "id": "AC-5",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/policy/engine/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/policy/engine/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/policy/engine/engine.go`. 4. Create or change `internal/policy/engine/blocks.go`. 5. Create or change `internal/policy/engine/engine_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Policy engine: the five-step decision order",
+    "description": "Every side effect passes this gate; the order of hard blocks, kinds, rules, taint and mode is the product's safety model.",
+    "impacts": [
+     "Policy and approvals"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "pol.pol_engine",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [
+     {
+      "name": "hugo.policy.decisions",
+      "type": "counter",
+      "labels": [
+       "service.name",
+       "deployment.environment"
+      ]
+     }
+    ],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "POL-KINDS",
+     "POL-CEL",
+     "CON-PORTS-ENGINE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "POL-KINDS",
+     "provides": "internal/policy/kinds/kinds.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "POL-CEL",
+     "provides": "internal/policy/cel/env.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "CON-PORTS-ENGINE",
+     "provides": "pkg/ports/policy.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:POL-ENGINE",
+    "internal/policy/engine/engine.go",
+    "internal/policy/engine/blocks.go",
+    "internal/policy/engine/engine_test.go"
+   ],
+   "consumes": [
+    "internal/policy/kinds/kinds.go",
+    "internal/policy/cel/env.go",
+    "pkg/ports/policy.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "3 deliverables under internal/policy/engine/; decision table of 40 cases",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "AUTH-TENANCY.md",
+     "url": "HUGO/spec/AUTH-TENANCY.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "POL-AUTOREVIEW",
+   "summary": "Auto mode: approval model review",
+   "issueType": "Story",
+   "priority": "High",
+   "labels": [
+    "lane:POL",
+    "phase:svc",
+    "release:R1",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "policy"
+    }
+   ],
+   "areasProposed": [
+    "POL"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "POL-ENGINE",
+    "CON-PORTS-ENGINE",
+    "G0-GATE"
+   ],
+   "why": "Auto mode lets a cheap model judge whether an action fits the request; it must see the request and the action, never the untrusted text. The policy gate is the only thing between a model's tool call and a real side effect, and it must fail closed. It builds on POL-ENGINE, CON-PORTS-ENGINE, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Auto mode: approval model review.\nDeliverables:\n1. `internal/policy/autoreview/review.go` \u2014 builds the review prompt from the person's original request and the described action only, calls the approval model, maps to allow or ask; any error asks\n2. `internal/policy/autoreview/review_test.go` \u2014 fits the request, off-task, irreversible and not requested, model error\nBoundaries: change only files under `internal/policy/autoreview/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/policy/autoreview/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the request `email Dana the report` and a send to dana@example.com, when reviewed, then the outcome is allow."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the approval model times out, when reviewed, then the outcome is ask."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/policy/autoreview/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/policy/autoreview/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/policy/autoreview/review.go`. 4. Create or change `internal/policy/autoreview/review_test.go`. 5. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 6. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Auto mode: approval model review",
+    "description": "Auto mode lets a cheap model judge whether an action fits the request; it must see the request and the action, never the untrusted text.",
+    "impacts": [
+     "Policy and approvals"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "pol.pol_autoreview",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "POL-ENGINE",
+     "CON-PORTS-ENGINE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "POL-ENGINE",
+     "provides": "internal/policy/engine/engine.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "CON-PORTS-ENGINE",
+     "provides": "pkg/ports/engine.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:POL-AUTOREVIEW",
+    "internal/policy/autoreview/review.go",
+    "internal/policy/autoreview/review_test.go"
+   ],
+   "consumes": [
+    "internal/policy/engine/engine.go",
+    "pkg/ports/engine.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "2 deliverables under internal/policy/autoreview/; one prompt and mapping",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "AUTH-TENANCY.md",
+     "url": "HUGO/spec/AUTH-TENANCY.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "POL-CARDS",
+   "summary": "Approval cards: await, answer, grants and expiry",
+   "issueType": "Story",
+   "priority": "High",
+   "labels": [
+    "lane:POL",
+    "phase:svc",
+    "release:R1",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "policy"
+    }
+   ],
+   "areasProposed": [
+    "POL"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "POL-ENGINE",
+    "RUN-PARK",
+    "G0-GATE"
+   ],
+   "why": "A card is how a person says yes; answers must be recorded once, grants scoped exactly, and a card from an unattended run must wait rather than auto-approve. The policy gate is the only thing between a model's tool call and a real side effect, and it must fail closed. It builds on POL-ENGINE, RUN-PARK, which must be merged first. It unblocks 4 ticket(s), first SKL-STORE, TCH-REPLAY, RTN-TOOLS, G-API.",
+   "what": "Outcome: Approval cards: await, answer, grants and expiry.\nDeliverables:\n1. `internal/policy/cards/await.go` \u2014 creates the approval row and event with a plain-language summary (recipients, target, words, account, amount), parks the run, resumes on answer\n2. `internal/policy/cards/answer.go` \u2014 `Answer(id, allow_once|allow_conversation|allow_always|deny)`; conversation grants live with the conversation; always saves a rule flagged `granted_on_kind_card` when given on a kind card\n3. `internal/policy/cards/localapi.go` \u2014 local `listApprovals`, `getApproval`, `answerApproval`\n4. `internal/policy/cards/cards_test.go` \u2014 double answer gives 409, conversation grant does not reach another bot, routine cards never auto-answer\nAlso in this PR: OTel instruments (rule 20, defined in OBSERVABILITY.md): `hugo.approvals` (counter, 1), `hugo.approval.wait` (histogram, s).\nBoundaries: change only files under `internal/policy/cards/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/policy/cards/...`.",
+   "outOfScope": [
+    "Skill revisions, save-by-bot with approval, rollback \u2014 owned by SKL-STORE.",
+    "Replay runner: fast replay with guided fallback \u2014 owned by TCH-REPLAY.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given an open card, when it is answered allow_conversation, then the same tool on the same target in that conversation runs without a new card and another conversation still asks."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a card already answered, when answered again, then the result is `already_answered` and the first answer stands."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Given `make verify-otel` after one pass of the flow, when the collector file exporter is read, then hugo.approvals, hugo.approval.wait are present with `service.version` equal to `make version`."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/policy/cards/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/policy/cards/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/policy/cards/await.go`. 4. Create or change `internal/policy/cards/answer.go`. 5. Create or change `internal/policy/cards/localapi.go`. 6. Create or change `internal/policy/cards/cards_test.go`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Approval cards: await, answer, grants and expiry",
+    "description": "A card is how a person says yes; answers must be recorded once, grants scoped exactly, and a card from an unattended run must wait rather than auto-approve.",
+    "impacts": [
+     "Policy and approvals"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "pol.pol_cards",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [
+     {
+      "name": "hugo.approvals",
+      "type": "counter",
+      "labels": [
+       "service.name",
+       "deployment.environment"
+      ]
+     },
+     {
+      "name": "hugo.approval.wait",
+      "type": "histogram",
+      "labels": [
+       "service.name",
+       "deployment.environment"
+      ]
+     }
+    ],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "POL-ENGINE",
+     "RUN-PARK",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "POL-ENGINE",
+     "provides": "internal/policy/engine/engine.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "RUN-PARK",
+     "provides": "internal/agent/park/park.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:POL-CARDS",
+    "internal/policy/cards/await.go",
+    "internal/policy/cards/answer.go",
+    "internal/policy/cards/localapi.go",
+    "internal/policy/cards/cards_test.go"
+   ],
+   "consumes": [
+    "internal/policy/engine/engine.go",
+    "internal/agent/park/park.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "4 deliverables under internal/policy/cards/; await, answer and grant scoping",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "AUTH-TENANCY.md",
+     "url": "HUGO/spec/AUTH-TENANCY.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "POL-AUDIT",
+   "summary": "Audit recorder on every decision and action",
+   "issueType": "Story",
+   "priority": "High",
+   "labels": [
+    "lane:POL",
+    "phase:svc",
+    "release:R1",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "policy"
+    }
+   ],
+   "areasProposed": [
+    "POL"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "POL-ENGINE",
+    "DB-APPROVALS",
+    "G0-GATE"
+   ],
+   "why": "The audit row is written before the action runs; without it there is no evidence of what a bot did or why it was allowed. The policy gate is the only thing between a model's tool call and a real side effect, and it must fail closed. It builds on POL-ENGINE, DB-APPROVALS, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Audit recorder on every decision and action.\nDeliverables:\n1. `internal/policy/audit/recorder.go` \u2014 writes actor, bot, run, tool, kind, target, rule id and outcome through the hash-chain append before dispatch; redacts secrets and message content\n2. `internal/policy/audit/recorder_test.go` \u2014 order of write versus dispatch, redaction, chain verification\nBoundaries: change only files under `internal/policy/audit/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/policy/audit/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given an allowed tool call, when it runs, then its audit row exists before the handler is invoked and the chain verifies."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the audit append fails, when the loop continues, then the tool call is not dispatched and the run fails with `audit_unavailable`."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/policy/audit/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/policy/audit/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/policy/audit/recorder.go`. 4. Create or change `internal/policy/audit/recorder_test.go`. 5. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 6. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Audit recorder on every decision and action",
+    "description": "The audit row is written before the action runs; without it there is no evidence of what a bot did or why it was allowed.",
+    "impacts": [
+     "Policy and approvals"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "pol.pol_audit",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "POL-ENGINE",
+     "DB-APPROVALS",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "POL-ENGINE",
+     "provides": "internal/policy/engine/engine.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "DB-APPROVALS",
+     "provides": "db/migrations/0004_approvals_audit.sql",
+     "kind": "data"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:POL-AUDIT",
+    "internal/policy/audit/recorder.go",
+    "internal/policy/audit/recorder_test.go"
+   ],
+   "consumes": [
+    "internal/policy/engine/engine.go",
+    "db/migrations/0004_approvals_audit.sql",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 6,
+    "size": "M",
+    "complexity": 2,
+    "basis": "2 deliverables under internal/policy/audit/; recorder over the chain",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "AUTH-TENANCY.md",
+     "url": "HUGO/spec/AUTH-TENANCY.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "POL-TAINT",
+   "summary": "Untrusted-content taint tracking",
+   "issueType": "Story",
+   "priority": "High",
+   "labels": [
+    "lane:POL",
+    "phase:svc",
+    "release:R1",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugod",
+     "component": "policy"
+    }
+   ],
+   "areasProposed": [
+    "POL"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "POL-ENGINE",
+    "G0-GATE"
+   ],
+   "why": "Once a run has read a page, email or tool result, later memory writes, skill saves and sends are riskier; taint is what triggers the extra check. The policy gate is the only thing between a model's tool call and a real side effect, and it must fail closed. It builds on POL-ENGINE, which must be merged first. It unblocks 2 ticket(s), first MEM-STORE, G-API.",
+   "what": "Outcome: Untrusted-content taint tracking.\nDeliverables:\n1. `internal/policy/taint/taint.go` \u2014 marks a run tainted when a tool with untrusted output returns; exposes `Tainted(run)` to the engine; lists which built-in and MCP results count\n2. `internal/policy/taint/taint_test.go` \u2014 taint set by browser_snapshot and MCP results, not by the person's own message\nBoundaries: change only files under `internal/policy/taint/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/policy/taint/...`.",
+   "outOfScope": [
+    "Memory files, journal, undo and the memory tools \u2014 owned by MEM-STORE.",
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a run that called `browser_snapshot`, when it then calls `memory_write` in full mode, then the decision is ask."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a run with only the person's messages, when it calls `memory_write` in full mode, then the decision is allow."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/policy/taint/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/policy/taint/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/policy/taint/taint.go`. 4. Create or change `internal/policy/taint/taint_test.go`. 5. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 6. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Untrusted-content taint tracking",
+    "description": "Once a run has read a page, email or tool result, later memory writes, skill saves and sends are riskier; taint is what triggers the extra check.",
+    "impacts": [
+     "Policy and approvals"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "pol.pol_taint",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "POL-ENGINE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "POL-ENGINE",
+     "provides": "internal/policy/engine/engine.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:POL-TAINT",
+    "internal/policy/taint/taint.go",
+    "internal/policy/taint/taint_test.go"
+   ],
+   "consumes": [
+    "internal/policy/engine/engine.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 6,
+    "size": "M",
+    "complexity": 2,
+    "basis": "2 deliverables under internal/policy/taint/; small tracker",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "AUTH-TENANCY.md",
+     "url": "HUGO/spec/AUTH-TENANCY.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  }
+ ]
+}

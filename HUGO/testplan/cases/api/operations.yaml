@@ -1,0 +1,1329 @@
+cases:
+- operationId: ssoStart
+  method: GET
+  path: /api/v1/auth/sso/start
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: ssoCallback
+  method: GET
+  path: /api/v1/auth/sso/callback
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: login
+  method: POST
+  path: /api/v1/auth/login
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: chooseAccount
+  method: POST
+  path: /api/v1/auth/choose-account
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: refreshSession
+  method: POST
+  path: /api/v1/auth/refresh
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: logout
+  method: POST
+  path: /api/v1/auth/logout
+  allow: &id001
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  deny: []
+  cross_tenant: n/a
+- operationId: getMe
+  method: GET
+  path: /api/v1/me
+  allow: *id001
+  deny: []
+  cross_tenant: n/a
+- operationId: getMyPermissions
+  method: GET
+  path: /api/v1/me/permissions
+  allow: *id001
+  deny: []
+  cross_tenant: n/a
+- operationId: listOidcProviders
+  method: GET
+  path: /api/v1/oidc-providers
+  allow: &id002
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: createOidcProvider
+  method: POST
+  path: /api/v1/oidc-providers
+  allow: *id002
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: updateOidcProvider
+  method: PATCH
+  path: /api/v1/oidc-providers/{providerId}
+  allow: *id002
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: testOidcProvider
+  method: POST
+  path: /api/v1/oidc-providers/{providerId}:test
+  allow: *id002
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: getAccount
+  method: GET
+  path: /api/v1/accounts/{accountId}
+  allow: &id003
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: updateAccount
+  method: PATCH
+  path: /api/v1/accounts/{accountId}
+  allow: *id002
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listMembers
+  method: GET
+  path: /api/v1/accounts/{accountId}/members
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: inviteMember
+  method: POST
+  path: /api/v1/accounts/{accountId}/members
+  allow: *id002
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: updateMemberRole
+  method: PATCH
+  path: /api/v1/accounts/{accountId}/members/{userId}
+  allow: *id002
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: removeMember
+  method: DELETE
+  path: /api/v1/accounts/{accountId}/members/{userId}
+  allow: *id002
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listApiKeys
+  method: GET
+  path: /api/v1/api-keys
+  allow: &id004
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: createApiKey
+  method: POST
+  path: /api/v1/api-keys
+  allow: *id004
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: revokeApiKey
+  method: DELETE
+  path: /api/v1/api-keys/{keyId}
+  allow: *id004
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listDevices
+  method: GET
+  path: /api/v1/devices
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: startDeviceLink
+  method: POST
+  path: /api/v1/devices/link/start
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: pollDeviceLink
+  method: POST
+  path: /api/v1/devices/link/poll
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: approveDeviceLink
+  method: POST
+  path: /api/v1/devices/link/approve
+  allow: &id005
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getDevice
+  method: GET
+  path: /api/v1/devices/{deviceId}
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: revokeDevice
+  method: POST
+  path: /api/v1/devices/{deviceId}/revoke
+  allow: *id002
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listBots
+  method: GET
+  path: /api/v1/bots
+  allow: *id001
+  deny: []
+  cross_tenant: n/a
+- operationId: createBot
+  method: POST
+  path: /api/v1/bots
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: importBot
+  method: POST
+  path: /api/v1/bots/import
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getBot
+  method: GET
+  path: /api/v1/bots/{botId}
+  allow: *id001
+  deny: []
+  cross_tenant: '404'
+- operationId: updateBot
+  method: PATCH
+  path: /api/v1/bots/{botId}
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: deleteBot
+  method: DELETE
+  path: /api/v1/bots/{botId}
+  allow: *id002
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: putBotInstructions
+  method: PUT
+  path: /api/v1/bots/{botId}/instructions
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: getBotGrants
+  method: GET
+  path: /api/v1/bots/{botId}/grants
+  allow: *id001
+  deny: []
+  cross_tenant: '404'
+- operationId: putBotGrants
+  method: PUT
+  path: /api/v1/bots/{botId}/grants
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: setBotPlacement
+  method: PUT
+  path: /api/v1/bots/{botId}/placement
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: exportBot
+  method: POST
+  path: /api/v1/bots/{botId}/export
+  allow: *id001
+  deny: []
+  cross_tenant: '404'
+- operationId: listConversations
+  method: GET
+  path: /api/v1/bots/{botId}/conversations
+  allow: *id001
+  deny: []
+  cross_tenant: '404'
+- operationId: createConversation
+  method: POST
+  path: /api/v1/bots/{botId}/conversations
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: getConversation
+  method: GET
+  path: /api/v1/conversations/{conversationId}
+  allow: *id001
+  deny: []
+  cross_tenant: '404'
+- operationId: listMessages
+  method: GET
+  path: /api/v1/conversations/{conversationId}/messages
+  allow: *id001
+  deny: []
+  cross_tenant: '404'
+- operationId: sendMessage
+  method: POST
+  path: /api/v1/conversations/{conversationId}/messages
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: getRun
+  method: GET
+  path: /api/v1/runs/{runId}
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: cancelRun
+  method: POST
+  path: /api/v1/runs/{runId}/cancel
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: streamRunEvents
+  method: GET
+  path: /api/v1/runs/{runId}/events
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: listApprovals
+  method: GET
+  path: /api/v1/approvals
+  allow: *id001
+  deny: []
+  cross_tenant: n/a
+- operationId: getApproval
+  method: GET
+  path: /api/v1/approvals/{approvalId}
+  allow: *id001
+  deny: []
+  cross_tenant: '404'
+- operationId: answerApproval
+  method: POST
+  path: /api/v1/approvals/{approvalId}/answer
+  allow:
+  - owner
+  - admin
+  - member
+  - approver
+  deny:
+  - viewer
+  cross_tenant: '404'
+- operationId: openEventStream
+  method: GET
+  path: /api/v1/events
+  allow: *id001
+  deny: []
+  cross_tenant: n/a
+- operationId: listChannels
+  method: GET
+  path: /api/v1/channels
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: createChannel
+  method: POST
+  path: /api/v1/channels
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getChannel
+  method: GET
+  path: /api/v1/channels/{channelId}
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: updateChannel
+  method: PATCH
+  path: /api/v1/channels/{channelId}
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: putChannelMembers
+  method: PUT
+  path: /api/v1/channels/{channelId}/members
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: sendChannelMessage
+  method: POST
+  path: /api/v1/channels/{channelId}/messages
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listRoutines
+  method: GET
+  path: /api/v1/bots/{botId}/routines
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: createRoutine
+  method: POST
+  path: /api/v1/bots/{botId}/routines
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: getRoutine
+  method: GET
+  path: /api/v1/routines/{routineId}
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: updateRoutine
+  method: PATCH
+  path: /api/v1/routines/{routineId}
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: deleteRoutine
+  method: DELETE
+  path: /api/v1/routines/{routineId}
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: runRoutineNow
+  method: POST
+  path: /api/v1/routines/{routineId}/run
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listRoutineRuns
+  method: GET
+  path: /api/v1/routines/{routineId}/runs
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: getRoutineWebhook
+  method: GET
+  path: /api/v1/routines/{routineId}/webhook
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: rotateRoutineWebhook
+  method: POST
+  path: /api/v1/routines/{routineId}/webhook:rotate
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: receiveWebhook
+  method: POST
+  path: /api/v1/hooks/{endpointId}
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: receiveInboundEmail
+  method: POST
+  path: /api/v1/inbound-email
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: listSkills
+  method: GET
+  path: /api/v1/skills
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: createSkill
+  method: POST
+  path: /api/v1/skills
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: importSkill
+  method: POST
+  path: /api/v1/skills/import
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getSkill
+  method: GET
+  path: /api/v1/skills/{skillId}
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: putSkill
+  method: PUT
+  path: /api/v1/skills/{skillId}
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: deleteSkill
+  method: DELETE
+  path: /api/v1/skills/{skillId}
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listSkillRevisions
+  method: GET
+  path: /api/v1/skills/{skillId}/revisions
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: rollbackSkill
+  method: POST
+  path: /api/v1/skills/{skillId}/rollback
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: testSkill
+  method: POST
+  path: /api/v1/skills/{skillId}/test
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: startTeachSession
+  method: POST
+  path: /api/v1/bots/{botId}/teach/sessions
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: stopTeachSession
+  method: POST
+  path: /api/v1/teach/sessions/{sessionId}/stop
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: getTeachDraft
+  method: GET
+  path: /api/v1/teach/sessions/{sessionId}/draft
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: saveTeachDraft
+  method: POST
+  path: /api/v1/teach/sessions/{sessionId}/save
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listComputers
+  method: GET
+  path: /api/v1/computers
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: createComputer
+  method: POST
+  path: /api/v1/computers
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getComputer
+  method: GET
+  path: /api/v1/computers/{computerId}
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: updateComputer
+  method: PATCH
+  path: /api/v1/computers/{computerId}
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: deleteComputer
+  method: DELETE
+  path: /api/v1/computers/{computerId}
+  allow: *id002
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: wakeComputer
+  method: POST
+  path: /api/v1/computers/{computerId}/wake
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: sleepComputer
+  method: POST
+  path: /api/v1/computers/{computerId}/sleep
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: restartComputerBrowser
+  method: POST
+  path: /api/v1/computers/{computerId}/restart-browser
+  allow: &id006
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: openComputerScreen
+  method: GET
+  path: /api/v1/computers/{computerId}/screen
+  allow: *id006
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: openComputerTerminal
+  method: GET
+  path: /api/v1/computers/{computerId}/terminal
+  allow: *id006
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listComputerFiles
+  method: GET
+  path: /api/v1/computers/{computerId}/files
+  allow: *id006
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: readComputerFile
+  method: GET
+  path: /api/v1/computers/{computerId}/files/content
+  allow: *id006
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: writeComputerFile
+  method: PUT
+  path: /api/v1/computers/{computerId}/files/content
+  allow: *id006
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listComputerProcesses
+  method: GET
+  path: /api/v1/computers/{computerId}/processes
+  allow: *id006
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: killComputerProcess
+  method: POST
+  path: /api/v1/computers/{computerId}/processes/{pid}/kill
+  allow: *id006
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listSignInRequests
+  method: GET
+  path: /api/v1/sign-in-requests
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: takeOverSignIn
+  method: POST
+  path: /api/v1/sign-in-requests/{requestId}/take-over
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: finishSignIn
+  method: POST
+  path: /api/v1/sign-in-requests/{requestId}/finish
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: cancelSignIn
+  method: POST
+  path: /api/v1/sign-in-requests/{requestId}/cancel
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listMcpServers
+  method: GET
+  path: /api/v1/mcp/servers
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: createMcpServer
+  method: POST
+  path: /api/v1/mcp/servers
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: parseMcpPaste
+  method: POST
+  path: /api/v1/mcp/parse
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getMcpServer
+  method: GET
+  path: /api/v1/mcp/servers/{serverId}
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: updateMcpServer
+  method: PATCH
+  path: /api/v1/mcp/servers/{serverId}
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: deleteMcpServer
+  method: DELETE
+  path: /api/v1/mcp/servers/{serverId}
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: testMcpServer
+  method: POST
+  path: /api/v1/mcp/servers/{serverId}/test
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listMcpTools
+  method: GET
+  path: /api/v1/mcp/servers/{serverId}/tools
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: putMcpToolPolicy
+  method: PUT
+  path: /api/v1/mcp/servers/{serverId}/tools/{tool}/policy
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: startMcpOAuth
+  method: POST
+  path: /api/v1/mcp/servers/{serverId}/oauth/start
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: mcpOAuthCallback
+  method: GET
+  path: /api/v1/mcp/oauth/callback
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: mcpGateway
+  method: POST
+  path: /api/v1/mcp/gateway
+  allow: &id008
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: listInstalledPlugins
+  method: GET
+  path: /api/v1/plugins
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: installPlugin
+  method: POST
+  path: /api/v1/plugins/install
+  allow: *id002
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getInstalledPlugin
+  method: GET
+  path: /api/v1/plugins/{name}
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: updatePlugin
+  method: POST
+  path: /api/v1/plugins/{name}/update
+  allow: *id002
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: uninstallPlugin
+  method: DELETE
+  path: /api/v1/plugins/{name}
+  allow: *id002
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: searchRegistry
+  method: GET
+  path: /api/v1/registry/plugins
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: getRegistryPlugin
+  method: GET
+  path: /api/v1/registry/plugins/{name}
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: listRegistryVersions
+  method: GET
+  path: /api/v1/registry/plugins/{name}/versions
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: publishPlugin
+  method: POST
+  path: /api/v1/registry/publish
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getMyPublisher
+  method: GET
+  path: /api/v1/registry/publishers/me
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: claimPublisher
+  method: POST
+  path: /api/v1/registry/publishers
+  allow: &id007
+  - owner
+  - admin
+  - operator
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: addPublisherKey
+  method: POST
+  path: /api/v1/registry/publishers/{publisherId}/keys
+  allow: *id007
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: revokeRegistryVersion
+  method: POST
+  path: /api/v1/registry/plugins/{name}/versions/{version}/revoke
+  allow: *id007
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listMemoryFiles
+  method: GET
+  path: /api/v1/bots/{botId}/memory
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: readMemoryFile
+  method: GET
+  path: /api/v1/bots/{botId}/memory/file
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: writeMemoryFile
+  method: PUT
+  path: /api/v1/bots/{botId}/memory/file
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: undoMemoryChange
+  method: POST
+  path: /api/v1/bots/{botId}/memory/undo
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: getSharedMemory
+  method: GET
+  path: /api/v1/memory/shared
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: putSharedMemory
+  method: PUT
+  path: /api/v1/memory/shared
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: createBlobUpload
+  method: POST
+  path: /api/v1/blobs/uploads
+  allow: *id005
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getBlob
+  method: GET
+  path: /api/v1/blobs/{sha}
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: '404'
+- operationId: listInferenceModels
+  method: GET
+  path: /api/v1/inference/models
+  allow: *id008
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: createChatCompletion
+  method: POST
+  path: /api/v1/inference/chat/completions
+  allow: *id008
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: createResponse
+  method: POST
+  path: /api/v1/inference/responses
+  allow: *id008
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: createEmbedding
+  method: POST
+  path: /api/v1/inference/embeddings
+  allow: *id008
+  deny:
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: getBalance
+  method: GET
+  path: /api/v1/billing/balance
+  allow: &id009
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: listUsage
+  method: GET
+  path: /api/v1/billing/usage
+  allow: *id009
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: createCheckout
+  method: POST
+  path: /api/v1/billing/checkout
+  allow: *id002
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: listInvoices
+  method: GET
+  path: /api/v1/billing/invoices
+  allow: *id009
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: receiveBillingWebhook
+  method: POST
+  path: /api/v1/billing/webhook
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: getEntitlements
+  method: GET
+  path: /api/v1/entitlements
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: putEntitlementOverrides
+  method: PUT
+  path: /api/v1/admin/accounts/{accountId}/entitlement-overrides
+  allow: &id012
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: listAuditEvents
+  method: GET
+  path: /api/v1/audit/events
+  allow: &id010
+  - owner
+  - admin
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: exportAuditEvents
+  method: GET
+  path: /api/v1/audit/export
+  allow: *id010
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: listPolicyRules
+  method: GET
+  path: /api/v1/policies
+  allow: *id003
+  deny:
+  - approver
+  cross_tenant: n/a
+- operationId: putPolicyRules
+  method: PUT
+  path: /api/v1/policies
+  allow: *id002
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: testPolicyRules
+  method: POST
+  path: /api/v1/policies/test
+  allow: *id002
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: registerPushToken
+  method: POST
+  path: /api/v1/push/tokens
+  allow: *id001
+  deny: []
+  cross_tenant: n/a
+- operationId: deletePushToken
+  method: DELETE
+  path: /api/v1/push/tokens/{tokenId}
+  allow: *id001
+  deny: []
+  cross_tenant: '404'
+- operationId: getFleetHealth
+  method: GET
+  path: /api/v1/healthz
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: getFleetDetail
+  method: GET
+  path: /api/v1/admin/fleet
+  allow: &id011
+  - operator
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: listPlans
+  method: GET
+  path: /api/v1/admin/plans
+  allow: *id011
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: putPlan
+  method: PUT
+  path: /api/v1/admin/plans/{planId}
+  allow: *id012
+  deny:
+  - owner
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: openTunnel
+  method: GET
+  path: /api/v1/tunnel
+  allow:
+  - anonymous
+  deny: []
+  cross_tenant: n/a
+- operationId: scimListUsers
+  method: GET
+  path: /scim/v2/Users
+  allow: &id013
+  - owner
+  deny:
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: scimCreateUser
+  method: POST
+  path: /scim/v2/Users
+  allow: *id013
+  deny:
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: scimGetUser
+  method: GET
+  path: /scim/v2/Users/{id}
+  allow: *id013
+  deny:
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: scimPatchUser
+  method: PATCH
+  path: /scim/v2/Users/{id}
+  allow: *id013
+  deny:
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: scimDeleteUser
+  method: DELETE
+  path: /scim/v2/Users/{id}
+  allow: *id013
+  deny:
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: scimListGroups
+  method: GET
+  path: /scim/v2/Groups
+  allow: *id013
+  deny:
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: scimCreateGroup
+  method: POST
+  path: /scim/v2/Groups
+  allow: *id013
+  deny:
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: n/a
+- operationId: scimPatchGroup
+  method: PATCH
+  path: /scim/v2/Groups/{id}
+  allow: *id013
+  deny:
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
+- operationId: scimDeleteGroup
+  method: DELETE
+  path: /scim/v2/Groups/{id}
+  allow: *id013
+  deny:
+  - admin
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'

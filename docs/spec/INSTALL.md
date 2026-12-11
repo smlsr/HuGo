@@ -1,0 +1,42 @@
+# INSTALL — turnkey, no hand steps
+
+## Modes
+
+| Mode | Command | What it builds |
+| --- | --- | --- |
+| Local | `make up && make seed` | Docker Compose: Postgres, Redis, fake-gcs, mailpit, Caddy ingress on `https://hugo.localtest.me`, hugo-cloud (4 roles), hugod, hugo-web, Bifrost + fake LLM, OTel collector, hugo-fakes, one Docker companion |
+| Cloud | `make cloud-up ENV=<env>` | Terraform (foundation, data, gke, edge, vertex, observability) → secrets → Vertex model enablement → Bifrost config → Helm deploy of latest release → seed (dev only) → ready |
+| Desktop | Flutter app bundle | App + `hugod` sidecar, signed, self-updating |
+| Companion | Created from the app or API | Computer image on Docker, Fly or E2B |
+
+Every target is idempotent, fails fast with an actionable message, and runs from scratch in CI (`slow-install.yml`).
+
+## The one command a person runs for GCP
+
+```bash
+install/gcp/bootstrap.sh --project <PROJECT_ID> --region us-central1 --repo <owner>/<repo>
+```
+
+It creates service account `hugo-installer`, grants the roles in `install/gcp/roles.txt`, creates the versioned Terraform state bucket `<project>-hugo-tfstate`, lets the caller impersonate the installer, and sets up Workload Identity Federation for the GitHub repo. The equivalent raw commands:
+
+```bash
+P=<PROJECT_ID>; SA=hugo-installer@$P.iam.gserviceaccount.com
+gcloud services enable --project $P serviceusage.googleapis.com cloudresourcemanager.googleapis.com iam.googleapis.com iamcredentials.googleapis.com sts.googleapis.com storage.googleapis.com
+gcloud iam service-accounts create hugo-installer --project $P --display-name "HUGO installer"
+for r in $(cat install/gcp/roles.txt); do gcloud projects add-iam-policy-binding $P --member serviceAccount:$SA --role $r --condition=None --quiet; done
+gcloud storage buckets create gs://$P-hugo-tfstate --project $P --location us-central1 --uniform-bucket-level-access
+gcloud storage buckets update gs://$P-hugo-tfstate --versioning
+gcloud iam service-accounts add-iam-policy-binding $SA --project $P --member user:$(gcloud config get-value account) --role roles/iam.serviceAccountTokenCreator
+```
+
+Then: `make cloud-init PROJECT=$P REGION=us-central1` and `make cloud-up ENV=dev`. No console steps. No service-account keys (impersonation and Workload Identity only).
+
+Installer roles: see `install/gcp/roles.txt` (service usage, project IAM, service accounts, workload identity pools, compute network/security/load balancer, GKE, Cloud SQL, Redis, Storage, Secret Manager, Artifact Registry, DNS, KMS, Certificate Manager, service networking, Vertex AI, Monitoring, Logging, Trace).
+
+## Vertex AI
+
+`make cloud-up` enables `aiplatform.googleapis.com`, grants `roles/aiplatform.user` to the Bifrost workload identity, runs `scripts/cloud/vertex_models.sh` (lists every publisher model per region, enables each where the API allows, writes `vertex-models.json`), renders Bifrost's `vertex` provider with every enabled model, and probes one request per model family (`scripts/ready.d/60-vertex.sh`). Partner models whose terms need a one-time acceptance that the API refuses are recorded as `needs_terms` with the console URL; the install continues and `make doctor` lists them.
+
+## Doctor
+
+`make doctor` checks tool versions (go 1.26.12, node, pnpm, flutter, docker, terraform, helm, gcloud, kubectl), prints `ready.json` failures with the fix command, lists `needs_terms` models and unsigned artifacts.

@@ -1,0 +1,643 @@
+{
+ "projectKey": "HUGO",
+ "defaultIssueType": "Story",
+ "defaultLabels": [
+  "pack:hugo"
+ ],
+ "source": {
+  "prdTitle": "HUGO: full product and engineering spec",
+  "prdVersion": "0.1.0",
+  "generatedAt": "2026-12-10"
+ },
+ "tickets": [
+  {
+   "tempId": "HA-LEASE",
+   "summary": "Bot leases with fencing in the cloud",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:HA",
+    "phase:svc",
+    "release:R3",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-cloud",
+     "component": "failover"
+    }
+   ],
+   "areasProposed": [
+    "HA"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "DB-DEVICES",
+    "CON-PORTS-CORE",
+    "G0-GATE"
+   ],
+   "why": "Two devices must never run the same bot; the lease and its fence are how the cloud guarantees one writer. A companion must keep a bot alive when the host is off without ever letting two devices write the same bot. It builds on DB-DEVICES, CON-PORTS-CORE, which must be merged first. It unblocks 2 ticket(s), first HA-COMPANION, G-API.",
+   "what": "Outcome: Bot leases with fencing in the cloud.\nDeliverables:\n1. `internal/cloud/lease/lease.go` \u2014 grant, renew every 15 s over the tunnel, 45 s expiry, takeover increments the fence and sends `bot.activate`; hand-back only when the companion releases or the user pins\n2. `internal/cloud/lease/lease_test.go` \u2014 fake clock: expiry, takeover, no grab on reconnect\nAlso in this PR: OTel instruments (rule 20, defined in OBSERVABILITY.md): `hugo.lease.takeovers` (counter, 1).\nBoundaries: change only files under `internal/cloud/lease/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/cloud/lease/...`.",
+   "outOfScope": [
+    "Companion as a device: headless hugod link and bot activation \u2014 owned by HA-COMPANION.",
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the host stops renewing, when 45 s pass, then the companion holds the lease with fence + 1 and receives `bot.activate`."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the host reconnects while the companion holds the lease, when it asks, then it is refused until release."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Given `make verify-otel` after one pass of the flow, when the collector file exporter is read, then hugo.lease.takeovers are present with `service.version` equal to `make version`."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/cloud/lease/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/cloud/lease/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/cloud/lease/lease.go`. 4. Create or change `internal/cloud/lease/lease_test.go`. 5. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 6. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Bot leases with fencing in the cloud",
+    "description": "Two devices must never run the same bot; the lease and its fence are how the cloud guarantees one writer.",
+    "impacts": [
+     "Always-on and failover"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "ha.ha_lease",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [
+     {
+      "name": "hugo.lease.takeovers",
+      "type": "counter",
+      "labels": [
+       "service.name",
+       "deployment.environment"
+      ]
+     }
+    ],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "DB-DEVICES",
+     "CON-PORTS-CORE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "DB-DEVICES",
+     "provides": "db/migrations/0002_devices_sync.sql",
+     "kind": "data"
+    },
+    {
+     "tempId": "CON-PORTS-CORE",
+     "provides": "pkg/ports/remote.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:HA-LEASE",
+    "internal/cloud/lease/lease.go",
+    "internal/cloud/lease/lease_test.go"
+   ],
+   "consumes": [
+    "db/migrations/0002_devices_sync.sql",
+    "pkg/ports/remote.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "2 deliverables under internal/cloud/lease/; always-on and failover work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "INFRA.md",
+     "url": "HUGO/spec/INFRA.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "HA-COMPANION",
+   "summary": "Companion as a device: headless hugod link and bot activation",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:HA",
+    "phase:svc",
+    "release:R3",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-cloud",
+     "component": "failover"
+    }
+   ],
+   "areasProposed": [
+    "HA"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "HA-LEASE",
+    "BOX-IMAGE",
+    "TUN-CLIENT",
+    "MEM-STORE",
+    "SKL-LOADER",
+    "G0-GATE"
+   ],
+   "why": "A companion stays reachable through the cloud because it runs its own bot daemon with its own tunnel; activation loads a bot from the cloud copy. A companion must keep a bot alive when the host is off without ever letting two devices write the same bot. It builds on HA-LEASE, BOX-IMAGE, TUN-CLIENT and others, which must be merged first. It unblocks 2 ticket(s), first HA-PLACEMENT, G-API.",
+   "what": "Outcome: Companion as a device: headless hugod link and bot activation.\nDeliverables:\n1. `internal/bot/companion/link.go` \u2014 first-boot link using a one-time `HUGO_COMPANION_LINK` minted at create; device kind companion\n2. `internal/bot/companion/activate.go` \u2014 on `bot.activate`, pulls config, instructions, skills, memory and recent history from the cloud, registers the bot, starts accepting runs and routines\n3. `internal/bot/companion/hostoffline.go` \u2014 host-only tools return `host_offline` with a clear message\n4. `internal/bot/companion/companion_test.go` \u2014 activation from a cloud snapshot, host-only tool behaviour\nBoundaries: change only files under `internal/bot/companion/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/bot/companion/...`.",
+   "outOfScope": [
+    "Placements, key escrow and interrupted runs \u2014 owned by HA-PLACEMENT.",
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a companion that never ran bot atlas, when it receives `bot.activate`, then within 30 s it answers a message with the same memory the host had."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a local stdio MCP server granted to the bot, when called on the companion, then the tool returns `host_offline` and the bot says so."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/bot/companion/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/bot/companion/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/bot/companion/link.go`. 4. Create or change `internal/bot/companion/activate.go`. 5. Create or change `internal/bot/companion/hostoffline.go`. 6. Create or change `internal/bot/companion/companion_test.go`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Companion as a device: headless hugod link and bot activation",
+    "description": "A companion stays reachable through the cloud because it runs its own bot daemon with its own tunnel; activation loads a bot from the cloud copy.",
+    "impacts": [
+     "Always-on and failover"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "ha.ha_companion",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "HA-LEASE",
+     "BOX-IMAGE",
+     "TUN-CLIENT",
+     "MEM-STORE",
+     "SKL-LOADER",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "HA-LEASE",
+     "provides": "internal/cloud/lease/lease.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "BOX-IMAGE",
+     "provides": "images/computer/Dockerfile",
+     "kind": "code"
+    },
+    {
+     "tempId": "TUN-CLIENT",
+     "provides": "internal/tunnel/client/client.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "MEM-STORE",
+     "provides": "internal/memory/store/store.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "SKL-LOADER",
+     "provides": "internal/skills/loader/loader.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:HA-COMPANION",
+    "internal/bot/companion/link.go",
+    "internal/bot/companion/activate.go",
+    "internal/bot/companion/hostoffline.go",
+    "internal/bot/companion/companion_test.go"
+   ],
+   "consumes": [
+    "internal/cloud/lease/lease.go",
+    "images/computer/Dockerfile",
+    "internal/tunnel/client/client.go",
+    "internal/memory/store/store.go",
+    "internal/skills/loader/loader.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "4 deliverables under internal/bot/companion/; always-on and failover work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "INFRA.md",
+     "url": "HUGO/spec/INFRA.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "HA-PLACEMENT",
+   "summary": "Placements, key escrow and interrupted runs",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:HA",
+    "phase:svc",
+    "release:R3",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-cloud",
+     "component": "failover"
+    }
+   ],
+   "areasProposed": [
+    "HA"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "HA-COMPANION",
+    "SYNC-INGEST",
+    "G0-GATE"
+   ],
+   "why": "Each bot says where it runs; failover must handle keys the companion lacks and runs cut off mid-step. A companion must keep a bot alive when the host is off without ever letting two devices write the same bot. It builds on HA-COMPANION, SYNC-INGEST, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Placements, key escrow and interrupted runs.\nDeliverables:\n1. `internal/cloud/placement/placement.go` \u2014 placements host, companion, host_with_failover; `setBotPlacement` applier and validation against the account's companions\n2. `internal/cloud/placement/escrow.go` \u2014 opt-in provider key escrow encrypted to the companion device public key\n3. `internal/cloud/placement/interrupted.go` \u2014 runs under a stale fence become `interrupted`; routines marked `retry: safe` rerun, others raise a rerun card\n4. `internal/cloud/placement/placement_test.go` \u2014 each placement, escrow round-trip, interrupted handling\nBoundaries: change only files under `internal/cloud/placement/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/cloud/placement/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given placement host_with_failover and the host dies mid-run, when the lease moves, then the run is `interrupted` and a rerun card is posted."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a bot on own-key Anthropic without escrow, when it fails over, then it reports `no_key_on_companion` instead of silently switching model."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/cloud/placement/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/cloud/placement/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/cloud/placement/placement.go`. 4. Create or change `internal/cloud/placement/escrow.go`. 5. Create or change `internal/cloud/placement/interrupted.go`. 6. Create or change `internal/cloud/placement/placement_test.go`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Placements, key escrow and interrupted runs",
+    "description": "Each bot says where it runs; failover must handle keys the companion lacks and runs cut off mid-step.",
+    "impacts": [
+     "Always-on and failover"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "ha.ha_placement",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "HA-COMPANION",
+     "SYNC-INGEST",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "HA-COMPANION",
+     "provides": "internal/bot/companion/link.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "SYNC-INGEST",
+     "provides": "internal/sync/ingest/ingest.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:HA-PLACEMENT",
+    "internal/cloud/placement/placement.go",
+    "internal/cloud/placement/escrow.go",
+    "internal/cloud/placement/interrupted.go",
+    "internal/cloud/placement/placement_test.go"
+   ],
+   "consumes": [
+    "internal/bot/companion/link.go",
+    "internal/sync/ingest/ingest.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "4 deliverables under internal/cloud/placement/; always-on and failover work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "INFRA.md",
+     "url": "HUGO/spec/INFRA.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  }
+ ]
+}

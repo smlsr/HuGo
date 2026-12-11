@@ -1,0 +1,1439 @@
+{
+ "projectKey": "HUGO",
+ "defaultIssueType": "Story",
+ "defaultLabels": [
+  "pack:hugo"
+ ],
+ "source": {
+  "prdTitle": "HUGO: full product and engineering spec",
+  "prdVersion": "0.1.0",
+  "generatedAt": "2026-12-10"
+ },
+ "tickets": [
+  {
+   "tempId": "PKG-MACOS",
+   "summary": "Desktop packaging and signing: macOS",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:PKG",
+    "phase:svc",
+    "release:R4",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "full_stack",
+   "systems": [
+    {
+     "system": "hugo_app",
+     "component": "packaging"
+    }
+   ],
+   "areasProposed": [
+    "PKG"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "UIF-SIDECAR",
+    "UIF-FL-SHELL",
+    "G0-GATE"
+   ],
+   "why": "A signed, self-updating macOS build is part of the product; an unsigned installer is a launch blocker. Signed, self-updating builds are part of the product; an unsigned installer is a launch blocker. It builds on UIF-SIDECAR, UIF-FL-SHELL, which must be merged first. It unblocks 2 ticket(s), first G-API, PKG-UPDATE.",
+   "what": "Outcome: Desktop packaging and signing: macOS.\nDeliverables:\n1. `apps/hugo_app/packaging/macos/build.sh` \u2014 universal app bundle with the hugod sidecar, hardened runtime, Developer ID signing, notarization and stapling, Sparkle feed\n2. `.github/workflows/slow-pkg-macos.yml` \u2014 runs only on label `build:clients`, dispatch, or the 3-hour full build; uploads artifacts named with the 5-part version\n3. `apps/hugo_app/packaging/macos/verify.sh` \u2014 installs the artifact in a clean VM image, starts the app, checks `ui-version` and the sidecar health\nBoundaries: change only files under `apps/hugo_app/packaging/macos/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `bash apps/hugo_app/packaging/macos/verify.sh --dry-run`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Staged auto-update with app and daemon in step \u2014 owned by PKG-UPDATE.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a stamped build, when the macOS package is installed on a clean machine, then the app starts, the sidecar is healthy and `ui-version` equals the build version."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the notarization ticket is rejected, when the pipeline ends, then it fails and publishes nothing."
+    },
+    {
+     "id": "AC-3",
+     "kind": "happy",
+     "text": "Verify: `apps/hugo_app/packaging/macos/verify.sh` on the build artifact reports the app version and sidecar UP."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `bash apps/hugo_app/packaging/macos/verify.sh --dry-run` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "apps/hugo_app/packaging/macos/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [
+     "code signing identity"
+    ],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `apps/hugo_app/packaging/macos/build.sh`. 4. Create or change `.github/workflows/slow-pkg-macos.yml`. 5. Create or change `apps/hugo_app/packaging/macos/verify.sh`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Desktop packaging and signing: macOS",
+    "description": "A signed, self-updating macOS build is part of the product; an unsigned installer is a launch blocker.",
+    "impacts": [
+     "Packaging and mobile"
+    ],
+    "audience": "customer",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "pkg.pkg_macos",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "UIF-SIDECAR",
+     "UIF-FL-SHELL",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "UIF-SIDECAR",
+     "provides": "apps/hugo_app/lib/platform/sidecar/supervisor.dart",
+     "kind": "code"
+    },
+    {
+     "tempId": "UIF-FL-SHELL",
+     "provides": "apps/hugo_app/lib/app/router.dart",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:PKG-MACOS",
+    "apps/hugo_app/packaging/macos/build.sh",
+    ".github/workflows/slow-pkg-macos.yml",
+    "apps/hugo_app/packaging/macos/verify.sh"
+   ],
+   "consumes": [
+    "apps/hugo_app/lib/platform/sidecar/supervisor.dart",
+    "apps/hugo_app/lib/app/router.dart",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "3 deliverables under apps/hugo_app/packaging/macos/; packaging and mobile work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "FRONTEND.md",
+     "url": "HUGO/spec/FRONTEND.md"
+    },
+    {
+     "title": "INSTALL.md",
+     "url": "HUGO/spec/INSTALL.md"
+    },
+    {
+     "title": "CICD.md",
+     "url": "HUGO/spec/CICD.md"
+    }
+   ]
+  },
+  {
+   "tempId": "PKG-WINDOWS",
+   "summary": "Desktop packaging and signing: Windows",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:PKG",
+    "phase:svc",
+    "release:R4",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "full_stack",
+   "systems": [
+    {
+     "system": "hugo_app",
+     "component": "packaging"
+    }
+   ],
+   "areasProposed": [
+    "PKG"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "UIF-SIDECAR",
+    "UIF-FL-SHELL",
+    "G0-GATE"
+   ],
+   "why": "A signed, self-updating Windows build is part of the product; an unsigned installer is a launch blocker. Signed, self-updating builds are part of the product; an unsigned installer is a launch blocker. It builds on UIF-SIDECAR, UIF-FL-SHELL, which must be merged first. It unblocks 2 ticket(s), first G-API, PKG-UPDATE.",
+   "what": "Outcome: Desktop packaging and signing: Windows.\nDeliverables:\n1. `apps/hugo_app/packaging/windows/build.sh` \u2014 MSIX and exe installer with the sidecar, Authenticode signing, WinSparkle feed, named-pipe ACLs\n2. `.github/workflows/slow-pkg-windows.yml` \u2014 runs only on label `build:clients`, dispatch, or the 3-hour full build; uploads artifacts named with the 5-part version\n3. `apps/hugo_app/packaging/windows/verify.sh` \u2014 installs the artifact in a clean VM image, starts the app, checks `ui-version` and the sidecar health\nBoundaries: change only files under `apps/hugo_app/packaging/windows/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `bash apps/hugo_app/packaging/windows/verify.sh --dry-run`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Staged auto-update with app and daemon in step \u2014 owned by PKG-UPDATE.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a stamped build, when the Windows package is installed on a clean machine, then the app starts, the sidecar is healthy and `ui-version` equals the build version."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given an unsigned binary in the bundle, when the pipeline verifies signatures, then it fails naming the file."
+    },
+    {
+     "id": "AC-3",
+     "kind": "happy",
+     "text": "Verify: `apps/hugo_app/packaging/windows/verify.sh` on the build artifact reports the app version and sidecar UP."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `bash apps/hugo_app/packaging/windows/verify.sh --dry-run` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "apps/hugo_app/packaging/windows/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [
+     "code signing identity"
+    ],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `apps/hugo_app/packaging/windows/build.sh`. 4. Create or change `.github/workflows/slow-pkg-windows.yml`. 5. Create or change `apps/hugo_app/packaging/windows/verify.sh`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Desktop packaging and signing: Windows",
+    "description": "A signed, self-updating Windows build is part of the product; an unsigned installer is a launch blocker.",
+    "impacts": [
+     "Packaging and mobile"
+    ],
+    "audience": "customer",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "pkg.pkg_windows",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "UIF-SIDECAR",
+     "UIF-FL-SHELL",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "UIF-SIDECAR",
+     "provides": "apps/hugo_app/lib/platform/sidecar/supervisor.dart",
+     "kind": "code"
+    },
+    {
+     "tempId": "UIF-FL-SHELL",
+     "provides": "apps/hugo_app/lib/app/router.dart",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:PKG-WINDOWS",
+    "apps/hugo_app/packaging/windows/build.sh",
+    ".github/workflows/slow-pkg-windows.yml",
+    "apps/hugo_app/packaging/windows/verify.sh"
+   ],
+   "consumes": [
+    "apps/hugo_app/lib/platform/sidecar/supervisor.dart",
+    "apps/hugo_app/lib/app/router.dart",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "3 deliverables under apps/hugo_app/packaging/windows/; packaging and mobile work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "FRONTEND.md",
+     "url": "HUGO/spec/FRONTEND.md"
+    },
+    {
+     "title": "INSTALL.md",
+     "url": "HUGO/spec/INSTALL.md"
+    },
+    {
+     "title": "CICD.md",
+     "url": "HUGO/spec/CICD.md"
+    }
+   ]
+  },
+  {
+   "tempId": "PKG-LINUX",
+   "summary": "Desktop packaging and signing: Linux",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:PKG",
+    "phase:svc",
+    "release:R4",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "full_stack",
+   "systems": [
+    {
+     "system": "hugo_app",
+     "component": "packaging"
+    }
+   ],
+   "areasProposed": [
+    "PKG"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "UIF-SIDECAR",
+    "UIF-FL-SHELL",
+    "G0-GATE"
+   ],
+   "why": "A signed, self-updating Linux build is part of the product; an unsigned installer is a launch blocker. Signed, self-updating builds are part of the product; an unsigned installer is a launch blocker. It builds on UIF-SIDECAR, UIF-FL-SHELL, which must be merged first. It unblocks 2 ticket(s), first G-API, PKG-UPDATE.",
+   "what": "Outcome: Desktop packaging and signing: Linux.\nDeliverables:\n1. `apps/hugo_app/packaging/linux/build.sh` \u2014 AppImage and deb with the sidecar, apt repository metadata signed with GPG, systemd user unit\n2. `.github/workflows/slow-pkg-linux.yml` \u2014 runs only on label `build:clients`, dispatch, or the 3-hour full build; uploads artifacts named with the 5-part version\n3. `apps/hugo_app/packaging/linux/verify.sh` \u2014 installs the artifact in a clean VM image, starts the app, checks `ui-version` and the sidecar health\nBoundaries: change only files under `apps/hugo_app/packaging/linux/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `bash apps/hugo_app/packaging/linux/verify.sh --dry-run`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Staged auto-update with app and daemon in step \u2014 owned by PKG-UPDATE.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a stamped build, when the Linux package is installed on a clean machine, then the app starts, the sidecar is healthy and `ui-version` equals the build version."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a Wayland session without screen-capture portal, when host computer use is enabled, then the app explains the limit instead of failing silently."
+    },
+    {
+     "id": "AC-3",
+     "kind": "happy",
+     "text": "Verify: `apps/hugo_app/packaging/linux/verify.sh` on the build artifact reports the app version and sidecar UP."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `bash apps/hugo_app/packaging/linux/verify.sh --dry-run` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "apps/hugo_app/packaging/linux/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [
+     "code signing identity"
+    ],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `apps/hugo_app/packaging/linux/build.sh`. 4. Create or change `.github/workflows/slow-pkg-linux.yml`. 5. Create or change `apps/hugo_app/packaging/linux/verify.sh`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Desktop packaging and signing: Linux",
+    "description": "A signed, self-updating Linux build is part of the product; an unsigned installer is a launch blocker.",
+    "impacts": [
+     "Packaging and mobile"
+    ],
+    "audience": "customer",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "pkg.pkg_linux",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "UIF-SIDECAR",
+     "UIF-FL-SHELL",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "UIF-SIDECAR",
+     "provides": "apps/hugo_app/lib/platform/sidecar/supervisor.dart",
+     "kind": "code"
+    },
+    {
+     "tempId": "UIF-FL-SHELL",
+     "provides": "apps/hugo_app/lib/app/router.dart",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:PKG-LINUX",
+    "apps/hugo_app/packaging/linux/build.sh",
+    ".github/workflows/slow-pkg-linux.yml",
+    "apps/hugo_app/packaging/linux/verify.sh"
+   ],
+   "consumes": [
+    "apps/hugo_app/lib/platform/sidecar/supervisor.dart",
+    "apps/hugo_app/lib/app/router.dart",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "3 deliverables under apps/hugo_app/packaging/linux/; packaging and mobile work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "FRONTEND.md",
+     "url": "HUGO/spec/FRONTEND.md"
+    },
+    {
+     "title": "INSTALL.md",
+     "url": "HUGO/spec/INSTALL.md"
+    },
+    {
+     "title": "CICD.md",
+     "url": "HUGO/spec/CICD.md"
+    }
+   ]
+  },
+  {
+   "tempId": "PKG-UPDATE",
+   "summary": "Staged auto-update with app and daemon in step",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:PKG",
+    "phase:svc",
+    "release:R4",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "full_stack",
+   "systems": [
+    {
+     "system": "hugo_app",
+     "component": "packaging"
+    }
+   ],
+   "areasProposed": [
+    "PKG"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "PKG-MACOS",
+    "PKG-WINDOWS",
+    "PKG-LINUX",
+    "G0-GATE"
+   ],
+   "why": "Updates must move app and daemon together and be haltable; a bad update otherwise reaches every desktop at once. Signed, self-updating builds are part of the product; an unsigned installer is a launch blocker. It builds on PKG-MACOS, PKG-WINDOWS, PKG-LINUX, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Staged auto-update with app and daemon in step.\nDeliverables:\n1. `apps/hugo_app/lib/platform/update/updater.dart` \u2014 checks the feed for the device's rollout cohort (5, 25, 100 percent by device id), downloads, verifies signature, swaps app and sidecar together\n2. `scripts/release/feed.sh` \u2014 publishes update feeds per OS from a release.json with rollout percentage and a halt switch\n3. `apps/hugo_app/test/platform/update_test.dart` \u2014 cohort math, halted feed, signature failure\nBoundaries: change only files under `apps/hugo_app/lib/platform/update/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `cd apps/hugo_app && flutter test test/platform/update_test.dart`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given rollout at 5 percent, when 1,000 device ids are evaluated, then about 50 are offered the update."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the feed is halted, when a device checks, then no update is offered."
+    },
+    {
+     "id": "AC-3",
+     "kind": "happy",
+     "text": "Verify: publish a feed at 100 percent to the dev channel and observe a dev desktop update itself and report the new `ui-version`."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `cd apps/hugo_app && flutter test test/platform/update_test.dart` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "apps/hugo_app/lib/platform/update/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `apps/hugo_app/lib/platform/update/updater.dart`. 4. Create or change `scripts/release/feed.sh`. 5. Create or change `apps/hugo_app/test/platform/update_test.dart`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Staged auto-update with app and daemon in step",
+    "description": "Updates must move app and daemon together and be haltable; a bad update otherwise reaches every desktop at once.",
+    "impacts": [
+     "Packaging and mobile"
+    ],
+    "audience": "customer",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "pkg.pkg_update",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "PKG-MACOS",
+     "PKG-WINDOWS",
+     "PKG-LINUX",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "PKG-MACOS",
+     "provides": "apps/hugo_app/packaging/macos/build.sh",
+     "kind": "code"
+    },
+    {
+     "tempId": "PKG-WINDOWS",
+     "provides": "apps/hugo_app/packaging/windows/build.sh",
+     "kind": "code"
+    },
+    {
+     "tempId": "PKG-LINUX",
+     "provides": "apps/hugo_app/packaging/linux/build.sh",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:PKG-UPDATE",
+    "apps/hugo_app/lib/platform/update/updater.dart",
+    "scripts/release/feed.sh",
+    "apps/hugo_app/test/platform/update_test.dart"
+   ],
+   "consumes": [
+    "apps/hugo_app/packaging/macos/build.sh",
+    "apps/hugo_app/packaging/windows/build.sh",
+    "apps/hugo_app/packaging/linux/build.sh",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "3 deliverables under apps/hugo_app/lib/platform/update/; packaging and mobile work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "FRONTEND.md",
+     "url": "HUGO/spec/FRONTEND.md"
+    },
+    {
+     "title": "INSTALL.md",
+     "url": "HUGO/spec/INSTALL.md"
+    },
+    {
+     "title": "CICD.md",
+     "url": "HUGO/spec/CICD.md"
+    }
+   ]
+  },
+  {
+   "tempId": "PKG-NATIVE",
+   "summary": "Desktop native integrations: tray, hotkey, notifications, deep links",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:PKG",
+    "phase:ui",
+    "release:R4",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "full_stack",
+   "systems": [
+    {
+     "system": "hugo_app",
+     "component": "packaging"
+    }
+   ],
+   "areasProposed": [
+    "PKG"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "UIF-FL-SHELL",
+    "UIF-FL-CHAT",
+    "G-API"
+   ],
+   "why": "A desktop app that cannot be summoned, notify with actions or open from a link feels like a web page. Signed, self-updating builds are part of the product; an unsigned installer is a launch blocker. It builds on UIF-FL-SHELL, UIF-FL-CHAT, which must be merged first. It unblocks 1 ticket(s), first G-VERIFY.",
+   "what": "Outcome: Desktop native integrations: tray, hotkey, notifications, deep links.\nDeliverables:\n1. `apps/hugo_app/lib/platform/native/tray.dart` \u2014 tray and menu bar with bot status and quick actions\n2. `apps/hugo_app/lib/platform/native/hotkey.dart` \u2014 global hotkey to summon a bot\n3. `apps/hugo_app/lib/platform/native/notifications.dart` \u2014 notifications with Allow and Deny actions answering approvals\n4. `apps/hugo_app/lib/platform/native/links.dart` \u2014 `hugo://` deep links and file drag and drop into a chat\n5. `apps/hugo_app/test/platform/native_test.dart` \u2014 channel mocks for each\nBoundaries: change only files under `apps/hugo_app/lib/platform/native/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `cd apps/hugo_app && flutter test test/platform/native_test.dart`.",
+   "outOfScope": [
+    "Gate G-VERIFY: functional delivery green on local and cloud \u2014 owned by G-VERIFY.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given an approval notification, when Allow is pressed, then `answerApproval` is called with allow_once."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a `hugo://` link to a bot in another account, when opened, then the app shows not found."
+    },
+    {
+     "id": "AC-3",
+     "kind": "happy",
+     "text": "Verify: on a desktop build, trigger the seeded send approval and answer it from the notification; the run continues."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `cd apps/hugo_app && flutter test test/platform/native_test.dart` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "apps/hugo_app/lib/platform/native/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "UI actions disable while pending and send Idempotency-Key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `apps/hugo_app/lib/platform/native/tray.dart`. 4. Create or change `apps/hugo_app/lib/platform/native/hotkey.dart`. 5. Create or change `apps/hugo_app/lib/platform/native/notifications.dart`. 6. Create or change `apps/hugo_app/lib/platform/native/links.dart`. 7. Create or change `apps/hugo_app/test/platform/native_test.dart`. 8. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 9. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Desktop native integrations: tray, hotkey, notifications, deep links",
+    "description": "A desktop app that cannot be summoned, notify with actions or open from a link feels like a web page.",
+    "impacts": [
+     "Packaging and mobile"
+    ],
+    "audience": "customer",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "pkg.pkg_native",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "UIF-FL-SHELL",
+     "UIF-FL-CHAT",
+     "G-API"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "UIF-FL-SHELL",
+     "provides": "apps/hugo_app/lib/app/router.dart",
+     "kind": "code"
+    },
+    {
+     "tempId": "UIF-FL-CHAT",
+     "provides": "packages/hugo_chat/lib/src/message_list.dart",
+     "kind": "code"
+    },
+    {
+     "tempId": "G-API",
+     "provides": "gate:api",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:PKG-NATIVE",
+    "apps/hugo_app/lib/platform/native/tray.dart",
+    "apps/hugo_app/lib/platform/native/hotkey.dart",
+    "apps/hugo_app/lib/platform/native/notifications.dart",
+    "apps/hugo_app/lib/platform/native/links.dart",
+    "apps/hugo_app/test/platform/native_test.dart"
+   ],
+   "consumes": [
+    "apps/hugo_app/lib/app/router.dart",
+    "packages/hugo_chat/lib/src/message_list.dart",
+    "gate:api"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "5 deliverables under apps/hugo_app/lib/platform/native/; packaging and mobile work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "FRONTEND.md",
+     "url": "HUGO/spec/FRONTEND.md"
+    },
+    {
+     "title": "INSTALL.md",
+     "url": "HUGO/spec/INSTALL.md"
+    },
+    {
+     "title": "CICD.md",
+     "url": "HUGO/spec/CICD.md"
+    }
+   ]
+  },
+  {
+   "tempId": "MOB-PUSH",
+   "summary": "Mobile push for approvals, questions and finished runs",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:PKG",
+    "phase:ui",
+    "release:R4",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "full_stack",
+   "systems": [
+    {
+     "system": "hugo_app",
+     "component": "packaging"
+    }
+   ],
+   "areasProposed": [
+    "PKG"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "UIF-FL-SHELL",
+    "CON-PORTS-MISC",
+    "G-API"
+   ],
+   "why": "Approvals from unattended runs wait on a person; push with action buttons is how they get answered from a phone. Signed, self-updating builds are part of the product; an unsigned installer is a launch blocker. It builds on UIF-FL-SHELL, CON-PORTS-MISC, which must be merged first. It unblocks 1 ticket(s), first G-VERIFY.",
+   "what": "Outcome: Mobile push for approvals, questions and finished runs.\nDeliverables:\n1. `apps/hugo_app/lib/platform/push/push.dart` \u2014 APNs and FCM registration through `registerPushToken`, actionable approval notifications\n2. `internal/cloud/push/push.go` \u2014 `ports.Push` implementations for APNs, FCM and web push and the fan-out on approval, question and run-finished events\n3. `internal/cloud/push/push_test.go` \u2014 recording fake: one push per device per event, none for the answering device\nBoundaries: change only files under `apps/hugo_app/lib/platform/push/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/cloud/push/...`.",
+   "outOfScope": [
+    "Gate G-VERIFY: functional delivery green on local and cloud \u2014 owned by G-VERIFY.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given an approval is requested, when the event is published, then each registered device of entitled users receives one push."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the token is rejected as unregistered, when sent, then the token row is deleted."
+    },
+    {
+     "id": "AC-3",
+     "kind": "happy",
+     "text": "Verify: on the seeded stack trigger an approval and read the recording fake at `/fake/sink/push`; one message per registered token."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/cloud/push/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "apps/hugo_app/lib/platform/push/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "UI actions disable while pending and send Idempotency-Key.",
+    "configKeys": [],
+    "vendors": [
+     "APNs",
+     "FCM"
+    ],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `apps/hugo_app/lib/platform/push/push.dart`. 4. Create or change `internal/cloud/push/push.go`. 5. Create or change `internal/cloud/push/push_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Mobile push for approvals, questions and finished runs",
+    "description": "Approvals from unattended runs wait on a person; push with action buttons is how they get answered from a phone.",
+    "impacts": [
+     "Packaging and mobile"
+    ],
+    "audience": "customer",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "pkg.mob_push",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "UIF-FL-SHELL",
+     "CON-PORTS-MISC",
+     "G-API"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "UIF-FL-SHELL",
+     "provides": "apps/hugo_app/lib/app/router.dart",
+     "kind": "code"
+    },
+    {
+     "tempId": "CON-PORTS-MISC",
+     "provides": "pkg/ports/push.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "G-API",
+     "provides": "gate:api",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:MOB-PUSH",
+    "apps/hugo_app/lib/platform/push/push.dart",
+    "internal/cloud/push/push.go",
+    "internal/cloud/push/push_test.go"
+   ],
+   "consumes": [
+    "apps/hugo_app/lib/app/router.dart",
+    "pkg/ports/push.go",
+    "gate:api"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "3 deliverables under apps/hugo_app/lib/platform/push/; packaging and mobile work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "FRONTEND.md",
+     "url": "HUGO/spec/FRONTEND.md"
+    },
+    {
+     "title": "INSTALL.md",
+     "url": "HUGO/spec/INSTALL.md"
+    },
+    {
+     "title": "CICD.md",
+     "url": "HUGO/spec/CICD.md"
+    }
+   ]
+  },
+  {
+   "tempId": "MOB-NATIVE",
+   "summary": "Mobile extras: share sheet, widgets, Live Activities, store builds",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:PKG",
+    "phase:ui",
+    "release:R4",
+    "size:XL",
+    "pack:hugo"
+   ],
+   "layer": "full_stack",
+   "systems": [
+    {
+     "system": "hugo_app",
+     "component": "packaging"
+    }
+   ],
+   "areasProposed": [
+    "PKG"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "UIF-FL-SHELL",
+    "G-API"
+   ],
+   "why": "Phones are where approvals and quick asks happen; share, widgets and store-ready builds make the app part of the device. Signed, self-updating builds are part of the product; an unsigned installer is a launch blocker. It builds on UIF-FL-SHELL, which must be merged first. It unblocks 1 ticket(s), first G-VERIFY.",
+   "what": "Outcome: Mobile extras: share sheet, widgets, Live Activities, store builds.\nDeliverables:\n1. `apps/hugo_app/ios/Extras/ShareExtension/` \u2014 share a link, text, photo or file to a chosen bot (and the Android intent filter equivalent under `android/`)\n2. `apps/hugo_app/ios/Extras/Widgets/` \u2014 home-screen widget with open approvals and a Live Activity for a running task\n3. `apps/hugo_app/fastlane/Fastfile` \u2014 lanes building signed iOS and Android store bundles stamped with the 5-part version\n4. `apps/hugo_app/integration_test/share_test.dart` \u2014 share flow on the simulator\nBoundaries: change only files under `apps/hugo_app/ios/Extras/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `cd apps/hugo_app && flutter test integration_test/share_test.dart`.",
+   "outOfScope": [
+    "Gate G-VERIFY: functional delivery green on local and cloud \u2014 owned by G-VERIFY.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a URL shared from another app, when bot atlas is chosen, then a message with the link is sent."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given no signed-in account, when the share sheet opens, then it asks the person to sign in first."
+    },
+    {
+     "id": "AC-3",
+     "kind": "happy",
+     "text": "Verify: build the simulator app with fastlane, share a URL to atlas, and see the message in the seeded conversation."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `cd apps/hugo_app && flutter test integration_test/share_test.dart` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "apps/hugo_app/ios/Extras/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "UI actions disable while pending and send Idempotency-Key.",
+    "configKeys": [],
+    "vendors": [
+     "App Store Connect",
+     "Google Play"
+    ],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `apps/hugo_app/ios/Extras/ShareExtension/`. 4. Create or change `apps/hugo_app/ios/Extras/Widgets/`. 5. Create or change `apps/hugo_app/fastlane/Fastfile`. 6. Create or change `apps/hugo_app/integration_test/share_test.dart`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Mobile extras: share sheet, widgets, Live Activities, store builds",
+    "description": "Phones are where approvals and quick asks happen; share, widgets and store-ready builds make the app part of the device.",
+    "impacts": [
+     "Packaging and mobile"
+    ],
+    "audience": "customer",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "pkg.mob_native",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "UIF-FL-SHELL",
+     "G-API"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "UIF-FL-SHELL",
+     "provides": "apps/hugo_app/lib/app/router.dart",
+     "kind": "code"
+    },
+    {
+     "tempId": "G-API",
+     "provides": "gate:api",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:MOB-NATIVE",
+    "apps/hugo_app/ios/Extras/ShareExtension/",
+    "apps/hugo_app/ios/Extras/Widgets/",
+    "apps/hugo_app/fastlane/Fastfile",
+    "apps/hugo_app/integration_test/share_test.dart"
+   ],
+   "consumes": [
+    "apps/hugo_app/lib/app/router.dart",
+    "gate:api"
+   ],
+   "estimate": {
+    "personHours": 14,
+    "size": "XL",
+    "complexity": 4,
+    "basis": "4 deliverables under apps/hugo_app/ios/Extras/; packaging and mobile work with tests and a Verify step",
+    "agentHours": 16
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "FRONTEND.md",
+     "url": "HUGO/spec/FRONTEND.md"
+    },
+    {
+     "title": "INSTALL.md",
+     "url": "HUGO/spec/INSTALL.md"
+    },
+    {
+     "title": "CICD.md",
+     "url": "HUGO/spec/CICD.md"
+    }
+   ]
+  }
+ ]
+}

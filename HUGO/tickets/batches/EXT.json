@@ -1,0 +1,848 @@
+{
+ "projectKey": "HUGO",
+ "defaultIssueType": "Story",
+ "defaultLabels": [
+  "pack:hugo"
+ ],
+ "source": {
+  "prdTitle": "HUGO: full product and engineering spec",
+  "prdVersion": "0.1.0",
+  "generatedAt": "2026-12-10"
+ },
+ "tickets": [
+  {
+   "tempId": "EXT-SHELL",
+   "summary": "Extension shell: WXT, pairing, native messaging and cloud fallback",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:EXT",
+    "phase:svc",
+    "release:R4",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "full_stack",
+   "systems": [
+    {
+     "system": "extension",
+     "component": "extension"
+    }
+   ],
+   "areasProposed": [
+    "EXT"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "RUN-LOCALAPI",
+    "AUTH-DEVICE-CRED",
+    "INF-WEB-WORKSPACE",
+    "G0-GATE"
+   ],
+   "why": "The extension must reach the person's bots without opening a port; native messaging to hugod is the primary path, the cloud the fallback. The extension brings a bot into the person's own browser under per-site consent. It builds on RUN-LOCALAPI, AUTH-DEVICE-CRED, INF-WEB-WORKSPACE, which must be merged first. It unblocks 4 ticket(s), first G-API, EXT-SEND, EXT-TAB, EXT-EXTRAS.",
+   "what": "Outcome: Extension shell: WXT, pairing, native messaging and cloud fallback.\nDeliverables:\n1. `apps/extension/wxt.config.ts` \u2014 Manifest V3 with permissions activeTab, sidePanel, contextMenus, scripting, nativeMessaging, identity, storage; optional host permissions, cookies, debugger; version from buildinfo\n2. `apps/extension/src/core/connection.ts` \u2014 native messaging client with cloud fallback using a paired device token\n3. `cmd/hugod/nativehost.go` \u2014 native messaging host manifest install and stdio bridge to the local API\n4. `apps/extension/src/core/pair.ts` \u2014 pairing by one-time code through `/link`\n5. `apps/extension/src/core/__tests__/` \u2014 connection selection and pairing\nBoundaries: change only files under `apps/extension/src/core/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `pnpm --filter extension test`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Send to HUGO and the side panel chat \u2014 owned by EXT-SEND.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given hugod on the same machine, when the extension starts, then it connects by native messaging and lists the seeded bots."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given no hugod and no pairing, when the popup opens, then it shows the pairing code flow and no bot data."
+    },
+    {
+     "id": "AC-3",
+     "kind": "happy",
+     "text": "Verify: load the built extension in Chromium on the seeded stack; the popup lists atlas, scout, ledger, relay."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `pnpm --filter extension test` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "apps/extension/src/core/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `apps/extension/wxt.config.ts`. 4. Create or change `apps/extension/src/core/connection.ts`. 5. Create or change `cmd/hugod/nativehost.go`. 6. Create or change `apps/extension/src/core/pair.ts`. 7. Create or change `apps/extension/src/core/__tests__/`. 8. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 9. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Extension shell: WXT, pairing, native messaging and cloud fallback",
+    "description": "The extension must reach the person's bots without opening a port; native messaging to hugod is the primary path, the cloud the fallback.",
+    "impacts": [
+     "Browser extension"
+    ],
+    "audience": "customer",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "ext.ext_shell",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "RUN-LOCALAPI",
+     "AUTH-DEVICE-CRED",
+     "INF-WEB-WORKSPACE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "RUN-LOCALAPI",
+     "provides": "internal/bot/api/bots.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "AUTH-DEVICE-CRED",
+     "provides": "internal/auth/devices/link.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "INF-WEB-WORKSPACE",
+     "provides": "apps/web/vite.config.ts",
+     "kind": "infra"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:EXT-SHELL",
+    "apps/extension/wxt.config.ts",
+    "apps/extension/src/core/connection.ts",
+    "cmd/hugod/nativehost.go",
+    "apps/extension/src/core/pair.ts",
+    "apps/extension/src/core/__tests__/"
+   ],
+   "consumes": [
+    "internal/bot/api/bots.go",
+    "internal/auth/devices/link.go",
+    "apps/web/vite.config.ts",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "5 deliverables under apps/extension/src/core/; browser extension work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "FRONTEND.md",
+     "url": "HUGO/spec/FRONTEND.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "EXT-SEND",
+   "summary": "Send to HUGO and the side panel chat",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:EXT",
+    "phase:ui",
+    "release:R4",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "full_stack",
+   "systems": [
+    {
+     "system": "extension",
+     "component": "extension"
+    }
+   ],
+   "areasProposed": [
+    "EXT"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "EXT-SHELL",
+    "UIF-WEB-UI",
+    "G-API"
+   ],
+   "why": "The everyday use is sending a page or a selection to a bot and chatting beside the page. The extension brings a bot into the person's own browser under per-site consent. It builds on EXT-SHELL, UIF-WEB-UI, which must be merged first. It unblocks 1 ticket(s), first G-VERIFY.",
+   "what": "Outcome: Send to HUGO and the side panel chat.\nDeliverables:\n1. `apps/extension/src/send/menus.ts` \u2014 toolbar and context menu actions sending page, selection, link, image or screenshot to a chosen bot\n2. `apps/extension/src/send/sidepanel.tsx` \u2014 side panel chat reusing the web chat components with a `use this page` attach\n3. `apps/extension/src/send/__tests__/` \u2014 each send kind and the attach\nBoundaries: change only files under `apps/extension/src/send/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `pnpm --filter extension test`.",
+   "outOfScope": [
+    "Gate G-VERIFY: functional delivery green on local and cloud \u2014 owned by G-VERIFY.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a selection on a page, when `Send to atlas` is chosen, then a message with the selection and source URL is created."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a page on the blocklist, when `use this page` is pressed, then the attach is refused with the reason."
+    },
+    {
+     "id": "AC-3",
+     "kind": "happy",
+     "text": "Verify: in Chromium on the seeded stack select text on a fixture site, choose Send to atlas, and see the message in the conversation."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `pnpm --filter extension test` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "apps/extension/src/send/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "UI actions disable while pending and send Idempotency-Key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `apps/extension/src/send/menus.ts`. 4. Create or change `apps/extension/src/send/sidepanel.tsx`. 5. Create or change `apps/extension/src/send/__tests__/`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Send to HUGO and the side panel chat",
+    "description": "The everyday use is sending a page or a selection to a bot and chatting beside the page.",
+    "impacts": [
+     "Browser extension"
+    ],
+    "audience": "customer",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "ext.ext_send",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "EXT-SHELL",
+     "UIF-WEB-UI",
+     "G-API"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "EXT-SHELL",
+     "provides": "apps/extension/wxt.config.ts",
+     "kind": "code"
+    },
+    {
+     "tempId": "UIF-WEB-UI",
+     "provides": "apps/web/src/components/ui/",
+     "kind": "code"
+    },
+    {
+     "tempId": "G-API",
+     "provides": "gate:api",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:EXT-SEND",
+    "apps/extension/src/send/menus.ts",
+    "apps/extension/src/send/sidepanel.tsx",
+    "apps/extension/src/send/__tests__/"
+   ],
+   "consumes": [
+    "apps/extension/wxt.config.ts",
+    "apps/web/src/components/ui/",
+    "gate:api"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "3 deliverables under apps/extension/src/send/; browser extension work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "FRONTEND.md",
+     "url": "HUGO/spec/FRONTEND.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "EXT-TAB",
+   "summary": "Work in my tab: consented control of the person's own tab",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:EXT",
+    "phase:ui",
+    "release:R4",
+    "size:XL",
+    "pack:hugo"
+   ],
+   "layer": "full_stack",
+   "systems": [
+    {
+     "system": "extension",
+     "component": "extension"
+    }
+   ],
+   "areasProposed": [
+    "EXT"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "EXT-SHELL",
+    "BRW-ACTIONS",
+    "BRW-SITEPOLICY",
+    "G-API"
+   ],
+   "why": "Acting in a signed-in tab is powerful and risky; it is attended only, per-site consented, visibly marked and gated by the same policy engine. The extension brings a bot into the person's own browser under per-site consent. It builds on EXT-SHELL, BRW-ACTIONS, BRW-SITEPOLICY, which must be merged first. It unblocks 1 ticket(s), first G-VERIFY.",
+   "what": "Outcome: Work in my tab: consented control of the person's own tab.\nDeliverables:\n1. `apps/extension/src/tab/content.ts` \u2014 accessibility snapshot with refs and actions in the page, tab banner while a bot controls it\n2. `apps/extension/src/tab/consent.tsx` \u2014 per-site, per-session consent page and revocation\n3. `internal/browser/exttab/backend.go` \u2014 second browser backend behind the same `browser_*` tools, routed through the extension connection\n4. `internal/browser/exttab/backend_test.go` \u2014 tool parity with the CDP backend on the fixture site, blocked site refused\n5. `apps/extension/src/tab/__tests__/` \u2014 consent required, banner shown, revoke stops actions\nBoundaries: change only files under `apps/extension/src/tab/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `pnpm --filter extension test && go test ./internal/browser/exttab/...`.",
+   "outOfScope": [
+    "Gate G-VERIFY: functional delivery green on local and cloud \u2014 owned by G-VERIFY.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given consent for the fixture CRM, when the bot runs the export skill in the person's tab, then it completes and the banner was shown throughout."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given no consent for a site, when a tool targets that tab, then the tool returns `consent_required` and nothing happens in the page."
+    },
+    {
+     "id": "AC-3",
+     "kind": "happy",
+     "text": "Verify: on the seeded stack grant consent for the fixture CRM and ask atlas to export leads in this tab; the download appears."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `pnpm --filter extension test && go test ./internal/browser/exttab/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "apps/extension/src/tab/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "UI actions disable while pending and send Idempotency-Key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `apps/extension/src/tab/content.ts`. 4. Create or change `apps/extension/src/tab/consent.tsx`. 5. Create or change `internal/browser/exttab/backend.go`. 6. Create or change `internal/browser/exttab/backend_test.go`. 7. Create or change `apps/extension/src/tab/__tests__/`. 8. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 9. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Work in my tab: consented control of the person's own tab",
+    "description": "Acting in a signed-in tab is powerful and risky; it is attended only, per-site consented, visibly marked and gated by the same policy engine.",
+    "impacts": [
+     "Browser extension"
+    ],
+    "audience": "customer",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "ext.ext_tab",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "EXT-SHELL",
+     "BRW-ACTIONS",
+     "BRW-SITEPOLICY",
+     "G-API"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "EXT-SHELL",
+     "provides": "apps/extension/wxt.config.ts",
+     "kind": "code"
+    },
+    {
+     "tempId": "BRW-ACTIONS",
+     "provides": "internal/browser/actions/actions.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "BRW-SITEPOLICY",
+     "provides": "internal/browser/sitepolicy/policy.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G-API",
+     "provides": "gate:api",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:EXT-TAB",
+    "apps/extension/src/tab/content.ts",
+    "apps/extension/src/tab/consent.tsx",
+    "internal/browser/exttab/backend.go",
+    "internal/browser/exttab/backend_test.go",
+    "apps/extension/src/tab/__tests__/"
+   ],
+   "consumes": [
+    "apps/extension/wxt.config.ts",
+    "internal/browser/actions/actions.go",
+    "internal/browser/sitepolicy/policy.go",
+    "gate:api"
+   ],
+   "estimate": {
+    "personHours": 14,
+    "size": "XL",
+    "complexity": 4,
+    "basis": "5 deliverables under apps/extension/src/tab/; browser extension work with tests and a Verify step",
+    "agentHours": 16
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "FRONTEND.md",
+     "url": "HUGO/spec/FRONTEND.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "EXT-EXTRAS",
+   "summary": "Extension teach, OAuth sign-in helper and page rules",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:EXT",
+    "phase:ui",
+    "release:R4",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "full_stack",
+   "systems": [
+    {
+     "system": "extension",
+     "component": "extension"
+    }
+   ],
+   "areasProposed": [
+    "EXT"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "EXT-SHELL",
+    "TCH-COMPILE",
+    "MCP-OAUTH",
+    "G-API"
+   ],
+   "why": "The extension also lets people teach from their own browser and finishes OAuth flows for connectors. The extension brings a bot into the person's own browser under per-site consent. It builds on EXT-SHELL, TCH-COMPILE, MCP-OAUTH, which must be merged first. It unblocks 1 ticket(s), first G-VERIFY.",
+   "what": "Outcome: Extension teach, OAuth sign-in helper and page rules.\nDeliverables:\n1. `apps/extension/src/extras/teach.ts` \u2014 records a demonstration in the person's browser with the same event schema as the bot recorder\n2. `apps/extension/src/extras/oauth.ts` \u2014 completes MCP OAuth with `chrome.identity.launchWebAuthFlow` and hands the code to hugod\n3. `apps/extension/src/extras/rules.ts` \u2014 page rules offering a skill on matching pages and a watch-this-page shortcut creating a routine\n4. `apps/extension/src/extras/__tests__/` \u2014 schema equality with the Go event type, OAuth handoff, rule match\nBoundaries: change only files under `apps/extension/src/extras/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `pnpm --filter extension test`.",
+   "outOfScope": [
+    "Gate G-VERIFY: functional delivery green on local and cloud \u2014 owned by G-VERIFY.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a demo recorded in the extension on the fixture CRM, when compiled, then the draft skill equals the one from the bot recorder for the same demo."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the person closes the OAuth window, when the flow ends, then no token is stored and the server stays signed out."
+    },
+    {
+     "id": "AC-3",
+     "kind": "happy",
+     "text": "Verify: record the fixture demo from the extension, save the draft, and run the skill by name on the seeded stack."
+    },
+    {
+     "id": "AC-4",
+     "kind": "nfr",
+     "text": "Test: `pnpm --filter extension test` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "apps/extension/src/extras/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "UI actions disable while pending and send Idempotency-Key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `apps/extension/src/extras/teach.ts`. 4. Create or change `apps/extension/src/extras/oauth.ts`. 5. Create or change `apps/extension/src/extras/rules.ts`. 6. Create or change `apps/extension/src/extras/__tests__/`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Extension teach, OAuth sign-in helper and page rules",
+    "description": "The extension also lets people teach from their own browser and finishes OAuth flows for connectors.",
+    "impacts": [
+     "Browser extension"
+    ],
+    "audience": "customer",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "ext.ext_extras",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "EXT-SHELL",
+     "TCH-COMPILE",
+     "MCP-OAUTH",
+     "G-API"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "EXT-SHELL",
+     "provides": "apps/extension/wxt.config.ts",
+     "kind": "code"
+    },
+    {
+     "tempId": "TCH-COMPILE",
+     "provides": "internal/teach/compile/normalize.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "MCP-OAUTH",
+     "provides": "internal/mcp/oauth/flow.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G-API",
+     "provides": "gate:api",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:EXT-EXTRAS",
+    "apps/extension/src/extras/teach.ts",
+    "apps/extension/src/extras/oauth.ts",
+    "apps/extension/src/extras/rules.ts",
+    "apps/extension/src/extras/__tests__/"
+   ],
+   "consumes": [
+    "apps/extension/wxt.config.ts",
+    "internal/teach/compile/normalize.go",
+    "internal/mcp/oauth/flow.go",
+    "gate:api"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "4 deliverables under apps/extension/src/extras/; browser extension work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "FRONTEND.md",
+     "url": "HUGO/spec/FRONTEND.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  }
+ ]
+}

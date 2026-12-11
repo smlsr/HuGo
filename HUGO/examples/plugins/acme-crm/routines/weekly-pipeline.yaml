@@ -1,0 +1,4 @@
+name: Weekly pipeline
+instruction: Build the pipeline summary and post it in the ops channel.
+triggers:
+  - {kind: schedule, cron: "0 8 * * 1", tz: America/New_York}

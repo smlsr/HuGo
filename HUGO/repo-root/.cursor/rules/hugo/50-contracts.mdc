@@ -1,0 +1,7 @@
+---
+description: "Live contracts"
+globs: api/**,db/migrations/**,config/casbin/**
+alwaysApply: false
+---
+# Live contracts
+`api/openapi/**`, `api/asyncapi/**`, `db/migrations/**`, `config/casbin/**` are live sources. Migrations are expand-only and idempotent. Regenerate with `make gen` after any change.

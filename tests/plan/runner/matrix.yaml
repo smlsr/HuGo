@@ -1,0 +1,73 @@
+facets:
+- name: unit
+  command: go test ./... ; pnpm -r test ; flutter test
+  runs: local CI + fast path
+  catalog: per package
+- name: contract
+  command: make openapi-sync ; go test ./tests/contract/...
+  runs: local CI + fast path
+  catalog: cases/api/*.yaml
+- name: conformance
+  command: go test ./pkg/ports/...
+  runs: fast path
+  catalog: port suites
+- name: integration
+  command: go test -tags db ./internal/store/... ./internal/auth/...
+  runs: fast path (go-cloud segment)
+  catalog: per repository
+- name: box
+  command: make test FACET=box
+  runs: slow path
+  catalog: inside the computer image
+- name: browser
+  command: go test ./internal/browser/... ./internal/teach/...
+  runs: fast path (go-bot segment)
+  catalog: fixture sites
+- name: ui-web
+  command: 'make verify AREA=web  (Playwright: personas, screens, clickables)'
+  runs: slow path + on demand
+  catalog: cases/ui/*.yaml
+- name: ui-flutter
+  command: make verify AREA=flutter
+  runs: slow path
+  catalog: tests/flutter/cases.yaml
+- name: e2e
+  command: make test FACET=e2e
+  runs: slow path
+  catalog: tests/e2e/core
+- name: parity
+  command: make test FACET=parity
+  runs: slow path
+  catalog: tests/parity/cases.yaml
+- name: security
+  command: make test FACET=security  (isolation, injection, lints)
+  runs: slow path; lints on fast path
+  catalog: tests/security
+- name: failover
+  command: make test FACET=failover
+  runs: nightly
+  catalog: tests/e2e/failover
+- name: load
+  command: make test FACET=load ENV=dev
+  runs: on demand / weekly
+  catalog: tests/load
+- name: install
+  command: make test FACET=install ENV=ci
+  runs: nightly
+  catalog: tests/drills
+- name: visual
+  command: make test FACET=visual
+  runs: slow path
+  catalog: tests/visual
+- name: accessibility
+  command: make test FACET=visual (axe)
+  runs: slow path
+  catalog: tests/visual/a11y.spec.ts
+- name: otel
+  command: make verify-otel
+  runs: fast path
+  catalog: OBSERVABILITY catalog
+- name: acceptance
+  command: scripts/gates/gverify.sh
+  runs: gate
+  catalog: "Q1\u2013Q10 in 00-FREEZE"

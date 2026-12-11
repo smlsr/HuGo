@@ -1,0 +1,1467 @@
+{
+ "projectKey": "HUGO",
+ "defaultIssueType": "Story",
+ "defaultLabels": [
+  "pack:hugo"
+ ],
+ "source": {
+  "prdTitle": "HUGO: full product and engineering spec",
+  "prdVersion": "0.1.0",
+  "generatedAt": "2026-12-10"
+ },
+ "tickets": [
+  {
+   "tempId": "RTN-FIRE",
+   "summary": "Routine model, fire ids and the claim",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:RTN",
+    "phase:svc",
+    "release:R2",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-cloud",
+     "component": "routines"
+    }
+   ],
+   "areasProposed": [
+    "RTN"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "DB-ROUTINES",
+    "G0-GATE"
+   ],
+   "why": "The deterministic fire id and the unique claim are the whole double-run defence; both schedulers share this code. Two schedulers fire one run: the fire id is what stops double execution across cloud, host and companion. It builds on DB-ROUTINES, which must be merged first. It unblocks 6 ticket(s), first RTN-SCHED-CLOUD, RTN-SCHED-LOCAL, RTN-WATCH, RTN-RUN.",
+   "what": "Outcome: Routine model, fire ids and the claim.\nDeliverables:\n1. `internal/routines/fire/fire.go` \u2014 `FireID(routineID, triggerID, scheduledAt, eventID)` and `Fire` calling `ClaimFire` then dispatch\n2. `internal/routines/fire/fire_test.go` \u2014 same inputs same id, minute truncation, concurrent claims\nBoundaries: change only files under `internal/routines/fire/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/routines/fire/...`.",
+   "outOfScope": [
+    "Cloud scheduler with dispatch to the lease holder \u2014 owned by RTN-SCHED-CLOUD.",
+    "Local scheduler and offline clock triggers \u2014 owned by RTN-SCHED-LOCAL.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given two schedulers fire the same routine for the same minute, when both claim, then exactly one dispatches."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given different event ids for a webhook trigger, when fired, then two distinct runs are dispatched."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/routines/fire/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/routines/fire/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/routines/fire/fire.go`. 4. Create or change `internal/routines/fire/fire_test.go`. 5. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 6. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Routine model, fire ids and the claim",
+    "description": "The deterministic fire id and the unique claim are the whole double-run defence; both schedulers share this code.",
+    "impacts": [
+     "Routines"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "rtn.rtn_fire",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "DB-ROUTINES",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "DB-ROUTINES",
+     "provides": "db/migrations/0005_routines.sql",
+     "kind": "data"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:RTN-FIRE",
+    "internal/routines/fire/fire.go",
+    "internal/routines/fire/fire_test.go"
+   ],
+   "consumes": [
+    "db/migrations/0005_routines.sql",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 6,
+    "size": "M",
+    "complexity": 2,
+    "basis": "2 deliverables under internal/routines/fire/; routines work with tests and a Verify step",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "EVENTS.md",
+     "url": "HUGO/spec/EVENTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "RTN-SCHED-CLOUD",
+   "summary": "Cloud scheduler with dispatch to the lease holder",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:RTN",
+    "phase:svc",
+    "release:R2",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-cloud",
+     "component": "routines"
+    }
+   ],
+   "areasProposed": [
+    "RTN"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "RTN-FIRE",
+    "CON-PORTS-CORE",
+    "PROV-LIFECYCLE",
+    "G0-GATE"
+   ],
+   "why": "Clock triggers must fire when every device is asleep; the cloud scheduler computes fires and wakes whichever device should run. Two schedulers fire one run: the fire id is what stops double execution across cloud, host and companion. It builds on RTN-FIRE, CON-PORTS-CORE, PROV-LIFECYCLE, which must be merged first. It unblocks 2 ticket(s), first RTN-WEBHOOK, G-API.",
+   "what": "Outcome: Cloud scheduler with dispatch to the lease holder.\nDeliverables:\n1. `internal/routines/cloud/scheduler.go` \u2014 leader-elected cron over enabled schedule and once triggers with IANA zones; reload on routine change\n2. `internal/routines/cloud/dispatch.go` \u2014 writes the `routine_runs` row, resolves the lease holder, wakes a sleeping companion through its provider, sends `routine.fire`\n3. `internal/routines/cloud/late.go` \u2014 lateness windows (1 h schedules, 24 h once) and `skipped_late` reporting\n4. `internal/routines/cloud/cloud_test.go` \u2014 fake clock: fire, offline then late within window, beyond window\nAlso in this PR: OTel instruments (rule 20, defined in OBSERVABILITY.md): `hugo.routine.fires` (counter, 1), `hugo.routine.fire.lateness` (histogram, s). New process `hugo-cloud-scheduler`: `/healthz` with `X-Hugo-Version`/`X-Hugo-Commit`, a fleet-registry row, a `/health` row, Dockerfile build args with the `test \"$(scripts/buildinfo.sh --version)\" = \"$VERSION\"` assert and OCI labels (VERSIONING.md), plus its route, port and reachability check in `docs/spec/INFRA.md` and `scripts/ready.d/`.\nBoundaries: change only files under `internal/routines/cloud/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/routines/cloud/...`.",
+   "outOfScope": [
+    "Webhook and inbound email ingress \u2014 owned by RTN-WEBHOOK.",
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a weekday 08:00 America/New_York routine, when the fake clock passes it, then one `routine.fire` command is enqueued for the lease holder."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given no device is reachable for two hours, when one reconnects, then the fire is recorded `skipped_late` and reported, not run."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Given `make verify-otel` after one pass of the flow, when the collector file exporter is read, then hugo.routine.fires, hugo.routine.fire.lateness are present with `service.version` equal to `make version`."
+    },
+    {
+     "id": "AC-4",
+     "kind": "happy",
+     "text": "Given a deploy of this build, when `https://hugo.localtest.me/health` loads, then `health-row-hugo-cloud-scheduler` shows status UP and parity `MATCH`."
+    },
+    {
+     "id": "AC-5",
+     "kind": "happy",
+     "text": "Verify: on the seeded stack `hugo routines run-now morning-brief` then `hugo routines runs morning-brief` shows one run with status done."
+    },
+    {
+     "id": "AC-6",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/routines/cloud/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/routines/cloud/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/routines/cloud/scheduler.go`. 4. Create or change `internal/routines/cloud/dispatch.go`. 5. Create or change `internal/routines/cloud/late.go`. 6. Create or change `internal/routines/cloud/cloud_test.go`. 7. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 8. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Cloud scheduler with dispatch to the lease holder",
+    "description": "Clock triggers must fire when every device is asleep; the cloud scheduler computes fires and wakes whichever device should run.",
+    "impacts": [
+     "Routines"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "rtn.rtn_sched_cloud",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [
+     {
+      "name": "hugo.routine.fires",
+      "type": "counter",
+      "labels": [
+       "service.name",
+       "deployment.environment"
+      ]
+     },
+     {
+      "name": "hugo.routine.fire.lateness",
+      "type": "histogram",
+      "labels": [
+       "service.name",
+       "deployment.environment"
+      ]
+     }
+    ],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "RTN-FIRE",
+     "CON-PORTS-CORE",
+     "PROV-LIFECYCLE",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "RTN-FIRE",
+     "provides": "internal/routines/fire/fire.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "CON-PORTS-CORE",
+     "provides": "pkg/ports/remote.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "PROV-LIFECYCLE",
+     "provides": "internal/computer/lifecycle/manager.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:RTN-SCHED-CLOUD",
+    "internal/routines/cloud/scheduler.go",
+    "internal/routines/cloud/dispatch.go",
+    "internal/routines/cloud/late.go",
+    "internal/routines/cloud/cloud_test.go"
+   ],
+   "consumes": [
+    "internal/routines/fire/fire.go",
+    "pkg/ports/remote.go",
+    "internal/computer/lifecycle/manager.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 12,
+    "size": "L",
+    "complexity": 4,
+    "basis": "4 deliverables under internal/routines/cloud/; routines work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "EVENTS.md",
+     "url": "HUGO/spec/EVENTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "RTN-SCHED-LOCAL",
+   "summary": "Local scheduler and offline clock triggers",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:RTN",
+    "phase:svc",
+    "release:R2",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-cloud",
+     "component": "routines"
+    }
+   ],
+   "areasProposed": [
+    "RTN"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "RTN-FIRE",
+    "TUN-CLIENT",
+    "SYNC-OUTBOX",
+    "G0-GATE"
+   ],
+   "why": "A bot with no cloud connection must still fire its clock routines, using the same fire id so nothing repeats after reconnect. Two schedulers fire one run: the fire id is what stops double execution across cloud, host and companion. It builds on RTN-FIRE, TUN-CLIENT, SYNC-OUTBOX, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Local scheduler and offline clock triggers.\nDeliverables:\n1. `internal/routines/local/scheduler.go` \u2014 fires local-only triggers always and clock triggers only while the cloud is unreachable; records the same fire id locally\n2. `internal/routines/local/reconcile.go` \u2014 on reconnect, uploads local fire rows so the cloud drops its pending copies\n3. `internal/routines/local/local_test.go` \u2014 offline fire then reconnect yields one run\nBoundaries: change only files under `internal/routines/local/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/routines/local/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given the cloud is unreachable at fire time, when the local scheduler fires and the bot later reconnects, then the cloud records the same fire id and dispatches nothing."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given the cloud is reachable, when a clock trigger is due, then the local scheduler does not fire it."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/routines/local/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/routines/local/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/routines/local/scheduler.go`. 4. Create or change `internal/routines/local/reconcile.go`. 5. Create or change `internal/routines/local/local_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Local scheduler and offline clock triggers",
+    "description": "A bot with no cloud connection must still fire its clock routines, using the same fire id so nothing repeats after reconnect.",
+    "impacts": [
+     "Routines"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "rtn.rtn_sched_local",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "RTN-FIRE",
+     "TUN-CLIENT",
+     "SYNC-OUTBOX",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "RTN-FIRE",
+     "provides": "internal/routines/fire/fire.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "TUN-CLIENT",
+     "provides": "internal/tunnel/client/client.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "SYNC-OUTBOX",
+     "provides": "internal/sync/outbox/outbox.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:RTN-SCHED-LOCAL",
+    "internal/routines/local/scheduler.go",
+    "internal/routines/local/reconcile.go",
+    "internal/routines/local/local_test.go"
+   ],
+   "consumes": [
+    "internal/routines/fire/fire.go",
+    "internal/tunnel/client/client.go",
+    "internal/sync/outbox/outbox.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 8,
+    "size": "M",
+    "complexity": 3,
+    "basis": "3 deliverables under internal/routines/local/; routines work with tests and a Verify step",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "EVENTS.md",
+     "url": "HUGO/spec/EVENTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "RTN-WATCH",
+   "summary": "Watch triggers: URL, command, files and MCP tool output",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:RTN",
+    "phase:svc",
+    "release:R2",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-cloud",
+     "component": "routines"
+    }
+   ],
+   "areasProposed": [
+    "RTN"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "RTN-FIRE",
+    "MCP-REGISTRY",
+    "G0-GATE"
+   ],
+   "why": "Many routines should run only when something changed; watches evaluate where the watched thing lives. Two schedulers fire one run: the fire id is what stops double execution across cloud, host and companion. It builds on RTN-FIRE, MCP-REGISTRY, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Watch triggers: URL, command, files and MCP tool output.\nDeliverables:\n1. `internal/routines/watch/watch.go` \u2014 interval checks (5 minutes to a day) hashing a URL body, a command's output, a folder listing or an MCP tool result with `{{today+2d}}` style arguments; fires on change with the diff attached as untrusted input\n2. `internal/routines/watch/watch_test.go` \u2014 each source, no-change tick calls no model\nBoundaries: change only files under `internal/routines/watch/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/routines/watch/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a watched URL whose body changes, when the next check runs, then one fire with the new hash as event id is created."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given an interval of one minute, when the routine is saved, then validation refuses it with the 5-minute minimum."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/routines/watch/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/routines/watch/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/routines/watch/watch.go`. 4. Create or change `internal/routines/watch/watch_test.go`. 5. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 6. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Watch triggers: URL, command, files and MCP tool output",
+    "description": "Many routines should run only when something changed; watches evaluate where the watched thing lives.",
+    "impacts": [
+     "Routines"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "rtn.rtn_watch",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "RTN-FIRE",
+     "MCP-REGISTRY",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "RTN-FIRE",
+     "provides": "internal/routines/fire/fire.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "MCP-REGISTRY",
+     "provides": "internal/mcp/registry/config.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:RTN-WATCH",
+    "internal/routines/watch/watch.go",
+    "internal/routines/watch/watch_test.go"
+   ],
+   "consumes": [
+    "internal/routines/fire/fire.go",
+    "internal/mcp/registry/config.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "2 deliverables under internal/routines/watch/; routines work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "EVENTS.md",
+     "url": "HUGO/spec/EVENTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "RTN-WEBHOOK",
+   "summary": "Webhook and inbound email ingress",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:RTN",
+    "phase:svc",
+    "release:R2",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-cloud",
+     "component": "routines"
+    }
+   ],
+   "areasProposed": [
+    "RTN"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "RTN-SCHED-CLOUD",
+    "SYNC-BLOBS",
+    "CON-PORTS-MISC",
+    "G0-GATE"
+   ],
+   "why": "Outside events land in the cloud; signatures and idempotency keep strangers from triggering bots and retries from duplicating runs. Two schedulers fire one run: the fire id is what stops double execution across cloud, host and companion. It builds on RTN-SCHED-CLOUD, SYNC-BLOBS, CON-PORTS-MISC, which must be merged first. It unblocks 1 ticket(s), first G-API.",
+   "what": "Outcome: Webhook and inbound email ingress.\nDeliverables:\n1. `internal/routines/ingress/webhook.go` \u2014 `receiveWebhook` verifying `X-Hugo-Signature` HMAC, storing the body as a blob, deriving the event id from an idempotency header or body hash; `getRoutineWebhook` and rotate\n2. `internal/routines/ingress/email.go` \u2014 `receiveInboundEmail` verified through `ports.InboundMailVerifier`, mapped to the bot address, attachment blobs\n3. `internal/routines/ingress/ingress_test.go` \u2014 good and bad signature, replayed delivery, 1 MB limit\nAlso in this PR: OpenAPI first (rule 18): in api/openapi/paths/hooks.yaml set `x-status: implemented` for `getRoutineWebhook`, `rotateRoutineWebhook`, `receiveWebhook`, `receiveInboundEmail`, complete request/response schemas and examples, then regenerate with `make gen`. Casbin (rule 21): operations declare `x-authz` {obj: routine, act: read}, {obj: routine, act: write}; the matching `p` rows are in `config/casbin/policy.csv`; no role checks in code.\nBoundaries: change only files under `internal/routines/ingress/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/routines/ingress/...`.",
+   "outOfScope": [
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a signed POST to the seeded routine's endpoint, when received, then one run is dispatched with the payload attached as untrusted input."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given a bad signature, when received, then the response is 401 and nothing is stored."
+    },
+    {
+     "id": "AC-3",
+     "kind": "edge",
+     "text": "Given the same delivery twice, when received, then one run is dispatched."
+    },
+    {
+     "id": "AC-4",
+     "kind": "happy",
+     "text": "Given this branch, when `make openapi-sync` runs, then `api/openapi/` lints clean, getRoutineWebhook, rotateRoutineWebhook, receiveWebhook, receiveInboundEmail are `x-status: implemented`, the route diff is empty in both directions and their contract tests pass against real responses."
+    },
+    {
+     "id": "AC-5",
+     "kind": "happy",
+     "text": "Given seeded `owner@acme.test`, when it performs `read` on `routine` in org `acme`, then the Casbin enforcer allows it and the response is 2xx."
+    },
+    {
+     "id": "AC-6",
+     "kind": "negative",
+     "text": "Given seeded `approver@acme.test` without `read` on `routine`, when it makes the same call, then the response is 403 problem+json `forbidden`; and given `owner@globex.test` addressing an acme `routine`, then the response is 404 (no existence leak)."
+    },
+    {
+     "id": "AC-7",
+     "kind": "happy",
+     "text": "Verify: on the seeded stack, mint a token with `hugo dev token --user owner@acme.test` and call `GET https://hugo.localtest.me/api/v1/routines/{routineId}/webhook` through the ingress; expect the documented 2xx body, then confirm the side effect (row, event or command) with the acceptance query in VERIFICATION.md."
+    },
+    {
+     "id": "AC-8",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/routines/ingress/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/routines/ingress/"
+    ],
+    "apiContract": "api/openapi/paths/hooks.yaml: getRoutineWebhook, rotateRoutineWebhook, receiveWebhook, receiveInboundEmail",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/routines/ingress/webhook.go`. 4. Create or change `internal/routines/ingress/email.go`. 5. Create or change `internal/routines/ingress/ingress_test.go`. 6. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 7. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Webhook and inbound email ingress",
+    "description": "Outside events land in the cloud; signatures and idempotency keep strangers from triggering bots and retries from duplicating runs.",
+    "impacts": [
+     "Routines"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "rtn.rtn_webhook",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "RTN-SCHED-CLOUD",
+     "SYNC-BLOBS",
+     "CON-PORTS-MISC",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "RTN-SCHED-CLOUD",
+     "provides": "internal/routines/cloud/scheduler.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "SYNC-BLOBS",
+     "provides": "internal/cloud/blobs/handlers.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "CON-PORTS-MISC",
+     "provides": "pkg/ports/push.go",
+     "kind": "contract"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:RTN-WEBHOOK",
+    "internal/routines/ingress/webhook.go",
+    "internal/routines/ingress/email.go",
+    "internal/routines/ingress/ingress_test.go"
+   ],
+   "consumes": [
+    "internal/routines/cloud/scheduler.go",
+    "internal/cloud/blobs/handlers.go",
+    "pkg/ports/push.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "3 deliverables under internal/routines/ingress/; routines work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "EVENTS.md",
+     "url": "HUGO/spec/EVENTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    },
+    {
+     "title": "OpenAPI (live)",
+     "url": "api/openapi/hugo.v1.yaml"
+    }
+   ]
+  },
+  {
+   "tempId": "RTN-RUN",
+   "summary": "Routine runs: checks, remembered items, backoff, coalescing",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:RTN",
+    "phase:svc",
+    "release:R2",
+    "size:L",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-cloud",
+     "component": "routines"
+    }
+   ],
+   "areasProposed": [
+    "RTN"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "RTN-FIRE",
+    "RUN-LOOP",
+    "G0-GATE"
+   ],
+   "why": "A routine tick should cost nothing when there is nothing to do, and a failing routine must pause instead of looping. Two schedulers fire one run: the fire id is what stops double execution across cloud, host and companion. It builds on RTN-FIRE, RUN-LOOP, which must be merged first. It unblocks 2 ticket(s), first RTN-TOOLS, G-API.",
+   "what": "Outcome: Routine runs: checks, remembered items, backoff, coalescing.\nDeliverables:\n1. `internal/routines/run/run.go` \u2014 starts a run with origin routine in its own thread and reports to the creating chat; per-routine model override\n2. `internal/routines/run/checks.go` \u2014 pre-AI checks as plain code; no model call when none passes\n3. `internal/routines/run/items.go` \u2014 30-day remembered items to skip repeats\n4. `internal/routines/run/failure.go` \u2014 exponential backoff, pause after three consecutive failures with a notice, coalesce when the previous run is still going\n5. `internal/routines/run/run_test.go` \u2014 quiet tick, repeat item skipped, three failures pause\nBoundaries: change only files under `internal/routines/run/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/routines/run/...`.",
+   "outOfScope": [
+    "Routine tools in chat: routine_create, routine_update, check_back \u2014 owned by RTN-TOOLS.",
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given a routine whose check finds nothing, when it fires, then zero model calls are made and the run is recorded `no_changes`."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given three consecutive failures, when the third ends, then the routine is paused and the owner is notified once."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/routines/run/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/routines/run/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/routines/run/run.go`. 4. Create or change `internal/routines/run/checks.go`. 5. Create or change `internal/routines/run/items.go`. 6. Create or change `internal/routines/run/failure.go`. 7. Create or change `internal/routines/run/run_test.go`. 8. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 9. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Routine runs: checks, remembered items, backoff, coalescing",
+    "description": "A routine tick should cost nothing when there is nothing to do, and a failing routine must pause instead of looping.",
+    "impacts": [
+     "Routines"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "rtn.rtn_run",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "RTN-FIRE",
+     "RUN-LOOP",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "RTN-FIRE",
+     "provides": "internal/routines/fire/fire.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "RUN-LOOP",
+     "provides": "internal/agent/loop/runner.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:RTN-RUN",
+    "internal/routines/run/run.go",
+    "internal/routines/run/checks.go",
+    "internal/routines/run/items.go",
+    "internal/routines/run/failure.go",
+    "internal/routines/run/run_test.go"
+   ],
+   "consumes": [
+    "internal/routines/fire/fire.go",
+    "internal/agent/loop/runner.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 10,
+    "size": "L",
+    "complexity": 3,
+    "basis": "5 deliverables under internal/routines/run/; routines work with tests and a Verify step",
+    "agentHours": 11
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "EVENTS.md",
+     "url": "HUGO/spec/EVENTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  },
+  {
+   "tempId": "RTN-TOOLS",
+   "summary": "Routine tools in chat: routine_create, routine_update, check_back",
+   "issueType": "Story",
+   "priority": "Medium",
+   "labels": [
+    "lane:RTN",
+    "phase:svc",
+    "release:R2",
+    "size:M",
+    "pack:hugo"
+   ],
+   "layer": "backend",
+   "systems": [
+    {
+     "system": "hugo-cloud",
+     "component": "routines"
+    }
+   ],
+   "areasProposed": [
+    "RTN"
+   ],
+   "forgeRepo": "hugo-ai/hugo",
+   "forgeMode": "cursor-cloud-agent",
+   "parentTempId": null,
+   "blockedByTempIds": [
+    "RTN-RUN",
+    "POL-CARDS",
+    "G0-GATE"
+   ],
+   "why": "People create routines by asking; the bot turns words into a validated schedule and shows what it set. Two schedulers fire one run: the fire id is what stops double execution across cloud, host and companion. It builds on RTN-RUN, POL-CARDS, which must be merged first. It unblocks 2 ticket(s), first ROS-CREATE, G-API.",
+   "what": "Outcome: Routine tools in chat: routine_create, routine_update, check_back.\nDeliverables:\n1. `internal/routines/tools/tools.go` \u2014 `routine_create`, `routine_update`, `check_back(when, note)` with cron validation, zone handling and a card showing the rule and next three fire times with Edit, Pause, Undo\n2. `internal/routines/tools/tools_test.go` \u2014 natural-language cases through the fake engine, invalid cron\nBoundaries: change only files under `internal/routines/tools/` plus the paths listed above; shared files (`cmd/*/wire.go`, `make/*/*.mk` includes, `docs/spec/**`) are append-only. Write one named test per acceptance criterion; the test command is `go test ./internal/routines/tools/...`.",
+   "outOfScope": [
+    "Create a bot: describe, templates, import and export \u2014 owned by ROS-CREATE.",
+    "Gate G-API: every operation implemented and contract-tested \u2014 owned by G-API.",
+    "Work that grows past 16 person-hours \u2014 stop and split into a CR-nnn follow-up (rule 11-ticket-size)."
+   ],
+   "acceptanceCriteria": [
+    {
+     "id": "AC-1",
+     "kind": "happy",
+     "text": "Given `every weekday at 8, summarize my inbox`, when the bot calls `routine_create`, then a routine with cron `0 8 * * 1-5` in the person's zone exists and the card lists three future times."
+    },
+    {
+     "id": "AC-2",
+     "kind": "negative",
+     "text": "Given an invalid cron from the model, when the tool runs, then it returns a validation error and creates nothing."
+    },
+    {
+     "id": "AC-3",
+     "kind": "nfr",
+     "text": "Test: `go test ./internal/routines/tools/...` exits 0 from a clean checkout and every AC above maps to one named test (`AC<n>` in the test name); `make ci-local` is green."
+    }
+   ],
+   "nfrs": [
+    {
+     "id": "NFR-1",
+     "text": "No vendor telemetry SDK, no hand-written role check, no hand-written request/response type, no hard-coded version (rules 17-21)."
+    }
+   ],
+   "technicalDetails": {
+    "services": [
+     "internal/routines/tools/"
+    ],
+    "apiContract": "none",
+    "dataMigration": "none",
+    "idempotency": "Mutations accept Idempotency-Key and are safe to retry; jobs claim work with a unique key.",
+    "configKeys": [],
+    "vendors": [],
+    "implementerNotes": "1. Read the linked spec pages and the blockers' merged PRs; stop if any blocker is not on main. 2. Write the failing tests named after each AC. 3. Create or change `internal/routines/tools/tools.go`. 4. Create or change `internal/routines/tools/tools_test.go`. 5. Run the Test command and `make ci-local`; run the Verify step on `make up && make seed`. 6. Update `docs/spec/**`, docs and seed in the same PR; write RESULT.json."
+   },
+   "featureFlag": null,
+   "releaseNotes": {
+    "title": "Routine tools in chat: routine_create, routine_update, check_back",
+    "description": "People create routines by asking; the bot turns words into a validated schedule and shows what it set.",
+    "impacts": [
+     "Routines"
+    ],
+    "audience": "internal",
+    "visibility": "announce"
+   },
+   "userInterface": null,
+   "logging": {
+    "events": [
+     {
+      "name": "rtn.rtn_tools",
+      "level": "info",
+      "when": "the main outcome of this ticket happens",
+      "fields": [
+       "account_id",
+       "bot_id",
+       "run_id",
+       "outcome"
+      ]
+     }
+    ],
+    "requiredFieldsEveryLine": [
+     "ts",
+     "level",
+     "msg",
+     "service",
+     "version",
+     "commit",
+     "trace_id",
+     "span_id"
+    ],
+    "neverLog": [
+     "tokens",
+     "secrets",
+     "passwords",
+     "message content",
+     "email on auth refusal"
+    ],
+    "retention": "per environment collector policy"
+   },
+   "metrics": {
+    "metrics": [],
+    "dashboard": "hugo-overview",
+    "alerts": [],
+    "sloTouched": "none"
+   },
+   "analyticsEvents": [],
+   "environment": {
+    "name": "local compose stack (make up && make seed) and GCP dev",
+    "testData": "Default seeded project: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test` through https://hugo.localtest.me; other-tenant persona `owner@globex.test`. Fixtures under fixtures/data/ as listed in FIXTURES.md."
+   },
+   "dependenciesRisks": {
+    "dependsOn": [
+     "RTN-RUN",
+     "POL-CARDS",
+     "G0-GATE"
+    ],
+    "vendorsInTest": [
+     "none: hugo-fakes doubles only"
+    ],
+    "risks": "Scope creep past the listed deliverables.",
+    "rollback": "Revert the PR; migrations are expand-only so no data rollback is needed."
+   },
+   "dependencies": [
+    {
+     "tempId": "RTN-RUN",
+     "provides": "internal/routines/run/run.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "POL-CARDS",
+     "provides": "internal/policy/cards/await.go",
+     "kind": "code"
+    },
+    {
+     "tempId": "G0-GATE",
+     "provides": "gate:infra",
+     "kind": "infra"
+    }
+   ],
+   "produces": [
+    "art:RTN-TOOLS",
+    "internal/routines/tools/tools.go",
+    "internal/routines/tools/tools_test.go"
+   ],
+   "consumes": [
+    "internal/routines/run/run.go",
+    "internal/policy/cards/await.go",
+    "gate:infra"
+   ],
+   "estimate": {
+    "personHours": 6,
+    "size": "M",
+    "complexity": 2,
+    "basis": "2 deliverables under internal/routines/tools/; routines work with tests and a Verify step",
+    "agentHours": 7
+   },
+   "notes": "Layout: `HUGO/` is the read-only pack; code lives at the repo root; the living spec is `docs/spec/` (seeded from `HUGO/spec/`); live contracts are `api/openapi/`, `db/migrations/`, `config/casbin/`, `seed/`, `fixtures/data/`, `tests/plan/`. Spec-sync: this PR updates every affected `docs/spec/**` page, technical doc, user doc and seed manifest, or carries `Spec-Impact: none \u2014 <reason of 10+ words>`; an API change can never use that trailer. Answered questions go to `docs/spec/DECISIONS.md` (D-nnn); anything not in this ticket is a CR-nnn in `docs/spec/CHANGES.md` before code. Start with `Implement <ID>`; stop if any blocker PR is not merged.",
+   "links": [
+    {
+     "title": "Harness preamble",
+     "url": "HUGO/spec/CURSOR_PREAMBLE.md"
+    },
+    {
+     "title": "Runbook",
+     "url": "HUGO/plan/BUILD_PLAN.md"
+    },
+    {
+     "title": "DOMAIN-FLOWS.md",
+     "url": "HUGO/spec/DOMAIN-FLOWS.md"
+    },
+    {
+     "title": "EVENTS.md",
+     "url": "HUGO/spec/EVENTS.md"
+    },
+    {
+     "title": "DESIGN.md",
+     "url": "HUGO/spec/DESIGN.md"
+    }
+   ]
+  }
+ ]
+}
