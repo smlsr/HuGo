@@ -1,0 +1,109 @@
+# Release manifest for R0, seeded from HUGO/tickets/HUGO_TICKETS.json (release:R0).
+id: R0
+title: "R0 Foundation"
+description: "Infra, contracts, CI, versioning"
+gates:
+  - id: G0
+    ticket: G0-GATE
+    evidence: gates/G0.json
+tickets:
+  - id: INF-REPO
+    summary: "Monorepo skeleton: Go module, workspaces, Makefile spine"
+  - id: INF-VERSION
+    summary: "VERSION file and the buildinfo script pair"
+  - id: INF-BUILDINFO-GO
+    summary: "Go buildinfo package and the /healthz handler"
+  - id: INF-MAKE-BUILD
+    summary: "make build stamps every binary and writes dist/build.json"
+  - id: INF-CI-LOCAL
+    summary: "Local CI: make ci-local runs the affected segments first"
+  - id: INF-CI-CLOUD
+    summary: "Cloud CI fast path: segmented, sharded required checks"
+  - id: INF-CI-SLOW
+    summary: "Slow path: scheduled and on-demand full suites, never on merge"
+  - id: INF-IMAGES
+    summary: "Images on demand: build once, push by digest, release.json"
+  - id: INF-HEALTHSHIM
+    summary: "hugo-healthshim sidecar for third-party images"
+  - id: INF-COMPOSE-CORE
+    summary: "Local stack core: Postgres, Redis, object store, mail, ingress"
+  - id: INF-COMPOSE-OTEL
+    summary: "Local OTel collector with the file exporter verify reads"
+  - id: INF-FAKES-LLM
+    summary: "hugo-fakes: deterministic OpenAI-compatible LLM double"
+  - id: INF-FAKES-IDP
+    summary: "hugo-fakes: fake OIDC IdP with recorded tokens"
+  - id: INF-FAKES-MCP
+    summary: "hugo-fakes: MCP fixture server and webhook sink"
+  - id: INF-FAKES-PROVIDERS
+    summary: "hugo-fakes: Fly and E2B API doubles backed by local Docker"
+  - id: INF-COMPOSE-BIFROST
+    summary: "Local Bifrost wired to the fake LLM, wrapped by the shim"
+  - id: INF-SECRETS
+    summary: "Secrets bootstrap by script, local and cloud"
+  - id: INF-MIGRATE
+    summary: "Migration runner for Postgres and the bot SQLite store"
+  - id: INF-TOKENS
+    summary: "Test token minting for local and CI"
+  - id: INF-READY
+    summary: "Readiness contract: scripts/ready.sh writes ready.json"
+  - id: INF-GCP-BOOTSTRAP
+    summary: "One gcloud bootstrap: installer service account and state bucket"
+  - id: INF-TF-FOUNDATION
+    summary: "Terraform foundation: APIs, network, registry, KMS"
+  - id: INF-TF-DATA
+    summary: "Terraform data plane: Cloud SQL, Redis, buckets, secrets"
+  - id: INF-TF-GKE
+    summary: "Terraform GKE Autopilot cluster and workload identities"
+  - id: INF-TF-EDGE
+    summary: "Terraform edge: Gateway, load balancer, DNS, TLS"
+  - id: INF-TF-VERTEX
+    summary: "Enable Vertex AI and every available model for Bifrost"
+  - id: INF-TF-OTEL
+    summary: "Cloud OTel collector exporting to Google Cloud"
+  - id: INF-HELM
+    summary: "Helm chart for every HUGO deployment"
+  - id: INF-DEPLOY
+    summary: "Deploy on demand by build id, hash or version"
+  - id: INF-RELEASE
+    summary: "Releases are groups of tickets: manifests, cut and notes"
+  - id: INF-TELEMETRY-GO
+    summary: "Go telemetry package: meter, tracer, logger over OTLP"
+  - id: INF-WEB-WORKSPACE
+    summary: "Web workspace with the Vite version define block"
+  - id: INF-FLUTTER-WORKSPACE
+    summary: "Flutter app skeleton stamped with the 5-part version"
+  - id: CON-PORTS-CORE
+    summary: "Core ports with in-memory fakes: store, secrets, blob, bus, clock"
+  - id: CON-PORTS-ENGINE
+    summary: "Engine driver port, fake engine and conformance suite"
+  - id: CON-PORTS-COMPUTER
+    summary: "Computer provider port, box RPC types and fake computer"
+  - id: CON-PORTS-MCP
+    summary: "MCP session port and fake MCP session"
+  - id: CON-PORTS-MISC
+    summary: "Ports for push, mail, billing, IdP directory and inference upstream"
+  - id: CON-CODEGEN
+    summary: "Code generation from OpenAPI: Go server, TypeScript and Dart clients"
+  - id: CON-HTTPX
+    summary: "HTTP conventions: problem+json, request id, idempotency, pagination"
+  - id: CON-OPENAPI-SYNC
+    summary: "openapi-sync gate: lint, route diff, codegen, breaking changes"
+  - id: CON-SPEC-SYNC
+    summary: "spec-sync gate: code changes must change the living spec"
+  - id: CON-EVENTS
+    summary: "Event types generated from the AsyncAPI document"
+  - id: CON-SEED-FW
+    summary: "Seed framework: manifests to idempotent make seed"
+  - id: CON-VERIFY-HARNESS
+    summary: "Verification harness: Playwright, API contract runner, report"
+  - id: CON-TESTPLAN
+    summary: "Test plan folder wired to one command per test facet"
+  - id: G0-GATE
+    summary: "Gate G0 Infra: local and cloud up, every route reachable"
+  - id: INF-CLOUD-SKELETON
+    summary: "hugo-cloud skeleton: four roles, planned router, compose service"
+  - id: INF-HUGOD-SKELETON
+    summary: "hugod skeleton: local API on socket and loopback, bot store"
+  - id: INF-FLEET
+    summary: "Fleet prober and GET /api/v1/healthz?all=true"

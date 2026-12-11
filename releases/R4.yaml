@@ -1,0 +1,134 @@
+# Release manifest for R4, seeded from HUGO/tickets/HUGO_TICKETS.json (release:R4).
+id: R4
+title: "R4 Clients"
+description: "Flutter and web screens, packaging, mobile, extension"
+gates: []
+tickets:
+  - id: FL-LOGIN
+    summary: "Flutter screen S01: Sign in"
+  - id: WEB-LOGIN
+    summary: "Web screen S01: Sign in"
+  - id: FL-ROSTER
+    summary: "Flutter screen S02: Roster"
+  - id: WEB-ROSTER
+    summary: "Web screen S02: Roster"
+  - id: FL-CHAT
+    summary: "Flutter screen S03: Chat"
+  - id: WEB-CHAT
+    summary: "Web screen S03: Chat"
+  - id: FL-APPROVAL-CARDS
+    summary: "Flutter screen S04: Approval and question cards"
+  - id: WEB-APPROVAL-CARDS
+    summary: "Web screen S04: Approval and question cards"
+  - id: FL-BOT-PANEL
+    summary: "Flutter screen S05: Bot panel"
+  - id: WEB-BOT-PANEL
+    summary: "Web screen S05: Bot panel"
+  - id: FL-CREATE-BOT
+    summary: "Flutter screen S06: Create a bot"
+  - id: WEB-CREATE-BOT
+    summary: "Web screen S06: Create a bot"
+  - id: FL-LIVE-COMPUTER
+    summary: "Flutter screen S07: Live computer"
+  - id: WEB-LIVE-COMPUTER
+    summary: "Web screen S07: Live computer"
+  - id: FL-TERMINAL-FILES
+    summary: "Flutter screen S08: Terminal and files"
+  - id: WEB-TERMINAL-FILES
+    summary: "Web screen S08: Terminal and files"
+  - id: FL-TEACH
+    summary: "Flutter screen S09: Teach a task"
+  - id: WEB-TEACH
+    summary: "Web screen S09: Teach a task"
+  - id: FL-APPROVALS-INBOX
+    summary: "Flutter screen S10: Approvals inbox"
+  - id: WEB-APPROVALS-INBOX
+    summary: "Web screen S10: Approvals inbox"
+  - id: FL-ROUTINES
+    summary: "Flutter screen S11: Routines"
+  - id: WEB-ROUTINES
+    summary: "Web screen S11: Routines"
+  - id: FL-SKILLS
+    summary: "Flutter screen S12: Skills"
+  - id: WEB-SKILLS
+    summary: "Web screen S12: Skills"
+  - id: FL-PLUGINS
+    summary: "Flutter screen S13: Plugins and registry"
+  - id: WEB-PLUGINS
+    summary: "Web screen S13: Plugins and registry"
+  - id: FL-MCP-SERVERS
+    summary: "Flutter screen S14: MCP servers"
+  - id: WEB-MCP-SERVERS
+    summary: "Web screen S14: MCP servers"
+  - id: FL-COMPANIONS
+    summary: "Flutter screen S15: Companions"
+  - id: WEB-COMPANIONS
+    summary: "Web screen S15: Companions"
+  - id: FL-DEVICES
+    summary: "Flutter screen S16: Devices"
+  - id: WEB-DEVICES
+    summary: "Web screen S16: Devices"
+  - id: FL-MODELS
+    summary: "Flutter screen S17: Models and inference"
+  - id: WEB-MODELS
+    summary: "Web screen S17: Models and inference"
+  - id: FL-MEMORY
+    summary: "Flutter screen S18: Memory"
+  - id: WEB-MEMORY
+    summary: "Web screen S18: Memory"
+  - id: FL-CHANNELS
+    summary: "Flutter screen S19: Channel"
+  - id: WEB-CHANNELS
+    summary: "Web screen S19: Channel"
+  - id: FL-AUDIT
+    summary: "Flutter screen S20: Activity and audit"
+  - id: WEB-AUDIT
+    summary: "Web screen S20: Activity and audit"
+  - id: FL-HEALTH
+    summary: "Flutter screen S21: System Health & Build Versions"
+  - id: WEB-HEALTH
+    summary: "Web screen S21: System Health & Build Versions"
+  - id: FL-ACCOUNT-SETTINGS
+    summary: "Flutter screen S22: Account and settings"
+  - id: WEB-ACCOUNT-SETTINGS
+    summary: "Web screen S22: Account and settings"
+  - id: WEB-BILLING
+    summary: "Web screen S23: Billing and usage"
+  - id: WEB-PLAN-LIMITS
+    summary: "Web screen S24: Plan and limits"
+  - id: WEB-ORG-MEMBERS
+    summary: "Web screen S25: Members and roles"
+  - id: WEB-SSO-PROVIDERS
+    summary: "Web screen S26: SSO providers"
+  - id: WEB-POLICIES
+    summary: "Web screen S27: Approval policies"
+  - id: WEB-PUBLISHER
+    summary: "Web screen S28: Publisher console"
+  - id: WEB-OPERATOR
+    summary: "Web screen S29: Operator console"
+  - id: FL-DEVICE-LINK
+    summary: "Flutter screen S30: Link a device"
+  - id: WEB-DEVICE-LINK
+    summary: "Web screen S30: Link a device"
+  - id: PKG-MACOS
+    summary: "Desktop packaging and signing: macOS"
+  - id: PKG-WINDOWS
+    summary: "Desktop packaging and signing: Windows"
+  - id: PKG-LINUX
+    summary: "Desktop packaging and signing: Linux"
+  - id: PKG-UPDATE
+    summary: "Staged auto-update with app and daemon in step"
+  - id: PKG-NATIVE
+    summary: "Desktop native integrations: tray, hotkey, notifications, deep links"
+  - id: MOB-PUSH
+    summary: "Mobile push for approvals, questions and finished runs"
+  - id: MOB-NATIVE
+    summary: "Mobile extras: share sheet, widgets, Live Activities, store builds"
+  - id: EXT-SHELL
+    summary: "Extension shell: WXT, pairing, native messaging and cloud fallback"
+  - id: EXT-SEND
+    summary: "Send to HUGO and the side panel chat"
+  - id: EXT-TAB
+    summary: "Work in my tab: consented control of the person's own tab"
+  - id: EXT-EXTRAS
+    summary: "Extension teach, OAuth sign-in helper and page rules"

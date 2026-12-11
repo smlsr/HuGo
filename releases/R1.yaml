@@ -1,0 +1,198 @@
+# Release manifest for R1, seeded from HUGO/tickets/HUGO_TICKETS.json (release:R1).
+id: R1
+title: "R1 Core"
+description: "Store, auth, engines, runtime, policy, tunnel/sync, cloud API, seed, client foundations"
+gates:
+  - id: G-SEED
+    ticket: G-SEED
+    evidence: gates/G-SEED.json
+  - id: G-API
+    ticket: G-API
+    evidence: gates/G-API.json
+tickets:
+  - id: DB-CORE
+    summary: "Store: accounts, users, grants, sessions, API keys, SSO tables"
+  - id: DB-DEVICES
+    summary: "Store: devices, links, event log, commands, leases, blobs"
+  - id: DB-BOTS
+    summary: "Store: bots, channels, conversations, messages, runs, memory"
+  - id: DB-APPROVALS
+    summary: "Store: approvals, policy rules, audit hash chain"
+  - id: DB-ROUTINES
+    summary: "Store: routines, triggers, runs with unique fire ids"
+  - id: DB-MCP-SKILLS
+    summary: "Store: MCP servers, skills, teach recordings, plugins, registry"
+  - id: DB-COMPUTERS
+    summary: "Store: computers, sign-in requests, plans, entitlement overrides"
+  - id: DB-BILLING
+    summary: "Store: price list, virtual keys, balances, usage ledger, invoices"
+  - id: AUTH-CASBIN-MODEL
+    summary: "Casbin model, policy.csv, migration and casbin_rule seed"
+  - id: AUTH-ENFORCER
+    summary: "Casbin enforcer, middleware, watcher and /me/permissions"
+  - id: AUTH-MATRIX-TEST
+    summary: "Generated policy matrix test for every role and cell"
+  - id: AUTH-XAUTHZ-LINT
+    summary: "x-authz lint and generated operation-to-policy table"
+  - id: AUTH-SSOKIT-DEP
+    summary: "Add ssokit, directory skeleton and login telemetry spans"
+  - id: AUTH-DIRECTORY
+    summary: "link.Directory over HUGO tables with ScopePolicy"
+  - id: AUTH-PROVIDER-STORE
+    summary: "provider.Store and the shared SSO StateStore"
+  - id: AUTH-START-CB
+    summary: "SSO start and callback handlers, session issuer, refresh"
+  - id: AUTH-LOGIN-CHOOSER
+    summary: "Token login, account chooser and logout with revocation"
+  - id: AUTH-PROVIDER-API
+    summary: "OIDC provider admin API with issuer probe"
+  - id: AUTH-GRANT-SYNC
+    summary: "Grants to Casbin g rows in the same transaction"
+  - id: AUTH-APIKEYS
+    summary: "Account API keys with scopes"
+  - id: AUTH-DEVICE-CRED
+    summary: "Device link flow and Ed25519 device credentials"
+  - id: AUTH-SCIM-USERS
+    summary: "SCIM 2.0 Users provisioning"
+  - id: AUTH-SCIM-GROUPS
+    summary: "SCIM 2.0 Groups mapped to grants"
+  - id: ENG-ANTHROPIC
+    summary: "Engine driver: Anthropic API"
+  - id: ENG-OPENAI
+    summary: "Engine driver: OpenAI API"
+  - id: ENG-GOOGLE
+    summary: "Engine driver: Google Gemini API"
+  - id: ENG-COMPAT
+    summary: "Engine driver: OpenAI-compatible endpoints (Ollama, vLLM, OpenRouter)"
+  - id: ENG-HUGOINF
+    summary: "Engine driver: HUGO Inference via hugo-cloud"
+  - id: ENG-ACP
+    summary: "Engine driver: Agent CLIs over ACP, behind a per-provider flag"
+  - id: ENG-CATALOG
+    summary: "Engine registry, model roles and capability checks"
+  - id: RUN-EVENTS
+    summary: "Bot event log: append, sequence and local fan-out"
+  - id: RUN-CONTEXT
+    summary: "Context assembly and compaction"
+  - id: RUN-LOOP
+    summary: "The run loop with tool dispatch through the policy gate"
+  - id: RUN-PARK
+    summary: "Park and resume runs on approvals and questions"
+  - id: RUN-TOOLS-FS
+    summary: "Built-in tools: shell and files on the bot's computer"
+  - id: RUN-ASK
+    summary: "Question cards, request_secret and request_sign_in tools"
+  - id: RUN-COMPUTER-MODE
+    summary: "Computer-use model handoff"
+  - id: RUN-LOCALAPI
+    summary: "hugod local API: bots, conversations, messages, runs"
+  - id: RUN-CLI
+    summary: "hugo CLI: login, link, bots, chat, runs"
+  - id: RUN-SERVICE
+    summary: "Install hugod as a login service on macOS, Linux, Windows"
+  - id: RUN-PARITY
+    summary: "Parity suite: hugod local API equals the cloud API"
+  - id: POL-KINDS
+    summary: "Action kinds and classification"
+  - id: POL-CEL
+    summary: "CEL rule compile and evaluation, fail closed"
+  - id: POL-ENGINE
+    summary: "Policy engine: the five-step decision order"
+  - id: POL-AUTOREVIEW
+    summary: "Auto mode: approval model review"
+  - id: POL-CARDS
+    summary: "Approval cards: await, answer, grants and expiry"
+  - id: POL-AUDIT
+    summary: "Audit recorder on every decision and action"
+  - id: POL-TAINT
+    summary: "Untrusted-content taint tracking"
+  - id: TUN-CLIENT
+    summary: "Tunnel client in hugod with reconnect"
+  - id: TUN-HUB
+    summary: "Tunnel hub in hugo-cloud: sessions and handshake"
+  - id: TUN-ROUTING
+    summary: "Multi-replica tunnel routing over Redis"
+  - id: TUN-FORWARD
+    summary: "Forwarding middleware from cloud routes to the bot"
+  - id: SYNC-OUTBOX
+    summary: "Bot outbox: batched, idempotent event upload"
+  - id: SYNC-INGEST
+    summary: "Cloud ingest: device events to tables with fencing"
+  - id: SYNC-COMMANDS
+    summary: "Command log: cloud queue and bot inbox"
+  - id: SYNC-CONFLICT
+    summary: "Config versions and conflict cards"
+  - id: SYNC-BLOBS
+    summary: "Blob uploads with signed URLs and dedupe"
+  - id: API-EVENTS
+    summary: "Event stream WebSocket with replay"
+  - id: API-OFFLINE
+    summary: "Offline behaviour: queued messages and late delivery notices"
+  - id: OBS-DASH
+    summary: "Instrument catalog check and cloud dashboards"
+  - id: API-ACCOUNTS
+    summary: "Cloud API: accounts (6 operations)"
+  - id: API-BOTS
+    summary: "Cloud API: bots (11 operations)"
+  - id: API-CONVERSATIONS
+    summary: "Cloud API: conversations (5 operations)"
+  - id: API-RUNS
+    summary: "Cloud API: runs (3 operations)"
+  - id: API-APPROVALS
+    summary: "Cloud API: approvals (3 operations)"
+  - id: API-CHANNELS
+    summary: "Cloud API: channels (6 operations)"
+  - id: API-ROUTINES
+    summary: "Cloud API: routines (7 operations)"
+  - id: API-SKILLS
+    summary: "Cloud API: skills (9 operations)"
+  - id: API-TEACH
+    summary: "Cloud API: teach (4 operations)"
+  - id: API-COMPUTERS
+    summary: "Cloud API: computers (7 operations)"
+  - id: API-SIGNIN
+    summary: "Cloud API: signin (4 operations)"
+  - id: API-MCP
+    summary: "Cloud API: mcp (11 operations)"
+  - id: API-PLUGINS
+    summary: "Cloud API: plugins (5 operations)"
+  - id: API-MEMORY
+    summary: "Cloud API: memory (6 operations)"
+  - id: API-AUDIT
+    summary: "Cloud API: audit (2 operations)"
+  - id: API-POLICIES
+    summary: "Cloud API: policies (3 operations)"
+  - id: API-PUSH
+    summary: "Cloud API: push (2 operations)"
+  - id: API-PLATFORM
+    summary: "Cloud API: platform (3 operations)"
+  - id: API-ENTITLEMENTS
+    summary: "Entitlements: plans, overrides and limit checks"
+  - id: API-COMPUTER-CTRL
+    summary: "Computer control API: screen, terminal, files, processes"
+  - id: SEED-CORE
+    summary: "Seed: orgs, plans, personas, roles, SSO provider"
+  - id: SEED-BOTS
+    summary: "Seed: bots, channel, conversations, skills, routines, MCP, memory"
+  - id: SEED-OPS
+    summary: "Seed: companions, devices, approvals, audit, ledger, registry"
+  - id: G-SEED
+    summary: "Gate G-SEED: demo loads and every persona signs in"
+  - id: G-API
+    summary: "Gate G-API: every operation implemented and contract-tested"
+  - id: UIF-TOKENS
+    summary: "Design tokens: one JSON source to Dart and CSS"
+  - id: UIF-FL-UI
+    summary: "Flutter design system: core components and motion"
+  - id: UIF-FL-CHAT
+    summary: "Flutter chat kit: message list, cards, composer, live screen widget"
+  - id: UIF-FL-DATA
+    summary: "Flutter data layer: generated client, repositories, offline cache, realtime"
+  - id: UIF-FL-SHELL
+    summary: "Flutter app shell: router, adaptive layout, auth, version footer"
+  - id: UIF-WEB-UI
+    summary: "Web components from the shared platform and tokens"
+  - id: UIF-WEB-SHELL
+    summary: "Web app shell: router, auth context, API client, footer, PWA"
+  - id: UIF-SIDECAR
+    summary: "Desktop sidecar supervisor for hugod"

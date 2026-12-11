@@ -1,0 +1,101 @@
+# Release manifest for R2, seeded from HUGO/tickets/HUGO_TICKETS.json (release:R2).
+id: R2
+title: "R2 Capabilities"
+description: "Computers, browser, MCP, skills, teach, routines, memory, roster"
+gates:
+  - id: G-API
+    ticket: G-API
+    evidence: gates/G-API.json
+tickets:
+  - id: BOX-IMAGE
+    summary: "Computer image: Debian, Xvfb, Chromium, hugo-boxd, headless hugod"
+  - id: BOX-TRANSPORT
+    summary: "hugo-boxd transport: WebSocket, yamux, token and key pinning"
+  - id: BOX-EXEC
+    summary: "hugo-boxd service: Exec"
+  - id: BOX-FILES
+    summary: "hugo-boxd service: Files"
+  - id: BOX-CHROME
+    summary: "hugo-boxd service: Chrome per bot profile over CDP"
+  - id: BOX-SCREEN
+    summary: "hugo-boxd service: Screen stream and input"
+  - id: BOX-PTY
+    summary: "hugo-boxd service: Interactive terminal"
+  - id: PROV-DOCKER
+    summary: "Computer provider: local Docker"
+  - id: PROV-FLY
+    summary: "Computer provider: Fly Machines"
+  - id: PROV-E2B
+    summary: "Computer provider: E2B sandboxes"
+  - id: PROV-LIFECYCLE
+    summary: "Computer lifecycle: lazy start, idle sleep, leases, cleanup sweep"
+  - id: BRW-SESSION
+    summary: "Browser sessions over chromedp, one profile per bot"
+  - id: BRW-SNAPSHOT
+    summary: "browser_snapshot: accessibility tree with stable refs"
+  - id: BRW-ACTIONS
+    summary: "Browser actions: navigate, click, type, select, press, wait"
+  - id: BRW-EXTRACT
+    summary: "Structured extract, screenshot, tabs, upload and download"
+  - id: BRW-LIVE
+    summary: "Live view: screencast relay and takeover"
+  - id: BRW-SIGNIN
+    summary: "Sign-in handoff and secret typing"
+  - id: BRW-SITEPOLICY
+    summary: "Per-site allow, ask and block lists"
+  - id: MCP-REGISTRY
+    summary: "MCP server registry and session manager"
+  - id: MCP-STDIO
+    summary: "MCP stdio transport on host and inside a computer"
+  - id: MCP-HTTP
+    summary: "MCP streamable HTTP and SSE transports"
+  - id: MCP-OAUTH
+    summary: "MCP OAuth 2.1 with dynamic client registration"
+  - id: MCP-PASTE
+    summary: "Paste-anything parser for adding a server"
+  - id: MCP-POLICY
+    summary: "Per-tool policy, annotations, limits and health"
+  - id: MCP-EXTRAS
+    summary: "MCP resources, prompts, elicitation and tool budgeting"
+  - id: MCP-SERVE
+    summary: "hugo mcp serve: HUGO as an MCP server"
+  - id: MCP-GATEWAY
+    summary: "Cloud MCP gateway: account connections and token vault"
+  - id: SKL-LOADER
+    summary: "Skill loader: SKILL.md, manifest.json, replay.yaml"
+  - id: SKL-STORE
+    summary: "Skill revisions, save-by-bot with approval, rollback"
+  - id: SKL-IMPORT
+    summary: "Import skills from GitHub and propose skills automatically"
+  - id: TCH-RECORDER
+    summary: "Teach recorder: DOM-semantic capture over CDP"
+  - id: TCH-COMPILE
+    summary: "Teach compile: deterministic pass and model pass to a draft skill"
+  - id: TCH-REPLAY
+    summary: "Replay runner: fast replay with guided fallback"
+  - id: TCH-SESSION
+    summary: "Teach sessions: start, stop, draft card, save, test"
+  - id: RTN-FIRE
+    summary: "Routine model, fire ids and the claim"
+  - id: RTN-SCHED-CLOUD
+    summary: "Cloud scheduler with dispatch to the lease holder"
+  - id: RTN-SCHED-LOCAL
+    summary: "Local scheduler and offline clock triggers"
+  - id: RTN-WATCH
+    summary: "Watch triggers: URL, command, files and MCP tool output"
+  - id: RTN-WEBHOOK
+    summary: "Webhook and inbound email ingress"
+  - id: RTN-RUN
+    summary: "Routine runs: checks, remembered items, backoff, coalescing"
+  - id: RTN-TOOLS
+    summary: "Routine tools in chat: routine_create, routine_update, check_back"
+  - id: MEM-STORE
+    summary: "Memory files, journal, undo and the memory tools"
+  - id: MEM-UPKEEP
+    summary: "Memory upkeep and conversation search"
+  - id: ROS-CREATE
+    summary: "Create a bot: describe, templates, import and export"
+  - id: ROS-CHANNELS
+    summary: "Channels with lead and auto routing and turn limits"
+  - id: ROS-DELEGATE
+    summary: "Delegation: assignments, subagents and the board"
