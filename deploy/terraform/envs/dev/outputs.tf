@@ -102,3 +102,101 @@ output "kms_key_ids" {
   description = "Map of dev Cloud KMS crypto key names to resource IDs."
   value       = module.foundation.kms_key_ids
 }
+
+output "sql_instance_name" {
+  description = "Name of the dev Cloud SQL Postgres 17 instance."
+  value       = module.data.sql_instance_name
+}
+
+output "sql_connection_name" {
+  description = "Cloud SQL connection name for dev consumed by the Helm values generator."
+  value       = module.data.sql_connection_name
+}
+
+output "sql_private_ip" {
+  description = "Private VPC IPv4 address of the dev Cloud SQL Postgres 17 instance."
+  value       = module.data.sql_private_ip
+}
+
+output "sql_database_name" {
+  description = "Primary PostgreSQL database name for dev."
+  value       = module.data.sql_database_name
+}
+
+output "sql_database_user" {
+  description = "Primary PostgreSQL application username for dev."
+  value       = module.data.sql_database_user
+}
+
+output "sql_user_password" {
+  description = "Primary PostgreSQL application user password for dev (sensitive)."
+  value       = module.data.sql_user_password
+  sensitive   = true
+}
+
+output "redis_instance_id" {
+  description = "Resource ID of the dev Memorystore Redis instance."
+  value       = module.data.redis_instance_id
+}
+
+output "redis_instance_name" {
+  description = "Name of the dev Memorystore Redis instance."
+  value       = module.data.redis_instance_name
+}
+
+output "redis_host" {
+  description = "Private IP address of the dev Memorystore Redis instance."
+  value       = module.data.redis_host
+}
+
+output "redis_port" {
+  description = "TCP port of the dev Memorystore Redis instance."
+  value       = module.data.redis_port
+}
+
+output "redis_auth_string" {
+  description = "Memorystore Redis AUTH password for dev (sensitive)."
+  value       = module.data.redis_auth_string
+  sensitive   = true
+}
+
+output "redis_server_ca_certs" {
+  description = "Memorystore Redis server CA certificates for dev TLS verification (sensitive)."
+  value       = module.data.redis_server_ca_certs
+  sensitive   = true
+}
+
+output "blobs_bucket_name" {
+  description = "Name of the dev GCS blobs bucket."
+  value       = module.data.blobs_bucket_name
+}
+
+output "releases_bucket_name" {
+  description = "Name of the dev GCS releases bucket."
+  value       = module.data.releases_bucket_name
+}
+
+output "plugins_bucket_name" {
+  description = "Name of the dev GCS plugins bucket."
+  value       = module.data.plugins_bucket_name
+}
+
+output "bucket_names" {
+  description = "Map of dev logical bucket roles (blobs, releases, plugins) to GCS bucket names."
+  value       = module.data.bucket_names
+}
+
+output "bucket_urls" {
+  description = "Map of dev logical bucket roles (blobs, releases, plugins) to gs:// URLs."
+  value       = module.data.bucket_urls
+}
+
+output "secret_ids" {
+  description = "Map of scripts/secrets/manifest.yaml key to GCP Secret Manager secret_id for dev."
+  value       = module.data.secret_ids
+}
+
+output "secret_names" {
+  description = "Map of scripts/secrets/manifest.yaml key to full Secret Manager resource name for dev."
+  value       = module.data.secret_names
+}
