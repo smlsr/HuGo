@@ -1,0 +1,680 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hugo-ai/hugo/api/gen"
+	"github.com/hugo-ai/hugo/internal/buildinfo"
+	"github.com/hugo-ai/hugo/internal/httpx"
+	"github.com/hugo-ai/hugo/internal/store/migrate"
+	"github.com/hugo-ai/hugo/internal/telemetry"
+	"github.com/hugo-ai/hugo/pkg/ports"
+)
+
+type memoryKeychainBackend struct {
+	values map[string]string
+	getErr error
+	putErr error
+}
+
+func (m *memoryKeychainBackend) Get(_ context.Context, service, key string) (string, error) {
+	if m.getErr != nil {
+		return "", m.getErr
+	}
+	v, ok := m.values[service+"/"+key]
+	if !ok {
+		return "", ports.ErrNotFound
+	}
+	return v, nil
+}
+
+func (m *memoryKeychainBackend) Put(_ context.Context, service, key, value string) error {
+	if m.putErr != nil {
+		return m.putErr
+	}
+	if m.values == nil {
+		m.values = make(map[string]string)
+	}
+	m.values[service+"/"+key] = value
+	return nil
+}
+
+func TestValidateLoopbackAddr(t *testing.T) {
+	valid := []string{
+		"127.0.0.1:7717",
+		"127.0.0.1:0",
+		"127.0.1.5:7717",
+		"[::1]:7717",
+		"[::1]:0",
+		"localhost:7717",
+	}
+	for _, addr := range valid {
+		if err := ValidateLoopbackAddr(addr); err != nil {
+			t.Errorf("ValidateLoopbackAddr(%q) unexpected error: %v", addr, err)
+		}
+	}
+
+	invalid := []string{
+		"",
+		":7717",
+		"0.0.0.0:7717",
+		"[::]:7717",
+		"192.168.1.10:7717",
+		"10.0.0.1:7717",
+		"example.com:7717",
+		"not-a-host-port",
+	}
+	for _, addr := range invalid {
+		if err := ValidateLoopbackAddr(addr); err == nil {
+			t.Errorf("ValidateLoopbackAddr(%q) expected error, got nil", addr)
+		}
+	}
+}
+
+func TestKeychainStoreAndEnsureInstallToken(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("OS backend stores and reloads install token idempotently", func(t *testing.T) {
+		backend := &memoryKeychainBackend{}
+		ks := NewKeychainStore(t.TempDir(), WithKeychainBackend(backend), WithDisableFileFallback())
+
+		tok1, created, err := EnsureInstallToken(ctx, ks)
+		if err != nil {
+			t.Fatalf("EnsureInstallToken first call failed: %v", err)
+		}
+		if !created {
+			t.Fatalf("expected created=true on first EnsureInstallToken")
+		}
+		if !strings.HasPrefix(tok1, InstallTokenPrefix) || len(tok1) <= len(InstallTokenPrefix)+20 {
+			t.Fatalf("unexpected token format (len=%d)", len(tok1))
+		}
+
+		tok2, created2, err := EnsureInstallToken(ctx, ks)
+		if err != nil {
+			t.Fatalf("EnsureInstallToken second call failed: %v", err)
+		}
+		if created2 {
+			t.Fatalf("expected created=false on second EnsureInstallToken")
+		}
+		if tok1 != tok2 {
+			t.Fatalf("expected stable persisted token across EnsureInstallToken calls")
+		}
+	})
+
+	t.Run("headless file fallback enforces 0600 permissions", func(t *testing.T) {
+		dir := t.TempDir()
+		failing := &memoryKeychainBackend{
+			getErr: errors.New("no dbus session"),
+			putErr: errors.New("no dbus session"),
+		}
+		ks := NewKeychainStore(dir, WithKeychainBackend(failing))
+
+		tok1, created, err := EnsureInstallToken(ctx, ks)
+		if err != nil {
+			t.Fatalf("EnsureInstallToken with file fallback failed: %v", err)
+		}
+		if !created {
+			t.Fatalf("expected created=true")
+		}
+
+		// Reload with a fresh store instance pointed at the same dataDir.
+		ks2 := NewKeychainStore(dir, WithKeychainBackend(failing))
+		tok2, err := ks2.Get(ctx, InstallTokenSecretRef)
+		if err != nil {
+			t.Fatalf("reload from file fallback failed: %v", err)
+		}
+		if tok1 != tok2 {
+			t.Fatalf("reloaded token did not match stored token")
+		}
+
+		if runtime.GOOS != "windows" {
+			entries, err := os.ReadDir(filepath.Join(dir, "keychain"))
+			if err != nil {
+				t.Fatalf("read keychain dir: %v", err)
+			}
+			if len(entries) != 1 {
+				t.Fatalf("expected 1 keychain file, got %d", len(entries))
+			}
+			info, err := entries[0].Info()
+			if err != nil {
+				t.Fatalf("stat keychain file: %v", err)
+			}
+			if mode := info.Mode().Perm(); mode != 0o600 {
+				t.Fatalf("keychain file mode = %#o, want 0600", mode)
+			}
+		}
+	})
+
+	t.Run("ConstantTimeTokenEqual handles empty, length mismatch, wrong, and matching tokens", func(t *testing.T) {
+		expected := "hugo_local_secret_value_1234567890"
+		if ConstantTimeTokenEqual("", expected) {
+			t.Fatal("empty presented token must not match")
+		}
+		if ConstantTimeTokenEqual(expected, "") {
+			t.Fatal("empty expected token must not match")
+		}
+		if ConstantTimeTokenEqual("", "") {
+			t.Fatal("two empty tokens must not match")
+		}
+		if ConstantTimeTokenEqual("short", expected) {
+			t.Fatal("different-length token must not match")
+		}
+		if ConstantTimeTokenEqual("hugo_local_secret_value_1234567891", expected) {
+			t.Fatal("single-bit different token must not match")
+		}
+		if !ConstantTimeTokenEqual(expected, expected) {
+			t.Fatal("identical token must match")
+		}
+	})
+}
+
+func TestAC1_AC2_RouterAuthAndPlannedResponses(t *testing.T) {
+	ctx := context.Background()
+	var logBuf bytes.Buffer
+	logger := telemetry.NewLogger(ServiceName, telemetry.WithLogOutput(&logBuf), telemetry.WithDisableOTelLogBridge())
+
+	a, err := New(ctx, Config{
+		DataDir:          t.TempDir(),
+		SQLiteDSN:        ":memory:",
+		DisableTelemetry: true,
+		Logger:           logger,
+		KeychainOption: []KeychainOption{
+			WithKeychainBackend(&memoryKeychainBackend{}),
+		},
+	})
+	if err != nil {
+		t.Fatalf("app.New failed: %v", err)
+	}
+	defer func() { _ = a.Close(ctx) }()
+
+	token := a.InstallToken()
+	if token == "" {
+		t.Fatal("expected non-empty install token")
+	}
+
+	// AC1: GET /api/v1/bots over Unix socket with install token returns 501 problem+json not_implemented.
+	t.Run("AC1_SocketWithInstallTokenReturns501NotImplemented", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "http://hugod.local/api/v1/bots", nil)
+		req = req.WithContext(WithTransport(req.Context(), TransportSocket))
+		req.Header.Set("Authorization", "Bearer "+token)
+
+		rec := httptest.NewRecorder()
+		a.Router().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusNotImplemented {
+			t.Fatalf("status = %d, want 501; body=%s", rec.Code, rec.Body.String())
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/problem+json") {
+			t.Fatalf("Content-Type = %q, want application/problem+json", ct)
+		}
+		if rec.Header().Get(buildinfo.HeaderVersion) == "" || rec.Header().Get(buildinfo.HeaderCommit) == "" {
+			t.Fatalf("missing version headers: version=%q commit=%q",
+				rec.Header().Get(buildinfo.HeaderVersion), rec.Header().Get(buildinfo.HeaderCommit))
+		}
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode 501 problem+json: %v", err)
+		}
+		if body["code"] != gen.CodeNotImplemented {
+			t.Fatalf("problem code = %v, want %q", body["code"], gen.CodeNotImplemented)
+		}
+		if body["x-ticket"] != "API-BOTS" {
+			t.Fatalf("problem x-ticket = %v, want API-BOTS (body=%v)", body["x-ticket"], body)
+		}
+		if xt := rec.Header().Get("X-Ticket"); xt != "API-BOTS" {
+			t.Fatalf("X-Ticket header = %q, want API-BOTS", xt)
+		}
+	})
+
+	// AC2: GET /api/v1/bots on loopback with no token or wrong token returns ONE uniform 401 invalid_credentials.
+	t.Run("AC2_LoopbackMissingAndWrongTokensReturnUniform401WithoutLeakage", func(t *testing.T) {
+		wrongTok := "hugo_local_wrong_token_should_never_be_logged_999"
+		cases := []struct {
+			name      string
+			transport TransportKind
+			authHdr   string
+			tokenHdr  string
+		}{
+			{name: "loopback_no_token", transport: TransportLoopback},
+			{name: "loopback_wrong_bearer", transport: TransportLoopback, authHdr: "Bearer " + wrongTok},
+			{name: "loopback_malformed_auth", transport: TransportLoopback, authHdr: "Basic dXNlcjpwYXNz", tokenHdr: token},
+			{name: "loopback_wrong_x_hugo_token", transport: TransportLoopback, tokenHdr: wrongTok},
+			{name: "socket_no_token", transport: TransportSocket},
+			{name: "socket_wrong_bearer", transport: TransportSocket, authHdr: "Bearer " + wrongTok},
+		}
+
+		var baseline map[string]any
+		for _, tc := range cases {
+			req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7717/api/v1/bots", nil)
+			req = req.WithContext(WithTransport(req.Context(), tc.transport))
+			if tc.authHdr != "" {
+				req.Header.Set("Authorization", tc.authHdr)
+			}
+			if tc.tokenHdr != "" {
+				req.Header.Set(HeaderInstallToken, tc.tokenHdr)
+			}
+
+			rec := httptest.NewRecorder()
+			a.Router().ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("%s: status = %d, want 401; body=%s", tc.name, rec.Code, rec.Body.String())
+			}
+			if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/problem+json") {
+				t.Fatalf("%s: Content-Type = %q, want application/problem+json", tc.name, ct)
+			}
+			if wa := rec.Header().Get("WWW-Authenticate"); wa == "" {
+				t.Fatalf("%s: missing WWW-Authenticate header", tc.name)
+			}
+			var body map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("%s: decode 401 problem+json: %v", tc.name, err)
+			}
+			if body["code"] != httpx.CodeInvalidCredentials {
+				t.Fatalf("%s: problem code = %v, want %q", tc.name, body["code"], httpx.CodeInvalidCredentials)
+			}
+			if body["detail"] != uniformAuthDetail {
+				t.Fatalf("%s: problem detail = %v, want %q", tc.name, body["detail"], uniformAuthDetail)
+			}
+			if baseline == nil {
+				baseline = body
+			} else {
+				for _, field := range []string{"type", "title", "status", "code", "detail"} {
+					if body[field] != baseline[field] {
+						t.Fatalf("%s: non-uniform 401 field %q: got %v, want %v", tc.name, field, body[field], baseline[field])
+					}
+				}
+			}
+		}
+
+		logs := logBuf.String()
+		if strings.Contains(logs, token) {
+			t.Fatalf("install token leaked into structured logs")
+		}
+		if strings.Contains(logs, wrongTok) {
+			t.Fatalf("presented wrong token leaked into structured logs")
+		}
+		if !strings.Contains(logs, `"outcome":"auth_refused"`) {
+			t.Fatalf("expected structured auth_refused log event, got: %s", logs)
+		}
+	})
+
+	t.Run("X-Hugo-Token header works on loopback and ignores spoofed X-Hugo-Actor", func(t *testing.T) {
+		var captured CallerIdentity
+		var capturedOK bool
+		mw := InstallTokenMiddleware(token, nil)
+		h := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			captured, capturedOK = CallerFromContext(r.Context())
+			w.WriteHeader(http.StatusNoContent)
+		}))
+
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7717/api/v1/bots", nil)
+		req = req.WithContext(WithTransport(req.Context(), TransportLoopback))
+		req.Header.Set(HeaderInstallToken, token)
+		req.Header.Set("X-Hugo-Actor", "spoofed-actor@attacker.test")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("status = %d, want 204", rec.Code)
+		}
+		if !capturedOK || !captured.IsOwner || captured.Actor != "local-owner" || captured.Transport != TransportLoopback {
+			t.Fatalf("unexpected caller identity: ok=%v caller=%+v", capturedOK, captured)
+		}
+	})
+
+	t.Run("Tunnel transport bypasses install-token verification", func(t *testing.T) {
+		called := false
+		mw := InstallTokenMiddleware(token, nil)
+		h := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			called = true
+			w.WriteHeader(http.StatusNoContent)
+		}))
+
+		req := httptest.NewRequest(http.MethodGet, "http://tunnel/api/v1/bots", nil)
+		req = req.WithContext(WithTransport(req.Context(), TransportTunnel))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if !called || rec.Code != http.StatusNoContent {
+			t.Fatalf("expected tunnel transport to pass through, called=%v status=%d", called, rec.Code)
+		}
+	})
+}
+
+func TestHealthzReadyzVersionEndpoints(t *testing.T) {
+	ctx := context.Background()
+	a, err := New(ctx, Config{
+		DataDir:          t.TempDir(),
+		SQLiteDSN:        ":memory:",
+		DisableTelemetry: true,
+		KeychainOption:   []KeychainOption{WithKeychainBackend(&memoryKeychainBackend{})},
+	})
+	if err != nil {
+		t.Fatalf("app.New failed: %v", err)
+	}
+	defer func() { _ = a.Close(ctx) }()
+
+	// GET /healthz is unauthenticated and returns HealthMap + version headers + Cache-Control: no-store.
+	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	rec := httptest.NewRecorder()
+	a.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /healthz status = %d, want 200", rec.Code)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("GET /healthz Cache-Control = %q, want no-store", cc)
+	}
+	if rec.Header().Get(buildinfo.HeaderVersion) != buildinfo.FullVersion() {
+		t.Fatalf("GET /healthz X-Hugo-Version = %q, want %q", rec.Header().Get(buildinfo.HeaderVersion), buildinfo.FullVersion())
+	}
+	var health map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &health); err != nil {
+		t.Fatalf("decode /healthz: %v", err)
+	}
+	if health["service"] != ServiceName || health["status"] != "ok" {
+		t.Fatalf("unexpected /healthz body: %+v", health)
+	}
+
+	// HEAD /healthz returns 200 with headers and empty body (VERSIONING.md V3).
+	headReq := httptest.NewRequest(http.MethodHead, "/healthz", nil)
+	headRec := httptest.NewRecorder()
+	a.Router().ServeHTTP(headRec, headReq)
+	if headRec.Code != http.StatusOK {
+		t.Fatalf("HEAD /healthz status = %d, want 200", headRec.Code)
+	}
+	if headRec.Body.Len() != 0 {
+		t.Fatalf("HEAD /healthz body should be empty, got %d bytes", headRec.Body.Len())
+	}
+	if headRec.Header().Get(buildinfo.HeaderVersion) != buildinfo.FullVersion() {
+		t.Fatalf("HEAD /healthz missing X-Hugo-Version")
+	}
+
+	// POST /healthz returns 405 problem+json with version headers.
+	postReq := httptest.NewRequest(http.MethodPost, "/healthz", nil)
+	postRec := httptest.NewRecorder()
+	a.Router().ServeHTTP(postRec, postReq)
+	if postRec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /healthz status = %d, want 405", postRec.Code)
+	}
+	if postRec.Header().Get(buildinfo.HeaderVersion) == "" {
+		t.Fatalf("POST /healthz missing X-Hugo-Version header")
+	}
+
+	// GET /readyz reports schemaVersion >= 1.
+	readyReq := httptest.NewRequest(http.MethodGet, "/readyz", nil)
+	readyRec := httptest.NewRecorder()
+	a.Router().ServeHTTP(readyRec, readyReq)
+	if readyRec.Code != http.StatusOK {
+		t.Fatalf("GET /readyz status = %d, want 200; body=%s", readyRec.Code, readyRec.Body.String())
+	}
+	var ready map[string]any
+	if err := json.Unmarshal(readyRec.Body.Bytes(), &ready); err != nil {
+		t.Fatalf("decode /readyz: %v", err)
+	}
+	if sv, ok := ready["schemaVersion"].(float64); !ok || sv < 1 {
+		t.Fatalf("GET /readyz schemaVersion = %v, want >= 1", ready["schemaVersion"])
+	}
+
+	// GET /version returns stamped buildinfo JSON.
+	verReq := httptest.NewRequest(http.MethodGet, "/version", nil)
+	verRec := httptest.NewRecorder()
+	a.Router().ServeHTTP(verRec, verReq)
+	if verRec.Code != http.StatusOK {
+		t.Fatalf("GET /version status = %d, want 200", verRec.Code)
+	}
+	var ver map[string]any
+	if err := json.Unmarshal(verRec.Body.Bytes(), &ver); err != nil {
+		t.Fatalf("decode /version: %v", err)
+	}
+	if ver["version"] != buildinfo.FullVersion() {
+		t.Fatalf("GET /version = %v, want %q", ver["version"], buildinfo.FullVersion())
+	}
+}
+
+func TestSQLiteStoreMigrationsTxAndTenantIsolatedRepos(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "hugod.db")
+
+	store, err := OpenSQLiteStore(ctx, dbPath, nil)
+	if err != nil {
+		t.Fatalf("OpenSQLiteStore failed: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	sv, err := store.SchemaVersion(ctx)
+	if err != nil || sv < 1 {
+		t.Fatalf("SchemaVersion = (%d, %v), want >= 1", sv, err)
+	}
+
+	repos := store.Repos()
+	acmeCtx := ports.WithAccount(ctx, "acct_acme")
+	betaCtx := ports.WithAccount(ctx, "acct_beta")
+
+	// Missing account in context fails closed with ErrMissingAccount.
+	if _, err := repos.Bots.List(ctx, ports.ListOpts{Limit: 10}); !errors.Is(err, ports.ErrMissingAccount) {
+		t.Fatalf("List without account err = %v, want ErrMissingAccount", err)
+	}
+
+	// InTx rollback discards changes.
+	sentinel := errors.New("force rollback")
+	err = store.InTx(acmeCtx, func(txCtx context.Context) error {
+		if err := repos.Bots.Put(txCtx, BotRecord{
+			ID: "bot_rolled_back", Name: "RollbackBot", Placement: "local", ApprovalMode: "balanced",
+		}); err != nil {
+			return err
+		}
+		return sentinel
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("InTx err = %v, want sentinel", err)
+	}
+	if _, err := repos.Bots.Get(acmeCtx, "bot_rolled_back"); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("rolled-back bot err = %v, want ErrNotFound", err)
+	}
+
+	// InTx commit persists bots, conversations, messages, runs, devices, audit events.
+	now := time.Now().UTC().Truncate(time.Second)
+	err = store.InTx(acmeCtx, func(txCtx context.Context) error {
+		for _, id := range []string{"bot_01", "bot_02", "bot_03"} {
+			if err := repos.Bots.Put(txCtx, BotRecord{
+				ID:           id,
+				Name:         "Atlas " + id,
+				Instructions: "Be helpful",
+				ModelsJSON:   `{"fast":"fake-fast"}`,
+				Placement:    "local",
+				ApprovalMode: "balanced",
+				MemoryOn:     true,
+				CreatedAt:    now,
+			}); err != nil {
+				return err
+			}
+		}
+		if err := repos.Conversations.Put(txCtx, ConversationRecord{
+			ID:        "conv_01",
+			BotID:     "bot_01",
+			Kind:      "dm",
+			Title:     "Hello",
+			CreatedAt: now,
+		}); err != nil {
+			return err
+		}
+		if err := repos.Messages.Put(txCtx, MessageRecord{
+			ID:             "msg_01",
+			ConversationID: "conv_01",
+			Role:           "user",
+			BlocksJSON:     `[{"type":"text","text":"hi"}]`,
+			CreatedAt:      now,
+		}); err != nil {
+			return err
+		}
+		if err := repos.Runs.Put(txCtx, RunRecord{
+			ID:             "run_01",
+			BotID:          "bot_01",
+			ConversationID: "conv_01",
+			Origin:         "user",
+			Status:         "running",
+			UsageJSON:      `{}`,
+			StartedAt:      now,
+		}); err != nil {
+			return err
+		}
+		if err := repos.Devices.Put(txCtx, DeviceRecord{
+			ID:         "dev_01",
+			Name:       "laptop",
+			Kind:       "desktop",
+			PublicKey:  []byte("test-pubkey-bytes"),
+			Version:    "0.1.0.1.abcdef123",
+			LastSeenAt: &now,
+			CreatedAt:  now,
+		}); err != nil {
+			return err
+		}
+		return repos.AuditEvents.Put(txCtx, AuditEventRecord{
+			ID:       "aud_01",
+			At:       now,
+			Actor:    "user_owner",
+			BotID:    "bot_01",
+			RunID:    "run_01",
+			Action:   "bot.create",
+			Kind:     "bot.created",
+			Target:   "bot_01",
+			Outcome:  "allowed",
+			HashPrev: "genesis",
+			Hash:     "sha256:01",
+		})
+	})
+	if err != nil {
+		t.Fatalf("InTx commit failed: %v", err)
+	}
+
+	// Cross-tenant isolation: acct_beta sees ErrNotFound for acct_acme's bot and ErrConflict on Put collision.
+	if _, err := repos.Bots.Get(betaCtx, "bot_01"); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("cross-tenant Get err = %v, want ErrNotFound", err)
+	}
+	if err := repos.Bots.Put(betaCtx, BotRecord{ID: "bot_01", Name: "Hijack"}); !errors.Is(err, ports.ErrConflict) {
+		t.Fatalf("cross-tenant Put collision err = %v, want ErrConflict", err)
+	}
+
+	// Cursor pagination over bots.
+	page1, err := repos.Bots.List(acmeCtx, ports.ListOpts{Limit: 2})
+	if err != nil {
+		t.Fatalf("List page1: %v", err)
+	}
+	if len(page1.Items) != 2 || page1.NextCursor == "" {
+		t.Fatalf("page1 len=%d nextCursor=%q, want 2 items + next cursor", len(page1.Items), page1.NextCursor)
+	}
+	page2, err := repos.Bots.List(acmeCtx, ports.ListOpts{Limit: 2, Cursor: page1.NextCursor})
+	if err != nil {
+		t.Fatalf("List page2: %v", err)
+	}
+	if len(page2.Items) != 1 || page2.NextCursor != "" {
+		t.Fatalf("page2 len=%d nextCursor=%q, want 1 item + empty cursor", len(page2.Items), page2.NextCursor)
+	}
+
+	// Verify messages, runs, devices, audit events read back cleanly.
+	msgs, err := repos.Messages.List(acmeCtx, ports.ListOpts{Limit: 10})
+	if err != nil || len(msgs.Items) != 1 || msgs.Items[0].ID != "msg_01" {
+		t.Fatalf("Messages.List = (%+v, %v)", msgs, err)
+	}
+	runs, err := repos.Runs.List(acmeCtx, ports.ListOpts{Limit: 10})
+	if err != nil || len(runs.Items) != 1 || runs.Items[0].ID != "run_01" {
+		t.Fatalf("Runs.List = (%+v, %v)", runs, err)
+	}
+	devs, err := repos.Devices.List(acmeCtx, ports.ListOpts{Limit: 10})
+	if err != nil || len(devs.Items) != 1 || devs.Items[0].ID != "dev_01" {
+		t.Fatalf("Devices.List = (%+v, %v)", devs, err)
+	}
+	auds, err := repos.AuditEvents.List(acmeCtx, ports.ListOpts{Limit: 10})
+	if err != nil || len(auds.Items) != 1 || auds.Items[0].ID != "aud_01" {
+		t.Fatalf("AuditEvents.List = (%+v, %v)", auds, err)
+	}
+
+	// Soft-delete hides bot from Get and List.
+	if err := repos.Bots.Delete(acmeCtx, "bot_03"); err != nil {
+		t.Fatalf("Bots.Delete: %v", err)
+	}
+	if _, err := repos.Bots.Get(acmeCtx, "bot_03"); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("deleted bot Get err = %v, want ErrNotFound", err)
+	}
+
+	// Refuse to open when schema version is newer than this binary (INF-MIGRATE contract).
+	if _, err := store.DB().ExecContext(ctx, `INSERT INTO goose_db_version (version_id, is_applied) VALUES (9999, 1)`); err != nil {
+		t.Fatalf("insert future migration: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+	_, err = OpenSQLiteStore(ctx, dbPath, nil)
+	if !errors.Is(err, migrate.ErrSchemaNewer) {
+		t.Fatalf("OpenSQLiteStore on newer schema err = %v, want migrate.ErrSchemaNewer", err)
+	}
+}
+
+func TestSocketListenerAndDialIPC(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix socket test runs on Unix platforms")
+	}
+	// Use /tmp short path to stay well under macOS/Linux 104-byte sun_path limit.
+	sockDir, err := os.MkdirTemp("", "hugod-sock-")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(sockDir) }()
+	sockPath := filepath.Join(sockDir, "hugod.sock")
+
+	ln, cleanup, err := ListenIPC(sockPath)
+	if err != nil {
+		t.Fatalf("ListenIPC failed: %v", err)
+	}
+	defer cleanup()
+
+	info, err := os.Stat(sockPath)
+	if err != nil {
+		t.Fatalf("stat socket: %v", err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("socket mode = %#o, want 0600", mode)
+	}
+
+	mux := http.NewServeMux()
+	mux.Handle("/healthz", buildinfo.Handler(ServiceName))
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	// Refuses to steal socket while active listener is running.
+	if _, _, err := ListenIPC(sockPath); err == nil {
+		t.Fatal("expected ListenIPC to fail when another listener is active on the socket")
+	}
+
+	httpClient := &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return DialIPC(ctx, sockPath)
+			},
+		},
+	}
+	resp, err := httpClient.Get("http://hugod.local/healthz")
+	if err != nil {
+		t.Fatalf("GET /healthz over Unix socket failed: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("GET /healthz over socket status = %d, body = %s", resp.StatusCode, string(body))
+	}
+}
