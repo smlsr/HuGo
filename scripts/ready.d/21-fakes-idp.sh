@@ -30,6 +30,12 @@ emit_check() {
 
 case "$TARGET_ENV" in
   local|ci|dev)
+    # ready.sh sets READY_SKIP_CLOUD_FAKES=1 for a non-local ENV aimed at a cloud (non-loopback)
+    # base; a direct invocation without it, or any ENV=local run, still probes.
+    if [ "$TARGET_ENV" != "local" ] && [ "${READY_SKIP_CLOUD_FAKES:-0}" = "1" ] && [ "${READY_CLOUD_FAKES:-0}" != "1" ]; then
+      emit_check "fakes" "true" "skipped" "hugo-fakes OIDC IdP is not deployed by the GKE chart for ENV=${TARGET_ENV} (set READY_CLOUD_FAKES=1 when it is)" ""
+      exit 0
+    fi
     ;;
   *)
     emit_check "fakes" "true" "skipped" "hugo-fakes OIDC IdP is deployed only in local, ci, and dev (skipped for ENV=${TARGET_ENV})" ""
