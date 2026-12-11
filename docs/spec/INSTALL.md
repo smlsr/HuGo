@@ -17,7 +17,7 @@ Every target is idempotent, fails fast with an actionable message, and runs from
 install/gcp/bootstrap.sh --project <PROJECT_ID> --region us-central1 --repo <owner>/<repo>
 ```
 
-It creates service account `hugo-installer`, grants the roles in `install/gcp/roles.txt`, creates the versioned Terraform state bucket `<project>-hugo-tfstate`, lets the caller impersonate the installer, and sets up Workload Identity Federation for the GitHub repo. The equivalent raw commands:
+It creates service account `hugo-installer`, grants the roles in `install/gcp/roles.txt`, creates the versioned Terraform state bucket `<project>-hugo-tfstate`, lets the caller impersonate the installer (supporting both `user:` and `serviceAccount:` principals), and sets up Workload Identity Federation for the GitHub repo (default `smlsr/HuGo` in `make cloud-init` per D-001). Every step is idempotent: a second run reports every resource as existing (`exists:`) with zero mutations, `--dry-run` prints every `gcloud` command without calling `gcloud`, and a missing `resourcemanager.projects.setIamPolicy` permission stops at the first IAM grant with the permission named. The equivalent raw commands:
 
 ```bash
 P=<PROJECT_ID>; SA=hugo-installer@$P.iam.gserviceaccount.com
@@ -29,7 +29,7 @@ gcloud storage buckets update gs://$P-hugo-tfstate --versioning
 gcloud iam service-accounts add-iam-policy-binding $SA --project $P --member user:$(gcloud config get-value account) --role roles/iam.serviceAccountTokenCreator
 ```
 
-Then: `make cloud-init PROJECT=$P REGION=us-central1` and `make cloud-up ENV=dev`. No console steps. No service-account keys (impersonation and Workload Identity only).
+Then: `make cloud-init PROJECT=$P REGION=us-central1` (implemented in `make/cloud/init.mk`; accepts optional `ENV=dev`, `REPO=smlsr/HuGo`, `DRY_RUN=0|1`) runs `install/gcp/bootstrap.sh` and writes `deploy/terraform/envs/<env>/backend.hcl` (`bucket`, `prefix`, `impersonate_service_account`), followed by `make cloud-up ENV=dev`. No console steps. No service-account keys (impersonation and Workload Identity only).
 
 Installer roles: see `install/gcp/roles.txt` (service usage, project IAM, service accounts, workload identity pools, compute network/security/load balancer, GKE, Cloud SQL, Redis, Storage, Secret Manager, Artifact Registry, DNS, KMS, Certificate Manager, service networking, Vertex AI, Monitoring, Logging, Trace).
 
