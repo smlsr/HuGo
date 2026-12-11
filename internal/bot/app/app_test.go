@@ -54,6 +54,32 @@ func (m *memoryKeychainBackend) Put(_ context.Context, service, key, value strin
 	return nil
 }
 
+func (m *memoryKeychainBackend) Delete(_ context.Context, service, key string) error {
+	delete(m.values, service+"/"+key)
+	return nil
+}
+
+type macOSLimitKeychainBackend struct {
+	mem         memoryKeychainBackend
+	deleteCalls int
+}
+
+func (m *macOSLimitKeychainBackend) Get(ctx context.Context, service, key string) (string, error) {
+	return m.mem.Get(ctx, service, key)
+}
+
+func (m *macOSLimitKeychainBackend) Put(ctx context.Context, service, key, value string) error {
+	if _, err := formatMacOSKeychainAddCommand(service, key, value); err != nil {
+		return err
+	}
+	return m.mem.Put(ctx, service, key, value)
+}
+
+func (m *macOSLimitKeychainBackend) Delete(ctx context.Context, service, key string) error {
+	m.deleteCalls++
+	return m.mem.Delete(ctx, service, key)
+}
+
 func TestValidateLoopbackAddr(t *testing.T) {
 	valid := []string{
 		"127.0.0.1:7717",
@@ -803,12 +829,18 @@ func TestMacOSKeychainCodecAndStaleFallbackCleanup(t *testing.T) {
 		if !strings.Contains(cmd, " -X ") {
 			t.Fatalf("security -i command must pass -X <hex>: %q", cmd)
 		}
+		if len(cmd) >= macOSSecurityMaxLineLen {
+			t.Fatalf("security -i command exceeded %d-byte limit: len=%d", macOSSecurityMaxLineLen, len(cmd))
+		}
 		// Extract the hex argument and verify round-trip decoding.
 		fields := strings.Fields(cmd)
 		hexArg := fields[len(fields)-1]
 		rawBytes, err := hex.DecodeString(hexArg)
 		if err != nil {
 			t.Fatalf("hex.DecodeString(%q): %v", hexArg, err)
+		}
+		if !strings.HasPrefix(string(rawBytes), macOSKeychainB64V2Prefix) {
+			t.Fatalf("encoded payload missing %s header: %q", macOSKeychainB64V2Prefix, string(rawBytes))
 		}
 		decoded, err := decodeMacOSKeychainValue(string(rawBytes))
 		if err != nil {
@@ -819,7 +851,29 @@ func TestMacOSKeychainCodecAndStaleFallbackCleanup(t *testing.T) {
 		}
 	}
 
-	// Legacy raw (unprefixed) keychain values still decode verbatim.
+	// Truncated or corrupted b64v2 payloads must be rejected rather than silently decoded.
+	validV2 := encodeMacOSKeychainValue("hugo_local_secret_with_integrity_check_0123456789")
+	truncatedCases := []struct {
+		name    string
+		payload string
+	}{
+		{name: "truncated_base64_valid_len4", payload: validV2[:len(validV2)-4]},
+		{name: "truncated_to_prefix", payload: "b64v2:49:0123456789abcdef:aHVn"},
+		{name: "wrong_checksum", payload: "b64v2:5:0000000000000000:aGVsbG8"},
+		{name: "wrong_length", payload: "b64v2:99:2cf24dba5fb0a30e:aGVsbG8"},
+		{name: "missing_parts", payload: "b64v2:5:aGVsbG8"},
+		{name: "short_checksum", payload: "b64v2:5:2cf24d:aGVsbG8"},
+	}
+	for _, tc := range truncatedCases {
+		if got, err := decodeMacOSKeychainValue(tc.payload); err == nil {
+			t.Fatalf("decodeMacOSKeychainValue(%s) unexpectedly succeeded with %q", tc.name, got)
+		}
+	}
+
+	// Legacy b64v1 and raw (unprefixed) keychain values still decode cleanly.
+	if v1, err := decodeMacOSKeychainValue("b64v1:aGVsbG8"); err != nil || v1 != "hello" {
+		t.Fatalf("legacy b64v1 decode = (%q, %v), want hello", v1, err)
+	}
 	if legacy, err := decodeMacOSKeychainValue("hugo_local_legacy_raw\n"); err != nil || legacy != "hugo_local_legacy_raw" {
 		t.Fatalf("legacy decode = (%q, %v), want hugo_local_legacy_raw", legacy, err)
 	}
@@ -829,8 +883,37 @@ func TestMacOSKeychainCodecAndStaleFallbackCleanup(t *testing.T) {
 		t.Fatal("expected newline in key to be rejected")
 	}
 
-	// Stale fallback file is removed when OS keychain backend Put succeeds.
+	// Oversized >2KB secret is rejected BEFORE invoking security -i so readline
+	// never truncates at 4096 bytes, and KeychainStore cleans up any prior OS
+	// keychain value when falling back to the 0600 file store so Get returns
+	// the authoritative >2KB secret verbatim.
+	oversized := "hugo_local_" + strings.Repeat("A1b2C3d4", 300) // 2411 bytes
+	if _, err := formatMacOSKeychainAddCommand(keychainServiceName, "hugod/oversized", oversized); !errors.Is(err, errOSKeychainValueTooLarge) {
+		t.Fatalf("formatMacOSKeychainAddCommand(>2KB) err = %v, want errOSKeychainValueTooLarge", err)
+	}
+
 	ctx := context.Background()
+	oversizedDir := t.TempDir()
+	limitBackend := &macOSLimitKeychainBackend{}
+	limitStore := NewKeychainStore(oversizedDir, WithKeychainBackend(limitBackend))
+	if err := limitStore.Put(ctx, "keychain:hugod/oversized", "hugo_local_small_prior_value"); err != nil {
+		t.Fatalf("Put small prior secret failed: %v", err)
+	}
+	if err := limitStore.Put(ctx, "keychain:hugod/oversized", oversized); err != nil {
+		t.Fatalf("Put >2KB secret fallback failed: %v", err)
+	}
+	if limitBackend.deleteCalls == 0 {
+		t.Fatal("expected stale OS keychain entry to be deleted on fallback Put")
+	}
+	gotOversized, err := limitStore.Get(ctx, "keychain:hugod/oversized")
+	if err != nil {
+		t.Fatalf("Get >2KB secret failed: %v", err)
+	}
+	if gotOversized != oversized {
+		t.Fatalf("Get >2KB secret returned len=%d (prefix=%q), want authoritative len=%d", len(gotOversized), gotOversized[:min(32, len(gotOversized))], len(oversized))
+	}
+
+	// Stale fallback file is removed when OS keychain backend Put succeeds.
 	dataDir := t.TempDir()
 	fallbackStore := NewKeychainStore(dataDir, WithKeychainBackend(&memoryKeychainBackend{
 		getErr: errOSKeychainUnavailable,

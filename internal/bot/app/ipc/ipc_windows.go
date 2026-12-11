@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -312,10 +313,15 @@ func (l *namedPipeListener) Accept() (net.Conn, error) {
 	}
 	defer func() { _ = syscall.CloseHandle(connectEv) }()
 
-	var ov syscall.Overlapped
-	ov.HEvent = connectEv
+	ov := &syscall.Overlapped{HEvent: connectEv}
+	var pinner runtime.Pinner
+	pinner.Pin(ov)
+	defer func() {
+		runtime.KeepAlive(ov)
+		pinner.Unpin()
+	}()
 
-	r, _, callErr := procConnectNamedPipe.Call(uintptr(h), uintptr(unsafe.Pointer(&ov)))
+	r, _, callErr := procConnectNamedPipe.Call(uintptr(h), uintptr(unsafe.Pointer(ov)))
 	if r == 0 {
 		switch callErr {
 		case errPipeConnected:
@@ -329,21 +335,21 @@ func (l *namedPipeListener) Accept() (net.Conn, error) {
 				uintptr(windowsInfinite),
 			)
 			if waitRes == waitObject0+1 {
-				_, _, _ = procCancelIoEx.Call(uintptr(h), uintptr(unsafe.Pointer(&ov)))
+				_, _, _ = procCancelIoEx.Call(uintptr(h), uintptr(unsafe.Pointer(ov)))
 				var dummy uint32
-				_, _, _ = procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(&ov)), uintptr(unsafe.Pointer(&dummy)), 1)
+				_, _, _ = procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(ov)), uintptr(unsafe.Pointer(&dummy)), 1)
 				_ = syscall.CloseHandle(h)
 				return nil, net.ErrClosed
 			}
 			if waitRes != waitObject0 {
-				_, _, _ = procCancelIoEx.Call(uintptr(h), uintptr(unsafe.Pointer(&ov)))
+				_, _, _ = procCancelIoEx.Call(uintptr(h), uintptr(unsafe.Pointer(ov)))
 				var dummy uint32
-				_, _, _ = procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(&ov)), uintptr(unsafe.Pointer(&dummy)), 1)
+				_, _, _ = procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(ov)), uintptr(unsafe.Pointer(&dummy)), 1)
 				_ = syscall.CloseHandle(h)
 				return nil, waitErr
 			}
 			var dummy uint32
-			gr, _, grErr := procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(&ov)), uintptr(unsafe.Pointer(&dummy)), 1)
+			gr, _, grErr := procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(ov)), uintptr(unsafe.Pointer(&dummy)), 1)
 			if gr == 0 {
 				_ = syscall.CloseHandle(h)
 				l.mu.Lock()
@@ -548,35 +554,61 @@ func (c *namedPipeConn) doOverlappedIO(b []byte, isWrite bool) (int, error) {
 	}
 	defer func() { _ = syscall.CloseHandle(ev) }()
 
-	var ov syscall.Overlapped
-	ov.HEvent = ev
-	var done uint32
-
 	ioLen := len(b)
 	const maxChunk = 1 << 30
 	if ioLen > maxChunk {
 		ioLen = maxChunk
 	}
-	bufPtr := uintptr(unsafe.Pointer(&b[0]))
+	// Allocate a dedicated heap buffer and pin both &ioBuf[0] and ov for the
+	// entire lifetime of the overlapped kernel request (until GetOverlappedResult
+	// returns) so Go's GC and stack mover can never collect or relocate them.
+	ioBuf := make([]byte, ioLen)
+	if isWrite {
+		copy(ioBuf, b[:ioLen])
+	}
+	ov := &syscall.Overlapped{HEvent: ev}
 
-	// Pass 0 for lpNumberOfBytesTransferred when using OVERLAPPED per MSDN,
-	// then retrieve the byte count via GetOverlappedResult.
+	var pinner runtime.Pinner
+	pinner.Pin(&ioBuf[0])
+	pinner.Pin(ov)
+	defer func() {
+		runtime.KeepAlive(ioBuf)
+		runtime.KeepAlive(ov)
+		pinner.Unpin()
+	}()
+
+	finishRead := func(done uint32) int {
+		n := int(done)
+		if n > ioLen {
+			n = ioLen
+		}
+		if !isWrite && n > 0 {
+			copy(b[:n], ioBuf[:n])
+		}
+		return n
+	}
+
+	var done uint32
+
+	// Pass uintptr(unsafe.Pointer(...)) inline inside Call() so uintptrescapes
+	// holds, and pass 0 for lpNumberOfBytesTransferred per MSDN when using
+	// OVERLAPPED, then retrieve the byte count via GetOverlappedResult.
 	r, _, callErr := ioProc.Call(
 		uintptr(h),
-		bufPtr,
+		uintptr(unsafe.Pointer(&ioBuf[0])),
 		uintptr(ioLen),
 		0,
-		uintptr(unsafe.Pointer(&ov)),
+		uintptr(unsafe.Pointer(ov)),
 	)
 	if r != 0 {
 		gr, _, grErr := procGetOverlappedResult.Call(
 			uintptr(h),
-			uintptr(unsafe.Pointer(&ov)),
+			uintptr(unsafe.Pointer(ov)),
 			uintptr(unsafe.Pointer(&done)),
 			1,
 		)
 		if gr != 0 {
-			return int(done), nil
+			return finishRead(done), nil
 		}
 		return 0, mapPipeErr(grErr, isWrite)
 	}
@@ -616,12 +648,12 @@ func (c *namedPipeConn) doOverlappedIO(b []byte, isWrite bool) (int, error) {
 		case waitObject0:
 			gr, _, grErr := procGetOverlappedResult.Call(
 				uintptr(h),
-				uintptr(unsafe.Pointer(&ov)),
+				uintptr(unsafe.Pointer(ov)),
 				uintptr(unsafe.Pointer(&done)),
 				1,
 			)
 			if gr != 0 {
-				return int(done), nil
+				return finishRead(done), nil
 			}
 			return 0, mapPipeErr(grErr, isWrite)
 		case waitObject0 + 1:
@@ -634,8 +666,8 @@ func (c *namedPipeConn) doOverlappedIO(b []byte, isWrite bool) (int, error) {
 			timedOut = true
 			goto cancelOp
 		default:
-			_, _, _ = procCancelIoEx.Call(uintptr(h), uintptr(unsafe.Pointer(&ov)))
-			_, _, _ = procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(&ov)), uintptr(unsafe.Pointer(&done)), 1)
+			_, _, _ = procCancelIoEx.Call(uintptr(h), uintptr(unsafe.Pointer(ov)))
+			_, _, _ = procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(ov)), uintptr(unsafe.Pointer(&done)), 1)
 			if waitRes == waitFailed {
 				return 0, waitErr
 			}
@@ -644,17 +676,17 @@ func (c *namedPipeConn) doOverlappedIO(b []byte, isWrite bool) (int, error) {
 	}
 
 cancelOp:
-	_, _, _ = procCancelIoEx.Call(uintptr(h), uintptr(unsafe.Pointer(&ov)))
-	// Always block on GetOverlappedResult before freeing ov/ev so the kernel
-	// cannot write into reclaimed stack memory.
+	_, _, _ = procCancelIoEx.Call(uintptr(h), uintptr(unsafe.Pointer(ov)))
+	// Always block on GetOverlappedResult before unpinning ioBuf/ov and closing
+	// ev so the kernel has finished writing to them before Go reclaims memory.
 	gr, _, grErr := procGetOverlappedResult.Call(
 		uintptr(h),
-		uintptr(unsafe.Pointer(&ov)),
+		uintptr(unsafe.Pointer(ov)),
 		uintptr(unsafe.Pointer(&done)),
 		1,
 	)
 	if gr != 0 {
-		return int(done), nil
+		return finishRead(done), nil
 	}
 	if closed {
 		return 0, net.ErrClosed

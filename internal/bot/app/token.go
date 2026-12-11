@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +44,13 @@ const (
 type KeychainBackend interface {
 	Get(ctx context.Context, service, key string) (string, error)
 	Put(ctx context.Context, service, key, value string) error
+}
+
+// keychainDeleter is an optional extension implemented by KeychainBackend
+// implementations that can remove stale/partial entries when Put falls back to
+// the 0600 file store.
+type keychainDeleter interface {
+	Delete(ctx context.Context, service, key string) error
 }
 
 // KeychainOption configures a KeychainStore.
@@ -182,6 +190,13 @@ func (s *KeychainStore) Put(ctx context.Context, ref string, value string) error
 		if err := s.writeFileSecret(parsed.Key, value); err != nil {
 			return fmt.Errorf("keychain: persist secret %q failed", parsed.Key)
 		}
+		// Best-effort clear any stale or partial OS keychain entry so subsequent
+		// Get calls read the authoritative 0600 fallback file instead.
+		if s.backend != nil {
+			if del, ok := s.backend.(keychainDeleter); ok {
+				_ = del.Delete(ctx, keychainServiceName, parsed.Key)
+			}
+		}
 		return nil
 	}
 
@@ -292,41 +307,84 @@ var errOSKeychainUnavailable = errors.New("os keychain unavailable")
 // environments so KeychainStore falls back to the 0600 file store.
 type defaultOSKeychainBackend struct{}
 
-const macOSKeychainB64Prefix = "b64v1:"
+const (
+	macOSKeychainB64Prefix   = "b64v1:"
+	macOSKeychainB64V2Prefix = "b64v2:"
+	// Apple's interactive `security -i` uses a 4096-byte readline buffer; reject
+	// commands at or above 3900 bytes before invoking `security -i` so oversized
+	// secrets never split across two lines or write a truncated prefix.
+	macOSSecurityMaxLineLen = 3900
+)
+
+var errOSKeychainValueTooLarge = errors.New("os keychain value exceeds security -i line limit")
 
 // encodeMacOSKeychainValue encodes arbitrary secret bytes (including quotes,
-// backslashes, newlines, leading/trailing spaces, or UTF-8) into a printable
-// ASCII payload that macOS `security find-generic-password -w` always returns
-// verbatim without auto-hex conversion or whitespace loss.
+// backslashes, newlines, leading/trailing spaces, or UTF-8) into a checksummed
+// printable ASCII payload (`b64v2:<raw_len>:<sha256_hex16>:<base64>`) so macOS
+// `security find-generic-password -w` returns it verbatim and any truncation or
+// corruption is detected immediately by decodeMacOSKeychainValue.
 func encodeMacOSKeychainValue(value string) string {
-	return macOSKeychainB64Prefix + base64.RawStdEncoding.EncodeToString([]byte(value))
+	raw := []byte(value)
+	sum := sha256.Sum256(raw)
+	checksum := hex.EncodeToString(sum[:8])
+	return fmt.Sprintf("%s%d:%s:%s", macOSKeychainB64V2Prefix, len(raw), checksum, base64.RawStdEncoding.EncodeToString(raw))
 }
 
 // decodeMacOSKeychainValue decodes values stored with encodeMacOSKeychainValue
-// while staying backward-compatible with legacy raw keychain entries.
+// (b64v2 with length + SHA-256 checksum verification), while staying
+// backward-compatible with legacy b64v1 and raw keychain entries.
 func decodeMacOSKeychainValue(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
-	if !strings.HasPrefix(trimmed, macOSKeychainB64Prefix) {
-		return trimmed, nil
+	if strings.HasPrefix(trimmed, macOSKeychainB64V2Prefix) {
+		rest := strings.TrimPrefix(trimmed, macOSKeychainB64V2Prefix)
+		parts := strings.SplitN(rest, ":", 3)
+		if len(parts) != 3 || len(parts[1]) != 16 {
+			return "", errors.New("keychain: malformed b64v2 payload")
+		}
+		wantLen, err := strconv.Atoi(parts[0])
+		if err != nil || wantLen < 0 {
+			return "", errors.New("keychain: invalid b64v2 length")
+		}
+		decoded, err := base64.RawStdEncoding.DecodeString(parts[2])
+		if err != nil {
+			return "", err
+		}
+		if len(decoded) != wantLen {
+			return "", errors.New("keychain: truncated b64v2 payload")
+		}
+		sum := sha256.Sum256(decoded)
+		gotHash := hex.EncodeToString(sum[:8])
+		if subtle.ConstantTimeCompare([]byte(gotHash), []byte(parts[1])) != 1 {
+			return "", errors.New("keychain: checksum mismatch in b64v2 payload")
+		}
+		return string(decoded), nil
 	}
-	decoded, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(trimmed, macOSKeychainB64Prefix))
-	if err != nil {
-		return "", err
+	if strings.HasPrefix(trimmed, macOSKeychainB64Prefix) {
+		decoded, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(trimmed, macOSKeychainB64Prefix))
+		if err != nil {
+			return "", err
+		}
+		return string(decoded), nil
 	}
-	return string(decoded), nil
+	return trimmed, nil
 }
 
 // formatMacOSKeychainAddCommand builds a `security -i` stdin command passing
 // the secret via `-X <hex>` (pure lowercase hex, zero escapes/quotes/whitespace)
 // because Apple's interactive `security -i` strips backslashes literally rather
-// than decoding Go `%q` escapes.
+// than decoding Go `%q` escapes. Returns errOSKeychainValueTooLarge when the
+// command would approach `security -i`'s 4096-byte readline buffer limit.
 func formatMacOSKeychainAddCommand(service, key, value string) (string, error) {
 	if !isSafeSecurityToken(service) || !isSafeSecurityToken(key) {
 		return "", errOSKeychainUnavailable
 	}
 	encoded := encodeMacOSKeychainValue(value)
 	hexPayload := hex.EncodeToString([]byte(encoded))
-	return fmt.Sprintf("add-generic-password -U -s %s -a %s -X %s\n", service, key, hexPayload), nil
+	cmd := fmt.Sprintf("add-generic-password -U -s %s -a %s -X %s\n", service, key, hexPayload)
+	if len(cmd) >= macOSSecurityMaxLineLen {
+		return "", errOSKeychainValueTooLarge
+	}
+	return cmd, nil
 }
 
 func isSafeSecurityToken(s string) bool {
@@ -488,7 +546,10 @@ func (defaultOSKeychainBackend) Put(ctx context.Context, service, key, value str
 		}
 		stdinCmd, err := formatMacOSKeychainAddCommand(service, key, value)
 		if err != nil {
-			return errOSKeychainUnavailable
+			// Ensure no stale macOS keychain item remains if this secret must
+			// fall back to the 0600 file store (e.g. >3900-byte security -i line).
+			_ = (defaultOSKeychainBackend{}).Delete(ctx, service, key)
+			return err
 		}
 		// Use interactive stdin mode with -X <hex> so secret values are never
 		// exposed on argv and never corrupted by security -i backslash handling.
@@ -499,6 +560,42 @@ func (defaultOSKeychainBackend) Put(ctx context.Context, service, key, value str
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		if err := cmd.Run(); err != nil || strings.Contains(stderr.String(), "security:") {
+			_ = (defaultOSKeychainBackend{}).Delete(ctx, service, key)
+			return errOSKeychainUnavailable
+		}
+		return nil
+	default:
+		return errOSKeychainUnavailable
+	}
+}
+
+func (defaultOSKeychainBackend) Delete(ctx context.Context, service, key string) error {
+	if os.Getenv("HUGO_DISABLE_OS_KEYCHAIN") == "1" {
+		return errOSKeychainUnavailable
+	}
+	switch runtime.GOOS {
+	case "linux":
+		if strings.TrimSpace(os.Getenv("DBUS_SESSION_BUS_ADDRESS")) == "" {
+			return errOSKeychainUnavailable
+		}
+		bin, err := exec.LookPath("secret-tool")
+		if err != nil {
+			return errOSKeychainUnavailable
+		}
+		tctx, cancel := context.WithTimeout(ctx, osKeychainTimeout)
+		defer cancel()
+		if err := exec.CommandContext(tctx, bin, "clear", "service", service, "account", key).Run(); err != nil {
+			return errOSKeychainUnavailable
+		}
+		return nil
+	case "darwin":
+		bin, err := exec.LookPath("security")
+		if err != nil {
+			return errOSKeychainUnavailable
+		}
+		tctx, cancel := context.WithTimeout(ctx, osKeychainTimeout)
+		defer cancel()
+		if err := exec.CommandContext(tctx, bin, "delete-generic-password", "-s", service, "-a", key).Run(); err != nil {
 			return errOSKeychainUnavailable
 		}
 		return nil
