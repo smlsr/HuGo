@@ -167,13 +167,31 @@ func TestAC1_MintTokenForSeededPersonaAndVerifyClaims(t *testing.T) {
 			t.Fatalf("ParseSigningKey(base64) err=%v, equal=%v", err, gotB64.Equal(priv))
 		}
 
-		// config/local.env fallback when SESSION_SIGNING_KEY is absent from env.
+		// Padded URL-safe base64 seed containing both '-' and '_' characters and '=' padding.
+		urlSeed := []byte{
+			0xfb, 0xff, 0xfe, 0xfb, 0xff, 0xfe, 0x01, 0x02,
+			0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a,
+			0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12,
+			0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a,
+		}
+		paddedURLB64 := base64.URLEncoding.EncodeToString(urlSeed)
+		if !strings.Contains(paddedURLB64, "-") || !strings.Contains(paddedURLB64, "_") || !strings.HasSuffix(paddedURLB64, "=") {
+			t.Fatalf("expected padded URL-safe base64 with '-' and '_', got %q", paddedURLB64)
+		}
+		wantURLPriv := ed25519.NewKeyFromSeed(urlSeed)
+		gotURLB64, err := ParseSigningKey(paddedURLB64)
+		if err != nil || !gotURLB64.Equal(wantURLPriv) {
+			t.Fatalf("ParseSigningKey(padded base64.URLEncoding) err=%v, equal=%v", err, gotURLB64.Equal(wantURLPriv))
+		}
+
+		// config/local.env fallback for both SESSION_SIGNING_KEY and HUGO_BASE_URL when absent from env.
 		tmpDir := t.TempDir()
 		cfgDir := filepath.Join(tmpDir, "config")
 		if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 			t.Fatalf("mkdir config: %v", err)
 		}
-		envContent := "HUGO_ENV=local\nSESSION_SIGNING_KEY=" + keyHex + "\n"
+		const customBaseURL = "https://dev.hugo.localtest.me"
+		envContent := "HUGO_ENV=local\nHUGO_BASE_URL=" + customBaseURL + "/\nSESSION_SIGNING_KEY=" + keyHex + "\n"
 		if err := os.WriteFile(filepath.Join(cfgDir, "local.env"), []byte(envContent), 0o600); err != nil {
 			t.Fatalf("write local.env: %v", err)
 		}
@@ -186,8 +204,31 @@ func TestAC1_MintTokenForSeededPersonaAndVerifyClaims(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MintToken from local.env failed: %v", err)
 		}
-		if _, _, err := VerifyToken(tok, pub, time.Now().UTC()); err != nil {
+		_, envClaims, err := VerifyToken(tok, pub, time.Now().UTC())
+		if err != nil {
 			t.Fatalf("VerifyToken for local.env key failed: %v", err)
+		}
+		if envClaims.Issuer != customBaseURL {
+			t.Errorf("claims.iss from local.env = %q, want %q", envClaims.Issuer, customBaseURL)
+		}
+
+		// Explicit Issuer overrides HUGO_BASE_URL in config/local.env.
+		overrideTok, err := MintToken(MintOptions{
+			User:    "admin@acme.test",
+			Account: "acme",
+			Env:     "local",
+			Issuer:  "https://override.hugo.test/",
+			WorkDir: tmpDir,
+		})
+		if err != nil {
+			t.Fatalf("MintToken with explicit issuer failed: %v", err)
+		}
+		_, overrideClaims, err := VerifyToken(overrideTok, pub, time.Now().UTC())
+		if err != nil {
+			t.Fatalf("VerifyToken for override issuer failed: %v", err)
+		}
+		if overrideClaims.Issuer != "https://override.hugo.test" {
+			t.Errorf("claims.iss override = %q, want %q", overrideClaims.Issuer, "https://override.hugo.test")
 		}
 
 		// Placeholder __GENERATE_HEX32__ falls back to DefaultLocalSigningKey.
@@ -377,6 +418,18 @@ func TestAC3_AllowedEnvsTTLValidationAndCLIContract(t *testing.T) {
 		_, otherPriv := testSigningKeyHex(t)
 		if _, _, err := VerifyToken(tok, otherPriv.Public().(ed25519.PublicKey), fixedNow); !errors.Is(err, ErrInvalidToken) {
 			t.Errorf("expected ErrInvalidToken for wrong key, got %v", err)
+		}
+
+		// Nil or wrong-length public keys must return ErrInvalidKey without panicking.
+		for _, badPub := range []ed25519.PublicKey{
+			nil,
+			{},
+			make(ed25519.PublicKey, ed25519.PublicKeySize-1),
+			make(ed25519.PublicKey, ed25519.PublicKeySize+1),
+		} {
+			if _, _, err := VerifyToken(tok, badPub, fixedNow); !errors.Is(err, ErrInvalidKey) {
+				t.Errorf("VerifyToken(len=%d) err = %v, want ErrInvalidKey", len(badPub), err)
+			}
 		}
 
 		// Tampered payload.

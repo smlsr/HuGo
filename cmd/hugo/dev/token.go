@@ -164,7 +164,7 @@ func ParseSigningKey(raw string) (ed25519.PrivateKey, error) {
 		}
 	}
 
-	for _, enc := range []*base64.Encoding{base64.RawURLEncoding, base64.StdEncoding, base64.RawStdEncoding} {
+	for _, enc := range []*base64.Encoding{base64.RawURLEncoding, base64.URLEncoding, base64.StdEncoding, base64.RawStdEncoding} {
 		if b, err := enc.DecodeString(s); err == nil && (len(b) == ed25519.SeedSize || len(b) == ed25519.PrivateKeySize) {
 			return ed25519FromBytes(b)
 		}
@@ -327,6 +327,9 @@ func MintToken(opts MintOptions) (string, error) {
 
 	issuer := strings.TrimRight(strings.TrimSpace(opts.Issuer), "/")
 	if issuer == "" {
+		issuer = strings.TrimRight(strings.TrimSpace(readEnvFileKey(opts.WorkDir, env, envHugoBaseURL)), "/")
+	}
+	if issuer == "" {
 		issuer = DefaultIssuer
 	}
 
@@ -388,6 +391,10 @@ func signJWT(hdr Header, claims Claims, priv ed25519.PrivateKey) (string, error)
 
 // VerifyToken verifies an EdDSA session JWT signature and expiration time.
 func VerifyToken(token string, pub ed25519.PublicKey, now time.Time) (*Header, *Claims, error) {
+	if len(pub) != ed25519.PublicKeySize {
+		return nil, nil, fmt.Errorf("%w: invalid public key length %d", ErrInvalidKey, len(pub))
+	}
+
 	parts := strings.Split(strings.TrimSpace(token), ".")
 	if len(parts) != 3 {
 		return nil, nil, fmt.Errorf("%w: expected 3 segments", ErrInvalidToken)
