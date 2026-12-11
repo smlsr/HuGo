@@ -37,6 +37,39 @@ mock_provider "google" {
       ]
     }
   }
+
+  mock_resource "google_compute_global_address" {
+    defaults = {
+      address = "34.111.222.10"
+    }
+  }
+
+  mock_resource "google_dns_managed_zone" {
+    defaults = {
+      name_servers = [
+        "ns-cloud-a1.googledomains.com.",
+      ]
+    }
+  }
+
+  mock_resource "google_certificate_manager_dns_authorization" {
+    defaults = {
+      id = "projects/demo-hugo-proj/locations/global/dnsAuthorizations/mock-auth"
+      dns_resource_record = [
+        {
+          name = "_acme-challenge.dev.hugo.example.com."
+          type = "CNAME"
+          data = "mock.authorize.certificatemanager.goog."
+        }
+      ]
+    }
+  }
+
+  mock_resource "google_certificate_manager_certificate" {
+    defaults = {
+      id = "projects/demo-hugo-proj/locations/global/certificates/hugo-dev-edge-cert"
+    }
+  }
 }
 
 mock_provider "google-beta" {}
@@ -114,6 +147,16 @@ run "AC1_dev_env_composes_foundation_data_and_gke_modules" {
   assert {
     condition     = output.fleet_drift_alert_policy_display_name == "HUGO (dev) Fleet Version Drift" && output.overview_dashboard_display_name == "hugo-overview (dev)"
     error_message = "Expected dev environment to compose module.observability with the fleet drift alert policy and hugo-overview dashboard."
+  }
+
+  assert {
+    condition     = output.edge_static_ip_name == "hugo-dev-edge-ip" && output.edge_dns_zone_name == "hugo-dev-zone" && can(regex("^hugo-dev-edge-cert-[0-9a-f]{8}$", output.edge_certificate_name)) && output.edge_certificate_map_name == "hugo-dev-cert-map"
+    error_message = "Expected dev environment edge static IP, DNS zone, hashed certificate name, and certificate map."
+  }
+
+  assert {
+    condition     = output.edge_hosts["app"] == "app.dev.hugo.example.com" && output.edge_hosts["api"] == "api.dev.hugo.example.com" && output.edge_hosts["otlp"] == "otlp.dev.hugo.example.com"
+    error_message = "Expected dev environment edge hosts app., api., and otlp."
   }
 }
 

@@ -1,3 +1,8 @@
+output "project_id" {
+  description = "GCP project ID for the dev environment."
+  value       = var.project_id
+}
+
 output "enabled_services" {
   description = "Sorted list of GCP APIs enabled for dev."
   value       = module.foundation.enabled_services
@@ -279,4 +284,54 @@ output "overview_dashboard_id" {
 output "overview_dashboard_display_name" {
   description = "Display name of the dev hugo-overview Cloud Monitoring dashboard."
   value       = module.observability.overview_dashboard_display_name
+}
+
+output "edge_static_ip_name" {
+  description = "Name of the dev global external static IPv4 address for the GKE Gateway."
+  value       = module.edge.static_ip_name
+}
+
+output "edge_static_ip_address" {
+  description = "Global external static IPv4 address assigned to the dev GKE Gateway."
+  value       = module.edge.static_ip_address
+}
+
+output "edge_dns_zone_name" {
+  description = "Cloud DNS managed zone name hosting dev app., api., and otlp. records."
+  value       = module.edge.dns_zone_name
+}
+
+output "edge_dns_zone_name_servers" {
+  description = "Authoritative name servers for the dev Cloud DNS managed zone."
+  value       = module.edge.dns_zone_name_servers
+}
+
+output "edge_domain" {
+  description = "Base DNS domain for dev edge hosts."
+  value       = module.edge.domain
+}
+
+output "edge_hosts" {
+  description = "Map of dev edge host role (app, api, otlp) to public FQDN."
+  value       = module.edge.hosts
+}
+
+output "edge_certificate_id" {
+  description = "Full resource ID of the dev Certificate Manager TLS certificate."
+  value       = module.edge.certificate_id
+}
+
+output "edge_certificate_name" {
+  description = "Short name of the dev Certificate Manager TLS certificate."
+  value       = module.edge.certificate_name
+}
+
+output "edge_certificate_map_name" {
+  description = "Name of the dev Certificate Manager certificate map attached to the GKE Gateway."
+  value       = module.edge.certificate_map_name
+}
+
+output "edge_gateway_class_name" {
+  description = "GKE GatewayClass name for dev external HTTPS ingress."
+  value       = module.edge.gateway_class_name
 }

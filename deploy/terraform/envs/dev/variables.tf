@@ -172,3 +172,27 @@ variable "observability_alert_enabled" {
   type        = bool
   default     = true
 }
+
+variable "edge_domain" {
+  description = "Base DNS domain for dev public edge hosts (app.<domain>, api.<domain>, otlp.<domain>)."
+  type        = string
+  default     = "dev.hugo.example.com"
+}
+
+variable "edge_create_dns_zone" {
+  description = "Whether dev creates a new Cloud DNS managed zone (true) or reuses edge_existing_dns_zone_name (false)."
+  type        = bool
+  default     = true
+}
+
+variable "edge_existing_dns_zone_name" {
+  description = "Existing Cloud DNS managed zone name reused when edge_create_dns_zone is false."
+  type        = string
+  default     = ""
+}
+
+variable "edge_dns_ttl" {
+  description = "TTL in seconds for dev edge DNS records."
+  type        = number
+  default     = 300
+}

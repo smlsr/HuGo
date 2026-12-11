@@ -1,0 +1,309 @@
+{{- if .Values.edge.enabled }}
+{{- $ns := .Values.global.namespace | default "hugo" }}
+{{- $sysNs := .Values.global.systemNamespace | default "hugo-system" }}
+{{- $otelNs := .Values.edge.services.otel.namespace | default $sysNs }}
+{{- $appHost := .Values.edge.hosts.app | default (printf "app.%s" .Values.edge.domain) }}
+{{- $apiHost := .Values.edge.hosts.api | default (printf "api.%s" .Values.edge.domain) }}
+{{- $otlpHost := .Values.edge.hosts.otlp | default (printf "otlp.%s" .Values.edge.domain) }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ .Values.edge.gatewayName | quote }}
+  namespace: {{ $ns | quote }}
+  labels:
+    app.kubernetes.io/part-of: hugo
+    app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
+    hugo.ai/env: {{ .Values.global.env | quote }}
+  annotations:
+    networking.gke.io/addresses: {{ .Values.edge.staticIpName | quote }}
+    networking.gke.io/certmap: {{ .Values.edge.certificateMapName | quote }}
+spec:
+  gatewayClassName: {{ .Values.edge.gatewayClassName | quote }}
+  addresses:
+    - type: NamedAddress
+      value: {{ .Values.edge.staticIpName | quote }}
+  listeners:
+    - name: https
+      protocol: HTTPS
+      port: 443
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values:
+                  - {{ $ns | quote }}
+                  - {{ $otelNs | quote }}
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values:
+                  - {{ $ns | quote }}
+                  - {{ $otelNs | quote }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: hugo-https-redirect
+  namespace: {{ $ns | quote }}
+  labels:
+    app.kubernetes.io/part-of: hugo
+    hugo.ai/env: {{ .Values.global.env | quote }}
+spec:
+  parentRefs:
+    - name: {{ .Values.edge.gatewayName | quote }}
+      namespace: {{ $ns | quote }}
+      sectionName: http
+  hostnames:
+    - {{ $appHost | quote }}
+    - {{ $apiHost | quote }}
+    - {{ $otlpHost | quote }}
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            statusCode: 301
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: hugo-web-route
+  namespace: {{ $ns | quote }}
+  labels:
+    app.kubernetes.io/part-of: hugo
+    app.kubernetes.io/component: web
+    hugo.ai/env: {{ .Values.global.env | quote }}
+spec:
+  parentRefs:
+    - name: {{ .Values.edge.gatewayName | quote }}
+      namespace: {{ $ns | quote }}
+      sectionName: https
+  hostnames:
+    - {{ $appHost | quote }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /health
+        - path:
+            type: Exact
+            value: /healthz
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: {{ .Values.edge.services.web.name | quote }}
+          port: {{ .Values.edge.services.web.port }}
+---
+{{- $webHC := .Values.edge.services.web.healthCheck | default dict }}
+apiVersion: networking.gke.io/v1
+kind: HealthCheckPolicy
+metadata:
+  name: hugo-web-healthcheck
+  namespace: {{ $ns | quote }}
+  labels:
+    app.kubernetes.io/part-of: hugo
+    app.kubernetes.io/component: web
+    hugo.ai/env: {{ .Values.global.env | quote }}
+spec:
+  default:
+    config:
+      type: HTTP
+      httpHealthCheck:
+        port: {{ $webHC.port | default 8080 }}
+        requestPath: {{ $webHC.requestPath | default "/healthz" | quote }}
+  targetRef:
+    group: ""
+    kind: Service
+    name: {{ .Values.edge.services.web.name | quote }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: hugo-api-route
+  namespace: {{ $ns | quote }}
+  labels:
+    app.kubernetes.io/part-of: hugo
+    app.kubernetes.io/component: api
+    hugo.ai/env: {{ .Values.global.env | quote }}
+spec:
+  parentRefs:
+    - name: {{ .Values.edge.gatewayName | quote }}
+      namespace: {{ $ns | quote }}
+      sectionName: https
+  hostnames:
+    - {{ $apiHost | quote }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /api/
+        - path:
+            type: PathPrefix
+            value: /scim/
+      backendRefs:
+        - name: {{ .Values.edge.services.api.name | quote }}
+          port: {{ .Values.edge.services.api.port }}
+---
+{{- $apiHC := .Values.edge.services.api.healthCheck | default dict }}
+apiVersion: networking.gke.io/v1
+kind: HealthCheckPolicy
+metadata:
+  name: hugo-cloud-api-healthcheck
+  namespace: {{ $ns | quote }}
+  labels:
+    app.kubernetes.io/part-of: hugo
+    app.kubernetes.io/component: api
+    hugo.ai/env: {{ .Values.global.env | quote }}
+spec:
+  default:
+    config:
+      type: HTTP
+      httpHealthCheck:
+        port: {{ $apiHC.port | default 8080 }}
+        requestPath: {{ $apiHC.requestPath | default "/healthz" | quote }}
+  targetRef:
+    group: ""
+    kind: Service
+    name: {{ .Values.edge.services.api.name | quote }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: hugo-hub-tunnel-route
+  namespace: {{ $ns | quote }}
+  labels:
+    app.kubernetes.io/part-of: hugo
+    app.kubernetes.io/component: hub
+    hugo.ai/env: {{ .Values.global.env | quote }}
+spec:
+  parentRefs:
+    - name: {{ .Values.edge.gatewayName | quote }}
+      namespace: {{ $ns | quote }}
+      sectionName: https
+  hostnames:
+    - {{ $apiHost | quote }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /api/v1/tunnel
+      backendRefs:
+        - name: {{ .Values.edge.services.hub.name | quote }}
+          port: {{ .Values.edge.services.hub.port }}
+---
+apiVersion: networking.gke.io/v1
+kind: GCPBackendPolicy
+metadata:
+  name: hugo-cloud-hub-policy
+  namespace: {{ $ns | quote }}
+  labels:
+    app.kubernetes.io/part-of: hugo
+    app.kubernetes.io/component: hub
+    hugo.ai/env: {{ .Values.global.env | quote }}
+spec:
+  default:
+    timeoutSec: {{ .Values.edge.services.hub.timeoutSec | default 86400 }}
+    {{- $affinityType := .Values.edge.services.hub.sessionAffinity.type | default "GENERATED_COOKIE" }}
+    sessionAffinity:
+      type: {{ $affinityType | quote }}
+      {{- if eq $affinityType "GENERATED_COOKIE" }}
+      cookieTtlSec: {{ .Values.edge.services.hub.sessionAffinity.cookieTtlSec | default 86400 }}
+      {{- end }}
+  targetRef:
+    group: ""
+    kind: Service
+    name: {{ .Values.edge.services.hub.name | quote }}
+---
+{{- $hubHC := .Values.edge.services.hub.healthCheck | default dict }}
+apiVersion: networking.gke.io/v1
+kind: HealthCheckPolicy
+metadata:
+  name: hugo-cloud-hub-healthcheck
+  namespace: {{ $ns | quote }}
+  labels:
+    app.kubernetes.io/part-of: hugo
+    app.kubernetes.io/component: hub
+    hugo.ai/env: {{ .Values.global.env | quote }}
+spec:
+  default:
+    config:
+      type: HTTP
+      httpHealthCheck:
+        port: {{ $hubHC.port | default 8080 }}
+        requestPath: {{ $hubHC.requestPath | default "/healthz" | quote }}
+  targetRef:
+    group: ""
+    kind: Service
+    name: {{ .Values.edge.services.hub.name | quote }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: hugo-otlp-route
+  namespace: {{ $otelNs | quote }}
+  labels:
+    app.kubernetes.io/part-of: hugo
+    app.kubernetes.io/component: otel
+    hugo.ai/env: {{ .Values.global.env | quote }}
+spec:
+  parentRefs:
+    - name: {{ .Values.edge.gatewayName | quote }}
+      namespace: {{ $ns | quote }}
+      sectionName: https
+  hostnames:
+    - {{ $otlpHost | quote }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /otlp/
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /
+      backendRefs:
+        - name: {{ .Values.edge.services.otel.name | quote }}
+          port: {{ .Values.edge.services.otel.port }}
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /v1/
+      backendRefs:
+        - name: {{ .Values.edge.services.otel.name | quote }}
+          port: {{ .Values.edge.services.otel.port }}
+---
+{{- $otelHC := .Values.edge.services.otel.healthCheck | default dict }}
+apiVersion: networking.gke.io/v1
+kind: HealthCheckPolicy
+metadata:
+  name: hugo-otel-collector-healthcheck
+  namespace: {{ $otelNs | quote }}
+  labels:
+    app.kubernetes.io/part-of: hugo
+    app.kubernetes.io/component: otel
+    hugo.ai/env: {{ .Values.global.env | quote }}
+spec:
+  default:
+    config:
+      type: HTTP
+      httpHealthCheck:
+        port: {{ $otelHC.port | default 8080 }}
+        requestPath: {{ $otelHC.requestPath | default "/healthz" | quote }}
+  targetRef:
+    group: ""
+    kind: Service
+    name: {{ .Values.edge.services.otel.name | quote }}
+{{- end }}

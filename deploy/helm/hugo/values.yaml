@@ -6,6 +6,11 @@ namespaces:
   app: hugo
   system: hugo-system
 
+global:
+  env: dev
+  namespace: hugo
+  systemNamespace: hugo-system
+
 otel:
   enabled: true
   replicas: 2
@@ -29,3 +34,45 @@ otel:
     limits:
       cpu: "1"
       memory: 1Gi
+
+edge:
+  enabled: true
+  gatewayName: hugo-edge
+  gatewayClassName: gke-l7-global-external-managed
+  staticIpName: hugo-dev-edge-ip
+  certificateMapName: hugo-dev-cert-map
+  domain: dev.hugo.example.com
+  hosts:
+    app: ""
+    api: ""
+    otlp: ""
+  services:
+    web:
+      name: hugo-web
+      port: 8080
+      healthCheck:
+        port: 8080
+        requestPath: /healthz
+    api:
+      name: hugo-cloud-api
+      port: 8080
+      healthCheck:
+        port: 8080
+        requestPath: /healthz
+    hub:
+      name: hugo-cloud-hub
+      port: 8080
+      timeoutSec: 86400
+      sessionAffinity:
+        type: GENERATED_COOKIE
+        cookieTtlSec: 86400
+      healthCheck:
+        port: 8080
+        requestPath: /healthz
+    otel:
+      name: hugo-otel-collector
+      namespace: hugo-system
+      port: 4318
+      healthCheck:
+        port: 8080
+        requestPath: /healthz
