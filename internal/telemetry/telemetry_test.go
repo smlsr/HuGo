@@ -946,6 +946,39 @@ type secretStringer string
 
 func (s secretStringer) String() string { return string(s) }
 
+type panicOnNilError struct {
+	msg string
+}
+
+func (e *panicOnNilError) Error() string { return e.msg }
+
+type panicOnNilStringer struct {
+	text string
+}
+
+func (s *panicOnNilStringer) String() string { return s.text }
+
+type panicOnNilValuer struct {
+	code string
+}
+
+func (v *panicOnNilValuer) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("code", v.code))
+}
+
+type authEventStruct struct {
+	Outcome string `json:"outcome"`
+	Email   string `json:"email"`
+	Tenant  string `json:"tenant"`
+}
+
+type statusEventStruct struct {
+	Status int    `json:"status"`
+	Email  string `json:"email"`
+}
+
+type customNamedBytes []byte
+
 type loginPayload struct {
 	Password string `json:"password"`
 	Email    string `json:"email"`
@@ -1542,6 +1575,191 @@ func TestAC4_CatalogInstrumentsNoIDsRedactionAndNoForbiddenImports(t *testing.T)
 		(Float64Gauge{}).Record(ctx, 1)
 		if _, err := NewInstruments(nil); err == nil {
 			t.Errorf("NewInstruments(nil) expected error")
+		}
+	})
+
+	t.Run("typed_nil_interfaces_and_time_pointers", func(t *testing.T) {
+		logExp := &inMemoryLogExporter{}
+		lp := sdklog.NewLoggerProvider(sdklog.WithProcessor(sdklog.NewSimpleProcessor(logExp)))
+		t.Cleanup(func() { _ = lp.Shutdown(context.Background()) })
+
+		var buf lockedBuffer
+		logger := NewLogger("hugo-cloud-api", WithLogOutput(&buf), WithOTelLoggerProvider(lp))
+
+		var (
+			nilErr      *panicOnNilError
+			nilStringer *panicOnNilStringer
+			nilValuer   *panicOnNilValuer
+			nilTime     *time.Time
+			nilDur      *time.Duration
+		)
+		nonNilTime := time.Date(2026, 12, 10, 15, 30, 0, 0, time.UTC)
+		nonNilDur := 250 * time.Millisecond
+
+		// None of these typed-nil pointers may panic in auth-refusal detection or redaction.
+		logger.InfoContext(context.Background(), "typed nil check",
+			"nil_err", nilErr,
+			"nil_stringer", nilStringer,
+			"nil_valuer", nilValuer,
+			"nil_time", nilTime,
+			"nil_dur", nilDur,
+			"ts_ptr", &nonNilTime,
+			"dur_ptr", &nonNilDur,
+			"nested", map[string]any{
+				"err": nilErr,
+				"ts":  &nonNilTime,
+			},
+		)
+
+		var line map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimSpace(buf.String())), &line); err != nil {
+			t.Fatalf("unmarshal typed nil log line: %v\nraw=%s", err, buf.String())
+		}
+		if line["nil_err"] != nil || line["nil_stringer"] != nil || line["nil_valuer"] != nil || line["nil_time"] != nil || line["nil_dur"] != nil {
+			t.Errorf("expected nil values for typed-nil pointers, got: %v", line)
+		}
+		if got, ok := line["ts_ptr"].(string); !ok || got != "2026-12-10T15:30:00Z" {
+			t.Errorf("ts_ptr = %#v, want RFC3339 %q", line["ts_ptr"], "2026-12-10T15:30:00Z")
+		}
+		if got, ok := line["dur_ptr"].(float64); !ok || int64(got) != int64(nonNilDur) {
+			t.Errorf("dur_ptr = %#v, want duration nanos %d", line["dur_ptr"], int64(nonNilDur))
+		}
+	})
+
+	t.Run("json_encoded_secrets_and_named_byte_slices", func(t *testing.T) {
+		rawJSON := `{"password":"secret","client_secret":"xyz","api_key":"k1","safe":"ok"}`
+		scrubbed := ScrubString(rawJSON, false)
+		for _, leak := range []string{`"secret"`, `"xyz"`, `"k1"`} {
+			if strings.Contains(scrubbed, leak) {
+				t.Errorf("ScrubString leaked %s in %s", leak, scrubbed)
+			}
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(scrubbed), &parsed); err != nil {
+			t.Fatalf("scrubbed JSON is no longer valid JSON: %v\nscrubbed=%s", err, scrubbed)
+		}
+		if parsed["password"] != RedactedPlaceholder || parsed["client_secret"] != RedactedPlaceholder ||
+			parsed["api_key"] != RedactedPlaceholder || parsed["safe"] != "ok" {
+			t.Errorf("unexpected scrubbed JSON values: %v", parsed)
+		}
+
+		// Named byte slices (json.RawMessage, customNamedBytes) must be scrubbed as strings,
+		// never boxed into []uint8 numeric arrays.
+		var buf lockedBuffer
+		logger := NewLogger("hugo-cloud-api", WithLogOutput(&buf), WithDisableOTelLogBridge())
+		logger.WarnContext(context.Background(), "auth refused",
+			"raw_json", json.RawMessage(`{"password":"raw_secret_val","api_key":"raw_api_k1","email":"raw@acme.test"}`),
+			"custom_bytes", customNamedBytes(`token=named_byte_tok_999 email=custom@acme.test`),
+		)
+
+		out := buf.String()
+		for _, leak := range []string{"raw_secret_val", "raw_api_k1", "raw@acme.test", "named_byte_tok_999", "custom@acme.test"} {
+			if strings.Contains(out, leak) {
+				t.Errorf("named byte slice log leaked %q:\n%s", leak, out)
+			}
+		}
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &entry); err != nil {
+			t.Fatalf("decode named byte slice log: %v\nraw=%s", err, out)
+		}
+		if _, isStr := entry["raw_json"].(string); !isStr {
+			t.Errorf("raw_json should serialize as scrubbed string, got %T (%v)", entry["raw_json"], entry["raw_json"])
+		}
+		if _, isStr := entry["custom_bytes"].(string); !isStr {
+			t.Errorf("custom_bytes should serialize as scrubbed string, got %T (%v)", entry["custom_bytes"], entry["custom_bytes"])
+		}
+	})
+
+	t.Run("struct_slice_and_nested_logvaluer_trigger_auth_refusal_email_redaction", func(t *testing.T) {
+		var buf lockedBuffer
+		logger := NewLogger("hugo-cloud-api", WithLogOutput(&buf), WithDisableOTelLogBridge())
+		ctx := context.Background()
+
+		// 1. Struct attribute carrying outcome="deny".
+		logger.InfoContext(ctx, "event recorded",
+			"ev", authEventStruct{Outcome: "deny", Email: "struct_outcome@acme.test", Tenant: "acme"},
+			"actor_email", "top_level@acme.test",
+		)
+		// 2. Typed slice of structs carrying status=401.
+		logger.InfoContext(ctx, "batch recorded",
+			"events", []statusEventStruct{{Status: 401, Email: "slice_status@acme.test"}},
+		)
+		// 3. Nested slog.LogValuer inside map carrying code="invalid_credentials".
+		logger.InfoContext(ctx, "map recorded",
+			"nested", map[string]any{
+				"detail": &panicOnNilValuer{code: "invalid_credentials"},
+				"email":  "nested_valuer@acme.test",
+			},
+		)
+
+		out := buf.String()
+		for _, leak := range []string{"struct_outcome@acme.test", "top_level@acme.test", "slice_status@acme.test", "nested_valuer@acme.test"} {
+			if strings.Contains(out, leak) {
+				t.Errorf("auth refusal in struct/slice/LogValuer leaked email %q:\n%s", leak, out)
+			}
+		}
+	})
+
+	t.Run("outer_middleware_wrapping_chi_mux_preserves_route_pattern", func(t *testing.T) {
+		spanExp := tracetest.NewInMemoryExporter()
+		reader := sdkmetric.NewManualReader()
+		logExp := &inMemoryLogExporter{}
+
+		ctx := context.Background()
+		p, err := Setup(
+			ctx,
+			"hugo-cloud-api",
+			WithSetGlobal(false),
+			WithSpanExporter(spanExp),
+			WithMetricReader(reader),
+			WithLogExporter(logExp),
+			WithLogWriter(io.Discard),
+		)
+		if err != nil {
+			t.Fatalf("Setup failed: %v", err)
+		}
+		t.Cleanup(func() { _ = p.Shutdown(context.Background()) })
+
+		mux := chi.NewRouter()
+		mux.Get("/widgets/{id}", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(chi.URLParam(r, "id")))
+		})
+
+		// Wrap chi.Mux from the OUTSIDE rather than calling mux.Use(...).
+		outer := p.Middleware()(mux)
+		rec := httptest.NewRecorder()
+		outer.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/widgets/w_42", nil))
+		if rec.Code != http.StatusOK || rec.Body.String() != "w_42" {
+			t.Fatalf("outer chi response = %d %q, want 200 %q", rec.Code, rec.Body.String(), "w_42")
+		}
+
+		spans := spanExp.GetSpans()
+		if len(spans) != 1 {
+			t.Fatalf("span count = %d, want 1", len(spans))
+		}
+		if spans[0].Name != "GET /widgets/{id}" {
+			t.Errorf("outer chi span name = %q, want %q", spans[0].Name, "GET /widgets/{id}")
+		}
+
+		var rm metricdata.ResourceMetrics
+		if err := reader.Collect(ctx, &rm); err != nil {
+			t.Fatalf("Collect failed: %v", err)
+		}
+		var gotRoute string
+		for _, sm := range rm.ScopeMetrics {
+			for _, m := range sm.Metrics {
+				if m.Name != MetricHTTPServerDuration {
+					continue
+				}
+				hist := m.Data.(metricdata.Histogram[float64])
+				for _, dp := range hist.DataPoints {
+					gotRoute = attrSetMap(dp.Attributes)["route"].AsString()
+				}
+			}
+		}
+		if gotRoute != "/widgets/{id}" {
+			t.Errorf("outer chi metric route = %q, want %q", gotRoute, "/widgets/{id}")
 		}
 	})
 

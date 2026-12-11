@@ -296,6 +296,13 @@ func Middleware(service string, opts ...HTTPMiddlewareOption) func(http.Handler)
 		}
 
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if chi.RouteContext(r.Context()) == nil {
+				rctx := chi.NewRouteContext()
+				if routes, ok := next.(chi.Routes); ok {
+					rctx.Routes = routes
+				}
+				r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
+			}
 			h, _ := resolve()
 			h.ServeHTTP(w, r)
 		})

@@ -35,7 +35,7 @@ var (
 	reSlackToken    = regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9\-]{10,}\b`)
 	reGoogleAPIKey  = regexp.MustCompile(`\bAIza[0-9A-Za-z\-_]{20,}\b`)
 	reURLCreds      = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]+):([^/\s@]+)@`)
-	reInlineSecret  = regexp.MustCompile(`(?i)\b(password|passwd|passphrase|pwd|secret|client[_-]?secret|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|session[_-]?token|private[_-]?key|signing[_-]?key|token)\s*([:=])\s*(?:"[^"]*"|'[^']*'|[^\s,&;"']+)`)
+	reInlineSecret  = regexp.MustCompile(`(?i)(["']?)\b((?:[a-z0-9_-]*[_-])?(?:password|passwd|passphrase|pwd|secret|api[_-]?key|apikey|private[_-]?key|signing[_-]?key|credential|credentials|authorization|token))\b(["']?)(\s*[:=]\s*)(?:("(?:\\.|[^"\\])*")|('(?:\\.|[^'\\])*')|([^\s,&;"'}\]]+))`)
 	reEmailAddress  = regexp.MustCompile(`\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b`)
 )
 
@@ -217,7 +217,21 @@ func ScrubString(s string, redactEmails bool) string {
 	out = reSlackToken.ReplaceAllString(out, RedactedPlaceholder)
 	out = reGoogleAPIKey.ReplaceAllString(out, RedactedPlaceholder)
 	out = reURLCreds.ReplaceAllString(out, "${1}"+RedactedPlaceholder+"@")
-	out = reInlineSecret.ReplaceAllString(out, "${1}${2}"+RedactedPlaceholder)
+	out = reInlineSecret.ReplaceAllStringFunc(out, func(match string) string {
+		parts := reInlineSecret.FindStringSubmatch(match)
+		if len(parts) < 8 {
+			return RedactedPlaceholder
+		}
+		prefix := parts[1] + parts[2] + parts[3] + parts[4]
+		switch {
+		case parts[5] != "":
+			return prefix + `"` + RedactedPlaceholder + `"`
+		case parts[6] != "":
+			return prefix + `'` + RedactedPlaceholder + `'`
+		default:
+			return prefix + RedactedPlaceholder
+		}
+	})
 	if redactEmails {
 		out = reEmailAddress.ReplaceAllString(out, RedactedPlaceholder)
 	}
@@ -357,11 +371,63 @@ func stringAttrLooksLikeAuthRefusal(nk, val string) bool {
 	return false
 }
 
+func isNilReflectValue(rv reflect.Value) bool {
+	if !rv.IsValid() {
+		return true
+	}
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Func, reflect.Map, reflect.Chan, reflect.Slice:
+		return rv.IsNil()
+	default:
+		return false
+	}
+}
+
+func bytesFromReflect(rv reflect.Value) string {
+	n := rv.Len()
+	buf := make([]byte, n)
+	if rv.Kind() == reflect.Slice && rv.Type().Elem() == reflect.TypeFor[byte]() {
+		copy(buf, rv.Bytes())
+	} else {
+		for i := range n {
+			buf[i] = byte(rv.Index(i).Uint())
+		}
+	}
+	return string(buf)
+}
+
+func structFieldKey(sf reflect.StructField) string {
+	name := sf.Name
+	if tag := sf.Tag.Get("json"); tag != "" {
+		tagName, _, _ := strings.Cut(tag, ",")
+		if tagName == "-" {
+			return "-"
+		}
+		if tagName != "" {
+			name = tagName
+		}
+	}
+	return name
+}
+
 func anyLooksLikeAuthRefusal(nk string, val any, depth int) bool {
 	if val == nil || depth > maxRedactionDepth {
 		return false
 	}
+	rv := reflect.ValueOf(val)
+	if isNilReflectValue(rv) {
+		return false
+	}
+	if lv, ok := val.(slog.LogValuer); ok {
+		return attrLooksLikeAuthRefusal(slog.Attr{Key: nk, Value: resolveLogValue(lv.LogValue(), 0)}, depth+1)
+	}
 	switch t := val.(type) {
+	case string:
+		return stringAttrLooksLikeAuthRefusal(nk, t)
+	case []byte:
+		return stringAttrLooksLikeAuthRefusal(nk, string(t))
+	case time.Time, *time.Time, time.Duration, *time.Duration:
+		return false
 	case error:
 		return stringAttrLooksLikeAuthRefusal(nk, t.Error())
 	case fmt.Stringer:
@@ -372,29 +438,65 @@ func anyLooksLikeAuthRefusal(nk string, val any, depth int) bool {
 				return true
 			}
 		}
+		return false
+	case map[string]string:
+		for k, mv := range t {
+			if stringAttrLooksLikeAuthRefusal(normalizeKey(k), mv) {
+				return true
+			}
+		}
+		return false
 	case []any:
 		for _, elem := range t {
 			if anyLooksLikeAuthRefusal(nk, elem, depth+1) {
 				return true
 			}
 		}
-	default:
-		rv := reflect.ValueOf(val)
-		if !rv.IsValid() {
-			return false
-		}
-		if rv.Kind() == reflect.Pointer {
-			if rv.IsNil() {
-				return false
+		return false
+	case []string:
+		for _, elem := range t {
+			if stringAttrLooksLikeAuthRefusal(nk, elem) {
+				return true
 			}
-			return anyLooksLikeAuthRefusal(nk, rv.Elem().Interface(), depth+1)
 		}
-		if rv.Kind() == reflect.Map && rv.Type().Key().Kind() == reflect.String {
-			iter := rv.MapRange()
-			for iter.Next() {
-				if attrLooksLikeAuthRefusal(slog.Any(iter.Key().String(), iter.Value().Interface()), depth+1) {
-					return true
-				}
+		return false
+	}
+
+	switch rv.Kind() {
+	case reflect.Pointer:
+		return anyLooksLikeAuthRefusal(nk, rv.Elem().Interface(), depth+1)
+	case reflect.Map:
+		iter := rv.MapRange()
+		for iter.Next() {
+			k := fmt.Sprint(iter.Key().Interface())
+			if attrLooksLikeAuthRefusal(slog.Any(k, iter.Value().Interface()), depth+1) {
+				return true
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		if rv.Type().Elem().Kind() == reflect.Uint8 {
+			return stringAttrLooksLikeAuthRefusal(nk, bytesFromReflect(rv))
+		}
+		n := rv.Len()
+		for i := range n {
+			if anyLooksLikeAuthRefusal(nk, rv.Index(i).Interface(), depth+1) {
+				return true
+			}
+		}
+	case reflect.Struct:
+		rt := rv.Type()
+		for i := range rt.NumField() {
+			sf := rt.Field(i)
+			if !sf.IsExported() {
+				continue
+			}
+			fieldVal := rv.Field(i).Interface()
+			name := structFieldKey(sf)
+			if name != "-" && attrLooksLikeAuthRefusal(slog.Any(name, fieldVal), depth+1) {
+				return true
+			}
+			if name != sf.Name && attrLooksLikeAuthRefusal(slog.Any(sf.Name, fieldVal), depth+1) {
+				return true
 			}
 		}
 	}
@@ -403,10 +505,47 @@ func anyLooksLikeAuthRefusal(nk string, val any, depth int) bool {
 
 func resolveLogValue(v slog.Value, depth int) slog.Value {
 	for v.Kind() == slog.KindLogValuer && depth < maxRedactionDepth {
+		if isNilReflectValue(reflect.ValueOf(v.Any())) {
+			return slog.AnyValue(nil)
+		}
 		v = v.Resolve()
 		depth++
 	}
 	return v
+}
+
+func slogValueToAny(v slog.Value, depth int) any {
+	if depth > maxRedactionDepth {
+		return RedactedPlaceholder
+	}
+	v = resolveLogValue(v, 0)
+	switch v.Kind() {
+	case slog.KindBool:
+		return v.Bool()
+	case slog.KindInt64:
+		return v.Int64()
+	case slog.KindUint64:
+		return v.Uint64()
+	case slog.KindFloat64:
+		return v.Float64()
+	case slog.KindString:
+		return v.String()
+	case slog.KindDuration:
+		return v.Duration()
+	case slog.KindTime:
+		return v.Time()
+	case slog.KindGroup:
+		group := v.Group()
+		out := make(map[string]any, len(group))
+		for _, child := range group {
+			out[child.Key] = slogValueToAny(child.Value, depth+1)
+		}
+		return out
+	case slog.KindAny:
+		return v.Any()
+	default:
+		return nil
+	}
 }
 
 func redactAttr(a slog.Attr, redactEmails bool, depth int) slog.Attr {
@@ -453,15 +592,28 @@ func redactAny(val any, redactEmails bool, depth int) any {
 	if depth > maxRedactionDepth {
 		return RedactedPlaceholder
 	}
+	rv := reflect.ValueOf(val)
+	if isNilReflectValue(rv) {
+		return nil
+	}
+	if lv, ok := val.(slog.LogValuer); ok {
+		return slogValueToAny(redactValue(lv.LogValue(), redactEmails, depth+1), depth+1)
+	}
 	switch t := val.(type) {
 	case string:
 		return ScrubString(t, redactEmails)
 	case []byte:
 		return ScrubString(string(t), redactEmails)
+	case time.Time:
+		return t
+	case *time.Time:
+		return *t
+	case time.Duration:
+		return t
+	case *time.Duration:
+		return *t
 	case error:
 		return ScrubString(t.Error(), redactEmails)
-	case time.Time, time.Duration:
-		return t
 	case fmt.Stringer:
 		return ScrubString(t.String(), redactEmails)
 	case map[string]any:
@@ -498,12 +650,8 @@ func redactAny(val any, redactEmails bool, depth int) any {
 		return out
 	}
 
-	rv := reflect.ValueOf(val)
 	switch rv.Kind() {
 	case reflect.Pointer:
-		if rv.IsNil() {
-			return nil
-		}
 		return redactAny(rv.Elem().Interface(), redactEmails, depth+1)
 	case reflect.Map:
 		out := make(map[string]any, rv.Len())
@@ -518,6 +666,9 @@ func redactAny(val any, redactEmails bool, depth int) any {
 		}
 		return out
 	case reflect.Slice, reflect.Array:
+		if rv.Type().Elem().Kind() == reflect.Uint8 {
+			return ScrubString(bytesFromReflect(rv), redactEmails)
+		}
 		n := rv.Len()
 		out := make([]any, n)
 		for i := range n {
@@ -532,15 +683,9 @@ func redactAny(val any, redactEmails bool, depth int) any {
 			if !sf.IsExported() {
 				continue
 			}
-			name := sf.Name
-			if tag := sf.Tag.Get("json"); tag != "" {
-				tagName, _, _ := strings.Cut(tag, ",")
-				if tagName == "-" {
-					continue
-				}
-				if tagName != "" {
-					name = tagName
-				}
+			name := structFieldKey(sf)
+			if name == "-" {
+				continue
 			}
 			if isAlwaysRedactedKey(name) || isAlwaysRedactedKey(sf.Name) ||
 				(redactEmails && (isEmailKey(name) || isEmailKey(sf.Name))) {
@@ -945,6 +1090,10 @@ func anyToOTelValue(val any, depth int) attribute.Value {
 		return attribute.Int64Value(t)
 	case float64:
 		return attribute.Float64Value(t)
+	case time.Time:
+		return attribute.StringValue(t.UTC().Format(time.RFC3339Nano))
+	case time.Duration:
+		return attribute.Int64Value(t.Nanoseconds())
 	case []string:
 		return attribute.StringSliceValue(t)
 	case []any:
