@@ -40,4 +40,4 @@ The goal: push a lot of work without being slowed by CI or deploys. Four rules.
 
 ## Commands
 
-`make help` · `make build` · `make version` · `make gen` · `make ci-local` · `make up` / `down` · `make seed` · `make ready` / `doctor` · `make verify` · `make test FACET=` / `test-all` / `test-plan` · `make images` · `make cloud-init` / `cloud-up` / `cloud-down` · `make deploy` / `rollback` · `make release-status` / `release-cut` / `release-notes` · `make openapi-sync` · `make verify-otel`.
+`make help` · `make build` · `make version` · `make gen` · `make gen-check` · `make ci-local` · `make up` / `down` · `make seed` · `make ready` / `doctor` · `make verify` · `make test FACET=` / `test-all` / `test-plan` · `make images` · `make cloud-init` / `cloud-up` / `cloud-down` · `make deploy` / `rollback` · `make release-status` / `release-cut` / `release-notes` · `make openapi-sync` · `make verify-otel`.

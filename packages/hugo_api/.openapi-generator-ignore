@@ -1,0 +1,8 @@
+# Preserve hand-maintained package metadata and smoke tests across `make gen`.
+pubspec.yaml
+pubspec.lock
+analysis_options.yaml
+.gitignore
+.openapi-generator-ignore
+test/**
+tool/**
