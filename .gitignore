@@ -46,6 +46,18 @@ apps/hugo_app/windows/flutter/ephemeral/
 apps/hugo_app/ios/Flutter/ephemeral/
 *.iml
 
+# Terraform working directories, local state, plans, and per-env generated configs
+**/.terraform/
+deploy/terraform/modules/*/.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+crash.*.log
+deploy/terraform/envs/*/backend.hcl
+deploy/terraform/envs/*/terraform.tfvars
+deploy/terraform/envs/*/*.auto.tfvars
+
 # Editor/IDE
 # .idea/
 # .vscode/
