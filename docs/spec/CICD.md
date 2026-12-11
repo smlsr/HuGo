@@ -11,10 +11,10 @@ The goal: push a lot of work without being slowed by CI or deploys. Four rules.
 
 ## 2. Cloud CI fast path (required checks)
 
-- One workflow, `fast.yml`: `version` job (computed once), `plan` job (affected segments), a matrix job per affected segment, sharded (Go tests in 8 shards by package hash, web tests in 4, Playwright by `--shard`). One job, `fast-required`, is the only required check.
-- Budget: green in under 10 minutes. Client apps (Flutter desktop/mobile) are **not** built on PRs or merges unless the PR has label `build:clients`.
-- A merge queue (batch 10) merges green PRs continuously; no merge windows.
-- Gates in the fast path: `spec-sync` (`scripts/specsync/map.yaml` + `scripts/specsync/check.sh`, invoked by `scripts/ci/spec-segment.sh` and paired with `.github/pull_request_template.md`; D-031), `openapi-sync` (`make/gen/openapi.mk`: `openapi-lint` via `api/openapi/.redocly.yaml` + `scripts/openapi/redocly-plugin.mjs`, `gen-check`, `openapi-routes-diff` via `scripts/openapi/routes_diff.go`, and `openapi-breaking` via `scripts/openapi/breaking.sh` / `oasdiff`; D-023), policy matrix test, telemetry and auth-library lints.
+- One workflow, `.github/workflows/fast.yml` (documented in `docs/ci/FAST-PATH.md`): `version` job (computed once via `make buildinfo-env`, VERSIONING V8.10), `plan` job (`scripts/ci/affected.sh --committed-only --json`), `skip-ci-notice` job (emits workflow notice, step summary, and idempotent PR comment when pushed with `HUGO_SKIP_CI=1`, D-032), and a matrix calling reusable `.github/workflows/_segment.yml` per affected segment, sharded via `scripts/ci/shard.sh` (Go tests in 8 shards by SHA-256 package hash, web Vitest files in 4 shards, Playwright by `--shard`), restoring toolchain caches and uploading JUnit XML artifacts (`test-results/<segment>-shard-<n>.xml`). One job, `fast-required`, is the only required check.
+- Budget: green in under 10 minutes (`timeout-minutes: 9` per segment shard). Client apps (Flutter desktop/mobile) are **not** built on PRs or merges unless the PR has label `build:clients`.
+- A merge queue (`.github/merge-queue.yml`, batch 10: `max_entries_to_build: 10`, `max_entries_to_merge: 10`, `ALLGREEN`, `SQUASH` with `PR_TITLE_AND_BODY`, required check `fast-required`) merges green PRs continuously; no merge windows.
+- Gates in the fast path: `spec-sync` (`scripts/specsync/map.yaml` + `scripts/specsync/check.sh`, invoked by `scripts/ci/spec-segment.sh` and paired with `.github/pull_request_template.md`, with bootstrap fallback in `_segment.yml`; D-031, D-032), `openapi-sync` (`make/gen/openapi.mk`: `openapi-lint` via `api/openapi/.redocly.yaml` + `scripts/openapi/redocly-plugin.mjs`, `gen-check`, `openapi-routes-diff` via `scripts/openapi/routes_diff.go`, and `openapi-breaking` via `scripts/openapi/breaking.sh` / `oasdiff`; D-023), policy matrix test, telemetry and auth-library lints.
 
 ## 3. Slow path (never on the merge path)
 
