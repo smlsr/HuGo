@@ -2081,7 +2081,27 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get fleet health */
+        /**
+         * Get fleet health
+         * @description Returns build identity and version parity for the API gateway and, when
+         *     `all=true` (or `all=1`), every configured fleet service.
+         *
+         *     - Without `all=true`, responds in-process with the `hugo-cloud-api` self
+         *       row in a `FleetReport` envelope without probing peer services.
+         *     - With `all=true`, probes all registered fleet targets concurrently with a
+         *       2500 ms per-target timeout, singleflight deduplication, and a 5 s
+         *       in-memory cache. Required targets that fail report `status: down` and
+         *       `version: unreachable` (forcing `status: degraded`, `allUp: false`,
+         *       `allVersionMatch: false`); optional targets that fail or have no
+         *       configured endpoint are omitted.
+         *     - Heartbeat agents (`runnerd`) appear in their own section and are
+         *       excluded from `totalServices`, `upServices`, and `matchedServices`
+         *       (`D-V6`).
+         *     - When `health.public_detail` is `false`, internal hostnames and error
+         *       messages are redacted for anonymous callers.
+         *     - Rate-limited to 60 requests per minute per client IP (`429 RATE_LIMITED`
+         *       with `Retry-After`).
+         */
         get: operations["getFleetHealth"];
         put?: never;
         post?: never;
@@ -8741,6 +8761,10 @@ export interface operations {
     getFleetHealth: {
         parameters: {
             query?: {
+                /**
+                 * @description When `true` (or `1`), probe every configured fleet service concurrently and return the full fleet parity report. When omitted or `false`, return the API gateway self report.
+                 * @example true
+                 */
                 all?: boolean;
             };
             header?: never;
@@ -8749,15 +8773,18 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description OK */
+            /** @description OK (also returned with `status: degraded` when one or more required services are down or drifted) */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so proxies never cache stale fleet health. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["FleetReport"];
                 };
             };
@@ -8766,9 +8793,54 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["Validation"];
-            429: components["responses"]["RateLimited"];
+            /** @description Rate limit exceeded (60 requests per minute per client IP) */
+            429: {
+                headers: {
+                    /** @description Integer number of seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "about:blank",
+                     *       "title": "Too Many Requests",
+                     *       "status": 429,
+                     *       "code": "RATE_LIMITED",
+                     *       "detail": "rate limit exceeded; retry after 1s"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             500: components["responses"]["Internal"];
-            503: components["responses"]["Unavailable"];
+            /** @description Fleet prober unavailable (total failure, including a canceled or expired request context) */
+            503: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "about:blank",
+                     *       "title": "Service Unavailable",
+                     *       "status": 503,
+                     *       "code": "FLEET_UNAVAILABLE",
+                     *       "detail": "fleet health prober unavailable"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
         };
     };
     getFleetDetail: {

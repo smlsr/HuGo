@@ -322,7 +322,7 @@ func TestAC1_OpenAPISyncSeededDocAndPlannedRouter(t *testing.T) {
 	}
 
 	// Exercise the planned router across diverse OpenAPI path shapes (list, path param,
-	// colon-action, SCIM, fleet health) and verify 501 problem+json + x-ticket contract parity.
+	// colon-action, SCIM, query params) and verify 501 problem+json + x-ticket contract parity.
 	plannedRouter := gen.NewPlannedRouter(gen.WithPlannedSpec(h.Doc))
 	probes := []struct {
 		method string
@@ -334,7 +334,7 @@ func TestAC1_OpenAPISyncSeededDocAndPlannedRouter(t *testing.T) {
 		{http.MethodPost, "/api/v1/oidc-providers/01J00000000000000000000000:test"},
 		{http.MethodPost, "/api/v1/routines/01J00000000000000000000000/webhook:rotate"},
 		{http.MethodGet, "/scim/v2/Users"},
-		{http.MethodGet, "/api/v1/healthz?all=true"},
+		{http.MethodGet, "/api/v1/audit/events?limit=10"},
 	}
 	for _, p := range probes {
 		req := httptest.NewRequest(p.method, p.target, nil)

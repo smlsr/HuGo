@@ -19,10 +19,10 @@ class HealthApi {
   const HealthApi(this._dio);
 
   /// Get fleet health
-  /// 
+  /// Returns build identity and version parity for the API gateway and, when &#x60;all&#x3D;true&#x60; (or &#x60;all&#x3D;1&#x60;), every configured fleet service.  - Without &#x60;all&#x3D;true&#x60;, responds in-process with the &#x60;hugo-cloud-api&#x60; self   row in a &#x60;FleetReport&#x60; envelope without probing peer services. - With &#x60;all&#x3D;true&#x60;, probes all registered fleet targets concurrently with a   2500 ms per-target timeout, singleflight deduplication, and a 5 s   in-memory cache. Required targets that fail report &#x60;status: down&#x60; and   &#x60;version: unreachable&#x60; (forcing &#x60;status: degraded&#x60;, &#x60;allUp: false&#x60;,   &#x60;allVersionMatch: false&#x60;); optional targets that fail or have no   configured endpoint are omitted. - Heartbeat agents (&#x60;runnerd&#x60;) appear in their own section and are   excluded from &#x60;totalServices&#x60;, &#x60;upServices&#x60;, and &#x60;matchedServices&#x60;   (&#x60;D-V6&#x60;). - When &#x60;health.public_detail&#x60; is &#x60;false&#x60;, internal hostnames and error   messages are redacted for anonymous callers. - Rate-limited to 60 requests per minute per client IP (&#x60;429 RATE_LIMITED&#x60;   with &#x60;Retry-After&#x60;). 
   ///
   /// Parameters:
-  /// * [all] 
+  /// * [all] - When `true` (or `1`), probe every configured fleet service concurrently and return the full fleet parity report. When omitted or `false`, return the API gateway self report.
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request

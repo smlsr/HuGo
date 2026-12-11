@@ -4,29 +4,242 @@
     tags:
     - health
     summary: Get fleet health
+    description: |
+      Returns build identity and version parity for the API gateway and, when
+      `all=true` (or `all=1`), every configured fleet service.
+
+      - Without `all=true`, responds in-process with the `hugo-cloud-api` self
+        row in a `FleetReport` envelope without probing peer services.
+      - With `all=true`, probes all registered fleet targets concurrently with a
+        2500 ms per-target timeout, singleflight deduplication, and a 5 s
+        in-memory cache. Required targets that fail report `status: down` and
+        `version: unreachable` (forcing `status: degraded`, `allUp: false`,
+        `allVersionMatch: false`); optional targets that fail or have no
+        configured endpoint are omitted.
+      - Heartbeat agents (`runnerd`) appear in their own section and are
+        excluded from `totalServices`, `upServices`, and `matchedServices`
+        (`D-V6`).
+      - When `health.public_detail` is `false`, internal hostnames and error
+        messages are redacted for anonymous callers.
+      - Rate-limited to 60 requests per minute per client IP (`429 RATE_LIMITED`
+        with `Retry-After`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: INF-FLEET
     security: []
     x-public-reason: status page must work logged out (VER-024)
     parameters:
     - name: all
       in: query
+      description: When `true` (or `1`), probe every configured fleet service concurrently and return the full fleet parity report. When omitted or `false`, return the API gateway self report.
       schema:
         type: boolean
+      example: true
     responses:
       '200':
-        description: OK
+        description: "OK (also returned with `status: degraded` when one or more required services are down or drifted)"
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` so proxies never cache stale fleet health.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/FleetReport'
-            example: {}
+            examples:
+              selfSummary:
+                summary: Plain GET /api/v1/healthz (gateway self summary)
+                value:
+                  status: ok
+                  service: hugo-cloud-api
+                  mode: live
+                  checkedAt: '2026-12-11T18:00:00Z'
+                  version: 0.1.0.184.9d6463c87
+                  baseVersion: 0.1.0
+                  build: '184'
+                  hash: 9d6463c87ba2689428e5228e939e458c44136826
+                  shortHash: 9d6463c87
+                  buildDate: '2026-12-11T17:00:00Z'
+                  go: go1.26.12
+                  startedAt: '2026-12-11T17:05:00Z'
+                  uptimeSec: '3300'
+                  schemaVersion: '0008'
+                  allUp: true
+                  allVersionMatch: true
+                  totalServices: 1
+                  upServices: 1
+                  matchedServices: 1
+                  services:
+                  - service: hugo-cloud-api
+                    program: Platform
+                    module: API
+                    kind: gateway
+                    status: ok
+                    version: 0.1.0.184.9d6463c87
+                    baseVersion: 0.1.0
+                    build: '184'
+                    hash: 9d6463c87ba2689428e5228e939e458c44136826
+                    shortHash: 9d6463c87
+                    buildDate: '2026-12-11T17:00:00Z'
+                    go: go1.26.12
+                    startedAt: '2026-12-11T17:05:00Z'
+                    uptimeSec: '3300'
+                    latencyMs: 0
+                    versionMatch: true
+                  runnerd: []
+              fleetAll:
+                summary: GET /api/v1/healthz?all=true (all services healthy and aligned)
+                value:
+                  status: ok
+                  service: hugo-cloud-api
+                  mode: live
+                  checkedAt: '2026-12-11T18:00:00Z'
+                  version: 0.1.0.184.9d6463c87
+                  baseVersion: 0.1.0
+                  build: '184'
+                  hash: 9d6463c87ba2689428e5228e939e458c44136826
+                  shortHash: 9d6463c87
+                  buildDate: '2026-12-11T17:00:00Z'
+                  go: go1.26.12
+                  startedAt: '2026-12-11T17:05:00Z'
+                  uptimeSec: '3300'
+                  schemaVersion: '0008'
+                  allUp: true
+                  allVersionMatch: true
+                  totalServices: 6
+                  upServices: 6
+                  matchedServices: 6
+                  services:
+                  - service: hugo-cloud-api
+                    program: Platform
+                    module: API
+                    kind: gateway
+                    status: ok
+                    version: 0.1.0.184.9d6463c87
+                    baseVersion: 0.1.0
+                    build: '184'
+                    hash: 9d6463c87ba2689428e5228e939e458c44136826
+                    shortHash: 9d6463c87
+                    buildDate: '2026-12-11T17:00:00Z'
+                    go: go1.26.12
+                    startedAt: '2026-12-11T17:05:00Z'
+                    uptimeSec: '3300'
+                    latencyMs: 0
+                    versionMatch: true
+                  - service: hugo-cloud-hub
+                    program: Platform
+                    module: TUNNEL
+                    kind: worker
+                    status: ok
+                    version: 0.1.0.184.9d6463c87
+                    baseVersion: 0.1.0
+                    build: '184'
+                    hash: 9d6463c87ba2689428e5228e939e458c44136826
+                    shortHash: 9d6463c87
+                    buildDate: '2026-12-11T17:00:00Z'
+                    go: go1.26.12
+                    startedAt: '2026-12-11T17:05:00Z'
+                    uptimeSec: '3300'
+                    latencyMs: 3
+                    versionMatch: true
+                  - service: hugo-cloud-scheduler
+                    program: Platform
+                    module: SCHEDULER
+                    kind: worker
+                    status: ok
+                    version: 0.1.0.184.9d6463c87
+                    baseVersion: 0.1.0
+                    build: '184'
+                    shortHash: 9d6463c87
+                    latencyMs: 4
+                    versionMatch: true
+                  - service: hugo-cloud-worker
+                    program: Platform
+                    module: WORKER
+                    kind: worker
+                    status: ok
+                    version: 0.1.0.184.9d6463c87
+                    baseVersion: 0.1.0
+                    build: '184'
+                    shortHash: 9d6463c87
+                    latencyMs: 4
+                    versionMatch: true
+                  - service: hugo-web
+                    program: Clients
+                    module: WEB
+                    kind: gateway
+                    status: ok
+                    version: 0.1.0.184.9d6463c87
+                    baseVersion: 0.1.0
+                    build: '184'
+                    shortHash: 9d6463c87
+                    go: nginx/1.27.5
+                    latencyMs: 2
+                    versionMatch: true
+                  - service: hugo-bifrost
+                    program: AI
+                    module: GATEWAY
+                    kind: engine
+                    status: ok
+                    version: 0.1.0.184.9d6463c87
+                    baseVersion: 0.1.0
+                    build: '184'
+                    shortHash: 9d6463c87
+                    latencyMs: 6
+                    versionMatch: true
+                  runnerd:
+                  - service: hugod-dev-1
+                    program: Clients
+                    module: DAEMON
+                    kind: agent
+                    status: ok
+                    version: 0.1.0.184.9d6463c87
+                    shortHash: 9d6463c87
+                    versionMatch: true
+              fleetDegraded:
+                summary: GET /api/v1/healthz?all=true with a required service unreachable
+                value:
+                  status: degraded
+                  service: hugo-cloud-api
+                  mode: live
+                  checkedAt: '2026-12-11T18:00:00Z'
+                  version: 0.1.0.184.9d6463c87
+                  baseVersion: 0.1.0
+                  build: '184'
+                  shortHash: 9d6463c87
+                  allUp: false
+                  allVersionMatch: false
+                  totalServices: 2
+                  upServices: 1
+                  matchedServices: 1
+                  services:
+                  - service: hugo-cloud-api
+                    program: Platform
+                    module: API
+                    kind: gateway
+                    status: ok
+                    version: 0.1.0.184.9d6463c87
+                    shortHash: 9d6463c87
+                    latencyMs: 0
+                    versionMatch: true
+                  - service: hugo-cloud-worker
+                    program: Platform
+                    module: WORKER
+                    kind: worker
+                    status: down
+                    version: unreachable
+                    latencyMs: 2500
+                    versionMatch: false
+                  runnerd: []
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -38,8 +251,54 @@
       '422':
         $ref: '../hugo.v1.yaml#/components/responses/Validation'
       '429':
-        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+        description: Rate limit exceeded (60 requests per minute per client IP)
+        headers:
+          Retry-After:
+            description: Integer number of seconds to wait before retrying.
+            schema:
+              type: integer
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            schema:
+              type: string
+        content:
+          application/problem+json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/Problem'
+            example:
+              type: about:blank
+              title: Too Many Requests
+              status: 429
+              code: RATE_LIMITED
+              detail: rate limit exceeded; retry after 1s
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
       '503':
-        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+        description: Fleet prober unavailable (total failure, including a canceled or expired request context)
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            schema:
+              type: string
+        content:
+          application/problem+json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/Problem'
+            example:
+              type: about:blank
+              title: Service Unavailable
+              status: 503
+              code: FLEET_UNAVAILABLE
+              detail: fleet health prober unavailable

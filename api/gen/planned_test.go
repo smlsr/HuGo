@@ -125,11 +125,11 @@ func TestPlannedRouterReturns501ProblemJSON(t *testing.T) {
 			wantTicketID: "AUTH-SCIM-USERS",
 		},
 		{
-			name:         "fleet_health_with_query",
+			name:         "audit_events_with_query",
 			method:       http.MethodGet,
-			target:       "/api/v1/healthz?all=true",
-			wantOpID:     "GetFleetHealth",
-			wantTicketID: "INF-FLEET",
+			target:       "/api/v1/audit/events?limit=10",
+			wantOpID:     "ListAuditEvents",
+			wantTicketID: "API-AUDIT",
 		},
 	}
 
