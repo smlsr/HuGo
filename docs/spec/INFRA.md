@@ -10,7 +10,7 @@
 | `hugo-cloud-scheduler` | 8080 | internal | internal | `/healthz` |
 | `hugo-cloud-worker` | 8080 | internal | internal | `/healthz` |
 | `hugo-bifrost` (+shim) | 8080 | `/_shim/bifrost/healthz` only | internal | shim `/healthz` |
-| `hugo-otel-collector` (+shim) | 4317, 4318 | `/otlp/` and `/_shim/otel/healthz` | `otlp.<zone>/` | shim `/healthz` |
+| `hugo-otel-collector` (+shim) | 4317, 4318, 8080 (shim) | `/otlp/` and `/_shim/otel/healthz` (host loopback `127.0.0.1:4317`, `127.0.0.1:4318`) | `otlp.<zone>/` | shim `/healthz` (`--healthcheck` -> `127.0.0.1:13133`) |
 | `hugo-healthshim` | 8080 | `/_shim/healthshim/healthz` (and interim `/_shim/bifrost/healthz` alias until `INF-COMPOSE-BIFROST`) | sidecar (internal) | `/healthz` (`--healthcheck`) |
 | `hugo-fakes` (non-prod) | 8080 | `/fake/`, `/_shim/fakes/healthz` | dev and ci only | `/healthz` |
 | `hugod` | 127.0.0.1:7717 + socket | container in the stack | on devices and companions | `/healthz` |
@@ -35,7 +35,8 @@ Workload identities (least privilege): api (Cloud SQL client, Secret accessor, S
 | `api-planned` | outside | `/api/v1/bots` (no session) | 401 |
 | `tunnel` | outside | WebSocket upgrade on `/api/v1/tunnel` | 101 then close 4401 without a device signature |
 | `scim` | outside | `/scim/v2/Users` (no token) | 401 |
-| `otlp` | outside | `POST /otlp/v1/traces` empty batch | 200 |
+| `otlp` | outside | `POST /otlp/v1/traces` empty batch | 200 (`scripts/ready.d/25-otel.sh`) |
+| `otel-healthz` (local) | outside | `/_shim/otel/healthz` | 200, `service: "hugo-otel-collector"`, `X-Hugo-Version` (`scripts/ready.d/25-otel.sh`; skipped when `ENV!=local`) |
 | `fakes` (non-prod) | outside | `/fake/idp/.well-known/openid-configuration` | 200 |
 | `fakes-healthz` (non-prod) | outside | `/_shim/fakes/healthz` | 200, `service: "hugo-fakes"`, `X-Hugo-Version`, `X-Hugo-Commit`, `Cache-Control: no-store` |
 | `fakes-llm` (non-prod) | outside | `/fake/llm/v1/models` | 200 listing `fake-fast` and `fake-smart` |
@@ -78,6 +79,13 @@ Workload identities (least privilege): api (Cloud SQL client, Secret accessor, S
 - **Binary (`cmd/hugo-fakes/`):** refuses to start when `HUGO_ENV=prod` or `production` (exits `1` with `fakes are disabled in prod`); `--version` / `version` prints `buildinfo.FullVersion()` and exits `0` regardless of `HUGO_ENV`; `--healthcheck` probes local `/healthz` for distroless container health checks.
 - **Health & routes:** serves `buildinfo.Handler("hugo-fakes")` at `/healthz` and `/fake/healthz` (`X-Hugo-Version`, `X-Hugo-Commit`, `Cache-Control: no-store`) and mounts modular doubles via append-only `cmd/hugo-fakes/wire.go` under `/fake/<name>/` (`/fake/llm` for `/v1/models` and `/v1/chat/completions`; `/fake/idp` for OIDC discovery, `/authorize`, `/token`, `/jwks`, `/userinfo`).
 - **Container & ingress registration:** built from `deploy/docker/fakes.Dockerfile` (distroless nonroot, strict 5-part `VERSION` build-arg assert, non-empty OCI labels), included via `deploy/compose/services.d/fakes.yaml` (port `8080`, `hugo_default` network; `make/stack/fakes.mk` exports `HUGO_BUILD_*` during `make up`), routed at `/fake/*` (core Caddyfile) and `/_shim/fakes/healthz` (`deploy/compose/routes.d/fakes.caddy`, local-only), and verified by `scripts/ready.d/20-fakes.sh` (`fakes-healthz` in `local`, `fakes-llm` in `local`/`ci`/`dev`) and `scripts/ready.d/21-fakes-idp.sh` (`fakes` checking `/fake/idp/.well-known/openid-configuration` issuer parity in `local`/`ci`/`dev`; skipped cleanly with `ok: true, status: "skipped"` in `qa`/`uat`/`staging`/`prod`).
+
+## Local `hugo-otel-collector` service (`INF-COMPOSE-OTEL`)
+
+- **Image & Compose fragment (`deploy/docker/otel.Dockerfile`, `deploy/compose/services.d/otel.yaml`):** packages upstream `otel/opentelemetry-collector-contrib:0.123.0` with stamped `hugo-healthshim` (with `test "$(./scripts/buildinfo.sh --version)" = "$VERSION"` assert and OCI labels). `deploy/compose/otel/entrypoint.sh` ensures `/var/lib/hugo/otel` (bind-mounted from `.local/otel`) is writable and supervises both processes as non-root UID `10001`. Exposes OTLP gRPC `4317` and HTTP `4318` (loopback on host + Compose network) and shim port `8080` (healthchecked via `hugo-healthshim --healthcheck` against collector `health_check` at `127.0.0.1:13133`).
+- **Collector config (`deploy/compose/otel/collector.yaml`):** `otlp` receivers (`0.0.0.0:4317`, `0.0.0.0:4318`), `resource` + `batch` processors, `file` exporters to `.local/otel/{metrics,traces,logs}.jsonl` plus `debug` exporter, and `health_check` extension on `127.0.0.1:13133`.
+- **Ingress route & readiness (`deploy/compose/routes.d/otel.caddy`, `scripts/ready.d/25-otel.sh`):** routes `/_shim/otel/healthz` -> `hugo-otel-collector:8080/healthz` and `/otlp/*` -> `hugo-otel-collector:4318`; `25-otel.sh` verifies `/_shim/otel/healthz` when `ENV=local` (skipping cleanly when `ENV!=local`) and `POST /otlp/v1/traces` (`200`).
+- **Verification (`make/stack/otel.mk`, `scripts/stack/otel_assert.py`):** `make up` pre-creates writable `.local/otel`; `make verify-otel` parses `docs/spec/OBSERVABILITY.md` dynamically and asserts emitted instruments, kinds, `service.version`, and absence of undefined instruments or forbidden ID attributes.
 
 ## Cloud Terraform foundation (`deploy/terraform/`)
 

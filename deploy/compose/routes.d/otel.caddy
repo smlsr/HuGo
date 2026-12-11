@@ -1,0 +1,11 @@
+# Local OTel collector healthshim and OTLP HTTP ingress routes (INF-COMPOSE-OTEL).
+# Keeps OTel routing self-registered under deploy/compose/routes.d/ alongside
+# deploy/compose/core/Caddyfile while leaving unrouted /_shim/* paths returning 404.
+handle /_shim/otel/healthz {
+	rewrite * /healthz
+	reverse_proxy hugo-otel-collector:8080
+}
+
+handle_path /otlp/* {
+	reverse_proxy hugo-otel-collector:4318
+}
