@@ -34,7 +34,7 @@ apps/hugo_app/               Flutter app   · apps/web/  React web + portal · a
 packages/                    tokens, hugo_ui, hugo_chat, hugo_api (Dart), api-client-ts
 images/computer/             computer image
 deploy/{compose,helm,terraform,docker,bifrost}/
-scripts/{buildinfo.sh,ci,ready.sh,ready.d,release,deploy,secrets,cloud,gates,openapi,specsync,testplan,lint}/
+scripts/{buildinfo.sh,build,ci,ready.sh,ready.d,release,deploy,secrets,cloud,gates,openapi,specsync,testplan,lint}/
 tooling/buildinfo.mjs
 install/gcp/                 bootstrap.sh, roles.txt
 tests/{plan,harness,playwright,contract,parity,e2e,security,load,drills,visual,flutter,infra}/
@@ -54,7 +54,7 @@ Append-only shared files: `cmd/*/wire.go`, `seed/manifests/000-index.yaml`, `con
 - **GitHub repository:** `smlsr/HuGo` (`.github/CODEOWNERS` assigns `@smlsr` per top-level folder and marks `/HUGO/**` read-only; D-001).
 - **Go module:** `github.com/hugo-ai/hugo` in root `go.mod` with `go 1.26.0` and `toolchain go1.26.12`; `go.work` is not used (D-001, D-002).
 - **JS/TS workspace:** `pnpm-workspace.yaml` (`apps/web`, `apps/extension`, `packages/*`) with `turbo.json` tasks `build`, `test`, `lint`.
-- **Makefile spine:** root `Makefile` contains only `include make/*/*.mk`. `make/core/core.mk` configures `GOPRIVATE` (including `github.com/ttec-digital-humanify/*`), Go `>= 1.26.12` checking (`make/core/check-go.sh`), `help`, `fmt`, `lint`, and guarded bootstrap targets `test`, `gen`, and `ci-local` that yield automatically when their area `.mk` files land (D-003).
+- **Makefile spine:** root `Makefile` contains only `include make/*/*.mk`. `make/core/core.mk` configures `GOPRIVATE` (including `github.com/ttec-digital-humanify/*`), Go `>= 1.26.12` checking (`make/core/check-go.sh`), `help`, `fmt`, `lint`, and guarded bootstrap targets `test`, `gen`, and `ci-local` that yield automatically when their area `.mk` files land (D-003). `make/build/build.mk` and `scripts/build/manifest.sh` implement `make build` (`BIN=<name>`, `GOOS`, `GOARCH`) compiling stamped binaries into gitignored `dist/<os>_<arch>/` and writing `dist/build.json` (D-014).
 
 ## Branch rules
 
