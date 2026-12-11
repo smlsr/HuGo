@@ -5,6 +5,7 @@ import (
 	"io"
 
 	"github.com/hugo-ai/hugo/internal/cloud/app"
+	"github.com/hugo-ai/hugo/internal/cloud/fleet"
 	"github.com/hugo-ai/hugo/internal/seed"
 )
 
@@ -40,4 +41,5 @@ func init() {
 	registerSeedRunner(func(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv func(string) (string, bool)) int {
 		return seed.RunCLI(ctx, args, stdout, stderr, seedCommandDeps(ctx, lookupEnv))
 	})
+	register(fleet.WireApp)
 }

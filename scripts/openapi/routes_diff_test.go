@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/go-chi/chi/v5"
 
 	"github.com/hugo-ai/hugo/api/gen"
@@ -57,7 +58,7 @@ func TestDefaultServerTargetsMatchSeededSpec(t *testing.T) {
 	if len(results) != 3 {
 		t.Fatalf("expected 3 booted servers (hugo-cloud, hugod, hugo-boxd), got %d", len(results))
 	}
-	if results[0].PrimaryOps == 0 || results[0].PlannedOps != results[0].PrimaryOps {
+	if results[0].PrimaryOps == 0 || results[0].ImplementedOps+results[0].PlannedOps != results[0].PrimaryOps || results[0].ImplementedOps < 1 {
 		t.Errorf("unexpected hugo-cloud counts: %+v", results[0])
 	}
 	if results[0].InternalOps != 3 || results[2].InternalOps != 4 {
@@ -97,25 +98,43 @@ func TestCompareRouterFailsOnMissingImplementedRouteAndMissingTicket(t *testing.
 		t.Fatalf("LoadOpenAPISpec: %v", err)
 	}
 
-	// Mark GET /api/v1/bots as implemented, and remove x-ticket from POST /api/v1/bots.
 	bots := primary.Paths.Find("/api/v1/bots")
 	if bots == nil || bots.Get == nil || bots.Post == nil {
 		t.Fatalf("missing /api/v1/bots GET/POST in spec")
 	}
+
+	// Pin both /api/v1/bots operations to planned-with-ticket first, so the
+	// baseline (every other implemented operation missing from an empty router)
+	// does not depend on whether /api/v1/bots is implemented in the live spec.
+	for _, op := range []*openapi3.Operation{bots.Get, bots.Post} {
+		op.Extensions["x-status"] = gen.StatusPlanned
+		op.Extensions["x-ticket"] = "TEST-TICKET"
+	}
+	compareEmpty := func() []string {
+		return CompareRouter(ServerTarget{
+			Name:        "hugo-cloud",
+			Router:      chi.NewRouter(),
+			PrimarySpec: primary,
+		}).Violations
+	}
+	baseline := compareEmpty()
+	for _, v := range baseline {
+		if strings.Contains(v, " /api/v1/bots ") {
+			t.Fatalf("baseline must not mention /api/v1/bots after pinning it to planned, got: %s", v)
+		}
+	}
+
+	// Mark GET /api/v1/bots as implemented, and remove x-ticket from POST /api/v1/bots.
 	bots.Get.Extensions["x-status"] = "implemented"
 	delete(bots.Post.Extensions, "x-ticket")
 
-	emptyRouter := chi.NewRouter()
-	res := CompareRouter(ServerTarget{
-		Name:        "hugo-cloud",
-		Router:      emptyRouter,
-		PrimarySpec: primary,
-	})
-	if len(res.Violations) != 2 {
-		t.Fatalf("expected 2 violations (missing implemented route + missing x-ticket), got %d:\n%s",
-			len(res.Violations), strings.Join(res.Violations, "\n"))
+	violations := compareEmpty()
+	wantViolations := len(baseline) + 2
+	if len(violations) != wantViolations {
+		t.Fatalf("expected %d violations (%d baseline + missing GET /api/v1/bots + missing x-ticket), got %d:\n%s",
+			wantViolations, len(baseline), len(violations), strings.Join(violations, "\n"))
 	}
-	joined := strings.Join(res.Violations, "\n")
+	joined := strings.Join(violations, "\n")
 	if !strings.Contains(joined, "GET /api/v1/bots") {
 		t.Errorf("expected violation naming missing implemented route GET /api/v1/bots, got:\n%s", joined)
 	}
