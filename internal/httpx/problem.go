@@ -10,11 +10,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/pkg/ports"
+	"github.com/hugo-ai/hugo/pkg/ports/engine"
 )
 
 const (
@@ -30,26 +33,36 @@ const (
 
 // Stable machine-readable problem codes aligned with api/openapi/hugo.v1.yaml.
 const (
-	CodeInvalidRequest      = "invalid_request"
-	CodeInvalidCredentials  = "invalid_credentials"
-	CodeForbidden           = "forbidden"
-	CodeNotFound            = "not_found"
-	CodeConflict            = "conflict"
-	CodeValidationFailed    = "validation_failed"
-	CodePayloadTooLarge     = "payload_too_large"
-	CodeRateLimited         = "RATE_LIMITED"
-	CodeInternal            = "internal"
-	CodeBotOffline          = "bot_offline"
-	CodeUpstreamUnavailable = "upstream_unavailable"
-	CodeInsufficientCredit  = "insufficient_credit"
-	CodeIdempotencyKeyReuse = "idempotency_key_reuse"
-	CodeInvalidCursor       = "invalid_cursor"
-	CodeInvalidLimit        = "invalid_limit"
-	CodeBadSignature        = "bad_signature"
-	CodeMethodNotAllowed    = "METHOD_NOT_ALLOWED"
-	CodeGatewayTimeout      = "gateway_timeout"
-	CodeRequestCanceled     = "request_canceled"
-	CodeUnavailable         = "unavailable"
+	CodeInvalidRequest          = "invalid_request"
+	CodeInvalidCredentials      = "invalid_credentials"
+	CodeForbidden               = "forbidden"
+	CodeNotFound                = "not_found"
+	CodeConflict                = "conflict"
+	CodeValidationFailed        = "validation_failed"
+	CodePayloadTooLarge         = "payload_too_large"
+	CodeRateLimited             = "RATE_LIMITED"
+	CodeInternal                = "internal"
+	CodeBotOffline              = "bot_offline"
+	CodeUpstreamUnavailable     = "upstream_unavailable"
+	CodeInsufficientCredit      = "insufficient_credit"
+	CodeIdempotencyKeyReuse     = "idempotency_key_reuse"
+	CodeInvalidCursor           = "invalid_cursor"
+	CodeInvalidLimit            = "invalid_limit"
+	CodeBadSignature            = "bad_signature"
+	CodeMethodNotAllowed        = "METHOD_NOT_ALLOWED"
+	CodeGatewayTimeout          = "gateway_timeout"
+	CodeRequestCanceled         = "request_canceled"
+	CodeUnavailable             = "unavailable"
+	CodePathEscape              = "path_escape"
+	CodeComputerNotRunning      = "computer_not_running"
+	CodeLeaseLost               = "lease_lost"
+	CodeBoxKeyChanged           = "box_key_changed"
+	CodeApprovalAlreadyAnswered = "approval_already_answered"
+	CodePushTokenUnregistered   = "push_token_unregistered"
+	CodeEngineAuthFailed        = "engine_auth_failed"
+	CodeNoToolSupport           = "no_tool_support"
+	CodeEngineDisabled          = "engine_disabled"
+	CodeGone                    = "gone"
 )
 
 // Problem is the shared RFC 9457 error body matching components.schemas.Problem
@@ -195,6 +208,7 @@ func ErrorWithTrace(w http.ResponseWriter, traceID string, status int, code stri
 	}
 
 	if status == 0 {
+		setRetryAfterFromError(w, err)
 		p := MapError(err)
 		if code != "" {
 			p.Code = code
@@ -237,11 +251,13 @@ func ErrorWithTrace(w http.ResponseWriter, traceID string, status int, code stri
 }
 
 // FromError maps err to its canonical Problem via MapError, attaches trace_id
-// from r (if non-nil), and writes the application/problem+json response to w.
+// from r (if non-nil), sets Retry-After when err carries a retry hint (such as
+// *engine.RateLimitError), and writes the application/problem+json response to w.
 func FromError(w http.ResponseWriter, r *http.Request, err error) {
 	if w == nil {
 		return
 	}
+	setRetryAfterFromError(w, err)
 	p := MapError(err)
 	if r != nil {
 		if tid := TraceIDFromContext(r.Context()); tid != "" {
@@ -249,6 +265,20 @@ func FromError(w http.ResponseWriter, r *http.Request, err error) {
 		}
 	}
 	WriteProblem(w, p)
+}
+
+func setRetryAfterFromError(w http.ResponseWriter, err error) {
+	if w == nil || err == nil {
+		return
+	}
+	var rle *engine.RateLimitError
+	if errors.As(err, &rle) && rle != nil && rle.RetryAfter > 0 {
+		secs := int(math.Ceil(rle.RetryAfter.Seconds()))
+		if secs < 1 {
+			secs = 1
+		}
+		w.Header().Set(HeaderRetryAfter, strconv.Itoa(secs))
+	}
 }
 
 // MapError translates ports sentinel errors, HTTP body limit errors, context
@@ -412,6 +442,182 @@ func MapError(err error) Problem {
 			Code:   CodeValidationFailed,
 			Detail: "unknown command",
 		}
+	case errors.Is(err, ports.ErrPathEscape):
+		return Problem{
+			Type:   DefaultProblemType,
+			Title:  defaultTitleForStatus(http.StatusBadRequest),
+			Status: http.StatusBadRequest,
+			Code:   CodePathEscape,
+			Detail: "path escapes allowed home directory",
+		}
+	case errors.Is(err, ports.ErrComputerNotFound):
+		return Problem{
+			Type:   DefaultProblemType,
+			Title:  defaultTitleForStatus(http.StatusNotFound),
+			Status: http.StatusNotFound,
+			Code:   CodeNotFound,
+			Detail: "computer not found",
+		}
+	case errors.Is(err, ports.ErrComputerNotRunning):
+		return Problem{
+			Type:   DefaultProblemType,
+			Title:  defaultTitleForStatus(http.StatusConflict),
+			Status: http.StatusConflict,
+			Code:   CodeComputerNotRunning,
+			Detail: "computer is not running",
+		}
+	case errors.Is(err, ports.ErrProviderUnavailable):
+		return Problem{
+			Type:   DefaultProblemType,
+			Title:  defaultTitleForStatus(http.StatusServiceUnavailable),
+			Status: http.StatusServiceUnavailable,
+			Code:   CodeUpstreamUnavailable,
+			Detail: "computer provider unavailable",
+		}
+	case errors.Is(err, ports.ErrProviderRateLimited):
+		return Problem{
+			Type:   DefaultProblemType,
+			Title:  defaultTitleForStatus(http.StatusTooManyRequests),
+			Status: http.StatusTooManyRequests,
+			Code:   CodeRateLimited,
+			Detail: "computer provider rate limited",
+		}
+	case errors.Is(err, ports.ErrBoxLeaseLost):
+		return Problem{
+			Type:   DefaultProblemType,
+			Title:  defaultTitleForStatus(http.StatusConflict),
+			Status: http.StatusConflict,
+			Code:   CodeLeaseLost,
+			Detail: "box control lease lost",
+		}
+	case errors.Is(err, ports.ErrBoxForbidden):
+		return Problem{
+			Type:   DefaultProblemType,
+			Title:  defaultTitleForStatus(http.StatusForbidden),
+			Status: http.StatusForbidden,
+			Code:   CodeForbidden,
+			Detail: "box capability forbidden",
+		}
+	case errors.Is(err, ports.ErrBoxKeyChanged):
+		return Problem{
+			Type:   DefaultProblemType,
+			Title:  defaultTitleForStatus(http.StatusConflict),
+			Status: http.StatusConflict,
+			Code:   CodeBoxKeyChanged,
+			Detail: "box identity key changed",
+		}
+	case errors.Is(err, ports.ErrBoxFileNotFound):
+		return Problem{
+			Type:   DefaultProblemType,
+			Title:  defaultTitleForStatus(http.StatusNotFound),
+			Status: http.StatusNotFound,
+			Code:   CodeNotFound,
+			Detail: "file not found",
+		}
+	case errors.Is(err, ports.ErrBoxFileTooLarge):
+		return Problem{
+			Type:   DefaultProblemType,
+			Title:  defaultTitleForStatus(http.StatusRequestEntityTooLarge),
+			Status: http.StatusRequestEntityTooLarge,
+			Code:   CodePayloadTooLarge,
+			Detail: "file exceeds maximum allowed size",
+		}
+	case errors.Is(err, ports.ErrBoxDirNotEmpty):
+		return Problem{
+			Type:   DefaultProblemType,
+			Title:  defaultTitleForStatus(http.StatusConflict),
+			Status: http.StatusConflict,
+			Code:   CodeConflict,
+			Detail: "directory is not empty",
+		}
+	case errors.Is(err, ports.ErrBoxIsDir):
+		return Problem{
+			Type:   DefaultProblemType,
+			Title:  defaultTitleForStatus(http.StatusUnprocessableEntity),
+			Status: http.StatusUnprocessableEntity,
+			Code:   CodeValidationFailed,
+			Detail: "path is a directory",
+		}
+	case errors.Is(err, ports.ErrBoxNotDir):
+		return Problem{
+			Type:   DefaultProblemType,
+			Title:  defaultTitleForStatus(http.StatusUnprocessableEntity),
+			Status: http.StatusUnprocessableEntity,
+			Code:   CodeValidationFailed,
+			Detail: "ancestor path is not a directory",
+		}
+	case errors.Is(err, ports.ErrApprovalNotFound):
+		return Problem{
+			Type:   DefaultProblemType,
+			Title:  defaultTitleForStatus(http.StatusNotFound),
+			Status: http.StatusNotFound,
+			Code:   CodeNotFound,
+			Detail: "approval not found",
+		}
+	case errors.Is(err, ports.ErrApprovalAlreadyAnswered):
+		return Problem{
+			Type:   DefaultProblemType,
+			Title:  defaultTitleForStatus(http.StatusConflict),
+			Status: http.StatusConflict,
+			Code:   CodeApprovalAlreadyAnswered,
+			Detail: "approval has already been answered",
+		}
+	case errors.Is(err, ports.ErrApprovalDuplicateID):
+		return Problem{
+			Type:   DefaultProblemType,
+			Title:  defaultTitleForStatus(http.StatusConflict),
+			Status: http.StatusConflict,
+			Code:   CodeConflict,
+			Detail: "approval id is already pending",
+		}
+	case errors.Is(err, ports.ErrPushTokenUnregistered):
+		return Problem{
+			Type:   DefaultProblemType,
+			Title:  defaultTitleForStatus(http.StatusGone),
+			Status: http.StatusGone,
+			Code:   CodePushTokenUnregistered,
+			Detail: "push token is unregistered",
+		}
+	case errors.Is(err, engine.ErrAuth):
+		return Problem{
+			Type:   DefaultProblemType,
+			Title:  defaultTitleForStatus(http.StatusBadGateway),
+			Status: http.StatusBadGateway,
+			Code:   CodeEngineAuthFailed,
+			Detail: "model provider authentication failed",
+		}
+	case errors.Is(err, engine.ErrRateLimited):
+		return Problem{
+			Type:   DefaultProblemType,
+			Title:  defaultTitleForStatus(http.StatusTooManyRequests),
+			Status: http.StatusTooManyRequests,
+			Code:   CodeRateLimited,
+			Detail: "model provider rate limited",
+		}
+	case errors.Is(err, engine.ErrNoToolSupport):
+		return Problem{
+			Type:   DefaultProblemType,
+			Title:  defaultTitleForStatus(http.StatusUnprocessableEntity),
+			Status: http.StatusUnprocessableEntity,
+			Code:   CodeNoToolSupport,
+			Detail: "selected model does not support tool calls",
+		}
+	case errors.Is(err, engine.ErrNoCredit):
+		return Problem{
+			Type:   DefaultProblemType,
+			Title:  defaultTitleForStatus(http.StatusPaymentRequired),
+			Status: http.StatusPaymentRequired,
+			Code:   CodeInsufficientCredit,
+			Detail: "insufficient credit balance",
+		}
+	case errors.Is(err, engine.ErrDisabled):
+		return Problem{
+			Type:   DefaultProblemType,
+			Title:  defaultTitleForStatus(http.StatusServiceUnavailable),
+			Status: http.StatusServiceUnavailable,
+			Code:   CodeEngineDisabled,
+			Detail: "model driver is disabled",
+		}
 	case errors.Is(err, context.DeadlineExceeded):
 		return Problem{
 			Type:   DefaultProblemType,
@@ -554,6 +760,8 @@ func defaultCodeForStatus(status int) string {
 		return CodeRequestCanceled
 	case http.StatusConflict:
 		return CodeConflict
+	case http.StatusGone:
+		return CodeGone
 	case http.StatusRequestEntityTooLarge:
 		return CodePayloadTooLarge
 	case http.StatusUnprocessableEntity:

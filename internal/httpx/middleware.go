@@ -1,10 +1,12 @@
 package httpx
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math"
@@ -128,6 +130,14 @@ func (w *traceResponseWriter) Flush() {
 	if f, ok := w.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
+}
+
+func (w *traceResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hj, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, fmt.Errorf("httpx: underlying ResponseWriter does not implement http.Hijacker: %w", http.ErrNotSupported)
+	}
+	return hj.Hijack()
 }
 
 func sanitizeRequestID(raw string) string {
@@ -255,9 +265,25 @@ func (w *statusTrackingWriter) Unwrap() http.ResponseWriter {
 }
 
 func (w *statusTrackingWriter) Flush() {
+	if !w.wroteHeader {
+		w.wroteHeader = true
+		w.status = http.StatusOK
+	}
 	if f, ok := w.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
+}
+
+func (w *statusTrackingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hj, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, fmt.Errorf("httpx: underlying ResponseWriter does not implement http.Hijacker: %w", http.ErrNotSupported)
+	}
+	conn, rw, err := hj.Hijack()
+	if err == nil {
+		w.wroteHeader = true
+	}
+	return conn, rw, err
 }
 
 // VersionHeaders stamps X-Hugo-Version and X-Hugo-Commit via
@@ -298,9 +324,23 @@ func (w *versionResponseWriter) Unwrap() http.ResponseWriter {
 }
 
 func (w *versionResponseWriter) Flush() {
+	w.ensureHeaders()
+	w.wroteHeader = true
 	if f, ok := w.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
+}
+
+func (w *versionResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hj, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, fmt.Errorf("httpx: underlying ResponseWriter does not implement http.Hijacker: %w", http.ErrNotSupported)
+	}
+	conn, rw, err := hj.Hijack()
+	if err == nil {
+		w.wroteHeader = true
+	}
+	return conn, rw, err
 }
 
 // IsBodyTooLarge reports whether err is or wraps *http.MaxBytesError.

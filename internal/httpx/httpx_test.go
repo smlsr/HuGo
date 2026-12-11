@@ -1,6 +1,7 @@
 package httpx_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -23,6 +25,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/httpx"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
+	"github.com/hugo-ai/hugo/pkg/ports/engine"
 )
 
 func decodeProblem(t *testing.T, rec *httptest.ResponseRecorder) httpx.Problem {
@@ -419,6 +422,144 @@ func TestProblem_PortsErrorMappingAndNo5xxLeak(t *testing.T) {
 			err:        ports.ErrUnknownCommand,
 			wantStatus: http.StatusUnprocessableEntity,
 			wantCode:   httpx.CodeValidationFailed,
+		},
+		{
+			name:       "path escape",
+			err:        ports.ErrPathEscape,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   httpx.CodePathEscape,
+		},
+		{
+			name:       "computer not found",
+			err:        ports.ErrComputerNotFound,
+			wantStatus: http.StatusNotFound,
+			wantCode:   httpx.CodeNotFound,
+		},
+		{
+			name:       "computer not running",
+			err:        ports.ErrComputerNotRunning,
+			wantStatus: http.StatusConflict,
+			wantCode:   httpx.CodeComputerNotRunning,
+		},
+		{
+			name:       "provider unavailable",
+			err:        ports.ErrProviderUnavailable,
+			wantStatus: http.StatusServiceUnavailable,
+			wantCode:   httpx.CodeUpstreamUnavailable,
+		},
+		{
+			name:       "provider rate limited",
+			err:        ports.ErrProviderRateLimited,
+			wantStatus: http.StatusTooManyRequests,
+			wantCode:   httpx.CodeRateLimited,
+		},
+		{
+			name:       "box lease lost",
+			err:        ports.ErrBoxLeaseLost,
+			wantStatus: http.StatusConflict,
+			wantCode:   httpx.CodeLeaseLost,
+		},
+		{
+			name:       "box forbidden",
+			err:        ports.ErrBoxForbidden,
+			wantStatus: http.StatusForbidden,
+			wantCode:   httpx.CodeForbidden,
+		},
+		{
+			name:       "box key changed",
+			err:        ports.ErrBoxKeyChanged,
+			wantStatus: http.StatusConflict,
+			wantCode:   httpx.CodeBoxKeyChanged,
+		},
+		{
+			name:       "box file not found",
+			err:        ports.ErrBoxFileNotFound,
+			wantStatus: http.StatusNotFound,
+			wantCode:   httpx.CodeNotFound,
+		},
+		{
+			name:       "box file too large",
+			err:        ports.ErrBoxFileTooLarge,
+			wantStatus: http.StatusRequestEntityTooLarge,
+			wantCode:   httpx.CodePayloadTooLarge,
+		},
+		{
+			name:       "box dir not empty",
+			err:        ports.ErrBoxDirNotEmpty,
+			wantStatus: http.StatusConflict,
+			wantCode:   httpx.CodeConflict,
+		},
+		{
+			name:       "box is dir",
+			err:        ports.ErrBoxIsDir,
+			wantStatus: http.StatusUnprocessableEntity,
+			wantCode:   httpx.CodeValidationFailed,
+		},
+		{
+			name:       "box not dir",
+			err:        ports.ErrBoxNotDir,
+			wantStatus: http.StatusUnprocessableEntity,
+			wantCode:   httpx.CodeValidationFailed,
+		},
+		{
+			name:       "approval not found",
+			err:        ports.ErrApprovalNotFound,
+			wantStatus: http.StatusNotFound,
+			wantCode:   httpx.CodeNotFound,
+		},
+		{
+			name:       "approval already answered",
+			err:        ports.ErrApprovalAlreadyAnswered,
+			wantStatus: http.StatusConflict,
+			wantCode:   httpx.CodeApprovalAlreadyAnswered,
+		},
+		{
+			name:       "approval duplicate id",
+			err:        ports.ErrApprovalDuplicateID,
+			wantStatus: http.StatusConflict,
+			wantCode:   httpx.CodeConflict,
+		},
+		{
+			name:       "push token unregistered",
+			err:        ports.ErrPushTokenUnregistered,
+			wantStatus: http.StatusGone,
+			wantCode:   httpx.CodePushTokenUnregistered,
+		},
+		{
+			name:       "engine auth failed",
+			err:        engine.ErrAuth,
+			wantStatus: http.StatusBadGateway,
+			wantCode:   httpx.CodeEngineAuthFailed,
+		},
+		{
+			name:       "engine rate limited sentinel",
+			err:        engine.ErrRateLimited,
+			wantStatus: http.StatusTooManyRequests,
+			wantCode:   httpx.CodeRateLimited,
+		},
+		{
+			name:       "engine structured rate limit error",
+			err:        &engine.RateLimitError{RetryAfter: 12 * time.Second, Message: "quota"},
+			wantStatus: http.StatusTooManyRequests,
+			wantCode:   httpx.CodeRateLimited,
+		},
+		{
+			name:       "engine no tool support",
+			err:        engine.ErrNoToolSupport,
+			wantStatus: http.StatusUnprocessableEntity,
+			wantCode:   httpx.CodeNoToolSupport,
+		},
+		{
+			name:       "engine no credit",
+			err:        engine.ErrNoCredit,
+			wantStatus: http.StatusPaymentRequired,
+			wantCode:   httpx.CodeInsufficientCredit,
+		},
+		{
+			name:       "engine disabled",
+			err:        engine.ErrDisabled,
+			wantStatus: http.StatusServiceUnavailable,
+			wantCode:   httpx.CodeEngineDisabled,
 		},
 		{
 			name:       "max bytes error",
@@ -1338,4 +1479,329 @@ func TestPage_MemoryRepoPaginationWalk(t *testing.T) {
 	if !bytes.Equal([]byte(strings.Join(collected, ",")), []byte(strings.Join(want, ","))) {
 		t.Fatalf("collected = %v, want %v", collected, want)
 	}
+}
+
+func TestProblem_EngineRateLimitErrorSetsRetryAfter(t *testing.T) {
+	t.Parallel()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/inference/responses", nil)
+	req = req.WithContext(httpx.WithTraceID(req.Context(), "trace-rl"))
+	rec := httptest.NewRecorder()
+	httpx.FromError(rec, req, &engine.RateLimitError{RetryAfter: 7500 * time.Millisecond, Message: "tpm"})
+
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429", rec.Code)
+	}
+	p := decodeProblem(t, rec)
+	if p.Code != httpx.CodeRateLimited || p.TraceID != "trace-rl" {
+		t.Fatalf("unexpected problem: %+v", p)
+	}
+	if got := rec.Header().Get(httpx.HeaderRetryAfter); got != "8" {
+		t.Fatalf("Retry-After = %q, want %q", got, "8")
+	}
+}
+
+type failingPutRepo struct {
+	ports.Repo[httpx.IdempotencyRecord]
+}
+
+func (r failingPutRepo) Put(ctx context.Context, item httpx.IdempotencyRecord) error {
+	return errors.New("transient store write failure")
+}
+
+func TestIdempotency_CanceledContextStillPersistsRecord(t *testing.T) {
+	t.Parallel()
+
+	repo := newIdempotencyRepo()
+	clock := fakes.NewFakeClock(time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC))
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+
+	h := httpx.Idempotency(httpx.IdempotencyConfig{
+		Repo:  repo,
+		Clock: clock,
+	})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if n == 1 {
+			close(entered)
+			<-release
+		}
+		_ = httpx.WriteJSON(w, http.StatusCreated, map[string]int32{"seq": n})
+	}))
+
+	leaderCtx, cancelLeader := context.WithCancel(ports.WithAccount(context.Background(), "acme"))
+	var wg sync.WaitGroup
+	var followerRec *httptest.ResponseRecorder
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/bots", strings.NewReader(`{"name":"atlas"}`)).WithContext(leaderCtx)
+		req.Header.Set(httpx.HeaderIdempotencyKey, "disconnect-key")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+	}()
+
+	<-entered
+
+	// Launch a concurrent follower while leader is in flight.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/bots", strings.NewReader(`{"name":"atlas"}`))
+		req = req.WithContext(ports.WithAccount(req.Context(), "acme"))
+		req.Header.Set(httpx.HeaderIdempotencyKey, "disconnect-key")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		followerRec = rec
+	}()
+
+	time.Sleep(15 * time.Millisecond)
+	// Simulate client disconnecting right as the mutation completes.
+	cancelLeader()
+	close(release)
+	wg.Wait()
+
+	if calls.Load() != 1 {
+		t.Fatalf("handler calls after leader disconnect + follower = %d, want 1", calls.Load())
+	}
+	if followerRec.Code != http.StatusCreated || !strings.Contains(followerRec.Body.String(), `"seq":1`) {
+		t.Fatalf("follower did not replay completed record: code=%d body=%q", followerRec.Code, followerRec.Body.String())
+	}
+
+	// Subsequent retry must also hit the persisted record in repo without re-running handler.
+	retryReq := httptest.NewRequest(http.MethodPost, "/api/v1/bots", strings.NewReader(`{"name":"atlas"}`))
+	retryReq = retryReq.WithContext(ports.WithAccount(retryReq.Context(), "acme"))
+	retryReq.Header.Set(httpx.HeaderIdempotencyKey, "disconnect-key")
+	retryRec := httptest.NewRecorder()
+	h.ServeHTTP(retryRec, retryReq)
+
+	if calls.Load() != 1 {
+		t.Fatalf("handler re-ran on subsequent retry after disconnect; calls=%d", calls.Load())
+	}
+	if retryRec.Code != http.StatusCreated || !strings.Contains(retryRec.Body.String(), `"seq":1`) {
+		t.Fatalf("retry did not replay persisted record: code=%d body=%q", retryRec.Code, retryRec.Body.String())
+	}
+
+	// Even when repo.Put fails, concurrent in-flight followers still receive call.record without double execution.
+	baseRepo := newIdempotencyRepo()
+	entered2 := make(chan struct{})
+	release2 := make(chan struct{})
+	var calls2 atomic.Int32
+	hFailPut := httpx.Idempotency(httpx.IdempotencyConfig{
+		Repo:  failingPutRepo{Repo: baseRepo},
+		Clock: clock,
+	})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls2.Add(1)
+		if n == 1 {
+			close(entered2)
+			<-release2
+		}
+		_ = httpx.WriteJSON(w, http.StatusCreated, map[string]int32{"seq": n})
+	}))
+
+	var wg2 sync.WaitGroup
+	var f2Rec *httptest.ResponseRecorder
+	wg2.Add(2)
+	go func() {
+		defer wg2.Done()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/bots", strings.NewReader(`{"name":"atlas"}`))
+		req = req.WithContext(ports.WithAccount(req.Context(), "acme"))
+		req.Header.Set(httpx.HeaderIdempotencyKey, "put-err-key")
+		hFailPut.ServeHTTP(httptest.NewRecorder(), req)
+	}()
+	<-entered2
+	go func() {
+		defer wg2.Done()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/bots", strings.NewReader(`{"name":"atlas"}`))
+		req = req.WithContext(ports.WithAccount(req.Context(), "acme"))
+		req.Header.Set(httpx.HeaderIdempotencyKey, "put-err-key")
+		rec := httptest.NewRecorder()
+		hFailPut.ServeHTTP(rec, req)
+		f2Rec = rec
+	}()
+	time.Sleep(15 * time.Millisecond)
+	close(release2)
+	wg2.Wait()
+
+	if calls2.Load() != 1 {
+		t.Fatalf("follower re-ran handler when repo.Put failed; calls=%d", calls2.Load())
+	}
+	if f2Rec.Code != http.StatusCreated || !strings.Contains(f2Rec.Body.String(), `"seq":1`) {
+		t.Fatalf("follower got unexpected response when repo.Put failed: code=%d body=%q", f2Rec.Code, f2Rec.Body.String())
+	}
+}
+
+func TestIdempotency_Transient429And408NotCached(t *testing.T) {
+	t.Parallel()
+
+	repo := newIdempotencyRepo()
+	clock := fakes.NewFakeClock(time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC))
+
+	statuses := []int{http.StatusTooManyRequests, http.StatusRequestTimeout, http.StatusCreated}
+	var calls atomic.Int32
+
+	h := httpx.Idempotency(httpx.IdempotencyConfig{
+		Repo:  repo,
+		Clock: clock,
+	})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		st := statuses[int(n)-1]
+		if st == http.StatusTooManyRequests {
+			w.Header().Set(httpx.HeaderRetryAfter, "2")
+			httpx.Error(w, st, httpx.CodeRateLimited, nil)
+			return
+		}
+		if st == http.StatusRequestTimeout {
+			httpx.Error(w, st, httpx.CodeRequestCanceled, nil)
+			return
+		}
+		_ = httpx.WriteJSON(w, st, map[string]int32{"attempt": n})
+	}))
+
+	post := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/bots", strings.NewReader(`{"name":"atlas"}`))
+		req = req.WithContext(ports.WithAccount(req.Context(), "acme"))
+		req.Header.Set(httpx.HeaderIdempotencyKey, "transient-4xx-key")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. 429 is NOT cached.
+	r1 := post()
+	if r1.Code != http.StatusTooManyRequests {
+		t.Fatalf("r1 status = %d, want 429", r1.Code)
+	}
+	// 2. 408 is NOT cached.
+	r2 := post()
+	if r2.Code != http.StatusRequestTimeout {
+		t.Fatalf("r2 status = %d, want 408", r2.Code)
+	}
+	// 3. 201 IS cached.
+	r3 := post()
+	if r3.Code != http.StatusCreated || !strings.Contains(r3.Body.String(), `"attempt":3`) {
+		t.Fatalf("r3 = %d %q, want 201 attempt 3", r3.Code, r3.Body.String())
+	}
+	// 4. Replay returns cached 201 without calling handler again.
+	r4 := post()
+	if r4.Code != http.StatusCreated || r4.Body.String() != r3.Body.String() || calls.Load() != 3 {
+		t.Fatalf("r4 = %d %q calls=%d, want replay of attempt 3", r4.Code, r4.Body.String(), calls.Load())
+	}
+}
+
+type hijackableRecorder struct {
+	*httptest.ResponseRecorder
+	flushed  bool
+	hijacked bool
+	conn     net.Conn
+}
+
+func (h *hijackableRecorder) Flush() {
+	h.flushed = true
+	h.ResponseRecorder.Flush()
+}
+
+func (h *hijackableRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	h.hijacked = true
+	c1, c2 := net.Pipe()
+	h.conn = c2
+	return c1, bufio.NewReadWriter(bufio.NewReader(c1), bufio.NewWriter(c1)), nil
+}
+
+func TestMiddleware_FlushAndHijackWrappers(t *testing.T) {
+	t.Parallel()
+
+	discardLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	// 1. Flush() without prior WriteHeader stamps version headers AND marks headers written
+	// so RecoverWithLogger does NOT write a 500 problem+json into an already-flushed stream.
+	var sawVersionOnFlush, sawCommitOnFlush string
+	flushStack := httpx.RequestID(
+		httpx.VersionHeaders(
+			httpx.RecoverWithLogger(discardLogger)(
+				httpx.BodyLimit(1024)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Del(buildinfo.HeaderVersion)
+					w.Header().Del(buildinfo.HeaderCommit)
+					if err := http.NewResponseController(w).Flush(); err != nil {
+						t.Errorf("Flush error: %v", err)
+					}
+					sawVersionOnFlush = w.Header().Get(buildinfo.HeaderVersion)
+					sawCommitOnFlush = w.Header().Get(buildinfo.HeaderCommit)
+					panic("stream interrupted after flush")
+				})),
+			),
+		),
+	)
+
+	hrFlush := &hijackableRecorder{ResponseRecorder: httptest.NewRecorder()}
+	flushStack.ServeHTTP(hrFlush, httptest.NewRequest(http.MethodGet, "/api/v1/events", nil))
+
+	if !hrFlush.flushed {
+		t.Fatalf("expected underlying Flusher to be called")
+	}
+	if sawVersionOnFlush != buildinfo.FullVersion() || sawCommitOnFlush != buildinfo.ShortHash() {
+		t.Fatalf("version headers missing on Flush: version=%q commit=%q", sawVersionOnFlush, sawCommitOnFlush)
+	}
+	if hrFlush.Code == http.StatusInternalServerError || hrFlush.Body.Len() != 0 {
+		t.Fatalf("Recover corrupted flushed stream: code=%d body=%q", hrFlush.Code, hrFlush.Body.String())
+	}
+
+	// 2. Hijack() succeeds through RequestID -> VersionHeaders -> Recover -> BodyLimit
+	// (both direct http.Hijacker assertion and http.ResponseController.Hijack),
+	// and a subsequent panic does not write a 500 body onto the hijacked connection.
+	for _, useController := range []bool{false, true} {
+		hijackStack := httpx.RequestID(
+			httpx.VersionHeaders(
+				httpx.RecoverWithLogger(discardLogger)(
+					httpx.BodyLimit(1024)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						var (
+							conn net.Conn
+							err  error
+						)
+						if useController {
+							conn, _, err = http.NewResponseController(w).Hijack()
+						} else {
+							hj, ok := w.(http.Hijacker)
+							if !ok {
+								t.Errorf("wrapper does not implement http.Hijacker")
+								return
+							}
+							conn, _, err = hj.Hijack()
+						}
+						if err != nil {
+							t.Errorf("Hijack error (controller=%v): %v", useController, err)
+							return
+						}
+						_ = conn.Close()
+						panic("post-hijack panic")
+					})),
+				),
+			),
+		)
+
+		hr := &hijackableRecorder{ResponseRecorder: httptest.NewRecorder()}
+		hijackStack.ServeHTTP(hr, httptest.NewRequest(http.MethodGet, "/api/v1/tunnel", nil))
+		if hr.conn != nil {
+			_ = hr.conn.Close()
+		}
+		if !hr.hijacked {
+			t.Fatalf("expected Hijack to reach underlying ResponseWriter (controller=%v)", useController)
+		}
+		if hr.Body.Len() != 0 {
+			t.Fatalf("Recover wrote body after Hijack (controller=%v): %q", useController, hr.Body.String())
+		}
+	}
+
+	// 3. Hijack() on a non-hijackable ResponseWriter returns http.ErrNotSupported.
+	noHijackStack := httpx.RequestID(httpx.VersionHeaders(httpx.RecoverWithLogger(discardLogger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _, err := http.NewResponseController(w).Hijack()
+		if !errors.Is(err, http.ErrNotSupported) {
+			t.Errorf("expected http.ErrNotSupported, got %v", err)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))))
+	noHijackStack.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/tunnel", nil))
 }

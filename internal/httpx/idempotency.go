@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -28,6 +29,11 @@ const (
 
 	// DefaultIdempotencyTTL is the retention period for cached mutation responses.
 	DefaultIdempotencyTTL = 24 * time.Hour
+
+	// DefaultIdempotencyPersistTimeout bounds the detached persistence write
+	// after a handler completes so a late client disconnect never drops the
+	// completed idempotency record.
+	DefaultIdempotencyPersistTimeout = 5 * time.Second
 )
 
 // IdempotencyRecord stores the first non-5xx HTTP response for a tenant's
@@ -83,6 +89,10 @@ type IdempotencyConfig struct {
 	// upstream BodyLimit middleware is installed. Defaults to DefaultMaxBodyBytes.
 	MaxBodyBytes int64
 
+	// PersistTimeout bounds the detached repo.Put write after handler completion.
+	// Defaults to DefaultIdempotencyPersistTimeout (5s).
+	PersistTimeout time.Duration
+
 	// Methods optionally restricts which HTTP methods participate in
 	// idempotency. Defaults to POST, PUT, PATCH, and DELETE.
 	Methods map[string]bool
@@ -102,11 +112,12 @@ type inflightCall struct {
 // conflict detection (409 idempotency_key_reuse), 24h TTL expiry, and
 // singleflight coordination for concurrent duplicate requests.
 type IdempotencyMiddleware struct {
-	repo         ports.Repo[IdempotencyRecord]
-	clock        ports.Clock
-	ttl          time.Duration
-	maxBodyBytes int64
-	methods      map[string]bool
+	repo           ports.Repo[IdempotencyRecord]
+	clock          ports.Clock
+	ttl            time.Duration
+	persistTimeout time.Duration
+	maxBodyBytes   int64
+	methods        map[string]bool
 
 	mu       sync.Mutex
 	inflight map[inflightKey]*inflightCall
@@ -121,6 +132,10 @@ func NewIdempotencyMiddleware(cfg IdempotencyConfig) *IdempotencyMiddleware {
 	ttl := cfg.TTL
 	if ttl <= 0 {
 		ttl = DefaultIdempotencyTTL
+	}
+	persistTimeout := cfg.PersistTimeout
+	if persistTimeout <= 0 {
+		persistTimeout = DefaultIdempotencyPersistTimeout
 	}
 	maxBody := cfg.MaxBodyBytes
 	if maxBody <= 0 {
@@ -145,12 +160,13 @@ func NewIdempotencyMiddleware(cfg IdempotencyConfig) *IdempotencyMiddleware {
 	}
 
 	return &IdempotencyMiddleware{
-		repo:         cfg.Repo,
-		clock:        clock,
-		ttl:          ttl,
-		maxBodyBytes: maxBody,
-		methods:      methods,
-		inflight:     make(map[inflightKey]*inflightCall),
+		repo:           cfg.Repo,
+		clock:          clock,
+		ttl:            ttl,
+		persistTimeout: persistTimeout,
+		maxBodyBytes:   maxBody,
+		methods:        methods,
+		inflight:       make(map[inflightKey]*inflightCall),
 	}
 }
 
@@ -286,9 +302,11 @@ func (m *IdempotencyMiddleware) executeAsLeader(
 	respHeaders := filterCacheableHeaders(recWriter.header)
 	respBody := slices.Clone(recWriter.body.Bytes())
 
-	// Persist non-5xx responses so subsequent retries replay the exact outcome;
-	// 5xx responses are intentionally left uncached so transient failures retry.
-	if status < http.StatusInternalServerError {
+	// Persist cacheable responses (excluding transient 5xx, 429, and 408 outcomes)
+	// so subsequent retries replay the exact result. Always populate call.record
+	// for waiting followers and detach request cancellation with a bounded
+	// timeout so a late client disconnect never causes duplicate execution.
+	if isCacheableIdempotencyStatus(status) {
 		completedAt := m.clock.Now().UTC()
 		rec := IdempotencyRecord{
 			ID:          key,
@@ -303,13 +321,25 @@ func (m *IdempotencyMiddleware) executeAsLeader(
 			CreatedAt:   completedAt,
 			ExpiresAt:   completedAt.Add(m.ttl),
 		}
-		if putErr := m.repo.Put(ctx, CloneIdempotencyRecord(rec)); putErr == nil {
-			recCopy := CloneIdempotencyRecord(rec)
-			call.record = &recCopy
-		}
+		recCopy := CloneIdempotencyRecord(rec)
+		call.record = &recCopy
+
+		putCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.persistTimeout)
+		defer cancel()
+		_ = m.repo.Put(putCtx, CloneIdempotencyRecord(rec))
 	}
 
 	writeBufferedResponse(w, status, recWriter.header, respBody)
+}
+
+func isCacheableIdempotencyStatus(status int) bool {
+	if status >= http.StatusInternalServerError {
+		return false
+	}
+	if status == http.StatusTooManyRequests || status == http.StatusRequestTimeout {
+		return false
+	}
+	return true
 }
 
 func (m *IdempotencyMiddleware) writeMatchedOrConflict(
