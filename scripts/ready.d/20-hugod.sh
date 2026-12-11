@@ -30,6 +30,13 @@ emit_check() {
     "$(json_escape "$fix")"
 }
 
+cli_version_matches() {
+  local out="$1"
+  printf '%s' "$out" | grep -Fq "$EXPECTED_VERSION" \
+    && printf '%s' "$out" | grep -Fq "MATCH" \
+    && ! printf '%s' "$out" | grep -Fq "DRIFT"
+}
+
 if [ "$TARGET_ENV" != "local" ]; then
   emit_check "hugod" "true" "skipped" "local-only hugod socket/loopback check skipped when ENV=${TARGET_ENV}" ""
   exit 0
@@ -48,8 +55,8 @@ if [ -n "${HUGOD_PROBE_BIN:-}" ]; then
   fi
   if [ -n "${HUGO_CLI_BIN:-}" ]; then
     cli_out=""
-    if ! cli_out="$("$HUGO_CLI_BIN" --socket "$SOCKET_PATH" version 2>&1)" || ! printf '%s' "$cli_out" | grep -Fq "$EXPECTED_VERSION"; then
-      emit_check "hugod" "false" "cli-version-failed" "hugo --socket ${SOCKET_PATH} version did not print ${EXPECTED_VERSION} (got: ${cli_out})" "Verify hugo CLI and hugod socket ${SOCKET_PATH}"
+    if ! cli_out="$("$HUGO_CLI_BIN" --socket "$SOCKET_PATH" version 2>&1)" || ! cli_version_matches "$cli_out"; then
+      emit_check "hugod" "false" "cli-version-failed" "hugo --socket ${SOCKET_PATH} version expected ${EXPECTED_VERSION} with MATCH (got: ${cli_out})" "Verify hugo CLI and hugod socket ${SOCKET_PATH}"
       exit 1
     fi
   fi
@@ -85,8 +92,8 @@ if ! probe_err="$(docker exec "$cid" /usr/local/bin/hugod probe \
 fi
 
 cli_out=""
-if ! cli_out="$(docker exec "$cid" /usr/local/bin/hugo --socket "$SOCKET_PATH" version 2>&1)" || ! printf '%s' "$cli_out" | grep -Fq "$EXPECTED_VERSION"; then
-  emit_check "hugod" "false" "cli-version-failed" "hugo --socket ${SOCKET_PATH} version expected ${EXPECTED_VERSION} (got: ${cli_out})" "Rebuild and restart hugod via 'make down && make up'"
+if ! cli_out="$(docker exec "$cid" /usr/local/bin/hugo --socket "$SOCKET_PATH" version 2>&1)" || ! cli_version_matches "$cli_out"; then
+  emit_check "hugod" "false" "cli-version-failed" "hugo --socket ${SOCKET_PATH} version expected ${EXPECTED_VERSION} with MATCH (got: ${cli_out})" "Rebuild and restart hugod via 'make down && make up'"
   exit 1
 fi
 

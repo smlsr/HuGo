@@ -46,6 +46,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
 		case "version":
+			if len(args) > 1 {
+				fmt.Fprintf(stderr, "%s version: unexpected positional arguments\n", serviceName)
+				return 2
+			}
 			fmt.Fprintln(stdout, buildinfo.FullVersion())
 			return 0
 		case "serve":
@@ -59,18 +63,25 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 
 	fs := flag.NewFlagSet(serviceName, flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs.SetOutput(io.Discard)
 	showVersion := fs.Bool("version", false, "print build version and exit")
 	healthcheck := fs.Bool("healthcheck", false, "probe running hugod /healthz over socket and loopback")
 	listenAddr := fs.String("listen", "", "HTTP listen address to serve /healthz (bootstrap mode) or probe for --healthcheck")
 	socketPath := fs.String("socket", "", "Unix socket or named pipe path for --healthcheck")
 	dataDir := fs.String("data-dir", "", "data directory for --healthcheck default socket resolution")
-	fs.Usage = func() { printUsage(stderr) }
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
+			printUsage(stdout)
 			return 0
 		}
+		fmt.Fprintf(stderr, "%s: invalid flags\n", serviceName)
+		printUsage(stderr)
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "%s: unexpected positional arguments\n", serviceName)
+		printUsage(stderr)
 		return 2
 	}
 	if *showVersion {
@@ -79,11 +90,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	if *healthcheck {
 		return runHealthcheck(ctx, *listenAddr, *socketPath, *dataDir, stderr)
-	}
-	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "%s: unexpected arguments: %v\n", serviceName, fs.Args())
-		printUsage(stderr)
-		return 2
 	}
 	if strings.TrimSpace(*listenAddr) != "" {
 		return serveHealthzOnly(ctx, strings.TrimSpace(*listenAddr), stderr)
@@ -100,7 +106,7 @@ func printUsage(w io.Writer) {
 
 func runServe(ctx context.Context, args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("hugod serve", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs.SetOutput(io.Discard)
 
 	listenFlag := fs.String("listen", envOrDefault("HUGOD_LISTEN_ADDR", app.DefaultListenAddr), "loopback TCP listen address (default 127.0.0.1:7717)")
 	socketFlag := fs.String("socket", os.Getenv("HUGOD_SOCKET"), "Unix socket (or Windows named pipe) path; 'none' disables IPC socket")
@@ -111,12 +117,14 @@ func runServe(ctx context.Context, args []string, stderr io.Writer) int {
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
+			printUsage(stderr)
 			return 0
 		}
+		fmt.Fprintf(stderr, "%s serve: invalid flags\n", serviceName)
 		return 2
 	}
 	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "%s serve: unexpected arguments: %v\n", serviceName, fs.Args())
+		fmt.Fprintf(stderr, "%s serve: unexpected positional arguments\n", serviceName)
 		return 2
 	}
 
@@ -344,7 +352,7 @@ func runHealthcheck(ctx context.Context, listenFlag, socketFlag, dataDirFlag str
 // Secret token material is never written to stdout or stderr.
 func runProbe(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("hugod probe", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs.SetOutput(io.Discard)
 
 	listenFlag := fs.String("listen", envOrDefault("HUGOD_LISTEN_ADDR", app.DefaultListenAddr), "loopback TCP address to probe")
 	socketFlag := fs.String("socket", os.Getenv("HUGOD_SOCKET"), "Unix socket or named pipe path to probe")
@@ -353,8 +361,14 @@ func runProbe(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
+			printUsage(stdout)
 			return 0
 		}
+		fmt.Fprintf(stderr, "%s probe: invalid flags\n", serviceName)
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "%s probe: unexpected positional arguments\n", serviceName)
 		return 2
 	}
 

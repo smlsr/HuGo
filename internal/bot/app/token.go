@@ -169,6 +169,11 @@ func (s *KeychainStore) Put(ctx context.Context, ref string, value string) error
 
 	if s.backend != nil {
 		if bErr := s.backend.Put(ctx, keychainServiceName, parsed.Key, value); bErr == nil {
+			// Remove any stale headless file fallback so subsequent reads or
+			// fallback migrations never observe an older secret value.
+			if !s.disableFile && s.dataDir != "" {
+				_ = os.Remove(s.filePath(parsed.Key))
+			}
 			return nil
 		}
 	}
@@ -287,7 +292,128 @@ var errOSKeychainUnavailable = errors.New("os keychain unavailable")
 // environments so KeychainStore falls back to the 0600 file store.
 type defaultOSKeychainBackend struct{}
 
+const macOSKeychainB64Prefix = "b64v1:"
+
+// encodeMacOSKeychainValue encodes arbitrary secret bytes (including quotes,
+// backslashes, newlines, leading/trailing spaces, or UTF-8) into a printable
+// ASCII payload that macOS `security find-generic-password -w` always returns
+// verbatim without auto-hex conversion or whitespace loss.
+func encodeMacOSKeychainValue(value string) string {
+	return macOSKeychainB64Prefix + base64.RawStdEncoding.EncodeToString([]byte(value))
+}
+
+// decodeMacOSKeychainValue decodes values stored with encodeMacOSKeychainValue
+// while staying backward-compatible with legacy raw keychain entries.
+func decodeMacOSKeychainValue(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, macOSKeychainB64Prefix) {
+		return trimmed, nil
+	}
+	decoded, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(trimmed, macOSKeychainB64Prefix))
+	if err != nil {
+		return "", err
+	}
+	return string(decoded), nil
+}
+
+// formatMacOSKeychainAddCommand builds a `security -i` stdin command passing
+// the secret via `-X <hex>` (pure lowercase hex, zero escapes/quotes/whitespace)
+// because Apple's interactive `security -i` strips backslashes literally rather
+// than decoding Go `%q` escapes.
+func formatMacOSKeychainAddCommand(service, key, value string) (string, error) {
+	if !isSafeSecurityToken(service) || !isSafeSecurityToken(key) {
+		return "", errOSKeychainUnavailable
+	}
+	encoded := encodeMacOSKeychainValue(value)
+	hexPayload := hex.EncodeToString([]byte(encoded))
+	return fmt.Sprintf("add-generic-password -U -s %s -a %s -X %s\n", service, key, hexPayload), nil
+}
+
+func isSafeSecurityToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c <= 0x20 || c >= 0x7f || c == '"' || c == '\'' || c == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+// memorySecrets is an isolated in-memory ports.Secrets store used for ephemeral
+// / in-memory hugod App instances so tests never touch the host OS keychain or
+// ~/.hugo.
+type memorySecrets struct {
+	mu       sync.RWMutex
+	items    map[string]string
+	fallback ports.Secrets
+}
+
+func newMemorySecrets(fallback ports.Secrets) *memorySecrets {
+	return &memorySecrets{
+		items:    make(map[string]string),
+		fallback: fallback,
+	}
+}
+
+func (m *memorySecrets) Get(ctx context.Context, ref string) (string, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+	}
+	parsed, err := ports.ParseSecretRef(ref)
+	if err != nil {
+		return "", err
+	}
+	if parsed.Scheme != ports.SecretSchemeKeychain {
+		if m.fallback != nil {
+			return m.fallback.Get(ctx, ref)
+		}
+		return "", ports.ErrInvalidSecretRef
+	}
+	m.mu.RLock()
+	val, ok := m.items[parsed.Key]
+	m.mu.RUnlock()
+	if !ok || val == "" {
+		return "", fmt.Errorf("keychain: secret %q: %w", parsed.Key, ports.ErrNotFound)
+	}
+	return val, nil
+}
+
+func (m *memorySecrets) Put(ctx context.Context, ref string, value string) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	parsed, err := ports.ParseSecretRef(ref)
+	if err != nil {
+		return err
+	}
+	if parsed.Scheme != ports.SecretSchemeKeychain {
+		if m.fallback != nil {
+			return m.fallback.Put(ctx, ref, value)
+		}
+		return ports.ErrInvalidSecretRef
+	}
+	if strings.TrimSpace(value) == "" {
+		return fmt.Errorf("keychain: empty secret value for %q: %w", parsed.Key, ports.ErrInvalidInput)
+	}
+	m.mu.Lock()
+	m.items[parsed.Key] = value
+	m.mu.Unlock()
+	return nil
+}
+
+var _ ports.Secrets = (*memorySecrets)(nil)
+
 func (defaultOSKeychainBackend) Get(ctx context.Context, service, key string) (string, error) {
+	if os.Getenv("HUGO_DISABLE_OS_KEYCHAIN") == "1" {
+		return "", errOSKeychainUnavailable
+	}
 	switch runtime.GOOS {
 	case "linux":
 		if strings.TrimSpace(os.Getenv("DBUS_SESSION_BUS_ADDRESS")) == "" {
@@ -309,9 +435,6 @@ func (defaultOSKeychainBackend) Get(ctx context.Context, service, key string) (s
 		}
 		return val, nil
 	case "darwin":
-		if os.Getenv("HUGO_DISABLE_OS_KEYCHAIN") == "1" {
-			return "", errOSKeychainUnavailable
-		}
 		bin, err := exec.LookPath("security")
 		if err != nil {
 			return "", errOSKeychainUnavailable
@@ -322,7 +445,10 @@ func (defaultOSKeychainBackend) Get(ctx context.Context, service, key string) (s
 		if err != nil {
 			return "", errOSKeychainUnavailable
 		}
-		val := strings.TrimSpace(string(out))
+		val, err := decodeMacOSKeychainValue(string(out))
+		if err != nil {
+			return "", errOSKeychainUnavailable
+		}
 		if val == "" {
 			return "", ports.ErrNotFound
 		}
@@ -333,6 +459,9 @@ func (defaultOSKeychainBackend) Get(ctx context.Context, service, key string) (s
 }
 
 func (defaultOSKeychainBackend) Put(ctx context.Context, service, key, value string) error {
+	if os.Getenv("HUGO_DISABLE_OS_KEYCHAIN") == "1" {
+		return errOSKeychainUnavailable
+	}
 	switch runtime.GOOS {
 	case "linux":
 		if strings.TrimSpace(os.Getenv("DBUS_SESSION_BUS_ADDRESS")) == "" {
@@ -353,19 +482,23 @@ func (defaultOSKeychainBackend) Put(ctx context.Context, service, key, value str
 		}
 		return nil
 	case "darwin":
-		if os.Getenv("HUGO_DISABLE_OS_KEYCHAIN") == "1" {
-			return errOSKeychainUnavailable
-		}
 		bin, err := exec.LookPath("security")
 		if err != nil {
 			return errOSKeychainUnavailable
 		}
-		// Use interactive stdin mode so secret values are never exposed on argv.
+		stdinCmd, err := formatMacOSKeychainAddCommand(service, key, value)
+		if err != nil {
+			return errOSKeychainUnavailable
+		}
+		// Use interactive stdin mode with -X <hex> so secret values are never
+		// exposed on argv and never corrupted by security -i backslash handling.
 		tctx, cancel := context.WithTimeout(ctx, osKeychainTimeout)
 		defer cancel()
 		cmd := exec.CommandContext(tctx, bin, "-i")
-		cmd.Stdin = strings.NewReader(fmt.Sprintf("add-generic-password -U -s %q -a %q -w %q\n", service, key, value))
-		if err := cmd.Run(); err != nil {
+		cmd.Stdin = strings.NewReader(stdinCmd)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil || strings.Contains(stderr.String(), "security:") {
 			return errOSKeychainUnavailable
 		}
 		return nil

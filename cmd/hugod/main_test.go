@@ -70,7 +70,8 @@ func startTestHugodServer(t *testing.T) (socketPath, listenAddr, dataDir, instal
 	var outBuf, errBuf syncBuffer
 	done := make(chan int, 1)
 
-	// Force headless file fallback by passing a clean env without DBUS.
+	// Force headless file fallback without ever touching host OS keychain (macOS/Linux).
+	t.Setenv("HUGO_DISABLE_OS_KEYCHAIN", "1")
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
 	t.Setenv("HUGO_DATA_DIR", dataDir)
 
@@ -374,7 +375,7 @@ func TestAC4_StampedHugodAndHugoSocketVersionAndReadyScript(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	srvCmd := exec.CommandContext(ctx, hugodBin, "serve", "--listen", listenAddr, "--socket", sockPath, "--data-dir", dataDir)
-	srvCmd.Env = append(os.Environ(), "DBUS_SESSION_BUS_ADDRESS=", "HUGO_DATA_DIR="+dataDir)
+	srvCmd.Env = append(os.Environ(), "HUGO_DISABLE_OS_KEYCHAIN=1", "DBUS_SESSION_BUS_ADDRESS=", "HUGO_DATA_DIR="+dataDir)
 	var srvStderr bytes.Buffer
 	srvCmd.Stderr = &srvStderr
 	if err := srvCmd.Start(); err != nil {
@@ -421,6 +422,7 @@ func TestAC4_StampedHugodAndHugoSocketVersionAndReadyScript(t *testing.T) {
 		"HUGOD_SOCKET="+sockPath,
 		"HUGOD_LISTEN_ADDR="+listenAddr,
 		"HUGO_DATA_DIR="+dataDir,
+		"HUGO_DISABLE_OS_KEYCHAIN=1",
 		"DBUS_SESSION_BUS_ADDRESS=",
 	)
 	readyOut, err := readyCmd.CombinedOutput()
@@ -433,6 +435,37 @@ func TestAC4_StampedHugodAndHugoSocketVersionAndReadyScript(t *testing.T) {
 	}
 	if check["id"] != "hugod" || check["ok"] != true {
 		t.Fatalf("unexpected 20-hugod.sh result: %+v", check)
+	}
+
+	// Verify scripts/ready.d/20-hugod.sh FAILS when CLI reports version DRIFT
+	// even if stdout still contains EXPECTED_VERSION (the client version).
+	driftBin := filepath.Join(tmpDir, "fake-hugo-drift.sh")
+	driftScript := "#!/usr/bin/env bash\nprintf '%s (server: 0.1.0.99.deadbeef1, DRIFT)\\n' \"" + expectedVersion + "\"\n"
+	if err := os.WriteFile(driftBin, []byte(driftScript), 0o755); err != nil {
+		t.Fatalf("write fake drift CLI: %v", err)
+	}
+	driftCmd := exec.Command("bash", readyScript)
+	driftCmd.Env = append(os.Environ(),
+		"ENV=local",
+		"EXPECTED_VERSION="+expectedVersion,
+		"HUGOD_PROBE_BIN="+hugodBin,
+		"HUGO_CLI_BIN="+driftBin,
+		"HUGOD_SOCKET="+sockPath,
+		"HUGOD_LISTEN_ADDR="+listenAddr,
+		"HUGO_DATA_DIR="+dataDir,
+		"HUGO_DISABLE_OS_KEYCHAIN=1",
+		"DBUS_SESSION_BUS_ADDRESS=",
+	)
+	driftOut, driftErr := driftCmd.CombinedOutput()
+	if driftErr == nil {
+		t.Fatalf("expected 20-hugod.sh to fail on CLI DRIFT, got success: %s", string(driftOut))
+	}
+	var driftCheck map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(driftOut), &driftCheck); err != nil {
+		t.Fatalf("parse drift 20-hugod.sh JSON: %v (raw=%q)", err, string(driftOut))
+	}
+	if driftCheck["ok"] != false || driftCheck["status"] != "cli-version-failed" {
+		t.Fatalf("unexpected drift 20-hugod.sh result: %+v", driftCheck)
 	}
 
 	skipCmd := exec.Command("bash", readyScript)
@@ -546,5 +579,40 @@ func TestAC5_VersionFlagsLegacyListenAndWindowsCrossCompile(t *testing.T) {
 	cmd.Env = append(os.Environ(), "GOOS=windows", "GOARCH=amd64", "CGO_ENABLED=0")
 	if buildOut, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("GOOS=windows go build ./cmd/hugod failed: %v\n%s", err, string(buildOut))
+	}
+}
+
+func TestG024_HugodDoesNotEchoArgsOrFlagsOnError(t *testing.T) {
+	const sentinel = "hugo_secret_sentinel_9f8e7d6c"
+
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{name: "root_unknown_positional", args: []string{sentinel}},
+		{name: "root_unknown_flag", args: []string{"--" + sentinel}},
+		{name: "root_bad_bool_flag_value", args: []string{"--version=" + sentinel}},
+		{name: "healthcheck_extra_arg", args: []string{"--healthcheck", sentinel}},
+		{name: "version_extra_arg", args: []string{"version", sentinel}},
+		{name: "serve_unknown_positional", args: []string{"serve", sentinel}},
+		{name: "serve_unknown_flag", args: []string{"serve", "--" + sentinel}},
+		{name: "probe_unknown_positional", args: []string{"probe", sentinel}},
+		{name: "probe_unknown_flag", args: []string{"probe", "--" + sentinel}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errBuf bytes.Buffer
+			code := run(context.Background(), tc.args, &out, &errBuf)
+			if code != 2 {
+				t.Fatalf("exit code = %d, want 2; stdout=%q stderr=%q", code, out.String(), errBuf.String())
+			}
+			if strings.Contains(out.String(), sentinel) {
+				t.Fatalf("stdout echoed sentinel secret: %q", out.String())
+			}
+			if strings.Contains(errBuf.String(), sentinel) {
+				t.Fatalf("stderr echoed sentinel secret: %q", errBuf.String())
+			}
+		})
 	}
 }

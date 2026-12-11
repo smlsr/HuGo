@@ -211,11 +211,19 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		a.Logger = telemetry.NewLogger(ServiceName, telemetry.WithDisableOTelLogBridge())
 	}
 
-	// Secrets store (OS keychain + 0600 dataDir fallback + env fallback).
+	// Secrets store: ephemeral in-memory apps without a dataDir stay fully
+	// in-memory so they never touch the host OS keychain or ~/.hugo; otherwise
+	// use OS keychain + 0600 dataDir fallback + env fallback.
 	if cfg.Secrets != nil {
 		a.Secrets = cfg.Secrets
+	} else if (cfg.SkipSQLite || isMemorySQLite(cfg.SQLiteDSN)) && cfg.DataDir == "" && len(cfg.KeychainOption) == 0 {
+		a.Secrets = newMemorySecrets(secretEnv.New())
 	} else {
-		kcOpts := append([]KeychainOption{WithSecretFallback(secretEnv.New())}, cfg.KeychainOption...)
+		kcOpts := []KeychainOption{WithSecretFallback(secretEnv.New())}
+		if (cfg.SkipSQLite || isMemorySQLite(cfg.SQLiteDSN)) && len(cfg.KeychainOption) == 0 {
+			kcOpts = append(kcOpts, WithKeychainBackend(nil))
+		}
+		kcOpts = append(kcOpts, cfg.KeychainOption...)
 		a.Secrets = NewKeychainStore(cfg.DataDir, kcOpts...)
 	}
 

@@ -96,3 +96,34 @@ func TestVersionWithSocket(t *testing.T) {
 		t.Fatalf("missing socket exit = %d, want 1", code)
 	}
 }
+
+func TestG024_HugoDoesNotEchoArgsOnError(t *testing.T) {
+	const sentinel = "hugo_cli_secret_sentinel_1a2b3c4d"
+
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{name: "unknown_command", args: []string{sentinel}},
+		{name: "unknown_flag_as_command", args: []string{"--" + sentinel}},
+		{name: "version_unexpected_arg", args: []string{"version", sentinel}},
+		{name: "version_unexpected_flag", args: []string{"version", "--" + sentinel}},
+		{name: "dev_unknown_subcommand", args: []string{"dev", sentinel}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errBuf bytes.Buffer
+			code := run(context.Background(), tc.args, &out, &errBuf, nil)
+			if code != 2 {
+				t.Fatalf("exit code = %d, want 2; stdout=%q stderr=%q", code, out.String(), errBuf.String())
+			}
+			if strings.Contains(out.String(), sentinel) {
+				t.Fatalf("stdout echoed sentinel secret: %q", out.String())
+			}
+			if strings.Contains(errBuf.String(), sentinel) {
+				t.Fatalf("stderr echoed sentinel secret: %q", errBuf.String())
+			}
+		})
+	}
+}

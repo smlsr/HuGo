@@ -49,7 +49,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env map[s
 	case "dev":
 		return runDev(ctx, rest[1:], stdout, stderr, env)
 	default:
-		fmt.Fprintf(stderr, "hugo: unknown command %q\n", rest[0])
+		fmt.Fprintln(stderr, "hugo: unknown command")
 		printUsage(stderr)
 		return 2
 	}
@@ -108,7 +108,7 @@ func runVersion(ctx context.Context, args []string, socketPath string, jsonOut b
 			fmt.Fprintln(stdout, "usage: hugo [--socket <path>] version [--json]")
 			return 0
 		default:
-			fmt.Fprintf(stderr, "hugo version: unexpected argument %q\n", args[i])
+			fmt.Fprintln(stderr, "hugo version: unexpected argument")
 			return 2
 		}
 	}
@@ -225,7 +225,7 @@ func runDev(ctx context.Context, args []string, stdout, stderr io.Writer, env ma
 	case "fakes":
 		return dev.RunFakes(ctx, args[1:], stdout, stderr, env)
 	default:
-		fmt.Fprintf(stderr, "hugo dev: unknown subcommand %q\n", args[0])
+		fmt.Fprintln(stderr, "hugo dev: unknown subcommand")
 		printDevUsage(stderr)
 		return 2
 	}

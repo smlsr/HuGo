@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -10,9 +11,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
-	_ "modernc.org/sqlite"
+	sqlite "modernc.org/sqlite"
 
 	"github.com/hugo-ai/hugo/internal/store/migrate"
 	"github.com/hugo-ai/hugo/pkg/ports"
@@ -20,20 +22,53 @@ import (
 
 type txContextKey struct{}
 
+var memoryDBSeq atomic.Uint64
+
+// sqliteConnector wraps modernc.org/sqlite so every newly opened connection
+// (including replacements after context cancellation or pool eviction) applies
+// per-connection PRAGMAs before executing any query.
+type sqliteConnector struct {
+	drv     driver.Driver
+	dsn     string
+	pragmas []string
+}
+
+func (c *sqliteConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.drv.Open(c.dsn)
+	if err != nil {
+		return nil, err
+	}
+	execer, ok := conn.(driver.ExecerContext)
+	if !ok {
+		_ = conn.Close()
+		return nil, errors.New("hugod: sqlite driver connection does not implement ExecerContext")
+	}
+	for _, stmt := range c.pragmas {
+		if _, err := execer.ExecContext(ctx, stmt, nil); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("hugod: sqlite %s: %w", stmt, err)
+		}
+	}
+	return conn, nil
+}
+
+func (c *sqliteConnector) Driver() driver.Driver { return c.drv }
+
 // SQLiteStore owns hugod's local SQLite connection, migration runner, and
 // ports.Tx implementation over the embedded db/migrations/bot/*.sql schema.
 type SQLiteStore struct {
-	db     *sql.DB
-	runner *migrate.Runner
-	dsn    string
+	db        *sql.DB
+	keepalive driver.Conn
+	runner    *migrate.Runner
+	dsn       string
 }
 
 var _ ports.Tx = (*SQLiteStore)(nil)
 
-// OpenSQLiteStore opens a pure-Go SQLite database at dsn, configures WAL +
-// foreign_keys + busy_timeout, and applies embedded bot migrations via
-// internal/store/migrate. Refuses to open if the database schema version is
-// newer than this build (migrate.ErrSchemaNewer).
+// OpenSQLiteStore opens a pure-Go SQLite database at dsn, configures per-connection
+// foreign_keys + busy_timeout (+ WAL for file databases) via a custom driver.Connector,
+// and applies embedded bot migrations via internal/store/migrate. Refuses to open if
+// the database schema version is newer than this build (migrate.ErrSchemaNewer).
 func OpenSQLiteStore(ctx context.Context, dsn string, logger *slog.Logger) (*SQLiteStore, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -42,7 +77,15 @@ func OpenSQLiteStore(ctx context.Context, dsn string, logger *slog.Logger) (*SQL
 	if trimmed == "" {
 		return nil, errors.New("hugod: sqlite dsn must not be empty")
 	}
-	if !isMemorySQLite(trimmed) && !strings.HasPrefix(trimmed, "file:") {
+	mem := isMemorySQLite(trimmed)
+	effectiveDSN := trimmed
+	if strings.EqualFold(trimmed, ":memory:") {
+		// Pin a unique shared-cache memory URI so pool connection replacement
+		// after context cancellation never discards the schema or data while
+		// keeping concurrent in-memory stores isolated from one another.
+		seq := memoryDBSeq.Add(1)
+		effectiveDSN = fmt.Sprintf("file:hugod_mem_%d_%d?mode=memory&cache=shared", os.Getpid(), seq)
+	} else if !mem && !strings.HasPrefix(trimmed, "file:") {
 		if dir := filepath.Dir(trimmed); dir != "" && dir != "." {
 			if err := os.MkdirAll(dir, 0o700); err != nil {
 				return nil, fmt.Errorf("hugod: create sqlite directory %q: %w", dir, err)
@@ -50,28 +93,45 @@ func OpenSQLiteStore(ctx context.Context, dsn string, logger *slog.Logger) (*SQL
 		}
 	}
 
-	sqlDB, err := sql.Open("sqlite", trimmed)
-	if err != nil {
-		return nil, fmt.Errorf("hugod: open sqlite store: %w", err)
-	}
-	sqlDB.SetMaxOpenConns(1)
-
 	pragmas := []string{
 		"PRAGMA foreign_keys = ON",
 		"PRAGMA busy_timeout = 5000",
 	}
-	if !isMemorySQLite(trimmed) {
+	if !mem {
 		pragmas = append(pragmas, "PRAGMA journal_mode = WAL")
 	}
-	for _, stmt := range pragmas {
-		if _, err := sqlDB.ExecContext(ctx, stmt); err != nil {
-			_ = sqlDB.Close()
-			return nil, fmt.Errorf("hugod: sqlite %s: %w", stmt, err)
+
+	connector := &sqliteConnector{
+		drv:     &sqlite.Driver{},
+		dsn:     effectiveDSN,
+		pragmas: pragmas,
+	}
+	var keepalive driver.Conn
+	if strings.EqualFold(trimmed, ":memory:") {
+		// Hold one idle handle on the shared-cache memory DB so pool connection
+		// replacement never drops the refcount to zero and discards the schema.
+		var err error
+		keepalive, err = connector.Connect(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("hugod: open memory sqlite keepalive: %w", err)
+		}
+	}
+
+	sqlDB := sql.OpenDB(connector)
+	sqlDB.SetMaxOpenConns(1)
+	sqlDB.SetMaxIdleConns(1)
+	sqlDB.SetConnMaxIdleTime(0)
+	sqlDB.SetConnMaxLifetime(0)
+
+	closeAll := func() {
+		_ = sqlDB.Close()
+		if keepalive != nil {
+			_ = keepalive.Close()
 		}
 	}
 
 	if err := sqlDB.PingContext(ctx); err != nil {
-		_ = sqlDB.Close()
+		closeAll()
 		return nil, fmt.Errorf("hugod: ping sqlite store: %w", err)
 	}
 
@@ -83,18 +143,19 @@ func OpenSQLiteStore(ctx context.Context, dsn string, logger *slog.Logger) (*SQL
 
 	runner, err := migrate.NewBot(sqlDB, opts...)
 	if err != nil {
-		_ = sqlDB.Close()
+		closeAll()
 		return nil, fmt.Errorf("hugod: init bot migrator: %w", err)
 	}
 	if _, err := runner.Up(ctx); err != nil {
-		_ = sqlDB.Close()
+		closeAll()
 		return nil, err
 	}
 
 	return &SQLiteStore{
-		db:     sqlDB,
-		runner: runner,
-		dsn:    trimmed,
+		db:        sqlDB,
+		keepalive: keepalive,
+		runner:    runner,
+		dsn:       trimmed,
 	}, nil
 }
 
@@ -119,10 +180,20 @@ func (s *SQLiteStore) SchemaVersion(ctx context.Context) (int64, error) {
 
 // Close closes the underlying SQLite connection.
 func (s *SQLiteStore) Close() error {
-	if s == nil || s.db == nil {
+	if s == nil {
 		return nil
 	}
-	return s.db.Close()
+	var err error
+	if s.db != nil {
+		err = s.db.Close()
+	}
+	if s.keepalive != nil {
+		if kerr := s.keepalive.Close(); err == nil {
+			err = kerr
+		}
+		s.keepalive = nil
+	}
+	return err
 }
 
 // InTx executes fn inside an atomic SQLite transaction, propagating the active
@@ -483,10 +554,13 @@ func (r *SQLiteBotRepo) Put(ctx context.Context, item BotRecord) error {
 	// Enforce tenant ownership if ID already exists for another account.
 	var existingAcct string
 	checkErr := q.QueryRowContext(ctx, `SELECT account_id FROM bots WHERE id = ?1`, item.ID).Scan(&existingAcct)
+	if checkErr != nil && !errors.Is(checkErr, sql.ErrNoRows) {
+		return fmt.Errorf("sqlite bots put check: %w", checkErr)
+	}
 	if checkErr == nil && existingAcct != acct {
 		return ports.ErrConflict
 	}
-	_, err = q.ExecContext(ctx, `
+	res, err := q.ExecContext(ctx, `
 		INSERT INTO bots (
 			id, account_id, name, avatar, instructions, models, computer_id,
 			placement, approval_mode, memory_on, version, deleted_at, created_at
@@ -502,11 +576,15 @@ func (r *SQLiteBotRepo) Put(ctx context.Context, item BotRecord) error {
 			memory_on = excluded.memory_on,
 			version = excluded.version,
 			deleted_at = excluded.deleted_at
+		WHERE bots.account_id = excluded.account_id
 	`, item.ID, acct, item.Name, nullableString(item.Avatar), item.Instructions, item.ModelsJSON,
 		nullableString(item.ComputerID), item.Placement, item.ApprovalMode, item.MemoryOn,
 		item.Version, nullableTime(item.DeletedAt), formatDBTime(item.CreatedAt))
 	if err != nil {
 		return fmt.Errorf("sqlite bots put: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ports.ErrConflict
 	}
 	return nil
 }
@@ -517,7 +595,11 @@ func (r *SQLiteBotRepo) Delete(ctx context.Context, id string) error {
 		return err
 	}
 	q := querierFromContext(ctx, r.db)
-	res, err := q.ExecContext(ctx, `DELETE FROM bots WHERE id = ?1 AND account_id = ?2`, id, acct)
+	res, err := q.ExecContext(ctx, `
+		UPDATE bots
+		SET deleted_at = ?1
+		WHERE id = ?2 AND account_id = ?3 AND deleted_at IS NULL
+	`, formatDBTime(time.Now().UTC()), id, acct)
 	if err != nil {
 		return fmt.Errorf("sqlite bots delete: %w", err)
 	}
@@ -640,10 +722,13 @@ func (r *SQLiteConversationRepo) Put(ctx context.Context, item ConversationRecor
 	q := querierFromContext(ctx, r.db)
 	var existingAcct string
 	checkErr := q.QueryRowContext(ctx, `SELECT account_id FROM conversations WHERE id = ?1`, item.ID).Scan(&existingAcct)
+	if checkErr != nil && !errors.Is(checkErr, sql.ErrNoRows) {
+		return fmt.Errorf("sqlite conversations put check: %w", checkErr)
+	}
 	if checkErr == nil && existingAcct != acct {
 		return ports.ErrConflict
 	}
-	_, err = q.ExecContext(ctx, `
+	res, err := q.ExecContext(ctx, `
 		INSERT INTO conversations (id, account_id, bot_id, channel_id, kind, title, parent_id, created_at)
 		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
 		ON CONFLICT(id) DO UPDATE SET
@@ -652,10 +737,14 @@ func (r *SQLiteConversationRepo) Put(ctx context.Context, item ConversationRecor
 			kind = excluded.kind,
 			title = excluded.title,
 			parent_id = excluded.parent_id
+		WHERE conversations.account_id = excluded.account_id
 	`, item.ID, acct, nullableString(item.BotID), nullableString(item.ChannelID),
 		item.Kind, nullableString(item.Title), nullableString(item.ParentID), formatDBTime(item.CreatedAt))
 	if err != nil {
 		return fmt.Errorf("sqlite conversations put: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ports.ErrConflict
 	}
 	return nil
 }
@@ -777,19 +866,26 @@ func (r *SQLiteMessageRepo) Put(ctx context.Context, item MessageRecord) error {
 	q := querierFromContext(ctx, r.db)
 	var existingAcct string
 	checkErr := q.QueryRowContext(ctx, `SELECT account_id FROM messages WHERE id = ?1`, item.ID).Scan(&existingAcct)
+	if checkErr != nil && !errors.Is(checkErr, sql.ErrNoRows) {
+		return fmt.Errorf("sqlite messages put check: %w", checkErr)
+	}
 	if checkErr == nil && existingAcct != acct {
 		return ports.ErrConflict
 	}
-	_, err = q.ExecContext(ctx, `
+	res, err := q.ExecContext(ctx, `
 		INSERT INTO messages (id, account_id, conversation_id, role, blocks, run_id, created_at)
 		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
 		ON CONFLICT(id) DO UPDATE SET
 			role = excluded.role,
 			blocks = excluded.blocks,
 			run_id = excluded.run_id
+		WHERE messages.account_id = excluded.account_id
 	`, item.ID, acct, item.ConversationID, item.Role, item.BlocksJSON, nullableString(item.RunID), formatDBTime(item.CreatedAt))
 	if err != nil {
 		return fmt.Errorf("sqlite messages put: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ports.ErrConflict
 	}
 	return nil
 }
@@ -930,10 +1026,13 @@ func (r *SQLiteRunRepo) Put(ctx context.Context, item RunRecord) error {
 	q := querierFromContext(ctx, r.db)
 	var existingAcct string
 	checkErr := q.QueryRowContext(ctx, `SELECT account_id FROM runs WHERE id = ?1`, item.ID).Scan(&existingAcct)
+	if checkErr != nil && !errors.Is(checkErr, sql.ErrNoRows) {
+		return fmt.Errorf("sqlite runs put check: %w", checkErr)
+	}
 	if checkErr == nil && existingAcct != acct {
 		return ports.ErrConflict
 	}
-	_, err = q.ExecContext(ctx, `
+	res, err := q.ExecContext(ctx, `
 		INSERT INTO runs (
 			id, account_id, bot_id, conversation_id, origin, parent_run,
 			status, fence, usage, started_at, ended_at
@@ -943,10 +1042,14 @@ func (r *SQLiteRunRepo) Put(ctx context.Context, item RunRecord) error {
 			fence = excluded.fence,
 			usage = excluded.usage,
 			ended_at = excluded.ended_at
+		WHERE runs.account_id = excluded.account_id
 	`, item.ID, acct, item.BotID, item.ConversationID, item.Origin, nullableString(item.ParentRun),
 		item.Status, item.Fence, nullableString(item.UsageJSON), formatDBTime(item.StartedAt), nullableTime(item.EndedAt))
 	if err != nil {
 		return fmt.Errorf("sqlite runs put: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ports.ErrConflict
 	}
 	return nil
 }
@@ -1079,10 +1182,13 @@ func (r *SQLiteDeviceRepo) Put(ctx context.Context, item DeviceRecord) error {
 	q := querierFromContext(ctx, r.db)
 	var existingAcct string
 	checkErr := q.QueryRowContext(ctx, `SELECT account_id FROM devices WHERE id = ?1`, item.ID).Scan(&existingAcct)
+	if checkErr != nil && !errors.Is(checkErr, sql.ErrNoRows) {
+		return fmt.Errorf("sqlite devices put check: %w", checkErr)
+	}
 	if checkErr == nil && existingAcct != acct {
 		return ports.ErrConflict
 	}
-	_, err = q.ExecContext(ctx, `
+	res, err := q.ExecContext(ctx, `
 		INSERT INTO devices (id, account_id, name, kind, public_key, version, last_seen_at, revoked_at, created_at)
 		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
 		ON CONFLICT(id) DO UPDATE SET
@@ -1092,10 +1198,14 @@ func (r *SQLiteDeviceRepo) Put(ctx context.Context, item DeviceRecord) error {
 			version = excluded.version,
 			last_seen_at = excluded.last_seen_at,
 			revoked_at = excluded.revoked_at
+		WHERE devices.account_id = excluded.account_id
 	`, item.ID, acct, item.Name, item.Kind, item.PublicKey, nullableString(item.Version),
 		nullableTime(item.LastSeenAt), nullableTime(item.RevokedAt), formatDBTime(item.CreatedAt))
 	if err != nil {
 		return fmt.Errorf("sqlite devices put: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ports.ErrConflict
 	}
 	return nil
 }
@@ -1230,10 +1340,13 @@ func (r *SQLiteAuditEventRepo) Put(ctx context.Context, item AuditEventRecord) e
 	q := querierFromContext(ctx, r.db)
 	var existingAcct string
 	checkErr := q.QueryRowContext(ctx, `SELECT account_id FROM audit_events WHERE id = ?1`, item.ID).Scan(&existingAcct)
+	if checkErr != nil && !errors.Is(checkErr, sql.ErrNoRows) {
+		return fmt.Errorf("sqlite audit_events put check: %w", checkErr)
+	}
 	if checkErr == nil && existingAcct != acct {
 		return ports.ErrConflict
 	}
-	_, err = q.ExecContext(ctx, `
+	res, err := q.ExecContext(ctx, `
 		INSERT INTO audit_events (
 			id, account_id, at, actor, bot_id, run_id, action, kind, target, rule_id, outcome, hash_prev, hash
 		) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
@@ -1241,12 +1354,16 @@ func (r *SQLiteAuditEventRepo) Put(ctx context.Context, item AuditEventRecord) e
 			outcome = excluded.outcome,
 			hash_prev = excluded.hash_prev,
 			hash = excluded.hash
+		WHERE audit_events.account_id = excluded.account_id
 	`, item.ID, acct, formatDBTime(item.At), item.Actor, nullableString(item.BotID),
 		nullableString(item.RunID), item.Action, nullableString(item.Kind),
 		nullableString(item.Target), nullableString(item.RuleID), item.Outcome,
 		item.HashPrev, item.Hash)
 	if err != nil {
 		return fmt.Errorf("sqlite audit_events put: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ports.ErrConflict
 	}
 	return nil
 }

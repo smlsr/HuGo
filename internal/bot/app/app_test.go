@@ -3,6 +3,8 @@ package app
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -561,12 +563,46 @@ func TestSQLiteStoreMigrationsTxAndTenantIsolatedRepos(t *testing.T) {
 		t.Fatalf("InTx commit failed: %v", err)
 	}
 
-	// Cross-tenant isolation: acct_beta sees ErrNotFound for acct_acme's bot and ErrConflict on Put collision.
+	// Cross-tenant isolation: acct_beta sees ErrNotFound for acct_acme's rows and ErrConflict on Put collision
+	// across all 6 repositories without ever overwriting acct_acme's data.
 	if _, err := repos.Bots.Get(betaCtx, "bot_01"); !errors.Is(err, ports.ErrNotFound) {
 		t.Fatalf("cross-tenant Get err = %v, want ErrNotFound", err)
 	}
-	if err := repos.Bots.Put(betaCtx, BotRecord{ID: "bot_01", Name: "Hijack"}); !errors.Is(err, ports.ErrConflict) {
-		t.Fatalf("cross-tenant Put collision err = %v, want ErrConflict", err)
+	if err := repos.Bots.Put(betaCtx, BotRecord{ID: "bot_01", Name: "Hijack", Placement: "local", ApprovalMode: "balanced"}); !errors.Is(err, ports.ErrConflict) {
+		t.Fatalf("cross-tenant Bots.Put collision err = %v, want ErrConflict", err)
+	}
+	if got, err := repos.Bots.Get(acmeCtx, "bot_01"); err != nil || got.Name != "Atlas bot_01" {
+		t.Fatalf("acct_acme bot_01 corrupted after cross-tenant Put: got=%+v err=%v", got, err)
+	}
+	if err := repos.Conversations.Put(betaCtx, ConversationRecord{ID: "conv_01", Kind: "dm", Title: "Hijack"}); !errors.Is(err, ports.ErrConflict) {
+		t.Fatalf("cross-tenant Conversations.Put collision err = %v, want ErrConflict", err)
+	}
+	if got, err := repos.Conversations.Get(acmeCtx, "conv_01"); err != nil || got.Title != "Hello" {
+		t.Fatalf("acct_acme conv_01 corrupted after cross-tenant Put: got=%+v err=%v", got, err)
+	}
+	if err := repos.Messages.Put(betaCtx, MessageRecord{ID: "msg_01", ConversationID: "conv_01", Role: "user", BlocksJSON: `[]`}); !errors.Is(err, ports.ErrConflict) {
+		t.Fatalf("cross-tenant Messages.Put collision err = %v, want ErrConflict", err)
+	}
+	if got, err := repos.Messages.Get(acmeCtx, "msg_01"); err != nil || got.BlocksJSON != `[{"type":"text","text":"hi"}]` {
+		t.Fatalf("acct_acme msg_01 corrupted after cross-tenant Put: got=%+v err=%v", got, err)
+	}
+	if err := repos.Runs.Put(betaCtx, RunRecord{ID: "run_01", BotID: "bot_01", ConversationID: "conv_01", Origin: "user", Status: "failed"}); !errors.Is(err, ports.ErrConflict) {
+		t.Fatalf("cross-tenant Runs.Put collision err = %v, want ErrConflict", err)
+	}
+	if got, err := repos.Runs.Get(acmeCtx, "run_01"); err != nil || got.Status != "running" {
+		t.Fatalf("acct_acme run_01 corrupted after cross-tenant Put: got=%+v err=%v", got, err)
+	}
+	if err := repos.Devices.Put(betaCtx, DeviceRecord{ID: "dev_01", Name: "evil", Kind: "desktop", PublicKey: []byte("bad")}); !errors.Is(err, ports.ErrConflict) {
+		t.Fatalf("cross-tenant Devices.Put collision err = %v, want ErrConflict", err)
+	}
+	if got, err := repos.Devices.Get(acmeCtx, "dev_01"); err != nil || got.Name != "laptop" {
+		t.Fatalf("acct_acme dev_01 corrupted after cross-tenant Put: got=%+v err=%v", got, err)
+	}
+	if err := repos.AuditEvents.Put(betaCtx, AuditEventRecord{ID: "aud_01", Actor: "evil", Action: "hijack", Outcome: "denied", HashPrev: "x", Hash: "y"}); !errors.Is(err, ports.ErrConflict) {
+		t.Fatalf("cross-tenant AuditEvents.Put collision err = %v, want ErrConflict", err)
+	}
+	if got, err := repos.AuditEvents.Get(acmeCtx, "aud_01"); err != nil || got.Outcome != "allowed" {
+		t.Fatalf("acct_acme aud_01 corrupted after cross-tenant Put: got=%+v err=%v", got, err)
 	}
 
 	// Cursor pagination over bots.
@@ -603,7 +639,24 @@ func TestSQLiteStoreMigrationsTxAndTenantIsolatedRepos(t *testing.T) {
 		t.Fatalf("AuditEvents.List = (%+v, %v)", auds, err)
 	}
 
-	// Soft-delete hides bot from Get and List.
+	// Soft-delete hides bot (including bot_01 with child conversations & runs!) from Get/List,
+	// preserves the row with deleted_at set so foreign keys stay intact, and returns ErrNotFound on repeat delete.
+	if err := repos.Bots.Delete(acmeCtx, "bot_01"); err != nil {
+		t.Fatalf("Bots.Delete bot with children failed: %v", err)
+	}
+	if _, err := repos.Bots.Get(acmeCtx, "bot_01"); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("soft-deleted bot_01 Get err = %v, want ErrNotFound", err)
+	}
+	if err := repos.Bots.Delete(acmeCtx, "bot_01"); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("second Delete on already soft-deleted bot_01 err = %v, want ErrNotFound", err)
+	}
+	var deletedAt sql.NullString
+	if err := store.DB().QueryRowContext(ctx, `SELECT deleted_at FROM bots WHERE id = 'bot_01'`).Scan(&deletedAt); err != nil {
+		t.Fatalf("select deleted_at for bot_01: %v", err)
+	}
+	if !deletedAt.Valid || deletedAt.String == "" {
+		t.Fatalf("expected bot_01 deleted_at to be populated, got %+v", deletedAt)
+	}
 	if err := repos.Bots.Delete(acmeCtx, "bot_03"); err != nil {
 		t.Fatalf("Bots.Delete: %v", err)
 	}
@@ -676,5 +729,163 @@ func TestSocketListenerAndDialIPC(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		t.Fatalf("GET /healthz over socket status = %d, body = %s", resp.StatusCode, string(body))
+	}
+}
+
+func TestSQLitePerConnectionPragmasAndMemoryPersistence(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenSQLiteStore(ctx, ":memory:", nil)
+	if err != nil {
+		t.Fatalf("OpenSQLiteStore(:memory:) failed: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	acmeCtx := ports.WithAccount(ctx, "acct_acme")
+	if err := store.Repos().Bots.Put(acmeCtx, BotRecord{
+		ID: "bot_mem_1", Name: "MemBot", Placement: "local", ApprovalMode: "balanced",
+	}); err != nil {
+		t.Fatalf("Put bot_mem_1: %v", err)
+	}
+
+	// Force database/sql to evict and close its pooled connection, then open a
+	// brand-new replacement connection via sqliteConnector.Connect.
+	store.DB().SetMaxIdleConns(0)
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	_, _ = store.DB().ExecContext(canceledCtx, `SELECT 1`)
+	store.DB().SetMaxIdleConns(1)
+
+	// Also explicitly open a fresh raw connection from the pool's connector.
+	conn, err := store.DB().Conn(ctx)
+	if err != nil {
+		t.Fatalf("store.DB().Conn: %v", err)
+	}
+	var fk, busy int
+	if err := conn.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fk); err != nil {
+		_ = conn.Close()
+		t.Fatalf("PRAGMA foreign_keys: %v", err)
+	}
+	if err := conn.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&busy); err != nil {
+		_ = conn.Close()
+		t.Fatalf("PRAGMA busy_timeout: %v", err)
+	}
+	_ = conn.Close()
+
+	if fk != 1 {
+		t.Fatalf("PRAGMA foreign_keys = %d, want 1", fk)
+	}
+	if busy != 5000 {
+		t.Fatalf("PRAGMA busy_timeout = %d, want 5000", busy)
+	}
+
+	got, err := store.Repos().Bots.Get(acmeCtx, "bot_mem_1")
+	if err != nil || got.Name != "MemBot" {
+		t.Fatalf("in-memory row lost after connection churn: got=%+v err=%v", got, err)
+	}
+}
+
+func TestMacOSKeychainCodecAndStaleFallbackCleanup(t *testing.T) {
+	samples := []string{
+		`hugo_local_plain_0123456789abcdef`,
+		`has "quotes" and \backslashes\ and 'single'`,
+		"line1\nline2\r\n\ttabbed",
+		"  leading and trailing spaces  ",
+		"unicode-🔑-secret",
+	}
+	for _, sample := range samples {
+		cmd, err := formatMacOSKeychainAddCommand(keychainServiceName, "hugod/install_token", sample)
+		if err != nil {
+			t.Fatalf("formatMacOSKeychainAddCommand(%q): %v", sample, err)
+		}
+		if strings.ContainsAny(cmd, `"'`+"\\") {
+			t.Fatalf("security -i command must not contain quotes or backslashes: %q", cmd)
+		}
+		if !strings.Contains(cmd, " -X ") {
+			t.Fatalf("security -i command must pass -X <hex>: %q", cmd)
+		}
+		// Extract the hex argument and verify round-trip decoding.
+		fields := strings.Fields(cmd)
+		hexArg := fields[len(fields)-1]
+		rawBytes, err := hex.DecodeString(hexArg)
+		if err != nil {
+			t.Fatalf("hex.DecodeString(%q): %v", hexArg, err)
+		}
+		decoded, err := decodeMacOSKeychainValue(string(rawBytes))
+		if err != nil {
+			t.Fatalf("decodeMacOSKeychainValue: %v", err)
+		}
+		if decoded != sample {
+			t.Fatalf("round-trip mismatch: got %q, want %q", decoded, sample)
+		}
+	}
+
+	// Legacy raw (unprefixed) keychain values still decode verbatim.
+	if legacy, err := decodeMacOSKeychainValue("hugo_local_legacy_raw\n"); err != nil || legacy != "hugo_local_legacy_raw" {
+		t.Fatalf("legacy decode = (%q, %v), want hugo_local_legacy_raw", legacy, err)
+	}
+
+	// Unsafe service/key tokens with whitespace or control characters are rejected.
+	if _, err := formatMacOSKeychainAddCommand(keychainServiceName, "bad\nkey", "val"); err == nil {
+		t.Fatal("expected newline in key to be rejected")
+	}
+
+	// Stale fallback file is removed when OS keychain backend Put succeeds.
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	fallbackStore := NewKeychainStore(dataDir, WithKeychainBackend(&memoryKeychainBackend{
+		getErr: errOSKeychainUnavailable,
+		putErr: errOSKeychainUnavailable,
+	}))
+	if err := fallbackStore.Put(ctx, InstallTokenSecretRef, "hugo_local_stale_file_value"); err != nil {
+		t.Fatalf("fallback Put failed: %v", err)
+	}
+	fallbackPath := fallbackStore.filePath("hugod/install_token")
+	if _, err := os.Stat(fallbackPath); err != nil {
+		t.Fatalf("expected fallback file at %s before OS Put: %v", fallbackPath, err)
+	}
+
+	memBackend := &memoryKeychainBackend{}
+	osStore := NewKeychainStore(dataDir, WithKeychainBackend(memBackend))
+	if err := osStore.Put(ctx, InstallTokenSecretRef, "hugo_local_fresh_os_value"); err != nil {
+		t.Fatalf("OS backend Put failed: %v", err)
+	}
+	if _, err := os.Stat(fallbackPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected stale fallback file %s to be deleted after OS Put, stat err = %v", fallbackPath, err)
+	}
+}
+
+func TestInMemoryAppDoesNotTouchHostKeychainOrHome(t *testing.T) {
+	// Point HOME to an unwritable/nonexistent path and verify in-memory App
+	// stays completely isolated without touching OS keychain or ~/.hugo.
+	t.Setenv("HOME", filepath.Join(t.TempDir(), "nonexistent", "home"))
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		name string
+		cfg  Config
+	}{
+		{
+			name: "memory_sqlite_dsn",
+			cfg:  Config{SQLiteDSN: ":memory:", DisableTelemetry: true},
+		},
+		{
+			name: "skip_sqlite",
+			cfg:  Config{SkipSQLite: true, DisableTelemetry: true},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, err := New(ctx, tc.cfg)
+			if err != nil {
+				t.Fatalf("New(%s) failed: %v", tc.name, err)
+			}
+			defer func() { _ = a.Close(ctx) }()
+
+			if _, ok := a.Secrets.(*memorySecrets); !ok {
+				t.Fatalf("expected *memorySecrets for ephemeral %s app, got %T", tc.name, a.Secrets)
+			}
+			if !strings.HasPrefix(a.InstallToken(), InstallTokenPrefix) {
+				t.Fatalf("expected generated install token, got %q", a.InstallToken())
+			}
+		})
 	}
 }
