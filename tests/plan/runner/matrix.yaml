@@ -1,73 +1,269 @@
+schema_version: 1
 facets:
-- name: unit
-  command: go test ./... ; pnpm -r test ; flutter test
-  runs: local CI + fast path
-  catalog: per package
-- name: contract
-  command: make openapi-sync ; go test ./tests/contract/...
-  runs: local CI + fast path
-  catalog: cases/api/*.yaml
-- name: conformance
-  command: go test ./pkg/ports/...
-  runs: fast path
-  catalog: port suites
-- name: integration
-  command: go test -tags db ./internal/store/... ./internal/auth/...
-  runs: fast path (go-cloud segment)
-  catalog: per repository
-- name: box
-  command: make test FACET=box
-  runs: slow path
-  catalog: inside the computer image
-- name: browser
-  command: go test ./internal/browser/... ./internal/teach/...
-  runs: fast path (go-bot segment)
-  catalog: fixture sites
-- name: ui-web
-  command: 'make verify AREA=web  (Playwright: personas, screens, clickables)'
-  runs: slow path + on demand
-  catalog: cases/ui/*.yaml
-- name: ui-flutter
-  command: make verify AREA=flutter
-  runs: slow path
-  catalog: tests/flutter/cases.yaml
-- name: e2e
-  command: make test FACET=e2e
-  runs: slow path
-  catalog: tests/e2e/core
-- name: parity
-  command: make test FACET=parity
-  runs: slow path
-  catalog: tests/parity/cases.yaml
-- name: security
-  command: make test FACET=security  (isolation, injection, lints)
-  runs: slow path; lints on fast path
-  catalog: tests/security
-- name: failover
-  command: make test FACET=failover
-  runs: nightly
-  catalog: tests/e2e/failover
-- name: load
-  command: make test FACET=load ENV=dev
-  runs: on demand / weekly
-  catalog: tests/load
-- name: install
-  command: make test FACET=install ENV=ci
-  runs: nightly
-  catalog: tests/drills
-- name: visual
-  command: make test FACET=visual
-  runs: slow path
-  catalog: tests/visual
-- name: accessibility
-  command: make test FACET=visual (axe)
-  runs: slow path
-  catalog: tests/visual/a11y.spec.ts
-- name: otel
-  command: make verify-otel
-  runs: fast path
-  catalog: OBSERVABILITY catalog
-- name: acceptance
-  command: scripts/gates/gverify.sh
-  runs: gate
-  catalog: "Q1\u2013Q10 in 00-FREEZE"
+  - name: unit
+    description: Fast unit test suites across Go, TypeScript/pnpm workspaces, and Flutter
+    command: go test ./... && pnpm -r test && (cd apps/hugo_app && flutter test)
+    runs: local CI + fast path
+    catalog: per package
+    catalog_spec:
+      type: packages
+      globs:
+        - "**/*_test.go"
+        - "**/*.test.ts"
+        - "**/*.test.tsx"
+        - "**/*.test.mjs"
+        - "**/*_test.dart"
+        - "**/*_test.sh"
+        - "**/*.tftest.hcl"
+    default_env: local
+    owner_ticket: INF-REPO
+
+  - name: contract
+    description: OpenAPI lint, codegen sync, router route diff, breaking-change gate, and contract harness
+    command: make openapi-sync && go test ./tests/contract/...
+    runs: local CI + fast path
+    catalog: cases/api/*.yaml
+    catalog_spec:
+      type: yaml_items
+      paths:
+        - tests/plan/cases/api/*.yaml
+    requires_paths:
+      - tests/contract
+    default_env: local
+    owner_ticket: CON-OPENAPI-SYNC
+
+  - name: conformance
+    description: Port interface and fake implementation conformance suites
+    command: go test ./pkg/ports/...
+    runs: fast path
+    catalog: port suites
+    catalog_spec:
+      type: files
+      paths:
+        - pkg/ports/**/*_test.go
+    requires_paths:
+      - pkg/ports
+    default_env: local
+    owner_ticket: CON-PORTS-CORE
+
+  - name: integration
+    description: Database-backed store and auth repository integration tests
+    command: go test -tags db ./internal/store/... ./internal/auth/...
+    runs: fast path (go-cloud segment)
+    catalog: per repository
+    catalog_spec:
+      type: files
+      paths:
+        - internal/store/**/*_test.go
+        - internal/auth/**/*_test.go
+    requires_paths:
+      - internal/store
+      - internal/auth
+    default_env: local
+    owner_ticket: INF-MIGRATE
+
+  - name: box
+    description: Computer container box daemon, RPC services, and companion transport tests
+    command: go test ./internal/box/... ./internal/boxproto/... ./cmd/hugo-boxd/...
+    runs: slow path
+    catalog: inside the computer image
+    catalog_spec:
+      type: files
+      paths:
+        - internal/box/**/*_test.go
+        - internal/boxproto/**/*_test.go
+        - cmd/hugo-boxd/**/*_test.go
+    requires_paths:
+      - internal/box
+      - internal/boxproto
+    default_env: local
+    owner_ticket: BOX-TRANSPORT
+
+  - name: browser
+    description: Headless browser runtime and teach workflow tests against fixture sites
+    command: go test ./internal/browser/... ./internal/teach/...
+    runs: fast path (go-bot segment)
+    catalog: fixture sites
+    catalog_spec:
+      type: files
+      paths:
+        - internal/browser/**/*_test.go
+        - internal/teach/**/*_test.go
+    requires_paths:
+      - internal/browser
+      - internal/teach
+    default_env: local
+    owner_ticket: BRW-SESSION
+
+  - name: ui-web
+    description: Playwright web UI verification across seeded personas, screens, and clickables
+    command: make verify AREA=web
+    runs: slow path + on demand
+    catalog: cases/ui/*.yaml
+    catalog_spec:
+      type: yaml_items
+      paths:
+        - tests/plan/cases/ui/*.yaml
+    requires_paths:
+      - tests/playwright/playwright.config.ts
+    default_env: local
+    owner_ticket: CON-VERIFY-HARNESS
+
+  - name: ui-flutter
+    description: Flutter desktop and mobile integration verification suite
+    command: make verify AREA=flutter
+    runs: slow path
+    catalog: tests/flutter/cases.yaml
+    catalog_spec:
+      type: yaml_items
+      paths:
+        - tests/flutter/cases.yaml
+    requires_paths:
+      - tests/flutter/cases.yaml
+    default_env: local
+    owner_ticket: VER-FL-INTEG
+
+  - name: e2e
+    description: End-to-end core user journeys through the running stack
+    command: go test ./tests/e2e/core/...
+    runs: slow path
+    catalog: tests/e2e/core
+    catalog_spec:
+      type: yaml_items
+      paths:
+        - tests/plan/cases/e2e/*.yaml
+    requires_paths:
+      - tests/e2e/core
+    default_env: local
+    owner_ticket: VER-E2E-CORE
+
+  - name: parity
+    description: Cross-client hugod local API vs cloud tunnel API parity suite
+    command: go test ./tests/parity/...
+    runs: slow path
+    catalog: tests/parity/cases.yaml
+    catalog_spec:
+      type: yaml_items
+      paths:
+        - tests/parity/cases.yaml
+    requires_paths:
+      - tests/parity
+    default_env: local
+    owner_ticket: RUN-PARITY
+
+  - name: security
+    description: Tenant isolation, prompt-injection safety, and static security checks
+    command: go test ./tests/security/...
+    runs: slow path; lints on fast path
+    catalog: tests/security
+    catalog_spec:
+      type: files
+      paths:
+        - tests/security/**/*_test.go
+        - tests/security/**/*.yaml
+    requires_paths:
+      - tests/security
+    default_env: local
+    owner_ticket: VER-ISOLATION
+
+  - name: failover
+    description: Region and provider failover resilience drills
+    command: go test ./tests/e2e/failover/...
+    runs: nightly
+    catalog: tests/e2e/failover
+    catalog_spec:
+      type: files
+      paths:
+        - tests/e2e/failover/**/*_test.go
+    requires_paths:
+      - tests/e2e/failover
+    default_env: local
+    owner_ticket: VER-E2E-FAILOVER
+
+  - name: load
+    description: k6 load and throughput benchmark suite against dev environment
+    command: k6 run tests/load/tunnel.js && k6 run tests/load/stream.js && k6 run tests/load/inference.js
+    runs: on demand / weekly
+    catalog: tests/load
+    catalog_spec:
+      type: files
+      paths:
+        - tests/load/**/*
+    requires_paths:
+      - tests/load/tunnel.js
+      - tests/load/stream.js
+      - tests/load/inference.js
+    default_env: dev
+    owner_ticket: VER-LOAD
+
+  - name: install
+    description: Clean-slate local and ephemeral cloud install drill
+    command: bash tests/drills/install.sh --env "${ENV:-ci}"
+    runs: nightly
+    catalog: tests/drills
+    catalog_spec:
+      type: files
+      paths:
+        - tests/drills/**/*
+    requires_paths:
+      - tests/drills/install.sh
+    default_env: ci
+    owner_ticket: VER-DEPLOY-DRILLS
+
+  - name: visual
+    description: Playwright visual regression baselines and Flutter golden suite
+    command: pnpm --filter playwright exec playwright test --config ../plan/runner/playwright.visual.config.mjs baseline.spec.ts && bash tests/visual/flutter_golden.sh
+    runs: slow path
+    catalog: tests/visual
+    catalog_spec:
+      type: files
+      paths:
+        - tests/visual/baseline.spec.ts
+        - tests/visual/flutter_golden.sh
+    requires_paths:
+      - tests/visual/baseline.spec.ts
+      - tests/visual/flutter_golden.sh
+    default_env: local
+    owner_ticket: VER-A11Y-VISUAL
+
+  - name: accessibility
+    description: Automated axe accessibility checks across web screens
+    command: pnpm --filter playwright exec playwright test --config ../plan/runner/playwright.visual.config.mjs a11y.spec.ts
+    runs: slow path
+    catalog: tests/visual/a11y.spec.ts
+    catalog_spec:
+      type: files
+      paths:
+        - tests/visual/a11y.spec.ts
+    requires_paths:
+      - tests/visual/a11y.spec.ts
+    default_env: local
+    owner_ticket: VER-A11Y-VISUAL
+
+  - name: otel
+    description: OpenTelemetry collector signal and instrument catalog verification
+    command: make verify-otel
+    runs: fast path
+    catalog: OBSERVABILITY catalog
+    catalog_spec:
+      type: markdown_table
+      path: docs/spec/OBSERVABILITY.md
+    requires_paths:
+      - scripts/stack/otel_assert.py
+    default_env: local
+    owner_ticket: INF-COMPOSE-OTEL
+
+  - name: acceptance
+    description: Final G-VERIFY meta-gate orchestrating Q1-Q10 across local and dev (invokes make test-all; excluded from default test-all)
+    command: bash scripts/gates/gverify.sh
+    runs: gate
+    catalog: Q1-Q10 in 00-FREEZE
+    catalog_spec:
+      type: yaml_items
+      paths:
+        - tests/plan/cases/acceptance/*.yaml
+    requires_paths:
+      - scripts/gates/gverify.sh
+    default_env: local
+    include_in_all: false
+    owner_ticket: G-VERIFY
