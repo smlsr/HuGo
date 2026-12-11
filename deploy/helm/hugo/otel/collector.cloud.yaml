@@ -1,0 +1,75 @@
+# Cloud OpenTelemetry Collector configuration (INF-TF-OTEL, docs/spec/OBSERVABILITY.md).
+# Runs inside GKE Autopilot (hugo-system namespace) using Workload Identity
+# (hugo-otel-collector KSA -> hugo-<env>-otel GSA) to export traces, metrics, and logs
+# directly to Google Cloud Trace, Cloud Monitoring, Cloud Logging, and Managed Prometheus.
+
+extensions:
+  health_check:
+    endpoint: 127.0.0.1:13133
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 75
+    spike_limit_percentage: 15
+  resourcedetection:
+    detectors: [env, gcp]
+    timeout: 5s
+    # Preserve service.name, service.version (5-part), service.instance.id, and
+    # deployment.environment stamped by HUGO services.
+    override: false
+  transform/gmp_gauges:
+    error_mode: ignore
+    metric_statements:
+      - context: metric
+        statements:
+          # Clear unit "1" on Gauge instruments (e.g. hugo.fleet.version_match,
+          # hugo.events.connections) before googlemanagedprometheus export so GMP
+          # emits hugo_fleet_version_match / hugo_events_connections without a
+          # spurious `_ratio` suffix while keeping _total/_seconds/_milliseconds.
+          - set(unit, "") where type == METRIC_DATA_TYPE_GAUGE and unit == "1"
+  batch:
+    send_batch_size: 1024
+    timeout: 5s
+
+exporters:
+  googlecloud:
+    log:
+      default_log_name: hugo-otel
+    metric:
+      prefix: custom.googleapis.com/hugo
+      resource_filters:
+        - prefix: service.
+        - prefix: deployment.
+  googlemanagedprometheus: {}
+
+service:
+  extensions: [health_check]
+  telemetry:
+    logs:
+      encoding: json
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, resourcedetection, batch]
+      exporters: [googlecloud]
+    metrics/googlecloud:
+      receivers: [otlp]
+      processors: [memory_limiter, resourcedetection, batch]
+      exporters: [googlecloud]
+    metrics/gmp:
+      receivers: [otlp]
+      processors: [memory_limiter, resourcedetection, transform/gmp_gauges, batch]
+      exporters: [googlemanagedprometheus]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, resourcedetection, batch]
+      exporters: [googlecloud]

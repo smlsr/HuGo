@@ -13,6 +13,8 @@ Resource attributes on every signal: `service.name`, `service.version` (5-part),
 
 Local/CI collector implementation (`INF-COMPOSE-OTEL`): `deploy/compose/otel/collector.yaml`, `deploy/docker/otel.Dockerfile` (upstream `otel/opentelemetry-collector-contrib` + stamped `hugo-healthshim`), `deploy/compose/services.d/otel.yaml`, `make/stack/otel.mk` (`make verify-otel`), and `scripts/stack/otel_assert.py` (dynamically parses the Instrument catalog below and rejects undefined instruments, kind mismatches, version mismatches, and forbidden ID attributes).
 
+Cloud collector implementation (`INF-TF-OTEL`, `D-025`): `deploy/helm/hugo/otel/collector.cloud.yaml` (receivers `otlp` gRPC `:4317` / HTTP `:4318`, `health_check` extension `127.0.0.1:13133`, processors `memory_limiter`, `resourcedetection` with `detectors: [env, gcp]` and `override: false` so `service.version` and `service.name` stamped by HUGO services are preserved, `transform/gmp_gauges` normalizing unit-`1` OTel gauges to `""` before GMP export so `googlemanagedprometheus` emits `hugo_fleet_version_match` and `hugo_events_connections` without a `_ratio` suffix while keeping `_total`/`_seconds`/`_milliseconds` on counters/histograms, and `batch`; exporters `googlecloud` for traces/metrics/logs and `googlemanagedprometheus` for metrics) mounted by `deploy/helm/hugo/templates/otel.yaml` (`hugo-otel-collector` Deployment and ClusterIP Service in namespace `hugo-system`, KSA `hugo-otel-collector` matching `INF-TF-GKE` Workload Identity, running the `otel.Dockerfile` image as non-root UID `10001` with `hugo-healthshim` serving `/healthz` on `:8080`).
+
 Devices export through the tunnel to the cloud collector; a user switch turns device telemetry off. Content (messages, page text, tool arguments) is never in telemetry.
 
 ## Instrument catalog
@@ -58,3 +60,8 @@ One trace per run: spans per model call, tool call, policy decision, MCP call, p
 ## Alerts and dashboards (Terraform, `deploy/terraform/modules/observability`)
 
 Fleet drift (`hugo.fleet.version_match < 1` for 15 min outside an upgrade window) · tunnel forward p95 · sync lag · routine lateness · 5xx rate · inference upstream errors. Dashboards: `hugo-overview`, `hugo-tunnel`, `hugo-inference`.
+
+Implemented in `deploy/terraform/modules/observability/` (`INF-TF-OTEL`, wired into `deploy/terraform/envs/dev/main.tf`):
+- `google_monitoring_alert_policy.fleet_version_drift` (`HUGO (<env>) Fleet Version Drift`): PromQL condition `min by (service) (hugo_fleet_version_match{upgrade_window!="true"}) < 1` with `duration = "900s"` (15 min), `evaluation_interval = "60s"`, and `disable_metric_validation = true` (so initial `terraform apply` succeeds before Helm deploys workloads), verified in cloud readiness by `scripts/ready.d/41-otel-cloud.sh`.
+- `google_monitoring_dashboard.hugo_overview` (`hugo-overview (<env>)`): PromQL mosaic dashboard covering the `overview` instruments (`hugo.fleet.version_match`, `hugo.http.server.duration`, `hugo.runs`, `hugo.run.duration`, `hugo.tool.calls`, `hugo.events.connections`).
+- `google_project_iam_member.otel_collector_roles`: least-privilege bindings (`roles/monitoring.metricWriter`, `roles/cloudtrace.agent`, `roles/logging.logWriter`) controlled by `manage_collector_iam` (defaults to `true` standalone; set `false` in `envs/dev` where `module.gke` already owns those exact bindings).

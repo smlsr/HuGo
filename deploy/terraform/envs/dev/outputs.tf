@@ -255,3 +255,28 @@ output "workload_identities" {
   description = "Map of dev deployment key to GSA email, Kubernetes ServiceAccount name, and namespace."
   value       = module.gke.workload_identities
 }
+
+output "fleet_drift_alert_policy_id" {
+  description = "Terraform resource ID of the dev hugo.fleet.version_match drift alert policy."
+  value       = module.observability.fleet_drift_alert_policy_id
+}
+
+output "fleet_drift_alert_policy_name" {
+  description = "Cloud Monitoring resource name of the dev hugo.fleet.version_match drift alert policy."
+  value       = module.observability.fleet_drift_alert_policy_name
+}
+
+output "fleet_drift_alert_policy_display_name" {
+  description = "Display name of the dev hugo.fleet.version_match drift alert policy checked by scripts/ready.d/41-otel-cloud.sh."
+  value       = module.observability.fleet_drift_alert_policy_display_name
+}
+
+output "overview_dashboard_id" {
+  description = "Resource ID of the dev hugo-overview Cloud Monitoring dashboard."
+  value       = module.observability.overview_dashboard_id
+}
+
+output "overview_dashboard_display_name" {
+  description = "Display name of the dev hugo-overview Cloud Monitoring dashboard."
+  value       = module.observability.overview_dashboard_display_name
+}

@@ -110,6 +110,11 @@ run "AC1_dev_env_composes_foundation_data_and_gke_modules" {
     condition     = length(keys(output.workload_identities)) == 6 && contains(keys(output.workload_identities), "api") && contains(keys(output.workload_identities), "otel")
     error_message = "Expected dev environment to export all 6 workload identities."
   }
+
+  assert {
+    condition     = output.fleet_drift_alert_policy_display_name == "HUGO (dev) Fleet Version Drift" && output.overview_dashboard_display_name == "hugo-overview (dev)"
+    error_message = "Expected dev environment to compose module.observability with the fleet drift alert policy and hugo-overview dashboard."
+  }
 }
 
 run "AC2_dev_env_rejects_public_sql_ip" {
@@ -142,7 +147,7 @@ run "AC3_dev_env_second_plan_converges" {
   command = plan
 
   assert {
-    condition     = output.vpc_name == "hugo-dev-vpc" && output.router_name == "hugo-dev-router" && output.nat_name == "hugo-dev-nat" && output.sql_instance_name == "hugo-dev-pg" && output.redis_instance_name == "hugo-dev-redis" && output.gke_cluster_name == "hugo-dev-gke"
+    condition     = output.vpc_name == "hugo-dev-vpc" && output.router_name == "hugo-dev-router" && output.nat_name == "hugo-dev-nat" && output.sql_instance_name == "hugo-dev-pg" && output.redis_instance_name == "hugo-dev-redis" && output.gke_cluster_name == "hugo-dev-gke" && output.fleet_drift_alert_policy_display_name == "HUGO (dev) Fleet Version Drift" && output.overview_dashboard_display_name == "hugo-overview (dev)"
     error_message = "Expected dev environment second plan to converge cleanly."
   }
 }

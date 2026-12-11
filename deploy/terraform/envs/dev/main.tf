@@ -84,3 +84,17 @@ module "gke_k8s" {
   workload_identities = module.gke.workload_identities
   labels              = var.labels
 }
+
+module "observability" {
+  source = "../../modules/observability"
+
+  project_id                           = var.project_id
+  env                                  = "dev"
+  enabled_services                     = module.foundation.enabled_services
+  otel_collector_service_account_email = module.gke.workload_service_account_emails["otel"]
+  manage_collector_iam                 = false
+  notification_channels                = var.observability_notification_channels
+  fleet_drift_duration                 = var.observability_fleet_drift_duration
+  alert_enabled                        = var.observability_alert_enabled
+  labels                               = var.labels
+}
