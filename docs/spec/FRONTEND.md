@@ -7,8 +7,8 @@ Two clients over one OpenAPI document and one token set. Screens: SCREENS.md.
 - Layout: `lib/app` (router, shell, footer), `lib/features/<screen>/{screen,controller}.dart`, `lib/data` (repos, cache), `lib/realtime`, `lib/platform` (sidecar, tray, hotkey, notifications, links, push, update).
 - Import rules: features import `data`, `hugo_ui`, `hugo_chat` only; no feature imports another feature; no HTTP outside `data`.
 - Desktop bundles and supervises `hugod` (UIF-SIDECAR). Base URL: local socket when present, else cloud.
-- Version: `--dart-define` from `scripts/buildinfo.sh --json`; footer key `ui-version` on every screen.
-- Commands: `make app-run`, `make app-test`, `make app-build PLATFORM=`. Client builds are not part of PR CI unless labelled `build:clients`.
+- Version: `apps/hugo_app/tool/buildinfo.dart` runs `scripts/buildinfo.sh --json` and emits `--dart-define=HUGO_*` flags (`HUGO_VERSION`, `HUGO_BASE_VERSION`, `HUGO_BUILD`, `HUGO_COMMIT`, `HUGO_SHORT_HASH`, `HUGO_BUILD_DATE`) consumed by `apps/hugo_app/lib/platform/build_info.dart` (`UiBuildInfo.fromEnvironment()`); footer key `ui-version` (`lib/app/version_footer.dart`) renders `v<version>` on every screen and opens `/health`.
+- Commands (`make/app/app.mk`): `make app-run`, `make app-test`, `make app-build PLATFORM=<linux|macos|windows|ios|android|apk|appbundle|bundle>` (defaults to host OS). Client builds are not part of PR CI unless labelled `build:clients`.
 
 ## React web app and portal (`apps/web`)
 - pnpm + Turborepo, Vite, React 19, TanStack Router/Query/Form, Zustand, Zod, shadcn on Base UI, Tailwind v4; typed client from `packages/api-client-ts` provided by context; PWA with web push. First-load budget for the chat route: 250 KB JS.
