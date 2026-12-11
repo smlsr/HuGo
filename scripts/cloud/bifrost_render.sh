@@ -1,0 +1,387 @@
+#!/usr/bin/env bash
+# Render deploy/bifrost/config.tmpl.json + vertex-models.json into a deterministic,
+# validated Bifrost v2.9.0 JSON configuration for the Vertex AI provider (ADC / Workload Identity,
+# zero static keys, publisher-prefixed OpenAI-compatible MaaS IDs + aliases, regional key weights,
+# and valid Bifrost v2.9.0 top-level CEL governance routing rules with fallbacks).
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+
+usage() {
+  cat >&2 <<'EOF'
+usage: bifrost_render.sh [options]
+
+Options:
+  --template <path>   Path to Bifrost template JSON (default: deploy/bifrost/config.tmpl.json)
+  --models <path>     Path to vertex-models.json (default: vertex-models.json)
+  --output <path>     Output JSON file path or '-' for stdout (default: deploy/bifrost/config.rendered.json)
+  --project <id>      Override GCP project ID (default: project_id from vertex-models.json or VERTEX_PROJECT_ID)
+  --region <region>   Override primary Vertex region (default: first region in vertex-models.json or VERTEX_REGION)
+EOF
+  exit 2
+}
+
+TEMPLATE_PATH="${BIFROST_CONFIG_TEMPLATE:-$REPO_ROOT/deploy/bifrost/config.tmpl.json}"
+MODELS_PATH="${VERTEX_MODELS_FILE:-vertex-models.json}"
+OUTPUT_PATH="${BIFROST_CONFIG_OUT:-$REPO_ROOT/deploy/bifrost/config.rendered.json}"
+PROJECT_OVERRIDE="${VERTEX_PROJECT_ID:-}"
+REGION_OVERRIDE="${VERTEX_REGION:-}"
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --template)
+      [ "$#" -ge 2 ] || usage
+      TEMPLATE_PATH="$2"
+      shift 2
+      ;;
+    --models)
+      [ "$#" -ge 2 ] || usage
+      MODELS_PATH="$2"
+      shift 2
+      ;;
+    --output)
+      [ "$#" -ge 2 ] || usage
+      OUTPUT_PATH="$2"
+      shift 2
+      ;;
+    --project)
+      [ "$#" -ge 2 ] || usage
+      PROJECT_OVERRIDE="$2"
+      shift 2
+      ;;
+    --region)
+      [ "$#" -ge 2 ] || usage
+      REGION_OVERRIDE="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      ;;
+    *)
+      echo "error: unknown argument: $1" >&2
+      usage
+      ;;
+  esac
+done
+
+if [ ! -r "$TEMPLATE_PATH" ]; then
+  echo "error: Bifrost config template not found: ${TEMPLATE_PATH}" >&2
+  exit 1
+fi
+if [ ! -r "$MODELS_PATH" ]; then
+  echo "error: vertex models manifest not found: ${MODELS_PATH}" >&2
+  exit 1
+fi
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "error: python3 is required by bifrost_render.sh" >&2
+  exit 1
+fi
+
+python3 - "$TEMPLATE_PATH" "$MODELS_PATH" "$OUTPUT_PATH" "$PROJECT_OVERRIDE" "$REGION_OVERRIDE" <<'PY'
+import copy
+import json
+import os
+import re
+import sys
+import tempfile
+
+template_path, models_path, output_path, project_override, region_override = sys.argv[1:6]
+
+# Bifrost v2.9.0 Vertex provider natively routes google (Gemini/Imagen/Veo/Embeddings/Chirp),
+# anthropic (Claude), and mistralai (Mistral/Codestral) with bare model IDs.
+# All other OpenAI-compatible MaaS partner publishers (meta, deepseek, qwen, ai21, etc.)
+# route via Vertex's /endpoints/openapi/chat/completions endpoint where request.Model is
+# copied verbatim and MUST carry the `<publisher>/<model>` prefix (e.g. `meta/llama-3.3-70b-instruct-maas`).
+BARE_MODEL_PUBLISHERS = frozenset({"google", "anthropic", "mistralai"})
+NON_CHAT_FAMILIES = frozenset({"embedding", "imagen", "veo", "chirp"})
+
+
+def format_bifrost_vertex_model(publisher: str, raw_model: str) -> str:
+    pub = publisher.strip().lower()
+    model = raw_model.strip()
+    if "/" in model:
+        return model
+    if pub in BARE_MODEL_PUBLISHERS:
+        return model
+    return f"{pub}/{model}"
+
+
+def cel_quote(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def is_chat_capable_gemini(model_id: str) -> bool:
+    low = model_id.lower()
+    return not any(tok in low for tok in ("-tts", "-live", "-image", "embedding"))
+
+
+with open(template_path, "r", encoding="utf-8") as fh:
+    template = json.load(fh)
+if not isinstance(template, dict):
+    sys.exit("error: Bifrost template must be a JSON object")
+
+with open(models_path, "r", encoding="utf-8") as fh:
+    raw_models = json.load(fh)
+
+if isinstance(raw_models, list):
+    manifest_project = ""
+    manifest_regions = []
+    model_entries = raw_models
+elif isinstance(raw_models, dict):
+    manifest_project = str(raw_models.get("project_id") or "").strip()
+    manifest_regions = [str(r).strip() for r in (raw_models.get("regions") or []) if str(r).strip()]
+    model_entries = raw_models.get("models") or []
+else:
+    sys.exit("error: vertex-models.json must be a JSON object or array")
+
+project_id = project_override.strip() or manifest_project
+if not project_id:
+    sys.exit("error: GCP project_id could not be determined (set --project or project_id in vertex-models.json)")
+if not re.match(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$", project_id):
+    sys.exit(f"error: invalid GCP project_id '{project_id}'")
+
+enabled_entries = []
+for item in model_entries:
+    if not isinstance(item, dict):
+        continue
+    if str(item.get("status") or "").lower() != "enabled":
+        continue
+    raw_model = str(item.get("model") or "").strip()
+    region = str(item.get("region") or "").strip()
+    publisher = str(item.get("publisher") or "google").strip().lower()
+    family = str(item.get("family") or publisher).strip().lower()
+    if not raw_model or not region:
+        continue
+    bifrost_model = format_bifrost_vertex_model(publisher, raw_model)
+    enabled_entries.append({
+        "raw_model": raw_model,
+        "model": bifrost_model,
+        "publisher": publisher,
+        "family": family,
+        "region": region,
+    })
+
+if not enabled_entries:
+    sys.exit("error: vertex-models.json contains zero enabled models; cannot render Bifrost Vertex config")
+
+# Determine region ordering: explicit --region first, then manifest regions, then remaining sorted.
+region_order = []
+if region_override.strip():
+    region_order.append(region_override.strip())
+for r in manifest_regions:
+    if r not in region_order:
+        region_order.append(r)
+for entry in sorted(enabled_entries, key=lambda e: e["region"]):
+    if entry["region"] not in region_order:
+        region_order.append(entry["region"])
+
+models_by_region = {}
+aliases_by_region = {}
+regions_by_model = {}
+model_meta = {}
+
+for entry in enabled_entries:
+    r = entry["region"]
+    m = entry["model"]
+    raw_m = entry["raw_model"]
+    models_by_region.setdefault(r, set()).add(m)
+    if m != raw_m:
+        aliases_by_region.setdefault(r, {})[raw_m] = m
+    regions_by_model.setdefault(m, [])
+    if r not in regions_by_model[m]:
+        regions_by_model[m].append(r)
+    if m not in model_meta:
+        model_meta[m] = {
+            "publisher": entry["publisher"],
+            "family": entry["family"],
+            "raw_model": raw_m,
+        }
+
+active_regions = [r for r in region_order if r in models_by_region]
+if not active_regions:
+    sys.exit("error: no active regions with enabled models")
+
+# Build Bifrost providers.vertex.keys (ADC / Workload Identity only — auth_credentials omitted).
+# Primary region gets weight 1.0; secondary regions decay deterministically (0.5, 0.25, ...).
+vertex_keys = []
+for idx, r in enumerate(active_regions):
+    weight = round(1.0 / (2 ** idx), 4)
+    if weight < 0.1:
+        weight = 0.1
+    key_obj = {
+        "name": f"vertex-{r}",
+        "value": "",
+        "models": sorted(models_by_region[r]),
+        "weight": weight,
+        "vertex_key_config": {
+            "project_id": project_id,
+            "region": r,
+        },
+    }
+    region_aliases = aliases_by_region.get(r)
+    if region_aliases:
+        key_obj["aliases"] = dict(sorted(region_aliases.items()))
+    vertex_keys.append(key_obj)
+
+# Build deterministic model ordering for fallback selection.
+all_enabled_models = sorted(
+    model_meta.keys(),
+    key=lambda m: (0 if model_meta[m]["publisher"] == "google" else 1, model_meta[m]["family"], m),
+)
+
+models_by_family = {}
+for m in all_enabled_models:
+    fam = model_meta[m]["family"]
+    models_by_family.setdefault(fam, []).append(m)
+
+primary_gemini_fallback = None
+chat_geminis = [m for m in models_by_family.get("gemini", []) if is_chat_capable_gemini(m)]
+for m in chat_geminis:
+    if "flash" in m.lower():
+        primary_gemini_fallback = m
+        break
+if primary_gemini_fallback is None and chat_geminis:
+    primary_gemini_fallback = chat_geminis[0]
+
+# Build governance.routing_rules with valid Bifrost v2.9.0 top-level CEL variables
+# (`provider`, `model`), target weights summing to 1.0, and regional + model fallbacks.
+region_rank = {r: idx for idx, r in enumerate(active_regions)}
+routing_rules = []
+for priority_idx, m in enumerate(all_enabled_models, start=1):
+    m_regions = sorted(regions_by_model[m], key=lambda r: region_rank.get(r, 999))
+    primary_region = m_regions[0]
+    raw_m = model_meta[m]["raw_model"]
+    fallbacks = []
+
+    # 1. Secondary region failover for the same model.
+    for sec_region in m_regions[1:]:
+        fallbacks.append({
+            "provider": "vertex",
+            "model": m,
+            "provider_key_name": f"vertex-{sec_region}",
+        })
+
+    # 2. Intra-family fallback models (excluding self).
+    fam = model_meta[m]["family"]
+    for sibling in models_by_family.get(fam, []):
+        if sibling != m:
+            entry_str = f"vertex/{sibling}"
+            if entry_str not in fallbacks:
+                fallbacks.append(entry_str)
+
+    # 3. Cross-family fallback to primary enabled Google Gemini chat model for chat families.
+    if (
+        fam not in NON_CHAT_FAMILIES
+        and primary_gemini_fallback
+        and primary_gemini_fallback != m
+    ):
+        g_str = f"vertex/{primary_gemini_fallback}"
+        if g_str not in fallbacks:
+            fallbacks.append(g_str)
+
+    if raw_m != m:
+        cel_expr = f'provider == "vertex" && (model == "{cel_quote(m)}" || model == "{cel_quote(raw_m)}")'
+    else:
+        cel_expr = f'provider == "vertex" && model == "{cel_quote(m)}"'
+
+    slug = re.sub(r"[^a-z0-9-]+", "-", m.lower()).strip("-")
+    rule = {
+        "id": f"vertex-route-{slug}",
+        "name": f"Vertex routing for {m}",
+        "enabled": True,
+        "priority": priority_idx,
+        "scope": "global",
+        "cel_expression": cel_expr,
+        "targets": [
+            {
+                "provider": "vertex",
+                "model": m,
+                "provider_key_name": f"vertex-{primary_region}",
+                "weight": 1.0,
+            }
+        ],
+        "fallbacks": fallbacks,
+    }
+    routing_rules.append(rule)
+
+rendered = copy.deepcopy(template)
+
+# Enforce Bifrost v2.9.0 security and governance invariants from D-021.
+client_cfg = rendered.setdefault("client", {})
+client_cfg["enable_logging"] = True
+client_cfg["allow_direct_keys"] = False
+client_cfg["enforce_auth_on_inference"] = True
+
+auth_cfg = rendered.setdefault("auth_config", {})
+auth_cfg["is_enabled"] = True
+auth_cfg["admin_username"] = str(auth_cfg.get("admin_username") or "admin")
+auth_cfg["admin_password"] = "env.BIFROST_ADMIN_KEY"
+auth_cfg["disable_auth_on_inference"] = True
+
+gov_cfg = rendered.setdefault("governance", {})
+gov_cfg["is_vk_mandatory"] = True
+gov_cfg["routing_rules"] = routing_rules
+
+providers_cfg = rendered.setdefault("providers", {})
+vertex_cfg = providers_cfg.setdefault("vertex", {})
+vertex_cfg["keys"] = vertex_keys
+net_cfg = vertex_cfg.setdefault("network_config", {})
+net_cfg.setdefault("default_request_timeout_in_seconds", 60)
+net_cfg.setdefault("max_retries", 2)
+
+# Validate rendered JSON invariants before writing.
+serialized = json.dumps(rendered, indent=2) + "\n"
+parsed = json.loads(serialized)
+
+if parsed["governance"].get("is_vk_mandatory") is not True:
+    sys.exit("error: rendered config failed validation: governance.is_vk_mandatory must be true")
+if parsed["client"].get("allow_direct_keys") is not False:
+    sys.exit("error: rendered config failed validation: client.allow_direct_keys must be false")
+if not parsed["providers"]["vertex"]["keys"]:
+    sys.exit("error: rendered config failed validation: providers.vertex.keys is empty")
+
+for k in parsed["providers"]["vertex"]["keys"]:
+    vkc = k.get("vertex_key_config") or {}
+    if "auth_credentials" in vkc and vkc["auth_credentials"]:
+        sys.exit("error: rendered config must not contain static auth_credentials (Workload Identity ADC only)")
+    if k.get("value"):
+        sys.exit("error: rendered Vertex key value must be empty (Workload Identity ADC only)")
+    if not vkc.get("project_id") or not vkc.get("region"):
+        sys.exit("error: rendered Vertex key missing project_id or region")
+    if float(k.get("weight", 0)) <= 0:
+        sys.exit("error: rendered Vertex key weight must be positive")
+
+for rule in parsed["governance"].get("routing_rules") or []:
+    cel_expr = str(rule.get("cel_expression") or "").strip()
+    if not cel_expr:
+        sys.exit(f"error: routing rule '{rule.get('id')}' has empty cel_expression")
+    if re.search(r"\brequest\.(provider|model)\b", cel_expr):
+        sys.exit(
+            f"error: routing rule '{rule.get('id')}' uses invalid Bifrost v2.9.0 CEL field selection "
+            f"on double variable `request`: {cel_expr}"
+        )
+    if 'provider == "vertex"' not in cel_expr or "model ==" not in cel_expr:
+        sys.exit(f"error: routing rule '{rule.get('id')}' cel_expression must match top-level provider and model: {cel_expr}")
+    total_w = round(sum(float(t.get("weight", 0)) for t in (rule.get("targets") or [])), 6)
+    if total_w != 1.0:
+        sys.exit(f"error: routing rule '{rule.get('id')}' target weights sum to {total_w}, expected 1.0")
+
+if output_path == "-":
+    sys.stdout.write(serialized)
+else:
+    out_dir = os.path.dirname(os.path.abspath(output_path))
+    os.makedirs(out_dir, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".bifrost-config.", dir=out_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(serialized)
+        os.replace(tmp_path, output_path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+    print(
+        f"bifrost-render: wrote {output_path} "
+        f"(project={project_id} regions={','.join(active_regions)} models={len(all_enabled_models)} rules={len(routing_rules)})"
+    )
+PY
