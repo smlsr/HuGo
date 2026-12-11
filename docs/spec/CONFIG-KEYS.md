@@ -28,6 +28,8 @@ Precedence: flag > environment > `config/<env>.env` > default. Secrets come only
 | `HUGO_SKIP_CI` | unset | dev | no |
 | `HUGO_MODULE`, `HUGO_REPO`, `HUGO_IMPORT_NS` | pack tools only | tools | no |
 
+Boolean keys (`HEALTH_PUBLIC_DETAIL`, `SEED_DEMO`, `OTEL_EXPORTER_OTLP_INSECURE`) accept only `true`/`false`/`1`/`0` (and the other `strconv.ParseBool` spellings); any other value fails startup naming only the key. Precedence holds across key aliases: a caller `REDIS_HOST` beats a dotenv `REDIS_URL` and a caller `REDIS_CA_PEM` a dotenv `REDIS_CA_CERT`; `REDIS_SSLMODE` (`disable`, `require`, `verify-ca`, `verify-full`) or a configured CA makes a `REDIS_HOST`-built `REDIS_URL` use `rediss://` (`docs/spec/INFRA.md`).
+
 Bot config file `~/.hugo/config.json`: `cloud_url`, `engines{}` (instances with secret refs), `data_dir`, `telemetry` on/off.
 
 ## Local env template (`config/local.env.example`)

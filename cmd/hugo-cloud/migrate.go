@@ -7,11 +7,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
 )
 
@@ -19,6 +20,7 @@ import (
 var (
 	errUnknownSubcommand = errors.New("unknown migrate subcommand (expected: up, status, check)")
 	errInvalidFlags      = errors.New("invalid migrate flags (run hugo-cloud migrate --help)")
+	errInvalidEnvName    = errors.New("migrate: invalid --env value (letters, digits, '_' and '-' only)")
 )
 
 type migrateOptions struct {
@@ -44,14 +46,34 @@ func runMigrate(ctx context.Context, args []string) error {
 }
 
 func runMigrateIO(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv func(string) (string, bool)) int {
-	code, err := execMigrate(ctx, args, stdout, stderr, lookupEnv)
+	return runMigrateWithOpts(ctx, args, stdout, stderr, lookupEnv)
+}
+
+func runMigrateWithOpts(
+	ctx context.Context,
+	args []string,
+	stdout, stderr io.Writer,
+	lookupEnv func(string) (string, bool),
+	loadOpts ...app.LoadOption,
+) int {
+	code, err := execMigrateWithOpts(ctx, args, stdout, stderr, lookupEnv, loadOpts...)
 	if err != nil {
-		fmt.Fprintf(stderr, "error: %v\n", err)
+		fmt.Fprintf(stderr, "error: %s\n", app.ScrubError(err))
 	}
 	return code
 }
 
 func execMigrate(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv func(string) (string, bool)) (int, error) {
+	return execMigrateWithOpts(ctx, args, stdout, stderr, lookupEnv)
+}
+
+func execMigrateWithOpts(
+	ctx context.Context,
+	args []string,
+	stdout, stderr io.Writer,
+	lookupEnv func(string) (string, bool),
+	loadOpts ...app.LoadOption,
+) (int, error) {
 	subcmd, opts, showHelp, err := parseMigrateArgs(args)
 	if showHelp {
 		printMigrateUsage(stdout)
@@ -67,8 +89,7 @@ func execMigrate(ctx context.Context, args []string, stdout, stderr io.Writer, l
 		return 2, err
 	}
 
-	envFile := resolveEnvFile(opts.envFile, opts.envName)
-	dsn, err := migrate.ResolveDSN(opts.dsn, envFile, dialect, lookupEnv)
+	dsn, err := resolveMigrateDSN(ctx, opts, dialect, lookupEnv, loadOpts...)
 	if err != nil {
 		return 1, err
 	}
@@ -154,14 +175,52 @@ func execMigrate(ctx context.Context, args []string, stdout, stderr io.Writer, l
 	}
 }
 
-func resolveEnvFile(flagEnvFile, flagEnvName string) string {
-	if v := strings.TrimSpace(flagEnvFile); v != "" {
-		return v
+func resolveEnvFile(flagEnvFile, flagEnvName string, lookupEnv func(string) (string, bool)) string {
+	return app.ResolveEnvFile(flagEnvFile, flagEnvName, lookupEnv)
+}
+
+// resolveMigrateDSN applies the hugo-cloud DSN precedence: --dsn, caller
+// DATABASE_URL, caller POSTGRES_*, dotenv gsm: DATABASE_URL, dotenv
+// POSTGRES_*, plaintext dotenv DATABASE_URL, then the non-local Secret Manager
+// fallback (app.ResolveDatabaseURL), reading the same dotenv file for both.
+func resolveMigrateDSN(
+	ctx context.Context,
+	opts migrateOptions,
+	dialect migrate.Dialect,
+	lookupEnv func(string) (string, bool),
+	loadOpts ...app.LoadOption,
+) (string, error) {
+	if name := strings.TrimSpace(opts.envName); name != "" && !app.PlainEnvName(name) {
+		return "", errInvalidEnvName
 	}
-	if v := strings.TrimSpace(flagEnvName); v != "" {
-		return filepath.Join("config", v+".env")
+	envFile := resolveEnvFile(opts.envFile, opts.envName, lookupEnv)
+	// migrate.ResolveDSN reports dotenv errors raw, so the file is read here
+	// first and its errors are the fixed text of app.ReadDotenvFile. An
+	// implicit config/<env>.env may be missing: the DSN can still come from
+	// the caller, Secret Manager or an injected secret store, so only a
+	// failed resolution reports the missing file.
+	var dotenvErr error
+	if strings.TrimSpace(opts.dsn) == "" && envFile != "" {
+		if _, dotenvErr = app.ReadDotenvFile(envFile); dotenvErr != nil {
+			hugoEnvFile, _ := lookupEnv("HUGO_ENV_FILE")
+			explicit := strings.TrimSpace(opts.envFile) != "" || strings.TrimSpace(hugoEnvFile) != ""
+			if explicit || !errors.Is(dotenvErr, fs.ErrNotExist) {
+				return "", dotenvErr
+			}
+		}
 	}
-	return ""
+	if dialect == migrate.DialectSQLite {
+		loadOpts = append(loadOpts[:len(loadOpts):len(loadOpts)], app.WithoutPostgresEnvPrecedence())
+	}
+	dbLookup := app.NewDatabaseURLLookup(ctx, lookupEnv, opts.envName, opts.envFile, loadOpts...)
+	dsn, err := migrate.ResolveDSN(opts.dsn, envFile, dialect, dbLookup.Lookup)
+	if gsmErr := dbLookup.Err(); gsmErr != nil {
+		return "", gsmErr
+	}
+	if err != nil && dotenvErr != nil && errors.Is(err, fs.ErrNotExist) {
+		return "", dotenvErr
+	}
+	return dsn, err
 }
 
 func parseMigrateArgs(args []string) (string, migrateOptions, bool, error) {
@@ -246,5 +305,6 @@ func printMigrateUsage(w io.Writer) {
 	fmt.Fprintln(w, "  status   Report applied and pending migrations (refuses newer schema with exit 1)")
 	fmt.Fprintln(w, "  check    Verify database schema is not newer than this build without mutating")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "DSN precedence: --dsn > DATABASE_URL > caller POSTGRES_* env > --env-file/--env config/<env>.env > local defaults")
+	fmt.Fprintln(w, "DSN precedence: --dsn > DATABASE_URL > caller POSTGRES_* env > dotenv gsm: DATABASE_URL > dotenv POSTGRES_* > dotenv DATABASE_URL > Secret Manager (non-local env)")
+	fmt.Fprintln(w, "Dotenv file: --env-file > HUGO_ENV_FILE > config/<--env>.env > config/<HUGO_ENV or local>.env (if present)")
 }
