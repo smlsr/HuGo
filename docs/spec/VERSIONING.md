@@ -34,6 +34,8 @@ Heartbeat agents (second section, not probed): every linked device (`hugod` on h
 
 **Flutter client:** `apps/hugo_app/tool/buildinfo.dart` executes `scripts/buildinfo.sh --json` and emits `--dart-define` flags (`HUGO_VERSION`, `HUGO_BASE_VERSION`, `HUGO_BUILD`, `HUGO_COMMIT`, `HUGO_SHORT_HASH`, `HUGO_BUILD_DATE`) plus `--build-name` / `--build-number` for `make app-build` (INF-FLUTTER-WORKSPACE). `apps/hugo_app/lib/platform/build_info.dart` (`UiBuildInfo.fromEnvironment()` / `UiBuildInfo.resolve(...)`) follows the same 5-part passthrough, 3-part/`dev` composition, and unstamped `0.0.0.0.dev` rule as V2.3 and V8.7, and `apps/hugo_app/lib/app/version_footer.dart` renders `v<version>` with `Key('ui-version')` on every screen (linking to `/health`).
 
+**`hugo-fakes` process (non-prod only, INF-FAKES-LLM):** `cmd/hugo-fakes` serves `buildinfo.Handler("hugo-fakes")` at `/healthz` (and `/fake/healthz`, exposed externally via `/_shim/fakes/healthz`), prints `buildinfo.FullVersion()` on `--version`/`version`, refuses to start when `HUGO_ENV=prod|production`, and builds via `deploy/docker/fakes.Dockerfile` with `VERSION`/`BUILD_NUMBER`/`COMMIT_HASH`/`BUILD_DATE` build args, the `test "$(./scripts/buildinfo.sh --version)" = "$VERSION"` assert, and OCI labels. It corresponds to the optional `hugo-fakes` fleet row (`Test | FAKES | worker | yes (non-prod only)`) and `health-row-hugo-fakes` on `/health`.
+
 ---
 
 ### V1. One version string: `Major.Minor.Rel.Build.Hash`
