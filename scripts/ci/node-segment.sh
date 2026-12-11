@@ -35,8 +35,13 @@ fi
 
 REPO_ROOT="$(pwd -P)"
 LOCK_DIR=""
+LOCK_PID_TMP=""
 
 release_pnpm_lock() {
+  if [ -n "${LOCK_PID_TMP:-}" ] && [ -f "$LOCK_PID_TMP" ]; then
+    rm -f "$LOCK_PID_TMP"
+    LOCK_PID_TMP=""
+  fi
   if [ -n "${LOCK_DIR:-}" ] && [ -d "$LOCK_DIR" ]; then
     rm -rf "$LOCK_DIR"
     LOCK_DIR=""
@@ -100,6 +105,19 @@ needs_workspace_install() {
   return 1
 }
 
+run_workspace_install() {
+  if needs_workspace_install "$REPO_ROOT" "${target_dirs[@]}"; then
+    if [ -f "${REPO_ROOT}/pnpm-lock.yaml" ]; then
+      pnpm --dir "$REPO_ROOT" install --frozen-lockfile 9>&-
+    else
+      pnpm --dir "$REPO_ROOT" install 9>&-
+    fi
+    if [ -f "${REPO_ROOT}/node_modules/.modules.yaml" ]; then
+      touch "${REPO_ROOT}/node_modules/.modules.yaml"
+    fi
+  fi
+}
+
 ensure_node_modules() {
   if [ ! -f "${REPO_ROOT}/pnpm-workspace.yaml" ]; then
     return 0
@@ -109,10 +127,30 @@ ensure_node_modules() {
   lock_key="$(printf '%s' "$REPO_ROOT" | cksum | awk '{print $1 "-" $2}')"
   lock_path="${TMPDIR:-/tmp}/hugo-pnpm-install-${lock_key}.lock"
 
+  if [ "${HUGO_NODE_LOCK_MODE:-auto}" != "mkdir" ] && command -v flock >/dev/null 2>&1; then
+    local flock_file="${lock_path}.flock"
+    exec 9>"$flock_file"
+    trap 'exec 9>&- 2>/dev/null || true' EXIT INT TERM
+    if ! flock -w 300 9; then
+      printf 'timed out waiting for pnpm install lock at %s\n' "$flock_file" >&2
+      exec 9>&- 2>/dev/null || true
+      trap - EXIT INT TERM
+      exit 1
+    fi
+
+    run_workspace_install
+
+    exec 9>&- 2>/dev/null || true
+    trap - EXIT INT TERM
+    return 0
+  fi
+
   while ! mkdir "$lock_path" 2>/dev/null; do
     if [ -f "${lock_path}/pid" ]; then
       holder_pid="$(cat "${lock_path}/pid" 2>/dev/null || true)"
-      if [ -n "$holder_pid" ] && ! kill -0 "$holder_pid" 2>/dev/null; then
+      if [[ "$holder_pid" =~ ^[0-9]+$ ]] \
+        && ! kill -0 "$holder_pid" 2>/dev/null \
+        && ! ps -p "$holder_pid" >/dev/null 2>&1; then
         rm -rf "$lock_path"
         continue
       fi
@@ -126,19 +164,13 @@ ensure_node_modules() {
   done
 
   LOCK_DIR="$lock_path"
+  LOCK_PID_TMP="${lock_path}.pid.$$"
   trap 'release_pnpm_lock' EXIT INT TERM
-  printf '%s\n' "$$" > "${LOCK_DIR}/pid"
+  printf '%s\n' "$$" > "$LOCK_PID_TMP"
+  mv -f "$LOCK_PID_TMP" "${LOCK_DIR}/pid"
+  LOCK_PID_TMP=""
 
-  if needs_workspace_install "$REPO_ROOT" "${target_dirs[@]}"; then
-    if [ -f "${REPO_ROOT}/pnpm-lock.yaml" ]; then
-      pnpm --dir "$REPO_ROOT" install --frozen-lockfile
-    else
-      pnpm --dir "$REPO_ROOT" install
-    fi
-    if [ -f "${REPO_ROOT}/node_modules/.modules.yaml" ]; then
-      touch "${REPO_ROOT}/node_modules/.modules.yaml"
-    fi
-  fi
+  run_workspace_install
 
   release_pnpm_lock
   trap - EXIT INT TERM
