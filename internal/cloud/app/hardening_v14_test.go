@@ -6,7 +6,10 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestBugbotV14ScannerAndErrorScrub(t *testing.T) {
@@ -63,7 +66,7 @@ func TestBugbotV14ScannerAndErrorScrub(t *testing.T) {
 		{"v14_6_closing_quote_stops_before_later_at", `'https://h.example/x'@other`,
 			nil, []string{`'https://h.example/x'@other`}},
 		{"v14_7_multi_at_userinfo_with_stop", `postgres://u@org:pa"MultiAtTok@db.internal/app`,
-			[]string{"MultiAtTok"}, []string{`postgres://REDACTED@db.internal/app`}},
+			[]string{"MultiAtTok", "db.internal"}, []string{`postgres://[REDACTED]`}},
 		{"v14_7_multi_at_userinfo_in_q_string", fmt.Sprintf("%q", `postgres://u@org:pa"QMultiAtTok@db.internal/app`),
 			[]string{"QMultiAtTok"}, []string{`"postgres://REDACTED@db.internal/app"`}},
 		{"v14_7_slash_in_password_before_stop", `postgres://u:a/b"SlashPwTok@db/app`,
@@ -78,18 +81,60 @@ func TestBugbotV14ScannerAndErrorScrub(t *testing.T) {
 			[]string{":p@"}, []string{`\\\'https://u:REDACTED@h.example/x\'@safe.internal`}},
 		{"v14_9_angle_closer_after_host_ends_url", `<https://example.com>;password=sec@safe.internal`,
 			[]string{"safe.internal"}, []string{`<https://example.com>;password=REDACTED`}},
-		{"v14_9_angle_closer_after_host_port_ends_url", `<https://example.com:8443>;password=sec@safe.internal`,
-			[]string{"safe.internal"}, []string{`<https://example.com:8443>;password=REDACTED`}},
-		{"v14_9_angle_closer_after_bad_host_ends_url", `<https://bad!host>;password=sec@safe.internal`,
-			[]string{"safe.internal", "bad!host"}, []string{`<https://[REDACTED]>;password=REDACTED`}},
+		{"v14_9_angle_closer_after_host_port_is_ambiguous", `<https://example.com:8443>;password=sec@safe.internal`,
+			[]string{"safe.internal", "sec"}, []string{`<https://[REDACTED]`}},
+		{"v14_9_angle_closer_after_bad_host_is_ambiguous", `<https://bad!host>;password=sec@safe.internal`,
+			[]string{"safe.internal", "bad!host"}, []string{`<https://[REDACTED]`}},
 		{"v14_9_escaped_newline_after_path_ends_url", `https://ops:p@example.com/path\npassword=sec@safe.internal`,
 			[]string{"safe.internal", ":p@"}, []string{`https://ops:REDACTED@example.com/path\npassword=REDACTED`}},
-		{"v14_9_backtick_closer_after_host_ends_url", "`https://example.com:8443`,password=sec@safe.internal",
-			[]string{"safe.internal"}, []string{"`,password=REDACTED"}},
-		{"v14_9_host_then_comma_field_is_not_userinfo", `https://example.com,password=sec@safe.internal`,
-			[]string{"safe.internal"}, []string{`https://[REDACTED]`}},
-		{"v14_9_host_then_paren_field_is_not_userinfo", `https://example.com)token=sec@safe.internal`,
-			[]string{"safe.internal"}, []string{`https://[REDACTED]`}},
+		{"v14_9_backtick_closer_after_host_ends_url", "`https://example.com`,password=sec@safe.internal",
+			[]string{"safe.internal"}, []string{"`https://example.com`,password=REDACTED"}},
+		{"v14_9_host_then_comma_field_ends_url", `https://example.com,password=sec@safe.internal`,
+			[]string{"safe.internal"}, []string{`https://example.com,password=REDACTED`}},
+		{"v14_9_host_then_paren_field_ends_url", `https://example.com)token=sec@safe.internal`,
+			[]string{"safe.internal"}, []string{`https://example.com)token=REDACTED`}},
+		{"v14_11_colonless_user_before_stop_is_ambiguous", `postgres://tok"RestTok@host.example/db`,
+			[]string{"RestTok", "host.example"}, []string{`postgres://[REDACTED]`}},
+		{"v14_11_colonless_user_before_comma", `postgres://tok,RestTok@host.example/db`,
+			[]string{"RestTok", "host.example"}, []string{`postgres://[REDACTED]`}},
+		{"v14_11_port_shaped_password_before_stop_is_ambiguous", `postgres://user:5432"PortPwTok@host.example/db`,
+			[]string{"PortPwTok", "5432", "host.example"}, []string{`postgres://[REDACTED]`}},
+		{"v14_11_port_shaped_password_with_comma", `postgres://user:5432secret,MoreTok@host.example/db`,
+			[]string{"MoreTok", "5432secret"}, []string{`postgres://user:REDACTED@host.example/db`}},
+		{"v14_11_embedded_at_before_stop_is_ambiguous", `postgres://u@p"MoreTok@host.example/db`,
+			[]string{"MoreTok", "host.example"}, []string{`postgres://[REDACTED]`}},
+		{"v14_11_multiple_stops_run_to_final_at", `postgres://u:a"b"MultiStopTok@h1@host.example/db`,
+			[]string{"MultiStopTok", "h1@"}, []string{`postgres://u:REDACTED@host.example/db`}},
+		{"v14_11_spaced_field_after_host_keeps_key", `postgres://db.test, token="sec@ret.io"`,
+			[]string{"sec@", "ret.io"}, []string{`postgres://db.test, token="REDACTED"`}},
+		{"v14_11_glued_field_after_host_keeps_key", `postgres://db.test,token="sec@ret.io"`,
+			[]string{"sec@", "ret.io"}, []string{`postgres://db.test,token="REDACTED"`}},
+		{"v14_12_escaped_tab_inside_quoted_password", `"postgres://user:pa\tTabPwTok@host.example"`,
+			[]string{"TabPwTok"}, []string{`"postgres://user:REDACTED@host.example"`}},
+		{"v14_12_even_backslashes_are_literal_in_password", `"postgres://user:pa\\nLitPwTok@host.example"`,
+			[]string{"LitPwTok"}, []string{`"postgres://user:REDACTED@host.example"`}},
+		{"v14_12_even_backslashes_never_end_quoted_url", `"postgres://db.internal\\napi_key=EvenTok@corp.io"`,
+			[]string{"EvenTok", "corp.io"}, []string{`"postgres://[REDACTED]"`}},
+		{"v14_12_odd_escape_ends_quoted_url_before_field", `"postgres://db.internal\napi_key=OddTok@corp.io"`,
+			[]string{"OddTok", "corp.io"}, []string{`"postgres://db.internal\napi_key=REDACTED"`}},
+		{"v14_12_field_value_past_quoted_container", `x "postgres://bad!host,api_key="FieldTok@corp.io"" end`,
+			[]string{"FieldTok", "corp.io"}, []string{`"postgres://[REDACTED],api_key="REDACTED""`}},
+		{"v14_12_neighbour_colon_field_after_stop_is_ambiguous", `<postgres://u:pa>note:NoteTok@bar.io`,
+			[]string{"NoteTok", "bar.io"}, []string{`<postgres://[REDACTED]`}},
+		{"v14_13_ipv6_host_then_field_ends_url", `postgres://[::1]:5432;password=foo@bar.io`,
+			[]string{"foo@", "bar.io"}, []string{`postgres://[::1]:5432;password=REDACTED`}},
+		{"v14_13_ipv6_host_then_field_in_userinfo", `"postgres://[::1]:5432>password=foo@bar.io"`,
+			[]string{"foo@", "bar.io"}, []string{`"postgres://[REDACTED]"`}},
+		{"v14_13_ipv6_literal_never_userinfo", `"postgres://[::1]HostTok@bar.io"`,
+			[]string{"HostTok", "bar.io"}, []string{`"postgres://[REDACTED]"`}},
+		{"v14_13_ipv6_host_with_userinfo_in_brackets", `[postgres://u:p@[2001:db8::1]:5432]`,
+			[]string{":p@"}, []string{`[postgres://u:REDACTED@[2001:db8::1]:5432]`}},
+		{"v14_14_bad_host_never_crosses_angle_closer", `<postgres://u:p@bad!host>;password=foo@bar.io`,
+			[]string{"foo@", "bar.io"}, []string{`<postgres://[REDACTED]`}},
+		{"v14_14_bad_host_never_crosses_paren_closer", `(postgres://bad!host:5432)token=foo@bar.io`,
+			[]string{"foo@", "bar.io"}, []string{`(postgres://[REDACTED]`}},
+		{"v14_14_bad_host_never_crosses_escaped_newline", `postgres://u:p@bad!host\npassword=foo@bar.io`,
+			[]string{"foo@", "bar.io"}, []string{`postgres://[REDACTED]`}},
 		{"v14_9_semicolon_inside_password_kept_in_userinfo", `postgres://u:pa;SemiPwTok@h/db`,
 			[]string{"SemiPwTok"}, []string{`postgres://u:REDACTED@h/db`}},
 		{"v14_10_deeper_quote_in_query_stays_in_url", `"https://host/cb?token=a\"QTailTok"`,
@@ -128,4 +173,75 @@ func TestBugbotV14ScannerAndErrorScrub(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestURLBoundaryCartesianProduct crosses every wrapper, credential shape,
+// host and neighbouring secret field, with the neighbour outside and inside
+// the wrapper. No combination may show a credential or any part of a
+// neighbour's secret, and a clean URL keeps its host.
+func TestURLBoundaryCartesianProduct(t *testing.T) {
+	wrappers := [][2]string{{"", ""}, {`"`, `"`}, {`'`, `'`}, {"<", ">"}, {"`", "`"}, {"(", ")"}, {"[", "]"}}
+	creds := []string{"", "CRED_SECRET@", "user:CRED_SECRET@", "user:5432CRED_SECRET@", "u@CRED_SECRET:p@CRED_SECRET2@",
+		"u,1:CRED_SECRET;2@", `user:pa\tCRED_SECRET@`, `user:pa\\nCRED_SECRET@`, `user:pa\\rCRED_SECRET@`, `user:pa\\tCRED_SECRET@`}
+	hosts := []string{"db.internal", "db.internal:5432", "[::1]", "[2001:db8::1]:5432", "bad_host!", "bad_host!:5432"}
+	spaced := []string{"", `, api_key="NEIGHBOR_SEC@corp.io"`, "; password=NEIGHBOR_SEC@corp.io", "> token=NEIGHBOR_SEC@corp.io",
+		"` secret=NEIGHBOR_SEC@corp.io", "\napi_key=NEIGHBOR_SEC@corp.io"}
+	glued := []string{`,api_key="NEIGHBOR_SEC@corp.io"`, ";password=NEIGHBOR_SEC@corp.io", ">token=NEIGHBOR_SEC@corp.io",
+		"`secret=NEIGHBOR_SEC@corp.io", `\napi_key=NEIGHBOR_SEC@corp.io`}
+	neighbors := append(append([]string{}, spaced...), glued...)
+
+	type combo struct{ in, keep string }
+	var combos []combo
+	for _, w := range wrappers {
+		for ci, cred := range creds {
+			for hi, host := range hosts {
+				for ni, nb := range neighbors {
+					url := "postgres://" + cred + host
+					keep := ""
+					if ci <= 2 && hi <= 3 && ni < len(spaced) {
+						keep = "postgres://" + strings.Replace(cred, "CRED_SECRET", "REDACTED", 1) + host
+					}
+					combos = append(combos,
+						combo{"dial " + w[0] + url + w[1] + nb + " end", keep},
+						combo{"dial " + w[0] + url + nb + w[1] + " end", ""})
+				}
+			}
+		}
+	}
+	if len(combos) < 5000 {
+		t.Fatalf("only %d combinations", len(combos))
+	}
+
+	var fails atomic.Int32
+	fail := func(format string, args ...any) {
+		if fails.Add(1) <= 40 {
+			t.Errorf(format, args...)
+		}
+	}
+	started := time.Now()
+	var wg sync.WaitGroup
+	const workers = 8
+	for k := 0; k < workers; k++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := k; i < len(combos); i += workers {
+				c := combos[i]
+				got := ScrubText(c.in)
+				for _, leak := range []string{"CRED_SECRET", "NEIGHBOR_SEC", "corp.io"} {
+					if strings.Contains(got, leak) {
+						fail("leaked %q\n in: %q\nout: %q", leak, c.in, got)
+					}
+				}
+				if c.keep != "" && !strings.Contains(got, c.keep) {
+					fail("lost host: want %q\n in: %q\nout: %q", c.keep, c.in, got)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	t.Logf("%d combinations in %v", len(combos), time.Since(started))
+	if n := fails.Load(); n > 40 {
+		t.Errorf("%d failures in total", n)
+	}
 }

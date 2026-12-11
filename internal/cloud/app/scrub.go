@@ -358,9 +358,8 @@ func scrubSingleURL(raw string) string {
 // text after it can be the host. An '@' after it means either the text before
 // it is an unescaped password containing '/', '?' or '#', or the text after it
 // sits in the path, query or fragment; neither side is trusted as the host.
-// Userinfo that starts with a whole host followed by ',', ';', '&', ')', ']'
-// or '}' is not trusted either: that may be a finished URL followed by a
-// neighbouring field whose value holds the '@' (example.com;password=a@b).
+// Userinfo that may hide a neighbouring field is not trusted either
+// (userinfoHidesField).
 func splitURLAuthority(rest string) (host, tail string, ok bool) {
 	firstDelim := strings.IndexAny(rest, "/?#")
 	if firstDelim < 0 {
@@ -371,7 +370,7 @@ func splitURLAuthority(rest string) (host, tail string, ok bool) {
 	case lastAt < 0:
 		host = rest[:firstDelim]
 	case lastAt < firstDelim:
-		if k := strings.IndexAny(rest[:lastAt], ",;&)]}"); k > 0 && validHostList(rest[:k]) {
+		if userinfoHidesField(rest[:lastAt]) {
 			return "", "", false
 		}
 		host = rest[lastAt+1 : firstDelim]
@@ -382,6 +381,26 @@ func splitURLAuthority(rest string) (host, tail string, ok bool) {
 		return "", "", false
 	}
 	return host, rest[firstDelim:], true
+}
+
+// userinfoHidesField reports whether userinfo may be a finished URL followed
+// by a neighbouring field whose value holds the '@' (example.com;password=a@b):
+// it holds an IPv6 literal's '[' or ']', which userinfo never may, or a
+// separator (',', ';', '&', ')', '}', a quote, '<', '>', '`' or '\\') that
+// follows a whole host list or is followed by an '='.
+func userinfoHidesField(userinfo string) bool {
+	if strings.ContainsAny(userinfo, "[]") {
+		return true
+	}
+	for k := 0; k < len(userinfo); k++ {
+		if strings.IndexByte(",;&)}\"'<>`\\", userinfo[k]) < 0 {
+			continue
+		}
+		if k > 0 && validHostList(userinfo[:k]) || strings.Contains(userinfo[k+1:], "=") {
+			return true
+		}
+	}
+	return false
 }
 
 // isSafePath reports whether p is a plain path that may be shown: only
@@ -492,32 +511,22 @@ func pemOpensBlock(line string) bool {
 
 const (
 	scrubSpace      = " \t\r\n\v\f"
-	scrubURLOpeners = "\"'([<{,;="
-	// scrubURLHardStops are never legal unescaped in a URL and delimit it in
-	// JSON, markup and shell text, so they end a URL token.
-	scrubURLHardStops = scrubSpace + "\"<>`"
+	scrubURLOpeners = "\"'([<{,;=`"
 	// scrubURLTokenBounds start the token a mid-word "://" redacts, so
 	// everything after whitespace or a quote, '=' and ',' included, is hidden.
 	scrubURLTokenBounds = scrubSpace + "\"'`<>"
 )
 
-// scrubURLs scrubs every URL in free text. A URL opened right after a quote
-// is bounded by that quote's container (quotedURLEnd): it ends at the same
-// quote at the same escape depth or shallower, whitespace or a JSON escape,
-// and holds deeper-escaped quotes as ordinary characters. Any other URL
-// token runs from "scheme://" to whitespace, '"', '<', '>', '`' or a JSON
-// escape ('\\' before '"', '\\', 'n', 'r' or 't', kept outside the token so
-// an escaped \" stays intact), and runs past such a stop only when it falls
-// inside an unfinished userinfo before a later '@' (bareURLEnd). A URL
-// inside a double-quoted string never runs past that string's closing
-// quote, wherever in the string it starts (enclosingString). ',', ';', ')',
-// ']' and '}' do not stop it: they are legal in userinfo, host lists, paths
-// and queries, so stopping there would show the rest of a password or query
-// value (see splitURLAuthority for a host followed by one). A "://" inside the
+// scrubURLs scrubs every URL in free text. Where each URL token ends, and
+// whether it is too ambiguous to show any part of, is decided by
+// urlTokenEnd. A URL inside a double-quoted string never runs past that
+// string's closing quote, wherever in the string it starts
+// (enclosingString). An ambiguous token becomes a fixed marker after
+// "scheme://"; any other is scrubbed by scrubURLRest. A "://" inside the
 // token stays part of it. Trailing sentence punctuation and unmatched closing
 // delimiters are peeled off and re-attached. A scheme that starts mid-token
 // (not at the start of the text or after whitespace or an opening delimiter
-// such as a quote, bracket, ',', ';' or '='), or a "://" not preceded by a
+// such as a quote, '`', bracket, ',', ';' or '='), or a "://" not preceded by a
 // valid scheme name (letters first, then letters, digits, '+', '.', '-'), may
 // itself be part of a credential, so the whole token, back to the preceding
 // whitespace or quote, becomes a fixed marker.
@@ -539,12 +548,16 @@ func scrubURLs(s string) string {
 		if d, ok := enclosingString(s, lineStart, start); ok {
 			limit = enclosingClose(s, schemeEnd, d, len(s))
 		}
-		end := urlTokenEnd(s[:limit], start, schemeEnd)
+		end, ambiguous := urlTokenEnd(s[:limit], start, schemeEnd)
 		inner, trail := peelURLSuffix(s[schemeEnd:end])
 		atBoundary := start == 0 || strings.IndexByte(scrubSpace+scrubURLOpeners, opener) >= 0
 		if atBoundary && validSchemeRe.MatchString(s[start:schemeEnd]) {
 			b.WriteString(s[prev:schemeEnd])
-			b.WriteString(scrubURLRest(inner))
+			if ambiguous {
+				b.WriteString(redactedMarker)
+			} else {
+				b.WriteString(scrubURLRest(inner))
+			}
 		} else {
 			tokenStart := strings.LastIndexAny(s[prev:start], scrubURLTokenBounds) + 1
 			b.WriteString(s[prev : prev+tokenStart])
@@ -558,17 +571,109 @@ func scrubURLs(s string) string {
 }
 
 // urlTokenEnd returns where the URL that starts at start, with its scheme
-// ending at schemeEnd, stops. s already ends at the closing quote of any
+// ending at schemeEnd, stops, and whether the token is ambiguous and must
+// become a fixed marker whole. s already ends at the closing quote of any
 // double-quoted string enclosing the URL.
-func urlTokenEnd(s string, start, schemeEnd int) int {
-	if open, ok := urlOpenQuote(s, start); ok {
-		return quotedURLEnd(s, schemeEnd, open)
+//
+// The URL never leaves its container: the text up to whitespace and, when
+// the URL was opened by a quote, up to that quote's closer (quoteContainerEnd).
+// Inside it, a stop (urlStopLen) before the container's last '@' is resolved
+// one of three ways:
+//   - stop there when the text before it is a complete, unambiguous
+//     authority and a secret-named key=value or key:value field follows (the
+//     assignment scrubber then redacts that field's value whole);
+//   - run on past that last '@' when the text before it is unfinished
+//     userinfo (a "user:pass" start that is not yet a valid host) and the
+//     text up to the '@' holds no '=' or ':' of a neighbouring field;
+//   - otherwise run on past that '@' and report the token ambiguous, since
+//     either stopping or keeping the host after the '@' could show a secret.
+//
+// A stop with no '@' after it always ends the URL. ',', ';', '&', ')', ']'
+// and '}' are not stops; they end the URL only in the first case, or before
+// a secret-named key whose value lies past the container (so the key stays
+// outside the token, next to its value, for the assignment scrubber).
+func urlTokenEnd(s string, start, schemeEnd int) (end int, ambiguous bool) {
+	bound := len(s)
+	if ws := strings.IndexAny(s[schemeEnd:], scrubSpace); ws >= 0 {
+		bound = schemeEnd + ws
 	}
-	word := s[schemeEnd:]
-	if ws := strings.IndexAny(word, scrubSpace); ws >= 0 {
-		word = word[:ws]
+	open, quoted := urlOpenQuote(s, start)
+	if quoted {
+		bound = quoteContainerEnd(s, schemeEnd, bound, open)
 	}
-	return schemeEnd + bareURLEnd(word)
+	w := s[schemeEnd:bound]
+	lastAt := strings.LastIndexByte(w, '@')
+	for i := 0; i < len(w); {
+		n := urlStopLen(w, i, quoted)
+		if n == 0 {
+			if strings.IndexByte(",;&)]}", w[i]) >= 0 {
+				if v, ok := fieldAt(w, i+1); ok && (v == len(w) || i < lastAt && plainAuthority(w[:i])) {
+					return schemeEnd + i, ambiguous
+				}
+			}
+			i = skipBackslashes(w, i, len(w))
+			continue
+		}
+		if i > lastAt {
+			return schemeEnd + i, ambiguous
+		}
+		if _, ok := fieldAt(w, i+n); ok && plainAuthority(w[:i]) {
+			return schemeEnd + i, ambiguous
+		}
+		ambiguous = !unfinishedUserinfo(w[:i], w[i:lastAt])
+		i = lastAt + 1
+	}
+	return bound, ambiguous
+}
+
+// urlStopLen returns the length of the URL stop at w[i], or 0: a JSON \n, \r
+// or \t escape (an odd backslash run; an even run is literal backslashes),
+// and, outside a quoted container, '"' after any backslash run, '<', '>'
+// and '`'.
+func urlStopLen(w string, i int, quoted bool) int {
+	if w[i] == '\\' {
+		j := skipBackslashes(w, i, len(w))
+		switch {
+		case j == len(w):
+			return 0
+		case strings.IndexByte("nrt", w[j]) >= 0 && (j-i)%2 == 1, !quoted && w[j] == '"':
+			return j - i + 1
+		}
+		return 0
+	}
+	if !quoted && strings.IndexByte("\"<>`", w[i]) >= 0 {
+		return 1
+	}
+	return 0
+}
+
+// fieldAt reports whether w[after:], past separators, opens a secret-named
+// key=value or key:value field, and returns where that field's value starts
+// (len(w) when it lies past the URL's container).
+func fieldAt(w string, after int) (int, bool) {
+	rest := strings.TrimLeft(w[after:], ",;&)]}>`'\" \t")
+	loc := scrubKeyStartRe.FindStringIndex(rest)
+	if loc == nil {
+		return 0, false
+	}
+	return len(w) - len(rest) + loc[1], true
+}
+
+// plainAuthority reports whether prefix is a complete authority that cannot
+// be the start of a "user:password" userinfo: it holds a userinfo '@', is an
+// IPv6 literal, or has no ':'.
+func plainAuthority(prefix string) bool {
+	return completeAuthority(prefix) &&
+		(strings.Contains(prefix, "@") || strings.HasPrefix(prefix, "[") || !strings.Contains(prefix, ":"))
+}
+
+// unfinishedUserinfo reports whether prefix, the URL text before a stop, is
+// the start of a "user:password" userinfo that is not yet a valid authority,
+// and seg, the text from the stop to the last '@', holds no '=' or ':' that
+// would make it a neighbouring field.
+func unfinishedUserinfo(prefix, seg string) bool {
+	return strings.Contains(prefix, ":") && !strings.Contains(prefix, "@") &&
+		!completeAuthority(prefix) && !strings.ContainsAny(seg, "=:")
 }
 
 // urlOpenQuote returns the quote token (its backslash run included) right
@@ -584,63 +689,32 @@ func urlOpenQuote(s string, start int) (quoteToken, bool) {
 	return quoteTokenAt(s, at, start)
 }
 
-// quotedURLEnd returns where a URL opened by the quote token open ends:
-// whitespace, a JSON \n, \r or \t escape, or the first quote of open's
+// quoteContainerEnd returns where the container of a URL opened by the
+// quote token open ends within s[from:bound]: at the first quote of open's
 // character at open's escape depth or shallower (its own closing quote, or
 // one closing an outer string), before that quote's backslash run so the
 // escape stays outside the token. A deeper quote (a %q-escaped \" inside a
 // "..." URL) and the other quote character are ordinary URL characters, in
-// userinfo, host, path, query and fragment alike, so the URL never stops
-// inside them or runs past its container to reach a later '@'.
-func quotedURLEnd(s string, from int, open quoteToken) int {
-	for i := from; i < len(s); {
-		c := s[i]
-		switch {
-		case strings.IndexByte(scrubSpace, c) >= 0, c == open.q:
+// userinfo, host, path, query and fragment alike.
+func quoteContainerEnd(s string, from, bound int, open quoteToken) int {
+	for i := from; i < bound; {
+		if s[i] == open.q {
 			return i
-		case c != '\\':
+		}
+		if s[i] != '\\' {
 			i++
 			continue
 		}
-		j := skipBackslashes(s, i, len(s))
-		if j < len(s) {
-			switch {
-			case strings.IndexByte("nrt", s[j]) >= 0:
+		j := skipBackslashes(s, i, bound)
+		if j < bound && s[j] == open.q {
+			if quoteDepth(j-i) <= open.depth {
 				return i
-			case s[j] == open.q && quoteDepth(j-i) <= open.depth:
-				return i
-			case s[j] == open.q:
-				j++
 			}
+			j++
 		}
 		i = j
 	}
-	return len(s)
-}
-
-// bareURLEnd returns where a URL not opened by a quote ends within word, its
-// whitespace-free run: at a hard stop ('"', '<', '>', '`', or a JSON escape:
-// '\\' before '"', '\\', 'n', 'r' or 't'), unless the text before the stop is
-// userinfo-shaped (holds ':' or '@') but not yet a complete authority and an
-// '@' follows. The stop then sits inside an unescaped password, and the URL
-// runs on past the next '@'. After a complete authority (and path) the URL
-// never runs across a stop, so text after a closing '>' or an escaped
-// newline is not taken as userinfo.
-func bareURLEnd(word string) int {
-	for i := 0; i < len(word); i++ {
-		c := word[i]
-		if strings.IndexByte(scrubURLHardStops, c) < 0 &&
-			(c != '\\' || i+1 == len(word) || strings.IndexByte(`"\nrt`, word[i+1]) < 0) {
-			continue
-		}
-		prefix := word[:i]
-		at := strings.IndexByte(word[i+1:], '@')
-		if at < 0 || completeAuthority(prefix) || !strings.ContainsAny(prefix, ":@") {
-			return i
-		}
-		i += at + 1
-	}
-	return len(word)
+	return bound
 }
 
 // completeAuthority reports whether prefix, the start of a URL after
