@@ -29,7 +29,7 @@ gcloud storage buckets update gs://$P-hugo-tfstate --versioning
 gcloud iam service-accounts add-iam-policy-binding $SA --project $P --member user:$(gcloud config get-value account) --role roles/iam.serviceAccountTokenCreator
 ```
 
-Then: `make cloud-init PROJECT=$P REGION=us-central1` (implemented in `make/cloud/init.mk`; accepts optional `ENV=dev`, `REPO=smlsr/HuGo`, `DRY_RUN=0|1`) runs `install/gcp/bootstrap.sh` and writes `deploy/terraform/envs/<env>/backend.hcl` (`bucket`, `prefix`, `impersonate_service_account`), followed by `make cloud-up ENV=dev`. No console steps. No service-account keys (impersonation and Workload Identity only).
+Then: `make cloud-init PROJECT=$P REGION=us-central1` (implemented in `make/cloud/init.mk`; accepts optional `ENV=dev`, `REPO=smlsr/HuGo`, `DRY_RUN=0|1`) runs `install/gcp/bootstrap.sh` and writes `deploy/terraform/envs/<env>/backend.hcl` (`bucket`, `prefix`, `impersonate_service_account`), followed by `make tf-init ENV=dev` / `make tf-plan ENV=dev` / `make tf-apply ENV=dev` (`make/cloud/tf.mk`, impersonating `hugo-installer@$P.iam.gserviceaccount.com` via `GOOGLE_IMPERSONATE_SERVICE_ACCOUNT`) and `make cloud-up ENV=dev`. No console steps. No service-account keys (impersonation and Workload Identity only).
 
 Installer roles: see `install/gcp/roles.txt` (service usage, project IAM, service accounts, workload identity pools, compute network/security/load balancer, GKE, Cloud SQL, Redis, Storage, Secret Manager, Artifact Registry, DNS, KMS, Certificate Manager, service networking, Vertex AI, Monitoring, Logging, Trace).
 
