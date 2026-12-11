@@ -1,0 +1,31 @@
+# Default owner for repository root files and any unlisted path
+* @smlsr
+
+# READ-ONLY: HUGO/** is the frozen build pack.
+# Product PRs must never edit HUGO/** (CI fails PRs that touch it).
+/HUGO/** @smlsr
+
+# Top-level monorepo folders (see docs/spec/MONOREPO.md)
+/.cursor/ @smlsr
+/.github/ @smlsr
+/api/ @smlsr
+/apps/ @smlsr
+/cmd/ @smlsr
+/config/ @smlsr
+/db/ @smlsr
+/deploy/ @smlsr
+/docs/ @smlsr
+/examples/ @smlsr
+/fixtures/ @smlsr
+/images/ @smlsr
+/install/ @smlsr
+/internal/ @smlsr
+/make/ @smlsr
+/packages/ @smlsr
+/pkg/ @smlsr
+/plugins/ @smlsr
+/releases/ @smlsr
+/scripts/ @smlsr
+/seed/ @smlsr
+/tests/ @smlsr
+/tooling/ @smlsr

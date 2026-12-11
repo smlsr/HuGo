@@ -29,6 +29,9 @@ go.work.sum
 # env file
 .env
 
+# Per-ticket worker run summary (untracked to avoid merge conflicts across parallel PRs; D-004)
+/RESULT.json
+
 # Editor/IDE
 # .idea/
 # .vscode/

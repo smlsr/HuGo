@@ -5,7 +5,7 @@ Found while reconciling the design with the build rules. The living copy (`docs/
 | id | severity | what is missing or broken | evidence | resolution | lands in |
 | --- | --- | --- | --- | --- | --- |
 | G-001 | blocker | ssokit module not attached and not reachable from the workspace; AUTH-TENANCY method names are from the skill's description, not from the kit's source | no attachment; repo search returned nothing | decide: owner supplies the kit before AUTH-SSOKIT-DEP | AUTH-SSOKIT-DEP, AUTH-DIRECTORY, AUTH-PROVIDER-STORE |
-| G-002 | major | Repo owner/name and Go module path unknown | not stated anywhere | decide: placeholder in tools/layout.py (A-01) | INF-REPO |
+| G-002 | major | Repo owner/name and Go module path unknown | not stated anywhere | resolved (D-001): GitHub repo `smlsr/HuGo`, Go module `github.com/hugo-ai/hugo` | INF-REPO |
 | G-003 | major | DESIGN.md used `/v1` paths while the versioning standard uses `/api/v1` | DESIGN §8 vs skill §14 V3 | decide: `/api/v1` everywhere (C-1) | CON-CODEGEN, all API tickets |
 | G-004 | major | DESIGN.md left the telemetry backend open; the owner rules out Datadog | DESIGN §19; build-pack request | decide: OTel collector → Google Cloud exporters only | INF-TF-OTEL, OBS-DASH |
 | G-005 | major | No install automation existed in the design | DESIGN §20 lists Terraform only as an epic | add | INF-GCP-BOOTSTRAP, INF-TF-*, INF-HELM, INF-DEPLOY, INF-SECRETS |

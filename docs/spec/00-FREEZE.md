@@ -34,7 +34,7 @@ Not a model lab (no training or hosting of our own foundation models). Not a web
 | Knob | Value | Assumed if it was blank |
 | --- | --- | --- |
 | Product slug / header prefix | `hugo` / `X-Hugo-` | — |
-| Backend language | Go 1.26.12 (go.mod + toolchain) | stated |
+| Backend language | Go 1.26.12 (`go 1.26.0` + `toolchain go1.26.12` in `go.mod`; D-002) | stated |
 | HTTP, ORM, migrations | Chi, GORM (Postgres + pure-Go SQLite), goose | from DESIGN.md §4 |
 | API | OpenAPI 3.1 at `api/openapi/`, prefix `/api/v1`, oapi-codegen strict server, generated TS and Dart clients | rule 18 |
 | Thick client | Flutter, one codebase, five platforms; `hugod` sidecar on desktop | stated |
@@ -52,11 +52,11 @@ Not a model lab (no training or hosting of our own foundation models). Not a web
 | Harness | Cursor (cloud agents); rules also emitted for Claude Code | stated |
 | Team and cadence | One orchestrator, up to 18 agents, continuous merge (no merge windows) | A-04 |
 | Jira key / import namespace | `HUGO` / `hugo-r1` | A-05 |
-| Repo / Go module | `hugo-ai/hugo` / `github.com/hugo-ai/hugo` | **A-01: placeholder; change in `tools/layout.py` and rerun `make_all.py`** |
+| Repo / Go module | `smlsr/HuGo` / `github.com/hugo-ai/hugo` | Resolved by D-001 (G-002) |
 
 ## Assumptions to confirm
 
-- **A-01** Repo owner/name and Go module path are placeholders.
+- **A-01** Resolved by D-001: GitHub repository is `smlsr/HuGo`; Go module path remains `github.com/hugo-ai/hugo`.
 - **A-02** GKE Autopilot rather than Cloud Run, because the tunnel hub holds long-lived WebSockets.
 - **A-03** CI is GitHub Actions (as on OnSpek). The workflows are thin wrappers over `make` targets, so another CI can call the same targets.
 - **A-04** Schedule is simulated for one orchestrator and 18 concurrent agents; `plan/ESTIMATE.md` gives 6, 12, 18 and 24.
