@@ -1,0 +1,22 @@
+{
+  "name": "playwright",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "tsc --noEmit && playwright test --list",
+    "e2e": "playwright test",
+    "verify": "playwright test",
+    "list": "playwright test --list",
+    "lint": "tsc --noEmit",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "yaml": "^2.8.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0",
+    "@types/node": "22.20.8",
+    "typescript": "5.9.3"
+  }
+}

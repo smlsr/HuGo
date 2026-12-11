@@ -1,0 +1,174 @@
+VERIFY_OUT_DIR ?= verification
+VERIFY_CASES_DIR ?= tests/plan/cases/api
+VERIFY_USERS_FILE ?= fixtures/data/idp/users.yaml
+PW_PROJECT ?= chromium
+PW_ALL_BROWSERS ?= 0
+PW_SPEC ?=
+PW_ARGS ?=
+VERIFY_ARGS ?=
+VERIFY_ALLOW_PLANNED ?= 0
+VERIFY_DATA_JSON ?=
+VERIFY_SKIP_PLAYWRIGHT ?= 0
+VERIFY_SKIP_API ?= 0
+
+.PHONY: verify verify-smoke
+
+verify-smoke: check-go ## Run smoke verification (all 11 seeded persona logins + ingress/IdP checks) -> verification/report.{json,html}
+	@set -euo pipefail; \
+	env_name="$(ENV)"; \
+	if [ -z "$$env_name" ]; then env_name="$${HUGO_ENV:-local}"; fi; \
+	base_url="$${HUGO_BASE_URL:-}"; \
+	if [ -z "$$base_url" ] && [ -f "config/$${env_name}.env" ]; then \
+		base_url="$$(awk -F= '/^HUGO_BASE_URL=/{sub(/^[^=]*=/, ""); gsub(/^["'\'']|["'\'']$$/, ""); print; exit}' "config/$${env_name}.env")"; \
+	fi; \
+	base_url="$${base_url:-https://hugo.localtest.me}"; \
+	out_dir="$(VERIFY_OUT_DIR)"; \
+	case "$$out_dir" in /*) ;; *) out_dir="$(CURDIR)/$$out_dir" ;; esac; \
+	mkdir -p "$$out_dir"; \
+	pw_json="$$out_dir/.playwright-results.json"; \
+	pw_artifacts="$$out_dir/.playwright-artifacts"; \
+	rm -rf "$$pw_json" "$$pw_artifacts" "$$out_dir/screenshots"; \
+	pw_rc=0; \
+	pw_unsharded=-1; \
+	if [ "$(VERIFY_SKIP_PLAYWRIGHT)" != "1" ]; then \
+		pw_base_args=(smoke.spec.ts); \
+		if [ "$(PW_ALL_BROWSERS)" != "1" ] && [ -n "$(PW_PROJECT)" ]; then \
+			pw_base_args+=(--project="$(PW_PROJECT)"); \
+		fi; \
+		if [ -n "$(PW_ARGS)" ]; then \
+			read -r -a extra_pw_args <<<"$(PW_ARGS)"; \
+			pw_base_args+=("$${extra_pw_args[@]}"); \
+		fi; \
+		if [ -n "$(SHARD)" ]; then \
+			pw_list_out="$$(SHARD= HUGO_ENV="$$env_name" HUGO_BASE_URL="$$base_url" pnpm --filter playwright run list "$${pw_base_args[@]}" 2>/dev/null || true)"; \
+			pw_unsharded="$$(printf '%s\n' "$$pw_list_out" | awk '/^Total: /{print $$2; exit}')"; \
+			pw_unsharded="$${pw_unsharded:-0}"; \
+		fi; \
+		pw_cmd=(pnpm --filter playwright run e2e "$${pw_base_args[@]}"); \
+		if [ -n "$(SHARD)" ]; then \
+			pw_cmd+=(--shard="$(SHARD)" --pass-with-no-tests); \
+		fi; \
+		HUGO_ENV="$$env_name" \
+		HUGO_BASE_URL="$$base_url" \
+		PLAYWRIGHT_JSON_OUTPUT="$$pw_json" \
+		PLAYWRIGHT_ARTIFACTS_DIR="$$pw_artifacts" \
+			"$${pw_cmd[@]}" || pw_rc=$$?; \
+	fi; \
+	verify_cmd=($(GO) run -ldflags "$(BUILDINFO)" ./tests/harness/cmd/verify \
+		--mode=smoke \
+		--env="$$env_name" \
+		--base-url="$$base_url" \
+		--shard="$(SHARD)" \
+		--out-dir="$$out_dir" \
+		--users-file="$(VERIFY_USERS_FILE)" \
+		--playwright-exit-code="$$pw_rc" \
+		--playwright-unsharded-total="$$pw_unsharded"); \
+	if [ "$(VERIFY_SKIP_PLAYWRIGHT)" != "1" ]; then \
+		verify_cmd+=(--playwright-json="$$pw_json"); \
+	fi; \
+	if [ "$(VERIFY_SKIP_API)" = "1" ]; then \
+		verify_cmd+=(--skip-api); \
+	fi; \
+	if [ -n "$(VERIFY_DATA_JSON)" ]; then \
+		verify_cmd+=(--data-json="$(VERIFY_DATA_JSON)"); \
+	fi; \
+	if [ -n "$(VERIFY_ARGS)" ]; then \
+		read -r -a extra_verify_args <<<"$(VERIFY_ARGS)"; \
+		verify_cmd+=("$${extra_verify_args[@]}"); \
+	fi; \
+	verify_rc=0; \
+	HUGO_ENV="$$env_name" HUGO_BASE_URL="$$base_url" "$${verify_cmd[@]}" || verify_rc=$$?; \
+	rm -rf "$$pw_json" "$$pw_artifacts"; \
+	exit "$$verify_rc"
+
+verify: check-go ## Run full verification suite [ENV=] [AREA=web|api|data|flutter|<tag>] [SHARD=i/n] -> verification/report.{json,html}
+	@set -euo pipefail; \
+	env_name="$(ENV)"; \
+	if [ -z "$$env_name" ]; then env_name="$${HUGO_ENV:-local}"; fi; \
+	area_name="$$(printf '%s' "$(AREA)" | tr '[:upper:]' '[:lower:]')"; \
+	if [ "$$area_name" = "flutter" ]; then \
+		if [ ! -f "tests/flutter/cases.yaml" ]; then \
+			echo "verify: AREA=flutter has no tests/flutter/cases.yaml yet (delivered by Flutter verification tickets)" >&2; \
+			exit 1; \
+		fi; \
+	fi; \
+	base_url="$${HUGO_BASE_URL:-}"; \
+	if [ -z "$$base_url" ] && [ -f "config/$${env_name}.env" ]; then \
+		base_url="$$(awk -F= '/^HUGO_BASE_URL=/{sub(/^[^=]*=/, ""); gsub(/^["'\'']|["'\'']$$/, ""); print; exit}' "config/$${env_name}.env")"; \
+	fi; \
+	base_url="$${base_url:-https://hugo.localtest.me}"; \
+	out_dir="$(VERIFY_OUT_DIR)"; \
+	case "$$out_dir" in /*) ;; *) out_dir="$(CURDIR)/$$out_dir" ;; esac; \
+	mkdir -p "$$out_dir"; \
+	pw_json="$$out_dir/.playwright-results.json"; \
+	pw_artifacts="$$out_dir/.playwright-artifacts"; \
+	rm -rf "$$pw_json" "$$pw_artifacts" "$$out_dir/screenshots"; \
+	run_pw=1; \
+	if [ "$(VERIFY_SKIP_PLAYWRIGHT)" = "1" ] || [ "$$area_name" = "api" ] || [ "$$area_name" = "data" ] || [ "$$area_name" = "flutter" ]; then \
+		run_pw=0; \
+	fi; \
+	pw_rc=0; \
+	pw_unsharded=-1; \
+	if [ "$$run_pw" = "1" ]; then \
+		pw_base_args=(); \
+		if [ -n "$(PW_SPEC)" ]; then \
+			pw_base_args+=("$(PW_SPEC)"); \
+		fi; \
+		if [ "$(PW_ALL_BROWSERS)" != "1" ] && [ -n "$(PW_PROJECT)" ]; then \
+			pw_base_args+=(--project="$(PW_PROJECT)"); \
+		fi; \
+		if [ -n "$$area_name" ] && [ "$$area_name" != "web" ] && [ "$$area_name" != "all" ]; then \
+			pw_base_args+=(--grep="$$area_name"); \
+		fi; \
+		if [ -n "$(PW_ARGS)" ]; then \
+			read -r -a extra_pw_args <<<"$(PW_ARGS)"; \
+			pw_base_args+=("$${extra_pw_args[@]}"); \
+		fi; \
+		if [ -n "$(SHARD)" ]; then \
+			pw_list_out="$$(SHARD= HUGO_ENV="$$env_name" HUGO_BASE_URL="$$base_url" pnpm --filter playwright run list "$${pw_base_args[@]}" 2>/dev/null || true)"; \
+			pw_unsharded="$$(printf '%s\n' "$$pw_list_out" | awk '/^Total: /{print $$2; exit}')"; \
+			pw_unsharded="$${pw_unsharded:-0}"; \
+		fi; \
+		pw_cmd=(pnpm --filter playwright run e2e "$${pw_base_args[@]}"); \
+		if [ -n "$(SHARD)" ]; then \
+			pw_cmd+=(--shard="$(SHARD)" --pass-with-no-tests); \
+		elif [ -n "$$area_name" ] && [ "$$area_name" != "web" ] && [ "$$area_name" != "all" ]; then \
+			pw_cmd+=(--pass-with-no-tests); \
+		fi; \
+		HUGO_ENV="$$env_name" \
+		HUGO_BASE_URL="$$base_url" \
+		PLAYWRIGHT_JSON_OUTPUT="$$pw_json" \
+		PLAYWRIGHT_ARTIFACTS_DIR="$$pw_artifacts" \
+			"$${pw_cmd[@]}" || pw_rc=$$?; \
+	fi; \
+	verify_cmd=($(GO) run -ldflags "$(BUILDINFO)" ./tests/harness/cmd/verify \
+		--mode=full \
+		--env="$$env_name" \
+		--base-url="$$base_url" \
+		--area="$$area_name" \
+		--shard="$(SHARD)" \
+		--out-dir="$$out_dir" \
+		--api-cases-dir="$(VERIFY_CASES_DIR)" \
+		--users-file="$(VERIFY_USERS_FILE)" \
+		--playwright-exit-code="$$pw_rc" \
+		--playwright-unsharded-total="$$pw_unsharded"); \
+	if [ "$$run_pw" = "1" ]; then \
+		verify_cmd+=(--playwright-json="$$pw_json"); \
+	fi; \
+	if [ "$(VERIFY_SKIP_API)" = "1" ]; then \
+		verify_cmd+=(--skip-api); \
+	fi; \
+	if [ "$(VERIFY_ALLOW_PLANNED)" = "1" ]; then \
+		verify_cmd+=(--allow-planned); \
+	fi; \
+	if [ -n "$(VERIFY_DATA_JSON)" ]; then \
+		verify_cmd+=(--data-json="$(VERIFY_DATA_JSON)"); \
+	fi; \
+	if [ -n "$(VERIFY_ARGS)" ]; then \
+		read -r -a extra_verify_args <<<"$(VERIFY_ARGS)"; \
+		verify_cmd+=("$${extra_verify_args[@]}"); \
+	fi; \
+	verify_rc=0; \
+	HUGO_ENV="$$env_name" HUGO_BASE_URL="$$base_url" "$${verify_cmd[@]}" || verify_rc=$$?; \
+	rm -rf "$$pw_json" "$$pw_artifacts"; \
+	exit "$$verify_rc"
