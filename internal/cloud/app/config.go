@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -125,6 +126,8 @@ type Config struct {
 	SecretIDs          map[string]string
 	DatabaseURL        string `json:"-"`
 	RedisURL           string `json:"-"`
+	RedisTLSCAFile     string
+	RedisTLSCAPEM      string `json:"-"`
 }
 
 // ConfigFlags captures CLI flag overrides taking highest precedence over
@@ -136,11 +139,55 @@ type ConfigFlags struct {
 	EnvFile    string
 }
 
+// LoadOption customizes LoadConfigWithOptions (primarily for injecting fake
+// Secret Manager backends or secret stores in hermetic tests).
+type LoadOption func(*loadOptions)
+
+type loadOptions struct {
+	gsmBackend   secretsgsm.Backend
+	secretsStore ports.Secrets
+}
+
+// WithGSMBackend injects a secretsgsm.Backend for Secret Manager lookups.
+func WithGSMBackend(b secretsgsm.Backend) LoadOption {
+	return func(o *loadOptions) {
+		o.gsmBackend = b
+	}
+}
+
+// WithLoadSecretsStore overrides the constructed ports.Secrets store during LoadConfigWithOptions.
+func WithLoadSecretsStore(s ports.Secrets) LoadOption {
+	return func(o *loadOptions) {
+		o.secretsStore = s
+	}
+}
+
 // LoadConfig resolves hugo-cloud configuration with precedence:
 // flag > environment > config/<env>.env > default (docs/spec/CONFIG-KEYS.md).
 func LoadConfig(ctx context.Context, flags ConfigFlags, lookupEnv func(string) (string, bool)) (Config, ports.Secrets, error) {
+	return LoadConfigWithOptions(ctx, flags, lookupEnv)
+}
+
+// LoadConfigWithOptions resolves hugo-cloud configuration while allowing
+// optional secret-store / GSM-backend injection.
+func LoadConfigWithOptions(
+	ctx context.Context,
+	flags ConfigFlags,
+	lookupEnv func(string) (string, bool),
+	opts ...LoadOption,
+) (Config, ports.Secrets, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if lookupEnv == nil {
 		lookupEnv = os.LookupEnv
+	}
+
+	var lo loadOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&lo)
+		}
 	}
 
 	envName := strings.TrimSpace(flags.EnvName)
@@ -221,18 +268,41 @@ func LoadConfig(ctx context.Context, flags ConfigFlags, lookupEnv func(string) (
 
 	secretIDs := parseSecretIDs(get("HUGO_SECRET_IDS_JSON", ""))
 
-	secretsStore, err := buildSecretsStore(envName, gcpProject, secretIDs, lookupEnv, fileVals)
+	var secretsStore ports.Secrets
+	var gsmActive bool
+	if lo.secretsStore != nil {
+		secretsStore = lo.secretsStore
+		gsmActive = true
+	} else {
+		secretsStore, gsmActive, err = buildSecretsStore(envName, gcpProject, secretIDs, lookupEnv, fileVals, lo.gsmBackend)
+		if err != nil {
+			return Config{}, nil, err
+		}
+	}
+
+	var dbURL string
+	dbAliases := []string{"DATABASE_URL", "postgres_url", "hugo-database-url", "hugo-postgres-url"}
+	dbURL, err = resolveSecretConfigValue(ctx, secretsStore, "DATABASE_URL", secretIDs, gsmActive && role.UsesPostgres(), dbAliases)
 	if err != nil {
 		return Config{}, nil, err
 	}
 
-	dbURL, _ := secretsStore.Get(ctx, "env:DATABASE_URL")
-	redisURL, _ := secretsStore.Get(ctx, "env:REDIS_URL")
+	redisAliases := []string{"REDIS_URL", "redis_url", "hugo-redis-url"}
+	redisURL, err := resolveSecretConfigValue(ctx, secretsStore, "REDIS_URL", secretIDs, gsmActive, redisAliases)
+	if err != nil {
+		return Config{}, nil, err
+	}
 	if redisURL == "" {
 		if host := get("REDIS_HOST", ""); host != "" {
 			port := get("REDIS_PORT", "6379")
 			redisURL = "redis://" + net.JoinHostPort(host, port) + "/0"
 		}
+	}
+
+	redisCAFile := get("REDIS_TLS_CA_FILE", "")
+	redisCAPEM := get("REDIS_CA_CERT", "")
+	if redisCAPEM == "" {
+		redisCAPEM = get("REDIS_CA_PEM", "")
 	}
 
 	cfg := Config{
@@ -258,9 +328,80 @@ func LoadConfig(ctx context.Context, flags ConfigFlags, lookupEnv func(string) (
 		SecretIDs:          secretIDs,
 		DatabaseURL:        dbURL,
 		RedisURL:           redisURL,
+		RedisTLSCAFile:     redisCAFile,
+		RedisTLSCAPEM:      redisCAPEM,
 	}
 
 	return cfg, secretsStore, nil
+}
+
+// resolveSecretConfigValue resolves envKey from envStore first. If the value
+// is an explicit gsm:<secret_id> reference it is resolved through store. When
+// the env value is absent and allowGSMFallback is true, it looks up envKey (or
+// one of its manifest aliases) in secretIDs (HUGO_SECRET_IDS_JSON) and fetches
+// gsm:<secret_id> via store.
+func resolveSecretConfigValue(
+	ctx context.Context,
+	store ports.Secrets,
+	envKey string,
+	secretIDs map[string]string,
+	allowGSMFallback bool,
+	aliases []string,
+) (string, error) {
+	val, err := store.Get(ctx, "env:"+envKey)
+	if err == nil && strings.TrimSpace(val) != "" {
+		trimmed := strings.TrimSpace(val)
+		if hasSchemePrefix(trimmed, string(ports.SecretSchemeGSM)) {
+			resolved, gsmErr := store.Get(ctx, trimmed)
+			if gsmErr != nil {
+				return "", fmt.Errorf("resolve secret %s from gsm reference: %w", envKey, gsmErr)
+			}
+			return strings.TrimSpace(resolved), nil
+		}
+		return trimmed, nil
+	}
+
+	if !allowGSMFallback || len(secretIDs) == 0 {
+		return "", nil
+	}
+
+	secretID, ok := lookupMappedSecretID(secretIDs, aliases)
+	if !ok {
+		return "", nil
+	}
+
+	ref := secretID
+	if !hasSchemePrefix(ref, string(ports.SecretSchemeGSM)) {
+		ref = string(ports.SecretSchemeGSM) + ":" + ref
+	}
+	resolved, gsmErr := store.Get(ctx, ref)
+	if gsmErr != nil {
+		return "", fmt.Errorf("resolve secret %s from Secret Manager: %w", envKey, gsmErr)
+	}
+	return strings.TrimSpace(resolved), nil
+}
+
+func hasSchemePrefix(val, scheme string) bool {
+	prefix := scheme + ":"
+	return len(val) > len(prefix) && strings.EqualFold(val[:len(prefix)], prefix)
+}
+
+func lookupMappedSecretID(secretIDs map[string]string, candidates []string) (string, bool) {
+	// Exact key match first so canonical manifest keys (DATABASE_URL, REDIS_URL) win deterministically.
+	for _, key := range candidates {
+		if id, ok := secretIDs[key]; ok && strings.TrimSpace(id) != "" {
+			return strings.TrimSpace(id), true
+		}
+	}
+	// Case-insensitive fallback across map keys.
+	for _, key := range candidates {
+		for k, v := range secretIDs {
+			if strings.EqualFold(strings.TrimSpace(k), key) && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v), true
+			}
+		}
+	}
+	return "", false
 }
 
 func loadDotenvValues(explicitPath, envName string) (map[string]string, error) {
@@ -311,7 +452,8 @@ func buildSecretsStore(
 	secretIDs map[string]string,
 	lookupEnv func(string) (string, bool),
 	fileVals map[string]string,
-) (ports.Secrets, error) {
+	gsmBackend secretsgsm.Backend,
+) (ports.Secrets, bool, error) {
 	envStore := secretsenv.New(
 		secretsenv.WithLookupFunc(lookupEnv),
 		secretsenv.WithDefaults(fileVals),
@@ -319,22 +461,23 @@ func buildSecretsStore(
 	)
 
 	if envName == "local" || gcpProject == "" {
-		return envStore, nil
+		return envStore, false, nil
 	}
 
 	gsmStore, err := secretsgsm.New(secretsgsm.Config{
 		Project:      gcpProject,
+		Backend:      gsmBackend,
 		SecretIDs:    secretIDs,
 		StrictScheme: true,
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	return &routingSecrets{
 		envStore: envStore,
 		gsmStore: gsmStore,
-	}, nil
+	}, true, nil
 }
 
 // routingSecrets routes gsm: references to Google Cloud Secret Manager and
@@ -369,6 +512,14 @@ func (r *routingSecrets) Put(ctx context.Context, ref string, value string) erro
 // pingRedis performs a lightweight RESP PING against a redis:// or rediss://
 // endpoint without logging or returning credentials.
 func pingRedis(ctx context.Context, rawURL string) error {
+	return pingRedisWithTLS(ctx, rawURL, "", "")
+}
+
+// pingRedisWithTLS performs a lightweight RESP PING against a redis:// or
+// rediss:// endpoint, supporting custom private CA certificates (such as GCP
+// Memorystore SERVER_AUTHENTICATION CAs) via env vars or URL query parameters
+// (cacert, sslrootcert, servername) without logging or returning credentials.
+func pingRedisWithTLS(ctx context.Context, rawURL, defaultCAFile, defaultCAPEM string) error {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || u.Host == "" {
 		return errors.New("redis: invalid endpoint configuration")
@@ -384,12 +535,13 @@ func pingRedis(ctx context.Context, rawURL string) error {
 	dialer := &net.Dialer{Timeout: 2 * time.Second}
 	var conn net.Conn
 	if strings.EqualFold(u.Scheme, "rediss") {
+		tlsCfg, tlsErr := buildRedisTLSConfig(host, u.Query(), defaultCAFile, defaultCAPEM)
+		if tlsErr != nil {
+			return tlsErr
+		}
 		tlsDialer := &tls.Dialer{
 			NetDialer: dialer,
-			Config: &tls.Config{
-				ServerName: host,
-				MinVersion: tls.VersionTLS12,
-			},
+			Config:    tlsCfg,
 		}
 		conn, err = tlsDialer.DialContext(ctx, "tcp", addr)
 	} else {
@@ -434,6 +586,56 @@ func pingRedis(ctx context.Context, rawURL string) error {
 		return errors.New("redis: unexpected ping response")
 	}
 	return nil
+}
+
+func buildRedisTLSConfig(host string, q url.Values, defaultCAFile, defaultCAPEM string) (*tls.Config, error) {
+	serverName := strings.TrimSpace(q.Get("servername"))
+	if serverName == "" {
+		serverName = host
+	}
+
+	caFile := strings.TrimSpace(q.Get("cacert"))
+	if caFile == "" {
+		caFile = strings.TrimSpace(q.Get("sslrootcert"))
+	}
+	if caFile == "" {
+		caFile = strings.TrimSpace(defaultCAFile)
+	}
+	caPEM := strings.TrimSpace(defaultCAPEM)
+
+	tlsCfg := &tls.Config{
+		ServerName: serverName,
+		MinVersion: tls.VersionTLS12,
+	}
+
+	if caFile == "" && caPEM == "" {
+		return tlsCfg, nil
+	}
+
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
+
+	if caFile != "" {
+		pemBytes, readErr := os.ReadFile(caFile)
+		if readErr != nil {
+			return nil, errors.New("redis: failed to read TLS CA file")
+		}
+		if !pool.AppendCertsFromPEM(pemBytes) {
+			return nil, errors.New("redis: invalid TLS CA certificate file")
+		}
+	}
+
+	if caPEM != "" {
+		normalized := strings.ReplaceAll(caPEM, `\n`, "\n")
+		if !pool.AppendCertsFromPEM([]byte(normalized)) {
+			return nil, errors.New("redis: invalid TLS CA certificate PEM")
+		}
+	}
+
+	tlsCfg.RootCAs = pool
+	return tlsCfg, nil
 }
 
 func writeRESPCommand(rw *bufio.ReadWriter, args ...string) error {

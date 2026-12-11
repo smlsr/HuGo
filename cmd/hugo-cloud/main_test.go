@@ -464,6 +464,89 @@ func TestAC4_VerifyContractIngressAndReadyScript(t *testing.T) {
 			t.Errorf("10-cloud.sh did not emit expected check %q\nfull output:\n%s", id, string(out))
 		}
 	}
+
+	t.Run("cloud_env_resolves_api_from_tf_outputs_and_never_uses_web_base_url", func(t *testing.T) {
+		tfFile := filepath.Join(t.TempDir(), "tf-outputs.json")
+		tfJSON := `{"edge_hosts":{"value":{"app":"https://app.dev.example.invalid","api":"` + ingress.URL + `"}}}`
+		if err := os.WriteFile(tfFile, []byte(tfJSON), 0o600); err != nil {
+			t.Fatalf("write tf outputs: %v", err)
+		}
+		cloudCmd := exec.Command("bash", scriptPath)
+		cloudCmd.Env = append(os.Environ(),
+			"ENV=dev",
+			"HUGO_BASE_URL=https://app.dev.example.invalid",
+			"HUGO_API_URL=",
+			"HUGO_API_BASE_URL=",
+			"EDGE_API_URL=",
+			"EDGE_TF_OUTPUTS_JSON="+tfFile,
+			"CLOUD_API_URL="+api.baseURL,
+			"CLOUD_HUB_URL="+hub.baseURL,
+			"CLOUD_SCHEDULER_URL="+scheduler.baseURL,
+			"CLOUD_WORKER_URL="+worker.baseURL,
+			"EXPECTED_VERSION="+buildinfo.FullVersion(),
+		)
+		cloudOut, err := cloudCmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("10-cloud.sh ENV=dev with TF outputs failed: %v\noutput:\n%s", err, string(cloudOut))
+		}
+		if strings.Contains(string(cloudOut), "app.dev.example.invalid") || strings.Contains(string(cloudOut), "hugo.localtest.me") {
+			t.Errorf("10-cloud.sh ENV=dev must not probe web HUGO_BASE_URL or hugo.localtest.me:\n%s", string(cloudOut))
+		}
+	})
+
+	t.Run("cloud_env_resolves_api_from_env_yaml", func(t *testing.T) {
+		yamlFile := filepath.Join(t.TempDir(), "dev.yaml")
+		yamlBody := "edge:\n  domain: dev.example.invalid\n  hosts:\n    api: \"" + ingress.URL + "\"\n"
+		if err := os.WriteFile(yamlFile, []byte(yamlBody), 0o600); err != nil {
+			t.Fatalf("write env yaml: %v", err)
+		}
+		cloudCmd := exec.Command("bash", scriptPath)
+		cloudCmd.Env = append(os.Environ(),
+			"ENV=dev",
+			"HUGO_BASE_URL=https://app.dev.example.invalid",
+			"HUGO_API_URL=",
+			"HUGO_API_BASE_URL=",
+			"EDGE_API_URL=",
+			"EDGE_TF_OUTPUTS_JSON=",
+			"TF_ENVS_DIR="+t.TempDir(),
+			"CLOUD_ENV_CONFIG="+yamlFile,
+			"CLOUD_API_URL="+api.baseURL,
+			"CLOUD_HUB_URL="+hub.baseURL,
+			"CLOUD_SCHEDULER_URL="+scheduler.baseURL,
+			"CLOUD_WORKER_URL="+worker.baseURL,
+			"EXPECTED_VERSION="+buildinfo.FullVersion(),
+		)
+		cloudOut, err := cloudCmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("10-cloud.sh ENV=dev with env yaml failed: %v\noutput:\n%s", err, string(cloudOut))
+		}
+	})
+
+	t.Run("cloud_env_without_api_url_fails_closed_without_falling_back_to_web_or_local", func(t *testing.T) {
+		cloudCmd := exec.Command("bash", scriptPath)
+		cloudCmd.Env = append(os.Environ(),
+			"ENV=dev",
+			"HUGO_BASE_URL=https://app.dev.example.invalid",
+			"HUGO_API_URL=",
+			"HUGO_API_BASE_URL=",
+			"EDGE_API_URL=",
+			"EDGE_TF_OUTPUTS_JSON=",
+			"TF_ENVS_DIR="+t.TempDir(),
+			"CLOUD_ENV_CONFIG="+filepath.Join(t.TempDir(), "missing.yaml"),
+			"CLOUD_API_URL="+api.baseURL,
+			"CLOUD_HUB_URL="+hub.baseURL,
+			"CLOUD_SCHEDULER_URL="+scheduler.baseURL,
+			"CLOUD_WORKER_URL="+worker.baseURL,
+			"EXPECTED_VERSION="+buildinfo.FullVersion(),
+		)
+		cloudOut, err := cloudCmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("expected 10-cloud.sh ENV=dev with unconfigured API URL to exit non-zero:\n%s", string(cloudOut))
+		}
+		if !strings.Contains(string(cloudOut), `"id":"api-planned","ok":false,"status":"unconfigured"`) {
+			t.Errorf("expected unconfigured api-planned check, got:\n%s", string(cloudOut))
+		}
+	})
 }
 
 // TestAC5_G024ZeroEchoWireAndNFRCompliance covers INF-CLOUD-SKELETON AC-5, G-024,

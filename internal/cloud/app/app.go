@@ -83,12 +83,9 @@ func (r *Repos) Lookup(name string) (any, bool) {
 	return v, ok
 }
 
-// unimplementedStrictServer satisfies gen.StrictServerInterface so the
-// generated strict handler is always wired behind PlannedMiddleware even
-// before individual feature tickets implement operations.
-type unimplementedStrictServer struct {
-	gen.StrictServerInterface
-}
+// ErrMigrationsPending is returned by Postgres readiness checks when embedded
+// migrations have not all been applied to the target database yet.
+var ErrMigrationsPending = errors.New("database migrations are pending")
 
 // App holds the wired ports, observability providers, Chi HTTP router,
 // generated strict handler, and role lifecycle hooks for hugo-cloud.
@@ -111,7 +108,10 @@ type App struct {
 	Enforcer  Enforcer
 	Repos     *Repos
 
-	// OpenAPI strict handler & middleware extension points for wire.go registrations.
+	// OpenAPI server / strict handler & middleware extension points for wire.go registrations.
+	// When both Server and StrictServer are nil, the router mounts concrete gen.Unimplemented{}
+	// behind PlannedMiddleware so unintercepted routes return 501 without nil-interface panics.
+	Server            gen.ServerInterface
 	StrictServer      gen.StrictServerInterface
 	StrictMiddlewares []gen.StrictMiddlewareFunc
 	APIMiddlewares    []gen.MiddlewareFunc
@@ -281,11 +281,6 @@ func New(ctx context.Context, cfg Config, opts ...Option) (*App, error) {
 		clk = ports.RealClock{}
 	}
 
-	strictSrv := o.strictServer
-	if strictSrv == nil {
-		strictSrv = &unimplementedStrictServer{}
-	}
-
 	a := &App{
 		Config:            cfg,
 		Telemetry:         providers,
@@ -293,7 +288,7 @@ func New(ctx context.Context, cfg Config, opts ...Option) (*App, error) {
 		Secrets:           secretsStore,
 		Clock:             clk,
 		Repos:             NewRepos(),
-		StrictServer:      strictSrv,
+		StrictServer:      o.strictServer,
 		StrictMiddlewares: o.strictMW,
 		PlannedSpec:       o.plannedSpec,
 		readinessChecks:   make(map[string]ReadinessCheck),
@@ -399,18 +394,33 @@ func (a *App) initDependencies(ctx context.Context) error {
 		}
 		a.AddCloser(func(context.Context) error { return runner.Close() })
 		a.AddReadinessCheck("postgres", func(checkCtx context.Context) error {
-			_, _, err := runner.Check(checkCtx)
-			return err
+			return checkMigrationsReady(checkCtx, runner)
 		})
 	}
 
 	if strings.TrimSpace(a.Config.RedisURL) != "" {
 		redisURL := a.Config.RedisURL
+		redisCAFile := a.Config.RedisTLSCAFile
+		redisCAPEM := a.Config.RedisTLSCAPEM
 		a.AddReadinessCheck("redis", func(checkCtx context.Context) error {
-			return pingRedis(checkCtx, redisURL)
+			return pingRedisWithTLS(checkCtx, redisURL, redisCAFile, redisCAPEM)
 		})
 	}
 
+	return nil
+}
+
+func checkMigrationsReady(ctx context.Context, runner *migrate.Runner) error {
+	if _, _, err := runner.Check(ctx); err != nil {
+		return err
+	}
+	status, err := runner.Status(ctx)
+	if err != nil {
+		return err
+	}
+	if status.PendingCount > 0 {
+		return fmt.Errorf("%w (%d pending)", ErrMigrationsPending, status.PendingCount)
+	}
 	return nil
 }
 
@@ -478,10 +488,15 @@ func (a *App) buildRouter() chi.Router {
 		if a.PlannedSpec != nil {
 			plannedOpts = append(plannedOpts, gen.WithPlannedSpec(a.PlannedSpec))
 		}
-		if a.StrictServer != nil {
+		var si gen.ServerInterface
+		if a.Server != nil {
+			si = a.Server
+		} else if a.StrictServer != nil {
 			plannedOpts = append(plannedOpts, gen.WithPlannedStrictServer(a.StrictServer, a.StrictMiddlewares...))
+		} else {
+			si = gen.Unimplemented{}
 		}
-		gen.MountPlanned(r, nil, plannedOpts...)
+		gen.MountPlanned(r, si, plannedOpts...)
 
 	case RoleHub:
 		if a.HubHandler != nil {

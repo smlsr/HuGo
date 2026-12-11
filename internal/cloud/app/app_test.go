@@ -4,12 +4,21 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +31,7 @@ import (
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/internal/httpx"
+	"github.com/hugo-ai/hugo/internal/store/migrate"
 	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
@@ -553,5 +563,379 @@ func TestRoleRunnersAndGracefulShutdown(t *testing.T) {
 	logs := logBuf.String()
 	if !strings.Contains(logs, `"msg":"inf.inf_cloud_skeleton"`) || !strings.Contains(logs, `"outcome":"listening"`) || !strings.Contains(logs, `"outcome":"shutdown"`) {
 		t.Errorf("expected structured inf.inf_cloud_skeleton listening+shutdown logs, got:\n%s", logs)
+	}
+}
+
+type fakeGSMBackend struct {
+	secrets map[string]string
+	denied  map[string]error
+	calls   []string
+}
+
+func (f *fakeGSMBackend) AccessLatest(_ context.Context, _, secretID string) (string, error) {
+	f.calls = append(f.calls, secretID)
+	if err, ok := f.denied[secretID]; ok {
+		return "", err
+	}
+	if v, ok := f.secrets[secretID]; ok {
+		return v, nil
+	}
+	return "", ports.ErrNotFound
+}
+
+func (f *fakeGSMBackend) AddVersion(_ context.Context, _, secretID, payload string) error {
+	if f.secrets == nil {
+		f.secrets = make(map[string]string)
+	}
+	f.secrets[secretID] = payload
+	return nil
+}
+
+func TestLoadConfigGSMResolution(t *testing.T) {
+	t.Run("gke_secret_ids_json_populates_database_and_redis_urls", func(t *testing.T) {
+		backend := &fakeGSMBackend{
+			secrets: map[string]string{
+				"hugo-database-url": "postgres://hugo:gsm-db-pass@10.20.0.2:5432/hugo?sslmode=require",
+				"hugo-redis-url":    "rediss://:gsm-redis-pass@10.20.0.3:6378/0",
+			},
+		}
+		cfg, _, err := LoadConfigWithOptions(
+			context.Background(),
+			ConfigFlags{Role: "api"},
+			mapLookup(map[string]string{
+				"HUGO_ENV":             "dev",
+				"GOOGLE_CLOUD_PROJECT": "demo-project",
+				"HUGO_SECRET_IDS_JSON": `{"DATABASE_URL":"hugo-database-url","REDIS_URL":"hugo-redis-url"}`,
+				"REDIS_HOST":           "10.0.0.99",
+				"REDIS_PORT":           "6379",
+			}),
+			WithGSMBackend(backend),
+		)
+		if err != nil {
+			t.Fatalf("LoadConfigWithOptions: %v", err)
+		}
+		if cfg.DatabaseURL != "postgres://hugo:gsm-db-pass@10.20.0.2:5432/hugo?sslmode=require" {
+			t.Errorf("DatabaseURL = %q, want GSM value", cfg.DatabaseURL)
+		}
+		if cfg.RedisURL != "rediss://:gsm-redis-pass@10.20.0.3:6378/0" {
+			t.Errorf("RedisURL = %q, want GSM value (must beat plaintext REDIS_HOST)", cfg.RedisURL)
+		}
+	})
+
+	t.Run("gke_manifest_alias_keys_resolved", func(t *testing.T) {
+		backend := &fakeGSMBackend{
+			secrets: map[string]string{
+				"hugo-postgres-url": "postgres://hugo:alias-db@10.20.0.4:5432/hugo",
+				"hugo-redis-url":    "rediss://:alias-redis@10.20.0.5:6378/0",
+			},
+		}
+		cfg, _, err := LoadConfigWithOptions(
+			context.Background(),
+			ConfigFlags{Role: "worker"},
+			mapLookup(map[string]string{
+				"HUGO_ENV":             "staging",
+				"GOOGLE_CLOUD_PROJECT": "demo-project",
+				"HUGO_SECRET_IDS_JSON": `{"postgres_url":"hugo-postgres-url","redis_url":"hugo-redis-url"}`,
+			}),
+			WithGSMBackend(backend),
+		)
+		if err != nil {
+			t.Fatalf("LoadConfigWithOptions: %v", err)
+		}
+		if cfg.DatabaseURL != "postgres://hugo:alias-db@10.20.0.4:5432/hugo" {
+			t.Errorf("DatabaseURL = %q, want alias GSM value", cfg.DatabaseURL)
+		}
+		if cfg.RedisURL != "rediss://:alias-redis@10.20.0.5:6378/0" {
+			t.Errorf("RedisURL = %q, want alias GSM value", cfg.RedisURL)
+		}
+	})
+
+	t.Run("hub_role_skips_database_url_gsm_lookup", func(t *testing.T) {
+		backend := &fakeGSMBackend{
+			secrets: map[string]string{
+				"hugo-redis-url": "rediss://:hub-redis@10.20.0.6:6378/0",
+			},
+			denied: map[string]error{
+				"hugo-database-url": errors.New("403 permission denied"),
+			},
+		}
+		cfg, _, err := LoadConfigWithOptions(
+			context.Background(),
+			ConfigFlags{Role: "hub"},
+			mapLookup(map[string]string{
+				"HUGO_ENV":             "dev",
+				"GOOGLE_CLOUD_PROJECT": "demo-project",
+				"HUGO_SECRET_IDS_JSON": `{"DATABASE_URL":"hugo-database-url","REDIS_URL":"hugo-redis-url"}`,
+			}),
+			WithGSMBackend(backend),
+		)
+		if err != nil {
+			t.Fatalf("LoadConfigWithOptions(hub): %v", err)
+		}
+		if cfg.DatabaseURL != "" {
+			t.Errorf("hub DatabaseURL = %q, want empty", cfg.DatabaseURL)
+		}
+		if cfg.RedisURL != "rediss://:hub-redis@10.20.0.6:6378/0" {
+			t.Errorf("hub RedisURL = %q, want GSM value", cfg.RedisURL)
+		}
+	})
+
+	t.Run("explicit_gsm_ref_in_env_resolved", func(t *testing.T) {
+		backend := &fakeGSMBackend{
+			secrets: map[string]string{
+				"custom-db-secret":    "postgres://hugo:ref-db@10.20.0.7:5432/hugo",
+				"custom-redis-secret": "rediss://:ref-redis@10.20.0.8:6378/0",
+			},
+		}
+		cfg, _, err := LoadConfigWithOptions(
+			context.Background(),
+			ConfigFlags{Role: "scheduler"},
+			mapLookup(map[string]string{
+				"HUGO_ENV":             "prod",
+				"GOOGLE_CLOUD_PROJECT": "demo-project",
+				"DATABASE_URL":         "gsm:custom-db-secret",
+				"REDIS_URL":            "gsm:custom-redis-secret",
+			}),
+			WithGSMBackend(backend),
+		)
+		if err != nil {
+			t.Fatalf("LoadConfigWithOptions(gsm refs): %v", err)
+		}
+		if cfg.DatabaseURL != "postgres://hugo:ref-db@10.20.0.7:5432/hugo" {
+			t.Errorf("DatabaseURL = %q, want resolved gsm ref", cfg.DatabaseURL)
+		}
+		if cfg.RedisURL != "rediss://:ref-redis@10.20.0.8:6378/0" {
+			t.Errorf("RedisURL = %q, want resolved gsm ref", cfg.RedisURL)
+		}
+	})
+
+	t.Run("gsm_fetch_error_fails_loudly", func(t *testing.T) {
+		backend := &fakeGSMBackend{secrets: map[string]string{}}
+		_, _, err := LoadConfigWithOptions(
+			context.Background(),
+			ConfigFlags{Role: "api"},
+			mapLookup(map[string]string{
+				"HUGO_ENV":             "dev",
+				"GOOGLE_CLOUD_PROJECT": "demo-project",
+				"HUGO_SECRET_IDS_JSON": `{"REDIS_URL":"hugo-redis-url"}`,
+				"REDIS_HOST":           "10.0.0.99",
+			}),
+			WithGSMBackend(backend),
+		)
+		if err == nil {
+			t.Fatalf("expected error when mapped GSM secret is missing")
+		}
+	})
+}
+
+func TestReadyzPendingMigrations(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "readyz-migrations.db")
+	runner, err := migrate.OpenBot(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("migrate.OpenBot: %v", err)
+	}
+	t.Cleanup(func() { _ = runner.Close() })
+
+	application, err := New(
+		ctx,
+		Config{Role: RoleAPI, Env: "test"},
+		WithTelemetry(testTelemetry(t, "hugo-cloud-api", nil)),
+		WithRegistrations(func(a *App) {
+			a.AddReadinessCheck("postgres", func(checkCtx context.Context) error {
+				return checkMigrationsReady(checkCtx, runner)
+			})
+		}),
+	)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+
+	// Before migrations run: /readyz must fail with 503.
+	recPending := httptest.NewRecorder()
+	application.Router.ServeHTTP(recPending, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if recPending.Code != http.StatusServiceUnavailable {
+		t.Fatalf("GET /readyz with pending migrations = %d, want 503 (body=%s)", recPending.Code, recPending.Body.String())
+	}
+	var pendingPayload map[string]any
+	if err := json.Unmarshal(recPending.Body.Bytes(), &pendingPayload); err != nil {
+		t.Fatalf("unmarshal pending readyz: %v", err)
+	}
+	if pendingPayload["status"] != "not_ready" {
+		t.Errorf("readyz status with pending migrations = %v, want not_ready", pendingPayload["status"])
+	}
+
+	// Apply migrations: /readyz must flip to 200 OK.
+	if _, err := runner.Up(ctx); err != nil {
+		t.Fatalf("runner.Up: %v", err)
+	}
+	recApplied := httptest.NewRecorder()
+	application.Router.ServeHTTP(recApplied, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if recApplied.Code != http.StatusOK {
+		t.Fatalf("GET /readyz after migrations applied = %d, want 200 (body=%s)", recApplied.Code, recApplied.Body.String())
+	}
+}
+
+func TestUninterceptedRouteUsesConcreteUnimplementedNoPanic(t *testing.T) {
+	spec, err := gen.GetSpec()
+	if err != nil {
+		t.Fatalf("gen.GetSpec: %v", err)
+	}
+	// Deep-copy via JSON round-trip so mutating x-status never touches the cached spec.
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatalf("marshal spec: %v", err)
+	}
+	specCopy := *spec
+	if err := json.Unmarshal(raw, &specCopy); err != nil {
+		t.Fatalf("unmarshal spec copy: %v", err)
+	}
+	botsItem := specCopy.Paths.Find("/api/v1/bots")
+	if botsItem == nil || botsItem.Get == nil {
+		t.Fatalf("expected GET /api/v1/bots in spec")
+	}
+	if botsItem.Get.Extensions == nil {
+		botsItem.Get.Extensions = map[string]any{}
+	}
+	botsItem.Get.Extensions["x-status"] = "implemented"
+
+	application, err := New(
+		context.Background(),
+		Config{Role: RoleAPI, Env: "test"},
+		WithTelemetry(testTelemetry(t, "hugo-cloud-api", nil)),
+		WithPlannedSpec(&specCopy),
+	)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	application.Router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil))
+	if rec.Code != http.StatusNotImplemented {
+		t.Fatalf("unintercepted route status = %d, want 501 (must not panic to 500; body=%s)", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get(buildinfo.HeaderVersion); got != buildinfo.FullVersion() {
+		t.Errorf("X-Hugo-Version = %q, want %q", got, buildinfo.FullVersion())
+	}
+}
+
+func TestPingRedisTLSWithPrivateCA(t *testing.T) {
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate CA key: %v", err)
+	}
+	now := time.Now()
+	caTemplate := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "hugo-test-memorystore-ca"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTemplate, caTemplate, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatalf("create CA cert: %v", err)
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatalf("parse CA cert: %v", err)
+	}
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
+	caFile := filepath.Join(t.TempDir(), "memorystore-ca.pem")
+	if err := os.WriteFile(caFile, caPEM, 0o600); err != nil {
+		t.Fatalf("write CA file: %v", err)
+	}
+
+	srvKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate server key: %v", err)
+	}
+	srvTemplate := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "redis.internal"},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		DNSNames:     []string{"redis.internal"},
+	}
+	srvDER, err := x509.CreateCertificate(rand.Reader, srvTemplate, caCert, &srvKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatalf("create server cert: %v", err)
+	}
+	srvCert := tls.Certificate{
+		Certificate: [][]byte{srvDER},
+		PrivateKey:  srvKey,
+	}
+
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates: []tls.Certificate{srvCert},
+		MinVersion:   tls.VersionTLS12,
+	})
+	if err != nil {
+		t.Fatalf("tls.Listen: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	go func() {
+		for {
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				r := bufio.NewReader(c)
+				for {
+					cmd, readErr := readRESPArray(r)
+					if readErr != nil || len(cmd) == 0 {
+						return
+					}
+					switch strings.ToUpper(cmd[0]) {
+					case "AUTH":
+						_, _ = c.Write([]byte("+OK\r\n"))
+					case "PING":
+						_, _ = c.Write([]byte("+PONG\r\n"))
+						return
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	baseURL := "rediss://:memstore-auth@" + ln.Addr().String() + "/0"
+
+	// Without custom CA, verification must fail.
+	if err := pingRedisWithTLS(context.Background(), baseURL, "", ""); err == nil {
+		t.Fatalf("expected rediss:// handshake without custom private CA to fail")
+	}
+
+	// Inline PEM (REDIS_CA_CERT) must succeed.
+	if err := pingRedisWithTLS(context.Background(), baseURL, "", string(caPEM)); err != nil {
+		t.Errorf("pingRedisWithTLS(inline PEM) failed: %v", err)
+	}
+
+	// Escaped single-line PEM (REDIS_CA_PEM) must succeed.
+	escapedPEM := strings.ReplaceAll(string(caPEM), "\n", `\n`)
+	if err := pingRedisWithTLS(context.Background(), baseURL, "", escapedPEM); err != nil {
+		t.Errorf("pingRedisWithTLS(escaped PEM) failed: %v", err)
+	}
+
+	// CA file path (REDIS_TLS_CA_FILE) must succeed.
+	if err := pingRedisWithTLS(context.Background(), baseURL, caFile, ""); err != nil {
+		t.Errorf("pingRedisWithTLS(CA file) failed: %v", err)
+	}
+
+	// URL ?cacert= query param must succeed.
+	if err := pingRedisWithTLS(context.Background(), baseURL+"?cacert="+url.QueryEscape(caFile), "", ""); err != nil {
+		t.Errorf("pingRedisWithTLS(?cacert) failed: %v", err)
+	}
+
+	// URL ?sslrootcert=&servername= query params must succeed.
+	if err := pingRedisWithTLS(context.Background(), baseURL+"?sslrootcert="+url.QueryEscape(caFile)+"&servername=redis.internal", "", ""); err != nil {
+		t.Errorf("pingRedisWithTLS(?sslrootcert&servername) failed: %v", err)
 	}
 }

@@ -2,20 +2,196 @@
 # Reachability checks for hugo-cloud (INF-CLOUD-SKELETON, docs/spec/INFRA.md):
 #   - /healthz and /readyz on every role (api, hub, scheduler, worker)
 #   - migrations status (0 pending) on local Compose
-#   - GET /api/v1/bots planned 501 (or 401 once AUTH/API-BOTS land) through ingress
-#   - GET /api/v1/tunnel planned 501 (or 101/401/426 once TUN-HUB lands) through ingress
+#   - GET /api/v1/bots planned 501 (or 401 once AUTH/API-BOTS land) through API ingress
+#   - GET /api/v1/tunnel planned 501 (or 101/401/426 once TUN-HUB lands) through API ingress
 # Emits one JSON check object per line conforming to ready.json's checks[] entry schema:
 #   { "id", "ok", "status", "detail", "fix" }
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-BASE_URL="${HUGO_BASE_URL:-https://hugo.localtest.me}"
-BASE_URL="${BASE_URL%/}"
-API_BASE_URL="${HUGO_API_URL:-${BASE_URL}}"
-API_BASE_URL="${API_BASE_URL%/}"
 TARGET_ENV="$(printf '%s' "${ENV:-${HUGO_ENV:-local}}" | tr '[:upper:]' '[:lower:]')"
 PROJECT="${COMPOSE_PROJECT_NAME:-hugo}"
 KUBE_NS="${KUBE_NAMESPACE:-hugo}"
+
+TF_ENVS_DIR="${TF_ENVS_DIR:-${REPO_ROOT}/deploy/terraform/envs}"
+TF_ENV_DIR="${TF_ENVS_DIR}/${TARGET_ENV}"
+TF_BIN="${TERRAFORM_BIN:-${TF_BIN:-terraform}}"
+TF_OUTPUTS_FILE="${EDGE_TF_OUTPUTS_JSON:-}"
+ENV_CONFIG_FILE="${CLOUD_ENV_CONFIG:-${REPO_ROOT}/config/env/${TARGET_ENV}.yaml}"
+
+normalize_https_url() {
+  local raw="$1"
+  raw="$(printf '%s' "$raw" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  if [ -z "$raw" ]; then
+    printf ''
+    return 0
+  fi
+  case "$raw" in
+    http://*|https://*) printf '%s' "${raw%/}" ;;
+    *) printf 'https://%s' "${raw%/}" ;;
+  esac
+}
+
+discover_cloud_api_from_tf() {
+  local raw_json=""
+  if [ -n "$TF_OUTPUTS_FILE" ] && [ -r "$TF_OUTPUTS_FILE" ]; then
+    raw_json="$(cat "$TF_OUTPUTS_FILE")"
+  elif [ -d "$TF_ENV_DIR" ] && command -v "$TF_BIN" >/dev/null 2>&1; then
+    local impersonate_sa="${GOOGLE_IMPERSONATE_SERVICE_ACCOUNT:-${CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT:-${IMPERSONATE_SA:-}}}"
+    local backend_hcl="${TF_ENV_DIR}/backend.hcl"
+    if [ -z "$impersonate_sa" ] && [ -r "$backend_hcl" ]; then
+      while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%$'\r'}"
+        if [[ "$line" =~ ^[[:space:]]*impersonate_service_account[[:space:]]*=[[:space:]]*\"([^\"]+)\"[[:space:]]*$ ]]; then
+          impersonate_sa="${BASH_REMATCH[1]}"
+          break
+        fi
+      done < "$backend_hcl"
+    fi
+
+    local tf_out=""
+    set +e
+    if [ -n "$impersonate_sa" ]; then
+      tf_out="$(GOOGLE_IMPERSONATE_SERVICE_ACCOUNT="$impersonate_sa" "$TF_BIN" -chdir="$TF_ENV_DIR" output -json 2>/dev/null)"
+    else
+      tf_out="$("$TF_BIN" -chdir="$TF_ENV_DIR" output -json 2>/dev/null)"
+    fi
+    local rc=$?
+    set -e
+    if [ "$rc" -eq 0 ] && [ -n "$tf_out" ]; then
+      raw_json="$tf_out"
+    fi
+  fi
+
+  [ -n "$raw_json" ] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+
+  python3 - "$raw_json" <<'PY' 2>/dev/null || true
+import json, sys
+
+try:
+    data = json.loads(sys.argv[1])
+except Exception:
+    sys.exit(0)
+if not isinstance(data, dict):
+    sys.exit(0)
+
+def get_val(key):
+    entry = data.get(key)
+    if isinstance(entry, dict) and "value" in entry:
+        return entry["value"]
+    return entry
+
+hosts = get_val("edge_hosts") or get_val("hosts") or {}
+api_host = ""
+if isinstance(hosts, dict):
+    api_host = hosts.get("api") or ""
+if not api_host:
+    api_host = get_val("api_host") or ""
+if not api_host:
+    domain = get_val("edge_domain") or get_val("domain") or ""
+    if isinstance(domain, str) and domain.strip():
+        api_host = "api." + domain.strip()
+if isinstance(api_host, str) and api_host.strip():
+    print(api_host.strip())
+PY
+}
+
+discover_cloud_api_from_env_yaml() {
+  [ -r "$ENV_CONFIG_FILE" ] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+
+  python3 - "$ENV_CONFIG_FILE" <<'PY' 2>/dev/null || true
+import re, sys
+
+path = sys.argv[1]
+try:
+    with open(path, "r", encoding="utf-8") as fh:
+        text = fh.read()
+except Exception:
+    sys.exit(0)
+
+def extract_from_dict(doc):
+    if not isinstance(doc, dict):
+        return ""
+    edge = doc.get("edge")
+    if isinstance(edge, dict):
+        hosts = edge.get("hosts")
+        if isinstance(hosts, dict):
+            api = hosts.get("api")
+            if isinstance(api, str) and api.strip():
+                return api.strip()
+        domain = edge.get("domain")
+        if isinstance(domain, str) and domain.strip():
+            return "https://api." + domain.strip()
+    return ""
+
+try:
+    import yaml  # type: ignore
+    res = extract_from_dict(yaml.safe_load(text))
+    if res:
+        print(res)
+        sys.exit(0)
+except Exception:
+    pass
+
+# Zero-dependency fallback parser for edge.hosts.api / edge.domain.
+stack = []
+api_val = ""
+domain_val = ""
+for raw_line in text.splitlines():
+    stripped = raw_line.split("#", 1)[0].rstrip()
+    if not stripped.strip():
+        continue
+    indent = len(raw_line) - len(raw_line.lstrip(" "))
+    m = re.match(r"^\s*([A-Za-z0-9_.-]+)\s*:\s*(.*)$", stripped)
+    if not m:
+        continue
+    key = m.group(1)
+    val = m.group(2).strip().strip('"').strip("'")
+    while stack and stack[-1][0] >= indent:
+        stack.pop()
+    path_keys = [k for _, k in stack] + [key]
+    if val == "":
+        stack.append((indent, key))
+    else:
+        if path_keys == ["edge", "hosts", "api"]:
+            api_val = val
+        elif path_keys == ["edge", "domain"]:
+            domain_val = val
+
+if api_val:
+    print(api_val)
+elif domain_val:
+    print("https://api." + domain_val)
+PY
+}
+
+resolve_api_base_url() {
+  if [ "$TARGET_ENV" = "local" ]; then
+    local base="${HUGO_BASE_URL:-https://hugo.localtest.me}"
+    normalize_https_url "${HUGO_API_URL:-${HUGO_API_BASE_URL:-${base}}}"
+    return 0
+  fi
+
+  # Cloud mode: NEVER fall back to https://hugo.localtest.me or web HUGO_BASE_URL.
+  local candidate=""
+  for val in "${HUGO_API_URL:-}" "${HUGO_API_BASE_URL:-}" "${EDGE_API_URL:-}"; do
+    if [ -n "$val" ]; then
+      candidate="$val"
+      break
+    fi
+  done
+  if [ -z "$candidate" ]; then
+    candidate="$(discover_cloud_api_from_tf)"
+  fi
+  if [ -z "$candidate" ]; then
+    candidate="$(discover_cloud_api_from_env_yaml)"
+  fi
+  normalize_https_url "$candidate"
+}
+
+API_BASE_URL="$(resolve_api_base_url)"
 
 EXPECTED_VERSION="${EXPECTED_VERSION:-}"
 if [ -z "$EXPECTED_VERSION" ] && [ "$TARGET_ENV" = "local" ] && [ -x "$REPO_ROOT/scripts/buildinfo.sh" ]; then
@@ -29,6 +205,7 @@ fi
 
 add_local_resolve() {
   local url="$1"
+  [ -n "$url" ] || return 0
   local scheme rest authority host port
   scheme="${url%%://*}"
   rest="${url#*://}"
@@ -62,25 +239,6 @@ emit_check() {
     "$(json_escape "$fix")"
 }
 
-failures=0
-
-role_url_override() {
-  case "$1" in
-    api) printf '%s' "${CLOUD_API_URL:-}" ;;
-    hub) printf '%s' "${CLOUD_HUB_URL:-}" ;;
-    scheduler) printf '%s' "${CLOUD_SCHEDULER_URL:-}" ;;
-    worker) printf '%s' "${CLOUD_WORKER_URL:-}" ;;
-    *) printf '' ;;
-  esac
-}
-
-find_compose_container() {
-  local service="$1"
-  docker ps -q \
-    --filter "label=com.docker.compose.project=${PROJECT}" \
-    --filter "label=com.docker.compose.service=${service}" 2>/dev/null | head -n 1
-}
-
 header_value() {
   local file="$1" name="$2"
   awk -v want="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')" '
@@ -99,6 +257,25 @@ header_value() {
       }
     }
   ' "$file"
+}
+
+failures=0
+
+role_url_override() {
+  case "$1" in
+    api) printf '%s' "${CLOUD_API_URL:-}" ;;
+    hub) printf '%s' "${CLOUD_HUB_URL:-}" ;;
+    scheduler) printf '%s' "${CLOUD_SCHEDULER_URL:-}" ;;
+    worker) printf '%s' "${CLOUD_WORKER_URL:-}" ;;
+    *) printf '' ;;
+  esac
+}
+
+find_compose_container() {
+  local service="$1"
+  docker ps -q \
+    --filter "label=com.docker.compose.project=${PROJECT}" \
+    --filter "label=com.docker.compose.service=${service}" 2>/dev/null | head -n 1
 }
 
 probe_role_via_http() {
@@ -221,6 +398,12 @@ check_migrations_local() {
 }
 
 check_api_planned() {
+  if [ -z "$API_BASE_URL" ]; then
+    failures=$((failures + 1))
+    emit_check "api-planned" "false" "unconfigured" "unable to resolve cloud API ingress URL for ENV=${TARGET_ENV} (never falls back to web HUGO_BASE_URL or hugo.localtest.me)" "Set HUGO_API_URL, HUGO_API_BASE_URL, or EDGE_API_URL, apply Terraform edge outputs, or configure edge.hosts.api / edge.domain in config/env/${TARGET_ENV}.yaml"
+    return 0
+  fi
+
   local hdr body code ver ct
   hdr="$(mktemp)"
   body="$(mktemp)"
@@ -234,17 +417,23 @@ check_api_planned() {
     && printf '%s' "$ct" | grep -qi 'application/problem+json' \
     && grep -q '"code":"not_implemented"' "$body" \
     && grep -q '"x-ticket":"API-BOTS"' "$body"; then
-    emit_check "api-planned" "true" "$code" "GET /api/v1/bots returned 501 application/problem+json (not_implemented, x-ticket=API-BOTS, X-Hugo-Version=${ver})" ""
+    emit_check "api-planned" "true" "$code" "GET ${API_BASE_URL}/api/v1/bots returned 501 application/problem+json (not_implemented, x-ticket=API-BOTS, X-Hugo-Version=${ver})" ""
   elif [ "$code" = "401" ] && [ -n "$ver" ]; then
-    emit_check "api-planned" "true" "$code" "GET /api/v1/bots returned 401 auth challenge (X-Hugo-Version=${ver})" ""
+    emit_check "api-planned" "true" "$code" "GET ${API_BASE_URL}/api/v1/bots returned 401 auth challenge (X-Hugo-Version=${ver})" ""
   else
     failures=$((failures + 1))
-    emit_check "api-planned" "false" "$code" "GET ${API_BASE_URL}/api/v1/bots expected 501 application/problem+json (not_implemented, API-BOTS) or 401 with X-Hugo-Version (got HTTP ${code}, ct='${ct}', ver='${ver}')" "Run 'make up' and inspect 'make logs S=hugo-cloud-api' and 'make logs S=caddy'"
+    emit_check "api-planned" "false" "$code" "GET ${API_BASE_URL}/api/v1/bots expected 501 application/problem+json (not_implemented, API-BOTS) or 401 with X-Hugo-Version (got HTTP ${code}, ct='${ct}', ver='${ver}')" "Verify API ingress routing and inspect hugo-cloud-api logs"
   fi
   rm -f "$hdr" "$body"
 }
 
 check_hub_tunnel() {
+  if [ -z "$API_BASE_URL" ]; then
+    failures=$((failures + 1))
+    emit_check "hub-tunnel" "false" "unconfigured" "unable to resolve cloud API ingress URL for ENV=${TARGET_ENV} (never falls back to web HUGO_BASE_URL or hugo.localtest.me)" "Set HUGO_API_URL, HUGO_API_BASE_URL, or EDGE_API_URL, apply Terraform edge outputs, or configure edge.hosts.api / edge.domain in config/env/${TARGET_ENV}.yaml"
+    return 0
+  fi
+
   local hdr body code ver ct
   hdr="$(mktemp)"
   body="$(mktemp)"
@@ -258,12 +447,12 @@ check_hub_tunnel() {
     && printf '%s' "$ct" | grep -qi 'application/problem+json' \
     && grep -q '"code":"not_implemented"' "$body" \
     && grep -q '"x-ticket":"TUN-HUB"' "$body"; then
-    emit_check "hub-tunnel" "true" "$code" "GET /api/v1/tunnel returned 501 application/problem+json (not_implemented, x-ticket=TUN-HUB, X-Hugo-Version=${ver})" ""
+    emit_check "hub-tunnel" "true" "$code" "GET ${API_BASE_URL}/api/v1/tunnel returned 501 application/problem+json (not_implemented, x-ticket=TUN-HUB, X-Hugo-Version=${ver})" ""
   elif { [ "$code" = "401" ] || [ "$code" = "426" ] || [ "$code" = "101" ]; } && [ -n "$ver" ]; then
-    emit_check "hub-tunnel" "true" "$code" "GET /api/v1/tunnel reachable on hugo-cloud-hub (HTTP ${code}, X-Hugo-Version=${ver})" ""
+    emit_check "hub-tunnel" "true" "$code" "GET ${API_BASE_URL}/api/v1/tunnel reachable on hugo-cloud-hub (HTTP ${code}, X-Hugo-Version=${ver})" ""
   else
     failures=$((failures + 1))
-    emit_check "hub-tunnel" "false" "$code" "GET ${API_BASE_URL}/api/v1/tunnel expected 501 application/problem+json (not_implemented, TUN-HUB) or 101/401/426 with X-Hugo-Version (got HTTP ${code}, ct='${ct}', ver='${ver}')" "Run 'make up' and inspect 'make logs S=hugo-cloud-hub' and 'make logs S=caddy'"
+    emit_check "hub-tunnel" "false" "$code" "GET ${API_BASE_URL}/api/v1/tunnel expected 501 application/problem+json (not_implemented, TUN-HUB) or 101/401/426 with X-Hugo-Version (got HTTP ${code}, ct='${ct}', ver='${ver}')" "Verify hub tunnel ingress routing and inspect hugo-cloud-hub logs"
   fi
   rm -f "$hdr" "$body"
 }
