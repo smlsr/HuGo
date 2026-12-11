@@ -409,7 +409,7 @@ func resolveDatabaseURL(
 	}
 	secretIDs := parseSecretIDs(get("HUGO_SECRET_IDS_JSON"))
 
-	if !explicitGSMRef && (isLocal || len(secretIDs) == 0) {
+	if !explicitGSMRef && lo.secretsStore == nil && (isLocal || len(secretIDs) == 0) {
 		return "", nil
 	}
 
@@ -931,8 +931,10 @@ func newEnvSecretsStore(lookupEnv func(string) (string, bool), fileVals map[stri
 // injectedSecrets pairs a WithLoadSecretsStore store with the env/dotenv
 // store. gsm: references go to the injected store. env: references are read
 // from lookupEnv and fileVals first, and reach the injected store only when
-// neither holds the key, so a non-strict Secret Manager store is not called
-// for keys already set locally. Writes route by scheme like routingSecrets.
+// neither holds the key and the injected store is not a Secret Manager store:
+// a non-strict secretsgsm.Store would otherwise query "env--<KEY>" secrets for
+// every unset optional key and fail startup on IAM or transport errors.
+// Writes route by scheme like routingSecrets.
 type injectedSecrets struct {
 	injected ports.Secrets
 	envStore ports.Secrets
@@ -952,6 +954,9 @@ func (s *injectedSecrets) Get(ctx context.Context, ref string) (string, error) {
 	}
 	if envErr != nil && !errors.Is(envErr, ports.ErrNotFound) {
 		return "", envErr
+	}
+	if _, isGSM := s.injected.(*secretsgsm.Store); isGSM {
+		return "", fmt.Errorf("secret %s: %w", parsed.Scheme, ports.ErrNotFound)
 	}
 	val, err = s.injected.Get(ctx, ref)
 	switch {

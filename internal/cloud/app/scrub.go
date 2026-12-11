@@ -2,7 +2,6 @@ package app
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -31,28 +30,66 @@ var (
 	safeURLPathRe = regexp.MustCompile(`^/[A-Za-z0-9._~/-]*$`)
 )
 
-// ScrubError renders err for stderr without credentials (G-024). A url.Error
-// anywhere in the chain is rebuilt from its operation, its URL reduced to
-// scheme://host (or a fixed marker) and its inner error scrubbed recursively.
-// Values carried by fs.PathError (shown only when a plain path containing '/'
-// or '.'), net.AddrError, net.ParseError and net.DNSError (shown only per
+// ScrubError renders err for stderr without credentials (G-024). The whole
+// error tree is walked, including errors.Join branches. Every url.Error is
+// rebuilt from its operation, its URL reduced to scheme://host (or a fixed
+// marker) and its inner error scrubbed recursively; its raw URL is also
+// replaced wherever an outer wrapper repeats it. Values carried by
+// fs.PathError (shown only when a plain path containing '/' or '.'),
+// net.AddrError, net.ParseError and net.DNSError (shown only per
 // SafeAddrLabel) are rewritten, then ScrubText applies.
 func ScrubError(err error) string {
 	if err == nil {
 		return ""
 	}
 	msg := err.Error()
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		safe := scrubURLError(urlErr)
-		full := urlErr.Error()
-		i := strings.Index(msg, full)
-		if i < 0 {
-			return safe
+	var urlErrs []*url.Error
+	var carriers []error
+	walkErrorTree(err, func(e error) bool {
+		switch v := e.(type) {
+		case *url.Error:
+			urlErrs = append(urlErrs, v)
+		case *fs.PathError, *net.AddrError, *net.ParseError, *net.DNSError:
+			carriers = append(carriers, v)
 		}
-		return ScrubText(scrubCarriedValues(err, msg[:i])) + safe + ScrubText(scrubCarriedValues(err, msg[i+len(full):]))
+		return true
+	})
+
+	var safeParts []string
+	for _, ue := range urlErrs {
+		placeholder := "\x00" + strconv.Itoa(len(safeParts)) + "\x00"
+		safeParts = append(safeParts, scrubURLError(ue))
+		msg = strings.ReplaceAll(msg, ue.Error(), placeholder)
 	}
-	return ScrubText(scrubCarriedValues(err, msg))
+	for _, ue := range urlErrs {
+		if strings.TrimSpace(ue.URL) != "" {
+			msg = replaceRaw(msg, ue.URL, scrubSingleURL(ue.URL))
+		}
+	}
+	for _, c := range carriers {
+		msg = scrubCarriedValue(c, msg)
+	}
+	msg = ScrubText(msg)
+	for i, part := range safeParts {
+		msg = strings.ReplaceAll(msg, "\x00"+strconv.Itoa(i)+"\x00", part)
+	}
+	return msg
+}
+
+// walkErrorTree visits err and, while visit returns true, every error it
+// wraps through Unwrap() error or Unwrap() []error.
+func walkErrorTree(err error, visit func(error) bool) {
+	if err == nil || !visit(err) {
+		return
+	}
+	switch u := err.(type) {
+	case interface{ Unwrap() []error }:
+		for _, child := range u.Unwrap() {
+			walkErrorTree(child, visit)
+		}
+	case interface{ Unwrap() error }:
+		walkErrorTree(u.Unwrap(), visit)
+	}
 }
 
 // ScrubText redacts, in free text: URL userinfo (everything between
@@ -86,22 +123,18 @@ func SafeAddrLabel(addr string) string {
 	return redactedMarker
 }
 
-func scrubCarriedValues(err error, msg string) string {
-	var pathErr *fs.PathError
-	if errors.As(err, &pathErr) && !safePathRe.MatchString(pathErr.Path) {
-		msg = replaceRaw(msg, pathErr.Path, redactedMarker)
-	}
-	var addrErr *net.AddrError
-	if errors.As(err, &addrErr) {
-		msg = replaceRaw(msg, addrErr.Addr, SafeAddrLabel(addrErr.Addr))
-	}
-	var parseErr *net.ParseError
-	if errors.As(err, &parseErr) {
-		msg = replaceRaw(msg, parseErr.Text, SafeAddrLabel(parseErr.Text))
-	}
-	var dnsErr *net.DNSError
-	if errors.As(err, &dnsErr) {
-		msg = replaceRaw(msg, dnsErr.Name, SafeAddrLabel(dnsErr.Name))
+func scrubCarriedValue(err error, msg string) string {
+	switch v := err.(type) {
+	case *fs.PathError:
+		if !safePathRe.MatchString(v.Path) {
+			msg = replaceRaw(msg, v.Path, redactedMarker)
+		}
+	case *net.AddrError:
+		msg = replaceRaw(msg, v.Addr, SafeAddrLabel(v.Addr))
+	case *net.ParseError:
+		msg = replaceRaw(msg, v.Text, SafeAddrLabel(v.Text))
+	case *net.DNSError:
+		msg = replaceRaw(msg, v.Name, SafeAddrLabel(v.Name))
 	}
 	return msg
 }
@@ -118,8 +151,8 @@ func scrubURLError(e *url.Error) string {
 
 // scrubSingleURL reduces a value known to be one URL to scheme://host when
 // the host is a plain host[:port] list. A value without a leading scheme
-// becomes a fixed marker, and one containing whitespace or line breaks keeps
-// only its scheme, since its host cannot be trusted.
+// becomes a fixed marker, and one containing whitespace or line breaks, or
+// whose authority cannot be told apart from a password, keeps only its scheme.
 func scrubSingleURL(raw string) string {
 	loc := scrubSchemeRe.FindStringIndex(raw)
 	if loc == nil || loc[0] != 0 {
@@ -128,17 +161,41 @@ func scrubSingleURL(raw string) string {
 	if strings.ContainsAny(raw, " \t\r\n\v\f") {
 		return raw[:loc[1]] + redactedMarker
 	}
-	rest := raw[loc[1]:]
-	if at := strings.LastIndexByte(rest, '@'); at >= 0 {
-		rest = rest[at+1:]
-	}
-	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
-		rest = rest[:end]
-	}
-	if rest == "" || !validHostList(rest) {
+	host, _, ok := splitURLAuthority(raw[loc[1]:])
+	if !ok || host == "" {
 		return raw[:loc[1]] + redactedMarker
 	}
-	return raw[:loc[1]] + rest
+	return raw[:loc[1]] + host
+}
+
+// splitURLAuthority splits the text after "scheme://" into the host, the
+// rest starting at the first '/', '?' or '#', and whether the split is
+// trustworthy. An '@' before that delimiter ends the userinfo. An '@' only
+// after it is trusted to sit in the path, query or fragment when the text
+// before the delimiter is a plain host with no ':' or '@'; otherwise the '/',
+// '?' or '#' may be part of an unescaped password, so nothing is trusted.
+func splitURLAuthority(rest string) (host, tail string, ok bool) {
+	firstDelim := strings.IndexAny(rest, "/?#")
+	if firstDelim < 0 {
+		firstDelim = len(rest)
+	}
+	lastAt := strings.LastIndexByte(rest, '@')
+	switch {
+	case lastAt < 0:
+		host = rest[:firstDelim]
+	case lastAt < firstDelim:
+		host = rest[lastAt+1 : firstDelim]
+	default:
+		authPrefix := rest[:firstDelim]
+		if strings.ContainsAny(authPrefix, "@:") || !validHostList(authPrefix) {
+			return "", "", false
+		}
+		host = authPrefix
+	}
+	if host != "" && !validHostList(host) {
+		return "", "", false
+	}
+	return host, rest[firstDelim:], true
 }
 
 func replaceRaw(msg, raw, safe string) string {
@@ -166,11 +223,11 @@ func scrubFSOperand(m string) string {
 	return sub[1] + " " + redactedMarker + tail
 }
 
-// scrubURLs scrubs every URL in free text. A URL runs from "scheme://" to the
-// first whitespace, extended past whitespace up to the last '@' before the
-// next URL or line break so a password containing spaces stays inside it.
-// Trailing sentence punctuation and unmatched closing delimiters are peeled
-// off, the rest is scrubbed as one URL, and the peeled suffix is re-attached.
+// scrubURLs scrubs every URL in free text. A URL runs from "scheme://" to
+// the first whitespace or the next "scheme://"; trailing sentence punctuation
+// and unmatched closing delimiters are peeled off, the rest is scrubbed as one
+// URL, and the peeled suffix is re-attached. A password containing whitespace
+// is only fully covered when the error carries the URL as a url.Error.
 func scrubURLs(s string) string {
 	locs := scrubSchemeRe.FindAllStringIndex(s, -1)
 	if len(locs) == 0 {
@@ -182,23 +239,15 @@ func scrubURLs(s string) string {
 		if loc[0] < prev {
 			continue
 		}
-		windowEnd := len(s)
-		if nl := strings.IndexAny(s[loc[1]:], "\r\n"); nl >= 0 {
-			windowEnd = loc[1] + nl
+		end := len(s)
+		if ws := strings.IndexAny(s[loc[1]:], " \t\r\n\v\f"); ws >= 0 {
+			end = loc[1] + ws
 		}
 		for _, next := range locs[i+1:] {
 			if next[0] >= loc[1] {
-				windowEnd = min(windowEnd, next[0])
+				end = min(end, next[0])
 				break
 			}
-		}
-		from := loc[1]
-		if at := strings.LastIndexByte(s[loc[1]:windowEnd], '@'); at >= 0 {
-			from = loc[1] + at
-		}
-		end := windowEnd
-		if ws := strings.IndexAny(s[from:windowEnd], " \t\v\f"); ws >= 0 {
-			end = from + ws
 		}
 		inner, trail := peelURLSuffix(s[loc[1]:end])
 		b.WriteString(s[prev:loc[1]])
@@ -240,48 +289,43 @@ func peelURLSuffix(token string) (inner, trail string) {
 	return token[:end], token[end:]
 }
 
-// scrubURLRest scrubs the text after "scheme://" of one URL: userinfo up to
-// the last '@', then a host[:port] list kept only when plain, a path kept only
-// when plain (else "/REDACTED" and nothing after it), and any query or
-// fragment reduced to "?REDACTED" / "#REDACTED".
+// scrubURLRest scrubs the text after "scheme://" of one URL: userinfo
+// (before the authority's last '@') becomes "user:REDACTED@" or "REDACTED@",
+// a host[:port] list is kept only when plain, a path is kept only when plain
+// (else "/REDACTED" and nothing after it), and any query or fragment is
+// reduced to "?REDACTED" / "#REDACTED". An authority that cannot be told apart
+// from a password (see splitURLAuthority) becomes a fixed marker.
 func scrubURLRest(rest string) string {
+	host, tail, ok := splitURLAuthority(rest)
+	if !ok {
+		return redactedMarker
+	}
 	var b strings.Builder
-	if at := strings.LastIndexByte(rest, '@'); at >= 0 {
+	firstDelim := len(rest) - len(tail)
+	if at := strings.LastIndexByte(rest[:firstDelim], '@'); at >= 0 {
 		name, _, hasPassword := strings.Cut(rest[:at], ":")
 		if hasPassword && (name == "" || safeUserRe.MatchString(name)) {
 			b.WriteString(name + ":" + redacted + "@")
 		} else {
 			b.WriteString(redacted + "@")
 		}
-		rest = rest[at+1:]
-	}
-
-	hostEnd := strings.IndexAny(rest, "/?#")
-	if hostEnd < 0 {
-		hostEnd = len(rest)
-	}
-	host := rest[:hostEnd]
-	if host != "" && !validHostList(host) {
-		b.WriteString(redactedMarker)
-		return b.String()
 	}
 	b.WriteString(host)
-	rest = rest[hostEnd:]
 
-	if strings.HasPrefix(rest, "/") {
-		pathEnd := strings.IndexAny(rest, "?#")
+	if strings.HasPrefix(tail, "/") {
+		pathEnd := strings.IndexAny(tail, "?#")
 		if pathEnd < 0 {
-			pathEnd = len(rest)
+			pathEnd = len(tail)
 		}
-		if !safeURLPathRe.MatchString(rest[:pathEnd]) {
+		if !safeURLPathRe.MatchString(tail[:pathEnd]) {
 			b.WriteString("/" + redacted)
 			return b.String()
 		}
-		b.WriteString(rest[:pathEnd])
-		rest = rest[pathEnd:]
+		b.WriteString(tail[:pathEnd])
+		tail = tail[pathEnd:]
 	}
-	if rest != "" {
-		b.WriteByte(rest[0])
+	if tail != "" {
+		b.WriteByte(tail[0])
 		b.WriteString(redacted)
 	}
 	return b.String()

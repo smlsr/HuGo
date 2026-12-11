@@ -455,9 +455,13 @@ func (a *App) buildRouter() chi.Router {
 		case "/healthz":
 			healthzHandler.ServeHTTP(w, req)
 			return
-		case "/readyz":
+		case "/readyz", "/version":
 			if req.Method == http.MethodHead {
-				readyzHandler.ServeHTTP(w, req)
+				if req.URL.Path == "/version" {
+					versionHandler.ServeHTTP(w, req)
+				} else {
+					readyzHandler.ServeHTTP(w, req)
+				}
 				return
 			}
 			w.Header().Set("Allow", "GET, HEAD")
@@ -605,6 +609,15 @@ func (a *App) readyzHandler() http.Handler {
 	})
 }
 
+// orDefault trims v and falls back to def when blank, matching how
+// buildinfo.FullVersion composes BaseVersion and BuildNumber.
+func orDefault(v, def string) string {
+	if v = strings.TrimSpace(v); v != "" {
+		return v
+	}
+	return def
+}
+
 func (a *App) versionHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -612,8 +625,8 @@ func (a *App) versionHandler() http.Handler {
 			"service":     a.Config.ServiceName,
 			"role":        string(a.Config.Role),
 			"version":     buildinfo.FullVersion(),
-			"baseVersion": buildinfo.BaseVersion,
-			"build":       buildinfo.BuildNumber,
+			"baseVersion": orDefault(buildinfo.BaseVersion, "0.0.0"),
+			"build":       orDefault(buildinfo.BuildNumber, "0"),
 			"commit":      buildinfo.Commit(),
 			"shortHash":   buildinfo.ShortHash(),
 			"buildDate":   buildinfo.Built(),
@@ -630,7 +643,9 @@ func (a *App) Serve(ctx context.Context) error {
 	}
 	ln, err := listen("tcp", a.Config.ListenAddr)
 	if err != nil {
-		return fmt.Errorf("listen %s: %w", SafeAddrLabel(a.Config.ListenAddr), err)
+		closeCtx, cancel := context.WithTimeout(context.Background(), a.Config.ShutdownTimeout)
+		defer cancel()
+		return errors.Join(fmt.Errorf("listen %s: %w", SafeAddrLabel(a.Config.ListenAddr), err), a.Close(closeCtx))
 	}
 	return a.ServeListener(ctx, ln)
 }

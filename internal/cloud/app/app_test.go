@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -529,6 +530,19 @@ func TestRoleRunnersAndGracefulShutdown(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
+	waitServe := sync.OnceValue(func() error {
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(3 * time.Second):
+			return errors.New("timed out waiting for graceful shutdown")
+		}
+	})
+	t.Cleanup(func() {
+		cancel()
+		_ = ln.Close()
+		_ = waitServe()
+	})
 	go func() {
 		done <- application.ServeListener(ctx, ln)
 	}()
@@ -549,13 +563,8 @@ func TestRoleRunnersAndGracefulShutdown(t *testing.T) {
 	}
 
 	cancel()
-	select {
-	case serveErr := <-done:
-		if serveErr != nil {
-			t.Fatalf("ServeListener returned error on graceful shutdown: %v", serveErr)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatalf("timed out waiting for graceful shutdown")
+	if serveErr := waitServe(); serveErr != nil {
+		t.Fatalf("ServeListener returned error on graceful shutdown: %v", serveErr)
 	}
 
 	if !runnerCanceled.Load() {
@@ -1655,7 +1664,7 @@ func TestNewWithAutoDeps(t *testing.T) {
 	})
 
 	t.Run("api_check_failure_after_open_closes_runner_and_every_socket", func(t *testing.T) {
-		pg := startFakePostgres(t)
+		pg := startFakePostgres(t, false)
 		application, err := New(context.Background(), Config{
 			Role:        RoleAPI,
 			Env:         "test",
@@ -1683,22 +1692,24 @@ func TestNewWithAutoDeps(t *testing.T) {
 }
 
 // fakePostgres speaks just enough of the Postgres wire protocol for
-// migrate.OpenCloud to connect and ping; every other statement fails, so the
-// migration check after OpenCloud returns an error.
+// migrate.OpenCloud to connect and ping. With versionTableAbsent it answers
+// the migration check's pg_tables EXISTS query with false (schema version 0),
+// so New succeeds with the runner open; every other statement fails.
 type fakePostgres struct {
-	ln       net.Listener
-	accepted atomic.Int32
-	released atomic.Int32
-	queries  atomic.Int32
+	ln                 net.Listener
+	versionTableAbsent bool
+	accepted           atomic.Int32
+	released           atomic.Int32
+	queries            atomic.Int32
 }
 
-func startFakePostgres(t *testing.T) *fakePostgres {
+func startFakePostgres(t *testing.T, versionTableAbsent bool) *fakePostgres {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	pg := &fakePostgres{ln: ln}
+	pg := &fakePostgres{ln: ln, versionTableAbsent: versionTableAbsent}
 	t.Cleanup(func() { _ = ln.Close() })
 	go func() {
 		for {
@@ -1763,6 +1774,21 @@ func (pg *fakePostgres) serve(c net.Conn) {
 		send('E', append(cstr("SERROR", "VERROR", "CXX000", "Mfake failure"), 0))
 		send('Z', []byte{'I'})
 	}
+	resultBinary := func(b []byte) bool {
+		i := bytes.IndexByte(b, 0) + 1
+		i += bytes.IndexByte(b[i:], 0) + 1
+		i += 2 + 2*int(binary.BigEndian.Uint16(b[i:]))
+		params := int(binary.BigEndian.Uint16(b[i:]))
+		i += 2
+		for range params {
+			n := int32(binary.BigEndian.Uint32(b[i:]))
+			i += 4 + int(max(n, 0))
+		}
+		return binary.BigEndian.Uint16(b[i:]) > 0 && binary.BigEndian.Uint16(b[i+2:]) == 1
+	}
+	boolRow := []byte{0, 1}
+	boolRow = append(append(boolRow, cstr("exists")...), 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0, 1, 0xff, 0xff, 0xff, 0xff, 0, 0)
+	skipToSync, binaryResult := false, false
 	for {
 		typ, err := r.ReadByte()
 		if err != nil {
@@ -1772,9 +1798,13 @@ func (pg *fakePostgres) serve(c net.Conn) {
 		if err != nil {
 			return
 		}
-		switch typ {
-		case 'X':
+		if typ == 'X' {
 			return
+		}
+		if skipToSync && typ != 'S' {
+			continue
+		}
+		switch typ {
 		case 'Q':
 			if q := strings.TrimRight(string(body), "\x00"); strings.Contains(q, "ping") || strings.Trim(q, "; ") == "" {
 				send('I', nil)
@@ -1783,9 +1813,37 @@ func (pg *fakePostgres) serve(c net.Conn) {
 			}
 			pg.queries.Add(1)
 			fail()
+		case 'P':
+			if _, query, _ := bytes.Cut(body, []byte{0}); pg.versionTableAbsent && bytes.Contains(query, []byte("pg_tables")) {
+				send('1', nil)
+				continue
+			}
+			skipToSync = true
+		case 'B':
+			binaryResult = resultBinary(body)
+			send('2', nil)
+		case 'D':
+			if len(body) > 0 && body[0] == 'S' {
+				send('t', []byte{0, 1, 0, 0, 0, 25})
+			}
+			send('T', boolRow)
+		case 'E':
+			value := byte('f')
+			if binaryResult {
+				value = 0
+			}
+			send('D', []byte{0, 1, 0, 0, 0, 1, value})
+			send('C', cstr("SELECT 1"))
+		case 'C':
+			send('3', nil)
 		case 'S':
-			pg.queries.Add(1)
-			fail()
+			if skipToSync || !pg.versionTableAbsent {
+				skipToSync = false
+				pg.queries.Add(1)
+				fail()
+				continue
+			}
+			send('Z', []byte{'I'})
 		}
 	}
 }
@@ -1994,11 +2052,13 @@ func TestScrubMalformedURLsDNSAndSpacedGSM(t *testing.T) {
 		keeps []string
 	}{
 		{"prod1_password_with_slash", errors.New("dial postgres://user:pa/SlashPw@host:5432/db failed"),
-			[]string{"SlashPw", "pa/"}, []string{"postgres://user:REDACTED@host:5432/db failed"}},
+			[]string{"SlashPw", "pa/", "host:5432"}, []string{"postgres://[REDACTED] failed"}},
 		{"prod1_password_with_query_and_fragment", errors.New("dial postgres://user:p?Q1#FragPw@host/db"),
-			[]string{"Q1", "FragPw"}, []string{"postgres://user:REDACTED@host/db"}},
-		{"prod1_quoted_url_password_with_space_and_paren", errors.New(`bad dsn "postgres://u:SpPw a)ParenPw@h/d" here`),
-			[]string{"SpPw", "ParenPw"}, []string{`"postgres://u:REDACTED@h/d" here`}},
+			[]string{"Q1", "FragPw"}, []string{"postgres://[REDACTED]"}},
+		{"prod1_text_url_stops_at_whitespace", errors.New(`bad dsn "postgres://u:SpPw a)b@h/d" here`),
+			[]string{"SpPw"}, []string{`"postgres://[REDACTED] a)b@h/d" here`}},
+		{"prod1_url_error_password_with_space_and_paren", &url.Error{Op: "parse", URL: "postgres://u:SpPw a)ParenPw@h/d", Err: errors.New("invalid character")},
+			[]string{"SpPw", "ParenPw"}, []string{`parse "postgres://[REDACTED]": invalid URL`}},
 		{"prod1_angle_wrapped_password", errors.New("see <redis://:Ang>lePw@cache:6379/0> now"),
 			[]string{"Ang", "lePw"}, []string{"<redis://:REDACTED@cache:6379/0> now"}},
 		{"prod1_url_error_invalid_port", invalidPortErr, []string{"UrlErrPw", "notaport"}, []string{"invalid URL"}},
@@ -2186,7 +2246,7 @@ func TestScrubWholeTokenURLsWrappedURLErrorsAndQuotedGSM(t *testing.T) {
 		{"v7_1_path_comma_then_sentence_period", errors.New("got https://h.test/a,CommaPw."),
 			[]string{"CommaPw"}, []string{"https://h.test/REDACTED."}},
 		{"v7_1_path_at_sign_after_punctuation", errors.New("open sftp://h.test/x;user:AtPw@ ok"),
-			[]string{"AtPw"}, []string{"sftp://REDACTED@ ok"}},
+			[]string{"AtPw"}, []string{"sftp://h.test/REDACTED ok"}},
 		{"v7_1_query_with_parens_and_brackets", errors.New("GET https://h.test/p?q=(ParenPw)&x=[BrkPw]&y={BracePw} done"),
 			[]string{"ParenPw", "BrkPw", "BracePw"}, []string{"https://h.test/p?REDACTED done"}},
 		{"v7_1_fragment_with_quotes", errors.New("see https://h.test/p#frag'QuotePw'x end"),
@@ -2271,4 +2331,144 @@ func TestInjectedNonStrictGSMStoreSkipsEnvKeysSetLocally(t *testing.T) {
 	if got, err := paired.Get(ctx, "env:LOCAL_ONLY"); err != nil || got != "v2" {
 		t.Errorf("Get(env:LOCAL_ONLY) = %q, %v; want the env-store value", got, err)
 	}
+}
+
+func TestBugbotV8ScrubConfigVersionAndServe(t *testing.T) {
+	scrubCases := []struct {
+		name  string
+		err   error
+		leaks []string
+		keeps []string
+	}{
+		{"v8_1a_separate_at_tokens_on_one_line", errors.New("GET https://api.example.com/v1 failed password=SepPw@host notify bob@acme.test"),
+			[]string{"SepPw"}, []string{"GET https://api.example.com/v1 failed", "bob@acme.test"}},
+		{"v8_1b_at_in_query_is_not_the_host", errors.New("cb https://api.example.com/cb?email=alice@secret.internal ok"),
+			[]string{"secret.internal", "alice"}, []string{"https://api.example.com/cb?REDACTED ok"}},
+		{"v8_1b_at_in_path_is_not_the_host", errors.New("cb https://api.example.com/u/@secret.internal ok"),
+			[]string{"secret.internal"}, []string{"https://api.example.com/REDACTED ok"}},
+		{"v8_1b_at_in_fragment_is_not_the_host", errors.New("cb https://api.example.com#x@secret.internal ok"),
+			[]string{"secret.internal"}, []string{"https://api.example.com#REDACTED ok"}},
+		{"v8_1b_ambiguous_authority_is_fully_redacted", errors.New("cb https://u:AmbPw@api.test:8443/cb?e=a@secret.internal ok"),
+			[]string{"AmbPw", "secret.internal", "api.test"}, []string{"https://[REDACTED] ok"}},
+		{"v8_1b_url_error_with_query_at", &url.Error{Op: "Get", URL: "https://api.example.com/cb?email=alice@secret.internal", Err: errors.New("EOF")},
+			[]string{"secret.internal", "alice"}, []string{`Get "https://api.example.com": EOF`}},
+		{"v8_1c_errors_join_scrubs_every_url_error_and_carrier", fmt.Errorf("startup: %w", errors.Join(
+			&url.Error{Op: "Get", URL: "https://u:JoinPwA@a.test/x", Err: &net.DNSError{Err: "no such host", Name: "JoinHostA"}},
+			&url.Error{Op: "Post", URL: "https://b.test/y?k=JoinQueryB", Err: errors.New("EOF")},
+			&fs.PathError{Op: "open", Path: "JoinPathTok", Err: fs.ErrNotExist})),
+			[]string{"JoinPwA", "JoinHostA", "JoinQueryB", "JoinPathTok"},
+			[]string{`Get "https://a.test": lookup [REDACTED]: no such host`, `Post "https://b.test": EOF`}},
+		{"v8_1c_wrapper_repeating_the_raw_url", fmt.Errorf("fetch %s failed: %w", "https://api.test/x?k=a RepeatPw",
+			&url.Error{Op: "Get", URL: "https://api.test/x?k=a RepeatPw", Err: errors.New("EOF")}),
+			[]string{"RepeatPw"}, []string{`fetch https://[REDACTED] failed: Get "https://[REDACTED]": EOF`}},
+	}
+	for _, tc := range scrubCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ScrubError(tc.err)
+			for _, leak := range tc.leaks {
+				if strings.Contains(got, leak) {
+					t.Errorf("ScrubError leaked %q: %s", leak, got)
+				}
+			}
+			for _, keep := range tc.keeps {
+				if !strings.Contains(got, keep) {
+					t.Errorf("ScrubError = %s, want it to contain %q", got, keep)
+				}
+			}
+		})
+	}
+
+	ctx := context.Background()
+
+	t.Run("v8_2a_non_strict_gsm_store_gets_no_env_probes", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		backend := &fakeGSMBackend{secrets: map[string]string{}}
+		store, err := secretsgsm.New(secretsgsm.Config{Project: "demo-proj", Backend: backend, StrictScheme: false, TTL: -1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := LoadConfigWithOptions(ctx, ConfigFlags{Role: "api"}, mapLookup(map[string]string{
+			"HUGO_ENV":     "local",
+			"DATABASE_URL": "postgres://hugo:pw@127.0.0.1:5432/hugo",
+			"REDIS_URL":    "redis://127.0.0.1:6379/0",
+		}), WithLoadSecretsStore(store)); err != nil {
+			t.Fatalf("LoadConfig: %v", err)
+		}
+		if got, err := ResolveDatabaseURL(ctx, mapLookup(map[string]string{"HUGO_ENV": "local"}), "", "", WithLoadSecretsStore(store)); err != nil || got != "" {
+			t.Errorf("ResolveDatabaseURL = %q, %v; want empty with no error", got, err)
+		}
+		if len(backend.calls) != 0 {
+			t.Errorf("Secret Manager was called for env: keys (REDIS_CA_CERT, DATABASE_URL, ...): %v", backend.calls)
+		}
+	})
+
+	t.Run("v8_2b_resolve_database_url_reads_injected_store", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		injected := &fakeSecretsStore{env: map[string]string{"DATABASE_URL": "postgres://hugo@10.1.1.1:5432/hugo"}}
+		got, err := ResolveDatabaseURL(ctx, mapLookup(map[string]string{"HUGO_ENV": "local"}), "", "", WithLoadSecretsStore(injected))
+		if err != nil || got != "postgres://hugo@10.1.1.1:5432/hugo" {
+			t.Errorf("ResolveDatabaseURL = %q, %v; want the injected store's DATABASE_URL", got, err)
+		}
+	})
+
+	t.Run("v8_3b_version_head_and_405", func(t *testing.T) {
+		origBase, origBuild := buildinfo.BaseVersion, buildinfo.BuildNumber
+		buildinfo.BaseVersion, buildinfo.BuildNumber = "  ", ""
+		t.Cleanup(func() { buildinfo.BaseVersion, buildinfo.BuildNumber = origBase, origBuild })
+		application, err := New(ctx, Config{Role: RoleHub, Env: "test"}, WithTelemetry(testTelemetry(t, "hugo-cloud-hub", nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = application.Close(context.Background()) })
+
+		rec := httptest.NewRecorder()
+		application.Router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/version", nil))
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body["baseVersion"] != "0.0.0" || body["build"] != "0" {
+			t.Errorf("GET /version = %s (err=%v), want blank buildinfo normalized to 0.0.0 / 0", rec.Body.String(), err)
+		}
+
+		head := httptest.NewRecorder()
+		application.Router.ServeHTTP(head, httptest.NewRequest(http.MethodHead, "/version", nil))
+		if head.Code != http.StatusOK || head.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("HEAD /version = %d (Cache-Control %q), want 200 no-store", head.Code, head.Header().Get("Cache-Control"))
+		}
+		for _, path := range []string{"/version", "/readyz"} {
+			post := httptest.NewRecorder()
+			application.Router.ServeHTTP(post, httptest.NewRequest(http.MethodPost, path, nil))
+			if post.Code != http.StatusMethodNotAllowed || post.Header().Get("Allow") != "GET, HEAD" || post.Header().Get("Cache-Control") != "no-store" {
+				t.Errorf("POST %s = %d Allow=%q Cache-Control=%q, want 405 \"GET, HEAD\" no-store",
+					path, post.Code, post.Header().Get("Allow"), post.Header().Get("Cache-Control"))
+			}
+		}
+	})
+
+	t.Run("v8_3a_serve_listen_failure_closes_runner_sockets", func(t *testing.T) {
+		pg := startFakePostgres(t, true)
+		application, err := New(ctx, Config{
+			Role:        RoleAPI,
+			Env:         "test",
+			ListenAddr:  "127.0.0.1:0",
+			DatabaseURL: "postgres://hugo:ServePw@" + pg.addr() + "/hugo?sslmode=disable&connect_timeout=5",
+			RedisURL:    "redis://" + startFakeRedisPONG(t) + "/0",
+		}, WithTelemetry(testTelemetry(t, "hugo-cloud-api", nil)), WithAutoDeps(true),
+			WithListenFunc(func(string, string) (net.Listener, error) { return nil, errors.New("listen refused") }))
+		if err != nil {
+			t.Fatalf("New(api) against a schema-v0 fake Postgres: %v", err)
+		}
+		if pg.accepted.Load() == 0 || pg.released.Load() == pg.accepted.Load() {
+			t.Fatalf("want an open runner connection before Serve (accepted=%d released=%d)", pg.accepted.Load(), pg.released.Load())
+		}
+		serveErr := application.Serve(ctx)
+		if serveErr == nil || !strings.Contains(serveErr.Error(), "listen refused") || strings.Contains(serveErr.Error(), "ServePw") {
+			t.Fatalf("Serve err = %v, want the listen failure without the password", serveErr)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) && pg.released.Load() != pg.accepted.Load() {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if accepted, released := pg.accepted.Load(), pg.released.Load(); accepted != released {
+			t.Errorf("fake Postgres accepted %d connections and saw %d closed after Serve failed, want all closed", accepted, released)
+		}
+	})
 }
