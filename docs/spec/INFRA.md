@@ -45,3 +45,18 @@ Workload identities (least privilege): api (Cloud SQL client, Secret accessor, S
 | `companion` (local) | hugod | box Health RPC | UP |
 
 `ready.json`: `{ "env", "version", "ok", "checkedAt", "checks": [{ "id", "ok", "status", "detail", "fix" }] }` (schema `scripts/ready/schema.json`). `scripts/ready.sh` runs every `scripts/ready.d/*.sh`. Every ticket that adds a process or route adds its row here and a check file in the same PR (rule 12).
+
+## Local stack core (`deploy/compose/core/`)
+
+- **Compose spine (`deploy/compose/core/compose.yaml`, project `hugo`, network `hugo_default`):**
+  - `postgres` (`postgres:17-alpine`, `127.0.0.1:5432`, volume `postgres_data`, healthcheck `pg_isready`)
+  - `redis` (`redis:7-alpine`, `127.0.0.1:6379`, volume `redis_data`, healthcheck `redis-cli ping`)
+  - `fake-gcs-server` (`fsouza/fake-gcs-server:1.52.3`, `127.0.0.1:4443`, volume `gcs_data`, pre-creates buckets `blobs`, `releases`, `plugins`, healthcheck `GET /storage/v1/b`)
+  - `mailpit` (`axllent/mailpit:v1.24`, `127.0.0.1:1025` SMTP / `127.0.0.1:8025` UI, healthcheck `/mailpit readyz`)
+  - `caddy` (`caddy:2.10-alpine`, host port `443`, `https://hugo.localtest.me` with `tls internal` local CA persisted in `caddy_data`, healthcheck `GET /_ready/ingress`)
+- **Ingress routes (`deploy/compose/core/Caddyfile`):** serves `200 {"status":"ok","service":"ingress"}` at `/_ready/ingress`; routes `/_shim/bifrost/healthz` -> `hugo-bifrost:8080/healthz`, `/_shim/otel/healthz` -> `hugo-otel-collector:8080/healthz`, `/otlp/*` -> `hugo-otel-collector:4318`, `/fake/*` -> `hugo-fakes:8080`, `/api/v1/tunnel` -> `hugo-cloud-hub:8080` (24 h read/write timeout, unbuffered), `/api/*` and `/scim/*` -> `hugo-cloud-api:8080`, `/health` and `/` -> `hugo-web:8080`; imports `/etc/caddy/routes.d/*.caddy` (mounted from `deploy/compose/routes.d` once present, else `deploy/compose/core/routes.empty.d`; D-005). Unrouted `/_shim/*` paths return `404` so Bifrost admin stays internal-only.
+- **Modular service includes (`D-005`):** `compose.yaml` includes `${HUGO_SERVICES_INDEX:-./empty.yaml}`. `deploy/compose/core/preflight.sh render-includes` generates a deterministic temp include manifest from sorted `deploy/compose/services.d/*.yaml` files (or `empty.yaml` when empty). Services added under `deploy/compose/services.d/` join `hugo_default` automatically and resolve relative paths from `deploy/compose/services.d/`.
+- **Commands (`make/stack/stack.mk`):**
+  - `make up` — checks Docker, generates `config/local.env` from `config/local.env.example` with fresh random secrets when absent, fails fast if port `443` is held by a non-HUGO process (naming the port and holder), brings up Compose idempotently, and waits for all container healthchecks via `scripts/stack/wait.sh` (120 s budget, prints the first failing service).
+  - `make down` / `make down VOLUMES=1` — stops and removes stack containers (and named volumes when `VOLUMES=1`).
+  - `make logs [S=<svc>]` — streams logs for the stack or a single service (`LOGS_FLAGS` defaults to `-f --tail=100`).

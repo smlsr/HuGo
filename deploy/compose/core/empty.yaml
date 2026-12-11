@@ -1,0 +1,2 @@
+# Default empty Compose include used when deploy/compose/services.d/*.yaml has no files.
+x-hugo-services-d: []

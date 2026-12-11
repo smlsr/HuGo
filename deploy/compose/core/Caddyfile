@@ -1,0 +1,76 @@
+{
+	admin localhost:2019
+	auto_https disable_redirects
+}
+
+https://hugo.localtest.me:443 {
+	tls internal
+
+	# Ingress readiness check (INFRA.md reachability matrix: ingress)
+	handle /_ready/ingress {
+		header Cache-Control "no-store"
+		header Content-Type "application/json"
+		respond `{"status":"ok","service":"ingress"}` 200
+	}
+
+	# Healthshim endpoints (keep Bifrost admin API internal-only per INFRA.md)
+	handle /_shim/bifrost/healthz {
+		rewrite * /healthz
+		reverse_proxy hugo-bifrost:8080
+	}
+
+	handle /_shim/otel/healthz {
+		rewrite * /healthz
+		reverse_proxy hugo-otel-collector:8080
+	}
+
+	# OTLP HTTP collector ingress
+	handle_path /otlp/* {
+		reverse_proxy hugo-otel-collector:4318
+	}
+
+	# Non-prod fakes service (/fake/llm, /fake/idp, /fake/mcp, /fake/sink, /fake/providers)
+	handle /fake/* {
+		reverse_proxy hugo-fakes:8080
+	}
+
+	# Additional per-ticket route fragments mounted from deploy/compose/routes.d/*.caddy
+	import /etc/caddy/routes.d/*.caddy
+
+	# Block unrouted /_shim/* paths from falling through to web
+	handle /_shim/* {
+		respond 404
+	}
+
+	# Long-lived WebSocket tunnel (must match before /api/*)
+	handle /api/v1/tunnel {
+		reverse_proxy hugo-cloud-hub:8080 {
+			flush_interval -1
+			transport http {
+				read_timeout 24h
+				write_timeout 24h
+			}
+		}
+	}
+
+	# Cloud API and SCIM 2.0
+	handle /api/* {
+		reverse_proxy hugo-cloud-api:8080 {
+			flush_interval -1
+		}
+	}
+
+	handle /scim/* {
+		reverse_proxy hugo-cloud-api:8080
+	}
+
+	# System Health page (SPA route on hugo-web)
+	handle /health {
+		reverse_proxy hugo-web:8080
+	}
+
+	# Web app and portal default route (including /healthz on hugo-web)
+	handle {
+		reverse_proxy hugo-web:8080
+	}
+}
