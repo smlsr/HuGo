@@ -36,6 +36,14 @@ const GIT_LOCAL_ENV_VARS = [
   'GIT_COMMON_DIR',
 ];
 
+function ambientBuildinfoEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of GIT_LOCAL_ENV_VARS) {
+    delete env[key];
+  }
+  return env;
+}
+
 function cleanSubprocessEnv(overrides: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const key of [
@@ -395,7 +403,7 @@ describe('INF-WEB-WORKSPACE buildinfo and health view', () => {
   it('AC5: Vite define injects UI_BUILD_INFO matching scripts/buildinfo.sh, plus formatUptime and fetchFleetHealth helpers', async () => {
     const scriptVersion = execFileSync(join(REPO_ROOT, 'scripts/buildinfo.sh'), ['--version'], {
       cwd: REPO_ROOT,
-      env: cleanSubprocessEnv(),
+      env: ambientBuildinfoEnv(),
       encoding: 'utf8',
     }).trim();
 

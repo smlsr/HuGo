@@ -40,7 +40,8 @@ check_web_root() {
   local hdr body code ver
   hdr="$(mktemp)"
   body="$(mktemp)"
-  code="$(curl "${CURL_ARGS[@]}" -D "$hdr" -o "$body" -w '%{http_code}' "${BASE_URL}/" 2>/dev/null || printf '000')"
+  code="$(curl "${CURL_ARGS[@]}" -D "$hdr" -o "$body" -w '%{http_code}' "${BASE_URL}/" 2>/dev/null || true)"
+  [ -n "$code" ] || code="000"
   ver="$(awk 'BEGIN{IGNORECASE=1} /^x-hugo-version:/{sub(/^[^:]*:[[:space:]]*/, ""); gsub(/\r/, ""); print; exit}' "$hdr")"
 
   if [ "$code" = "200" ] && grep -q 'ui-version' "$body" && [ -n "$ver" ]; then
@@ -56,7 +57,8 @@ check_web_health_page() {
   local hdr body code ver
   hdr="$(mktemp)"
   body="$(mktemp)"
-  code="$(curl "${CURL_ARGS[@]}" -D "$hdr" -o "$body" -w '%{http_code}' "${BASE_URL}/health" 2>/dev/null || printf '000')"
+  code="$(curl "${CURL_ARGS[@]}" -D "$hdr" -o "$body" -w '%{http_code}' "${BASE_URL}/health" 2>/dev/null || true)"
+  [ -n "$code" ] || code="000"
   ver="$(awk 'BEGIN{IGNORECASE=1} /^x-hugo-version:/{sub(/^[^:]*:[[:space:]]*/, ""); gsub(/\r/, ""); print; exit}' "$hdr")"
 
   if [ "$code" = "200" ] && grep -qi '<!doctype html>' "$body" && [ -n "$ver" ]; then
@@ -72,7 +74,8 @@ check_web_healthz() {
   local hdr body code ver commit cc
   hdr="$(mktemp)"
   body="$(mktemp)"
-  code="$(curl "${CURL_ARGS[@]}" -D "$hdr" -o "$body" -w '%{http_code}' "${BASE_URL}/healthz" 2>/dev/null || printf '000')"
+  code="$(curl "${CURL_ARGS[@]}" -D "$hdr" -o "$body" -w '%{http_code}' "${BASE_URL}/healthz" 2>/dev/null || true)"
+  [ -n "$code" ] || code="000"
   ver="$(awk 'BEGIN{IGNORECASE=1} /^x-hugo-version:/{sub(/^[^:]*:[[:space:]]*/, ""); gsub(/\r/, ""); print; exit}' "$hdr")"
   commit="$(awk 'BEGIN{IGNORECASE=1} /^x-hugo-commit:/{sub(/^[^:]*:[[:space:]]*/, ""); gsub(/\r/, ""); print; exit}' "$hdr")"
   cc="$(awk 'BEGIN{IGNORECASE=1} /^cache-control:/{sub(/^[^:]*:[[:space:]]*/, ""); gsub(/\r/, ""); print; exit}' "$hdr")"
