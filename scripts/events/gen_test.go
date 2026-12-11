@@ -158,6 +158,39 @@ func TestDartFromJSONExprTypedArraysAvoidUncheckedCasts(t *testing.T) {
 			wantExpr: "_reqMappedList(json, 'matrix', (e) => _asMappedList(e, 'matrix[]', (e1) => _asInt(e1, 'matrix[][]')))",
 			wantTo:   "matrix",
 		},
+		{
+			name: "untyped_empty_items_schema",
+			prop: propSpec{
+				JSONName: "values",
+				DartName: "values",
+				Required: true,
+				Schema: &schema{
+					Type:  "array",
+					Items: &schema{},
+				},
+			},
+			wantType: "List<Object?>",
+			wantExpr: "_reqMappedList(json, 'values', (e) => e)",
+			wantTo:   "values",
+		},
+		{
+			name: "nested_untyped_empty_items_schema",
+			prop: propSpec{
+				JSONName: "nested_values",
+				DartName: "nestedValues",
+				Required: false,
+				Schema: &schema{
+					Type: "array",
+					Items: &schema{
+						Type:  "array",
+						Items: &schema{},
+					},
+				},
+			},
+			wantType: "List<List<Object?>>?",
+			wantExpr: "_optMappedList(json, 'nested_values', (e) => _asMappedList(e, 'nested_values[]', (e1) => e1))",
+			wantTo:   "nestedValues",
+		},
 	}
 
 	for _, tc := range cases {
@@ -247,6 +280,10 @@ func TestGenerateDartNullableAndNestedArraysAnalyzeCleanly(t *testing.T) {
 							Items:    &schema{Ref: "#/components/schemas/SampleItem", Nullable: true},
 						},
 					},
+					"values": {
+						Type:  "array",
+						Items: &schema{},
+					},
 				},
 			},
 		},
@@ -308,6 +345,94 @@ func TestCollectHelperSchemasRejectsUnsupportedShapes(t *testing.T) {
 				},
 			}
 			_, err := collectHelperSchemas(doc, map[string]bool{"SampleData": true})
+			if err == nil {
+				t.Fatalf("collectHelperSchemas(%s) succeeded, want fail-closed error", tc.name)
+			}
+		})
+	}
+
+	t.Run("closed_object_additionalProperties_false_allowed", func(t *testing.T) {
+		closedHelper := &schema{
+			Type:                 "object",
+			AdditionalProperties: false,
+			Required:             []string{"id"},
+			Properties:           map[string]*schema{"id": {Type: "string"}},
+		}
+		doc := &asyncAPIDoc{
+			AsyncAPI: "3.0.0",
+			Components: components{
+				Schemas: map[string]*schema{
+					"EventEnvelope": baseEnvelope,
+					"SampleData":    validPayload,
+					"ClosedHelper":  closedHelper,
+				},
+			},
+		}
+		helpers, err := collectHelperSchemas(doc, map[string]bool{"SampleData": true})
+		if err != nil {
+			t.Fatalf("collectHelperSchemas(closed_helper) failed: %v", err)
+		}
+		if len(helpers) != 1 || helpers[0].Name != "ClosedHelper" {
+			t.Fatalf("got helpers %+v, want [ClosedHelper]", helpers)
+		}
+	})
+
+	t.Run("rejects_event_envelope_as_message_payload", func(t *testing.T) {
+		doc := &asyncAPIDoc{
+			AsyncAPI: "3.0.0",
+			Components: components{
+				Schemas: map[string]*schema{
+					"EventEnvelope": baseEnvelope,
+				},
+				Messages: map[string]*message{
+					"BadMsg": {
+						Name:    "bad.msg",
+						Payload: &schemaRef{Ref: "#/components/schemas/EventEnvelope"},
+						Examples: []messageExample{
+							{Name: "default", Payload: map[string]any{"type": "bad.msg"}},
+						},
+					},
+				},
+			},
+		}
+		if _, _, err := collectEvents(doc); err == nil {
+			t.Fatal("collectEvents() accepted EventEnvelope as message payload, want error")
+		}
+	})
+
+	subschemaErrorCases := []struct {
+		name string
+		prop *schema
+	}{
+		{"nil_property_schema", nil},
+		{"ref_to_payload_schema", &schema{Ref: "#/components/schemas/OtherPayload"}},
+		{"ref_to_event_envelope", &schema{Ref: "#/components/schemas/EventEnvelope"}},
+		{"inline_object_with_properties", &schema{Type: "object", Properties: map[string]*schema{"nested": {Type: "string"}}}},
+		{"object_additionalProperties_false_no_props", &schema{Type: "object", AdditionalProperties: false}},
+		{"object_additionalProperties_int_map", &schema{Type: "object", AdditionalProperties: map[string]any{"type": "integer"}}},
+		{"object_additionalProperties_ref_map", &schema{Type: "object", AdditionalProperties: map[string]any{"$ref": "#/components/schemas/ValidHelper"}}},
+		{"untyped_with_properties", &schema{Properties: map[string]*schema{"x": {Type: "string"}}}},
+	}
+
+	for _, tc := range subschemaErrorCases {
+		t.Run("subschema_"+tc.name, func(t *testing.T) {
+			doc := &asyncAPIDoc{
+				AsyncAPI: "3.0.0",
+				Components: components{
+					Schemas: map[string]*schema{
+						"EventEnvelope": baseEnvelope,
+						"OtherPayload":  validPayload,
+						"ValidHelper":   validPayload,
+						"SampleData": {
+							Type: "object",
+							Properties: map[string]*schema{
+								"bad": tc.prop,
+							},
+						},
+					},
+				},
+			}
+			_, err := collectHelperSchemas(doc, map[string]bool{"SampleData": true, "OtherPayload": true})
 			if err == nil {
 				t.Fatalf("collectHelperSchemas(%s) succeeded, want fail-closed error", tc.name)
 			}

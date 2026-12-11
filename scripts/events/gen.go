@@ -185,6 +185,9 @@ func collectEvents(doc *asyncAPIDoc) ([]eventSpec, map[string]bool, error) {
 		if err != nil {
 			return nil, nil, fmt.Errorf("message %q (%s): %w", key, msg.Name, err)
 		}
+		if schemaName == "EventEnvelope" {
+			return nil, nil, fmt.Errorf("message %q (%s): payload cannot $ref EventEnvelope", key, msg.Name)
+		}
 		s := doc.Components.Schemas[schemaName]
 		if s == nil {
 			return nil, nil, fmt.Errorf("message %q (%s) references unknown schema %q", key, msg.Name, schemaName)
@@ -238,17 +241,68 @@ func validateObjectSchema(name string, s *schema) error {
 		return fmt.Errorf("components.schemas.%s has unsupported type %q (expected object schema with explicit properties)", name, s.Type)
 	}
 	if s.AdditionalProperties != nil {
-		return fmt.Errorf("components.schemas.%s uses additionalProperties, which is not supported for generated struct/class helper schemas", name)
+		if b, ok := s.AdditionalProperties.(bool); !ok || b {
+			return fmt.Errorf("components.schemas.%s uses additionalProperties, which is not supported for generated struct/class helper schemas", name)
+		}
 	}
 	if len(s.Properties) == 0 {
 		return fmt.Errorf("components.schemas.%s has no properties (expected object schema with explicit properties)", name)
 	}
+	propNames := make([]string, 0, len(s.Properties))
+	for k := range s.Properties {
+		propNames = append(propNames, k)
+	}
+	sort.Strings(propNames)
+	for _, k := range propNames {
+		if s.Properties[k] == nil {
+			return fmt.Errorf("components.schemas.%s.%s is nil", name, k)
+		}
+	}
 	return nil
 }
 
-func validateSchemaRefs(doc *asyncAPIDoc, s *schema, path string) error {
-	if s == nil {
+func validateAdditionalPropertiesSubschema(ap any, path string) error {
+	if ap == nil {
 		return nil
+	}
+	switch v := ap.(type) {
+	case bool:
+		if !v {
+			return fmt.Errorf("%s: object subschema with additionalProperties: false and no properties cannot hold values", path)
+		}
+		return nil
+	case map[string]any:
+		if len(v) == 0 {
+			return nil
+		}
+		if _, hasRef := v["$ref"]; hasRef {
+			return fmt.Errorf("%s: additionalProperties $ref map values are not supported", path)
+		}
+		if _, hasProps := v["properties"]; hasProps {
+			return fmt.Errorf("%s: additionalProperties inline object map values are not supported", path)
+		}
+		if _, hasItems := v["items"]; hasItems {
+			return fmt.Errorf("%s: additionalProperties array map values are not supported", path)
+		}
+		if _, hasNestedAP := v["additionalProperties"]; hasNestedAP {
+			return fmt.Errorf("%s: nested additionalProperties map values are not supported", path)
+		}
+		if nullable, ok := v["nullable"].(bool); ok && nullable {
+			return fmt.Errorf("%s: nullable additionalProperties map values are not supported", path)
+		}
+		t, _ := v["type"].(string)
+		if t == "string" {
+			return nil
+		}
+		return fmt.Errorf("%s: unsupported additionalProperties value schema %v (supported: boolean true, empty {}, or {type: string})", path, v)
+	default:
+		return fmt.Errorf("%s: unsupported additionalProperties value %T", path, ap)
+	}
+}
+
+func validateSubschema(doc *asyncAPIDoc, payloadSchemas map[string]bool, s *schema, path string) error {
+	if s == nil {
+		return fmt.Errorf("%s: schema is nil", path)
 	}
 	if s.Ref != "" {
 		target, err := resolveLocalRef(s.Ref)
@@ -258,24 +312,46 @@ func validateSchemaRefs(doc *asyncAPIDoc, s *schema, path string) error {
 		if target == "EventEnvelope" {
 			return fmt.Errorf("%s: cannot $ref EventEnvelope inside payload/helper schema", path)
 		}
+		if payloadSchemas[target] {
+			return fmt.Errorf("%s: cannot $ref message payload schema %q inside another schema; extract a shared helper schema under components.schemas", path, target)
+		}
 		targetSchema := doc.Components.Schemas[target]
 		if err := validateObjectSchema(target, targetSchema); err != nil {
 			return fmt.Errorf("%s references invalid schema %q: %w", path, target, err)
 		}
 		return nil
 	}
-	if s.Items != nil {
-		if err := validateSchemaRefs(doc, s.Items, path+"[]"); err != nil {
-			return err
+	switch s.Type {
+	case "string", "integer", "number", "boolean":
+		return nil
+	case "":
+		if len(s.Properties) > 0 || s.Items != nil || s.AdditionalProperties != nil {
+			return fmt.Errorf("%s: untyped schema cannot declare properties, items, or additionalProperties", path)
 		}
+		return nil
+	case "array":
+		if s.Items != nil {
+			return validateSubschema(doc, payloadSchemas, s.Items, path+"[]")
+		}
+		return nil
+	case "object":
+		if len(s.Properties) > 0 {
+			return fmt.Errorf("%s: inline object subschema with properties is not supported; extract a named schema under components.schemas and $ref it", path)
+		}
+		return validateAdditionalPropertiesSubschema(s.AdditionalProperties, path)
+	default:
+		return fmt.Errorf("%s: unsupported schema type %q", path, s.Type)
 	}
+}
+
+func validateSchemaProperties(doc *asyncAPIDoc, payloadSchemas map[string]bool, s *schema, schemaName string) error {
 	propNames := make([]string, 0, len(s.Properties))
 	for k := range s.Properties {
 		propNames = append(propNames, k)
 	}
 	sort.Strings(propNames)
 	for _, k := range propNames {
-		if err := validateSchemaRefs(doc, s.Properties[k], path+"."+k); err != nil {
+		if err := validateSubschema(doc, payloadSchemas, s.Properties[k], schemaName+"."+k); err != nil {
 			return err
 		}
 	}
@@ -296,7 +372,7 @@ func collectHelperSchemas(doc *asyncAPIDoc, payloadSchemas map[string]bool) ([]h
 			continue
 		}
 		if payloadSchemas[name] {
-			if err := validateSchemaRefs(doc, s, name); err != nil {
+			if err := validateSchemaProperties(doc, payloadSchemas, s, name); err != nil {
 				return nil, err
 			}
 			continue
@@ -304,7 +380,7 @@ func collectHelperSchemas(doc *asyncAPIDoc, payloadSchemas map[string]bool) ([]h
 		if err := validateObjectSchema(name, s); err != nil {
 			return nil, err
 		}
-		if err := validateSchemaRefs(doc, s, name); err != nil {
+		if err := validateSchemaProperties(doc, payloadSchemas, s, name); err != nil {
 			return nil, err
 		}
 		helpers = append(helpers, helperSchemaSpec{Name: name, Schema: s})
@@ -961,6 +1037,8 @@ func dartDecodeItemExpr(item *schema, elemVar, ctxExpr string, depth int) (strin
 			return "", err
 		}
 		return fmt.Sprintf("_asMappedList(%s, %s, (%s) => %s)", elemVar, ctxExpr, nextVar, inner), nil
+	case "":
+		return elemVar, nil
 	default:
 		return "", fmt.Errorf("unsupported Dart array item schema type %q", item.Type)
 	}

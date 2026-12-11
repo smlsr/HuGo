@@ -1,13 +1,36 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import test, { after } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import {
+const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const cacheRoot = path.join(pkgRoot, 'node_modules', '.cache');
+fs.mkdirSync(cacheRoot, { recursive: true });
+const outDir = fs.mkdtempSync(path.join(cacheRoot, 'events-test-dist-'));
+
+const cleanup = () => {
+  fs.rmSync(outDir, { recursive: true, force: true });
+};
+after(cleanup);
+process.on('exit', cleanup);
+
+const require = createRequire(import.meta.url);
+const tscBin = require.resolve('typescript/bin/tsc');
+execFileSync(process.execPath, [tscBin, '-p', path.join(pkgRoot, 'tsconfig.json'), '--outDir', outDir], {
+  cwd: pkgRoot,
+  stdio: 'inherit',
+});
+
+const {
   EVENT_TYPES,
   UnknownEventError,
   isEventType,
   matchHugoEvent,
   parseHugoEvent,
-} from '../dist/index.js';
+} = await import(pathToFileURL(path.join(outDir, 'index.js')).href);
 
 const baseEnvelope = {
   account_id: '01J000000000000000000000AA',
