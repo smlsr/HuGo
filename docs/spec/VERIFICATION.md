@@ -24,7 +24,12 @@ Output: gitignored `verification/report.json`, `verification/report.html`, and `
 
 ## Test plan folder
 
-The re-runnable test plan lives in `tests/plan/` (seeded from `HUGO/testplan/`): `TEST-PLAN.md`, `runner/matrix.yaml` (facets and commands), `cases/**` catalogs, `results/<version>/`. `make test-plan` lists facets; `make test FACET=<name>`; `make test-all`. Add a case by adding a YAML row; add a facet by adding a matrix entry.
+The re-runnable test plan lives in `tests/plan/` (`CON-TESTPLAN`, D-035; seeded from `HUGO/testplan/`):
+- `tests/plan/runner/matrix.yaml` — canonical 18-facet matrix (`unit`, `contract`, `conformance`, `integration`, `box`, `browser`, `ui-web`, `ui-flutter`, `e2e`, `parity`, `security`, `failover`, `load`, `install`, `visual`, `accessibility`, `otel`, `acceptance`), each with a direct non-recursive shell `command`, execution cadence (`runs`), `catalog`, `catalog_spec`, `requires_paths`, `default_env`, optional `include_in_all` (`false` for meta-gate `acceptance`, which itself invokes `make test-all`), and validated `owner_ticket`. `tests/plan/runner/playwright.visual.config.mjs` targets repo-root `tests/visual/` for the `visual` and `accessibility` facets.
+- `tests/plan/runner/run.py` + `make/verify/testplan.mk` — `make test-plan` prints every facet with its command and live catalog count; `make test` runs `go test ./...` when `FACET` is omitted (superseding `make/core/core.mk`, D-003) and runs a single facet when `FACET=<name>` is passed; `make test-all` runs every non-meta-gate facet in matrix order (with `HUGO_TESTPLAN_STACK` re-entrancy guard and `MAKEFLAGS`/`FACET` scrubbing) and writes `tests/plan/results/<version>/summary.json` stamped with `scripts/buildinfo.sh`; `make test-coverage` invokes `scripts/testplan/coverage.py`.
+- `scripts/testplan/coverage.py` — checks ticket acceptance criteria in `HUGO/tickets/HUGO_TICKETS.json` against executable repo test names (never comments or docstrings) and structured YAML cases under `tests/plan/cases/**` (excluding `cases/tickets/acceptance-criteria.yaml` itself), supporting multi-letter and single-letter gate ticket IDs (`G-SEED`, `G-API`, `G-VERIFY`), failing closed on `git log` errors under `--merged-only`, and exiting `1` listing each uncovered `<TICKET_ID> <AC_ID>`. Supports `--ticket <ID>`, `--merged-only`, `--json`, and `--selftest`.
+- `tests/plan/CONTRIBUTING.md` — guide for adding a case file, a facet, a persona, and AC coverage.
+- `tests/plan/cases/**` — declarative API, UI, E2E, acceptance, and ticket AC catalogs. Add a case by adding a YAML row; add a facet by adding a `matrix.yaml` entry.
 
 ## OpenAPI contract gate and test harness
 
