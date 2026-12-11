@@ -1,0 +1,23 @@
+# Allow-list Docker build context for deploy/docker/web.Dockerfile so host
+# node_modules, build outputs, and HUGO/ pack assets are never uploaded.
+**
+!VERSION
+!pnpm-workspace.yaml
+!pnpm-lock.yaml
+!scripts/buildinfo.sh
+!tooling/buildinfo.mjs
+!deploy/docker/web-entrypoint.sh
+!apps/web
+!apps/web/**
+apps/web/node_modules
+apps/web/node_modules/**
+apps/web/dist
+apps/web/dist/**
+apps/web/coverage
+apps/web/coverage/**
+apps/web/playwright-report
+apps/web/playwright-report/**
+apps/web/test-results
+apps/web/test-results/**
+!.git
+!.git/**
