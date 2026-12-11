@@ -1,0 +1,1588 @@
+package telemetry
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/hugo-ai/hugo/internal/buildinfo"
+	"go.opentelemetry.io/otel/attribute"
+	sdklog "go.opentelemetry.io/otel/sdk/log"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	"go.opentelemetry.io/otel/sdk/resource"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
+	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
+	colmetricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
+	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/encoding/protojson"
+)
+
+const (
+	helperEnvKey      = "HUGO_TELEMETRY_OTLP_HELPER"
+	helperEndpointKey = "HUGO_TELEMETRY_OTLP_ENDPOINT"
+)
+
+func TestMain(m *testing.M) {
+	if os.Getenv(helperEnvKey) == "1" {
+		if err := runOTLPHelper(); err != nil {
+			fmt.Fprintf(os.Stderr, "telemetry helper error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	os.Exit(m.Run())
+}
+
+func runOTLPHelper() error {
+	endpoint := os.Getenv(helperEndpointKey)
+	if endpoint == "" {
+		return errors.New("missing " + helperEndpointKey)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	p, err := Setup(
+		ctx,
+		"hugo-cloud-api",
+		WithEndpoint(endpoint),
+		WithEnvironment("local"),
+		WithInstanceID("stamped-helper-1"),
+		WithExportTimeout(3*time.Second),
+		WithLogWriter(io.Discard),
+		WithWarningWriter(io.Discard),
+	)
+	if err != nil {
+		return err
+	}
+
+	r := chi.NewRouter()
+	r.Use(Middleware("hugo-cloud-api"))
+	r.Get("/api/v1/bots/{id}", func(w http.ResponseWriter, req *http.Request) {
+		p.Logger.InfoContext(req.Context(), "bot read", "bot_id", chi.URLParam(req, "id"))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/bots/bot_01JSTAMPED", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		return fmt.Errorf("unexpected status %d", rec.Code)
+	}
+
+	if err := p.ForceFlush(ctx); err != nil {
+		return err
+	}
+	return p.Shutdown(ctx)
+}
+
+func saveBuildInfo(t *testing.T) {
+	t.Helper()
+	origVersion := buildinfo.Version
+	origBase := buildinfo.BaseVersion
+	origBuild := buildinfo.BuildNumber
+	origCommit := buildinfo.CommitHash
+	origDate := buildinfo.BuildDate
+	t.Cleanup(func() {
+		buildinfo.Version = origVersion
+		buildinfo.BaseVersion = origBase
+		buildinfo.BuildNumber = origBuild
+		buildinfo.CommitHash = origCommit
+		buildinfo.BuildDate = origDate
+	})
+}
+
+func repoRoot(t *testing.T) string {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	root := filepath.Clean(filepath.Join(wd, "..", ".."))
+	for _, rel := range []string{"VERSION", "Makefile", filepath.Join("docs", "spec", "OBSERVABILITY.md")} {
+		if _, err := os.Stat(filepath.Join(root, rel)); err != nil {
+			t.Fatalf("expected %s at repo root %s: %v", rel, root, err)
+		}
+	}
+	return root
+}
+
+func cleanSubprocessEnv() []string {
+	drop := map[string]struct{}{
+		"GIT_DIR":                          {},
+		"GIT_WORK_TREE":                    {},
+		"GIT_INDEX_FILE":                   {},
+		"GIT_OBJECT_DIRECTORY":             {},
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES": {},
+		"GIT_COMMON_DIR":                   {},
+		"MAKEFLAGS":                        {},
+		"MFLAGS":                           {},
+		"MAKEOVERRIDES":                    {},
+		"BUILDINFO_ROOT":                   {},
+		"BUILD_NUMBER":                     {},
+		"GITHUB_RUN_NUMBER":                {},
+		"RELEASE_SHA":                      {},
+		"COMMIT_HASH":                      {},
+		"GITHUB_SHA":                       {},
+		"BUILD_DATE":                       {},
+	}
+	env := os.Environ()
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		k, _, _ := strings.Cut(kv, "=")
+		if _, skip := drop[k]; skip {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func (b *lockedBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Reset()
+}
+
+type inMemoryLogExporter struct {
+	mu      sync.Mutex
+	records []sdklog.Record
+}
+
+func (e *inMemoryLogExporter) Export(_ context.Context, records []sdklog.Record) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, r := range records {
+		e.records = append(e.records, r.Clone())
+	}
+	return nil
+}
+
+func (e *inMemoryLogExporter) Shutdown(context.Context) error   { return nil }
+func (e *inMemoryLogExporter) ForceFlush(context.Context) error { return nil }
+
+func (e *inMemoryLogExporter) Records() []sdklog.Record {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make([]sdklog.Record, len(e.records))
+	copy(out, e.records)
+	return out
+}
+
+func resourceAttrMap(res *resource.Resource) map[string]string {
+	m := make(map[string]string)
+	if res == nil {
+		return m
+	}
+	for _, kv := range res.Attributes() {
+		m[string(kv.Key)] = kv.Value.Emit()
+	}
+	return m
+}
+
+func attrSetMap(set attribute.Set) map[string]attribute.Value {
+	m := make(map[string]attribute.Value)
+	iter := set.Iter()
+	for iter.Next() {
+		kv := iter.Attribute()
+		m[string(kv.Key)] = kv.Value
+	}
+	return m
+}
+
+func TestAC1_SetupRequestSpanAndLogShareTraceIDAndVersion(t *testing.T) {
+	saveBuildInfo(t)
+	buildinfo.Version = "0.1.0.42.a1b2c3d4e"
+	buildinfo.BaseVersion = "0.1.0"
+	buildinfo.BuildNumber = "42"
+	buildinfo.CommitHash = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+	buildinfo.BuildDate = "2026-12-10T12:00:00Z"
+
+	wantVersion := buildinfo.FullVersion()
+	wantCommit := buildinfo.ShortHash()
+
+	spanExp := tracetest.NewInMemoryExporter()
+	metricReader := sdkmetric.NewManualReader()
+	logExp := &inMemoryLogExporter{}
+	var logBuf lockedBuffer
+
+	ctx := context.Background()
+	p, err := Setup(
+		ctx,
+		"hugo-cloud-api",
+		WithEnvironment("staging"),
+		WithInstanceID("api-pod-01"),
+		WithSpanExporter(spanExp),
+		WithMetricReader(metricReader),
+		WithLogExporter(logExp),
+		WithLogWriter(&logBuf),
+	)
+	if err != nil {
+		t.Fatalf("Setup failed: %v", err)
+	}
+	t.Cleanup(func() { _ = p.Shutdown(context.Background()) })
+
+	resAttrs := resourceAttrMap(p.Resource)
+	for k, want := range map[string]string{
+		"service.name":           "hugo-cloud-api",
+		"service.version":        wantVersion,
+		"service.instance.id":    "api-pod-01",
+		"deployment.environment": "staging",
+	} {
+		if got := resAttrs[k]; got != want {
+			t.Errorf("resource[%q] = %q, want %q", k, got, want)
+		}
+	}
+
+	r := chi.NewRouter()
+	r.Use(Middleware("hugo-cloud-api"))
+	r.Get("/api/v1/bots/{id}", func(w http.ResponseWriter, req *http.Request) {
+		p.Logger.InfoContext(req.Context(), "bot retrieved", "bot_id", chi.URLParam(req, "id"), "outcome", "ok")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"bot_01JXYZ"}`))
+	})
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/bots/bot_01JXYZ", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+
+	if err := p.ForceFlush(ctx); err != nil {
+		t.Fatalf("ForceFlush failed: %v", err)
+	}
+
+	// Assert exactly 1 server span with valid trace_id and resource service.version.
+	spans := spanExp.GetSpans()
+	if len(spans) != 1 {
+		t.Fatalf("span count = %d, want 1", len(spans))
+	}
+	span := spans[0]
+	if span.SpanKind != trace.SpanKindServer {
+		t.Errorf("span kind = %v, want SpanKindServer", span.SpanKind)
+	}
+	if !span.SpanContext.TraceID().IsValid() || !span.SpanContext.SpanID().IsValid() {
+		t.Fatalf("span has invalid trace/span IDs: trace=%s span=%s", span.SpanContext.TraceID(), span.SpanContext.SpanID())
+	}
+	if span.Name != "GET /api/v1/bots/{id}" {
+		t.Errorf("span name = %q, want %q", span.Name, "GET /api/v1/bots/{id}")
+	}
+	spanRes := resourceAttrMap(span.Resource)
+	if got := spanRes["service.version"]; got != wantVersion {
+		t.Errorf("span resource service.version = %q, want %q", got, wantVersion)
+	}
+
+	wantTraceID := span.SpanContext.TraceID().String()
+	wantSpanID := span.SpanContext.SpanID().String()
+
+	// Assert exactly 1 JSON log line with all required fields and matching trace_id/span_id/version.
+	lines := strings.Split(strings.TrimSpace(logBuf.String()), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("json log line count = %d, want 1; raw:\n%s", len(lines), logBuf.String())
+	}
+	var entry map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &entry); err != nil {
+		t.Fatalf("decode JSON log line: %v; line=%s", err, lines[0])
+	}
+	requiredFields := []string{"ts", "level", "msg", "service", "version", "commit", "trace_id", "span_id"}
+	for _, field := range requiredFields {
+		v, ok := entry[field]
+		if !ok {
+			t.Errorf("JSON log missing required field %q", field)
+			continue
+		}
+		if s, isStr := v.(string); !isStr || s == "" {
+			t.Errorf("JSON log field %q = %#v, want non-empty string", field, v)
+		}
+	}
+	if got := entry["trace_id"]; got != wantTraceID {
+		t.Errorf("JSON log trace_id = %v, want %q", got, wantTraceID)
+	}
+	if got := entry["span_id"]; got != wantSpanID {
+		t.Errorf("JSON log span_id = %v, want %q", got, wantSpanID)
+	}
+	if got := entry["version"]; got != wantVersion {
+		t.Errorf("JSON log version = %v, want %q", got, wantVersion)
+	}
+	if got := entry["commit"]; got != wantCommit {
+		t.Errorf("JSON log commit = %v, want %q", got, wantCommit)
+	}
+	if got := entry["service"]; got != "hugo-cloud-api" {
+		t.Errorf("JSON log service = %v, want hugo-cloud-api", got)
+	}
+	if tsStr, ok := entry["ts"].(string); ok {
+		if _, err := time.Parse(time.RFC3339Nano, tsStr); err != nil {
+			t.Errorf("JSON log ts %q invalid RFC3339Nano: %v", tsStr, err)
+		}
+	}
+
+	// Assert bridged OTel log record carries exact same trace_id, span_id, and resource service.version.
+	otelLogs := logExp.Records()
+	if len(otelLogs) != 1 {
+		t.Fatalf("OTel log count = %d, want 1", len(otelLogs))
+	}
+	lrec := otelLogs[0]
+	if got := lrec.TraceID().String(); got != wantTraceID {
+		t.Errorf("OTel log trace_id = %q, want %q", got, wantTraceID)
+	}
+	if got := lrec.SpanID().String(); got != wantSpanID {
+		t.Errorf("OTel log span_id = %q, want %q", got, wantSpanID)
+	}
+	logRes := resourceAttrMap(lrec.Resource())
+	if got := logRes["service.version"]; got != wantVersion {
+		t.Errorf("OTel log resource service.version = %q, want %q", got, wantVersion)
+	}
+
+	// Verify instrumented HTTP client propagates W3C trace context across HTTP boundary.
+	t.Run("instrumented_http_client_propagates_trace_context", func(t *testing.T) {
+		spanExp.Reset()
+		logBuf.Reset()
+
+		srv := httptest.NewServer(r)
+		defer srv.Close()
+
+		client := p.HTTPClient(WithHTTPClientTimeout(5 * time.Second))
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/v1/bots/bot_01JCLIENT", nil)
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("client.Do failed: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d, want 200", resp.StatusCode)
+		}
+		gotSpans := spanExp.GetSpans()
+		if len(gotSpans) != 2 {
+			t.Fatalf("client+server span count = %d, want 2", len(gotSpans))
+		}
+		var clientSpan, serverSpan *tracetest.SpanStub
+		for i := range gotSpans {
+			switch gotSpans[i].SpanKind {
+			case trace.SpanKindClient:
+				clientSpan = &gotSpans[i]
+			case trace.SpanKindServer:
+				serverSpan = &gotSpans[i]
+			}
+		}
+		if clientSpan == nil || serverSpan == nil {
+			t.Fatalf("expected both client and server spans, got %+v", gotSpans)
+		}
+		if clientSpan.SpanContext.TraceID() != serverSpan.SpanContext.TraceID() {
+			t.Errorf("trace IDs differ: client=%s server=%s",
+				clientSpan.SpanContext.TraceID(), serverSpan.SpanContext.TraceID())
+		}
+		if serverSpan.Parent.SpanID() != clientSpan.SpanContext.SpanID() {
+			t.Errorf("server span parent = %s, want client span %s",
+				serverSpan.Parent.SpanID(), clientSpan.SpanContext.SpanID())
+		}
+	})
+}
+
+func TestAC2_UnreachableCollectorStartsAndDropsWithRateLimitedWarning(t *testing.T) {
+	saveBuildInfo(t)
+	buildinfo.Version = "0.1.0.55.deadbeef1"
+	buildinfo.CommitHash = "deadbeef1234567890abcdef1234567890abcdef"
+
+	// Acquire and immediately close an ephemeral TCP port so dials deterministically fail.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen ephemeral: %v", err)
+	}
+	closedAddr := ln.Addr().String()
+	_ = ln.Close()
+
+	var (
+		clockMu sync.Mutex
+		now     = time.Date(2026, 12, 10, 18, 0, 0, 0, time.UTC)
+	)
+	fakeClock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advanceClock := func(d time.Duration) {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		now = now.Add(d)
+	}
+
+	var warnBuf lockedBuffer
+	ctx := context.Background()
+
+	start := time.Now()
+	p, err := Setup(
+		ctx,
+		"hugo-cloud-api",
+		WithEndpoint("http://"+closedAddr),
+		WithEnvironment("local"),
+		WithExportTimeout(150*time.Millisecond),
+		WithDisableRetry(),
+		WithWarningInterval(10*time.Second),
+		WithWarningWriter(&warnBuf),
+		WithLogWriter(io.Discard),
+		withClock(fakeClock),
+	)
+	setupElapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("Setup with unreachable collector returned error: %v", err)
+	}
+	if setupElapsed > 2*time.Second {
+		t.Errorf("Setup blocked for %v with unreachable collector, want non-blocking startup", setupElapsed)
+	}
+	t.Cleanup(func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = p.Shutdown(shutCtx)
+	})
+
+	r := chi.NewRouter()
+	r.Use(p.Middleware())
+	r.Get("/api/v1/ping", func(w http.ResponseWriter, req *http.Request) {
+		p.Logger.InfoContext(req.Context(), "ping ok")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("pong"))
+	})
+
+	// Serve multiple requests and force multiple flushes inside one warning window.
+	for range 6 {
+		for range 3 {
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/ping", nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("request failed while collector unreachable: status=%d", rec.Code)
+			}
+		}
+		flushCtx, cancel := context.WithTimeout(ctx, 1*time.Second)
+		_ = p.ForceFlush(flushCtx)
+		cancel()
+	}
+
+	droppedBefore := p.DroppedExports()
+	if droppedBefore < 3 {
+		t.Fatalf("DroppedExports = %d, want >= 3 failed export batches dropped", droppedBefore)
+	}
+	if got := p.WarningsEmitted(); got != 1 {
+		t.Fatalf("WarningsEmitted within rate-limit window = %d, want 1 (dropped=%d)\nwarnings:\n%s",
+			got, droppedBefore, warnBuf.String())
+	}
+
+	// Verify warning line is structured JSON with required fields.
+	warnLines := strings.Split(strings.TrimSpace(warnBuf.String()), "\n")
+	if len(warnLines) != 1 {
+		t.Fatalf("warning line count = %d, want 1; raw:\n%s", len(warnLines), warnBuf.String())
+	}
+	var wEntry map[string]any
+	if err := json.Unmarshal([]byte(warnLines[0]), &wEntry); err != nil {
+		t.Fatalf("decode warning JSON: %v; raw=%s", err, warnLines[0])
+	}
+	for _, field := range []string{"ts", "level", "msg", "service", "version", "commit", "trace_id", "span_id"} {
+		if _, ok := wEntry[field]; !ok {
+			t.Errorf("warning JSON missing required field %q", field)
+		}
+	}
+	if wEntry["level"] != "WARN" {
+		t.Errorf("warning level = %v, want WARN", wEntry["level"])
+	}
+	if wEntry["version"] != buildinfo.FullVersion() {
+		t.Errorf("warning version = %v, want %q", wEntry["version"], buildinfo.FullVersion())
+	}
+
+	// Advance clock past the rate-limit interval and trigger another drop.
+	advanceClock(15 * time.Second)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/ping", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("request after interval failed: status=%d", rec.Code)
+	}
+	flushCtx, cancel := context.WithTimeout(ctx, 1*time.Second)
+	_ = p.ForceFlush(flushCtx)
+	cancel()
+
+	if got := p.WarningsEmitted(); got != 2 {
+		t.Errorf("WarningsEmitted after interval elapsed = %d, want 2\nwarnings:\n%s", got, warnBuf.String())
+	}
+	warnLines = strings.Split(strings.TrimSpace(warnBuf.String()), "\n")
+	if len(warnLines) == 2 {
+		var second map[string]any
+		if err := json.Unmarshal([]byte(warnLines[1]), &second); err != nil {
+			t.Fatalf("decode second warning JSON: %v", err)
+		}
+		if suppressed, ok := second["dropped_since_last"].(float64); !ok || suppressed <= 0 {
+			t.Errorf("second warning dropped_since_last = %v, want > 0", second["dropped_since_last"])
+		}
+	}
+
+	// Shutdown must return cleanly and quickly even when collector is unreachable.
+	shutStart := time.Now()
+	shutCtx, shutCancel := context.WithTimeout(ctx, 2*time.Second)
+	defer shutCancel()
+	if err := p.Shutdown(shutCtx); err != nil {
+		t.Errorf("Shutdown returned unexpected error: %v", err)
+	}
+	if time.Since(shutStart) > 2*time.Second {
+		t.Errorf("Shutdown took too long (%v) with unreachable collector", time.Since(shutStart))
+	}
+
+	// Also verify schemeless unreachable address (e.g. 127.0.0.1:1) starts immediately
+	// and global otel.Handle routes internal SDK errors through the rate-limited warner.
+	t.Run("schemeless_unreachable_port_1_and_global_error_handler", func(t *testing.T) {
+		var wbuf lockedBuffer
+		p2, err := Setup(
+			ctx,
+			"hugod",
+			WithEndpoint("127.0.0.1:1"),
+			WithInsecure(true),
+			WithExportTimeout(100*time.Millisecond),
+			WithMetricInterval(time.Hour),
+			WithDisableRetry(),
+			WithWarningInterval(time.Hour),
+			WithWarningWriter(&wbuf),
+			WithLogWriter(io.Discard),
+		)
+		if err != nil {
+			t.Fatalf("Setup(127.0.0.1:1) failed: %v", err)
+		}
+		globalErrorDispatcher{}.Handle(errors.New("synthetic otel error with Bearer secret_tok_999"))
+		globalErrorDispatcher{}.Handle(errors.New("second synthetic error suppressed"))
+		if got := p2.WarningsEmitted(); got != 1 {
+			t.Errorf("WarningsEmitted after 2 global errors = %d, want 1", got)
+		}
+		if strings.Contains(wbuf.String(), "secret_tok_999") {
+			t.Errorf("warning output leaked Bearer token: %s", wbuf.String())
+		}
+		sCtx, sCancel := context.WithTimeout(ctx, 2*time.Second)
+		defer sCancel()
+		_ = p2.Shutdown(sCtx)
+	})
+}
+
+type mockOTLPCollector struct {
+	colmetricspb.UnimplementedMetricsServiceServer
+	coltracepb.UnimplementedTraceServiceServer
+	collogspb.UnimplementedLogsServiceServer
+
+	mu      sync.Mutex
+	metrics []*colmetricspb.ExportMetricsServiceRequest
+	traces  []*coltracepb.ExportTraceServiceRequest
+	logs    []*collogspb.ExportLogsServiceRequest
+}
+
+func (c *mockOTLPCollector) Export(ctx context.Context, req *colmetricspb.ExportMetricsServiceRequest) (*colmetricspb.ExportMetricsServiceResponse, error) {
+	c.mu.Lock()
+	c.metrics = append(c.metrics, req)
+	c.mu.Unlock()
+	return &colmetricspb.ExportMetricsServiceResponse{}, nil
+}
+
+type mockTraceServer struct {
+	coltracepb.UnimplementedTraceServiceServer
+	parent *mockOTLPCollector
+}
+
+func (s *mockTraceServer) Export(_ context.Context, req *coltracepb.ExportTraceServiceRequest) (*coltracepb.ExportTraceServiceResponse, error) {
+	s.parent.mu.Lock()
+	s.parent.traces = append(s.parent.traces, req)
+	s.parent.mu.Unlock()
+	return &coltracepb.ExportTraceServiceResponse{}, nil
+}
+
+type mockLogsServer struct {
+	collogspb.UnimplementedLogsServiceServer
+	parent *mockOTLPCollector
+}
+
+func (s *mockLogsServer) Export(_ context.Context, req *collogspb.ExportLogsServiceRequest) (*collogspb.ExportLogsServiceResponse, error) {
+	s.parent.mu.Lock()
+	s.parent.logs = append(s.parent.logs, req)
+	s.parent.mu.Unlock()
+	return &collogspb.ExportLogsServiceResponse{}, nil
+}
+
+func TestAC3_HTTPServerDurationMatchesMakeVersionAndOTLPExport(t *testing.T) {
+	root := repoRoot(t)
+	env := cleanSubprocessEnv()
+
+	makeCmd := exec.Command("make", "--no-print-directory", "version")
+	makeCmd.Dir = root
+	makeCmd.Env = env
+	makeOut, err := makeCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("make version failed: %v\n%s", err, makeOut)
+	}
+	wantVersion := strings.TrimSpace(string(makeOut))
+	if wantVersion == "" || wantVersion == "0.0.0.0.dev" || len(strings.Split(wantVersion, ".")) != 5 {
+		t.Fatalf("unexpected 5-part make version: %q", wantVersion)
+	}
+
+	t.Run("in_memory_histogram_low_cardinality_route", func(t *testing.T) {
+		saveBuildInfo(t)
+		buildinfo.Version = wantVersion
+
+		spanExp := tracetest.NewInMemoryExporter()
+		reader := sdkmetric.NewManualReader()
+		logExp := &inMemoryLogExporter{}
+
+		ctx := context.Background()
+		p, err := Setup(
+			ctx,
+			"hugo-cloud-api",
+			WithEnvironment("local"),
+			WithInstanceID("local-1"),
+			WithSpanExporter(spanExp),
+			WithMetricReader(reader),
+			WithLogExporter(logExp),
+			WithLogWriter(io.Discard),
+		)
+		if err != nil {
+			t.Fatalf("Setup failed: %v", err)
+		}
+		t.Cleanup(func() { _ = p.Shutdown(context.Background()) })
+
+		r := chi.NewRouter()
+		r.Use(Middleware("hugo-cloud-api"))
+		r.Route("/api/v1", func(r chi.Router) {
+			r.Get("/bots/{id}", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			})
+			r.Post("/bots/{id}/runs", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusCreated)
+			})
+		})
+
+		// Serve multiple distinct raw IDs under the same Chi route template plus an unmatched 404.
+		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/bots/bot_01JRAWID_A", nil))
+		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/bots/bot_01JRAWID_B", nil))
+		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/bots/bot_01JRAWID_C/runs", nil))
+		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/does/not/exist/user_9999", nil))
+
+		var rm metricdata.ResourceMetrics
+		if err := reader.Collect(ctx, &rm); err != nil {
+			t.Fatalf("Collect failed: %v", err)
+		}
+
+		resAttrs := resourceAttrMap(rm.Resource)
+		if got := resAttrs["service.version"]; got != wantVersion {
+			t.Errorf("ResourceMetrics service.version = %q, want %q", got, wantVersion)
+		}
+
+		var foundDuration *metricdata.Metrics
+		for i := range rm.ScopeMetrics {
+			for j := range rm.ScopeMetrics[i].Metrics {
+				m := &rm.ScopeMetrics[i].Metrics[j]
+				if _, known := LookupInstrument(m.Name); !known {
+					t.Errorf("unexpected uncatalogued metric emitted: %q", m.Name)
+				}
+				if m.Name == MetricHTTPServerDuration {
+					foundDuration = m
+				}
+			}
+		}
+		if foundDuration == nil {
+			t.Fatalf("metric %q not found in collected ResourceMetrics", MetricHTTPServerDuration)
+		}
+		if foundDuration.Unit != "ms" {
+			t.Errorf("metric unit = %q, want %q", foundDuration.Unit, "ms")
+		}
+		hist, ok := foundDuration.Data.(metricdata.Histogram[float64])
+		if !ok {
+			t.Fatalf("metric data type = %T, want metricdata.Histogram[float64]", foundDuration.Data)
+		}
+		if len(hist.DataPoints) != 3 {
+			t.Fatalf("histogram datapoint series = %d, want 3 (GET /api/v1/bots/{id}, POST /api/v1/bots/{id}/runs, unmatched)", len(hist.DataPoints))
+		}
+
+		seenRoutes := make(map[string]uint64)
+		for _, dp := range hist.DataPoints {
+			attrs := attrSetMap(dp.Attributes)
+			route := attrs["route"].AsString()
+			method := attrs["http.request.method"].AsString()
+			status := attrs["http.response.status_code"].AsInt64()
+			statusCls := attrs["status_class"].AsString()
+
+			if strings.Contains(route, "bot_01JRAWID") || strings.Contains(route, "user_9999") {
+				t.Errorf("raw path ID leaked into route metric attribute: %q", route)
+			}
+			for k := range attrs {
+				if IsForbiddenMetricAttrKey(k) {
+					t.Errorf("forbidden ID key %q found on metric datapoint", k)
+				}
+			}
+			if attrs["method"].AsString() != method {
+				t.Errorf("method=%q != http.request.method=%q", attrs["method"].AsString(), method)
+			}
+			key := fmt.Sprintf("%s %s %d %s", method, route, status, statusCls)
+			seenRoutes[key] = dp.Count
+		}
+
+		if seenRoutes["GET /api/v1/bots/{id} 200 2xx"] != 2 {
+			t.Errorf("GET /api/v1/bots/{id} count = %d, want 2 (all datapoints: %v)",
+				seenRoutes["GET /api/v1/bots/{id} 200 2xx"], seenRoutes)
+		}
+		if seenRoutes["POST /api/v1/bots/{id}/runs 201 2xx"] != 1 {
+			t.Errorf("POST /api/v1/bots/{id}/runs count = %d, want 1 (all datapoints: %v)",
+				seenRoutes["POST /api/v1/bots/{id}/runs 201 2xx"], seenRoutes)
+		}
+		if seenRoutes["GET unmatched 404 4xx"] != 1 {
+			t.Errorf("GET unmatched 404 count = %d, want 1 (all datapoints: %v)",
+				seenRoutes["GET unmatched 404 4xx"], seenRoutes)
+		}
+	})
+
+	t.Run("stamped_binary_otlp_grpc_export_matches_make_version", func(t *testing.T) {
+		ldCmd := exec.Command(filepath.Join(root, "scripts", "buildinfo.sh"), "--ldflags")
+		ldCmd.Dir = root
+		ldCmd.Env = env
+		ldOut, err := ldCmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("scripts/buildinfo.sh --ldflags failed: %v\n%s", err, ldOut)
+		}
+		ldflags := strings.TrimSpace(string(ldOut))
+
+		goBin := os.Getenv("GO")
+		if goBin == "" {
+			goBin = "go"
+		}
+		binPath := filepath.Join(t.TempDir(), "telemetry-stamped.test")
+		buildCmd := exec.Command(goBin, "test", "-c", "-trimpath", "-ldflags", ldflags, "-o", binPath, "./internal/telemetry")
+		buildCmd.Dir = root
+		buildCmd.Env = env
+		if out, err := buildCmd.CombinedOutput(); err != nil {
+			t.Fatalf("build stamped test binary failed: %v\n%s", err, out)
+		}
+
+		// Start a real local OTLP gRPC collector server to verify wire-level OTLP export.
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen mock collector: %v", err)
+		}
+		collector := &mockOTLPCollector{}
+		grpcSrv := grpc.NewServer()
+		colmetricspb.RegisterMetricsServiceServer(grpcSrv, collector)
+		coltracepb.RegisterTraceServiceServer(grpcSrv, &mockTraceServer{parent: collector})
+		collogspb.RegisterLogsServiceServer(grpcSrv, &mockLogsServer{parent: collector})
+		go func() { _ = grpcSrv.Serve(ln) }()
+		t.Cleanup(func() { grpcSrv.Stop() })
+
+		runCmd := exec.Command(binPath)
+		runCmd.Dir = root
+		runCmd.Env = append(
+			append([]string(nil), env...),
+			helperEnvKey+"=1",
+			helperEndpointKey+"=http://"+ln.Addr().String(),
+		)
+		if out, err := runCmd.CombinedOutput(); err != nil {
+			t.Fatalf("stamped helper run failed: %v\n%s", err, out)
+		}
+
+		collector.mu.Lock()
+		metricReqs := append([]*colmetricspb.ExportMetricsServiceRequest(nil), collector.metrics...)
+		traceReqs := append([]*coltracepb.ExportTraceServiceRequest(nil), collector.traces...)
+		logReqs := append([]*collogspb.ExportLogsServiceRequest(nil), collector.logs...)
+		collector.mu.Unlock()
+
+		if len(metricReqs) == 0 {
+			t.Fatalf("mock OTLP collector received 0 metric export requests")
+		}
+		if len(traceReqs) == 0 {
+			t.Fatalf("mock OTLP collector received 0 trace export requests")
+		}
+		if len(logReqs) == 0 {
+			t.Fatalf("mock OTLP collector received 0 log export requests")
+		}
+
+		// Inspect OTLP metrics serialized via protojson (collector file-exporter JSONL format).
+		var foundMetric, foundMetricVersion bool
+		for _, req := range metricReqs {
+			rawJSON, err := protojson.Marshal(req)
+			if err != nil {
+				t.Fatalf("protojson.Marshal metrics: %v", err)
+			}
+			var doc map[string]any
+			if err := json.Unmarshal(rawJSON, &doc); err != nil {
+				t.Fatalf("unmarshal metrics OTLP JSON: %v", err)
+			}
+			for _, rm := range req.GetResourceMetrics() {
+				attrs := otlpAttrsToMap(rm.GetResource().GetAttributes())
+				if attrs["service.version"] == wantVersion &&
+					attrs["service.name"] == "hugo-cloud-api" &&
+					attrs["service.instance.id"] == "stamped-helper-1" &&
+					attrs["deployment.environment"] == "local" {
+					foundMetricVersion = true
+				}
+				for _, sm := range rm.GetScopeMetrics() {
+					for _, m := range sm.GetMetrics() {
+						if m.GetName() == MetricHTTPServerDuration && m.GetUnit() == "ms" && m.GetHistogram() != nil {
+							for _, dp := range m.GetHistogram().GetDataPoints() {
+								dpAttrs := otlpAttrsToMap(dp.GetAttributes())
+								if dpAttrs["route"] == "/api/v1/bots/{id}" &&
+									dpAttrs["http.request.method"] == "GET" &&
+									dpAttrs["status_class"] == "2xx" {
+									foundMetric = true
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		if !foundMetricVersion {
+			t.Errorf("OTLP metric export missing resource with service.version == %q", wantVersion)
+		}
+		if !foundMetric {
+			t.Errorf("OTLP metric export missing %q (unit=ms) histogram datapoint with route=/api/v1/bots/{id}", MetricHTTPServerDuration)
+		}
+
+		// Verify OTLP trace and OTLP log share trace_id and service.version == make version.
+		var spanTraceID string
+		for _, req := range traceReqs {
+			for _, rs := range req.GetResourceSpans() {
+				attrs := otlpAttrsToMap(rs.GetResource().GetAttributes())
+				if attrs["service.version"] != wantVersion {
+					t.Errorf("OTLP trace resource service.version = %q, want %q", attrs["service.version"], wantVersion)
+				}
+				for _, ss := range rs.GetScopeSpans() {
+					for _, sp := range ss.GetSpans() {
+						spanTraceID = hex.EncodeToString(sp.GetTraceId())
+					}
+				}
+			}
+		}
+		if spanTraceID == "" {
+			t.Fatalf("no trace span received over OTLP gRPC")
+		}
+
+		var matchedLogTrace bool
+		for _, req := range logReqs {
+			for _, rl := range req.GetResourceLogs() {
+				attrs := otlpAttrsToMap(rl.GetResource().GetAttributes())
+				if attrs["service.version"] != wantVersion {
+					t.Errorf("OTLP log resource service.version = %q, want %q", attrs["service.version"], wantVersion)
+				}
+				for _, sl := range rl.GetScopeLogs() {
+					for _, lr := range sl.GetLogRecords() {
+						if hex.EncodeToString(lr.GetTraceId()) == spanTraceID {
+							matchedLogTrace = true
+						}
+					}
+				}
+			}
+		}
+		if !matchedLogTrace {
+			t.Errorf("OTLP log record did not share trace_id %q with server span", spanTraceID)
+		}
+	})
+}
+
+func otlpAttrsToMap[T interface {
+	GetKey() string
+	GetValue() V
+}, V interface {
+	GetStringValue() string
+}](kvs []T) map[string]string {
+	m := make(map[string]string, len(kvs))
+	for _, kv := range kvs {
+		m[kv.GetKey()] = kv.GetValue().GetStringValue()
+	}
+	return m
+}
+
+type secretValuer struct {
+	secret string
+	email  string
+}
+
+func (s secretValuer) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("api_key", s.secret),
+		slog.String("email", s.email),
+		slog.String("safe", "kept"),
+	)
+}
+
+type secretStringer string
+
+func (s secretStringer) String() string { return string(s) }
+
+type loginPayload struct {
+	Password string `json:"password"`
+	Email    string `json:"email"`
+	Tenant   string `json:"tenant"`
+}
+
+func TestAC4_CatalogInstrumentsNoIDsRedactionAndNoForbiddenImports(t *testing.T) {
+	t.Run("catalog_matches_observability_spec_and_all_construct", func(t *testing.T) {
+		specPath := filepath.Join(repoRoot(t), "docs", "spec", "OBSERVABILITY.md")
+		f, err := os.Open(specPath)
+		if err != nil {
+			t.Fatalf("open OBSERVABILITY.md: %v", err)
+		}
+		defer f.Close()
+
+		type row struct {
+			name string
+			kind InstrumentKind
+			unit string
+		}
+		var specRows []row
+		inTable := false
+		scanner := bufio.NewScanner(f)
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if strings.HasPrefix(line, "## Instrument catalog") {
+				inTable = true
+				continue
+			}
+			if inTable && strings.HasPrefix(line, "## ") {
+				break
+			}
+			if !inTable || !strings.HasPrefix(line, "| `hugo.") {
+				continue
+			}
+			parts := strings.Split(line, "|")
+			if len(parts) < 5 {
+				continue
+			}
+			name := strings.Trim(strings.TrimSpace(parts[1]), "`")
+			kind := InstrumentKind(strings.TrimSpace(parts[2]))
+			unit := strings.TrimSpace(parts[3])
+			specRows = append(specRows, row{name: name, kind: kind, unit: unit})
+		}
+		if err := scanner.Err(); err != nil {
+			t.Fatalf("scan OBSERVABILITY.md: %v", err)
+		}
+
+		catalog := Catalog()
+		if len(catalog) != len(specRows) {
+			t.Fatalf("Catalog() length = %d, OBSERVABILITY.md rows = %d", len(catalog), len(specRows))
+		}
+		for i, want := range specRows {
+			got := catalog[i]
+			if got.Name != want.name || got.Kind != want.kind || got.Unit != want.unit {
+				t.Errorf("catalog[%d] = {%q, %q, %q}, OBSERVABILITY.md = {%q, %q, %q}",
+					i, got.Name, got.Kind, got.Unit, want.name, want.kind, want.unit)
+			}
+		}
+
+		reader := sdkmetric.NewManualReader()
+		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+		t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
+
+		inst, err := NewInstruments(mp.Meter(InstrumentationName))
+		if err != nil {
+			t.Fatalf("NewInstruments failed: %v", err)
+		}
+
+		ctx := context.Background()
+		inst.HTTPServerDuration.Record(ctx, 12.5, attribute.String("route", "/healthz"), attribute.String("method", "GET"), attribute.String("status_class", "2xx"))
+		inst.FleetVersionMatch.Record(ctx, 1, attribute.String("service", "hugo-cloud-api"), attribute.Bool("upgrade_window", false))
+		inst.AuthzDecisions.Add(ctx, 1, attribute.String("outcome", "allow"), attribute.String("obj", "bot"), attribute.String("act", "read"))
+		inst.AuthLogins.Add(ctx, 1, attribute.String("outcome", "ok"), attribute.String("idp", "google"))
+		inst.Runs.Add(ctx, 1, attribute.String("status", "ok"), attribute.String("origin", "chat"))
+		inst.RunDuration.Record(ctx, 1.2, attribute.String("origin", "chat"))
+		inst.ToolCalls.Add(ctx, 1, attribute.String("tool_class", "mcp"), attribute.String("outcome", "ok"))
+		inst.PolicyDecisions.Add(ctx, 1, attribute.String("outcome", "allow"), attribute.String("kind", "http"), attribute.String("step", "pre"))
+		inst.Approvals.Add(ctx, 1, attribute.String("kind", "tool"), attribute.String("answer", "allow"))
+		inst.ApprovalWait.Record(ctx, 3.5, attribute.String("kind", "tool"))
+		inst.TunnelSessions.Record(ctx, 4, attribute.String("replica", "hub-0"))
+		inst.TunnelReconnects.Add(ctx, 1, attribute.String("reason", "network"))
+		inst.TunnelForwardLatency.Record(ctx, 18.2, attribute.String("op_class", "rpc"))
+		inst.SyncEvents.Add(ctx, 2, attribute.String("type_class", "run"))
+		inst.SyncLagSeconds.Record(ctx, 0.25)
+		inst.EventsConnections.Record(ctx, 7, attribute.String("replica", "api-0"))
+		inst.ComputerState.Record(ctx, 2, attribute.String("provider", "docker"), attribute.String("state", "running"))
+		inst.ComputerWakeDuration.Record(ctx, 2.4, attribute.String("provider", "docker"))
+		inst.BrowserFrames.Add(ctx, 10)
+		inst.MCPServerHealth.Record(ctx, 1, attribute.String("placement", "cloud"), attribute.String("state", "healthy"))
+		inst.RoutineFires.Add(ctx, 1, attribute.String("result", "ok"), attribute.String("trigger_kind", "cron"))
+		inst.RoutineFireLateness.Record(ctx, 0.4, attribute.String("trigger_kind", "cron"))
+		inst.LeaseTakeovers.Add(ctx, 1, attribute.String("reason", "expired"))
+		inst.InferenceTokens.Add(ctx, 512, attribute.String("model", "gemini"), attribute.String("direction", "in"))
+		inst.InferenceCostMicros.Add(ctx, 250, attribute.String("model", "gemini"))
+
+		var rm metricdata.ResourceMetrics
+		if err := reader.Collect(ctx, &rm); err != nil {
+			t.Fatalf("Collect failed: %v", err)
+		}
+
+		collected := make(map[string]metricdata.Metrics)
+		for _, sm := range rm.ScopeMetrics {
+			for _, m := range sm.Metrics {
+				collected[m.Name] = m
+			}
+		}
+		if len(collected) != len(specRows) {
+			t.Fatalf("collected %d metrics, want %d", len(collected), len(specRows))
+		}
+		for _, want := range specRows {
+			m, ok := collected[want.name]
+			if !ok {
+				t.Errorf("missing collected metric %q", want.name)
+				continue
+			}
+			if m.Unit != want.unit {
+				t.Errorf("metric %q unit = %q, want %q", want.name, m.Unit, want.unit)
+			}
+			switch want.kind {
+			case KindCounter:
+				if _, ok := m.Data.(metricdata.Sum[int64]); !ok {
+					t.Errorf("counter %q exported as %T, want Sum[int64]", want.name, m.Data)
+				}
+			case KindHistogram:
+				if _, ok := m.Data.(metricdata.Histogram[float64]); !ok {
+					t.Errorf("histogram %q exported as %T, want Histogram[float64]", want.name, m.Data)
+				}
+			case KindGauge:
+				_, isI64 := m.Data.(metricdata.Gauge[int64])
+				_, isF64 := m.Data.(metricdata.Gauge[float64])
+				if !isI64 && !isF64 {
+					t.Errorf("gauge %q exported as %T, want Gauge", want.name, m.Data)
+				}
+			}
+		}
+	})
+
+	t.Run("no_ids_in_metric_attributes", func(t *testing.T) {
+		reader := sdkmetric.NewManualReader()
+		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+		t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
+
+		inst, err := NewInstruments(mp.Meter(InstrumentationName))
+		if err != nil {
+			t.Fatalf("NewInstruments failed: %v", err)
+		}
+
+		ctx := context.Background()
+		forbidden := []attribute.KeyValue{
+			attribute.String("account_id", "acct_123"),
+			attribute.String("user_id", "usr_123"),
+			attribute.String("bot_id", "bot_123"),
+			attribute.String("run_id", "run_123"),
+			attribute.String("conversation_id", "conv_123"),
+			attribute.String("device_id", "dev_123"),
+			attribute.String("account.id", "acct_dot"),
+			attribute.String("custom_id", "custom_999"),
+			attribute.String("id", "raw_id"),
+		}
+
+		inst.AuthLogins.Add(ctx, 1, append(forbidden, attribute.String("outcome", "ok"), attribute.String("idp", "okta"))...)
+		inst.HTTPServerDuration.Record(ctx, 9.5, append(forbidden, attribute.String("route", "/api/v1/bots"), attribute.String("method", "GET"), attribute.String("status_class", "2xx"))...)
+		inst.TunnelSessions.Record(ctx, 3, append(forbidden, attribute.String("replica", "hub-1"))...)
+		inst.SyncLagSeconds.Record(ctx, 1.5, forbidden...)
+
+		var rm metricdata.ResourceMetrics
+		if err := reader.Collect(ctx, &rm); err != nil {
+			t.Fatalf("Collect failed: %v", err)
+		}
+
+		checkAttrs := func(metricName string, set attribute.Set) {
+			attrs := attrSetMap(set)
+			for k := range attrs {
+				if IsForbiddenMetricAttrKey(k) {
+					t.Errorf("metric %q leaked forbidden ID attribute %q", metricName, k)
+				}
+			}
+			if metricName == MetricAuthLogins {
+				if attrs["idp"].AsString() != "okta" || attrs["outcome"].AsString() != "ok" {
+					t.Errorf("metric %q dropped valid attributes: %v", metricName, attrs)
+				}
+			}
+		}
+
+		for _, sm := range rm.ScopeMetrics {
+			for _, m := range sm.Metrics {
+				switch d := m.Data.(type) {
+				case metricdata.Sum[int64]:
+					for _, dp := range d.DataPoints {
+						checkAttrs(m.Name, dp.Attributes)
+					}
+				case metricdata.Histogram[float64]:
+					for _, dp := range d.DataPoints {
+						checkAttrs(m.Name, dp.Attributes)
+					}
+				case metricdata.Gauge[int64]:
+					for _, dp := range d.DataPoints {
+						checkAttrs(m.Name, dp.Attributes)
+					}
+				case metricdata.Gauge[float64]:
+					for _, dp := range d.DataPoints {
+						checkAttrs(m.Name, dp.Attributes)
+					}
+				}
+			}
+		}
+	})
+
+	t.Run("never_log_redaction_recursive_and_auth_refusal", func(t *testing.T) {
+		saveBuildInfo(t)
+		buildinfo.Version = "0.1.0.77.cafe12345"
+		buildinfo.CommitHash = "cafe1234567890abcdef1234567890abcdef1234"
+
+		logExp := &inMemoryLogExporter{}
+		lp := sdklog.NewLoggerProvider(sdklog.WithProcessor(sdklog.NewSimpleProcessor(logExp)))
+		t.Cleanup(func() { _ = lp.Shutdown(context.Background()) })
+
+		var buf lockedBuffer
+		logger := NewLogger(
+			"hugo-cloud-api",
+			WithLogOutput(&buf),
+			WithLogMinLevel(slog.LevelDebug),
+			WithOTelLoggerProvider(lp),
+		)
+
+		jwt := "eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ1c3JfMSJ9.c2lnbmF0dXJlMTIz"
+		bearerVal := "Bearer super_secret_bearer_token_999"
+		skVal := "sk-proj-LiveSecretKey987654321"
+		hugoTok := "hugo_live_998877665544"
+		pwVal := "Hunter2!SuperSecret"
+		dbURL := "postgres://hugo:DbPass999!@postgres:5432/hugo"
+		pemKey := "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQE\n-----END PRIVATE KEY-----"
+		msgContent := "TOP SECRET CHAT CONTENT DO NOT LOG"
+		authEmail := "owner@acme.test"
+		refusalEmail2 := "intruder@globex.test"
+
+		ctx := context.Background()
+
+		// 1. Tokens, secrets, passwords, message content across flat attrs, groups, maps, slices, errors, and structs.
+		logger.InfoContext(
+			ctx,
+			fmt.Sprintf("call used %s and %s and %s and %s and password=%s", bearerVal, skVal, hugoTok, jwt, pwVal),
+			"authorization", bearerVal,
+			"access_token", "tok_plain_access_value",
+			"refresh_token", "tok_plain_refresh_value",
+			"client_secret", "client_secret_value_abc",
+			"password", pwVal,
+			"api_key", "raw_api_key_value",
+			"message_content", msgContent,
+			"prompt", "secret llm prompt text",
+			"tool_arguments", `{"file":"/etc/passwd"}`,
+			"dsn", dbURL,
+			"pem", pemKey,
+			"err", errors.New("upstream failed with "+bearerVal+" and "+skVal),
+			"stringer", secretStringer("wrapped "+hugoTok),
+			"nested_group", slog.GroupValue(
+				slog.String("password", pwVal),
+				slog.String("secret", "group_secret_xyz"),
+				slog.String("content", "group chat body"),
+				slog.String("safe", "group_safe_val"),
+			),
+			"nested_map", map[string]any{
+				"token": "map_token_val",
+				"deep": map[string]any{
+					"api_key": "deep_api_key_val",
+					"items":   []any{"ok", bearerVal, jwt},
+				},
+			},
+			"nested_slice", []string{"benign", "Bearer slice_tok_888", skVal},
+			"version", "spoofed-version",
+		)
+
+		// 2. Auth refusal via message + attributes + LogValuer + struct + WithGroup.
+		logger.WarnContext(
+			ctx,
+			"auth refused for "+authEmail+" with "+bearerVal,
+			"email", authEmail,
+			"user_email", refusalEmail2,
+			"outcome", "deny",
+			"status", 401,
+			"valuer", secretValuer{secret: "valuer_secret_val", email: "valuer@acme.test"},
+			"payload", loginPayload{Password: "struct_pass_val", Email: "struct@acme.test", Tenant: "acme"},
+			"meta", map[string]any{
+				"contact": map[string]any{"email": "nested_map@acme.test", "note": "denied " + refusalEmail2},
+			},
+		)
+
+		// 3. Auth refusal triggered by WithGroup("auth") + refusal message; root fields must stay top-level.
+		logger.WithGroup("auth").With("provider", "google").WarnContext(
+			ctx,
+			"login denied",
+			"email", "grouped@acme.test",
+		)
+
+		rawOut := buf.String()
+		mustNotContain := []string{
+			"super_secret_bearer_token_999",
+			skVal,
+			hugoTok,
+			jwt,
+			pwVal,
+			"DbPass999!",
+			"MIIEvQIBADANBgkqhkiG9w0BAQE",
+			"tok_plain_access_value",
+			"tok_plain_refresh_value",
+			"client_secret_value_abc",
+			"raw_api_key_value",
+			msgContent,
+			"secret llm prompt text",
+			"/etc/passwd",
+			"group_secret_xyz",
+			"group chat body",
+			"map_token_val",
+			"deep_api_key_val",
+			"slice_tok_888",
+			authEmail,
+			refusalEmail2,
+			"valuer_secret_val",
+			"valuer@acme.test",
+			"struct_pass_val",
+			"struct@acme.test",
+			"nested_map@acme.test",
+			"grouped@acme.test",
+			"spoofed-version",
+		}
+		for _, secret := range mustNotContain {
+			if strings.Contains(rawOut, secret) {
+				t.Errorf("JSON log output leaked sensitive value %q!\noutput:\n%s", secret, rawOut)
+			}
+		}
+
+		// Verify OTel bridged log records also never contain any leaked secret.
+		var otelDump strings.Builder
+		for _, r := range logExp.Records() {
+			otelDump.WriteString(r.Body().Emit())
+			otelDump.WriteByte('\n')
+			r.WalkAttributes(func(kv attribute.KeyValue) bool {
+				otelDump.WriteString(string(kv.Key))
+				otelDump.WriteByte('=')
+				otelDump.WriteString(kv.Value.Emit())
+				otelDump.WriteByte('\n')
+				return true
+			})
+		}
+		otelStr := otelDump.String()
+		for _, secret := range mustNotContain {
+			if strings.Contains(otelStr, secret) {
+				t.Errorf("OTel bridged log leaked sensitive value %q!\ndump:\n%s", secret, otelStr)
+			}
+		}
+
+		// Verify WithGroup kept required fields at root and preserved grouped attrs.
+		lines := strings.Split(strings.TrimSpace(rawOut), "\n")
+		if len(lines) != 3 {
+			t.Fatalf("expected 3 log lines, got %d", len(lines))
+		}
+		var groupedLine map[string]any
+		if err := json.Unmarshal([]byte(lines[2]), &groupedLine); err != nil {
+			t.Fatalf("decode grouped log line: %v", err)
+		}
+		for _, reqKey := range []string{"ts", "level", "msg", "service", "version", "commit", "trace_id", "span_id"} {
+			if _, ok := groupedLine[reqKey]; !ok {
+				t.Errorf("WithGroup line missing root field %q: %v", reqKey, groupedLine)
+			}
+		}
+		if groupedLine["version"] != buildinfo.FullVersion() {
+			t.Errorf("root version = %v, want %q", groupedLine["version"], buildinfo.FullVersion())
+		}
+		authGroup, ok := groupedLine["auth"].(map[string]any)
+		if !ok {
+			t.Fatalf("expected nested auth group in line 3, got %v", groupedLine)
+		}
+		if authGroup["provider"] != "google" || authGroup["email"] != RedactedPlaceholder {
+			t.Errorf("unexpected auth group contents: %v", authGroup)
+		}
+	})
+
+	t.Run("concurrent_middleware_and_logging_race_safe", func(t *testing.T) {
+		spanExp := tracetest.NewInMemoryExporter()
+		reader := sdkmetric.NewManualReader()
+		logExp := &inMemoryLogExporter{}
+		var logBuf lockedBuffer
+
+		ctx := context.Background()
+		p, err := Setup(
+			ctx,
+			"hugo-cloud-hub",
+			WithSetGlobal(false),
+			WithSpanExporter(spanExp),
+			WithMetricReader(reader),
+			WithLogExporter(logExp),
+			WithLogWriter(&logBuf),
+		)
+		if err != nil {
+			t.Fatalf("Setup failed: %v", err)
+		}
+		t.Cleanup(func() { _ = p.Shutdown(context.Background()) })
+
+		r := chi.NewRouter()
+		r.Use(p.Middleware())
+		r.Get("/api/v1/items/{id}", func(w http.ResponseWriter, req *http.Request) {
+			p.Logger.With("route", "items").InfoContext(req.Context(), "served", "item", chi.URLParam(req, "id"))
+			w.WriteHeader(http.StatusOK)
+		})
+
+		var wg sync.WaitGroup
+		for i := range 24 {
+			wg.Add(1)
+			go func(n int) {
+				defer wg.Done()
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/items/item_%d", n), nil)
+				r.ServeHTTP(rec, req)
+				if rec.Code != http.StatusOK {
+					t.Errorf("concurrent request %d status = %d", n, rec.Code)
+				}
+			}(i)
+		}
+		wg.Wait()
+
+		if got := len(spanExp.GetSpans()); got != 24 {
+			t.Errorf("concurrent span count = %d, want 24", got)
+		}
+		if got := len(logExp.Records()); got != 24 {
+			t.Errorf("concurrent log count = %d, want 24", got)
+		}
+	})
+
+	t.Run("http_middleware_servemux_panic_status_classes_and_options", func(t *testing.T) {
+		spanExp := tracetest.NewInMemoryExporter()
+		reader := sdkmetric.NewManualReader()
+		logExp := &inMemoryLogExporter{}
+
+		ctx := context.Background()
+		p, err := Setup(
+			ctx,
+			"hugo-cloud-api",
+			WithEnvironment("dev"),
+			WithLogLevel(slog.LevelDebug),
+			WithSpanExporter(spanExp),
+			WithMetricReader(reader),
+			WithLogExporter(logExp),
+			WithLogWriter(io.Discard),
+		)
+		if err != nil {
+			t.Fatalf("Setup failed: %v", err)
+		}
+		t.Cleanup(func() { _ = p.Shutdown(context.Background()) })
+
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /items/{id}", func(w http.ResponseWriter, _ *http.Request) {
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			_, _ = w.Write([]byte("ok"))
+		})
+		mux.HandleFunc("GET /redirect", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusFound)
+		})
+		mux.HandleFunc("GET /boom", func(http.ResponseWriter, *http.Request) {
+			panic("boom")
+		})
+
+		h := Middleware("hugo-cloud-api")(mux)
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/items/raw_999", nil))
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/redirect", nil))
+
+		func() {
+			defer func() {
+				if rec := recover(); rec == nil {
+					t.Errorf("expected panic to propagate from handler")
+				}
+			}()
+			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/boom", nil))
+		}()
+
+		var rm metricdata.ResourceMetrics
+		if err := reader.Collect(ctx, &rm); err != nil {
+			t.Fatalf("Collect failed: %v", err)
+		}
+		classes := make(map[string]string)
+		for _, sm := range rm.ScopeMetrics {
+			for _, m := range sm.Metrics {
+				if m.Name != MetricHTTPServerDuration {
+					continue
+				}
+				hist := m.Data.(metricdata.Histogram[float64])
+				for _, dp := range hist.DataPoints {
+					a := attrSetMap(dp.Attributes)
+					classes[a["route"].AsString()] = a["status_class"].AsString()
+				}
+			}
+		}
+		if classes["/items/{id}"] != "2xx" || classes["/redirect"] != "3xx" || classes["/boom"] != "5xx" {
+			t.Errorf("unexpected ServeMux route/status_class map: %v", classes)
+		}
+		if statusClass(101) != "1xx" || statusClass(999) != "other" {
+			t.Errorf("unexpected statusClass edge values: 101=%q 999=%q", statusClass(101), statusClass(999))
+		}
+
+		// Verify NewHTTPClient with default global propagator and custom transport.
+		srv := httptest.NewServer(h)
+		defer srv.Close()
+		c := NewHTTPClient(
+			WithHTTPClientTimeout(3*time.Second),
+			WithHTTPClientTransport(http.DefaultTransport),
+		)
+		resp, err := c.Get(srv.URL + "/items/client_42")
+		if err != nil {
+			t.Fatalf("NewHTTPClient Get failed: %v", err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("status = %d, want 200", resp.StatusCode)
+		}
+	})
+
+	t.Run("log_handler_attr_triggered_refusals_levels_and_types", func(t *testing.T) {
+		logExp := &inMemoryLogExporter{}
+		lp := sdklog.NewLoggerProvider(sdklog.WithProcessor(sdklog.NewSimpleProcessor(logExp)))
+		t.Cleanup(func() { _ = lp.Shutdown(context.Background()) })
+
+		var buf lockedBuffer
+		logger := NewLogger(
+			"hugo-cloud-api",
+			WithLogOutput(&buf),
+			WithLogMinLevel(slog.LevelDebug),
+			WithOTelLoggerProvider(lp),
+		)
+
+		ctx := context.Background()
+		logger.DebugContext(ctx, "request finished",
+			"status", 403,
+			"email", "forbidden@acme.test",
+			"elapsed", 42*time.Millisecond,
+			"at", time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC),
+			"ratio", 0.75,
+			"ok", false,
+			"count", uint64(3),
+			"labels", map[string]string{"env": "local", "api_key": "k_secret_map"},
+			"raw_bytes", []byte("Bearer raw_bytes_tok"),
+		)
+		logger.ErrorContext(ctx, "done",
+			"auth_refusal", true,
+			"detail", map[string]any{"code": "invalid_credentials", "actor_email": "boolflag@acme.test"},
+		)
+		logger.InfoContext(ctx, "normal operational event",
+			"account_id", "acct_acme",
+			"bot_id", "bot_atlas",
+			"run_id", "run_01",
+			"outcome", "allow",
+		)
+
+		out := buf.String()
+		for _, bad := range []string{"forbidden@acme.test", "k_secret_map", "raw_bytes_tok", "boolflag@acme.test"} {
+			if strings.Contains(out, bad) {
+				t.Errorf("log output leaked %q:\n%s", bad, out)
+			}
+		}
+		for _, good := range []string{"acct_acme", "bot_atlas", "run_01"} {
+			if !strings.Contains(out, good) {
+				t.Errorf("operational log dropped allowed id %q:\n%s", good, out)
+			}
+		}
+		if len(logExp.Records()) != 3 {
+			t.Errorf("bridged OTel log count = %d, want 3", len(logExp.Records()))
+		}
+
+		// Verify WithDisableOTelLogBridge writes JSON without emitting to OTel.
+		var bridgeOffBuf lockedBuffer
+		bridgeOff := NewLogger("hugo-cloud-api", WithLogOutput(&bridgeOffBuf), WithDisableOTelLogBridge())
+		bridgeOff.InfoContext(ctx, "json only")
+		if !strings.Contains(bridgeOffBuf.String(), "json only") {
+			t.Errorf("bridge-off logger did not write JSON")
+		}
+		if len(logExp.Records()) != 3 {
+			t.Errorf("bridge-off logger emitted to OTel unexpectedly")
+		}
+
+		// Verify instrument accessor methods and zero-value nil safety.
+		var nilProviders *Providers
+		_ = nilProviders.ForceFlush(ctx)
+		_ = nilProviders.Shutdown(ctx)
+		if nilProviders.DroppedExports() != 0 || nilProviders.WarningsEmitted() != 0 {
+			t.Errorf("nil Providers counters should be 0")
+		}
+		if (Int64Counter{}).Name() != "" || (Float64Histogram{}).Unit() != "" {
+			t.Errorf("zero-value instruments should have empty metadata")
+		}
+		(Int64Counter{}).Add(ctx, 1)
+		(Float64Histogram{}).Record(ctx, 1)
+		(Int64Gauge{}).Record(ctx, 1)
+		(Float64Gauge{}).Record(ctx, 1)
+		if _, err := NewInstruments(nil); err == nil {
+			t.Errorf("NewInstruments(nil) expected error")
+		}
+	})
+
+	t.Run("no_forbidden_vendor_telemetry_imports_or_metrics_endpoint", func(t *testing.T) {
+		root := repoRoot(t)
+		forbidden := []string{
+			"statsd",
+			"dd-trace",
+			"datadog",
+			"github.com/prometheus/",
+			"promhttp",
+		}
+		goModBytes, err := os.ReadFile(filepath.Join(root, "go.mod"))
+		if err != nil {
+			t.Fatalf("read go.mod: %v", err)
+		}
+		goModLower := strings.ToLower(string(goModBytes))
+		for _, bad := range forbidden {
+			if strings.Contains(goModLower, bad) {
+				t.Errorf("go.mod contains forbidden vendor telemetry dependency %q", bad)
+			}
+		}
+
+		matches, err := filepath.Glob(filepath.Join(root, "internal", "telemetry", "*.go"))
+		if err != nil {
+			t.Fatalf("glob telemetry files: %v", err)
+		}
+		for _, file := range matches {
+			if strings.HasSuffix(file, "_test.go") {
+				continue
+			}
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatalf("read %s: %v", file, err)
+			}
+			src := strings.ToLower(string(data))
+			for _, bad := range append(append([]string(nil), forbidden...), `"/metrics"`) {
+				if strings.Contains(src, bad) {
+					t.Errorf("%s references forbidden telemetry symbol/route %q", filepath.Base(file), bad)
+				}
+			}
+		}
+	})
+}

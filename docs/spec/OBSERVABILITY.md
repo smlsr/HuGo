@@ -17,7 +17,7 @@ Devices export through the tunnel to the cloud collector; a user switch turns de
 
 | Name | Kind | Unit | Attributes (allowed values) | Feeds |
 | --- | --- | --- | --- | --- |
-| `hugo.http.server.duration` | histogram | ms | route, method, status_class | overview, latency alert |
+| `hugo.http.server.duration` | histogram | ms | route, method, status_class, http.request.method, http.response.status_code | overview, latency alert |
 | `hugo.fleet.version_match` | gauge | 1 | service, upgrade_window (true/false) | drift alert (15 min), /health |
 | `hugo.authz.decisions` | counter | 1 | outcome (allow/deny), obj, act | security dashboard |
 | `hugo.auth.logins` | counter | 1 | outcome, idp | security dashboard |
