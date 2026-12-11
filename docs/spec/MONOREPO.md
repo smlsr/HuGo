@@ -24,7 +24,7 @@ cmd/{hugod,hugo-cloud,hugo-boxd,hugo,hugo-fakes,hugo-healthshim}/   binaries; wi
 internal/                    agent, bot, engine, tools, mcp, skills, teach, browser, computer, box, boxproto, routines, policy,
                              plugins, memory, roster, store, sync, tunnel, cloud, auth, authz, secrets, seed, telemetry, buildinfo, httpx
 pkg/ports/                   every port interface, fakes and conformance suites
-api/openapi/                 hugo.v1.yaml, paths/<tag>.yaml, internal.yaml   (single source for every API)
+api/openapi/                 hugo.v1.yaml, paths/<tag>.yaml, internal.yaml, .redocly.yaml (single source + Redocly ruleset)
 api/oapi-codegen.yaml        oapi-codegen v2 config (chi strict server, models, client, embedded spec)
 api/gen/                     server.gen.go (generated Go server/models/client), planned.go (501 planned-route router)
 api/asyncapi/events.v1.yaml  events; api/gen/ generated Go
@@ -62,6 +62,7 @@ Append-only shared files: `cmd/*/wire.go`, `seed/manifests/000-index.yaml`, `con
   - TypeScript (`gen-ts`): `openapi-typescript` → `packages/api-client-ts/src/schema.gen.ts`, exported via `@hugo/api-client-ts` (`createApiClient` wrapping `openapi-fetch`).
   - Dart (`gen-dart`): `openapi-generator-cli -g dart-dio` (`serializationLibrary=json_serializable`, Dart SDK `>=3.13.0 <4.0.0`, committed `pubspec.lock`; D-015) + `packages/hugo_api/tool/postgen.dart` + `dart run build_runner build` → `packages/hugo_api/lib/{hugo_api.dart,src/}` (preserving sibling generated files such as `events.gen.dart`).
   - `make gen-check` appends via `GEN_CHECK_PATHS +=` (so sibling `make/gen/*.mk` fragments keep their paths), re-runs `make gen`, and fails non-zero listing every changed or hand-edited path under `GEN_CHECK_PATHS`.
+- **OpenAPI sync gate (`make/gen/openapi.mk`):** `make openapi-sync` runs four sequential checks (D-023): `openapi-lint` (`api/openapi/.redocly.yaml` + `scripts/openapi/redocly-plugin.mjs`), `gen-check`, `openapi-routes-diff` (`scripts/openapi/routes_diff.go` booting fake-wired Chi routers and checking routes bidirectionally), and `openapi-breaking` (`scripts/openapi/breaking.sh` running `oasdiff breaking` against `main` and enforcing `API-Breaking:` + `CR-nnn`/`D-nnn`). `tests/contract/runner_test.go` provides the reusable `kin-openapi` contract harness.
 
 ## Branch rules
 
