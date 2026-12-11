@@ -498,7 +498,7 @@ func TestAC4_VerifyContractIngressAndReadyScript(t *testing.T) {
 			t.Fatalf("write tf outputs: %v", err)
 		}
 		cloudCmd := exec.Command("bash", scriptPath)
-		cloudCmd.Env = append(os.Environ(),
+		cloudCmd.Env = append(cleanReadyEnv(),
 			"ENV=dev",
 			"HUGO_BASE_URL=https://app.dev.example.invalid",
 			"HUGO_API_URL=",
@@ -527,7 +527,7 @@ func TestAC4_VerifyContractIngressAndReadyScript(t *testing.T) {
 			t.Fatalf("write env yaml: %v", err)
 		}
 		cloudCmd := exec.Command("bash", scriptPath)
-		cloudCmd.Env = append(os.Environ(),
+		cloudCmd.Env = append(cleanReadyEnv(),
 			"ENV=dev",
 			"HUGO_BASE_URL=https://app.dev.example.invalid",
 			"HUGO_API_URL=",
@@ -550,7 +550,7 @@ func TestAC4_VerifyContractIngressAndReadyScript(t *testing.T) {
 
 	t.Run("cloud_env_without_api_url_fails_closed_without_falling_back_to_web_or_local", func(t *testing.T) {
 		cloudCmd := exec.Command("bash", scriptPath)
-		cloudCmd.Env = append(os.Environ(),
+		cloudCmd.Env = append(cleanReadyEnv(),
 			"ENV=dev",
 			"HUGO_BASE_URL=https://app.dev.example.invalid",
 			"HUGO_API_URL=",
@@ -1265,8 +1265,8 @@ func TestMigrateAndSeedGSMResolution(t *testing.T) {
 
 	t.Run("parse_seed_flags_stops_at_double_dash", func(t *testing.T) {
 		f := parseSeedFlags([]string{"--dir", "--env", "--env", "local", "--env-file=config/local.env", "--", "--env", "dev", "--env-file", "config/dev.env"})
-		if f.parseErr != nil || f.env != "local" || f.envFile != "config/local.env" || f.dir != "--env" {
-			t.Errorf("parseSeedFlags = %+v, want env=local env-file=config/local.env dir=--env", f)
+		if !errors.Is(f.parseErr, errSeedPositionalArgs) || f.env != "local" || f.envFile != "config/local.env" || f.dir != "--env" {
+			t.Errorf("parseSeedFlags = %+v, want env=local env-file=config/local.env dir=--env and the words after -- routed to seed as positional arguments", f)
 		}
 	})
 

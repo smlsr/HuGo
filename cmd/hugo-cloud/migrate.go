@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ import (
 var (
 	errUnknownSubcommand = errors.New("unknown migrate subcommand (expected: up, status, check)")
 	errInvalidFlags      = errors.New("invalid migrate flags (run hugo-cloud migrate --help)")
+	errInvalidEnvName    = errors.New("migrate: invalid --env value (letters, digits, '_' and '-' only)")
 )
 
 type migrateOptions struct {
@@ -188,7 +190,21 @@ func resolveMigrateDSN(
 	lookupEnv func(string) (string, bool),
 	loadOpts ...app.LoadOption,
 ) (string, error) {
+	if name := strings.TrimSpace(opts.envName); name != "" && !app.PlainEnvName(name) {
+		return "", errInvalidEnvName
+	}
 	envFile := resolveEnvFile(opts.envFile, opts.envName, lookupEnv)
+	// migrate.ResolveDSN reports dotenv errors raw, so the file is read here
+	// first and its errors are the fixed text of app.ReadDotenvFile.
+	if strings.TrimSpace(opts.dsn) == "" && envFile != "" {
+		if _, err := app.ReadDotenvFile(envFile); err != nil {
+			hugoEnvFile, _ := lookupEnv("HUGO_ENV_FILE")
+			explicit := strings.TrimSpace(opts.envFile) != "" || strings.TrimSpace(hugoEnvFile) != ""
+			if explicit || !errors.Is(err, fs.ErrNotExist) || !callerSuppliesDSN(dialect, lookupEnv) {
+				return "", err
+			}
+		}
+	}
 	if dialect == migrate.DialectSQLite {
 		loadOpts = append(loadOpts[:len(loadOpts):len(loadOpts)], app.WithoutPostgresEnvPrecedence())
 	}
@@ -198,6 +214,23 @@ func resolveMigrateDSN(
 		return "", gsmErr
 	}
 	return dsn, err
+}
+
+// callerSuppliesDSN mirrors when migrate.ResolveDSN tolerates a missing
+// config/<env>.env: the caller sets DATABASE_URL, or POSTGRES_* for postgres.
+func callerSuppliesDSN(dialect migrate.Dialect, lookupEnv func(string) (string, bool)) bool {
+	if v, ok := lookupEnv("DATABASE_URL"); ok && strings.TrimSpace(v) != "" {
+		return true
+	}
+	if dialect != migrate.DialectPostgres {
+		return false
+	}
+	for _, k := range []string{"POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB", "POSTGRES_SSLMODE"} {
+		if v, ok := lookupEnv(k); ok && strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func parseMigrateArgs(args []string) (string, migrateOptions, bool, error) {

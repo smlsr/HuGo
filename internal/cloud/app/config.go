@@ -899,6 +899,27 @@ func loadCLIDotenv(envFileFlag, envFlag string, lookupEnv func(string) (string, 
 	return map[string]string{}, nil
 }
 
+// ReadDotenvFile parses the dotenv file at path. Its errors are the fixed
+// text of newDotenvError and unwrap to fs.ErrNotExist, fs.ErrPermission or
+// ports.ErrInvalidInput.
+func ReadDotenvFile(path string) (map[string]string, error) {
+	vals, err := secretsenv.ParseEnvFile(path)
+	if err != nil {
+		return nil, newDotenvError(err)
+	}
+	return vals, nil
+}
+
+var plainEnvNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// PlainEnvName reports whether an --env value is safe to turn into
+// config/<env>.env and to show: letters, digits, '_' and '-' only, and not
+// shaped like a token. It is checked before the value is lowercased, which
+// would hide the mixed case of a pasted secret.
+func PlainEnvName(name string) bool {
+	return plainEnvNameRe.MatchString(name) && !looksLikeToken(name)
+}
+
 // dotenvError replaces a dotenv parse or open error, whose text can quote a
 // mistyped path or a key that is really a pasted secret, with fixed text. It
 // unwraps only to the sentinel, never to the raw error.

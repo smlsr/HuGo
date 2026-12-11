@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -365,8 +364,9 @@ func newSeedCommand(stdout, stderr io.Writer, lookupEnv func(string) (string, bo
 			if seedRunner != nil {
 				flags := parseSeedFlags(args)
 				if flags.parseErr != nil || flags.help {
-					// internal/seed prints help or a fixed flag error and exits
-					// 0 or 2 before any guard, Secret Manager or database call.
+					// internal/seed prints help or a fixed flag or positional
+					// argument error and exits 0 or 2 before any guard, Secret
+					// Manager or database call.
 					seedStderr := app.NewScrubWriter(stderr)
 					code := seedRunner(cmd.Context(), args, stdout, seedStderr, seedDemoLookup(lookupEnv))
 					_ = seedStderr.Flush()
@@ -376,7 +376,7 @@ func newSeedCommand(stdout, stderr io.Writer, lookupEnv func(string) (string, bo
 					return nil
 				}
 				seedEnv, seedEnvFile := flags.env, strings.TrimSpace(flags.envFile)
-				if flags.envSet && !seedEnvNameRe.MatchString(seedEnv) {
+				if flags.envSet && !app.PlainEnvName(seedEnv) {
 					return errors.New("seed: invalid --env value (letters, digits, '_' and '-' only)")
 				}
 				if err := precheckSeedPaths(flags, seedEnv, lookupEnv); err != nil {
@@ -439,7 +439,7 @@ func newSeedCommand(stdout, stderr io.Writer, lookupEnv func(string) (string, bo
 // config/<HUGO_ENV or local>.env) than internal/seed would, so seed's
 // migrate.ResolveDSN reads the same file as the DATABASE_URL lookup.
 func seedArgsWithEnvFile(args []string, seedEnv, seedEnvFile string, lookupEnv func(string) (string, bool)) []string {
-	if seedEnvFile != "" {
+	if seedEnvFile != "" || (seedEnv != "" && !app.PlainEnvName(seedEnv)) {
 		return args
 	}
 	path := app.ResolveEnvFile("", seedEnv, lookupEnv)
@@ -449,9 +449,11 @@ func seedArgsWithEnvFile(args []string, seedEnv, seedEnvFile string, lookupEnv f
 	return append([]string{"--env-file", path}, args...)
 }
 
-var seedEnvNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-
 var errSeedPathIsDir = errors.New("is a directory")
+
+// errSeedPositionalArgs routes positional arguments to internal/seed, which
+// rejects them with a usage error, before any path check or guard.
+var errSeedPositionalArgs = errors.New("unexpected positional arguments")
 
 // seedFlags is internal/seed's flag set as parsed by pflag. Values are kept
 // as given; *Set records whether a flag appeared at all, even with an empty
@@ -481,6 +483,9 @@ func parseSeedFlags(args []string) seedFlags {
 	if err := fs.Parse(args); err != nil {
 		f.parseErr = err
 		f.help = errors.Is(err, pflag.ErrHelp)
+	}
+	if f.parseErr == nil && fs.NArg() > 0 {
+		f.parseErr = errSeedPositionalArgs
 	}
 	f.envSet, f.envFileSet, f.dirSet = fs.Changed("env"), fs.Changed("env-file"), fs.Changed("dir")
 	f.help = f.help || fs.Changed("help") && *help

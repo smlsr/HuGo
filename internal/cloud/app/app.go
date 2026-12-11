@@ -434,6 +434,15 @@ func checkMigrationsReady(ctx context.Context, runner *migrate.Runner) error {
 	return nil
 }
 
+// routingPath is the path Chi matches routes against: the raw (still
+// percent-encoded) path when it differs from the decoded one.
+func routingPath(req *http.Request) string {
+	if req.URL.RawPath != "" {
+		return req.URL.RawPath
+	}
+	return req.URL.Path
+}
+
 // routeMethods is the order Allow lists methods in.
 var routeMethods = []string{
 	http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
@@ -443,10 +452,7 @@ var routeMethods = []string{
 // allowedMethods lists the methods r routes for req's path (RFC 9110 Allow).
 // headServed adds HEAD for probes, which answer it from MethodNotAllowed.
 func allowedMethods(r chi.Routes, req *http.Request, headServed bool) []string {
-	path := req.URL.RawPath
-	if path == "" {
-		path = req.URL.Path
-	}
+	path := routingPath(req)
 	var allow []string
 	for _, m := range routeMethods {
 		if (headServed && m == http.MethodHead) || r.Match(chi.NewRouteContext(), m, path) {
@@ -475,7 +481,8 @@ func (a *App) buildRouter() chi.Router {
 	r.NotFound(notFound)
 	r.MethodNotAllowed(func(w http.ResponseWriter, req *http.Request) {
 		var probe http.Handler
-		switch req.URL.Path {
+		// Chi routes on the raw path, so /%68ealthz is not /healthz here either.
+		switch routingPath(req) {
 		case "/healthz":
 			probe = healthzHandler
 		case "/readyz":
@@ -504,7 +511,7 @@ func (a *App) buildRouter() chi.Router {
 			probe.ServeHTTP(w, req)
 			return
 		}
-		if req.URL.Path == "/healthz" {
+		if routingPath(req) == "/healthz" {
 			healthzHandler.ServeHTTP(w, req)
 			return
 		}
