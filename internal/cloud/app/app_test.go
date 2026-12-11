@@ -1844,3 +1844,186 @@ func TestScrubError(t *testing.T) {
 		}
 	})
 }
+
+func TestScrubMalformedURLsDNSAndSpacedGSM(t *testing.T) {
+	_, invalidPortErr := url.Parse("postgres://u:UrlErrPw@h:notaport/d")
+	if invalidPortErr == nil {
+		t.Fatal("want a url.Parse error")
+	}
+	cases := []struct {
+		name  string
+		err   error
+		leaks []string
+		keeps []string
+	}{
+		{"prod1_password_with_slash", errors.New("dial postgres://user:pa/SlashPw@host:5432/db failed"),
+			[]string{"SlashPw", "pa/"}, []string{"postgres://user:REDACTED@host:5432/db failed"}},
+		{"prod1_password_with_query_and_fragment", errors.New("dial postgres://user:p?Q1#FragPw@host/db"),
+			[]string{"Q1", "FragPw"}, []string{"postgres://user:REDACTED@host/db"}},
+		{"prod1_quoted_url_password_with_space_and_paren", errors.New(`bad dsn "postgres://u:SpPw a)ParenPw@h/d" here`),
+			[]string{"SpPw", "ParenPw"}, []string{`"postgres://u:REDACTED@h/d" here`}},
+		{"prod1_angle_wrapped_password", errors.New("see <redis://:Ang>lePw@cache:6379/0> now"),
+			[]string{"Ang", "lePw"}, []string{"<redis://:REDACTED@cache:6379/0> now"}},
+		{"prod1_url_error_invalid_port", invalidPortErr, []string{"UrlErrPw", "notaport"}, []string{"invalid URL"}},
+		{"prod1_url_error_without_scheme", &url.Error{Op: "parse", URL: "SchemelessSecret", Err: errors.New("bad SchemelessSecret")},
+			[]string{"SchemelessSecret"}, []string{`"[REDACTED]"`}},
+		{"prod1_unsafe_host_redacts_rest", errors.New("dial redis://cache!HostPw/x?y"), []string{"HostPw"}, []string{"redis://"}},
+		{"prod2_dns_error_name", &net.DNSError{Err: "no such host", Name: "DnsSecretToken"}, []string{"DnsSecretToken"}, []string{"[REDACTED]: no such host"}},
+		{"prod2_spaced_gsm_ref", errors.New("bad ref gsm: projects/p/secrets/SpacedRef end"), []string{"SpacedRef"}, []string{"gsm:REDACTED end"}},
+		{"prod2_tab_uppercase_gsm_ref", errors.New("bad ref GSM:\tTabRef"), []string{"TabRef"}, []string{"gsm:REDACTED"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ScrubError(tc.err)
+			for _, leak := range tc.leaks {
+				if strings.Contains(got, leak) {
+					t.Errorf("ScrubError = %q, leaked %q", got, leak)
+				}
+			}
+			for _, keep := range tc.keeps {
+				if !strings.Contains(got, keep) {
+					t.Errorf("ScrubError = %q, want it to contain %q", got, keep)
+				}
+			}
+		})
+	}
+
+	t.Run("prod2_listen_dns_error_hides_hostname", func(t *testing.T) {
+		application, err := New(context.Background(), Config{Role: RoleHub, Env: "test", ListenAddr: "dns-secret-host.invalid:8080"},
+			WithTelemetry(testTelemetry(t, "hugo-cloud-hub", nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		serveErr := application.Serve(context.Background())
+		if serveErr == nil || strings.Contains(ScrubError(serveErr), "dns-secret-host") {
+			t.Errorf("ScrubError(%v) leaked the listen hostname", serveErr)
+		}
+		for addr, want := range map[string]string{"hunter2:5432": "[REDACTED]", "localhost:8080": "localhost:8080", ":8080": ":8080", "1.2.3.4": "[REDACTED]"} {
+			if got := SafeAddrLabel(addr); got != want {
+				t.Errorf("SafeAddrLabel(%q) = %q, want %q", addr, got, want)
+			}
+		}
+	})
+
+	t.Run("prod5_scrub_writer_scrubs_lines_and_flushes", func(t *testing.T) {
+		var out bytes.Buffer
+		w := NewScrubWriter(&out)
+		_, _ = io.WriteString(w, "seed: connect postgres://u:Wr")
+		_, _ = io.WriteString(w, "iterPw@db/hugo\ntail gsm:TailRef")
+		if strings.Contains(out.String(), "tail") {
+			t.Errorf("partial line written before Flush: %q", out.String())
+		}
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if got := out.String(); strings.Contains(got, "WriterPw") || strings.Contains(got, "TailRef") || !strings.Contains(got, "postgres://u:REDACTED@db/hugo\n") {
+			t.Errorf("ScrubWriter output = %q", got)
+		}
+	})
+}
+
+type gsmOnlySecretsStore struct {
+	secrets map[string]string
+	envErr  error
+	calls   []string
+}
+
+func (s *gsmOnlySecretsStore) Get(_ context.Context, ref string) (string, error) {
+	s.calls = append(s.calls, ref)
+	parsed, err := ports.ParseSecretRef(ref)
+	if err != nil {
+		return "", err
+	}
+	if parsed.Scheme != ports.SecretSchemeGSM {
+		if s.envErr != nil {
+			return "", s.envErr
+		}
+		return "", fmt.Errorf("strict gsm store: %w", ports.ErrInvalidSecretRef)
+	}
+	if v, ok := s.secrets[parsed.Key]; ok {
+		return v, nil
+	}
+	return "", ports.ErrNotFound
+}
+
+func (s *gsmOnlySecretsStore) Put(context.Context, string, string) error { return nil }
+
+func TestSecretResolutionBlankEmptyAndInjectedStores(t *testing.T) {
+	ctx := context.Background()
+	writeEnv := func(t *testing.T, body string) string {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "x.env")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	t.Run("prod3_whitespace_process_env_falls_back_to_dotenv", func(t *testing.T) {
+		envFile := writeEnv(t, "DATABASE_URL=postgres://hugo:pw@10.0.0.5:5432/hugo\nREDIS_URL=redis://10.0.0.6:6379/0\n")
+		cfg, _, err := LoadConfigWithOptions(ctx, ConfigFlags{Role: "api", EnvFile: envFile}, mapLookup(map[string]string{
+			"DATABASE_URL": "   ",
+			"REDIS_URL":    "\t",
+		}))
+		if err != nil || cfg.DatabaseURL != "postgres://hugo:pw@10.0.0.5:5432/hugo" || cfg.RedisURL != "redis://10.0.0.6:6379/0" {
+			t.Errorf("err=%v db=%q redis=%q, want the dotenv values", err, cfg.DatabaseURL, cfg.RedisURL)
+		}
+		got, err := ResolveDatabaseURL(ctx, mapLookup(map[string]string{"DATABASE_URL": "  "}), "", envFile)
+		if err != nil || got != "postgres://hugo:pw@10.0.0.5:5432/hugo" {
+			t.Errorf("ResolveDatabaseURL got=%q err=%v, want the dotenv value", got, err)
+		}
+	})
+
+	t.Run("prod3_empty_gsm_secret_fails_closed", func(t *testing.T) {
+		backend := &fakeGSMBackend{secrets: map[string]string{"empty-db": "  \n"}}
+		env := map[string]string{"HUGO_ENV": "dev", "GOOGLE_CLOUD_PROJECT": "demo-proj", "DATABASE_URL": "gsm:empty-db"}
+		_, _, err := LoadConfigWithOptions(ctx, ConfigFlags{Role: "api"}, mapLookup(env), WithGSMBackend(backend))
+		if !errors.Is(err, ports.ErrInvalidInput) || !strings.Contains(err.Error(), "empty secret value") || strings.Contains(err.Error(), "empty-db") {
+			t.Errorf("explicit ref: err=%v, want a scrubbed empty-secret error", err)
+		}
+		if _, err := ResolveDatabaseURL(ctx, mapLookup(env), "", "", WithGSMBackend(backend)); !errors.Is(err, ports.ErrInvalidInput) {
+			t.Errorf("ResolveDatabaseURL err=%v, want ports.ErrInvalidInput", err)
+		}
+		lookup := NewDatabaseURLLookup(ctx, mapLookup(env), "", "", WithGSMBackend(backend))
+		if v, _ := lookup.Lookup("DATABASE_URL"); v == "" || !errors.Is(lookup.Err(), ports.ErrInvalidInput) {
+			t.Errorf("DatabaseURLLookup: value=%q Err=%v, want a sentinel value and Err set", v, lookup.Err())
+		}
+
+		mapped := map[string]string{"HUGO_ENV": "dev", "GOOGLE_CLOUD_PROJECT": "demo-proj", "HUGO_SECRET_IDS_JSON": `{"DATABASE_URL":"empty-db"}`}
+		if _, _, err := LoadConfigWithOptions(ctx, ConfigFlags{Role: "api"}, mapLookup(mapped), WithGSMBackend(backend)); !errors.Is(err, ports.ErrInvalidInput) {
+			t.Errorf("mapped fallback: err=%v, want ports.ErrInvalidInput", err)
+		}
+	})
+
+	t.Run("prod3_env_read_errors_are_not_swallowed", func(t *testing.T) {
+		for _, want := range []error{context.Canceled, context.DeadlineExceeded} {
+			store := &gsmOnlySecretsStore{envErr: fmt.Errorf("env read: %w", want)}
+			_, _, err := LoadConfigWithOptions(ctx, ConfigFlags{Role: "api"}, mapLookup(map[string]string{"DATABASE_URL": "postgres://h/db"}), WithLoadSecretsStore(store))
+			if !errors.Is(err, want) {
+				t.Errorf("env: read failing with %v: err=%v, want it propagated", want, err)
+			}
+		}
+	})
+
+	t.Run("prod4_injected_gsm_only_store_with_dotenv_gsm_ref", func(t *testing.T) {
+		envFile := writeEnv(t, "DATABASE_URL=gsm:dotenv-db\nREDIS_URL=redis://10.0.0.6:6379/0\n")
+		store := &gsmOnlySecretsStore{secrets: map[string]string{"dotenv-db": "postgres://hugo:pw@10.0.0.7:5432/hugo"}}
+		cfg, _, err := LoadConfigWithOptions(ctx, ConfigFlags{Role: "api", EnvFile: envFile}, mapLookup(nil), WithLoadSecretsStore(store))
+		if err != nil || cfg.DatabaseURL != "postgres://hugo:pw@10.0.0.7:5432/hugo" || cfg.RedisURL != "redis://10.0.0.6:6379/0" {
+			t.Errorf("LoadConfig err=%v db=%q redis=%q, want the dotenv gsm: ref resolved through the injected store", err, cfg.DatabaseURL, cfg.RedisURL)
+		}
+		got, err := ResolveDatabaseURL(ctx, mapLookup(nil), "", envFile, WithLoadSecretsStore(store))
+		if err != nil || got != "postgres://hugo:pw@10.0.0.7:5432/hugo" {
+			t.Errorf("ResolveDatabaseURL got=%q err=%v", got, err)
+		}
+		var gsmCalls int
+		for _, c := range store.calls {
+			if strings.HasPrefix(c, "gsm:") {
+				gsmCalls++
+			}
+		}
+		if gsmCalls < 2 {
+			t.Errorf("injected store gsm: calls = %v, want the gsm: refs routed to it", store.calls)
+		}
+	})
+}

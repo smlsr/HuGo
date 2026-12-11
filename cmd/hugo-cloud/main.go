@@ -360,7 +360,9 @@ func newSeedCommand(stdout, stderr io.Writer, lookupEnv func(string) (string, bo
 					dbLookup:     dbLookup,
 					storeFactory: rt.seedStoreFactory,
 				})
-				code := seedRunner(seedCtx, args, stdout, stderr, dbLookup.Lookup)
+				seedStderr := app.NewScrubWriter(stderr)
+				code := seedRunner(seedCtx, args, stdout, seedStderr, dbLookup.Lookup)
+				_ = seedStderr.Flush()
 				if code != 0 {
 					return &cliExitError{code: code}
 				}

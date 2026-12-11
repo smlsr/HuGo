@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -1437,11 +1438,203 @@ func TestCLIStderrScrubsCredentials(t *testing.T) {
 	})
 
 	t.Run("prod2_migrate_gsm_dsn_typo_is_not_echoed", func(t *testing.T) {
+		env := mapLookup(map[string]string{
+			"DATABASE_URL":         "gsm:postgres://user:GsmTypoPw@db/hugo",
+			"GOOGLE_CLOUD_PROJECT": "demo-proj",
+		})
+		store := &leakyCLISecrets{}
+		backend := &leakyCLIGSMBackend{}
+		for name, opts := range map[string]cliRuntimeOpts{
+			"injected_store": {loadOpts: []app.LoadOption{app.WithLoadSecretsStore(store)}},
+			"gsm_backend":    {loadOpts: []app.LoadOption{app.WithGSMBackend(backend)}},
+		} {
+			var stdout, stderr bytes.Buffer
+			code := runCLIWithOpts(ctx, []string{"migrate", "status"}, &stdout, &stderr, env, opts)
+			for _, leak := range []string{"GsmTypoPw", "GsmPayloadPw", "postgres://user"} {
+				if strings.Contains(stderr.String(), leak) {
+					t.Errorf("%s: stderr=%q leaked %q", name, stderr.String(), leak)
+				}
+			}
+			if code != 1 || !strings.Contains(stderr.String(), "resolve secret DATABASE_URL") {
+				t.Errorf("%s: exit=%d stderr=%q, want 1 with a scrubbed secret error", name, code, stderr.String())
+			}
+		}
+		if store.gsmCalls() == 0 {
+			t.Errorf("injected store was never asked for the gsm: reference; the test would not exercise store.Get")
+		}
+	})
+
+	t.Run("prod5_seed_stderr_is_scrubbed", func(t *testing.T) {
+		prevSeed := seedRunner
+		t.Cleanup(func() { seedRunner = prevSeed })
+		registerSeedRunner(func(_ context.Context, _ []string, _, errOut io.Writer, _ func(string) (string, bool)) int {
+			_, _ = io.WriteString(errOut, "seed: connect postgres://u:SeedPw@db/hugo failed\n")
+			_, _ = io.WriteString(errOut, "seed: bad ref gsm: SeedRef")
+			return 1
+		})
 		var stdout, stderr bytes.Buffer
-		code := runCLIWithOpts(ctx, []string{"migrate", "status"}, &stdout, &stderr,
-			mapLookup(map[string]string{"DATABASE_URL": "gsm:postgres://user:GsmTypoPw@db/hugo"}), cliRuntimeOpts{})
-		if code != 1 || strings.Contains(stderr.String(), "GsmTypoPw") {
-			t.Errorf("exit=%d stderr=%q, want 1 without the password", code, stderr.String())
+		code := runCLIWithOpts(ctx, []string{"seed"}, &stdout, &stderr, mapLookup(map[string]string{"HUGO_ENV": "local"}), cliRuntimeOpts{})
+		got := stderr.String()
+		if code != 1 || strings.Contains(got, "SeedPw") || strings.Contains(got, "SeedRef") ||
+			!strings.Contains(got, "postgres://u:REDACTED@db/hugo failed") || !strings.Contains(got, "gsm:REDACTED") {
+			t.Errorf("seed exit=%d stderr=%q, want scrubbed lines including the unterminated last one", code, got)
+		}
+	})
+}
+
+type leakyCLISecrets struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (s *leakyCLISecrets) Get(_ context.Context, ref string) (string, error) {
+	s.mu.Lock()
+	s.calls = append(s.calls, ref)
+	s.mu.Unlock()
+	if strings.HasPrefix(ref, "gsm:") {
+		return "", fmt.Errorf("access %s denied; cached payload postgres://user:GsmPayloadPw@db/hugo", ref)
+	}
+	return "", ports.ErrNotFound
+}
+
+func (s *leakyCLISecrets) Put(context.Context, string, string) error { return nil }
+
+func (s *leakyCLISecrets) gsmCalls() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, c := range s.calls {
+		if strings.HasPrefix(c, "gsm:") {
+			n++
+		}
+	}
+	return n
+}
+
+type leakyCLIGSMBackend struct{}
+
+func (leakyCLIGSMBackend) AccessLatest(_ context.Context, project, secretID string) (string, error) {
+	return "", fmt.Errorf("projects/%s/secrets/%s: payload postgres://user:GsmPayloadPw@db/hugo", project, secretID)
+}
+
+func (leakyCLIGSMBackend) AddVersion(context.Context, string, string, string) error { return nil }
+
+func TestReadyScriptVersionsAndImpersonation(t *testing.T) {
+	root := repoRoot(t)
+	scriptPath := filepath.Join(root, "scripts", "ready.d", "10-cloud.sh")
+	version := buildinfo.FullVersion()
+
+	bin := t.TempDir()
+	writeExec := func(path, body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeExec(filepath.Join(bin, "kubectl"), `#!/usr/bin/env bash
+svc="$(printf '%s' "$3" | sed -E 's#.*http:([^:]+):8080.*#\1#')"
+ver="$FAKE_HEALTHZ_VERSION"
+case "$3" in */readyz) ver="$FAKE_READYZ_VERSION" ;; esac
+printf '{"service":"%s","status":"ok","version":"%s"}' "$svc" "$ver"
+`)
+	writeExec(filepath.Join(bin, "terraform"), `#!/usr/bin/env bash
+printf '%s' "${GOOGLE_IMPERSONATE_SERVICE_ACCOUNT-<unset>}" > "$FAKE_TF_RECORD"
+printf '{"edge_hosts":{"value":{"api":"http://127.0.0.1:1"}}}'
+`)
+	tfEnvs := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(tfEnvs, "dev"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	backendSA := "hugo-installer@demo-proj.iam.gserviceaccount.com"
+	writeExec(filepath.Join(tfEnvs, "dev", "backend.hcl"), "bucket = \"b\"\nimpersonate_service_account = \""+backendSA+"\"\n")
+
+	run := func(t *testing.T, script string, extra ...string) (string, string, error) {
+		t.Helper()
+		record := filepath.Join(t.TempDir(), "tf-record")
+		cmd := exec.Command("bash", script)
+		cmd.Env = append(os.Environ(),
+			"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+			"ENV=dev",
+			"HUGO_API_URL=", "HUGO_API_BASE_URL=", "EDGE_API_URL=", "EDGE_TF_OUTPUTS_JSON=",
+			"CLOUD_API_URL=", "CLOUD_HUB_URL=", "CLOUD_SCHEDULER_URL=", "CLOUD_WORKER_URL=",
+			"CLOUD_ENV_CONFIG="+filepath.Join(t.TempDir(), "missing.yaml"),
+			"TF_ENVS_DIR="+tfEnvs,
+			"TERRAFORM_BIN="+filepath.Join(bin, "terraform"),
+			"FAKE_TF_RECORD="+record,
+			"FAKE_HEALTHZ_VERSION="+version,
+			"FAKE_READYZ_VERSION="+version,
+			"EXPECTED_VERSION="+version,
+			"HUGO_EXPECTED_VERSION=",
+			"NO_IMPERSONATE=", "IMPERSONATE_SA=",
+			"GOOGLE_IMPERSONATE_SERVICE_ACCOUNT=", "CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT=",
+		)
+		cmd.Env = append(cmd.Env, extra...)
+		out, err := cmd.CombinedOutput()
+		recorded, _ := os.ReadFile(record)
+		return string(out), string(recorded), err
+	}
+
+	t.Run("prod6_kubectl_readyz_version_mismatch_fails", func(t *testing.T) {
+		out, _, err := run(t, scriptPath, "FAKE_READYZ_VERSION=0.0.0-stale")
+		if err == nil {
+			t.Fatalf("want a non-zero exit:\n%s", out)
+		}
+		if !strings.Contains(out, `"id":"cloud-api-readyz","ok":false,"status":"version-mismatch"`) {
+			t.Errorf("want cloud-api-readyz version-mismatch:\n%s", out)
+		}
+		if !strings.Contains(out, `"id":"cloud-api-healthz","ok":true`) {
+			t.Errorf("want cloud-api-healthz ok with the expected version:\n%s", out)
+		}
+	})
+
+	t.Run("prod7_empty_buildinfo_fails_closed", func(t *testing.T) {
+		for name, buildinfoBody := range map[string]string{
+			"buildinfo_fails":        "#!/usr/bin/env bash\nexit 1\n",
+			"buildinfo_prints_empty": "#!/usr/bin/env bash\nexit 0\n",
+		} {
+			fakeRoot := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(fakeRoot, "scripts", "ready.d"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			body, err := os.ReadFile(scriptPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fakeScript := filepath.Join(fakeRoot, "scripts", "ready.d", "10-cloud.sh")
+			writeExec(fakeScript, string(body))
+			writeExec(filepath.Join(fakeRoot, "scripts", "buildinfo.sh"), buildinfoBody)
+
+			out, _, err := run(t, fakeScript, "EXPECTED_VERSION=")
+			if err == nil || !strings.Contains(out, `"id":"cloud-expected-version","ok":false`) {
+				t.Errorf("%s: err=%v, want a failing cloud-expected-version check:\n%s", name, err, out)
+			}
+			if strings.Contains(out, `"ok":true`) {
+				t.Errorf("%s: no probe may pass without an expected version:\n%s", name, out)
+			}
+		}
+	})
+
+	t.Run("prod8_impersonation_from_backend_hcl_by_default", func(t *testing.T) {
+		_, recorded, _ := run(t, scriptPath)
+		if recorded != backendSA {
+			t.Errorf("terraform GOOGLE_IMPERSONATE_SERVICE_ACCOUNT = %q, want %q from backend.hcl", recorded, backendSA)
+		}
+	})
+
+	t.Run("prod8_no_impersonate_and_sentinels_skip_impersonation", func(t *testing.T) {
+		for _, extra := range [][]string{
+			{"NO_IMPERSONATE=1", "GOOGLE_IMPERSONATE_SERVICE_ACCOUNT=someone@demo-proj.iam.gserviceaccount.com"},
+			{"NO_IMPERSONATE=true"},
+			{"NO_IMPERSONATE=YES"},
+			{"IMPERSONATE_SA=none"},
+			{"IMPERSONATE_SA=false"},
+			{"IMPERSONATE_SA=0"},
+			{"IMPERSONATE_SA=-"},
+		} {
+			_, recorded, _ := run(t, scriptPath, extra...)
+			if recorded != "<unset>" {
+				t.Errorf("%v: terraform saw GOOGLE_IMPERSONATE_SERVICE_ACCOUNT=%q, want it unset", extra, recorded)
+			}
 		}
 	})
 }

@@ -447,7 +447,7 @@ func selectSecretsStore(
 	wantGSM bool,
 ) (ports.Secrets, bool, error) {
 	if lo.secretsStore != nil {
-		return lo.secretsStore, true, nil
+		return &injectedSecrets{injected: lo.secretsStore, envStore: newEnvSecretsStore(lookupEnv, fileVals)}, true, nil
 	}
 	if !wantGSM || gcpProject == "" {
 		return buildSecretsStore(defaultEnv, "", nil, lookupEnv, fileVals, nil)
@@ -712,6 +712,9 @@ func resolveSecretConfigValue(
 	aliases []string,
 ) (string, error) {
 	val, err := store.Get(ctx, "env:"+envKey)
+	if err != nil && !errors.Is(err, ports.ErrNotFound) {
+		return "", newSecretResolveError(envKey, "environment", err)
+	}
 	if err == nil && strings.TrimSpace(val) != "" {
 		trimmed := strings.TrimSpace(val)
 		if hasSchemePrefix(trimmed, string(ports.SecretSchemeGSM)) {
@@ -722,6 +725,9 @@ func resolveSecretConfigValue(
 			resolved, gsmErr := store.Get(ctx, ref)
 			if gsmErr != nil {
 				return "", newSecretResolveError(envKey, "gsm reference", gsmErr)
+			}
+			if strings.TrimSpace(resolved) == "" {
+				return "", newSecretResolveError(envKey, "gsm reference", errEmptySecret)
 			}
 			return strings.TrimSpace(resolved), nil
 		}
@@ -748,6 +754,9 @@ func resolveSecretConfigValue(
 	resolved, gsmErr := store.Get(ctx, ref)
 	if gsmErr != nil {
 		return "", newSecretResolveError(envKey, "Secret Manager", gsmErr)
+	}
+	if strings.TrimSpace(resolved) == "" {
+		return "", newSecretResolveError(envKey, "Secret Manager", errEmptySecret)
 	}
 	return strings.TrimSpace(resolved), nil
 }
@@ -787,9 +796,14 @@ func (e *secretResolveError) Error() string {
 
 func (e *secretResolveError) Unwrap() error { return e.sentinel }
 
+// errEmptySecret marks a Secret Manager payload that is empty or whitespace.
+var errEmptySecret = fmt.Errorf("%w: empty secret value", ports.ErrInvalidInput)
+
 func newSecretResolveError(key, source string, err error) error {
 	e := &secretResolveError{key: key, source: source}
 	switch {
+	case errors.Is(err, errEmptySecret):
+		e.reason, e.sentinel = "empty secret value", ports.ErrInvalidInput
 	case errors.Is(err, ports.ErrInvalidSecretRef):
 		e.reason, e.sentinel = "invalid secret reference", ports.ErrInvalidSecretRef
 	case errors.Is(err, ports.ErrNotFound):
@@ -875,11 +889,7 @@ func buildSecretsStore(
 	fileVals map[string]string,
 	gsmBackend secretsgsm.Backend,
 ) (ports.Secrets, bool, error) {
-	envStore := secretsenv.New(
-		secretsenv.WithLookupFunc(lookupEnv),
-		secretsenv.WithDefaults(fileVals),
-		secretsenv.WithFallbackSchemes(ports.SecretSchemeGSM),
-	)
+	envStore := newEnvSecretsStore(lookupEnv, fileVals)
 
 	if envName == "local" || gcpProject == "" {
 		return envStore, false, nil
@@ -899,6 +909,55 @@ func buildSecretsStore(
 		envStore: envStore,
 		gsmStore: gsmStore,
 	}, true, nil
+}
+
+// newEnvSecretsStore serves env: references from lookupEnv, then fileVals. A
+// whitespace-only process value counts as unset so the dotenv value applies,
+// matching the get() helpers in LoadConfigWithOptions and resolveDatabaseURL.
+func newEnvSecretsStore(lookupEnv func(string) (string, bool), fileVals map[string]string) ports.Secrets {
+	return secretsenv.New(
+		secretsenv.WithLookupFunc(func(key string) (string, bool) {
+			v, ok := lookupEnv(key)
+			if !ok || strings.TrimSpace(v) == "" {
+				return "", false
+			}
+			return v, true
+		}),
+		secretsenv.WithDefaults(fileVals),
+		secretsenv.WithFallbackSchemes(ports.SecretSchemeGSM),
+	)
+}
+
+// injectedSecrets pairs a WithLoadSecretsStore store with the env/dotenv
+// store: gsm: references go to the injected store, and env: references fall
+// back to lookupEnv and fileVals when the injected store does not hold the key
+// or refuses env: references (a StrictScheme Secret Manager store).
+type injectedSecrets struct {
+	injected ports.Secrets
+	envStore ports.Secrets
+}
+
+func (s *injectedSecrets) Get(ctx context.Context, ref string) (string, error) {
+	parsed, err := ports.ParseSecretRef(ref)
+	if err != nil {
+		return "", err
+	}
+	if parsed.Scheme == ports.SecretSchemeGSM {
+		return s.injected.Get(ctx, ref)
+	}
+	val, err := s.injected.Get(ctx, ref)
+	switch {
+	case err == nil && strings.TrimSpace(val) != "":
+		return val, nil
+	case err == nil, errors.Is(err, ports.ErrNotFound), errors.Is(err, ports.ErrInvalidInput):
+		return s.envStore.Get(ctx, ref)
+	default:
+		return "", err
+	}
+}
+
+func (s *injectedSecrets) Put(ctx context.Context, ref string, value string) error {
+	return s.injected.Put(ctx, ref, value)
 }
 
 // routingSecrets routes gsm: references to Google Cloud Secret Manager and

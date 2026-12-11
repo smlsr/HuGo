@@ -4,8 +4,9 @@
 #   - migrations status (0 pending) on local Compose
 #   - GET /api/v1/bots planned 501 (or 401 once AUTH/API-BOTS land) through API ingress
 #   - GET /api/v1/tunnel planned 501 (or 101/401/426 once TUN-HUB lands) through API ingress
-#   - every probe requires X-Hugo-Version (or the kubectl /healthz "version") to equal
-#     EXPECTED_VERSION, else HUGO_EXPECTED_VERSION, else scripts/buildinfo.sh --version
+#   - every probe requires X-Hugo-Version (or the kubectl /healthz and /readyz "version") to
+#     equal EXPECTED_VERSION, else HUGO_EXPECTED_VERSION, else scripts/buildinfo.sh --version;
+#     with none of them available the script fails closed
 # Emits one JSON check object per line conforming to ready.json's checks[] entry schema:
 #   { "id", "ok", "status", "detail", "fix" }
 set -euo pipefail
@@ -34,14 +35,43 @@ normalize_https_url() {
   esac
 }
 
+# NO_IMPERSONATE=1|true|yes, or an impersonation account of none|false|0|-,
+# runs Terraform with the caller's own credentials (WIF without
+# self-impersonation): no impersonation variable is exported and backend.hcl's
+# impersonate_service_account is not read.
+is_impersonation_sentinel() {
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    none|false|0|-) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+impersonation_disabled() {
+  case "$(printf '%s' "${NO_IMPERSONATE:-}" | tr '[:upper:]' '[:lower:]')" in
+    1|true|yes) return 0 ;;
+  esac
+  local var
+  for var in GOOGLE_IMPERSONATE_SERVICE_ACCOUNT CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT IMPERSONATE_SA; do
+    if [ -n "${!var:-}" ] && is_impersonation_sentinel "${!var}"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 discover_cloud_api_from_tf() {
   local raw_json=""
   if [ -n "$TF_OUTPUTS_FILE" ] && [ -r "$TF_OUTPUTS_FILE" ]; then
     raw_json="$(cat "$TF_OUTPUTS_FILE")"
   elif [ -d "$TF_ENV_DIR" ] && command -v "$TF_BIN" >/dev/null 2>&1; then
-    local impersonate_sa="${GOOGLE_IMPERSONATE_SERVICE_ACCOUNT:-${CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT:-${IMPERSONATE_SA:-}}}"
+    local impersonate_sa="" no_impersonate=0
+    if impersonation_disabled; then
+      no_impersonate=1
+    else
+      impersonate_sa="${GOOGLE_IMPERSONATE_SERVICE_ACCOUNT:-${CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT:-${IMPERSONATE_SA:-}}}"
+    fi
     local backend_hcl="${TF_ENV_DIR}/backend.hcl"
-    if [ -z "$impersonate_sa" ] && [ -r "$backend_hcl" ]; then
+    if [ "$no_impersonate" -eq 0 ] && [ -z "$impersonate_sa" ] && [ -r "$backend_hcl" ]; then
       while IFS= read -r line || [ -n "$line" ]; do
         line="${line%$'\r'}"
         if [[ "$line" =~ ^[[:space:]]*impersonate_service_account[[:space:]]*=[[:space:]]*\"([^\"]+)\"[[:space:]]*$ ]]; then
@@ -53,7 +83,10 @@ discover_cloud_api_from_tf() {
 
     local tf_out=""
     set +e
-    if [ -n "$impersonate_sa" ]; then
+    if [ "$no_impersonate" -eq 1 ]; then
+      tf_out="$(env -u GOOGLE_IMPERSONATE_SERVICE_ACCOUNT -u CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT -u IMPERSONATE_SA \
+        "$TF_BIN" -chdir="$TF_ENV_DIR" output -json 2>/dev/null)"
+    elif [ -n "$impersonate_sa" ]; then
       tf_out="$(GOOGLE_IMPERSONATE_SERVICE_ACCOUNT="$impersonate_sa" "$TF_BIN" -chdir="$TF_ENV_DIR" output -json 2>/dev/null)"
     else
       tf_out="$("$TF_BIN" -chdir="$TF_ENV_DIR" output -json 2>/dev/null)"
@@ -202,8 +235,7 @@ fi
 
 version_matches() {
   local ver="$1"
-  [ -n "$ver" ] || return 1
-  [ -z "$EXPECTED_VERSION" ] || [ "$ver" = "$EXPECTED_VERSION" ]
+  [ -n "$ver" ] && [ -n "$EXPECTED_VERSION" ] && [ "$ver" = "$EXPECTED_VERSION" ]
 }
 
 CURL_ARGS=(-sS --max-time 5)
@@ -268,6 +300,11 @@ header_value() {
 }
 
 failures=0
+
+if [ -z "$EXPECTED_VERSION" ]; then
+  emit_check "cloud-expected-version" "false" "unknown" "EXPECTED_VERSION, HUGO_EXPECTED_VERSION and scripts/buildinfo.sh --version are all empty; refusing to probe without a version to verify" "Set EXPECTED_VERSION (or HUGO_EXPECTED_VERSION) to the deployed version, or fix scripts/buildinfo.sh"
+  exit 1
+fi
 
 role_url_override() {
   case "$1" in
@@ -355,8 +392,7 @@ probe_role_via_kubectl() {
   if raw="$(kubectl get --raw "/api/v1/namespaces/${KUBE_NS}/services/http:${service}:8080/proxy${endpoint}" 2>&1)" \
     && printf '%s' "$raw" | grep -q "\"service\":\"${service}\"" \
     && printf '%s' "$raw" | grep -q '"status":"ok"'; then
-    if [ "$endpoint" = "/healthz" ] && [ -n "$EXPECTED_VERSION" ] \
-      && ! printf '%s' "$raw" | grep -qF "\"version\":\"${EXPECTED_VERSION}\""; then
+    if ! printf '%s' "$raw" | grep -qF "\"version\":\"${EXPECTED_VERSION}\""; then
       version_ok=0
     fi
   else
