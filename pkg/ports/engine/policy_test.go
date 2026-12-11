@@ -1,0 +1,204 @@
+package engine_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/hugo-ai/hugo/pkg/ports"
+	"github.com/hugo-ai/hugo/pkg/ports/engine"
+)
+
+func TestPolicyAllowAllAndScripted(t *testing.T) {
+	ctx := context.Background()
+
+	// AllowAllPolicy allows every call and honors context cancellation.
+	var allowAll ports.Policy = ports.AllowAllPolicy{}
+	dec, err := allowAll.Decide(ctx, ports.PolicyRequest{
+		Call: ports.ToolCall{ID: "c1", Name: "echo", Arguments: json.RawMessage(`{"text":"hi"}`)},
+		Kind: ports.ActionKindRead,
+	})
+	if err != nil {
+		t.Fatalf("AllowAllPolicy.Decide err: %v", err)
+	}
+	if dec.Outcome != ports.PolicyOutcomeAllow {
+		t.Errorf("AllowAllPolicy outcome = %q, want %q", dec.Outcome, ports.PolicyOutcomeAllow)
+	}
+
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := allowAll.Decide(canceledCtx, ports.PolicyRequest{}); !errors.Is(err, context.Canceled) {
+		t.Errorf("AllowAllPolicy cancelled err = %v, want context.Canceled", err)
+	}
+
+	// ScriptedPolicy resolves step queue -> per-tool override -> fail-closed default.
+	sp := ports.NewScriptedPolicy(
+		ports.PolicyDecision{Outcome: ports.PolicyOutcomeAllow, RuleID: "r1"},
+		ports.PolicyDecision{Outcome: ports.PolicyOutcomeDeny, RuleID: "hard_block", Reason: "blocked"},
+	)
+	sp.SetToolDecision("send_note", ports.PolicyDecision{Outcome: ports.PolicyOutcomeAsk, Kind: ports.ActionKindSend})
+
+	d1, err := sp.Decide(ctx, ports.PolicyRequest{Call: ports.ToolCall{Name: "echo"}})
+	if err != nil || d1.Outcome != ports.PolicyOutcomeAllow || d1.RuleID != "r1" {
+		t.Fatalf("step 1 = (%+v, %v), want allow r1", d1, err)
+	}
+	d2, err := sp.Decide(ctx, ports.PolicyRequest{Call: ports.ToolCall{Name: "shell"}})
+	if err != nil || d2.Outcome != ports.PolicyOutcomeDeny || d2.Reason != "blocked" {
+		t.Fatalf("step 2 = (%+v, %v), want deny blocked", d2, err)
+	}
+	d3, err := sp.Decide(ctx, ports.PolicyRequest{Call: ports.ToolCall{Name: "send_note"}})
+	if err != nil || d3.Outcome != ports.PolicyOutcomeAsk || d3.Kind != ports.ActionKindSend {
+		t.Fatalf("tool override = (%+v, %v), want ask send", d3, err)
+	}
+	d4, err := sp.Decide(ctx, ports.PolicyRequest{Call: ports.ToolCall{Name: "unknown_tool"}})
+	if err != nil || d4.Outcome != ports.PolicyOutcomeAsk {
+		t.Fatalf("default fallback = (%+v, %v), want fail-closed ask", d4, err)
+	}
+	if got := len(sp.Requests()); got != 4 {
+		t.Errorf("recorded requests = %d, want 4", got)
+	}
+
+	boom := errors.New("policy eval failed")
+	sp.Enqueue(ports.ScriptedPolicyStep{Err: boom})
+	if _, err := sp.Decide(ctx, ports.PolicyRequest{}); !errors.Is(err, boom) {
+		t.Fatalf("injected error = %v, want %v", err, boom)
+	}
+}
+
+func TestApprovalsAllowAllScriptedAndInteractive(t *testing.T) {
+	ctx := context.Background()
+
+	// AllowAllApprovals immediately permits Await.
+	var allowAll ports.Approvals = ports.AllowAllApprovals{}
+	ans, err := allowAll.Await(ctx, ports.ApprovalRequest{ID: "a1"})
+	if err != nil {
+		t.Fatalf("AllowAllApprovals.Await err: %v", err)
+	}
+	if !ans.Allowed || ans.Kind != ports.ApprovalAllowOnce {
+		t.Errorf("AllowAllApprovals answer = %+v, want allowed allow_once", ans)
+	}
+	if err := allowAll.Answer(ctx, "a1", ans); err != nil {
+		t.Errorf("AllowAllApprovals.Answer err: %v", err)
+	}
+
+	// Pre-scripted approvals return queued answers in order and normalize Allowed from Kind.
+	sa := ports.NewScriptedApprovals(
+		ports.ApprovalAnswer{Kind: ports.ApprovalAllowConversation, AnsweredBy: "owner@acme.test"},
+		ports.ApprovalAnswer{Kind: ports.ApprovalDeny, AnsweredBy: "owner@acme.test", Note: "not now"},
+	)
+	a1, err := sa.Await(ctx, ports.ApprovalRequest{ID: "card-1"})
+	if err != nil || !a1.Allowed || a1.Kind != ports.ApprovalAllowConversation || a1.ApprovalID != "card-1" {
+		t.Fatalf("first scripted approval = (%+v, %v)", a1, err)
+	}
+	a2, err := sa.Await(ctx, ports.ApprovalRequest{ID: "card-2"})
+	if err != nil || a2.Allowed || a2.Kind != ports.ApprovalDeny || a2.Note != "not now" {
+		t.Fatalf("second scripted approval = (%+v, %v)", a2, err)
+	}
+
+	// Interactive parking: Await blocks until Answer resolves it.
+	done := make(chan ports.ApprovalAnswer, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		res, err := sa.Await(ctx, ports.ApprovalRequest{ID: "card-live", Summary: "Send email"})
+		if err != nil {
+			errCh <- err
+			return
+		}
+		done <- res
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for len(sa.PendingIDs()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for interactive approval to park")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if err := sa.Answer(ctx, "card-live", ports.ApprovalAnswer{Kind: ports.ApprovalAllowOnce}); err != nil {
+		t.Fatalf("Answer(card-live) err: %v", err)
+	}
+	select {
+	case res := <-done:
+		if !res.Allowed || res.ApprovalID != "card-live" {
+			t.Errorf("interactive answer = %+v, want allowed card-live", res)
+		}
+	case err := <-errCh:
+		t.Fatalf("interactive Await err: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Await to return after Answer")
+	}
+
+	// Duplicate answer returns ErrApprovalAlreadyAnswered; unknown ID returns ErrApprovalNotFound.
+	if err := sa.Answer(ctx, "card-live", ports.ApprovalAnswer{Kind: ports.ApprovalDeny}); !errors.Is(err, ports.ErrApprovalAlreadyAnswered) {
+		t.Errorf("duplicate Answer err = %v, want ErrApprovalAlreadyAnswered", err)
+	}
+	if err := sa.Answer(ctx, "card-missing", ports.ApprovalAnswer{Kind: ports.ApprovalDeny}); !errors.Is(err, ports.ErrApprovalNotFound) {
+		t.Errorf("missing Answer err = %v, want ErrApprovalNotFound", err)
+	}
+
+	// Cancelled interactive Await returns context.Canceled and cleans up pending state.
+	cancelCtx, cancel := context.WithCancel(ctx)
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		cancel()
+	}()
+	if _, err := sa.Await(cancelCtx, ports.ApprovalRequest{ID: "card-cancel"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled Await err = %v, want context.Canceled", err)
+	}
+	for _, id := range sa.PendingIDs() {
+		if id == "card-cancel" {
+			t.Error("cancelled approval remained in PendingIDs")
+		}
+	}
+}
+
+func TestActionKindsApprovalKindsAndEngineErrors(t *testing.T) {
+	alwaysAsk := []ports.ActionKind{
+		ports.ActionKindPay,
+		ports.ActionKindSend,
+		ports.ActionKindPublish,
+		ports.ActionKindDelete,
+		ports.ActionKindShare,
+		ports.ActionKindCredentialChange,
+		ports.ActionKindAccountSetting,
+	}
+	for _, k := range alwaysAsk {
+		if !k.AlwaysAsks() {
+			t.Errorf("ActionKind(%q).AlwaysAsks() = false, want true", k)
+		}
+	}
+	for _, k := range []ports.ActionKind{ports.ActionKindRead, ports.ActionKindChange, ports.ActionKindExec} {
+		if k.AlwaysAsks() {
+			t.Errorf("ActionKind(%q).AlwaysAsks() = true, want false", k)
+		}
+	}
+
+	if !ports.ApprovalAllowOnce.Allowed() || !ports.ApprovalAllowConversation.Allowed() || !ports.ApprovalAllowAlways.Allowed() {
+		t.Error("allow answer kinds must report Allowed() == true")
+	}
+	if ports.ApprovalDeny.Allowed() || ports.ApprovalAnswerKind("").Allowed() {
+		t.Error("deny or empty answer kind must report Allowed() == false")
+	}
+
+	rl := &engine.RateLimitError{RetryAfter: 5 * time.Second, Message: "quota exceeded"}
+	if !errors.Is(rl, engine.ErrRateLimited) {
+		t.Error("RateLimitError must unwrap to engine.ErrRateLimited")
+	}
+	if rl.Error() == "" {
+		t.Error("RateLimitError.Error() must be non-empty")
+	}
+	for _, sentinel := range []error{
+		engine.ErrAuth,
+		engine.ErrRateLimited,
+		engine.ErrNoToolSupport,
+		engine.ErrNoCredit,
+		engine.ErrDisabled,
+	} {
+		if sentinel == nil || sentinel.Error() == "" {
+			t.Errorf("engine sentinel error must be non-nil and non-empty")
+		}
+	}
+}

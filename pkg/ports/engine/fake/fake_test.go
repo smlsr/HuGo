@@ -1,0 +1,477 @@
+package fake_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/hugo-ai/hugo/pkg/ports"
+	"github.com/hugo-ai/hugo/pkg/ports/engine"
+	"github.com/hugo-ai/hugo/pkg/ports/engine/fake"
+)
+
+// TestAC1_OneToolCallStreamsDeltasBeforeFinalMessage verifies CON-PORTS-ENGINE AC-1:
+// Given script `one-tool-call`, when the fake driver streams, then deltas arrive before
+// the final message and the tool call matches the script.
+func TestAC1_OneToolCallStreamsDeltasBeforeFinalMessage(t *testing.T) {
+	drv, err := fake.NewFromFile(filepath.Join("testdata", "default.yaml"), fake.WithScript("one-tool-call"))
+	if err != nil {
+		t.Fatalf("NewFromFile(testdata/default.yaml): %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Unbuffered channel guarantees every delta is observed by the consumer goroutine
+	// strictly before Stream can advance and return the final message.
+	out := make(chan ports.Delta)
+	var finalReturned atomic.Bool
+	var deltasBeforeFinal atomic.Int32
+	var received []ports.Delta
+	readerDone := make(chan struct{})
+
+	go func() {
+		defer close(readerDone)
+		for d := range out {
+			if !finalReturned.Load() {
+				deltasBeforeFinal.Add(1)
+			}
+			received = append(received, d)
+		}
+	}()
+
+	req := ports.TurnRequest{
+		Model: "fake-smart",
+		Messages: []ports.Message{
+			{
+				Role:   ports.RoleUser,
+				Blocks: []ports.ContentBlock{ports.TextBlock("run one tool call")},
+			},
+		},
+		Tools: []ports.ToolSpec{
+			{
+				Name:        "echo",
+				Description: "Echoes text.",
+				InputSchema: json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"}}}`),
+			},
+		},
+	}
+
+	msg, err := drv.Stream(ctx, req, out)
+	finalReturned.Store(true)
+	if err != nil {
+		t.Fatalf("Stream() returned unexpected error: %v", err)
+	}
+	<-readerDone
+
+	if msg == nil {
+		t.Fatal("Stream() returned nil message")
+	}
+	// Because out is unbuffered, every send synchronized with the consumer before Stream returned;
+	// all deltas prior to the final rendezvous are also strictly guaranteed to increment deltasBeforeFinal
+	// before finalReturned is set.
+	if len(received) < 2 || deltasBeforeFinal.Load() < int32(len(received)-1) {
+		t.Fatalf("expected deltas to arrive before Stream returned: received=%d, beforeFinal=%d", len(received), deltasBeforeFinal.Load())
+	}
+
+	var textBuf strings.Builder
+	var toolStart, toolArgs, toolEnd, usageDelta bool
+	var argBuf strings.Builder
+	for _, d := range received {
+		switch d.Kind {
+		case ports.DeltaText:
+			textBuf.WriteString(d.Text)
+		case ports.DeltaToolCallStart:
+			toolStart = true
+			if d.ToolCallID != "call_1" || d.ToolName != "echo" {
+				t.Errorf("DeltaToolCallStart = (%q, %q), want (call_1, echo)", d.ToolCallID, d.ToolName)
+			}
+		case ports.DeltaToolCallArgs:
+			toolArgs = true
+			argBuf.WriteString(d.ArgumentsDelta)
+		case ports.DeltaToolCallEnd:
+			toolEnd = true
+		case ports.DeltaUsage:
+			usageDelta = true
+		}
+	}
+	if !toolStart || !toolArgs || !toolEnd || !usageDelta {
+		t.Fatalf("missing expected delta kinds: start=%v args=%v end=%v usage=%v", toolStart, toolArgs, toolEnd, usageDelta)
+	}
+	if textBuf.String() != "Invoking echo tool." {
+		t.Errorf("streamed text = %q, want %q", textBuf.String(), "Invoking echo tool.")
+	}
+	if msg.Text() != "Invoking echo tool." {
+		t.Errorf("final message Text() = %q, want %q", msg.Text(), "Invoking echo tool.")
+	}
+	if msg.StopReason != ports.StopReasonToolUse {
+		t.Errorf("StopReason = %q, want %q", msg.StopReason, ports.StopReasonToolUse)
+	}
+	if msg.Usage.InputTokens != 12 || msg.Usage.OutputTokens != 7 || msg.Usage.TotalTokens != 19 {
+		t.Errorf("Usage = %+v, want {12, 7, 19}", msg.Usage)
+	}
+
+	calls := msg.ToolCalls()
+	if len(calls) != 1 {
+		t.Fatalf("len(ToolCalls()) = %d, want 1", len(calls))
+	}
+	if calls[0].ID != "call_1" || calls[0].Name != "echo" {
+		t.Errorf("tool call = (%q, %q), want (call_1, echo)", calls[0].ID, calls[0].Name)
+	}
+	var gotArgs, streamedArgs map[string]string
+	if err := json.Unmarshal(calls[0].Arguments, &gotArgs); err != nil {
+		t.Fatalf("unmarshal final args %q: %v", string(calls[0].Arguments), err)
+	}
+	if err := json.Unmarshal([]byte(argBuf.String()), &streamedArgs); err != nil {
+		t.Fatalf("unmarshal streamed args %q: %v", argBuf.String(), err)
+	}
+	if gotArgs["text"] != "hello" || streamedArgs["text"] != "hello" {
+		t.Errorf("args mismatch: final=%v streamed=%v, want text=hello", gotArgs, streamedArgs)
+	}
+}
+
+// TestAC2_CancelledContextMidStreamReturnsCanceledAndClosesChannel verifies CON-PORTS-ENGINE AC-2:
+// Given a cancelled context mid-stream, when Stream returns, then the error is context.Canceled
+// and the channel is closed.
+func TestAC2_CancelledContextMidStreamReturnsCanceledAndClosesChannel(t *testing.T) {
+	t.Run("UnbufferedCancelAfterFirstDelta", func(t *testing.T) {
+		drv := fake.New(fake.WithScript("one-tool-call"))
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		out := make(chan ports.Delta)
+		type result struct {
+			msg *ports.Message
+			err error
+		}
+		done := make(chan result, 1)
+
+		go func() {
+			msg, err := drv.Stream(ctx, ports.TurnRequest{
+				Model:    "fake-fast",
+				Messages: []ports.Message{{Role: ports.RoleUser, Blocks: []ports.ContentBlock{ports.TextBlock("run one tool call")}}},
+			}, out)
+			done <- result{msg: msg, err: err}
+		}()
+
+		// Receive the first delta so we know streaming is actively in progress.
+		d, ok := <-out
+		if !ok {
+			t.Fatal("channel closed before first delta")
+		}
+		if d.Kind != ports.DeltaText {
+			t.Errorf("first delta kind = %q, want %q", d.Kind, ports.DeltaText)
+		}
+
+		// Cancel mid-stream without draining further deltas.
+		cancel()
+
+		select {
+		case res := <-done:
+			if !errors.Is(res.err, context.Canceled) {
+				t.Fatalf("Stream error = %v, want context.Canceled", res.err)
+			}
+			if res.msg != nil {
+				t.Errorf("Stream msg = %+v, want nil", res.msg)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("Stream did not return after mid-stream cancel")
+		}
+
+		// Channel must be closed immediately upon return.
+		select {
+		case _, stillOpen := <-out:
+			if stillOpen {
+				t.Fatal("expected delta channel to be closed")
+			}
+		default:
+			t.Fatal("delta channel is still open after Stream returned")
+		}
+	})
+
+	t.Run("BufferedCancelDuringChunkDelay", func(t *testing.T) {
+		drv := fake.New(
+			fake.WithScript("one-tool-call"),
+			fake.WithChunkDelay(25*time.Millisecond),
+		)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		out := make(chan ports.Delta, 32)
+		type result struct {
+			msg *ports.Message
+			err error
+		}
+		done := make(chan result, 1)
+
+		go func() {
+			msg, err := drv.Stream(ctx, ports.TurnRequest{
+				Model:    "fake-fast",
+				Messages: []ports.Message{{Role: ports.RoleUser, Blocks: []ports.ContentBlock{ports.TextBlock("run one tool call")}}},
+			}, out)
+			done <- result{msg: msg, err: err}
+		}()
+
+		// Wait for first delta, then cancel while driver sleeps before delta #2.
+		if _, ok := <-out; !ok {
+			t.Fatal("channel closed before first delta")
+		}
+		cancel()
+
+		var res result
+		select {
+		case res = <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("Stream did not abort promptly during chunk delay")
+		}
+		if !errors.Is(res.err, context.Canceled) {
+			t.Fatalf("Stream error = %v, want context.Canceled", res.err)
+		}
+		if res.msg != nil {
+			t.Errorf("Stream msg = %+v, want nil", res.msg)
+		}
+
+		// Drain any buffered delta (if any) and verify the channel is closed.
+		for {
+			select {
+			case _, ok := <-out:
+				if !ok {
+					return
+				}
+			default:
+				t.Fatal("delta channel was not closed when Stream returned")
+			}
+		}
+	})
+}
+
+// TestAC3_FakeDriverScriptSelectionMultiStepErrorsAndYAML verifies YAML loading, hash selection,
+// multi-step progression, injectable errors/delays, capability checks, and thread safety.
+func TestAC3_FakeDriverScriptSelectionMultiStepErrorsAndYAML(t *testing.T) {
+	t.Run("LoadDirAndHashMatch", func(t *testing.T) {
+		drv, err := fake.NewFromDir("testdata")
+		if err != nil {
+			t.Fatalf("NewFromDir(testdata): %v", err)
+		}
+
+		models, err := drv.Models(context.Background())
+		if err != nil {
+			t.Fatalf("Models(): %v", err)
+		}
+		if len(models) < 2 {
+			t.Fatalf("len(Models()) = %d, want >= 2", len(models))
+		}
+		if models[0].ID != "fake-fast" || models[1].ID != "fake-smart" {
+			t.Errorf("models = [%s, %s], want [fake-fast, fake-smart]", models[0].ID, models[1].ID)
+		}
+
+		// Prompt matches three-step-browser by last user message SHA-256 hash.
+		req := ports.TurnRequest{
+			Model: "fake-smart",
+			Messages: []ports.Message{
+				{Role: ports.RoleUser, Blocks: []ports.ContentBlock{ports.TextBlock("export crm leads")}},
+			},
+		}
+
+		wantTools := []string{"browser_navigate", "browser_snapshot", "browser_click"}
+		for stepIdx, wantTool := range wantTools {
+			msg, err := drv.Stream(context.Background(), req, nil)
+			if err != nil {
+				t.Fatalf("step %d Stream() error: %v", stepIdx, err)
+			}
+			calls := msg.ToolCalls()
+			if len(calls) != 1 || calls[0].Name != wantTool {
+				t.Fatalf("step %d ToolCalls() = %+v, want single %q", stepIdx, calls, wantTool)
+			}
+			req.Messages = append(req.Messages, *msg, ports.Message{
+				Role: ports.RoleTool,
+				Blocks: []ports.ContentBlock{
+					ports.ToolOutputBlock(ports.ToolOutput{
+						ToolCallID: calls[0].ID,
+						ToolName:   calls[0].Name,
+						Content:    "ok",
+					}),
+				},
+			})
+		}
+
+		// Step 3 (final answer after 3 tool results) has no tool calls.
+		finalMsg, err := drv.Stream(context.Background(), req, nil)
+		if err != nil {
+			t.Fatalf("final step Stream() error: %v", err)
+		}
+		if len(finalMsg.ToolCalls()) != 0 {
+			t.Fatalf("expected no tool calls on final step, got %+v", finalMsg.ToolCalls())
+		}
+		if finalMsg.StopReason != ports.StopReasonEndTurn {
+			t.Errorf("final StopReason = %q, want %q", finalMsg.StopReason, ports.StopReasonEndTurn)
+		}
+		if !strings.Contains(finalMsg.Text(), "25 leads") {
+			t.Errorf("final Text() = %q, expected mention of 25 leads", finalMsg.Text())
+		}
+		if got := len(drv.Requests()); got != 4 {
+			t.Errorf("recorded requests = %d, want 4", got)
+		}
+	})
+
+	t.Run("NoToolSupportErrorOnTextOnlyModel", func(t *testing.T) {
+		drv, err := fake.NewFromFile(filepath.Join("testdata", "default.yaml"))
+		if err != nil {
+			t.Fatalf("NewFromFile: %v", err)
+		}
+		out := make(chan ports.Delta, 4)
+		_, err = drv.Stream(context.Background(), ports.TurnRequest{
+			Model: "fake-text-only",
+			Messages: []ports.Message{
+				{Role: ports.RoleUser, Blocks: []ports.ContentBlock{ports.TextBlock("hello")}},
+			},
+			Tools: []ports.ToolSpec{{Name: "echo"}},
+		}, out)
+		if !errors.Is(err, engine.ErrNoToolSupport) {
+			t.Fatalf("Stream() err = %v, want engine.ErrNoToolSupport", err)
+		}
+		if _, ok := <-out; ok {
+			t.Fatal("expected out channel to be closed on error")
+		}
+	})
+
+	t.Run("InjectableErrorsAndSequenceErrors", func(t *testing.T) {
+		// Direct error injection.
+		drvErr := fake.New(fake.WithError(engine.ErrAuth))
+		out := make(chan ports.Delta, 4)
+		if _, err := drvErr.Stream(context.Background(), ports.TurnRequest{Model: "fake-fast"}, out); !errors.Is(err, engine.ErrAuth) {
+			t.Fatalf("err = %v, want engine.ErrAuth", err)
+		}
+		if _, ok := <-out; ok {
+			t.Fatal("expected channel closed on WithError")
+		}
+
+		// Mid-stream error after N deltas.
+		drvMid := fake.New(
+			fake.WithScript("one-tool-call"),
+			fake.WithErrorAfterDeltas(2, engine.ErrNoCredit),
+		)
+		outMid := make(chan ports.Delta, 16)
+		_, err := drvMid.Stream(context.Background(), ports.TurnRequest{Model: "fake-fast"}, outMid)
+		if !errors.Is(err, engine.ErrNoCredit) {
+			t.Fatalf("err = %v, want engine.ErrNoCredit", err)
+		}
+		var count int
+		for range outMid {
+			count++
+		}
+		if count != 2 {
+			t.Errorf("emitted %d deltas before error, want 2", count)
+		}
+
+		// Per-call sequence errors: first call fails with rate limit, second succeeds.
+		rlErr := &engine.RateLimitError{RetryAfter: 2 * time.Second, Message: "slow down"}
+		drvSeq := fake.New(fake.WithSequenceErrors(rlErr, nil))
+		_, err = drvSeq.Stream(context.Background(), ports.TurnRequest{Model: "fake-fast"}, nil)
+		if !errors.Is(err, engine.ErrRateLimited) {
+			t.Fatalf("first call err = %v, want engine.ErrRateLimited", err)
+		}
+		var gotRL *engine.RateLimitError
+		if !errors.As(err, &gotRL) || gotRL.RetryAfter != 2*time.Second {
+			t.Errorf("expected RateLimitError with RetryAfter=2s, got %+v", gotRL)
+		}
+		msg, err := drvSeq.Stream(context.Background(), ports.TurnRequest{Model: "fake-fast"}, nil)
+		if err != nil || msg == nil {
+			t.Fatalf("second call failed: msg=%v err=%v", msg, err)
+		}
+
+		// Models error injection.
+		drvModErr := fake.New(fake.WithModelsError(engine.ErrDisabled))
+		if _, err := drvModErr.Models(context.Background()); !errors.Is(err, engine.ErrDisabled) {
+			t.Fatalf("Models() err = %v, want engine.ErrDisabled", err)
+		}
+	})
+
+	t.Run("YAMLBlockScalarsSHA256MatchAndScriptedError", func(t *testing.T) {
+		hash := fake.PromptHash("trigger hash match")
+		yamlDoc := `
+scripts:
+  - name: hash-script
+    match:
+      prompt_sha256: "` + hash + `"
+    text: |-
+      line one
+      line two
+    stop_reason: end_turn
+  - name: rate-limit-script
+    error: rate_limited
+    retry_after_ms: 1500
+`
+		cat, err := fake.LoadCatalog(strings.NewReader(yamlDoc))
+		if err != nil {
+			t.Fatalf("LoadCatalog: %v", err)
+		}
+		drv := fake.New(fake.WithCatalog(cat))
+
+		msg, err := drv.Stream(context.Background(), ports.TurnRequest{
+			Model:    "fake-fast",
+			Messages: []ports.Message{{Role: ports.RoleUser, Blocks: []ports.ContentBlock{ports.TextBlock("trigger hash match")}}},
+		}, nil)
+		if err != nil {
+			t.Fatalf("Stream(hash-script) err: %v", err)
+		}
+		if msg.Text() != "line one\nline two" {
+			t.Errorf("Text() = %q, want %q", msg.Text(), "line one\nline two")
+		}
+
+		_, err = drv.Stream(context.Background(), ports.TurnRequest{
+			Model:    "fake-fast",
+			Metadata: map[string]string{"script": "rate-limit-script"},
+		}, nil)
+		var rl *engine.RateLimitError
+		if !errors.As(err, &rl) || rl.RetryAfter != 1500*time.Millisecond {
+			t.Fatalf("expected RateLimitError(1500ms), got %v", err)
+		}
+	})
+
+	t.Run("InvalidYAMLReturnsError", func(t *testing.T) {
+		tmp := filepath.Join(t.TempDir(), "bad.yaml")
+		if err := os.WriteFile(tmp, []byte("scripts:\n\t- name: tab-indent\n"), 0o600); err != nil {
+			t.Fatalf("write temp yaml: %v", err)
+		}
+		if _, err := fake.LoadFile(tmp); err == nil {
+			t.Fatal("expected LoadFile to fail on tab indentation")
+		}
+	})
+
+	t.Run("ConcurrentStreamingSafeUnderRace", func(t *testing.T) {
+		drv := fake.New(fake.WithScript("one-tool-call"))
+		var wg sync.WaitGroup
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				out := make(chan ports.Delta, 32)
+				msg, err := drv.Stream(context.Background(), ports.TurnRequest{
+					Model:    "fake-fast",
+					Messages: []ports.Message{{Role: ports.RoleUser, Blocks: []ports.ContentBlock{ports.TextBlock("run one tool call")}}},
+				}, out)
+				if err != nil {
+					t.Errorf("concurrent Stream error: %v", err)
+					return
+				}
+				for range out {
+				}
+				if len(msg.ToolCalls()) != 1 {
+					t.Errorf("concurrent ToolCalls = %d, want 1", len(msg.ToolCalls()))
+				}
+			}()
+		}
+		wg.Wait()
+		if got := len(drv.Requests()); got != 8 {
+			t.Errorf("recorded requests = %d, want 8", got)
+		}
+	})
+}
