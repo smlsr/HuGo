@@ -34,3 +34,15 @@ Bot config file `~/.hugo/config.json`: `cloud_url`, `engines{}` (instances with 
 `config/local.env.example` lists every key above with local defaults. On `make up`, if `config/local.env` is absent, `deploy/compose/core/preflight.sh ensure-env` renders `config/local.env` (`0600`) replacing each `__GENERATE_HEX32__` placeholder (`KMS_KEY_DATA`, `KMS_KEY_TOKENS`, `SESSION_SIGNING_KEY`, `BIFROST_ADMIN_KEY`, `BILLING_WEBHOOK_SECRET`, `MAIL_INBOUND_SECRET`) with a fresh random 32-byte hex secret without printing values.
 
 Per `D-006`, dotted keys in the table above map to POSIX/Compose-compatible `UPPER_SNAKE_CASE` environment variable names in `config/<env>.env` (`health.public_detail` -> `HEALTH_PUBLIC_DETAIL`, `fleet.endpoints` -> `FLEET_ENDPOINTS`, `inference.bifrost_url` -> `INFERENCE_BIFROST_URL`, `inference.vk_header` -> `INFERENCE_VK_HEADER`, `engine.acp.<provider>.enabled` -> `ENGINE_ACP_<PROVIDER>_ENABLED`). Build-only keys (`BUILD_NUMBER`, `COMMIT_HASH`, `RELEASE_SHA`, `BUILD_DATE`) and `HUGO_SKIP_CI` remain commented in `config/local.env.example` so sourcing never shadows build metadata or skips CI.
+
+## Secrets manifest & bootstrap (`scripts/secrets/`)
+
+Every secret key in the table above is declared in the append-only manifest `scripts/secrets/manifest.yaml` with its `env_var`, Google Cloud Secret Manager `secret_id`, `generator`, environment applicability (`envs`, `required_in`), and `consumers`.
+
+`scripts/secrets/bootstrap.sh` provisions missing secrets idempotently without ever printing secret values:
+- **Supported environments**: `local`, `ci`, `dev`, `qa`, `uat`, `staging`, `prod` (any unknown `ENV` is rejected with exit `2`).
+- **Local (`ENV=local`)**: writes missing generated keys (or unreplaced `__GENERATE*__` placeholders) to `config/local.env` with mode `0600`, preserving existing non-empty values on re-run.
+- **Cloud (`ENV=ci|dev|qa|uat|staging|prod`)**: ensures Secret Manager secret shells exist (impersonating `hugo-installer` from `deploy/terraform/envs/<env>/backend.hcl` when present) and adds an initial version via stdin (`--data-file=-`) only when 0 enabled versions exist. A second run creates 0 versions.
+- **Missing required `provided` secret**: exits with status `2`, naming the missing key and the exact `gcloud secrets versions add` (or local env) command to populate it, printing zero secret values.
+- **Generator formats (`D-011`)**: `random32` (32 random bytes as 64 lowercase hex chars), `ed25519` (32-byte Ed25519 seed as 64 lowercase hex chars, matching `ed25519.NewKeyFromSeed`, `make up` `preflight.sh`, and `INF-TOKENS`), `rsa-jwk` (single-line compact RFC 7517 RSA-2048 private JWK JSON with `alg=RS256` and SHA-256 `kid`), and `provided` (supplied externally).
+- **Runtime adapters**: `internal/secrets/gsm` implements `ports.Secrets` over Google Cloud Secret Manager with a thread-safe 5-minute TTL cache; `internal/secrets/env` implements `ports.Secrets` over process environment variables and `config/local.env`.

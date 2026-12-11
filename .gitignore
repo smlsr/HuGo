@@ -26,8 +26,10 @@ profile.cov
 go.work
 go.work.sum
 
-# env file
+# env files & local runtime artifacts
 .env
+/config/local.env
+/.local/
 
 # Per-ticket worker run summary (untracked to avoid merge conflicts across parallel PRs; D-004)
 /RESULT.json
