@@ -1,6 +1,6 @@
 //go:build windows
 
-package app
+package ipc
 
 import (
 	"context"
@@ -42,8 +42,8 @@ func DefaultSocketPath(_ string) string {
 	return `\\.\pipe\hugod`
 }
 
-// ListenIPC creates a local-only Windows named pipe listener.
-func ListenIPC(pipePath string) (net.Listener, func(), error) {
+// Listen creates a local-only Windows named pipe listener.
+func Listen(pipePath string) (net.Listener, func(), error) {
 	pipePath = normalizePipePath(pipePath)
 	if pipePath == "" {
 		return nil, nil, errors.New("hugod: named pipe path must not be empty")
@@ -64,8 +64,8 @@ func ListenIPC(pipePath string) (net.Listener, func(), error) {
 	return ln, cleanup, nil
 }
 
-// DialIPC connects to a Windows named pipe at pipePath.
-func DialIPC(ctx context.Context, pipePath string) (net.Conn, error) {
+// Dial connects to a Windows named pipe at pipePath.
+func Dial(ctx context.Context, pipePath string) (net.Conn, error) {
 	pipePath = normalizePipePath(pipePath)
 	if pipePath == "" {
 		return nil, errors.New("hugod: named pipe path must not be empty")

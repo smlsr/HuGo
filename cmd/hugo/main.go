@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/hugo-ai/hugo/cmd/hugo/dev"
-	"github.com/hugo-ai/hugo/internal/bot/app"
+	"github.com/hugo-ai/hugo/internal/bot/app/ipc"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 )
 
@@ -170,7 +170,7 @@ func fetchDaemonHealth(ctx context.Context, socketPath string) (daemonHealthInfo
 		Timeout: daemonVersionTimeout,
 		Transport: &http.Transport{
 			DialContext: func(dialCtx context.Context, _, _ string) (net.Conn, error) {
-				return app.DialIPC(dialCtx, socketPath)
+				return ipc.Dial(dialCtx, socketPath)
 			},
 		},
 	}

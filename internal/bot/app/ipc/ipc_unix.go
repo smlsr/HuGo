@@ -1,6 +1,10 @@
 //go:build !windows
 
-package app
+// Package ipc provides cross-platform local IPC (Unix domain sockets on
+// POSIX systems, Windows named pipes on Windows) using Go standard library
+// packages only so thin CLI binaries can dial hugod without importing SQLite
+// or OpenTelemetry.
+package ipc
 
 import (
 	"context"
@@ -18,11 +22,11 @@ func DefaultSocketPath(dataDir string) string {
 	return filepath.Join(dataDir, "hugod.sock")
 }
 
-// ListenIPC binds a Unix domain socket at socketPath with owner-only (0600)
+// Listen binds a Unix domain socket at socketPath with owner-only (0600)
 // permissions. If a stale socket file exists from a crashed process it is
 // removed safely; if another process is actively listening or if socketPath
-// points to a non-socket file, ListenIPC returns an error without clobbering it.
-func ListenIPC(socketPath string) (net.Listener, func(), error) {
+// points to a non-socket file, Listen returns an error without clobbering it.
+func Listen(socketPath string) (net.Listener, func(), error) {
 	socketPath = strings.TrimSpace(socketPath)
 	if socketPath == "" {
 		return nil, nil, errors.New("hugod: socket path must not be empty")
@@ -66,8 +70,8 @@ func ListenIPC(socketPath string) (net.Listener, func(), error) {
 	return ln, cleanup, nil
 }
 
-// DialIPC dials a Unix domain socket at socketPath.
-func DialIPC(ctx context.Context, socketPath string) (net.Conn, error) {
+// Dial dials a Unix domain socket at socketPath.
+func Dial(ctx context.Context, socketPath string) (net.Conn, error) {
 	var d net.Dialer
 	return d.DialContext(ctx, "unix", strings.TrimSpace(socketPath))
 }

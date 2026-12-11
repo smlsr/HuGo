@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hugo-ai/hugo/internal/bot/app"
+	"github.com/hugo-ai/hugo/internal/bot/app/ipc"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 )
 
@@ -52,7 +52,7 @@ func TestVersionWithSocket(t *testing.T) {
 	defer func() { _ = os.RemoveAll(sockDir) }()
 	sockPath := filepath.Join(sockDir, "hugod.sock")
 
-	ln, cleanup, err := app.ListenIPC(sockPath)
+	ln, cleanup, err := ipc.Listen(sockPath)
 	if err != nil {
 		t.Fatalf("ListenIPC: %v", err)
 	}
