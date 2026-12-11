@@ -1,0 +1,17 @@
+{
+  "client": {
+    "enable_logging": true,
+    "allow_direct_keys": false,
+    "enforce_auth_on_inference": true
+  },
+  "auth_config": {
+    "is_enabled": true,
+    "admin_username": "admin",
+    "admin_password": "env.BIFROST_ADMIN_KEY",
+    "disable_auth_on_inference": true
+  },
+  "governance": {
+    "is_vk_mandatory": true
+  },
+  "providers": {}
+}

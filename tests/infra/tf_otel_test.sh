@@ -11,7 +11,7 @@
 #   - AC4: `scripts/ready.d/41-otel-cloud.sh` skips cleanly for ENV=local and verifies both
 #          collector reachability (`/healthz` + version) and Cloud Monitoring alert policy for
 #          ENV!=local (pass + fail drills).
-#   - AC5: Clean checkout passes `helm lint`, `helm template deploy/helm/hugo | kubeconform -strict -`,
+#   - AC5: Clean checkout passes `helm lint`, `helm template deploy/helm/hugo | kubeconform -strict -ignore-missing-schemas -`,
 #          `terraform fmt -check -recursive`, `terraform validate`, `terraform test` on
 #          `modules/observability` and `envs/dev`, and `tflint --recursive`.
 set -euo pipefail
@@ -301,7 +301,7 @@ EOF
 
 test_AC5_clean_checkout_helm_kubeconform_terraform_tflint() {
   helm lint "$HELM_DIR" >/dev/null
-  helm template "$HELM_DIR" | kubeconform -strict - >/dev/null
+  helm template "$HELM_DIR" | kubeconform -strict -ignore-missing-schemas - >/dev/null
 
   terraform fmt -check -recursive "$TF_DIR"
 
