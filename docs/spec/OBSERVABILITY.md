@@ -11,6 +11,8 @@ Resource attributes on every signal: `service.name`, `service.version` (5-part),
 | local, ci | otlp (grpc 4317, http 4318 behind `/otlp/`) | batch, resource | `file` (`.local/otel/{metrics,traces,logs}.jsonl`, read by `make verify-otel`), `debug` |
 | dev … prod (GCP) | otlp | memory_limiter, batch, resourcedetection | `googlecloud` (metrics, traces, logs), `googlemanagedprometheus` |
 
+Local/CI collector implementation (`INF-COMPOSE-OTEL`): `deploy/compose/otel/collector.yaml`, `deploy/docker/otel.Dockerfile` (upstream `otel/opentelemetry-collector-contrib` + stamped `hugo-healthshim`), `deploy/compose/services.d/otel.yaml`, `make/stack/otel.mk` (`make verify-otel`), and `scripts/stack/otel_assert.py` (dynamically parses the Instrument catalog below and rejects undefined instruments, kind mismatches, version mismatches, and forbidden ID attributes).
+
 Devices export through the tunnel to the cloud collector; a user switch turns device telemetry off. Content (messages, page text, tool arguments) is never in telemetry.
 
 ## Instrument catalog

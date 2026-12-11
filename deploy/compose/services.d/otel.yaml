@@ -1,0 +1,37 @@
+# Local OpenTelemetry Collector wrapped with hugo-healthshim (INF-COMPOSE-OTEL, D-005).
+# Relative paths resolve from deploy/compose/services.d/.
+services:
+  hugo-otel-collector:
+    image: hugo-otel-collector:${HUGO_BUILD_VERSION:-0.1.0.0.dev}
+    build:
+      context: ../../..
+      dockerfile: deploy/docker/otel.Dockerfile
+      args:
+        VERSION: ${HUGO_BUILD_VERSION:-0.1.0.0.dev}
+        BASE_VERSION: ${HUGO_BUILD_BASE_VERSION:-0.1.0}
+        BUILD_NUMBER: ${HUGO_BUILD_NUMBER:-0}
+        COMMIT_HASH: ${HUGO_BUILD_COMMIT_HASH:-unknown}
+        BUILD_DATE: ${HUGO_BUILD_DATE:-unknown}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${OTEL_GRPC_PORT:-4317}:4317"
+      - "127.0.0.1:${OTEL_HTTP_PORT:-4318}:4318"
+    expose:
+      - "8080"
+    environment:
+      HUGO_ENV: ${HUGO_ENV:-local}
+      LISTEN_ADDR: ":8080"
+      SERVICE_NAME: hugo-otel-collector
+      UPSTREAM_URL: http://127.0.0.1:4318
+      UPSTREAM_HEALTH_URL: http://127.0.0.1:13133/
+      OTEL_CONFIG_PATH: /etc/hugo/otel/collector.yaml
+      OTEL_OUTPUT_DIR: /var/lib/hugo/otel
+    volumes:
+      - ../otel/collector.yaml:/etc/hugo/otel/collector.yaml:ro
+      - ../../../.local/otel:/var/lib/hugo/otel
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/hugo-healthshim", "--healthcheck"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 3s

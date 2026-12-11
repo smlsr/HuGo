@@ -1,0 +1,54 @@
+# Local OpenTelemetry Collector configuration (INF-COMPOSE-OTEL).
+# Receives OTLP (gRPC :4317, HTTP :4318), adds deployment.environment when absent,
+# batches signals, and exports JSONL files under .local/otel/ plus debug output.
+
+extensions:
+  health_check:
+    endpoint: 127.0.0.1:13133
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  resource:
+    attributes:
+      - key: deployment.environment
+        value: ${env:HUGO_ENV:-local}
+        action: insert
+  batch:
+    timeout: 1s
+    send_batch_size: 256
+
+exporters:
+  file/metrics:
+    path: /var/lib/hugo/otel/metrics.jsonl
+    flush_interval: 1s
+  file/traces:
+    path: /var/lib/hugo/otel/traces.jsonl
+    flush_interval: 1s
+  file/logs:
+    path: /var/lib/hugo/otel/logs.jsonl
+    flush_interval: 1s
+  debug:
+    verbosity: basic
+
+service:
+  extensions: [health_check]
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      processors: [resource, batch]
+      exporters: [file/metrics, debug]
+    traces:
+      receivers: [otlp]
+      processors: [resource, batch]
+      exporters: [file/traces, debug]
+    logs:
+      receivers: [otlp]
+      processors: [resource, batch]
+      exporters: [file/logs, debug]
