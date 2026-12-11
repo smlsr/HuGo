@@ -1,0 +1,128 @@
+# Asynchronous image build pipeline: builds all HUGO images once per commit on
+# main (or on manual dispatch), pushes multi-arch manifests by digest to
+# Artifact Registry, signs every pushed digest with Cosign keyless OIDC, and
+# indexes release.json in the GCS releases bucket.
+#
+# Never a required PR check; never deploys (deploys are workflow_dispatch only
+# via deploy.yml / `make deploy ENV= REL=`).
+name: images
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: "Target OCI platforms (comma-separated)"
+        required: false
+        default: "linux/amd64,linux/arm64"
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: images-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Compute build version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.buildinfo.outputs.version }}
+      base_version: ${{ steps.buildinfo.outputs.base_version }}
+      build_number: ${{ steps.buildinfo.outputs.build_number }}
+      commit_hash: ${{ steps.buildinfo.outputs.commit_hash }}
+      build_date: ${{ steps.buildinfo.outputs.build_date }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute 5-part version once
+        id: buildinfo
+        run: |
+          set -euo pipefail
+          env_out="$(make --no-print-directory buildinfo-env)"
+          printf '%s\n' "$env_out" | sed -E 's/^([A-Z_]+)=/\L\1=/' >> "$GITHUB_OUTPUT"
+          ver="$(printf '%s\n' "$env_out" | awk -F= '$1 == "VERSION" { print $2; exit }')"
+          if [[ ! "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.[0-9a-f]{9}$ ]]; then
+            echo "error: invalid 5-part version '$ver'" >&2
+            exit 1
+          fi
+
+  images:
+    name: Build, push by digest, sign, and index
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      BASE_VERSION: ${{ needs.version.outputs.base_version }}
+      BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+      COMMIT_HASH: ${{ needs.version.outputs.commit_hash }}
+      BUILD_DATE: ${{ needs.version.outputs.build_date }}
+      GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+      GCP_REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+      GCP_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
+      GCP_SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
+      GCP_RELEASES_BUCKET: ${{ vars.GCP_RELEASES_BUCKET }}
+      PLATFORMS: ${{ inputs.platforms || 'linux/amd64,linux/arm64' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify GCP Workload Identity configuration
+        run: |
+          set -euo pipefail
+          missing=()
+          for v in GCP_PROJECT_ID GCP_WIF_PROVIDER GCP_SERVICE_ACCOUNT GCP_RELEASES_BUCKET; do
+            if [ -z "${!v:-}" ]; then
+              missing+=("$v")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "error: missing GitHub Actions repository variables: ${missing[*]}" >&2
+            echo "hint: run install/gcp/bootstrap.sh and configure repo vars (no static keys)" >&2
+            exit 1
+          fi
+
+      - name: Authenticate to GCP via Workload Identity Federation
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ env.GCP_WIF_PROVIDER }}
+          service_account: ${{ env.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up Google Cloud CLI
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Build multi-arch images, push by digest, sign, and index release.json
+        run: |
+          make images \
+            PUSH=1 \
+            PROJECT="${GCP_PROJECT_ID}" \
+            REGION="${GCP_REGION}" \
+            PLATFORMS="${PLATFORMS}" \
+            RELEASE_BUCKET="${GCP_RELEASES_BUCKET}"
+
+      - name: Upload release.json workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ needs.version.outputs.version }}
+          path: dist/release.json
+          retention-days: 30

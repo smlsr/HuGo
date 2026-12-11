@@ -965,6 +965,8 @@ COPY --from=build /out/app /usr/local/bin/app
 
 The `test … = "$VERSION"` line fails the image build if the build args and the script disagree. Keep `scripts/buildinfo.sh` and `VERSION` in the Docker context (`.dockerignore` allow-list). Pass `BUILD_NUMBER`, `COMMIT_HASH` and `BUILD_DATE` explicitly, because `.git` is usually not in the context.
 
+Implementation (`INF-IMAGES`, `D-022`): `deploy/docker/go.Dockerfile` (with `deploy/docker/go.Dockerfile.dockerignore` allow-listing `VERSION`, `go.mod`, `go.sum`, `scripts/buildinfo.sh`, `api/`, `db/`, `config/casbin/`, `seed/`, `internal/`, `pkg/`, `cmd/`, and `fixtures/data/`) instantiates V8.9 on `golang:1.26.12-bookworm` parameterized by `ARG BIN` (`hugo-cloud`, `hugod`, `hugo-boxd`, `hugo-fakes`, `hugo-healthshim`), enforces `test "$(./scripts/buildinfo.sh --version)" = "$VERSION"` before compiling `./cmd/${BIN}`, installs `/usr/local/bin/app` plus symlink `/usr/local/bin/${BIN}` -> `app` so both `ENTRYPOINT` and `exec`/probe lookups work on distroless, stages `config/casbin` and `seed/manifests` (when present) into `/app` for `hugo-cloud` and `hugod` while keeping `fixtures/data` exclusive to `BIN=hugo-fakes`, and redeclares `ARG BIN`, `ARG VERSION`, `ARG COMMIT_HASH`, and `ARG BUILD_DATE` in `gcr.io/distroless/static-debian12:nonroot` so OCI labels (`org.opencontainers.image.title`, `.source`, `.version`, `.revision`, `.created`) are always populated. `deploy/docker/web.Dockerfile` enforces the matching assert and OCI labels for `web`.
+
 #### V8.10 CI (GitHub Actions)
 
 ```yaml
@@ -995,6 +997,30 @@ jobs:
 ```
 
 `BUILD_DATE` must come from the `version` job so every image of the run carries the same date.
+
+Implementation (`INF-IMAGES`, `D-022`): `.github/workflows/images.yml` runs asynchronously on `push` to `main` and `workflow_dispatch` (never a required PR check, never deploys), authenticates to GCP via Workload Identity Federation (`id-token: write`, no static keys), and runs `make images PUSH=1`. `scripts/release/images.sh` builds all six images (`hugo-cloud`, `hugod`, `hugo-boxd`, `hugo-fakes`, `hugo-healthshim`, `web`) with `scripts/buildinfo.sh --env` build args (`PUSH=0` builds into the local Docker daemon; `PUSH=1` builds `linux/amd64,linux/arm64` via `docker buildx`, pushes by digest to `<region>-docker.pkg.dev/<project>/hugo/<name>`, signs every digest reference with `cosign sign --yes` using keyless OIDC or `COSIGN_KEY`), and writes gitignored `dist/release.json`:
+
+```json
+{
+  "version": "0.1.0.42.1a2b3c4d5",
+  "baseVersion": "0.1.0",
+  "build": 42,
+  "commit": "1a2b3c4d5...",
+  "shortHash": "1a2b3c4d5",
+  "buildDate": "2026-12-11T00:00:00Z",
+  "signed": true,
+  "images": {
+    "hugo-cloud": "<repo>/hugo-cloud@sha256:<64hex>",
+    "hugod": "<repo>/hugod@sha256:<64hex>",
+    "hugo-boxd": "<repo>/hugo-boxd@sha256:<64hex>",
+    "hugo-fakes": "<repo>/hugo-fakes@sha256:<64hex>",
+    "hugo-healthshim": "<repo>/hugo-healthshim@sha256:<64hex>",
+    "web": "<repo>/web@sha256:<64hex>"
+  }
+}
+```
+
+`scripts/release/index.sh` verifies bucket existence via `gcloud storage buckets describe`, validates `dist/release.json` against `^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.[0-9a-f]{9}$`, integer `build`, 40-char lowercase hex `commit`, and all six `@sha256:` digests; refuses to overwrite any existing `releases/by-hash/<shortHash>`, `releases/<version>/release.json`, or `releases/by-build/<build>` entry (printing the existing version and exiting non-zero); redacts email addresses and bearer/OAuth tokens from any `gcloud` error output; writes immutable `releases/<version>/release.json`, `releases/by-build/<build>`, and `releases/by-hash/<shortHash>` (`--if-generation-match=0`); and monotonically advances `releases/latest` using optimistic concurrency (`--if-generation-match=<gen>`, retrying on `412 Precondition Failed`) only when incoming `(major, minor, rel, build) >= current` (each pointer containing `{"version", "build", "commit", "shortHash", "release": "releases/<version>/release.json"}`) in the releases GCS bucket (or `--local-dir` for offline tests).
 
 ---
 
