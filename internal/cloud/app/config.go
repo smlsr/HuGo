@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hugo-ai/hugo/internal/httpx"
@@ -162,6 +164,177 @@ func WithLoadSecretsStore(s ports.Secrets) LoadOption {
 	}
 }
 
+var (
+	databaseURLAliases = []string{"DATABASE_URL", "postgres_url", "hugo-database-url", "hugo-postgres-url"}
+	redisURLAliases    = []string{"REDIS_URL", "redis_url", "hugo-redis-url"}
+	redisCACertAliases = []string{"REDIS_CA_CERT", "REDIS_CA_PEM", "redis_ca_cert", "redis_ca_pem", "hugo-redis-ca-cert"}
+)
+
+const gsmResolutionErrorSentinel = "gsm-resolution-failed://invalid"
+
+// DatabaseURLLookup wraps an environment lookup function so lazy requests for
+// "DATABASE_URL" transparently resolve explicit gsm:<id> references and
+// HUGO_SECRET_IDS_JSON mappings through Secret Manager without invoking GSM
+// until "DATABASE_URL" is actually requested.
+type DatabaseURLLookup struct {
+	ctx       context.Context
+	lookupEnv func(string) (string, bool)
+	envName   string
+	opts      []LoadOption
+
+	mu       sync.Mutex
+	resolved bool
+	val      string
+	ok       bool
+	err      error
+}
+
+// NewDatabaseURLLookup creates a lazy Secret Manager-aware lookupEnv wrapper
+// for hugo-cloud CLI commands that consume DATABASE_URL (migrate, seed).
+// Optional envName overrides HUGO_ENV when a CLI --env flag is provided.
+func NewDatabaseURLLookup(
+	ctx context.Context,
+	lookupEnv func(string) (string, bool),
+	envName string,
+	opts ...LoadOption,
+) *DatabaseURLLookup {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if lookupEnv == nil {
+		lookupEnv = os.LookupEnv
+	}
+	return &DatabaseURLLookup{
+		ctx:       ctx,
+		lookupEnv: lookupEnv,
+		envName:   strings.TrimSpace(envName),
+		opts:      opts,
+	}
+}
+
+// Lookup implements os.LookupEnv, delegating every key except "DATABASE_URL"
+// directly to the underlying environment lookup without touching Secret Manager.
+func (d *DatabaseURLLookup) Lookup(key string) (string, bool) {
+	if key != "DATABASE_URL" {
+		return d.lookupEnv(key)
+	}
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.resolved {
+		return d.val, d.ok
+	}
+	d.resolved = true
+
+	resolved, err := ResolveDatabaseURL(d.ctx, d.lookupEnv, d.envName, d.opts...)
+	if err != nil {
+		d.err = err
+		d.val = gsmResolutionErrorSentinel
+		d.ok = true
+		return d.val, d.ok
+	}
+	if strings.TrimSpace(resolved) == "" {
+		d.val = ""
+		d.ok = false
+		return "", false
+	}
+	d.val = strings.TrimSpace(resolved)
+	d.ok = true
+	return d.val, true
+}
+
+// Err returns any Secret Manager error encountered while lazily resolving
+// DATABASE_URL.
+func (d *DatabaseURLLookup) Err() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.err
+}
+
+// ResolveDatabaseURL resolves DATABASE_URL using the same plaintext, explicit
+// gsm:<id>, and HUGO_SECRET_IDS_JSON rules as LoadConfigWithOptions. Returns
+// ("", nil) when no DATABASE_URL or mapped GSM secret is configured.
+func ResolveDatabaseURL(
+	ctx context.Context,
+	lookupEnv func(string) (string, bool),
+	envOverride string,
+	opts ...LoadOption,
+) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if lookupEnv == nil {
+		lookupEnv = os.LookupEnv
+	}
+
+	var lo loadOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&lo)
+		}
+	}
+
+	rawDB := ""
+	if v, ok := lookupEnv("DATABASE_URL"); ok {
+		rawDB = strings.TrimSpace(v)
+	}
+	explicitGSMRef := hasSchemePrefix(rawDB, string(ports.SecretSchemeGSM))
+	if rawDB != "" && !explicitGSMRef {
+		return rawDB, nil
+	}
+
+	rawEnv := strings.ToLower(strings.TrimSpace(envOverride))
+	if rawEnv == "" {
+		if v, ok := lookupEnv("HUGO_ENV"); ok {
+			rawEnv = strings.ToLower(strings.TrimSpace(v))
+		}
+	}
+
+	gcpProject := ""
+	if v, ok := lookupEnv("HUGO_SECRET_PROJECT"); ok && strings.TrimSpace(v) != "" {
+		gcpProject = strings.TrimSpace(v)
+	} else if v, ok := lookupEnv("GOOGLE_CLOUD_PROJECT"); ok && strings.TrimSpace(v) != "" {
+		gcpProject = strings.TrimSpace(v)
+	}
+
+	var secretIDs map[string]string
+	if v, ok := lookupEnv("HUGO_SECRET_IDS_JSON"); ok {
+		secretIDs = parseSecretIDs(v)
+	}
+
+	if !explicitGSMRef && len(secretIDs) == 0 && lo.secretsStore == nil {
+		return "", nil
+	}
+
+	var secretsStore ports.Secrets
+	var gsmActive bool
+	switch {
+	case lo.secretsStore != nil:
+		secretsStore = lo.secretsStore
+		gsmActive = true
+	case explicitGSMRef:
+		if gcpProject == "" {
+			return "", errors.New("resolve secret DATABASE_URL from gsm reference: GOOGLE_CLOUD_PROJECT or HUGO_SECRET_PROJECT is required")
+		}
+		var err error
+		secretsStore, gsmActive, err = buildSecretsStore("cloud", gcpProject, secretIDs, lookupEnv, nil, lo.gsmBackend)
+		if err != nil {
+			return "", err
+		}
+	default:
+		if rawEnv == "local" || gcpProject == "" {
+			return "", nil
+		}
+		var err error
+		secretsStore, gsmActive, err = buildSecretsStore(rawEnv, gcpProject, secretIDs, lookupEnv, nil, lo.gsmBackend)
+		if err != nil {
+			return "", err
+		}
+	}
+
+	return resolveSecretConfigValue(ctx, secretsStore, "DATABASE_URL", secretIDs, gsmActive, databaseURLAliases)
+}
+
 // LoadConfig resolves hugo-cloud configuration with precedence:
 // flag > environment > config/<env>.env > default (docs/spec/CONFIG-KEYS.md).
 func LoadConfig(ctx context.Context, flags ConfigFlags, lookupEnv func(string) (string, bool)) (Config, ports.Secrets, error) {
@@ -280,15 +453,12 @@ func LoadConfigWithOptions(
 		}
 	}
 
-	var dbURL string
-	dbAliases := []string{"DATABASE_URL", "postgres_url", "hugo-database-url", "hugo-postgres-url"}
-	dbURL, err = resolveSecretConfigValue(ctx, secretsStore, "DATABASE_URL", secretIDs, gsmActive && role.UsesPostgres(), dbAliases)
+	dbURL, err := resolveSecretConfigValue(ctx, secretsStore, "DATABASE_URL", secretIDs, gsmActive && role.UsesPostgres(), databaseURLAliases)
 	if err != nil {
 		return Config{}, nil, err
 	}
 
-	redisAliases := []string{"REDIS_URL", "redis_url", "hugo-redis-url"}
-	redisURL, err := resolveSecretConfigValue(ctx, secretsStore, "REDIS_URL", secretIDs, gsmActive, redisAliases)
+	redisURL, err := resolveSecretConfigValue(ctx, secretsStore, "REDIS_URL", secretIDs, gsmActive, redisURLAliases)
 	if err != nil {
 		return Config{}, nil, err
 	}
@@ -300,9 +470,15 @@ func LoadConfigWithOptions(
 	}
 
 	redisCAFile := get("REDIS_TLS_CA_FILE", "")
-	redisCAPEM := get("REDIS_CA_CERT", "")
+	redisCAPEM, err := resolveSecretConfigValue(ctx, secretsStore, "REDIS_CA_CERT", nil, false, nil)
+	if err != nil {
+		return Config{}, nil, err
+	}
 	if redisCAPEM == "" {
-		redisCAPEM = get("REDIS_CA_PEM", "")
+		redisCAPEM, err = resolveSecretConfigValue(ctx, secretsStore, "REDIS_CA_PEM", secretIDs, gsmActive, redisCACertAliases)
+		if err != nil {
+			return Config{}, nil, err
+		}
 	}
 
 	cfg := Config{
@@ -594,31 +770,59 @@ func buildRedisTLSConfig(host string, q url.Values, defaultCAFile, defaultCAPEM 
 		serverName = host
 	}
 
-	caFile := strings.TrimSpace(q.Get("cacert"))
-	if caFile == "" {
-		caFile = strings.TrimSpace(q.Get("sslrootcert"))
-	}
-	if caFile == "" {
-		caFile = strings.TrimSpace(defaultCAFile)
-	}
-	caPEM := strings.TrimSpace(defaultCAPEM)
-
 	tlsCfg := &tls.Config{
 		ServerName: serverName,
 		MinVersion: tls.VersionTLS12,
 	}
 
-	if caFile == "" && caPEM == "" {
-		return tlsCfg, nil
+	var explicitInsecureSkip bool
+	if raw := strings.TrimSpace(q.Get("insecure_skip_verify")); raw != "" {
+		parsed, err := strconv.ParseBool(raw)
+		if err != nil {
+			return nil, errors.New("redis: invalid insecure_skip_verify parameter")
+		}
+		explicitInsecureSkip = parsed
+	}
+	sslMode := strings.ToLower(strings.TrimSpace(q.Get("sslmode")))
+
+	queryCA := strings.TrimSpace(q.Get("cacert"))
+	if queryCA == "" {
+		queryCA = strings.TrimSpace(q.Get("sslrootcert"))
+	}
+	queryCAPEM := strings.TrimSpace(q.Get("cacert_pem"))
+	queryCAB64 := strings.TrimSpace(q.Get("cacert_b64"))
+	envCAFile := strings.TrimSpace(defaultCAFile)
+	envCAPEM := strings.TrimSpace(defaultCAPEM)
+
+	hasCustomCA := queryCA != "" || queryCAPEM != "" || queryCAB64 != "" || envCAFile != "" || envCAPEM != ""
+
+	var pool *x509.CertPool
+	if hasCustomCA || sslMode == "verify-ca" {
+		var err error
+		pool, err = x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
 	}
 
-	pool, err := x509.SystemCertPool()
-	if err != nil || pool == nil {
-		pool = x509.NewCertPool()
+	if queryCA != "" {
+		if err := appendQueryCA(pool, queryCA); err != nil {
+			return nil, err
+		}
 	}
-
-	if caFile != "" {
-		pemBytes, readErr := os.ReadFile(caFile)
+	if queryCAPEM != "" {
+		if !pool.AppendCertsFromPEM([]byte(normalizePEM(queryCAPEM))) {
+			return nil, errors.New("redis: invalid TLS CA certificate in cacert_pem")
+		}
+	}
+	if queryCAB64 != "" {
+		decoded, ok := decodeBase64PEM(queryCAB64)
+		if !ok || !pool.AppendCertsFromPEM(decoded) {
+			return nil, errors.New("redis: invalid TLS CA certificate in cacert_b64")
+		}
+	}
+	if envCAFile != "" {
+		pemBytes, readErr := os.ReadFile(envCAFile)
 		if readErr != nil {
 			return nil, errors.New("redis: failed to read TLS CA file")
 		}
@@ -626,16 +830,136 @@ func buildRedisTLSConfig(host string, q url.Values, defaultCAFile, defaultCAPEM 
 			return nil, errors.New("redis: invalid TLS CA certificate file")
 		}
 	}
-
-	if caPEM != "" {
-		normalized := strings.ReplaceAll(caPEM, `\n`, "\n")
-		if !pool.AppendCertsFromPEM([]byte(normalized)) {
+	if envCAPEM != "" {
+		if !appendInlineOrBase64PEM(pool, envCAPEM) {
 			return nil, errors.New("redis: invalid TLS CA certificate PEM")
 		}
 	}
 
-	tlsCfg.RootCAs = pool
+	if pool != nil {
+		tlsCfg.RootCAs = pool
+	}
+
+	switch {
+	case explicitInsecureSkip:
+		tlsCfg.InsecureSkipVerify = true
+	case sslMode == "require":
+		if !hasCustomCA {
+			tlsCfg.InsecureSkipVerify = true
+		}
+	case sslMode == "verify-ca":
+		tlsCfg.InsecureSkipVerify = true
+		tlsCfg.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			if len(rawCerts) == 0 {
+				return errors.New("redis: server presented no TLS certificate")
+			}
+			certs := make([]*x509.Certificate, len(rawCerts))
+			for i, raw := range rawCerts {
+				c, err := x509.ParseCertificate(raw)
+				if err != nil {
+					return errors.New("redis: invalid server TLS certificate")
+				}
+				certs[i] = c
+			}
+			intermediates := x509.NewCertPool()
+			for _, c := range certs[1:] {
+				intermediates.AddCert(c)
+			}
+			_, err := certs[0].Verify(x509.VerifyOptions{
+				Roots:         pool,
+				Intermediates: intermediates,
+				KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+			})
+			return err
+		}
+	case sslMode == "" || sslMode == "verify-full":
+	default:
+		return nil, errors.New("redis: unsupported sslmode parameter")
+	}
+
 	return tlsCfg, nil
+}
+
+func appendQueryCA(pool *x509.CertPool, raw string) error {
+	normalized := normalizePEM(raw)
+	if strings.Contains(normalized, "-----BEGIN ") {
+		if !pool.AppendCertsFromPEM([]byte(normalized)) {
+			return errors.New("redis: invalid inline TLS CA certificate")
+		}
+		return nil
+	}
+
+	if info, err := os.Stat(raw); err == nil && !info.IsDir() {
+		pemBytes, readErr := os.ReadFile(raw)
+		if readErr != nil {
+			return errors.New("redis: failed to read TLS CA file")
+		}
+		if !pool.AppendCertsFromPEM(pemBytes) {
+			return errors.New("redis: invalid TLS CA certificate file")
+		}
+		return nil
+	}
+
+	if decoded, ok := decodeBase64PEM(raw); ok {
+		if !pool.AppendCertsFromPEM(decoded) {
+			return errors.New("redis: invalid base64 TLS CA certificate")
+		}
+		return nil
+	}
+
+	return errors.New("redis: failed to read TLS CA file")
+}
+
+func appendInlineOrBase64PEM(pool *x509.CertPool, raw string) bool {
+	normalized := normalizePEM(raw)
+	if strings.Contains(normalized, "-----BEGIN ") {
+		return pool.AppendCertsFromPEM([]byte(normalized))
+	}
+	if decoded, ok := decodeBase64PEM(raw); ok {
+		return pool.AppendCertsFromPEM(decoded)
+	}
+	return false
+}
+
+func normalizePEM(raw string) string {
+	return strings.ReplaceAll(strings.TrimSpace(raw), `\n`, "\n")
+}
+
+func decodeBase64PEM(raw string) ([]byte, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, false
+	}
+	stripWS := func(r rune) rune {
+		if r == ' ' || r == '\t' || r == '\r' || r == '\n' {
+			return -1
+		}
+		return r
+	}
+	candidates := []string{strings.Map(stripWS, trimmed)}
+	if strings.Contains(trimmed, " ") {
+		// Unescaped '+' in URL query strings decodes to a space.
+		candidates = append(candidates, strings.Map(stripWS, strings.ReplaceAll(trimmed, " ", "+")))
+	}
+	encodings := []*base64.Encoding{
+		base64.StdEncoding,
+		base64.RawStdEncoding,
+		base64.URLEncoding,
+		base64.RawURLEncoding,
+	}
+	for _, cand := range candidates {
+		for _, enc := range encodings {
+			decoded, err := enc.DecodeString(cand)
+			if err != nil || len(decoded) == 0 {
+				continue
+			}
+			normalized := normalizePEM(string(decoded))
+			if strings.Contains(normalized, "-----BEGIN ") {
+				return []byte(normalized), true
+			}
+		}
+	}
+	return nil, false
 }
 
 func writeRESPCommand(rw *bufio.ReadWriter, args ...string) error {

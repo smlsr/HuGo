@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -726,6 +727,74 @@ func TestLoadConfigGSMResolution(t *testing.T) {
 			t.Fatalf("expected error when mapped GSM secret is missing")
 		}
 	})
+
+	t.Run("redis_ca_cert_resolved_from_gsm_ref_and_secret_ids_json", func(t *testing.T) {
+		const fakePEM = "-----BEGIN CERTIFICATE-----\nTESTCERTDATA\n-----END CERTIFICATE-----"
+		backend := &fakeGSMBackend{
+			secrets: map[string]string{
+				"hugo-redis-url":     "rediss://:pass@10.20.0.9:6378/0",
+				"hugo-redis-ca-cert": fakePEM,
+				"custom-redis-ca":    fakePEM,
+			},
+		}
+
+		// Resolved via HUGO_SECRET_IDS_JSON ("REDIS_CA_CERT").
+		cfg, _, err := LoadConfigWithOptions(
+			context.Background(),
+			ConfigFlags{Role: "hub"},
+			mapLookup(map[string]string{
+				"HUGO_ENV":             "dev",
+				"GOOGLE_CLOUD_PROJECT": "demo-project",
+				"HUGO_SECRET_IDS_JSON": `{"REDIS_URL":"hugo-redis-url","REDIS_CA_CERT":"hugo-redis-ca-cert"}`,
+			}),
+			WithGSMBackend(backend),
+		)
+		if err != nil {
+			t.Fatalf("LoadConfigWithOptions(REDIS_CA_CERT map): %v", err)
+		}
+		if cfg.RedisTLSCAPEM != fakePEM {
+			t.Errorf("RedisTLSCAPEM = %q, want GSM PEM", cfg.RedisTLSCAPEM)
+		}
+
+		// Resolved via HUGO_SECRET_IDS_JSON lowercase alias ("redis_ca_cert").
+		cfgAlias, _, err := LoadConfigWithOptions(
+			context.Background(),
+			ConfigFlags{Role: "api"},
+			mapLookup(map[string]string{
+				"HUGO_ENV":             "staging",
+				"GOOGLE_CLOUD_PROJECT": "demo-project",
+				"HUGO_SECRET_IDS_JSON": `{"redis_url":"hugo-redis-url","redis_ca_cert":"hugo-redis-ca-cert"}`,
+			}),
+			WithGSMBackend(backend),
+		)
+		if err != nil {
+			t.Fatalf("LoadConfigWithOptions(redis_ca_cert alias): %v", err)
+		}
+		if cfgAlias.RedisTLSCAPEM != fakePEM {
+			t.Errorf("RedisTLSCAPEM (alias) = %q, want GSM PEM", cfgAlias.RedisTLSCAPEM)
+		}
+
+		// Resolved via explicit gsm:<id> in REDIS_CA_CERT and REDIS_CA_PEM.
+		for _, envKey := range []string{"REDIS_CA_CERT", "REDIS_CA_PEM"} {
+			cfgRef, _, err := LoadConfigWithOptions(
+				context.Background(),
+				ConfigFlags{Role: "worker"},
+				mapLookup(map[string]string{
+					"HUGO_ENV":             "prod",
+					"GOOGLE_CLOUD_PROJECT": "demo-project",
+					"REDIS_URL":            "gsm:hugo-redis-url",
+					envKey:                 "gsm:custom-redis-ca",
+				}),
+				WithGSMBackend(backend),
+			)
+			if err != nil {
+				t.Fatalf("LoadConfigWithOptions(%s=gsm:...): %v", envKey, err)
+			}
+			if cfgRef.RedisTLSCAPEM != fakePEM {
+				t.Errorf("%s gsm ref RedisTLSCAPEM = %q, want GSM PEM", envKey, cfgRef.RedisTLSCAPEM)
+			}
+		}
+	})
 }
 
 func TestReadyzPendingMigrations(t *testing.T) {
@@ -937,5 +1006,63 @@ func TestPingRedisTLSWithPrivateCA(t *testing.T) {
 	// URL ?sslrootcert=&servername= query params must succeed.
 	if err := pingRedisWithTLS(context.Background(), baseURL+"?sslrootcert="+url.QueryEscape(caFile)+"&servername=redis.internal", "", ""); err != nil {
 		t.Errorf("pingRedisWithTLS(?sslrootcert&servername) failed: %v", err)
+	}
+
+	// Zero-disk-file options for readOnlyRootFilesystem: true containers:
+	caB64Std := base64.StdEncoding.EncodeToString(caPEM)
+	caB64URL := base64.RawURLEncoding.EncodeToString(caPEM)
+
+	// ?cacert_b64= with standard base64 (percent-escaped) and raw unescaped '+' forms.
+	if err := pingRedisWithTLS(context.Background(), baseURL+"?cacert_b64="+url.QueryEscape(caB64Std), "", ""); err != nil {
+		t.Errorf("pingRedisWithTLS(?cacert_b64 std) failed: %v", err)
+	}
+	if err := pingRedisWithTLS(context.Background(), baseURL+"?cacert_b64="+caB64Std, "", ""); err != nil {
+		t.Errorf("pingRedisWithTLS(?cacert_b64 unescaped) failed: %v", err)
+	}
+	if err := pingRedisWithTLS(context.Background(), baseURL+"?cacert_b64="+caB64URL, "", ""); err != nil {
+		t.Errorf("pingRedisWithTLS(?cacert_b64 rawurl) failed: %v", err)
+	}
+
+	// ?cacert_pem= inline PEM with zero disk files.
+	if err := pingRedisWithTLS(context.Background(), baseURL+"?cacert_pem="+url.QueryEscape(string(caPEM)), "", ""); err != nil {
+		t.Errorf("pingRedisWithTLS(?cacert_pem) failed: %v", err)
+	}
+
+	// Auto-detect inline PEM and base64 PEM inside ?cacert= / ?sslrootcert= without disk files.
+	if err := pingRedisWithTLS(context.Background(), baseURL+"?cacert="+url.QueryEscape(string(caPEM)), "", ""); err != nil {
+		t.Errorf("pingRedisWithTLS(?cacert inline PEM) failed: %v", err)
+	}
+	if err := pingRedisWithTLS(context.Background(), baseURL+"?sslrootcert="+caB64URL, "", ""); err != nil {
+		t.Errorf("pingRedisWithTLS(?sslrootcert base64 PEM) failed: %v", err)
+	}
+
+	// Base64-encoded PEM via REDIS_CA_CERT / REDIS_CA_PEM (e.g. from Secret Manager).
+	if err := pingRedisWithTLS(context.Background(), baseURL, "", caB64Std); err != nil {
+		t.Errorf("pingRedisWithTLS(env base64 PEM) failed: %v", err)
+	}
+
+	// Explicit ?insecure_skip_verify=true and ?sslmode=require (no CA) must succeed.
+	if err := pingRedisWithTLS(context.Background(), baseURL+"?insecure_skip_verify=true", "", ""); err != nil {
+		t.Errorf("pingRedisWithTLS(?insecure_skip_verify=true) failed: %v", err)
+	}
+	if err := pingRedisWithTLS(context.Background(), baseURL+"?sslmode=require", "", ""); err != nil {
+		t.Errorf("pingRedisWithTLS(?sslmode=require) failed: %v", err)
+	}
+
+	// ?sslmode=verify-ca verifies the CA chain without requiring hostname match.
+	if err := pingRedisWithTLS(context.Background(), baseURL+"?cacert_b64="+caB64URL+"&sslmode=verify-ca&servername=other.internal", "", ""); err != nil {
+		t.Errorf("pingRedisWithTLS(?sslmode=verify-ca) failed: %v", err)
+	}
+	// ?sslmode=verify-ca without a trusted CA must still reject untrusted certs.
+	if err := pingRedisWithTLS(context.Background(), baseURL+"?sslmode=verify-ca", "", ""); err == nil {
+		t.Errorf("expected ?sslmode=verify-ca without trusted CA to fail")
+	}
+
+	// Invalid ?cacert_b64= and nonexistent file path must fail cleanly.
+	if err := pingRedisWithTLS(context.Background(), baseURL+"?cacert_b64=not-valid-base64!!!", "", ""); err == nil {
+		t.Errorf("expected invalid ?cacert_b64 to fail")
+	}
+	if err := pingRedisWithTLS(context.Background(), baseURL+"?cacert=/nonexistent/ca.pem", "", ""); err == nil {
+		t.Errorf("expected missing ?cacert file path to fail")
 	}
 }

@@ -22,7 +22,10 @@ import (
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/httpx"
+	"github.com/hugo-ai/hugo/internal/seed"
+	"github.com/hugo-ai/hugo/internal/store/migrate"
 	"github.com/hugo-ai/hugo/internal/telemetry"
+	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
 func repoRoot(t *testing.T) string {
@@ -668,6 +671,348 @@ func TestAC5_G024ZeroEchoWireAndNFRCompliance(t *testing.T) {
 					t.Errorf("%s contains forbidden pattern %q (NFR-1)", path, bad)
 				}
 			}
+		}
+	})
+}
+
+type fakeCLIGSMBackend struct {
+	mu      sync.Mutex
+	secrets map[string]string
+	calls   []string
+}
+
+func (f *fakeCLIGSMBackend) AccessLatest(_ context.Context, _, secretID string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, secretID)
+	if v, ok := f.secrets[secretID]; ok {
+		return v, nil
+	}
+	return "", ports.ErrNotFound
+}
+
+func (f *fakeCLIGSMBackend) AddVersion(_ context.Context, _, secretID, payload string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.secrets == nil {
+		f.secrets = make(map[string]string)
+	}
+	f.secrets[secretID] = payload
+	return nil
+}
+
+func (f *fakeCLIGSMBackend) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.calls)
+}
+
+type fakeSeedStore struct{}
+
+func (fakeSeedStore) InTx(ctx context.Context, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+
+func (fakeSeedStore) Upsert(_ context.Context, _ seed.Section, _ seed.Record) (bool, error) {
+	return false, nil
+}
+
+func (fakeSeedStore) Reset(_ context.Context, _ string, _ bool) (int, error) {
+	return 0, nil
+}
+
+func TestMigrateAndSeedGSMResolution(t *testing.T) {
+	ctx := context.Background()
+
+	// Prepare a real temporary SQLite database for migrate tests.
+	dbPath := filepath.Join(t.TempDir(), "gke-migrate.db")
+	runner, err := migrate.OpenBot(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("migrate.OpenBot: %v", err)
+	}
+	if _, err := runner.Up(ctx); err != nil {
+		t.Fatalf("runner.Up: %v", err)
+	}
+	_ = runner.Close()
+
+	// Prepare a minimal valid manifests directory for seed tests.
+	manifestsDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(manifestsDir, "000-index.yaml"), []byte("version: 1\nmanifests: []\n"), 0o600); err != nil {
+		t.Fatalf("write 000-index.yaml: %v", err)
+	}
+
+	t.Run("migrate_status_resolves_database_url_from_secret_ids_json", func(t *testing.T) {
+		backend := &fakeCLIGSMBackend{
+			secrets: map[string]string{
+				"hugo-database-url": dbPath,
+			},
+		}
+		var stdout, stderr bytes.Buffer
+		code := runCLIWithOpts(
+			ctx,
+			[]string{"migrate", "status", "--dialect", "sqlite"},
+			&stdout, &stderr,
+			mapLookup(map[string]string{
+				"HUGO_ENV":             "dev",
+				"GOOGLE_CLOUD_PROJECT": "demo-proj",
+				"HUGO_SECRET_IDS_JSON": `{"DATABASE_URL":"hugo-database-url"}`,
+			}),
+			cliRuntimeOpts{
+				loadOpts: []app.LoadOption{app.WithGSMBackend(backend)},
+			},
+		)
+		if code != 0 {
+			t.Fatalf("migrate status exit = %d, want 0 (stderr=%s)", code, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), "0 pending") {
+			t.Errorf("migrate status stdout = %q, want '0 pending'", stdout.String())
+		}
+		if backend.callCount() != 1 {
+			t.Errorf("GSM call count = %d, want 1", backend.callCount())
+		}
+	})
+
+	t.Run("migrate_status_resolves_explicit_gsm_ref", func(t *testing.T) {
+		backend := &fakeCLIGSMBackend{
+			secrets: map[string]string{
+				"custom-migrate-db": dbPath,
+			},
+		}
+		var stdout, stderr bytes.Buffer
+		code := runCLIWithOpts(
+			ctx,
+			[]string{"migrate", "status", "--dialect", "sqlite"},
+			&stdout, &stderr,
+			mapLookup(map[string]string{
+				"HUGO_ENV":             "staging",
+				"GOOGLE_CLOUD_PROJECT": "demo-proj",
+				"DATABASE_URL":         "gsm:custom-migrate-db",
+			}),
+			cliRuntimeOpts{
+				loadOpts: []app.LoadOption{app.WithGSMBackend(backend)},
+			},
+		)
+		if code != 0 {
+			t.Fatalf("migrate status (gsm ref) exit = %d, want 0 (stderr=%s)", code, stderr.String())
+		}
+		if backend.callCount() != 1 {
+			t.Errorf("GSM call count = %d, want 1", backend.callCount())
+		}
+	})
+
+	t.Run("migrate_help_and_dsn_flag_skip_gsm", func(t *testing.T) {
+		backend := &fakeCLIGSMBackend{secrets: map[string]string{}}
+		env := mapLookup(map[string]string{
+			"HUGO_ENV":             "dev",
+			"GOOGLE_CLOUD_PROJECT": "demo-proj",
+			"HUGO_SECRET_IDS_JSON": `{"DATABASE_URL":"missing-secret"}`,
+		})
+		for _, args := range [][]string{
+			{"migrate", "--help"},
+			{"migrate", "status", "--dialect", "sqlite", "--dsn", dbPath},
+		} {
+			var stdout, stderr bytes.Buffer
+			code := runCLIWithOpts(ctx, args, &stdout, &stderr, env, cliRuntimeOpts{
+				loadOpts: []app.LoadOption{app.WithGSMBackend(backend)},
+			})
+			if code != 0 {
+				t.Fatalf("runCLI(%v) exit = %d, want 0 (stderr=%s)", args, code, stderr.String())
+			}
+		}
+		if backend.callCount() != 0 {
+			t.Errorf("GSM call count = %d, want 0 for --help and explicit --dsn", backend.callCount())
+		}
+	})
+
+	t.Run("migrate_gsm_error_fails_loudly_without_postgres_fallback", func(t *testing.T) {
+		backend := &fakeCLIGSMBackend{secrets: map[string]string{}}
+		var stdout, stderr bytes.Buffer
+		code := runCLIWithOpts(
+			ctx,
+			[]string{"migrate", "status"},
+			&stdout, &stderr,
+			mapLookup(map[string]string{
+				"HUGO_ENV":             "dev",
+				"GOOGLE_CLOUD_PROJECT": "demo-proj",
+				"HUGO_SECRET_IDS_JSON": `{"DATABASE_URL":"missing-db-secret"}`,
+				"POSTGRES_HOST":        "127.0.0.1",
+			}),
+			cliRuntimeOpts{
+				loadOpts: []app.LoadOption{app.WithGSMBackend(backend)},
+			},
+		)
+		if code != 1 {
+			t.Fatalf("migrate status with missing GSM secret exit = %d, want 1", code)
+		}
+		if !strings.Contains(stderr.String(), "Secret Manager") {
+			t.Errorf("expected Secret Manager error in stderr, got: %s", stderr.String())
+		}
+	})
+
+	t.Run("seed_resolves_database_url_from_secret_ids_json", func(t *testing.T) {
+		const wantDSN = "postgres://hugo:gsm-seed-pass@10.20.0.10:5432/hugo?sslmode=require"
+		backend := &fakeCLIGSMBackend{
+			secrets: map[string]string{
+				"hugo-database-url": wantDSN,
+			},
+		}
+		var gotDSN string
+		var stdout, stderr bytes.Buffer
+		code := runCLIWithOpts(
+			ctx,
+			[]string{"seed", "--dir", manifestsDir},
+			&stdout, &stderr,
+			mapLookup(map[string]string{
+				"HUGO_ENV":             "dev",
+				"GOOGLE_CLOUD_PROJECT": "demo-proj",
+				"HUGO_SECRET_IDS_JSON": `{"DATABASE_URL":"hugo-database-url"}`,
+			}),
+			cliRuntimeOpts{
+				loadOpts: []app.LoadOption{app.WithGSMBackend(backend)},
+				seedStoreFactory: func(_ context.Context, dsn string) (seed.Store, func() error, error) {
+					gotDSN = dsn
+					return fakeSeedStore{}, nil, nil
+				},
+			},
+		)
+		if code != 0 {
+			t.Fatalf("seed exit = %d, want 0 (stderr=%s)", code, stderr.String())
+		}
+		if gotDSN != wantDSN {
+			t.Errorf("seed StoreFactory DSN = %q, want %q", gotDSN, wantDSN)
+		}
+		if backend.callCount() != 1 {
+			t.Errorf("GSM call count = %d, want 1", backend.callCount())
+		}
+	})
+
+	t.Run("seed_resolves_explicit_gsm_ref", func(t *testing.T) {
+		const wantDSN = "postgres://hugo:ref-seed-pass@10.20.0.11:5432/hugo?sslmode=require"
+		backend := &fakeCLIGSMBackend{
+			secrets: map[string]string{
+				"custom-seed-db": wantDSN,
+			},
+		}
+		var gotDSN string
+		var stdout, stderr bytes.Buffer
+		code := runCLIWithOpts(
+			ctx,
+			[]string{"seed", "--dir", manifestsDir},
+			&stdout, &stderr,
+			mapLookup(map[string]string{
+				"HUGO_ENV":             "dev",
+				"GOOGLE_CLOUD_PROJECT": "demo-proj",
+				"DATABASE_URL":         "gsm:custom-seed-db",
+			}),
+			cliRuntimeOpts{
+				loadOpts: []app.LoadOption{app.WithGSMBackend(backend)},
+				seedStoreFactory: func(_ context.Context, dsn string) (seed.Store, func() error, error) {
+					gotDSN = dsn
+					return fakeSeedStore{}, nil, nil
+				},
+			},
+		)
+		if code != 0 {
+			t.Fatalf("seed (gsm ref) exit = %d, want 0 (stderr=%s)", code, stderr.String())
+		}
+		if gotDSN != wantDSN {
+			t.Errorf("seed StoreFactory DSN = %q, want %q", gotDSN, wantDSN)
+		}
+	})
+
+	t.Run("seed_prod_guard_refuses_before_gsm_or_db", func(t *testing.T) {
+		backend := &fakeCLIGSMBackend{
+			secrets: map[string]string{
+				"hugo-database-url": "postgres://hugo:prod-pass@10.20.0.12:5432/hugo",
+			},
+		}
+		storeCalled := false
+		var stdout, stderr bytes.Buffer
+		code := runCLIWithOpts(
+			ctx,
+			[]string{"seed", "--dir", manifestsDir},
+			&stdout, &stderr,
+			mapLookup(map[string]string{
+				"HUGO_ENV":             "prod",
+				"GOOGLE_CLOUD_PROJECT": "demo-proj",
+				"HUGO_SECRET_IDS_JSON": `{"DATABASE_URL":"hugo-database-url"}`,
+			}),
+			cliRuntimeOpts{
+				loadOpts: []app.LoadOption{app.WithGSMBackend(backend)},
+				seedStoreFactory: func(_ context.Context, _ string) (seed.Store, func() error, error) {
+					storeCalled = true
+					return fakeSeedStore{}, nil, nil
+				},
+			},
+		)
+		if code != 1 {
+			t.Fatalf("seed in prod exit = %d, want 1 (stderr=%s)", code, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "SEED_DEMO=1") {
+			t.Errorf("expected SEED_DEMO=1 refusal in stderr, got: %s", stderr.String())
+		}
+		if backend.callCount() != 0 {
+			t.Errorf("GSM called %d times on prod refusal, want 0", backend.callCount())
+		}
+		if storeCalled {
+			t.Errorf("seed StoreFactory must not be called when prod guard refuses")
+		}
+	})
+
+	t.Run("seed_help_skips_gsm", func(t *testing.T) {
+		backend := &fakeCLIGSMBackend{secrets: map[string]string{}}
+		var stdout, stderr bytes.Buffer
+		code := runCLIWithOpts(
+			ctx,
+			[]string{"seed", "--help"},
+			&stdout, &stderr,
+			mapLookup(map[string]string{
+				"HUGO_ENV":             "dev",
+				"GOOGLE_CLOUD_PROJECT": "demo-proj",
+				"HUGO_SECRET_IDS_JSON": `{"DATABASE_URL":"missing-secret"}`,
+			}),
+			cliRuntimeOpts{
+				loadOpts: []app.LoadOption{app.WithGSMBackend(backend)},
+			},
+		)
+		if code != 0 {
+			t.Fatalf("seed --help exit = %d, want 0 (stderr=%s)", code, stderr.String())
+		}
+		if backend.callCount() != 0 {
+			t.Errorf("GSM call count = %d, want 0 for seed --help", backend.callCount())
+		}
+	})
+
+	t.Run("seed_gsm_error_fails_loudly_before_db", func(t *testing.T) {
+		backend := &fakeCLIGSMBackend{secrets: map[string]string{}}
+		storeCalled := false
+		var stdout, stderr bytes.Buffer
+		code := runCLIWithOpts(
+			ctx,
+			[]string{"seed", "--dir", manifestsDir},
+			&stdout, &stderr,
+			mapLookup(map[string]string{
+				"HUGO_ENV":             "dev",
+				"GOOGLE_CLOUD_PROJECT": "demo-proj",
+				"HUGO_SECRET_IDS_JSON": `{"DATABASE_URL":"missing-seed-secret"}`,
+				"POSTGRES_HOST":        "127.0.0.1",
+			}),
+			cliRuntimeOpts{
+				loadOpts: []app.LoadOption{app.WithGSMBackend(backend)},
+				seedStoreFactory: func(_ context.Context, _ string) (seed.Store, func() error, error) {
+					storeCalled = true
+					return fakeSeedStore{}, nil, nil
+				},
+			},
+		)
+		if code != 1 {
+			t.Fatalf("seed with missing GSM secret exit = %d, want 1", code)
+		}
+		if !strings.Contains(stderr.String(), "Secret Manager") {
+			t.Errorf("expected Secret Manager error in stderr, got: %s", stderr.String())
+		}
+		if storeCalled {
+			t.Errorf("seed StoreFactory must not be called when GSM lookup fails")
 		}
 	})
 }

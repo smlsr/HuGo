@@ -18,6 +18,7 @@ import (
 
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
+	"github.com/hugo-ai/hugo/internal/seed"
 )
 
 type cliUsageError struct {
@@ -38,10 +39,48 @@ func (e *cliExitError) Error() string {
 }
 
 type cliRuntimeOpts struct {
-	appOpts         []app.Option
-	disableAutoDeps bool
-	listener        net.Listener
-	healthClient    *http.Client
+	appOpts          []app.Option
+	loadOpts         []app.LoadOption
+	disableAutoDeps  bool
+	listener         net.Listener
+	healthClient     *http.Client
+	seedStoreFactory func(ctx context.Context, dsn string) (seed.Store, func() error, error)
+}
+
+type seedRuntimeKey struct{}
+
+type seedRuntime struct {
+	dbLookup     *app.DatabaseURLLookup
+	storeFactory func(ctx context.Context, dsn string) (seed.Store, func() error, error)
+}
+
+func seedCommandDeps(ctx context.Context, lookupEnv func(string) (string, bool)) seed.CommandDeps {
+	var rt seedRuntime
+	if ctx != nil {
+		if v, ok := ctx.Value(seedRuntimeKey{}).(seedRuntime); ok {
+			rt = v
+		}
+	}
+	dbLookup := rt.dbLookup
+	if dbLookup == nil {
+		dbLookup = app.NewDatabaseURLLookup(ctx, lookupEnv, "")
+	}
+	return seed.CommandDeps{
+		LookupEnv: dbLookup.Lookup,
+		StoreFactory: func(sctx context.Context, dsn string) (seed.Store, func() error, error) {
+			if err := dbLookup.Err(); err != nil {
+				return nil, nil, err
+			}
+			if rt.storeFactory != nil {
+				return rt.storeFactory(sctx, dsn)
+			}
+			st, err := seed.OpenPostgresStore(sctx, dsn)
+			if err != nil {
+				return nil, nil, err
+			}
+			return st, st.Close, nil
+		},
+	}
 }
 
 func main() {
@@ -168,8 +207,8 @@ func newRootCommand(
 
 	root.AddCommand(
 		newServeCommand(stdout, stderr, lookupEnv, rt),
-		newMigrateCommand(stdout, stderr, lookupEnv),
-		newSeedCommand(stdout, stderr, lookupEnv),
+		newMigrateCommand(stdout, stderr, lookupEnv, rt),
+		newSeedCommand(stdout, stderr, lookupEnv, rt),
 		newVersionCommand(stdout, stderr),
 	)
 	root.SetHelpCommand(newSafeHelpCommand(root, stdout, stderr))
@@ -227,7 +266,7 @@ func newServeCommand(
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, secretsStore, err := app.LoadConfig(cmd.Context(), flags, lookupEnv)
+			cfg, secretsStore, err := app.LoadConfigWithOptions(cmd.Context(), flags, lookupEnv, rt.loadOpts...)
 			if err != nil {
 				return err
 			}
@@ -266,7 +305,7 @@ func newServeCommand(
 	return cmd
 }
 
-func newMigrateCommand(stdout, stderr io.Writer, lookupEnv func(string) (string, bool)) *cobra.Command {
+func newMigrateCommand(stdout, stderr io.Writer, lookupEnv func(string) (string, bool), rt cliRuntimeOpts) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:                "migrate [up|status|check]",
 		Short:              "Apply, inspect, or verify cloud database migrations",
@@ -274,7 +313,7 @@ func newMigrateCommand(stdout, stderr io.Writer, lookupEnv func(string) (string,
 		SilenceErrors:      true,
 		SilenceUsage:       true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			code := runMigrateIO(cmd.Context(), args, stdout, stderr, lookupEnv)
+			code := runMigrateWithOpts(cmd.Context(), args, stdout, stderr, lookupEnv, rt.loadOpts...)
 			if code != 0 {
 				return &cliExitError{code: code}
 			}
@@ -286,7 +325,7 @@ func newMigrateCommand(stdout, stderr io.Writer, lookupEnv func(string) (string,
 	return cmd
 }
 
-func newSeedCommand(stdout, stderr io.Writer, lookupEnv func(string) (string, bool)) *cobra.Command {
+func newSeedCommand(stdout, stderr io.Writer, lookupEnv func(string) (string, bool), rt cliRuntimeOpts) *cobra.Command {
 	var (
 		reset   bool
 		envName string
@@ -313,7 +352,12 @@ func newSeedCommand(stdout, stderr io.Writer, lookupEnv func(string) (string, bo
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if seedRunner != nil {
-				code := seedRunner(cmd.Context(), args, stdout, stderr, lookupEnv)
+				dbLookup := app.NewDatabaseURLLookup(cmd.Context(), lookupEnv, "", rt.loadOpts...)
+				seedCtx := context.WithValue(cmd.Context(), seedRuntimeKey{}, seedRuntime{
+					dbLookup:     dbLookup,
+					storeFactory: rt.seedStoreFactory,
+				})
+				code := seedRunner(seedCtx, args, stdout, stderr, dbLookup.Lookup)
 				if code != 0 {
 					return &cliExitError{code: code}
 				}

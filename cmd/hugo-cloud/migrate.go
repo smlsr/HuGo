@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
 )
 
@@ -44,7 +45,17 @@ func runMigrate(ctx context.Context, args []string) error {
 }
 
 func runMigrateIO(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv func(string) (string, bool)) int {
-	code, err := execMigrate(ctx, args, stdout, stderr, lookupEnv)
+	return runMigrateWithOpts(ctx, args, stdout, stderr, lookupEnv)
+}
+
+func runMigrateWithOpts(
+	ctx context.Context,
+	args []string,
+	stdout, stderr io.Writer,
+	lookupEnv func(string) (string, bool),
+	loadOpts ...app.LoadOption,
+) int {
+	code, err := execMigrateWithOpts(ctx, args, stdout, stderr, lookupEnv, loadOpts...)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 	}
@@ -52,6 +63,16 @@ func runMigrateIO(ctx context.Context, args []string, stdout, stderr io.Writer, 
 }
 
 func execMigrate(ctx context.Context, args []string, stdout, stderr io.Writer, lookupEnv func(string) (string, bool)) (int, error) {
+	return execMigrateWithOpts(ctx, args, stdout, stderr, lookupEnv)
+}
+
+func execMigrateWithOpts(
+	ctx context.Context,
+	args []string,
+	stdout, stderr io.Writer,
+	lookupEnv func(string) (string, bool),
+	loadOpts ...app.LoadOption,
+) (int, error) {
 	subcmd, opts, showHelp, err := parseMigrateArgs(args)
 	if showHelp {
 		printMigrateUsage(stdout)
@@ -68,7 +89,11 @@ func execMigrate(ctx context.Context, args []string, stdout, stderr io.Writer, l
 	}
 
 	envFile := resolveEnvFile(opts.envFile, opts.envName)
-	dsn, err := migrate.ResolveDSN(opts.dsn, envFile, dialect, lookupEnv)
+	dbLookup := app.NewDatabaseURLLookup(ctx, lookupEnv, opts.envName, loadOpts...)
+	dsn, err := migrate.ResolveDSN(opts.dsn, envFile, dialect, dbLookup.Lookup)
+	if gsmErr := dbLookup.Err(); gsmErr != nil {
+		return 1, gsmErr
+	}
 	if err != nil {
 		return 1, err
 	}
