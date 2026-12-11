@@ -18,10 +18,10 @@ The goal: push a lot of work without being slowed by CI or deploys. Four rules.
 
 ## 3. Slow path (never on the merge path)
 
-- `slow-full.yml` every 3 hours on main and on demand: `make up && make seed && make verify`, every segment, client builds.
-- `slow-install.yml` nightly: install from scratch locally and `make cloud-up ENV=ci && make verify ENV=ci && make cloud-down ENV=ci`.
-- `slow-clients.yml`, `slow-pkg-*.yml`: on label, on demand, or inside the full run.
-- A red slow run opens or updates one issue `slow-path red`; it never blocks merges by itself.
+- `.github/workflows/slow-full.yml` every 3 hours (`cron: '0 */3 * * *'`) on `main` and on `workflow_dispatch` (never `push`, `pull_request`, or `merge_group`): computes the 5-part version once (`make buildinfo-env`), runs all 10 segments via reusable `.github/workflows/_segment.yml`, runs `make up && make seed && make verify` (with `if: always()` teardown `make down VOLUMES=1`), and runs client builds via reusable `.github/workflows/slow-clients.yml`.
+- `.github/workflows/slow-install.yml` nightly (`cron: '0 4 * * *'`) and on `workflow_dispatch`: runs fresh-runner local install (`make doctor && make up && make seed && make ready && make verify` with `if: always()` `make down VOLUMES=1`) and cloud install (`make tf-init ENV=ci && make cloud-up ENV=ci && make verify ENV=ci` with `if: always()` `make cloud-down ENV=ci`, using Workload Identity Federation with `GCP_SA_KEY` fallback).
+- `.github/workflows/slow-clients.yml` (`slow-pkg-*.yml` follow-up packaging): runs only on `pull_request` `labeled` with label `build:clients`, on `workflow_dispatch`, or via `workflow_call` from `slow-full.yml` (building stamped Flutter Linux desktop, Flutter Android APK, and web/extension bundles).
+- A red slow run invokes `scripts/ci/report.sh` (`tests/infra/slow_ci_test.sh`), which idempotently opens or updates **exactly one** open issue titled `slow-path red` (consolidating any duplicate open issues) with the failing version from `make version`, failing job, and redacted first failing test (extracted from JUnit XML, `verification/report.json`, or run logs); it never blocks merges by itself.
 
 ## 4. Build, version, deploy, release
 

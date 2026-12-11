@@ -1,0 +1,324 @@
+# Slow-path full suite: runs every 3 hours on main and on workflow_dispatch.
+# Executes all CI segments (reusing _segment.yml), live local stack `make up && make seed && make verify`
+# (with always() teardown), and client builds (reusing slow-clients.yml).
+# On any failure, opens or updates exactly one open GitHub issue titled `slow-path red`.
+# NEVER triggers on push, pull_request, or merge_group; never blocks merges (docs/spec/CICD.md §3).
+name: slow-full
+
+on:
+  schedule:
+    - cron: '0 */3 * * *'
+  workflow_dispatch:
+    inputs:
+      skip_clients:
+        description: "Skip client builds (Flutter desktop/mobile + web/extension)"
+        required: false
+        default: false
+        type: boolean
+      skip_stack:
+        description: "Skip local Compose stack verify job"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: slow-full-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Compute 5-part build version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.buildinfo.outputs.version }}
+      base_version: ${{ steps.buildinfo.outputs.base_version }}
+      build_number: ${{ steps.buildinfo.outputs.build_number }}
+      commit_hash: ${{ steps.buildinfo.outputs.commit_hash }}
+      build_date: ${{ steps.buildinfo.outputs.build_date }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute buildinfo once
+        id: buildinfo
+        run: |
+          set -euo pipefail
+          env_out="$(make --no-print-directory buildinfo-env)"
+          printf '%s\n' "$env_out" | sed -E 's/^([A-Z_]+)=/\L\1=/' >> "$GITHUB_OUTPUT"
+          ver="$(printf '%s\n' "$env_out" | awk -F= '$1 == "VERSION" { print $2; exit }')"
+          if [[ ! "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.[0-9a-f]{9}$ ]]; then
+            echo "error: invalid 5-part version '$ver'" >&2
+            exit 1
+          fi
+          echo "[slow-full:version] version=$ver"
+
+  plan-all:
+    name: Plan all segments and shards
+    needs:
+      - version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      base_ref: ${{ steps.plan.outputs.base_ref }}
+      segments: ${{ steps.plan.outputs.segments }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build full-suite segment shard matrix
+        id: plan
+        run: |
+          set -euo pipefail
+          BASE_REF="origin/main"
+          if ! git rev-parse --verify --quiet "${BASE_REF}^{commit}" >/dev/null 2>&1; then
+            BASE_REF="HEAD"
+          fi
+          SEGMENTS_JSON="$(bash scripts/ci/affected.sh --all --json)"
+          python3 - "$BASE_REF" "$SEGMENTS_JSON" "$GITHUB_OUTPUT" <<'PYEOF'
+          import json
+          import sys
+
+          base_ref, segs_json, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+          segments = json.loads(segs_json)
+
+          def parse_kinds_fallback(path):
+              kinds = {}
+              cur = None
+              in_segs = False
+              with open(path, "r", encoding="utf-8") as fh:
+                  for raw in fh:
+                      line = raw.rstrip("\r\n")
+                      s = line.strip()
+                      if not s or s.startswith("#"):
+                          continue
+                      indent = len(line) - len(line.lstrip(" "))
+                      if indent == 0:
+                          in_segs = s.startswith("segments:")
+                          cur = None
+                      elif in_segs and indent == 2 and s.endswith(":"):
+                          cur = s[:-1].strip()
+                      elif in_segs and indent == 4 and cur and s.startswith("kind:"):
+                          kinds[cur] = s.split(":", 1)[1].strip().strip('"').strip("'")
+              return kinds
+
+          try:
+              import yaml  # type: ignore
+              cfg = yaml.safe_load(open("scripts/ci/segments.yaml", encoding="utf-8"))
+              kinds = {name: (data or {}).get("kind", "infra") for name, data in (cfg.get("segments") or {}).items()}
+          except ModuleNotFoundError:
+              kinds = parse_kinds_fallback("scripts/ci/segments.yaml")
+
+          matrix = []
+          for seg in segments:
+              kind = kinds.get(seg, "infra")
+              if kind == "go":
+                  total_shards = 8
+              elif seg == "web":
+                  total_shards = 4
+              else:
+                  total_shards = 1
+              for shard in range(1, total_shards + 1):
+                  matrix.append({
+                      "segment": seg,
+                      "kind": kind,
+                      "shard": shard,
+                      "total_shards": total_shards,
+                  })
+
+          with open(out_path, "a", encoding="utf-8") as out:
+              out.write(f"base_ref={base_ref}\n")
+              out.write(f"segments={json.dumps(segments)}\n")
+              out.write(f"matrix={json.dumps(matrix)}\n")
+
+          print(f"[slow-full:plan-all] base_ref={base_ref} segments={len(segments)} jobs={len(matrix)}")
+          PYEOF
+
+  segment:
+    name: Segment
+    needs:
+      - version
+      - plan-all
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan-all.outputs.matrix != '' && needs.plan-all.outputs.matrix || '[{"segment":"spec","kind":"spec","shard":1,"total_shards":1}]') }}
+    uses: ./.github/workflows/_segment.yml
+    with:
+      segment: ${{ matrix.segment }}
+      kind: ${{ matrix.kind }}
+      shard: ${{ matrix.shard }}
+      total_shards: ${{ matrix.total_shards }}
+      base_ref: ${{ needs.plan-all.outputs.base_ref }}
+      version: ${{ needs.version.outputs.version }}
+      base_version: ${{ needs.version.outputs.base_version }}
+      build_number: ${{ needs.version.outputs.build_number }}
+      commit_hash: ${{ needs.version.outputs.commit_hash }}
+      build_date: ${{ needs.version.outputs.build_date }}
+      pr_body: ""
+
+  full-stack-verify:
+    name: Full stack up, seed, and verify
+    needs:
+      - version
+    if: ${{ inputs.skip_stack != true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      BASE_VERSION: ${{ needs.version.outputs.base_version }}
+      BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+      COMMIT_HASH: ${{ needs.version.outputs.commit_hash }}
+      BUILD_DATE: ${{ needs.version.outputs.build_date }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go 1.26.12
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.12"
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install workspace dependencies and Playwright Chromium
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm --filter playwright exec playwright install --with-deps chromium
+
+      - name: Start local stack, seed, and run full verification
+        run: |
+          set -euo pipefail
+          mkdir -p test-results
+          {
+            make up
+            make seed
+            make verify
+          } 2>&1 | tee test-results/full-stack-verify.log
+
+      - name: Tear down local stack
+        if: always()
+        run: make down VOLUMES=1 || true
+
+      - name: Upload full-stack verification artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: slow-full-stack-verify-${{ needs.version.outputs.version }}
+          path: |
+            verification/
+            test-results/full-stack-verify.log
+          if-no-files-found: warn
+          retention-days: 14
+
+  clients:
+    name: Client builds (Flutter desktop/mobile + web/extension)
+    needs:
+      - version
+    if: ${{ inputs.skip_clients != true }}
+    uses: ./.github/workflows/slow-clients.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      base_version: ${{ needs.version.outputs.base_version }}
+      build_number: ${{ needs.version.outputs.build_number }}
+      commit_hash: ${{ needs.version.outputs.commit_hash }}
+      build_date: ${{ needs.version.outputs.build_date }}
+
+  report-failure:
+    name: Report slow-path red issue on failure
+    needs:
+      - version
+      - plan-all
+      - segment
+      - full-stack-verify
+      - clients
+    if: >-
+      always() && !cancelled() && (
+        needs.version.result == 'failure' || needs.version.result == 'cancelled' ||
+        needs.plan-all.result == 'failure' || needs.plan-all.result == 'cancelled' ||
+        needs.segment.result == 'failure' || needs.segment.result == 'cancelled' ||
+        needs.full-stack-verify.result == 'failure' || needs.full-stack-verify.result == 'cancelled' ||
+        needs.clients.result == 'failure' || needs.clients.result == 'cancelled'
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD_VERSION: ${{ needs.version.outputs.version }}
+      RES_VERSION: ${{ needs.version.result }}
+      RES_PLAN: ${{ needs.plan-all.result }}
+      RES_SEGMENT: ${{ needs.segment.result }}
+      RES_STACK: ${{ needs.full-stack-verify.result }}
+      RES_CLIENTS: ${{ needs.clients.result }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download JUnit and verification artifacts
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          path: downloaded-artifacts
+
+      - name: Open or update slow-path red issue
+        run: |
+          set -euo pipefail
+          FAILING_JOB="unknown"
+          if [ "${RES_VERSION}" = "failure" ] || [ "${RES_VERSION}" = "cancelled" ]; then
+            FAILING_JOB="version"
+          elif [ "${RES_PLAN}" = "failure" ] || [ "${RES_PLAN}" = "cancelled" ]; then
+            FAILING_JOB="plan-all"
+          elif [ "${RES_SEGMENT}" = "failure" ] || [ "${RES_SEGMENT}" = "cancelled" ]; then
+            FAILING_JOB="segment"
+          elif [ "${RES_STACK}" = "failure" ] || [ "${RES_STACK}" = "cancelled" ]; then
+            FAILING_JOB="full-stack-verify"
+          elif [ "${RES_CLIENTS}" = "failure" ] || [ "${RES_CLIENTS}" = "cancelled" ]; then
+            FAILING_JOB="clients"
+          fi
+
+          VER="${BUILD_VERSION:-}"
+          if [ -z "$VER" ]; then
+            VER="$(make --no-print-directory version)"
+          fi
+
+          SUMMARY="version=${RES_VERSION}, plan-all=${RES_PLAN}, segment=${RES_SEGMENT}, full-stack-verify=${RES_STACK}, clients=${RES_CLIENTS}"
+          LOG_ARGS=()
+          while IFS= read -r lf; do
+            [ -n "$lf" ] && LOG_ARGS+=(--log-file "$lf")
+          done < <(find downloaded-artifacts -type f -name '*.log' 2>/dev/null | LC_ALL=C sort)
+
+          bash scripts/ci/report.sh \
+            --version "$VER" \
+            --workflow "slow-full" \
+            --job "$FAILING_JOB" \
+            --jobs-summary "$SUMMARY" \
+            --junit-dir "downloaded-artifacts" \
+            ${LOG_ARGS[@]+"${LOG_ARGS[@]}"}
