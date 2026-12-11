@@ -1,0 +1,2 @@
+# HuGo
+HUGO BOT
