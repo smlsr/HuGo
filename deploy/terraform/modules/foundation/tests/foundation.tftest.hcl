@@ -50,8 +50,8 @@ run "AC1_foundation_provisions_apis_network_registry_and_kms" {
   }
 
   assert {
-    condition     = google_service_networking_connection.private_service_access.service == "servicenetworking.googleapis.com"
-    error_message = "Expected Private Service Access connection to servicenetworking.googleapis.com."
+    condition     = google_service_networking_connection.private_service_access.service == "servicenetworking.googleapis.com" && google_service_networking_connection.private_service_access.deletion_policy != "ABANDON"
+    error_message = "Expected Private Service Access connection to servicenetworking.googleapis.com without ABANDON deletion_policy so teardown removes peering before the VPC."
   }
 
   assert {

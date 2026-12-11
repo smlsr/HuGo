@@ -79,6 +79,46 @@ sub="${args[0]:-}"
 case "$sub" in
   init)
     mkdir -p "${chdir}/.terraform"
+    backend_disabled=0
+    bucket=""
+    prefix=""
+    sa=""
+    for a in "${args[@]}"; do
+      case "$a" in
+        -backend=false)
+          backend_disabled=1
+          ;;
+        -backend-config=backend.hcl)
+          if [ -r "${chdir}/backend.hcl" ]; then
+            while IFS= read -r line || [ -n "$line" ]; do
+              line="${line%$'\r'}"
+              if [[ "$line" =~ ^[[:space:]]*bucket[[:space:]]*=[[:space:]]*\"([^\"]+)\"[[:space:]]*$ ]]; then
+                bucket="${BASH_REMATCH[1]}"
+              elif [[ "$line" =~ ^[[:space:]]*prefix[[:space:]]*=[[:space:]]*\"([^\"]+)\"[[:space:]]*$ ]]; then
+                prefix="${BASH_REMATCH[1]}"
+              elif [[ "$line" =~ ^[[:space:]]*impersonate_service_account[[:space:]]*=[[:space:]]*\"([^\"]+)\"[[:space:]]*$ ]]; then
+                sa="${BASH_REMATCH[1]}"
+              fi
+            done < "${chdir}/backend.hcl"
+          fi
+          ;;
+        -backend-config=bucket=*)
+          bucket="${a#-backend-config=bucket=}"
+          ;;
+        -backend-config=prefix=*)
+          prefix="${a#-backend-config=prefix=}"
+          ;;
+        -backend-config=impersonate_service_account=*)
+          sa="${a#-backend-config=impersonate_service_account=}"
+          ;;
+      esac
+    done
+    if [ "$backend_disabled" = "1" ]; then
+      rm -f "${chdir}/.terraform/terraform.tfstate"
+    else
+      printf '{"version":3,"backend":{"type":"gcs","config":{"bucket":"%s","prefix":"%s","impersonate_service_account":"%s"}}}\n' \
+        "$bucket" "$prefix" "$sa" > "${chdir}/.terraform/terraform.tfstate"
+    fi
     printf 'initialized\n' > "${STATE}/init_done"
     echo "Terraform has been successfully initialized!"
     exit 0
@@ -178,33 +218,86 @@ impersonate_service_account = "hugo-installer@demo-proj.iam.gserviceaccount.com"
 EOF
 
   local init_out
-  init_out="$(env -u ENV -u PROJECT -u REGION -u TF_VAR_project_id -u GOOGLE_IMPERSONATE_SERVICE_ACCOUNT -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES \
+  init_out="$(env -u ENV -u PROJECT -u REGION -u GOOGLE_IMPERSONATE_SERVICE_ACCOUNT -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES \
+    TF_VAR_project_id=stale-wrong-proj \
     PATH="${fake_bin}:$PATH" FAKE_TF_STATE="$state" FAKE_TF_LOG="$log" \
     make -C "$ROOT" --no-print-directory tf-init ENV=dev TF_ENVS_DIR="$envs_dir" 2>&1)"
   assert_contains "$init_out" "successfully initialized" "tf-init output"
-  assert_contains "$(cat "$log")" "IMPERSONATE=hugo-installer@demo-proj.iam.gserviceaccount.com TF_VAR_project_id=demo-proj" "tf-init impersonation"
-  assert_contains "$(cat "$log")" "-backend-config=backend.hcl" "tf-init backend-config"
+  assert_contains "$(cat "$log")" "IMPERSONATE=hugo-installer@demo-proj.iam.gserviceaccount.com TF_VAR_project_id=demo-proj" "tf-init impersonation and unconditional TF_VAR_project_id"
+  assert_contains "$(cat "$log")" "init -input=false -reconfigure -backend-config=backend.hcl" "tf-init reconfigure backend-config"
 
-  # First tf-apply adds resources.
+  # First tf-apply adds resources (already initialized against matching backend -> skips redundant init, overrides stale TF_VAR_project_id).
+  : > "$log"
   local apply1
-  apply1="$(env -u ENV -u PROJECT -u REGION -u TF_VAR_project_id -u GOOGLE_IMPERSONATE_SERVICE_ACCOUNT -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES \
+  apply1="$(env -u ENV -u PROJECT -u REGION -u GOOGLE_IMPERSONATE_SERVICE_ACCOUNT -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES \
+    TF_VAR_project_id=stale-wrong-proj \
     PATH="${fake_bin}:$PATH" FAKE_TF_STATE="$state" FAKE_TF_LOG="$log" \
     make -C "$ROOT" --no-print-directory tf-apply ENV=dev TF_ENVS_DIR="$envs_dir" 2>&1)"
   assert_contains "$apply1" "27 added, 0 changed, 0 destroyed" "first tf-apply output"
+  assert_contains "$(cat "$log")" "TF_VAR_project_id=demo-proj" "tf-apply overrides stale TF_VAR_project_id"
+  assert_not_contains "$(cat "$log")" " init " "matching initialized backend skips redundant init"
 
-  # Second tf-plan with -detailed-exitcode exits 0 (no changes).
+  # Second tf-plan with -detailed-exitcode exits 0 (no changes) and resolves relative/absolute TF_PLAN_OUT against caller PWD.
+  : > "$log"
   local plan2
-  plan2="$(env -u ENV -u PROJECT -u REGION -u TF_VAR_project_id -u GOOGLE_IMPERSONATE_SERVICE_ACCOUNT -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES \
+  plan2="$(env -u ENV -u PROJECT -u REGION -u GOOGLE_IMPERSONATE_SERVICE_ACCOUNT -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES \
+    TF_VAR_project_id=stale-wrong-proj \
     PATH="${fake_bin}:$PATH" FAKE_TF_STATE="$state" FAKE_TF_LOG="$log" \
-    make -C "$ROOT" --no-print-directory tf-plan ENV=dev TF_ENVS_DIR="$envs_dir" TF_DETAILED_EXITCODE=1 2>&1)"
+    make -C "$ROOT" --no-print-directory tf-plan ENV=dev TF_ENVS_DIR="$envs_dir" TF_DETAILED_EXITCODE=1 TF_PLAN_OUT=tmp/dev.tfplan 2>&1)"
   assert_contains "$plan2" "No changes." "second tf-plan output"
+  assert_contains "$(cat "$log")" "TF_VAR_project_id=demo-proj" "tf-plan overrides stale TF_VAR_project_id"
+  assert_contains "$(cat "$log")" "-out=${ROOT}/tmp/dev.tfplan" "relative TF_PLAN_OUT resolved against PWD"
 
-  # Second tf-apply makes 0 changes.
+  : > "$log"
+  env -u ENV -u PROJECT -u REGION -u GOOGLE_IMPERSONATE_SERVICE_ACCOUNT -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES \
+    PATH="${fake_bin}:$PATH" FAKE_TF_STATE="$state" FAKE_TF_LOG="$log" \
+    make -C "$ROOT" --no-print-directory tf-plan ENV=dev TF_ENVS_DIR="$envs_dir" TF_PLAN_OUT=/tmp/abs-dev.tfplan >/dev/null
+  assert_contains "$(cat "$log")" "-out=/tmp/abs-dev.tfplan" "absolute TF_PLAN_OUT preserved"
+
+  # Second tf-apply makes 0 changes; relative and absolute TF_PLAN_FILE paths resolve cleanly.
+  : > "$log"
   local apply2
   apply2="$(env -u ENV -u PROJECT -u REGION -u TF_VAR_project_id -u GOOGLE_IMPERSONATE_SERVICE_ACCOUNT -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES \
     PATH="${fake_bin}:$PATH" FAKE_TF_STATE="$state" FAKE_TF_LOG="$log" \
-    make -C "$ROOT" --no-print-directory tf-apply ENV=dev TF_ENVS_DIR="$envs_dir" 2>&1)"
+    make -C "$ROOT" --no-print-directory tf-apply ENV=dev TF_ENVS_DIR="$envs_dir" TF_PLAN_FILE=tmp/dev.tfplan 2>&1)"
   assert_contains "$apply2" "0 added, 0 changed, 0 destroyed" "second tf-apply output"
+  assert_contains "$(cat "$log")" "apply -input=false ${ROOT}/tmp/dev.tfplan" "relative TF_PLAN_FILE resolved against PWD"
+
+  : > "$log"
+  env -u ENV -u PROJECT -u REGION -u TF_VAR_project_id -u GOOGLE_IMPERSONATE_SERVICE_ACCOUNT -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES \
+    PATH="${fake_bin}:$PATH" FAKE_TF_STATE="$state" FAKE_TF_LOG="$log" \
+    make -C "$ROOT" --no-print-directory tf-apply ENV=dev TF_ENVS_DIR="$envs_dir" TF_PLAN_FILE=/tmp/abs-dev.tfplan >/dev/null
+  assert_contains "$(cat "$log")" "apply -input=false /tmp/abs-dev.tfplan" "absolute TF_PLAN_FILE preserved"
+
+  # 3b. After `terraform init -backend=false` (creating .terraform/ without terraform.tfstate),
+  # `make tf-plan ENV=dev PROJECT=...` MUST run `terraform init -input=false -reconfigure` instead of skipping it.
+  env -u ENV -u PROJECT -u REGION -u TF_VAR_project_id -u GOOGLE_IMPERSONATE_SERVICE_ACCOUNT -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES \
+    PATH="${fake_bin}:$PATH" FAKE_TF_STATE="$state" FAKE_TF_LOG="$log" \
+    make -C "$ROOT" --no-print-directory tf-init ENV=dev TF_BACKEND=false TF_ENVS_DIR="$envs_dir" >/dev/null
+  [ -d "${envs_dir}/dev/.terraform" ] || fail "expected .terraform directory to exist after -backend=false"
+  [ ! -e "${envs_dir}/dev/.terraform/terraform.tfstate" ] || fail "expected no terraform.tfstate after -backend=false"
+
+  : > "$log"
+  env -u ENV -u PROJECT -u REGION -u TF_VAR_project_id -u GOOGLE_IMPERSONATE_SERVICE_ACCOUNT -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES \
+    PATH="${fake_bin}:$PATH" FAKE_TF_STATE="$state" FAKE_TF_LOG="$log" \
+    make -C "$ROOT" --no-print-directory tf-plan ENV=dev PROJECT=demo-proj TF_ENVS_DIR="$envs_dir" >/dev/null
+  local log_after_nobackend
+  log_after_nobackend="$(cat "$log")"
+  assert_contains "$log_after_nobackend" "init -input=false -reconfigure -backend-config=bucket=demo-proj-hugo-tfstate -backend-config=prefix=hugo/dev -backend-config=impersonate_service_account=hugo-installer@demo-proj.iam.gserviceaccount.com" "re-init after -backend=false"
+
+  # 3c. Switching PROJECT when .terraform/terraform.tfstate points to an older bucket MUST trigger init -reconfigure.
+  : > "$log"
+  env -u ENV -u PROJECT -u REGION -u TF_VAR_project_id -u GOOGLE_IMPERSONATE_SERVICE_ACCOUNT -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES \
+    PATH="${fake_bin}:$PATH" FAKE_TF_STATE="$state" FAKE_TF_LOG="$log" \
+    make -C "$ROOT" --no-print-directory tf-apply ENV=dev PROJECT=switched-proj TF_ENVS_DIR="$envs_dir" >/dev/null
+  local log_switched
+  log_switched="$(cat "$log")"
+  assert_contains "$log_switched" "init -input=false -reconfigure -backend-config=bucket=switched-proj-hugo-tfstate -backend-config=prefix=hugo/dev -backend-config=impersonate_service_account=hugo-installer@switched-proj.iam.gserviceaccount.com" "re-init on stale backend bucket"
+  assert_contains "$log_switched" "IMPERSONATE=hugo-installer@switched-proj.iam.gserviceaccount.com TF_VAR_project_id=switched-proj" "switched project impersonation"
+
+  # 3d. Verify google_service_networking_connection does NOT use deletion_policy = ABANDON (allows clean VPC teardown).
+  assert_not_contains "$(cat "${FOUNDATION_DIR}/main.tf")" 'deletion_policy         = "ABANDON"' "foundation main.tf PSA deletion_policy"
+  assert_not_contains "$(cat "${FOUNDATION_DIR}/main.tf")" 'deletion_policy = "ABANDON"' "foundation main.tf PSA deletion_policy"
 
   # 4. Explicit PROJECT + REGION without backend.hcl auto-inits with derived bucket and impersonation.
   mkdir -p "${envs_dir}/ci"
