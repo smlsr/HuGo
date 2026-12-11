@@ -28,3 +28,9 @@ Precedence: flag > environment > `config/<env>.env` > default. Secrets come only
 | `HUGO_MODULE`, `HUGO_REPO`, `HUGO_IMPORT_NS` | pack tools only | tools | no |
 
 Bot config file `~/.hugo/config.json`: `cloud_url`, `engines{}` (instances with secret refs), `data_dir`, `telemetry` on/off.
+
+## Local env template (`config/local.env.example`)
+
+`config/local.env.example` lists every key above with local defaults. On `make up`, if `config/local.env` is absent, `deploy/compose/core/preflight.sh ensure-env` renders `config/local.env` (`0600`) replacing each `__GENERATE_HEX32__` placeholder (`KMS_KEY_DATA`, `KMS_KEY_TOKENS`, `SESSION_SIGNING_KEY`, `BIFROST_ADMIN_KEY`, `BILLING_WEBHOOK_SECRET`, `MAIL_INBOUND_SECRET`) with a fresh random 32-byte hex secret without printing values.
+
+Per `D-006`, dotted keys in the table above map to POSIX/Compose-compatible `UPPER_SNAKE_CASE` environment variable names in `config/<env>.env` (`health.public_detail` -> `HEALTH_PUBLIC_DETAIL`, `fleet.endpoints` -> `FLEET_ENDPOINTS`, `inference.bifrost_url` -> `INFERENCE_BIFROST_URL`, `inference.vk_header` -> `INFERENCE_VK_HEADER`, `engine.acp.<provider>.enabled` -> `ENGINE_ACP_<PROVIDER>_ENABLED`). Build-only keys (`BUILD_NUMBER`, `COMMIT_HASH`, `RELEASE_SHA`, `BUILD_DATE`) and `HUGO_SKIP_CI` remain commented in `config/local.env.example` so sourcing never shadows build metadata or skips CI.
