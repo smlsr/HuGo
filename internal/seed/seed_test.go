@@ -121,10 +121,23 @@ func (s *recordingStore) Reset(ctx context.Context, entity string, tenantScoped 
 	return s.inner.Reset(ctx, entity, tenantScoped)
 }
 
+func (s *recordingStore) PrepareResetAccounts(ctx context.Context, manifestAccountIDs []string) error {
+	if p, ok := s.inner.(resetAccountPreparer); ok {
+		return p.PrepareResetAccounts(ctx, manifestAccountIDs)
+	}
+	return nil
+}
+
 type typedPlan struct {
 	ID           string
 	Name         string
 	Entitlements map[string]any
+}
+
+type typedDevice struct {
+	ID        string
+	AccountID string
+	Name      string
 }
 
 func TestAC1_IdempotentSeedReportsZeroRowsChangedOnSecondRun(t *testing.T) {
@@ -330,6 +343,282 @@ records:
 		}
 	})
 
+	t.Run("repeated_parent_entity_resets_after_child_introduced_later", func(t *testing.T) {
+		tx := fakes.NewMemoryTx()
+		recordID := func(r Record) string { s, _ := r["id"].(string); return s }
+		usersRepo := fakes.NewMemoryRepo(recordID, fakes.WithTx[Record](tx), fakes.WithGlobalScope[Record](), fakes.WithClone(cloneRecord))
+		membershipsRepo := fakes.NewMemoryRepo(recordID, fakes.WithTx[Record](tx), fakes.WithGlobalScope[Record](), fakes.WithClone(cloneRecord))
+
+		store, err := NewRepoStore(tx, map[string]EntityRepository{
+			"users":       NewRecordRepoAdapter(usersRepo, RecordRepoOptions{}),
+			"memberships": NewRecordRepoAdapter(membershipsRepo, RecordRepoOptions{}),
+		})
+		if err != nil {
+			t.Fatalf("NewRepoStore: %v", err)
+		}
+		recStore := &recordingStore{inner: store}
+
+		manifestsFS := fstest.MapFS{
+			"000-index.yaml": {Data: []byte(`
+version: 1
+manifests:
+  - 010-users.yaml
+  - 020-memberships.yaml
+  - 030-extra-users.yaml
+`)},
+			"010-users.yaml": {Data: []byte(`
+version: 1
+entity: users
+natural_key: [email]
+records:
+  - id: 01J0000000000000000000OWNR
+    email: owner@acme.test
+`)},
+			"020-memberships.yaml": {Data: []byte(`
+version: 1
+depends_on: [010-users]
+entity: memberships
+natural_key: [user_id]
+records:
+  - id: 01J0000000000000000000MEM1
+    user_id: 01J0000000000000000000OWNR
+`)},
+			"030-extra-users.yaml": {Data: []byte(`
+version: 1
+depends_on: [020-memberships]
+entity: users
+natural_key: [email]
+records:
+  - id: 01J0000000000000000000ADMN
+    email: admin@acme.test
+`)},
+		}
+
+		runner, err := NewRunner(recStore, WithFS(manifestsFS))
+		if err != nil {
+			t.Fatalf("NewRunner: %v", err)
+		}
+		if _, err := runner.Run(ctx, RunOptions{}); err != nil {
+			t.Fatalf("initial Run: %v", err)
+		}
+
+		recStore.resetOrder = nil
+		rep, err := runner.Run(ctx, RunOptions{Reset: true})
+		if err != nil {
+			t.Fatalf("Run --reset: %v", err)
+		}
+		wantOrder := []string{"memberships", "users"}
+		if !slices.Equal(recStore.resetOrder, wantOrder) {
+			t.Fatalf("reset order = %v, want %v (parent repeated in later manifest must still reset after child)", recStore.resetOrder, wantOrder)
+		}
+		if rep.RowsReset != 3 || rep.RowsChanged != 3 {
+			t.Errorf("Run --reset report = %+v, want rowsReset=3 rowsChanged=3", rep)
+		}
+	})
+
+	t.Run("fresh_repo_store_reset_clears_existing_and_manifest_tenant_scopes", func(t *testing.T) {
+		tx := fakes.NewMemoryTx()
+		recordID := func(r Record) string { s, _ := r["id"].(string); return s }
+		accountsRepo := fakes.NewMemoryRepo(recordID, fakes.WithTx[Record](tx), fakes.WithGlobalScope[Record](), fakes.WithClone(cloneRecord))
+		grantsRepo := fakes.NewMemoryRepo(recordID, fakes.WithTx[Record](tx), fakes.WithClone(cloneRecord))
+		devicesRepo := fakes.NewMemoryRepo(func(d typedDevice) string { return d.ID }, fakes.WithTx[typedDevice](tx))
+
+		// Pre-populate repositories directly (simulating rows left from a prior
+		// run/process before this fresh RepoStore was created).
+		const (
+			acmeAcct  = "01J0000000000000000000ACME"
+			staleAcct = "01J0000000000000000000STAL"
+			extraAcct = "01J0000000000000000000EXTR"
+		)
+		if err := accountsRepo.Put(ctx, Record{"id": acmeAcct, "slug": "acme"}); err != nil {
+			t.Fatalf("seed existing acme account: %v", err)
+		}
+		if err := accountsRepo.Put(ctx, Record{"id": staleAcct, "slug": "stale"}); err != nil {
+			t.Fatalf("seed existing stale account: %v", err)
+		}
+		if err := grantsRepo.Put(ports.WithAccount(ctx, acmeAcct), Record{"id": "01J0000000000000000000GRT1", "account_id": acmeAcct, "role": "old-role"}); err != nil {
+			t.Fatalf("seed existing acme grant: %v", err)
+		}
+		if err := grantsRepo.Put(ports.WithAccount(ctx, staleAcct), Record{"id": "01J0000000000000000000GRT2", "account_id": staleAcct, "role": "stale-role"}); err != nil {
+			t.Fatalf("seed existing stale grant: %v", err)
+		}
+		if err := grantsRepo.Put(ports.WithAccount(ctx, extraAcct), Record{"id": "01J0000000000000000000GRT3", "account_id": extraAcct, "role": "orphan-role"}); err != nil {
+			t.Fatalf("seed existing extra grant: %v", err)
+		}
+		if err := devicesRepo.Put(ports.WithAccount(ctx, staleAcct), typedDevice{ID: "01J0000000000000000000DEVX", AccountID: staleAcct, Name: "stale-host"}); err != nil {
+			t.Fatalf("seed existing stale device: %v", err)
+		}
+
+		// Create a brand-new RepoStore with empty KnownAccounts and never call Upsert first.
+		freshStore, err := NewRepoStore(tx, map[string]EntityRepository{
+			"accounts": NewRecordRepoAdapter(accountsRepo, RecordRepoOptions{}),
+			"grants":   NewRecordRepoAdapter(grantsRepo, RecordRepoOptions{TenantScoped: true}),
+			"devices": NewTypedRepoAdapter(devicesRepo, TypedRepoConfig[typedDevice]{
+				TenantScoped: true,
+				GetID:        func(d typedDevice) string { return d.ID },
+				FromRecord: func(r Record) (typedDevice, error) {
+					id, _ := r["id"].(string)
+					acct, _ := r["account_id"].(string)
+					name, _ := r["name"].(string)
+					return typedDevice{ID: id, AccountID: acct, Name: name}, nil
+				},
+				ToRecord: func(d typedDevice) Record {
+					return Record{"id": d.ID, "account_id": d.AccountID, "name": d.Name}
+				},
+			}),
+		})
+		if err != nil {
+			t.Fatalf("NewRepoStore: %v", err)
+		}
+
+		manifestsFS := fstest.MapFS{
+			"000-index.yaml": {Data: []byte(`
+version: 1
+manifests:
+  - 010-accounts.yaml
+  - 020-tenant-data.yaml
+`)},
+			"010-accounts.yaml": {Data: []byte(`
+version: 1
+entity: accounts
+natural_key: [slug]
+records:
+  - id: 01J0000000000000000000ACME
+    slug: acme
+`)},
+			"020-tenant-data.yaml": {Data: []byte(`
+version: 1
+depends_on: [010-accounts]
+sections:
+  - entity: grants
+    natural_key: [account_id, role]
+    tenant_scoped: true
+    records:
+      - account_id: 01J0000000000000000000ACME
+        role: owner
+      - account_id: 01J0000000000000000000EXTR
+        role: viewer
+  - entity: devices
+    natural_key: [account_id, name]
+    tenant_scoped: true
+    records:
+      - account_id: 01J0000000000000000000ACME
+        name: atlas-host
+`)},
+		}
+
+		runner, err := NewRunner(freshStore, WithFS(manifestsFS))
+		if err != nil {
+			t.Fatalf("NewRunner: %v", err)
+		}
+		rep, err := runner.Run(ctx, RunOptions{Reset: true})
+		if err != nil {
+			t.Fatalf("Run --reset on fresh RepoStore: %v", err)
+		}
+		// 2 existing accounts + 3 existing grants (acme, stale, extra) + 1 existing stale device = 6 reset.
+		if rep.RowsReset != 6 || rep.RowsChanged != 4 {
+			t.Fatalf("fresh RepoStore --reset report = %+v, want rowsReset=6 rowsChanged=4", rep)
+		}
+
+		// Verify stale tenant rows were completely wiped.
+		staleGrants, err := grantsRepo.List(ports.WithAccount(ctx, staleAcct), ports.ListOpts{})
+		if err != nil || len(staleGrants.Items) != 0 {
+			t.Errorf("stale grants after reset = (%d, %v), want (0, nil)", len(staleGrants.Items), err)
+		}
+		staleDevices, err := devicesRepo.List(ports.WithAccount(ctx, staleAcct), ports.ListOpts{})
+		if err != nil || len(staleDevices.Items) != 0 {
+			t.Errorf("stale devices after reset = (%d, %v), want (0, nil)", len(staleDevices.Items), err)
+		}
+		// Verify acme only has the fresh "owner" grant (not the pre-existing "old-role" grant).
+		acmeGrants, err := grantsRepo.List(ports.WithAccount(ctx, acmeAcct), ports.ListOpts{})
+		if err != nil || len(acmeGrants.Items) != 1 || acmeGrants.Items[0]["role"] != "owner" {
+			t.Errorf("acme grants after reset = (%+v, %v), want single owner grant", acmeGrants.Items, err)
+		}
+		// Verify extraAcct only has the fresh "viewer" grant (not "orphan-role").
+		extraGrants, err := grantsRepo.List(ports.WithAccount(ctx, extraAcct), ports.ListOpts{})
+		if err != nil || len(extraGrants.Items) != 1 || extraGrants.Items[0]["role"] != "viewer" {
+			t.Errorf("extra grants after reset = (%+v, %v), want single viewer grant", extraGrants.Items, err)
+		}
+	})
+
+	t.Run("typed_repo_adapter_derives_deterministic_ulid_when_id_omitted", func(t *testing.T) {
+		tx := fakes.NewMemoryTx()
+		devicesRepo := fakes.NewMemoryRepo(func(d typedDevice) string { return d.ID }, fakes.WithTx[typedDevice](tx))
+
+		store, err := NewRepoStore(tx, map[string]EntityRepository{
+			"devices": NewTypedRepoAdapter(devicesRepo, TypedRepoConfig[typedDevice]{
+				TenantScoped: true,
+				GetID:        func(d typedDevice) string { return d.ID },
+				FromRecord: func(r Record) (typedDevice, error) {
+					id, _ := r["id"].(string)
+					acct, _ := r["account_id"].(string)
+					name, _ := r["name"].(string)
+					return typedDevice{ID: id, AccountID: acct, Name: name}, nil
+				},
+				ToRecord: func(d typedDevice) Record {
+					return Record{"id": d.ID, "account_id": d.AccountID, "name": d.Name}
+				},
+			}),
+		})
+		if err != nil {
+			t.Fatalf("NewRepoStore: %v", err)
+		}
+
+		const acmeAcct = "01J0000000000000000000ACME"
+		manifestsFS := fstest.MapFS{
+			"000-index.yaml": {Data: []byte("version: 1\nmanifests:\n  - 010-devices.yaml\n")},
+			"010-devices.yaml": {Data: []byte(`
+version: 1
+entity: devices
+natural_key: [account_id, name]
+tenant_scoped: true
+records:
+  - account_id: 01J0000000000000000000ACME
+    name: atlas-host
+`)},
+		}
+
+		runner, err := NewRunner(store, WithFS(manifestsFS))
+		if err != nil {
+			t.Fatalf("NewRunner: %v", err)
+		}
+		r1, err := runner.Run(ctx, RunOptions{})
+		if err != nil || r1.RowsChanged != 1 {
+			t.Fatalf("Run #1 = (%+v, %v), want changed=1", r1, err)
+		}
+
+		wantID := DeterministicULID("devices", []string{"account_id", "name"}, Record{
+			"account_id": acmeAcct,
+			"name":       "atlas-host",
+		})
+		if len(wantID) != 26 {
+			t.Fatalf("DeterministicULID len = %d, want 26", len(wantID))
+		}
+		page, err := devicesRepo.List(ports.WithAccount(ctx, acmeAcct), ports.ListOpts{})
+		if err != nil || len(page.Items) != 1 {
+			t.Fatalf("devicesRepo.List = (%d, %v), want (1, nil)", len(page.Items), err)
+		}
+		if page.Items[0].ID != wantID {
+			t.Fatalf("inserted typedDevice.ID = %q, want deterministic ULID %q", page.Items[0].ID, wantID)
+		}
+
+		// Re-run reports 0 changes and preserves the exact same ULID.
+		r2, err := runner.Run(ctx, RunOptions{})
+		if err != nil || r2.RowsChanged != 0 {
+			t.Fatalf("Run #2 = (%+v, %v), want changed=0", r2, err)
+		}
+
+		// Reset deletes the generated-ID row cleanly and re-inserts the same ULID.
+		rReset, err := runner.Run(ctx, RunOptions{Reset: true})
+		if err != nil || rReset.RowsReset != 1 || rReset.RowsChanged != 1 {
+			t.Fatalf("Run --reset = (%+v, %v), want reset=1 changed=1", rReset, err)
+		}
+		page, err = devicesRepo.List(ports.WithAccount(ctx, acmeAcct), ports.ListOpts{})
+		if err != nil || len(page.Items) != 1 || page.Items[0].ID != wantID {
+			t.Fatalf("devices after reset = (%+v, %v), want single item with ID %q", page.Items, err, wantID)
+		}
+	})
+
 	t.Run("postgres_live_idempotency_reset_and_types", func(t *testing.T) {
 		dsn, ok := openTempPostgresDB(t)
 		if !ok {
@@ -518,7 +807,37 @@ records:
 			t.Fatalf("CLI Run #2 report = %+v, want total=8 changed=0", rep2)
 		}
 
-		// CLI Run #3 (--reset): wipes all 8 rows in reverse FK order and reloads.
+		// Insert runtime child rows in unseeded FK-referencing tables (sessions,
+		// api_keys, and 2-hop transitive child device_events) to prove --reset
+		// deletes transitive FK descendants first without SQLSTATE 23503 and
+		// never touches schema_migrations.
+		checkDB, err := sql.Open("pgx", dsn)
+		if err != nil {
+			t.Fatalf("sql.Open(pgx) for runtime child rows: %v", err)
+		}
+		defer checkDB.Close()
+
+		var migCountBefore int
+		if err := checkDB.QueryRowContext(ctx, `SELECT count(*) FROM goose_db_version`).Scan(&migCountBefore); err != nil {
+			t.Fatalf("count goose_db_version before reset: %v", err)
+		}
+		if _, err := checkDB.ExecContext(ctx, `
+INSERT INTO sessions (id, user_id, account_id, refresh_hash, expires_at)
+VALUES ('01J0000000000000000000SES1', '01J0000000000000000000OWNR', '01J0000000000000000000ACME', 'hash-session-1', '2026-12-31T00:00:00Z')`); err != nil {
+			t.Fatalf("insert runtime session: %v", err)
+		}
+		if _, err := checkDB.ExecContext(ctx, `
+INSERT INTO api_keys (id, account_id, name, key_hash, scopes, created_at)
+VALUES ('01J0000000000000000000KEY1', '01J0000000000000000000ACME', 'runtime-key', 'hash-key-1', '["bot:read"]'::jsonb, '2026-12-10T00:00:00Z')`); err != nil {
+			t.Fatalf("insert runtime api_key: %v", err)
+		}
+		if _, err := checkDB.ExecContext(ctx, `
+INSERT INTO device_events (device_id, seq, account_id, fence, type, payload, received_at)
+VALUES ('01J0000000000000000000DEV1', 1, '01J0000000000000000000ACME', 1, 'heartbeat', '{}'::jsonb, '2026-12-10T00:00:00Z')`); err != nil {
+			t.Fatalf("insert runtime device_event: %v", err)
+		}
+
+		// CLI Run #3 (--reset): wipes all 8 seeded rows + 3 runtime FK child rows cleanly and reloads.
 		stdout.Reset()
 		stderr.Reset()
 		code = RunCLI(ctx, []string{"--dir", manifestDir, "--dsn", dsn, "--reset", "--json"}, &stdout, &stderr, CommandDeps{LookupEnv: envLookup})
@@ -529,8 +848,24 @@ records:
 		if err := json.Unmarshal(stdout.Bytes(), &rep3); err != nil {
 			t.Fatalf("decode Run --reset JSON: %v\n%s", err, stdout.String())
 		}
-		if !rep3.Reset || rep3.RowsReset != 8 || rep3.RowsChanged != 8 {
-			t.Fatalf("CLI Run --reset report = %+v, want reset=true rowsReset=8 rowsChanged=8", rep3)
+		if !rep3.Reset || rep3.RowsReset != 11 || rep3.RowsChanged != 8 {
+			t.Fatalf("CLI Run --reset report = %+v, want reset=true rowsReset=11 rowsChanged=8", rep3)
+		}
+		for _, tbl := range []string{"sessions", "api_keys", "device_events"} {
+			var cnt int
+			if err := checkDB.QueryRowContext(ctx, fmt.Sprintf(`SELECT count(*) FROM "%s"`, tbl)).Scan(&cnt); err != nil {
+				t.Fatalf("count %s after reset: %v", tbl, err)
+			}
+			if cnt != 0 {
+				t.Errorf("runtime child table %s still has %d rows after --reset, want 0", tbl, cnt)
+			}
+		}
+		var migCountAfter int
+		if err := checkDB.QueryRowContext(ctx, `SELECT count(*) FROM goose_db_version`).Scan(&migCountAfter); err != nil {
+			t.Fatalf("count goose_db_version after reset: %v", err)
+		}
+		if migCountAfter != migCountBefore {
+			t.Errorf("goose_db_version count changed from %d to %d during --reset", migCountBefore, migCountAfter)
 		}
 
 		// CLI Run #4 (text output): 0 rows changed.

@@ -458,26 +458,42 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) (Report, error) {
 	err = r.store.InTx(ctx, func(txCtx context.Context) error {
 		resetByEntity := make(map[string]int)
 		if opts.Reset {
-			// Clear entities in reverse dependency order (last section first) so
-			// child tables are deleted before parent tables referenced by FKs.
+			// Populate tenant scopes on stores that track known accounts (e.g.
+			// a fresh RepoStore before any Upsert has run) using both existing
+			// stored accounts and account IDs declared in the loaded manifests.
+			if preparer, ok := r.store.(resetAccountPreparer); ok {
+				if prepErr := preparer.PrepareResetAccounts(txCtx, collectManifestAccountIDs(manifests)); prepErr != nil {
+					return fmt.Errorf("seed: prepare reset accounts: %w", prepErr)
+				}
+			}
+
+			// Clear entities in reverse order of their FIRST appearance in
+			// forward manifest load order so a parent entity repeated in a
+			// later manifest is still reset after child entities introduced
+			// after its first appearance.
 			type entityTarget struct {
 				entity       string
 				tenantScoped bool
 			}
-			var ordered []entityTarget
-			seen := make(map[string]bool)
-			for i := len(manifests) - 1; i >= 0; i-- {
-				secs := manifests[i].NormalizedSections()
-				for j := len(secs) - 1; j >= 0; j-- {
-					e := secs[j].Entity
-					if seen[e] {
+			var firstSeen []entityTarget
+			seenIdx := make(map[string]int)
+			for _, m := range manifests {
+				for _, sec := range m.NormalizedSections() {
+					if idx, ok := seenIdx[sec.Entity]; ok {
+						if sec.TenantScoped {
+							firstSeen[idx].tenantScoped = true
+						}
 						continue
 					}
-					seen[e] = true
-					ordered = append(ordered, entityTarget{entity: e, tenantScoped: secs[j].TenantScoped})
+					seenIdx[sec.Entity] = len(firstSeen)
+					firstSeen = append(firstSeen, entityTarget{
+						entity:       sec.Entity,
+						tenantScoped: sec.TenantScoped,
+					})
 				}
 			}
-			for _, target := range ordered {
+			for i := len(firstSeen) - 1; i >= 0; i-- {
+				target := firstSeen[i]
 				deleted, resetErr := r.store.Reset(txCtx, target.entity, target.tenantScoped)
 				if resetErr != nil {
 					return fmt.Errorf("seed: reset %s: %w", target.entity, resetErr)
@@ -601,11 +617,96 @@ func (s *RepoStore) Upsert(ctx context.Context, section Section, record Record) 
 	return repo.Upsert(ctx, section.Entity, section.NaturalKey, record)
 }
 
+// resetAccountPreparer is optionally implemented by stores (such as RepoStore)
+// that need tenant account IDs discovered prior to resetting tenant-scoped
+// repositories.
+type resetAccountPreparer interface {
+	PrepareResetAccounts(ctx context.Context, manifestAccountIDs []string) error
+}
+
+type accountTracker interface {
+	AddKnownAccounts(accountIDs []string)
+}
+
+type accountIDsLister interface {
+	ListAccountIDs(ctx context.Context) ([]string, error)
+}
+
+func collectManifestAccountIDs(manifests []Manifest) []string {
+	seen := make(map[string]bool)
+	var ids []string
+	add := func(id string) {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" || seen[trimmed] {
+			return
+		}
+		seen[trimmed] = true
+		ids = append(ids, trimmed)
+	}
+	for _, m := range manifests {
+		for _, sec := range m.NormalizedSections() {
+			for _, rec := range sec.Records {
+				if acct, ok := rec["account_id"].(string); ok {
+					add(acct)
+				}
+				if sec.Entity == "accounts" {
+					if id, ok := rec["id"].(string); ok && strings.TrimSpace(id) != "" {
+						add(id)
+					} else {
+						add(DeterministicULID(sec.Entity, sec.NaturalKey, rec))
+					}
+				}
+			}
+		}
+	}
+	return ids
+}
+
+// PrepareResetAccounts populates known tenant account IDs across every
+// tenant-scoped repository adapter in RepoStore from both manifestAccountIDs
+// and any existing rows in the registered "accounts" repository.
+func (s *RepoStore) PrepareResetAccounts(ctx context.Context, manifestAccountIDs []string) error {
+	combined := append([]string(nil), manifestAccountIDs...)
+	if accountsRepo, ok := s.repos["accounts"]; ok {
+		if lister, ok := accountsRepo.(accountIDsLister); ok {
+			existingIDs, err := lister.ListAccountIDs(ctx)
+			if err != nil {
+				return err
+			}
+			combined = append(combined, existingIDs...)
+		}
+	}
+	if len(combined) == 0 {
+		return nil
+	}
+	for _, repo := range s.repos {
+		if tracker, ok := repo.(accountTracker); ok {
+			tracker.AddKnownAccounts(combined)
+		}
+	}
+	return nil
+}
+
 // Reset delegates clearing all rows of entity to the registered EntityRepository.
-func (s *RepoStore) Reset(ctx context.Context, entity string, _ bool) (int, error) {
+// When resetting a tenant-scoped entity directly on a fresh RepoStore, it also
+// discovers existing account IDs from the registered "accounts" repository if present.
+func (s *RepoStore) Reset(ctx context.Context, entity string, tenantScoped bool) (int, error) {
 	repo, ok := s.repos[entity]
 	if !ok {
 		return 0, fmt.Errorf("%w: %s", ErrUnknownEntity, entity)
+	}
+	if tenantScoped {
+		if tracker, ok := repo.(accountTracker); ok {
+			if accountsRepo, ok := s.repos["accounts"]; ok {
+				if lister, ok := accountsRepo.(accountIDsLister); ok {
+					existingIDs, err := lister.ListAccountIDs(ctx)
+					if err != nil {
+						return 0, err
+					}
+					tracker.AddKnownAccounts(existingIDs)
+				}
+			}
+		}
 	}
 	return repo.Reset(ctx)
 }
@@ -692,13 +793,43 @@ func (a *recordRepoAdapter) Upsert(ctx context.Context, entity string, naturalKe
 	}
 
 	toInsert := cloneRecord(rec)
-	if a.idOf(toInsert) == "" {
+	if strings.TrimSpace(a.idOf(toInsert)) == "" {
 		toInsert["id"] = DeterministicULID(entity, naturalKey, rec)
 	}
 	if err := a.repo.Put(opCtx, toInsert); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+func (a *recordRepoAdapter) AddKnownAccounts(accountIDs []string) {
+	if !a.tenantScoped || len(accountIDs) == 0 {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, id := range accountIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			a.knownAccounts[trimmed] = true
+		}
+	}
+}
+
+func (a *recordRepoAdapter) ListAccountIDs(ctx context.Context) ([]string, error) {
+	if a.tenantScoped {
+		return nil, nil
+	}
+	items, err := listAllRepoItems(ctx, a.repo)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(items))
+	for _, item := range items {
+		if id := strings.TrimSpace(a.idOf(item)); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
 }
 
 func (a *recordRepoAdapter) Reset(ctx context.Context) (int, error) {
@@ -749,7 +880,7 @@ func NewTypedRepoAdapter[T any](repo ports.Repo[T], cfg TypedRepoConfig[T]) Enti
 	return &typedRepoAdapter[T]{repo: repo, cfg: cfg, knownAccounts: accounts}
 }
 
-func (a *typedRepoAdapter[T]) Upsert(ctx context.Context, _ string, naturalKey []string, rec Record) (bool, error) {
+func (a *typedRepoAdapter[T]) Upsert(ctx context.Context, entity string, naturalKey []string, rec Record) (bool, error) {
 	opCtx := ctx
 	if a.cfg.TenantScoped {
 		acct, _ := rec["account_id"].(string)
@@ -789,7 +920,13 @@ func (a *typedRepoAdapter[T]) Upsert(ctx context.Context, _ string, naturalKey [
 		}
 	}
 
-	item, err := a.cfg.FromRecord(cloneRecord(rec))
+	toInsert := cloneRecord(rec)
+	if idVal, exists := toInsert["id"]; !exists || idVal == nil {
+		toInsert["id"] = DeterministicULID(entity, naturalKey, rec)
+	} else if idStr, ok := idVal.(string); ok && strings.TrimSpace(idStr) == "" {
+		toInsert["id"] = DeterministicULID(entity, naturalKey, rec)
+	}
+	item, err := a.cfg.FromRecord(toInsert)
 	if err != nil {
 		return false, err
 	}
@@ -797,6 +934,36 @@ func (a *typedRepoAdapter[T]) Upsert(ctx context.Context, _ string, naturalKey [
 		return false, err
 	}
 	return true, nil
+}
+
+func (a *typedRepoAdapter[T]) AddKnownAccounts(accountIDs []string) {
+	if !a.cfg.TenantScoped || len(accountIDs) == 0 {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, id := range accountIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			a.knownAccounts[trimmed] = true
+		}
+	}
+}
+
+func (a *typedRepoAdapter[T]) ListAccountIDs(ctx context.Context) ([]string, error) {
+	if a.cfg.TenantScoped {
+		return nil, nil
+	}
+	items, err := listAllRepoItems(ctx, a.repo)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(items))
+	for _, item := range items {
+		if id := strings.TrimSpace(a.cfg.GetID(item)); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
 }
 
 func (a *typedRepoAdapter[T]) Reset(ctx context.Context) (int, error) {

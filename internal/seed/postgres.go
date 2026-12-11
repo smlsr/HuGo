@@ -136,24 +136,95 @@ func (s *PostgresStore) querier(ctx context.Context) sqlExecQuerier {
 	return s.db
 }
 
-// Reset deletes all rows from entity inside the active transaction.
+// Reset deletes all rows from entity and any transitive FK-referencing child
+// tables in leaf-first topological order inside the active transaction, never
+// touching schema_migrations or goose_db_version.
 func (s *PostgresStore) Reset(ctx context.Context, entity string, _ bool) (int, error) {
-	if !validSQLIdentRe.MatchString(entity) {
+	if !validSQLIdentRe.MatchString(entity) || entity == "schema_migrations" || entity == "goose_db_version" {
 		return 0, fmt.Errorf("%w: invalid table name %q", ErrInvalidManifest, entity)
 	}
 	if _, err := s.loadTableColumns(ctx, entity); err != nil {
 		return 0, err
 	}
-	q := fmt.Sprintf("DELETE FROM %s", quoteIdent(entity))
-	res, err := s.querier(ctx).ExecContext(ctx, q)
+	tables, err := s.dependentTablesLeafFirst(ctx, entity)
 	if err != nil {
-		return 0, fmt.Errorf("delete from %s: %w", entity, classifyConnError(err))
+		return 0, err
 	}
-	n, err := res.RowsAffected()
+	totalDeleted := 0
+	for _, tbl := range tables {
+		q := fmt.Sprintf("DELETE FROM %s", quoteIdent(tbl))
+		res, err := s.querier(ctx).ExecContext(ctx, q)
+		if err != nil {
+			return totalDeleted, fmt.Errorf("delete from %s: %w", tbl, classifyConnError(err))
+		}
+		if n, err := res.RowsAffected(); err == nil {
+			totalDeleted += int(n)
+		}
+	}
+	return totalDeleted, nil
+}
+
+// dependentTablesLeafFirst queries pg_constraint for foreign keys in the
+// current schema and returns all transitive FK-referencing child tables of
+// target followed by target itself in leaf-first topological order. Self-edges
+// are ignored so self-referencing tables delete cleanly in a single statement,
+// and schema_migrations is never included.
+func (s *PostgresStore) dependentTablesLeafFirst(ctx context.Context, target string) ([]string, error) {
+	const q = `
+SELECT DISTINCT child.relname, parent.relname
+FROM pg_catalog.pg_constraint con
+JOIN pg_catalog.pg_class child ON child.oid = con.conrelid
+JOIN pg_catalog.pg_namespace cn ON cn.oid = child.relnamespace
+JOIN pg_catalog.pg_class parent ON parent.oid = con.confrelid
+JOIN pg_catalog.pg_namespace pn ON pn.oid = parent.relnamespace
+WHERE con.contype = 'f'
+  AND (current_schema() IS NULL OR cn.nspname = current_schema())
+  AND (current_schema() IS NULL OR pn.nspname = current_schema())
+  AND child.relname NOT IN ('schema_migrations', 'goose_db_version')
+  AND parent.relname NOT IN ('schema_migrations', 'goose_db_version')
+ORDER BY child.relname, parent.relname`
+
+	rows, err := s.querier(ctx).QueryContext(ctx, q)
 	if err != nil {
-		return 0, nil
+		return nil, fmt.Errorf("inspect foreign keys for %s: %w", target, classifyConnError(err))
 	}
-	return int(n), nil
+	defer rows.Close()
+
+	childrenOf := make(map[string][]string)
+	for rows.Next() {
+		var child, parent string
+		if err := rows.Scan(&child, &parent); err != nil {
+			return nil, fmt.Errorf("scan foreign keys for %s: %w", target, classifyConnError(err))
+		}
+		if child == parent || !validSQLIdentRe.MatchString(child) || !validSQLIdentRe.MatchString(parent) {
+			continue
+		}
+		childrenOf[parent] = append(childrenOf[parent], child)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate foreign keys for %s: %w", target, classifyConnError(err))
+	}
+
+	const (
+		unvisited = 0
+		visiting  = 1
+		visited   = 2
+	)
+	state := make(map[string]int)
+	var order []string
+	var dfs func(table string)
+	dfs = func(table string) {
+		state[table] = visiting
+		for _, child := range childrenOf[table] {
+			if state[child] == unvisited {
+				dfs(child)
+			}
+		}
+		state[table] = visited
+		order = append(order, table)
+	}
+	dfs(target)
+	return order, nil
 }
 
 // Upsert inserts or updates record in section.Entity matched by
