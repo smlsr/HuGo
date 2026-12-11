@@ -156,6 +156,20 @@ func mountFake(mux *http.ServeMux, name string, h http.Handler) {
 	mux.Handle(prefix+"/", wrapped)
 }
 
+// mountFakeWellKnown registers RFC 8414 / RFC 9728 path-inserted well-known
+// discovery routes (`/.well-known/<kind>/fake/<name>`) on mux for a fake
+// mounted under `/fake/<name>`.
+func mountFakeWellKnown(mux *http.ServeMux, name string, h http.Handler) {
+	suffix := "/fake/" + strings.Trim(name, "/")
+	for _, wk := range []string{
+		"/.well-known/oauth-authorization-server",
+		"/.well-known/openid-configuration",
+		"/.well-known/oauth-protected-resource",
+	} {
+		mux.Handle(wk+suffix, h)
+	}
+}
+
 func resolveListenAddr(flagVal string, getenv func(string) string) string {
 	if v := strings.TrimSpace(flagVal); v != "" {
 		return v

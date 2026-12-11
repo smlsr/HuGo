@@ -4,3 +4,9 @@ handle /_shim/fakes/healthz {
 	rewrite * /healthz
 	reverse_proxy hugo-fakes:8080
 }
+
+# RFC 8414 / RFC 9728 path-inserted OAuth/OIDC discovery for /fake/* issuers (INF-FAKES-MCP).
+@fakes_well_known path /.well-known/oauth-authorization-server/fake/* /.well-known/openid-configuration/fake/* /.well-known/oauth-protected-resource/fake/*
+handle @fakes_well_known {
+	reverse_proxy hugo-fakes:8080
+}
