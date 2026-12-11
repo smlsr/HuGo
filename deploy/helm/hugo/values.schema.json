@@ -1,0 +1,556 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "title": "HUGO Helm Chart Values",
+  "description": "Strict schema for deploy/helm/hugo. Enforces @sha256: digest-only container images and explicit CPU/memory resource requests and limits across core and sibling (otel) workloads while permitting sibling chart blocks (edge, otel).",
+  "type": "object",
+  "required": [
+    "global",
+    "images",
+    "workloads",
+    "migrate"
+  ],
+  "additionalProperties": true,
+  "definitions": {
+    "digestImage": {
+      "type": "string",
+      "description": "Immutable container image reference pinned strictly by @sha256:<64 lowercase hex> digest (tags are forbidden).",
+      "pattern": "^[a-zA-Z0-9._-]+(:[0-9]+)?(/[a-zA-Z0-9._-]+)+@sha256:[0-9a-f]{64}$"
+    },
+    "imageRepository": {
+      "type": "string",
+      "description": "Container image repository path without tag or digest.",
+      "pattern": "^[a-zA-Z0-9._-]+(:[0-9]+)?(/[a-zA-Z0-9._-]+)+$"
+    },
+    "sha256Digest": {
+      "type": "string",
+      "description": "Immutable sha256:<64 lowercase hex> image digest.",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "k8sCpuQuantity": {
+      "type": "string",
+      "description": "Positive Kubernetes CPU quantity (e.g. 50m, 250m, 1000m, 0.5, 1, 2).",
+      "pattern": "^([1-9][0-9]*m|[1-9][0-9]*(\\.[0-9]+)?|0\\.[0-9]*[1-9][0-9]*)$"
+    },
+    "k8sMemoryQuantity": {
+      "type": "string",
+      "description": "Positive Kubernetes memory quantity (e.g. 64Mi, 256Mi, 1Gi).",
+      "pattern": "^[1-9][0-9]*(\\.[0-9]+)?(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$"
+    },
+    "resourceQuota": {
+      "type": "object",
+      "required": [
+        "cpu",
+        "memory"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "cpu": {
+          "$ref": "#/definitions/k8sCpuQuantity"
+        },
+        "memory": {
+          "$ref": "#/definitions/k8sMemoryQuantity"
+        }
+      }
+    },
+    "resourcesSpec": {
+      "type": "object",
+      "description": "Explicit Kubernetes container resource requests and limits.",
+      "required": [
+        "requests",
+        "limits"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "requests": {
+          "$ref": "#/definitions/resourceQuota"
+        },
+        "limits": {
+          "$ref": "#/definitions/resourceQuota"
+        }
+      }
+    },
+    "envVar": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "value": {
+          "type": "string"
+        },
+        "valueFrom": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "probePath": {
+      "type": "string",
+      "pattern": "^/\\S*$"
+    },
+    "cloudWorkloadSpec": {
+      "type": "object",
+      "required": [
+        "replicas",
+        "port",
+        "serviceAccountName",
+        "args",
+        "resources"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "replicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "image": {
+          "$ref": "#/definitions/digestImage"
+        },
+        "serviceAccountName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "livenessPath": {
+          "$ref": "#/definitions/probePath"
+        },
+        "readinessPath": {
+          "$ref": "#/definitions/probePath"
+        },
+        "terminationGracePeriodSeconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "resources": {
+          "$ref": "#/definitions/resourcesSpec"
+        },
+        "extraEnv": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/envVar"
+          }
+        }
+      }
+    },
+    "webWorkloadSpec": {
+      "type": "object",
+      "required": [
+        "replicas",
+        "port",
+        "resources"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "replicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "image": {
+          "$ref": "#/definitions/digestImage"
+        },
+        "serviceAccountName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "automountServiceAccountToken": {
+          "type": "boolean"
+        },
+        "livenessPath": {
+          "$ref": "#/definitions/probePath"
+        },
+        "readinessPath": {
+          "$ref": "#/definitions/probePath"
+        },
+        "terminationGracePeriodSeconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "resources": {
+          "$ref": "#/definitions/resourcesSpec"
+        },
+        "extraEnv": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/envVar"
+          }
+        }
+      }
+    },
+    "bifrostConfigStoreSpec": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "sqlite",
+            "postgres"
+          ]
+        },
+        "dbPasswordSecretName": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "type": "string",
+          "pattern": "^[0-9]{1,5}$"
+        },
+        "user": {
+          "type": "string"
+        },
+        "dbName": {
+          "type": "string"
+        },
+        "sslMode": {
+          "type": "string",
+          "enum": [
+            "disable",
+            "allow",
+            "prefer",
+            "require",
+            "verify-ca",
+            "verify-full"
+          ]
+        }
+      }
+    },
+    "bifrostWorkloadSpec": {
+      "type": "object",
+      "required": [
+        "replicas",
+        "port",
+        "upstreamPort",
+        "serviceAccountName",
+        "configStore",
+        "resources",
+        "shimResources",
+        "initResources"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "configStore": {
+            "properties": {
+              "type": { "const": "sqlite" }
+            },
+            "required": ["type"]
+          }
+        },
+        "required": ["configStore"]
+      },
+      "then": {
+        "properties": {
+          "replicas": { "maximum": 1 }
+        }
+      },
+      "properties": {
+        "replicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "upstreamPort": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "image": {
+          "$ref": "#/definitions/digestImage"
+        },
+        "shimImage": {
+          "$ref": "#/definitions/digestImage"
+        },
+        "serviceAccountName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "livenessPath": {
+          "$ref": "#/definitions/probePath"
+        },
+        "readinessPath": {
+          "$ref": "#/definitions/probePath"
+        },
+        "upstreamHealthPath": {
+          "$ref": "#/definitions/probePath"
+        },
+        "terminationGracePeriodSeconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "configJson": {
+          "type": "string"
+        },
+        "configStore": {
+          "$ref": "#/definitions/bifrostConfigStoreSpec"
+        },
+        "resources": {
+          "$ref": "#/definitions/resourcesSpec"
+        },
+        "shimResources": {
+          "$ref": "#/definitions/resourcesSpec"
+        },
+        "initResources": {
+          "$ref": "#/definitions/resourcesSpec"
+        },
+        "extraEnv": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/envVar"
+          }
+        }
+      }
+    }
+  },
+  "properties": {
+    "global": {
+      "type": "object",
+      "required": [
+        "env",
+        "namespace",
+        "systemNamespace",
+        "releaseVersion"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "env": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "namespace": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+        },
+        "systemNamespace": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+        },
+        "releaseVersion": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+\\.([0-9a-f]{9}|dev)$"
+        },
+        "gcpProjectId": {
+          "type": "string"
+        },
+        "region": {
+          "type": "string"
+        },
+        "baseUrl": {
+          "type": "string"
+        },
+        "apiBaseUrl": {
+          "type": "string"
+        },
+        "otlpEndpoint": {
+          "type": "string"
+        },
+        "healthPublicDetail": {
+          "type": "boolean"
+        },
+        "imagePullPolicy": {
+          "type": "string",
+          "enum": [
+            "Always",
+            "IfNotPresent",
+            "Never"
+          ]
+        }
+      }
+    },
+    "images": {
+      "type": "object",
+      "description": "Every container image MUST be pinned by @sha256:<64hex> digest.",
+      "required": [
+        "hugoCloud",
+        "web",
+        "healthshim",
+        "bifrost"
+      ],
+      "properties": {
+        "hugoCloud": {
+          "$ref": "#/definitions/digestImage"
+        },
+        "web": {
+          "$ref": "#/definitions/digestImage"
+        },
+        "healthshim": {
+          "$ref": "#/definitions/digestImage"
+        },
+        "bifrost": {
+          "$ref": "#/definitions/digestImage"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/definitions/digestImage"
+      }
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "sqlConnectionName": { "type": "string" },
+        "sqlPrivateIp": { "type": "string" },
+        "sqlDatabaseName": { "type": "string" },
+        "sqlDatabaseUser": { "type": "string" },
+        "redisHost": { "type": "string" },
+        "redisPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "blobsBucket": { "type": "string" },
+        "releasesBucket": { "type": "string" },
+        "pluginsBucket": { "type": "string" },
+        "kmsKeyDataId": { "type": "string" },
+        "kmsKeyTokensId": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "secrets": {
+      "type": "object",
+      "properties": {
+        "secretIds": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "secretNames": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "k8sSecretName": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "bifrost": {
+      "type": "object",
+      "properties": {
+        "url": { "type": "string" },
+        "vkHeader": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "workloads": {
+      "type": "object",
+      "required": [
+        "api",
+        "hub",
+        "scheduler",
+        "worker",
+        "web",
+        "bifrost"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "api": { "$ref": "#/definitions/cloudWorkloadSpec" },
+        "hub": { "$ref": "#/definitions/cloudWorkloadSpec" },
+        "scheduler": { "$ref": "#/definitions/cloudWorkloadSpec" },
+        "worker": { "$ref": "#/definitions/cloudWorkloadSpec" },
+        "web": { "$ref": "#/definitions/webWorkloadSpec" },
+        "bifrost": { "$ref": "#/definitions/bifrostWorkloadSpec" }
+      }
+    },
+    "migrate": {
+      "type": "object",
+      "required": [
+        "enabled",
+        "serviceAccountName",
+        "args",
+        "resources"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "image": { "$ref": "#/definitions/digestImage" },
+        "serviceAccountName": { "type": "string", "minLength": 1 },
+        "args": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "backoffLimit": { "type": "integer", "minimum": 0 },
+        "activeDeadlineSeconds": { "type": "integer", "minimum": 1 },
+        "hookWeight": { "type": "string" },
+        "hookDeletePolicy": { "type": "string", "minLength": 1 },
+        "resources": { "$ref": "#/definitions/resourcesSpec" },
+        "extraEnv": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/envVar" }
+        }
+      }
+    },
+    "edge": {
+      "type": "object",
+      "description": "Optional Gateway API / Cloud Armor edge values owned by INF-TF-EDGE.",
+      "additionalProperties": true
+    },
+    "otel": {
+      "type": "object",
+      "description": "OpenTelemetry collector values owned by INF-TF-OTEL. Image must carry a sha256 digest and explicit resources.",
+      "additionalProperties": true,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "replicas": { "type": "integer", "minimum": 0 },
+        "serviceAccountName": { "type": "string", "minLength": 1 },
+        "gcpProjectId": { "type": "string" },
+        "image": {
+          "type": "object",
+          "required": [
+            "repository",
+            "digest"
+          ],
+          "additionalProperties": true,
+          "properties": {
+            "repository": { "$ref": "#/definitions/imageRepository" },
+            "tag": { "type": "string" },
+            "digest": { "$ref": "#/definitions/sha256Digest" },
+            "pullPolicy": {
+              "type": "string",
+              "enum": [
+                "Always",
+                "IfNotPresent",
+                "Never"
+              ]
+            }
+          }
+        },
+        "resources": { "$ref": "#/definitions/resourcesSpec" }
+      }
+    },
+    "env": {
+      "type": "string",
+      "description": "Top-level env alias consumed by sibling templates."
+    },
+    "releaseVersion": {
+      "type": "string",
+      "description": "Top-level releaseVersion alias consumed by sibling templates."
+    },
+    "namespaces": {
+      "type": "object",
+      "description": "Top-level namespaces alias consumed by sibling templates."
+    }
+  }
+}

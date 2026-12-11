@@ -1,4 +1,10 @@
-# HUGO Helm chart values (append-only per service section).
+# HUGO platform Helm chart defaults (append-only per service section).
+# Every container image MUST be referenced strictly by @sha256:<64hex> digest
+# (enforced by values.schema.json and fail-fast template guards).
+# Sibling chart sections (edge: from INF-TF-EDGE, otel: from INF-TF-OTEL)
+# compose cleanly at top level.
+
+# Top-level aliases consumed by sibling INF-TF-OTEL templates.
 env: dev
 releaseVersion: "0.1.0.0.dev"
 
@@ -10,7 +16,210 @@ global:
   env: dev
   namespace: hugo
   systemNamespace: hugo-system
+  releaseVersion: "0.1.0.0.dev"
+  gcpProjectId: ""
+  region: us-central1
+  baseUrl: "https://app.dev.hugo.example.com"
+  apiBaseUrl: "https://api.dev.hugo.example.com"
+  # Go services use OTLP gRPC exclusively (internal/telemetry/setup.go -> :4317).
+  otlpEndpoint: "http://hugo-otel-collector.hugo-system.svc.cluster.local:4317"
+  healthPublicDetail: true
+  imagePullPolicy: IfNotPresent
 
+# Digest-pinned release images. Clean-checkout defaults use valid @sha256:
+# digests so `helm lint` and `helm template | kubeconform -strict -ignore-missing-schemas -`
+# succeed; scripts/cloud/values.sh replaces them from dist/release.json at deploy time.
+images:
+  hugoCloud: "us-central1-docker.pkg.dev/example-project/hugo/hugo-cloud@sha256:0000000000000000000000000000000000000000000000000000000000000001"
+  web: "us-central1-docker.pkg.dev/example-project/hugo/web@sha256:0000000000000000000000000000000000000000000000000000000000000002"
+  healthshim: "us-central1-docker.pkg.dev/example-project/hugo/hugo-healthshim@sha256:0000000000000000000000000000000000000000000000000000000000000003"
+  bifrost: "maximhq/bifrost@sha256:39bd5dd8eb9c827e23521d8814b7b620e68b6a85e5ba6c6f49f59180893870f5"
+
+# Non-secret infrastructure coordinates populated from Terraform outputs.
+data:
+  sqlConnectionName: ""
+  sqlPrivateIp: ""
+  sqlDatabaseName: hugo
+  sqlDatabaseUser: hugo
+  redisHost: ""
+  redisPort: 6379
+  blobsBucket: ""
+  releasesBucket: ""
+  pluginsBucket: ""
+  kmsKeyDataId: ""
+  kmsKeyTokensId: ""
+
+# Secret Manager resource identifiers only (never secret values).
+secrets:
+  secretIds: {}
+  secretNames: {}
+  k8sSecretName: ""
+
+bifrost:
+  url: "http://hugo-bifrost:8080"
+  vkHeader: "x-bf-vk"
+
+workloads:
+  api:
+    replicas: 2
+    port: 8080
+    serviceAccountName: hugo-cloud-api
+    args:
+      - serve
+      - --role
+      - api
+    livenessPath: /healthz
+    readinessPath: /readyz
+    terminationGracePeriodSeconds: 30
+    resources:
+      requests:
+        cpu: 250m
+        memory: 256Mi
+      limits:
+        cpu: 1000m
+        memory: 1Gi
+    extraEnv: []
+
+  hub:
+    replicas: 2
+    port: 8080
+    serviceAccountName: hugo-cloud-hub
+    args:
+      - serve
+      - --role
+      - hub
+    livenessPath: /healthz
+    readinessPath: /healthz
+    terminationGracePeriodSeconds: 60
+    resources:
+      requests:
+        cpu: 250m
+        memory: 256Mi
+      limits:
+        cpu: 1000m
+        memory: 1Gi
+    extraEnv: []
+
+  scheduler:
+    replicas: 1
+    port: 8080
+    serviceAccountName: hugo-cloud-scheduler
+    args:
+      - serve
+      - --role
+      - scheduler
+    livenessPath: /healthz
+    readinessPath: /healthz
+    terminationGracePeriodSeconds: 30
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+    extraEnv: []
+
+  worker:
+    replicas: 2
+    port: 8080
+    serviceAccountName: hugo-cloud-worker
+    args:
+      - serve
+      - --role
+      - worker
+    livenessPath: /healthz
+    readinessPath: /healthz
+    terminationGracePeriodSeconds: 60
+    resources:
+      requests:
+        cpu: 250m
+        memory: 256Mi
+      limits:
+        cpu: 1000m
+        memory: 1Gi
+    extraEnv: []
+
+  web:
+    replicas: 2
+    port: 8080
+    automountServiceAccountToken: false
+    livenessPath: /healthz
+    readinessPath: /healthz
+    terminationGracePeriodSeconds: 30
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi
+    extraEnv: []
+
+  bifrost:
+    # Single replica by default when configStore.type is "sqlite" (pod-local
+    # emptyDir SQLite cannot be shared across replicas; set configStore.type
+    # to "postgres" with a shared Cloud SQL store to scale replicas > 1).
+    replicas: 1
+    port: 8080
+    upstreamPort: 8081
+    serviceAccountName: hugo-bifrost
+    livenessPath: /healthz
+    readinessPath: /healthz
+    upstreamHealthPath: /health
+    terminationGracePeriodSeconds: 30
+    configJson: ""
+    configStore:
+      type: sqlite
+      dbPasswordSecretName: ""
+      host: ""
+      port: "5432"
+      user: ""
+      dbName: ""
+      sslMode: require
+    resources:
+      requests:
+        cpu: 250m
+        memory: 512Mi
+      limits:
+        cpu: 1000m
+        memory: 1Gi
+    shimResources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 200m
+        memory: 128Mi
+    initResources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 200m
+        memory: 128Mi
+    extraEnv: []
+
+migrate:
+  enabled: true
+  serviceAccountName: hugo-cloud-api
+  args:
+    - migrate
+    - up
+  backoffLimit: 3
+  activeDeadlineSeconds: 600
+  hookWeight: "-5"
+  hookDeletePolicy: "before-hook-creation,hook-succeeded"
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+  extraEnv: []
+
+# Sibling section owned by INF-TF-OTEL (templates/otel.yaml).
 otel:
   enabled: true
   replicas: 2
@@ -19,9 +228,9 @@ otel:
   gcpProjectId: ""
   image:
     repository: us-central1-docker.pkg.dev/hugo-dev/hugo/hugo-otel-collector
-    tag: "0.1.0.0.dev"
-    # When set (standard release promotion from release.json), overrides tag with @<digest>.
-    digest: ""
+    tag: ""
+    # Digest-pinned by default; scripts/cloud/values.sh replaces from release.json at deploy time.
+    digest: "sha256:0000000000000000000000000000000000000000000000000000000000000004"
     pullPolicy: IfNotPresent
   ports:
     otlpGrpc: 4317
@@ -35,6 +244,7 @@ otel:
       cpu: "1"
       memory: 1Gi
 
+# Sibling section owned by INF-TF-EDGE (templates/routes.yaml).
 edge:
   enabled: true
   gatewayName: hugo-edge

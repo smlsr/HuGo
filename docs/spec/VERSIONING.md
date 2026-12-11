@@ -319,7 +319,7 @@ Test IDs: `system-health-page`, `system-health-header`, `system-health-refresh`,
 | ID | Requirement |
 |----|-------------|
 | TIER-010 | Images are built once per commit on `main`; every later environment (dev → qa → staging → uat → prod) deploys the same digests from `release.json`. The version on `/health` is identical across environments for the same build. |
-| TIER-011 | Each promotion gate is machine-checked: the previous environment's test suite passed for that exact version, fleet parity `allVersionMatch=true`, no open blocker tickets for that version, migrations expand-only. A `release.json` whose version does not match `^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.[0-9a-f]{9}$` is rejected. |
+| TIER-011 | Each promotion gate is machine-checked: the previous environment's test suite passed for that exact version, fleet parity `allVersionMatch=true`, no open blocker tickets for that version, migrations expand-only. A `release.json` whose version does not match `^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.[0-9a-f]{9}$` is rejected (enforced by `scripts/release/index.sh` and `scripts/cloud/values.sh`). `deploy/helm/hugo/values.schema.json` and fail-fast template guards reject any non-`@sha256:<64hex>` container image reference or missing workload resource requests/limits (`D-029`). |
 | TIER-012 | Prod rollout uses traffic splitting (candidate tag → smoke → 10% → 50% → 100% with bake windows) and rolls back automatically on error-rate, latency, or fleet parity failure. |
 
 A `tier-parity` step waits until `/api/v1/healthz?all=true` reports the release version on every service before running post-deploy tests.

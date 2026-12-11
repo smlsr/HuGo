@@ -3,4 +3,5 @@ name: hugo
 description: HUGO cloud runtime Helm chart (GKE Autopilot)
 type: application
 version: 0.1.0
+# Overridden at deploy time from release.json (scripts/cloud/values.sh / INF-DEPLOY).
 appVersion: "0.1.0"

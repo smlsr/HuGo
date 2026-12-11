@@ -1,0 +1,667 @@
+{{- $ns := include "hugo.namespace" . -}}
+{{- $env := include "hugo.env" . -}}
+{{- $ver := include "hugo.releaseVersion" . -}}
+{{- $pullPolicy := include "hugo.imagePullPolicy" . -}}
+{{- $configData := include "hugo.configMapData" . -}}
+{{- $configChecksum := sha256sum $configData -}}
+{{- $k8sSecretName := "" -}}
+{{- if and .Values.secrets .Values.secrets.k8sSecretName -}}
+{{- $k8sSecretName = .Values.secrets.k8sSecretName -}}
+{{- end -}}
+
+{{- /* Defense-in-depth validation alongside values.schema.json */ -}}
+{{- $cloudRoles := list
+  (dict "key" "api"       "name" "hugo-cloud-api"       "component" "api")
+  (dict "key" "hub"       "name" "hugo-cloud-hub"       "component" "hub")
+  (dict "key" "scheduler" "name" "hugo-cloud-scheduler" "component" "scheduler")
+  (dict "key" "worker"    "name" "hugo-cloud-worker"    "component" "worker")
+-}}
+{{- range $role := $cloudRoles -}}
+  {{- $spec := index $.Values.workloads $role.key -}}
+  {{- $img := $spec.image | default $.Values.images.hugoCloud -}}
+  {{- include "hugo.assertDigest" (dict "name" $role.name "image" $img) -}}
+  {{- include "hugo.assertResources" (dict "name" $role.name "resources" $spec.resources) -}}
+{{- end -}}
+{{- include "hugo.assertDigest" (dict "name" "hugo-web" "image" (.Values.workloads.web.image | default .Values.images.web)) -}}
+{{- include "hugo.assertResources" (dict "name" "hugo-web" "resources" .Values.workloads.web.resources) -}}
+{{- $bf := .Values.workloads.bifrost -}}
+{{- $bfImg := $bf.image | default .Values.images.bifrost -}}
+{{- $shimImg := $bf.shimImage | default .Values.images.healthshim -}}
+{{- include "hugo.assertDigest" (dict "name" "hugo-bifrost" "image" $bfImg) -}}
+{{- include "hugo.assertResources" (dict "name" "hugo-bifrost" "resources" $bf.resources) -}}
+{{- include "hugo.assertDigest" (dict "name" "hugo-bifrost/hugo-healthshim" "image" $shimImg) -}}
+{{- include "hugo.assertResources" (dict "name" "hugo-bifrost/hugo-healthshim" "resources" $bf.shimResources) -}}
+{{- include "hugo.assertResources" (dict "name" "hugo-bifrost/fetch-bifrost-secrets" "resources" $bf.initResources) -}}
+{{- if .Values.migrate.enabled -}}
+  {{- include "hugo.assertDigest" (dict "name" "hugo-cloud-migrate" "image" (.Values.migrate.image | default .Values.images.hugoCloud)) -}}
+  {{- include "hugo.assertResources" (dict "name" "hugo-cloud-migrate" "resources" .Values.migrate.resources) -}}
+{{- end -}}
+
+{{- /* Bifrost state-store & Secret Manager invariants */ -}}
+{{- $bfStore := $bf.configStore | default dict -}}
+{{- $bfStoreType := $bfStore.type | default "sqlite" -}}
+{{- $bfAdminSecret := include "hugo.resolveSecretResourceName" (dict "root" . "key" "BIFROST_ADMIN_KEY") -}}
+{{- $bfDbSecret := include "hugo.resolveSecretResourceName" (dict "root" . "key" "BIFROST_DB_PASSWORD" "explicit" ($bfStore.dbPasswordSecretName | default "")) -}}
+{{- if and (eq $bfStoreType "sqlite") (gt (int $bf.replicas) 1) -}}
+  {{- fail (printf "workloads.bifrost.replicas=%d is forbidden when workloads.bifrost.configStore.type=\"sqlite\" (pod-local emptyDir SQLite splits virtual keys across replicas); set replicas=1 or enable workloads.bifrost.configStore.type=\"postgres\"" (int $bf.replicas)) -}}
+{{- end -}}
+{{- if eq $bfStoreType "postgres" -}}
+  {{- $pgHost := $bfStore.host | default ((.Values.data | default dict).sqlPrivateIp | default "") -}}
+  {{- if not $pgHost -}}
+    {{- fail "workloads.bifrost.configStore.type=\"postgres\" requires data.sqlPrivateIp or workloads.bifrost.configStore.host" -}}
+  {{- end -}}
+  {{- if and (not $k8sSecretName) (not $bfDbSecret) -}}
+    {{- fail "workloads.bifrost.configStore.type=\"postgres\" requires secrets.k8sSecretName, workloads.bifrost.configStore.dbPasswordSecretName, or secrets.secretNames.BIFROST_DB_PASSWORD" -}}
+  {{- end -}}
+{{- end -}}
+{{- $bifrostNeedInit := and (not $k8sSecretName) (or (ne $bfAdminSecret "") (and (eq $bfStoreType "postgres") (ne $bfDbSecret ""))) -}}
+{{- $bifrostConfig := include "hugo.bifrostConfig" . -}}
+{{- $bifrostChecksum := sha256sum $bifrostConfig -}}
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hugo-config
+  namespace: {{ $ns }}
+  labels:
+    {{- include "hugo.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: config
+data:
+  {{- $configData | nindent 2 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hugo-bifrost-config
+  namespace: {{ $ns }}
+  labels:
+    {{- include "hugo.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: bifrost
+data:
+  config.json: |
+    {{- $bifrostConfig | trim | nindent 4 }}
+{{- range $role := $cloudRoles }}
+{{- $spec := index $.Values.workloads $role.key }}
+{{- $img := $spec.image | default $.Values.images.hugoCloud }}
+{{- $port := $spec.port | default 8080 }}
+{{- $liveness := $spec.livenessPath | default "/healthz" }}
+{{- $readiness := $spec.readinessPath | default "/healthz" }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $role.name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "hugo.commonLabels" $ | nindent 4 }}
+    {{- include "hugo.selectorLabels" (dict "root" $ "name" $role.name "component" $role.component) | nindent 4 }}
+spec:
+  replicas: {{ $spec.replicas }}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      {{- include "hugo.selectorLabels" (dict "root" $ "name" $role.name "component" $role.component) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "hugo.commonLabels" $ | nindent 8 }}
+        {{- include "hugo.selectorLabels" (dict "root" $ "name" $role.name "component" $role.component) | nindent 8 }}
+      annotations:
+        checksum/config: {{ $configChecksum | quote }}
+    spec:
+      serviceAccountName: {{ $spec.serviceAccountName | quote }}
+      automountServiceAccountToken: true
+      terminationGracePeriodSeconds: {{ $spec.terminationGracePeriodSeconds | default 30 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: {{ $role.name }}
+          image: {{ $img | quote }}
+          imagePullPolicy: {{ $pullPolicy }}
+          args:
+            {{- toYaml $spec.args | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ $port }}
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: hugo-config
+            {{- if $k8sSecretName }}
+            - secretRef:
+                name: {{ $k8sSecretName | quote }}
+            {{- end }}
+          env:
+            - name: HUGO_SERVICE_NAME
+              value: {{ $role.name | quote }}
+            - name: HUGO_ROLE
+              value: {{ $role.key | quote }}
+            - name: PORT
+              value: {{ printf "%v" $port | quote }}
+            - name: OTEL_SERVICE_NAME
+              value: {{ $role.name | quote }}
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: {{ printf "service.name=%s,service.version=%s,deployment.environment=%s" $role.name $ver $env | quote }}
+            {{- with $spec.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: {{ $liveness | quote }}
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: {{ $readiness | quote }}
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            {{- toYaml $spec.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $role.name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "hugo.commonLabels" $ | nindent 4 }}
+    {{- include "hugo.selectorLabels" (dict "root" $ "name" $role.name "component" $role.component) | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "hugo.selectorLabels" (dict "root" $ "name" $role.name "component" $role.component) | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ $port }}
+      targetPort: http
+      protocol: TCP
+{{- end }}
+---
+{{- $web := .Values.workloads.web }}
+{{- $webImg := $web.image | default .Values.images.web }}
+{{- $webPort := $web.port | default 8080 }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hugo-web
+  namespace: {{ $ns }}
+  labels:
+    {{- include "hugo.commonLabels" . | nindent 4 }}
+    {{- include "hugo.selectorLabels" (dict "root" . "name" "hugo-web" "component" "web") | nindent 4 }}
+spec:
+  replicas: {{ $web.replicas }}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      {{- include "hugo.selectorLabels" (dict "root" . "name" "hugo-web" "component" "web") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "hugo.commonLabels" . | nindent 8 }}
+        {{- include "hugo.selectorLabels" (dict "root" . "name" "hugo-web" "component" "web") | nindent 8 }}
+    spec:
+      {{- if $web.serviceAccountName }}
+      serviceAccountName: {{ $web.serviceAccountName | quote }}
+      {{- end }}
+      automountServiceAccountToken: {{ if hasKey $web "automountServiceAccountToken" }}{{ $web.automountServiceAccountToken }}{{ else }}false{{ end }}
+      terminationGracePeriodSeconds: {{ $web.terminationGracePeriodSeconds | default 30 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: hugo-web
+          image: {{ $webImg | quote }}
+          imagePullPolicy: {{ $pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ $webPort }}
+              protocol: TCP
+          {{- with $web.extraEnv }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          livenessProbe:
+            httpGet:
+              path: {{ $web.livenessPath | default "/healthz" | quote }}
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: {{ $web.readinessPath | default "/healthz" | quote }}
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 101
+            runAsGroup: 101
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            {{- toYaml $web.resources | nindent 12 }}
+          volumeMounts:
+            - name: nginx-conf
+              mountPath: /etc/nginx/conf.d
+            - name: nginx-cache
+              mountPath: /var/cache/nginx
+            - name: nginx-run
+              mountPath: /var/run
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: nginx-conf
+          emptyDir: {}
+        - name: nginx-cache
+          emptyDir: {}
+        - name: nginx-run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hugo-web
+  namespace: {{ $ns }}
+  labels:
+    {{- include "hugo.commonLabels" . | nindent 4 }}
+    {{- include "hugo.selectorLabels" (dict "root" . "name" "hugo-web" "component" "web") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "hugo.selectorLabels" (dict "root" . "name" "hugo-web" "component" "web") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ $webPort }}
+      targetPort: http
+      protocol: TCP
+---
+{{- $bfPort := $bf.port | default 8080 }}
+{{- $bfUpPort := $bf.upstreamPort | default 8081 }}
+{{- $bfUpHealth := $bf.upstreamHealthPath | default "/health" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hugo-bifrost
+  namespace: {{ $ns }}
+  labels:
+    {{- include "hugo.commonLabels" . | nindent 4 }}
+    {{- include "hugo.selectorLabels" (dict "root" . "name" "hugo-bifrost" "component" "bifrost") | nindent 4 }}
+spec:
+  replicas: {{ $bf.replicas }}
+  {{- if eq $bfStoreType "sqlite" }}
+  strategy:
+    type: Recreate
+  {{- end }}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      {{- include "hugo.selectorLabels" (dict "root" . "name" "hugo-bifrost" "component" "bifrost") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "hugo.commonLabels" . | nindent 8 }}
+        {{- include "hugo.selectorLabels" (dict "root" . "name" "hugo-bifrost" "component" "bifrost") | nindent 8 }}
+      annotations:
+        checksum/config: {{ $configChecksum | quote }}
+        checksum/bifrost-config: {{ $bifrostChecksum | quote }}
+    spec:
+      serviceAccountName: {{ $bf.serviceAccountName | quote }}
+      automountServiceAccountToken: true
+      terminationGracePeriodSeconds: {{ $bf.terminationGracePeriodSeconds | default 30 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      {{- if $bifrostNeedInit }}
+      initContainers:
+        - name: fetch-bifrost-secrets
+          image: {{ $bfImg | quote }}
+          imagePullPolicy: {{ $pullPolicy }}
+          command:
+            - /bin/sh
+            - -eu
+            - -c
+          args:
+            - |
+              umask 077
+              out="/run/hugo-secrets/bifrost.env"
+              : > "$out"
+
+              tok_json="$(wget -q -O - --header='Metadata-Flavor: Google' \
+                'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token')"
+              token="$(printf '%s' "$tok_json" | tr -d '\r\n' | sed -n 's/.*"access_token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+              [ -n "$token" ] || { echo "error: failed to obtain Workload Identity access token" >&2; exit 1; }
+
+              fetch_sm_secret() {
+                sec_name="$1"
+                resp="$(wget -q -O - --header="Authorization: Bearer ${token}" \
+                  "https://secretmanager.googleapis.com/v1/${sec_name}/versions/latest:access")"
+                b64="$(printf '%s' "$resp" | tr -d '\r\n' | sed -n 's/.*"data"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+                [ -n "$b64" ] || { echo "error: failed to decode Secret Manager payload for ${sec_name}" >&2; exit 1; }
+                printf '%s' "$b64" | base64 -d
+              }
+
+              emit_env() {
+                var="$1"
+                val="$2"
+                escaped="$(printf '%s' "$val" | sed "s/'/'\\\\''/g")"
+                printf "export %s='%s'\n" "$var" "$escaped" >> "$out"
+              }
+
+              if [ -n "${BIFROST_ADMIN_KEY_SECRET:-}" ]; then
+                admin_key="$(fetch_sm_secret "$BIFROST_ADMIN_KEY_SECRET")"
+                [ -n "$admin_key" ] || { echo "error: BIFROST_ADMIN_KEY secret payload is empty" >&2; exit 1; }
+                emit_env "BIFROST_ADMIN_KEY" "$admin_key"
+              fi
+
+              if [ -n "${BIFROST_DB_PASSWORD_SECRET:-}" ]; then
+                db_pass="$(fetch_sm_secret "$BIFROST_DB_PASSWORD_SECRET")"
+                [ -n "$db_pass" ] || { echo "error: BIFROST_DB_PASSWORD secret payload is empty" >&2; exit 1; }
+                emit_env "BIFROST_DB_PASSWORD" "$db_pass"
+              fi
+          env:
+            - name: BIFROST_ADMIN_KEY_SECRET
+              value: {{ $bfAdminSecret | quote }}
+            {{- if eq $bfStoreType "postgres" }}
+            - name: BIFROST_DB_PASSWORD_SECRET
+              value: {{ $bfDbSecret | quote }}
+            {{- end }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            {{- toYaml $bf.initResources | nindent 12 }}
+          volumeMounts:
+            - name: bifrost-secrets
+              mountPath: /run/hugo-secrets
+      {{- end }}
+      containers:
+        - name: hugo-healthshim
+          image: {{ $shimImg | quote }}
+          imagePullPolicy: {{ $pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ $bfPort }}
+              protocol: TCP
+          env:
+            - name: LISTEN_ADDR
+              value: {{ printf ":%v" $bfPort | quote }}
+            - name: SERVICE_NAME
+              value: "hugo-bifrost"
+            - name: UPSTREAM_URL
+              value: {{ printf "http://127.0.0.1:%v" $bfUpPort | quote }}
+            - name: UPSTREAM_HEALTH_URL
+              value: {{ printf "http://127.0.0.1:%v%s" $bfUpPort $bfUpHealth | quote }}
+          livenessProbe:
+            httpGet:
+              path: {{ $bf.livenessPath | default "/healthz" | quote }}
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: {{ $bf.readinessPath | default "/healthz" | quote }}
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            {{- toYaml $bf.shimResources | nindent 12 }}
+        - name: bifrost
+          image: {{ $bfImg | quote }}
+          imagePullPolicy: {{ $pullPolicy }}
+          command:
+            - /bin/sh
+            - -eu
+            - -c
+          args:
+            - |
+              if [ -r /run/hugo-secrets/bifrost.env ]; then
+                . /run/hugo-secrets/bifrost.env
+              fi
+              if [ -z "${BIFROST_ADMIN_KEY:-}" ]; then
+                echo "error: BIFROST_ADMIN_KEY is not set" >&2
+                exit 1
+              fi
+              cp /etc/hugo-bifrost/config.json /app/data/config.json
+              exec /app/docker-entrypoint.sh
+          envFrom:
+            - configMapRef:
+                name: hugo-config
+            {{- if $k8sSecretName }}
+            - secretRef:
+                name: {{ $k8sSecretName | quote }}
+            {{- end }}
+          env:
+            - name: APP_HOST
+              value: "127.0.0.1"
+            - name: APP_PORT
+              value: {{ printf "%v" $bfUpPort | quote }}
+            - name: APP_DIR
+              value: "/app/data"
+            - name: OTEL_SERVICE_NAME
+              value: "hugo-bifrost"
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: {{ printf "service.name=hugo-bifrost,service.version=%s,deployment.environment=%s" $ver $env | quote }}
+            {{- with $bf.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          livenessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - {{ printf "wget -q -O /dev/null http://127.0.0.1:%v%s" $bfUpPort $bfUpHealth | quote }}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 5
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - {{ printf "wget -q -O /dev/null http://127.0.0.1:%v%s" $bfUpPort $bfUpHealth | quote }}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 5
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            {{- toYaml $bf.resources | nindent 12 }}
+          volumeMounts:
+            - name: bifrost-config
+              mountPath: /etc/hugo-bifrost
+              readOnly: true
+            - name: bifrost-data
+              mountPath: /app/data
+            - name: tmp
+              mountPath: /tmp
+            {{- if $bifrostNeedInit }}
+            - name: bifrost-secrets
+              mountPath: /run/hugo-secrets
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: bifrost-config
+          configMap:
+            name: hugo-bifrost-config
+        - name: bifrost-data
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        {{- if $bifrostNeedInit }}
+        - name: bifrost-secrets
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hugo-bifrost
+  namespace: {{ $ns }}
+  labels:
+    {{- include "hugo.commonLabels" . | nindent 4 }}
+    {{- include "hugo.selectorLabels" (dict "root" . "name" "hugo-bifrost" "component" "bifrost") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "hugo.selectorLabels" (dict "root" . "name" "hugo-bifrost" "component" "bifrost") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ $bfPort }}
+      targetPort: http
+      protocol: TCP
+{{- if .Values.migrate.enabled }}
+{{- $mig := .Values.migrate }}
+{{- $migImg := $mig.image | default .Values.images.hugoCloud }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: hugo-cloud-migrate
+  namespace: {{ $ns }}
+  labels:
+    {{- include "hugo.commonLabels" . | nindent 4 }}
+    {{- include "hugo.selectorLabels" (dict "root" . "name" "hugo-cloud-migrate" "component" "migrate") | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": {{ $mig.hookWeight | default "-5" | quote }}
+    "helm.sh/hook-delete-policy": {{ $mig.hookDeletePolicy | default "before-hook-creation,hook-succeeded" | quote }}
+spec:
+  backoffLimit: {{ $mig.backoffLimit | default 3 }}
+  activeDeadlineSeconds: {{ $mig.activeDeadlineSeconds | default 600 }}
+  template:
+    metadata:
+      labels:
+        {{- include "hugo.commonLabels" . | nindent 8 }}
+        {{- include "hugo.selectorLabels" (dict "root" . "name" "hugo-cloud-migrate" "component" "migrate") | nindent 8 }}
+      annotations:
+        checksum/config: {{ $configChecksum | quote }}
+    spec:
+      serviceAccountName: {{ $mig.serviceAccountName | quote }}
+      automountServiceAccountToken: true
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: hugo-cloud-migrate
+          image: {{ $migImg | quote }}
+          imagePullPolicy: {{ $pullPolicy }}
+          command:
+            - /usr/local/bin/hugo-cloud
+          args:
+            {{- toYaml $mig.args | nindent 12 }}
+          {{- if $k8sSecretName }}
+          envFrom:
+            - secretRef:
+                name: {{ $k8sSecretName | quote }}
+          {{- end }}
+          env:
+            {{- include "hugo.configEnvList" . | trim | nindent 12 }}
+            - name: HUGO_SERVICE_NAME
+              value: "hugo-cloud-migrate"
+            - name: HUGO_ROLE
+              value: "migrate"
+            - name: OTEL_SERVICE_NAME
+              value: "hugo-cloud-migrate"
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: {{ printf "service.name=hugo-cloud-migrate,service.version=%s,deployment.environment=%s" $ver $env | quote }}
+            {{- with $mig.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            {{- toYaml $mig.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+{{- end }}
