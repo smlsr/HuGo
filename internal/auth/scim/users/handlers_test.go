@@ -44,20 +44,21 @@ import (
 	"github.com/hugo-ai/hugo/internal/store/migrate"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
+	apiharness "github.com/hugo-ai/hugo/tests/harness/api"
 )
 
 const (
 	testSigningKeyHex = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 
 	acmeAccountID   = "01J0000000000000000000AC01"
-	globexAccountID = "01J0000000000000000000GL01"
+	globexAccountID = "01J0000000000000000000GB01"
 
-	acmeOwnerID    = "01J00000000000000000000U01"
-	acmeAdminID    = "01J00000000000000000000U02"
-	acmeMemberID   = "01J00000000000000000000U03"
-	acmeViewerID   = "01J00000000000000000000U04"
-	acmeApproverID = "01J00000000000000000000U05"
-	globexOwnerID  = "01J00000000000000000000U06"
+	acmeOwnerID    = "01J00000000000000000000A01"
+	acmeAdminID    = "01J00000000000000000000A02"
+	acmeMemberID   = "01J00000000000000000000A03"
+	acmeViewerID   = "01J00000000000000000000A04"
+	acmeApproverID = "01J00000000000000000000A05"
+	globexOwnerID  = "01J00000000000000000000A06"
 )
 
 type lockedBuffer struct {
@@ -1715,6 +1716,605 @@ func TestAC7_DeactivatePatchDeleteFiltersIdempotencyAndConcurrency(t *testing.T)
 			if strings.Contains(src, bad) {
 				t.Errorf("handlers.go contains forbidden NFR-1 pattern %q", bad)
 			}
+		}
+	})
+}
+
+// ============================================================================
+// Round 1 Bugbot Regression Tests (Items 1 through 5)
+// ============================================================================
+
+// TestBugbotR1_1_MultiTenantPatchIsolation verifies Bugbot Finding 1:
+// A single-tenant SCIM PATCH on a user who holds memberships in another tenant
+// MUST NOT mutate global `users.email`, `users.display_name`, or `users.status`:
+//   - Mutating `userName`, `emails`, or `displayName` returns 409 `mutability`.
+//   - Setting `active: false` deactivates strictly within the caller's tenant
+//     (revoking only caller-tenant sessions and removing caller-tenant membership,
+//     grants, push tokens, and Casbin `g` rows) while leaving the global `users`
+//     row active and preserving sibling-tenant membership, sessions, and grants.
+func TestBugbotR1_1_MultiTenantPatchIsolation(t *testing.T) {
+	fx := setupFixture(t)
+	ctx := context.Background()
+	acmeKey := mintSCIMAPIKey(t, fx, "owner@acme.test", "acme", []string{"scim:admin"})
+	globexKey := mintSCIMAPIKey(t, fx, "owner@globex.test", "globex", []string{"scim:admin"})
+
+	createRec := doRequest(t, fx.router, http.MethodPost, "/scim/v2/Users", acmeKey, kit.ContentTypeSCIMJSON, map[string]any{
+		"schemas":     []string{scim.SchemaUser},
+		"userName":    "shared@dual.test",
+		"displayName": "Shared Dual",
+		"active":      true,
+	}, nil)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create shared user status = %d, want 201; body=%s", createRec.Code, createRec.Body.String())
+	}
+	var shared gen.ScimUser
+	if err := json.Unmarshal(createRec.Body.Bytes(), &shared); err != nil {
+		t.Fatalf("unmarshal shared user: %v", err)
+	}
+
+	// Attach acme session + member grant + Casbin grouping, plus globex membership + session + grant + Casbin grouping.
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+	globexCtx := ports.WithAccount(ctx, globexAccountID)
+
+	if err := fx.store.Memberships().Put(globexCtx, corestore.Membership{
+		ID:        corestore.NewULID(),
+		AccountID: globexAccountID,
+		UserID:    shared.Id,
+		CreatedAt: fx.clock.Now(),
+	}); err != nil {
+		t.Fatalf("seed globex membership: %v", err)
+	}
+	for _, tc := range []struct {
+		acctCtx context.Context
+		acctID  string
+		role    string
+		hash    string
+	}{
+		{acmeCtx, acmeAccountID, "member", "sha256:shared-acme-session"},
+		{globexCtx, globexAccountID, "member", "sha256:shared-globex-session"},
+	} {
+		if err := fx.store.Sessions().Put(tc.acctCtx, corestore.Session{
+			ID:          corestore.NewULID(),
+			UserID:      shared.Id,
+			AccountID:   tc.acctID,
+			RefreshHash: tc.hash,
+			ExpiresAt:   fx.clock.Now().Add(24 * time.Hour),
+		}); err != nil {
+			t.Fatalf("seed session %s: %v", tc.acctID, err)
+		}
+		if err := fx.store.Grants().Put(tc.acctCtx, corestore.Grant{
+			ID:        corestore.NewULID(),
+			AccountID: tc.acctID,
+			UserID:    shared.Id,
+			Role:      tc.role,
+			ScopeType: directory.ScopeTypeAccount,
+			ScopeID:   tc.acctID,
+			GrantedBy: "seed",
+			CreatedAt: fx.clock.Now(),
+		}); err != nil {
+			t.Fatalf("seed grant %s: %v", tc.acctID, err)
+		}
+		if _, err := fx.enforcer.AddGroupingPolicy(ctx, enforcer.SubjectForUser(shared.Id), "role:"+tc.role, enforcer.DomainForAccount(tc.acctID)); err != nil {
+			t.Fatalf("seed casbin g %s: %v", tc.acctID, err)
+		}
+	}
+
+	// 1. Mutating userName, emails, or displayName on a multi-tenant user returns 409 mutability.
+	for _, tc := range []struct {
+		name string
+		ops  []map[string]any
+	}{
+		{
+			name: "patch_userName",
+			ops:  []map[string]any{{"op": "replace", "path": "userName", "value": "hijack@acme.test"}},
+		},
+		{
+			name: "patch_emails_value",
+			ops:  []map[string]any{{"op": "replace", "path": `emails[type eq "work"].value`, "value": "hijack2@acme.test"}},
+		},
+		{
+			name: "patch_displayName",
+			ops:  []map[string]any{{"op": "replace", "path": "displayName", "value": "Tampered Name"}},
+		},
+		{
+			name: "patch_active_false_combined_with_userName",
+			ops: []map[string]any{
+				{"op": "replace", "path": "active", "value": false},
+				{"op": "replace", "path": "userName", "value": "hijack3@acme.test"},
+			},
+		},
+	} {
+		rec := doRequest(t, fx.router, http.MethodPatch, "/scim/v2/Users/"+shared.Id, acmeKey, kit.ContentTypeSCIMJSON, map[string]any{
+			"schemas":    []string{scim.SchemaPatchOp},
+			"Operations": tc.ops,
+		}, nil)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("%s status = %d, want 409; body=%s", tc.name, rec.Code, rec.Body.String())
+		}
+		scimErr := decodeSCIMError(t, rec)
+		if scimErr.ScimType == nil || *scimErr.ScimType != "mutability" {
+			t.Errorf("%s scimType = %v, want mutability", tc.name, scimErr.ScimType)
+		}
+	}
+
+	// Verify global users row remained untouched after all rejected patches.
+	uRow, err := fx.store.Users().Get(ctx, shared.Id)
+	if err != nil {
+		t.Fatalf("get shared user after rejected patches: %v", err)
+	}
+	if uRow.Email != "shared@dual.test" || uRow.DisplayName == nil || *uRow.DisplayName != "Shared Dual" || uRow.Status != "active" {
+		t.Fatalf("shared user unexpectedly mutated: email=%q display=%v status=%q", uRow.Email, uRow.DisplayName, uRow.Status)
+	}
+
+	// 2. PATCH active: false in acme deactivates ONLY in acme and leaves globex completely intact.
+	fx.clock.Advance(2 * time.Second)
+	deactRec := doRequest(t, fx.router, http.MethodPatch, "/scim/v2/Users/"+shared.Id, acmeKey, kit.ContentTypeSCIMJSON, map[string]any{
+		"schemas": []string{scim.SchemaPatchOp},
+		"Operations": []map[string]any{
+			{"op": "replace", "path": "active", "value": false},
+		},
+	}, nil)
+	if deactRec.Code != http.StatusOK {
+		t.Fatalf("PATCH active:false on multi-tenant user status = %d, want 200; body=%s", deactRec.Code, deactRec.Body.String())
+	}
+	var deactResp gen.ScimUser
+	if err := json.Unmarshal(deactRec.Body.Bytes(), &deactResp); err != nil {
+		t.Fatalf("unmarshal deactivate response: %v", err)
+	}
+	if deactResp.Active {
+		t.Errorf("deactivate response active = true, want false")
+	}
+
+	// Global users.status MUST stay active for sibling tenant globex.
+	uAfter, err := fx.store.Users().Get(ctx, shared.Id)
+	if err != nil {
+		t.Fatalf("get shared user after acme deactivate: %v", err)
+	}
+	if uAfter.Status != "active" {
+		t.Fatalf("global users.status = %q, want active (sibling tenant globex must not be disabled)", uAfter.Status)
+	}
+
+	// Acme session revoked, acme grants/Casbin/membership removed; Globex session/grants/Casbin/membership intact.
+	var acmeActiveSess, globexActiveSess, acmeGrants, globexGrants, acmeMembers, globexMembers int64
+	_ = fx.store.DB().Table("sessions").Where("account_id = ? AND user_id = ? AND revoked_at IS NULL", acmeAccountID, shared.Id).Count(&acmeActiveSess).Error
+	_ = fx.store.DB().Table("sessions").Where("account_id = ? AND user_id = ? AND revoked_at IS NULL", globexAccountID, shared.Id).Count(&globexActiveSess).Error
+	_ = fx.store.DB().Table("grants").Where("account_id = ? AND user_id = ?", acmeAccountID, shared.Id).Count(&acmeGrants).Error
+	_ = fx.store.DB().Table("grants").Where("account_id = ? AND user_id = ?", globexAccountID, shared.Id).Count(&globexGrants).Error
+	_ = fx.store.DB().Table("memberships").Where("account_id = ? AND user_id = ?", acmeAccountID, shared.Id).Count(&acmeMembers).Error
+	_ = fx.store.DB().Table("memberships").Where("account_id = ? AND user_id = ?", globexAccountID, shared.Id).Count(&globexMembers).Error
+
+	if acmeActiveSess != 0 || acmeGrants != 0 || acmeMembers != 0 {
+		t.Errorf("acme state not cleaned on deactivate: sess=%d grants=%d memberships=%d", acmeActiveSess, acmeGrants, acmeMembers)
+	}
+	if globexActiveSess != 1 || globexGrants != 1 || globexMembers != 1 {
+		t.Errorf("globex state damaged by acme deactivate: sess=%d grants=%d memberships=%d", globexActiveSess, globexGrants, globexMembers)
+	}
+
+	acmeAllowed, _ := fx.enforcer.EnforceDomain(ctx, enforcer.SubjectForUser(shared.Id), acmeAccountID, "bot", "read")
+	globexAllowed, _ := fx.enforcer.EnforceDomain(ctx, enforcer.SubjectForUser(shared.Id), globexAccountID, "bot", "read")
+	if acmeAllowed || !globexAllowed {
+		t.Errorf("casbin state wrong after acme deactivate: acmeAllowed=%v (want false), globexAllowed=%v (want true)", acmeAllowed, globexAllowed)
+	}
+
+	// GET in acme is now 404; GET in globex returns 200 active=true.
+	if rec := doRequest(t, fx.router, http.MethodGet, "/scim/v2/Users/"+shared.Id, acmeKey, "", nil, nil); rec.Code != http.StatusNotFound {
+		t.Errorf("acme GET after deactivate status = %d, want 404", rec.Code)
+	}
+	globexGet := doRequest(t, fx.router, http.MethodGet, "/scim/v2/Users/"+shared.Id, globexKey, "", nil, nil)
+	if globexGet.Code != http.StatusOK {
+		t.Fatalf("globex GET after acme deactivate status = %d, want 200; body=%s", globexGet.Code, globexGet.Body.String())
+	}
+	var globexUser gen.ScimUser
+	if err := json.Unmarshal(globexGet.Body.Bytes(), &globexUser); err != nil {
+		t.Fatalf("unmarshal globex user: %v", err)
+	}
+	if !globexUser.Active {
+		t.Errorf("globex user active = false, want true")
+	}
+
+	// IdP sign-in links ONLY globex (never acme).
+	dir, err := directory.New(directory.Config{Store: fx.store, Clock: fx.clock, Logger: fx.logger})
+	if err != nil {
+		t.Fatalf("directory.New: %v", err)
+	}
+	scopePol, err := directory.NewScopePolicyFromCSV(strings.NewReader(casbinconfig.PolicyCSV))
+	if err != nil {
+		t.Fatalf("NewScopePolicyFromCSV: %v", err)
+	}
+	linker, err := link.New(link.Config{Directory: dir, Policy: scopePol.PolicyFunc(), Now: fx.clock.Now, NewID: directory.NewID})
+	if err != nil {
+		t.Fatalf("link.New: %v", err)
+	}
+	linked, err := linker.Link(ctx, sso.Identity{
+		IDP:          "fake",
+		Subject:      "oidc-sub-shared-01",
+		Email:        "shared@dual.test",
+		EmailTrusted: true,
+	})
+	if err != nil {
+		t.Fatalf("IdP link for shared@dual.test failed: %v", err)
+	}
+	if len(linked) != 1 || linked[0].Org != globexAccountID {
+		t.Fatalf("IdP linked accounts = %+v, want only globex (%s)", linked, globexAccountID)
+	}
+}
+
+// TestBugbotR1_2_LastOwnerProtection verifies Bugbot Finding 2:
+// Deleting or deactivating (PATCH active=false) the sole active `owner` of an
+// account is rejected with 409 `mutability`, while a disabled second owner does
+// not count as active, and once a second active owner exists the operation succeeds
+// until only one active owner remains.
+func TestBugbotR1_2_LastOwnerProtection(t *testing.T) {
+	fx := setupFixture(t)
+	ctx := context.Background()
+	scimKey := mintSCIMAPIKey(t, fx, "owner@acme.test", "acme", []string{"scim:admin"})
+
+	// 1. Sole owner acmeOwnerID cannot be deleted or deactivated via PATCH active=false.
+	delSole := doRequest(t, fx.router, http.MethodDelete, "/scim/v2/Users/"+acmeOwnerID, scimKey, "", nil, nil)
+	if delSole.Code != http.StatusConflict {
+		t.Fatalf("DELETE sole owner status = %d, want 409; body=%s", delSole.Code, delSole.Body.String())
+	}
+	if scimErr := decodeSCIMError(t, delSole); scimErr.ScimType == nil || *scimErr.ScimType != "mutability" {
+		t.Errorf("DELETE sole owner scimType = %v, want mutability", scimErr.ScimType)
+	}
+
+	patchSole := doRequest(t, fx.router, http.MethodPatch, "/scim/v2/Users/"+acmeOwnerID, scimKey, kit.ContentTypeSCIMJSON, map[string]any{
+		"schemas": []string{scim.SchemaPatchOp},
+		"Operations": []map[string]any{
+			{"op": "replace", "path": "active", "value": false},
+		},
+	}, nil)
+	if patchSole.Code != http.StatusConflict {
+		t.Fatalf("PATCH active:false sole owner status = %d, want 409; body=%s", patchSole.Code, patchSole.Body.String())
+	}
+	if scimErr := decodeSCIMError(t, patchSole); scimErr.ScimType == nil || *scimErr.ScimType != "mutability" {
+		t.Errorf("PATCH active:false sole owner scimType = %v, want mutability", scimErr.ScimType)
+	}
+
+	// Verify sole owner remains active with grant and Casbin grouping intact.
+	ownerRow, err := fx.store.Users().Get(ctx, acmeOwnerID)
+	if err != nil || ownerRow.Status != "active" {
+		t.Fatalf("sole owner status = %q err=%v, want active", ownerRow.Status, err)
+	}
+	if ok, err := fx.enforcer.EnforceDomain(ctx, enforcer.SubjectForUser(acmeOwnerID), acmeAccountID, "scim", "admin"); err != nil || !ok {
+		t.Fatalf("sole owner lost scim:admin after rejected delete/patch: ok=%v err=%v", ok, err)
+	}
+
+	// 2. A disabled second owner MUST NOT allow deleting/deactivating the sole active owner.
+	createOwner2 := doRequest(t, fx.router, http.MethodPost, "/scim/v2/Users", scimKey, kit.ContentTypeSCIMJSON, map[string]any{
+		"schemas":  []string{scim.SchemaUser},
+		"userName": "owner2@acme.test",
+		"active":   false,
+	}, nil)
+	if createOwner2.Code != http.StatusCreated {
+		t.Fatalf("create disabled owner2 status = %d, want 201", createOwner2.Code)
+	}
+	var owner2 gen.ScimUser
+	if err := json.Unmarshal(createOwner2.Body.Bytes(), &owner2); err != nil {
+		t.Fatalf("unmarshal owner2: %v", err)
+	}
+	if err := fx.store.Grants().Put(ports.WithAccount(ctx, acmeAccountID), corestore.Grant{
+		ID:        corestore.NewULID(),
+		AccountID: acmeAccountID,
+		UserID:    owner2.Id,
+		Role:      "owner",
+		ScopeType: directory.ScopeTypeAccount,
+		ScopeID:   acmeAccountID,
+		GrantedBy: "manual",
+		CreatedAt: fx.clock.Now(),
+	}); err != nil {
+		t.Fatalf("seed owner2 grant: %v", err)
+	}
+	if _, err := fx.enforcer.AddGroupingPolicy(ctx, enforcer.SubjectForUser(owner2.Id), "role:owner", enforcer.DomainForAccount(acmeAccountID)); err != nil {
+		t.Fatalf("seed owner2 casbin g: %v", err)
+	}
+
+	if rec := doRequest(t, fx.router, http.MethodDelete, "/scim/v2/Users/"+acmeOwnerID, scimKey, "", nil, nil); rec.Code != http.StatusConflict {
+		t.Fatalf("DELETE active owner when second owner is disabled status = %d, want 409; body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Activate owner2; now deactivating owner2 succeeds because acmeOwnerID is active.
+	actOwner2 := doRequest(t, fx.router, http.MethodPatch, "/scim/v2/Users/"+owner2.Id, scimKey, kit.ContentTypeSCIMJSON, map[string]any{
+		"schemas":    []string{scim.SchemaPatchOp},
+		"Operations": []map[string]any{{"op": "replace", "path": "active", "value": true}},
+	}, nil)
+	if actOwner2.Code != http.StatusOK {
+		t.Fatalf("activate owner2 status = %d, want 200; body=%s", actOwner2.Code, actOwner2.Body.String())
+	}
+	deactOwner2 := doRequest(t, fx.router, http.MethodPatch, "/scim/v2/Users/"+owner2.Id, scimKey, kit.ContentTypeSCIMJSON, map[string]any{
+		"schemas":    []string{scim.SchemaPatchOp},
+		"Operations": []map[string]any{{"op": "replace", "path": "active", "value": false}},
+	}, nil)
+	if deactOwner2.Code != http.StatusOK {
+		t.Fatalf("deactivate second owner status = %d, want 200; body=%s", deactOwner2.Code, deactOwner2.Body.String())
+	}
+
+	// Deleting owner2 succeeds (acmeOwnerID is still active owner); then acmeOwnerID is protected again.
+	delOwner2 := doRequest(t, fx.router, http.MethodDelete, "/scim/v2/Users/"+owner2.Id, scimKey, "", nil, nil)
+	if delOwner2.Code != http.StatusNoContent {
+		t.Fatalf("delete second owner status = %d, want 204; body=%s", delOwner2.Code, delOwner2.Body.String())
+	}
+	if rec := doRequest(t, fx.router, http.MethodDelete, "/scim/v2/Users/"+acmeOwnerID, scimKey, "", nil, nil); rec.Code != http.StatusConflict {
+		t.Fatalf("DELETE remaining sole owner status = %d, want 409; body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestBugbotR1_3_PatchRejectsRemovingOrClearingUserName verifies Bugbot Finding 3:
+// PATCH operations that remove `userName` or set it to "", whitespace, null,
+// non-string, or an invalid email MUST fail with 400 `invalidValue` instead of
+// silently falling back to the synthetic `emails` entry.
+func TestBugbotR1_3_PatchRejectsRemovingOrClearingUserName(t *testing.T) {
+	fx := setupFixture(t)
+	ctx := context.Background()
+	scimKey := mintSCIMAPIKey(t, fx, "owner@acme.test", "acme", []string{"scim:admin"})
+
+	createRec := doRequest(t, fx.router, http.MethodPost, "/scim/v2/Users", scimKey, kit.ContentTypeSCIMJSON, map[string]any{
+		"schemas":     []string{scim.SchemaUser},
+		"userName":    "dana@acme.test",
+		"displayName": "Dana Keep",
+		"active":      true,
+	}, nil)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create dana status = %d, want 201", createRec.Code)
+	}
+	var dana gen.ScimUser
+	if err := json.Unmarshal(createRec.Body.Bytes(), &dana); err != nil {
+		t.Fatalf("unmarshal dana: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		ops  []map[string]any
+	}{
+		{name: "remove_userName", ops: []map[string]any{{"op": "remove", "path": "userName"}}},
+		{name: "remove_userName_case_insensitive", ops: []map[string]any{{"op": "remove", "path": "USERname"}}},
+		{name: "remove_userName_with_urn", ops: []map[string]any{{"op": "remove", "path": scim.SchemaUser + ":userName"}}},
+		{name: "replace_empty_string", ops: []map[string]any{{"op": "replace", "path": "userName", "value": ""}}},
+		{name: "replace_whitespace", ops: []map[string]any{{"op": "replace", "path": "userName", "value": "   \t "}}},
+		{name: "replace_null", ops: []map[string]any{{"op": "replace", "path": "userName", "value": nil}}},
+		{name: "replace_number", ops: []map[string]any{{"op": "replace", "path": "userName", "value": 12345}}},
+		{name: "replace_bool", ops: []map[string]any{{"op": "replace", "path": "userName", "value": true}}},
+		{name: "add_empty_with_urn", ops: []map[string]any{{"op": "add", "path": scim.SchemaUser + ":userName", "value": ""}}},
+		{name: "pathless_empty_userName", ops: []map[string]any{{"op": "replace", "value": map[string]any{"userName": ""}}}},
+		{name: "pathless_null_userName", ops: []map[string]any{{"op": "replace", "value": map[string]any{"userName": nil}}}},
+		{name: "pathless_nonstring_userName", ops: []map[string]any{{"op": "replace", "value": map[string]any{"userName": []string{"a@b.test"}}}}},
+		{name: "pathless_urn_nested_whitespace", ops: []map[string]any{{"op": "replace", "value": map[string]any{scim.SchemaUser: map[string]any{"userName": "  "}}}}},
+		{name: "replace_invalid_email", ops: []map[string]any{{"op": "replace", "path": "userName", "value": "not-an-email"}}},
+	}
+
+	for _, tc := range cases {
+		rec := doRequest(t, fx.router, http.MethodPatch, "/scim/v2/Users/"+dana.Id, scimKey, kit.ContentTypeSCIMJSON, map[string]any{
+			"schemas":    []string{scim.SchemaPatchOp},
+			"Operations": tc.ops,
+		}, nil)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s status = %d, want 400; body=%s", tc.name, rec.Code, rec.Body.String())
+			continue
+		}
+		scimErr := decodeSCIMError(t, rec)
+		if scimErr.ScimType == nil || *scimErr.ScimType != scim.InvalidValue {
+			t.Errorf("%s scimType = %v, want %q", tc.name, scimErr.ScimType, scim.InvalidValue)
+		}
+	}
+
+	// Ensure userName remained intact and unrelated valid PATCH still succeeds.
+	uRow, err := fx.store.Users().Get(ctx, dana.Id)
+	if err != nil || uRow.Email != "dana@acme.test" {
+		t.Fatalf("dana email after rejected patches = %q err=%v, want dana@acme.test", uRow.Email, err)
+	}
+	okRec := doRequest(t, fx.router, http.MethodPatch, "/scim/v2/Users/"+dana.Id, scimKey, kit.ContentTypeSCIMJSON, map[string]any{
+		"schemas":    []string{scim.SchemaPatchOp},
+		"Operations": []map[string]any{{"op": "replace", "path": "displayName", "value": "Dana Updated"}},
+	}, nil)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("valid displayName PATCH status = %d, want 200; body=%s", okRec.Code, okRec.Body.String())
+	}
+}
+
+// TestBugbotR1_4_EmptyFilterDoesNotMatchNullColumns verifies Bugbot Finding 4:
+// Empty or whitespace `externalId`, `displayName`, `userName`, or `id` eq
+// filters MUST return 0 rows instead of matching rows with NULL columns.
+func TestBugbotR1_4_EmptyFilterDoesNotMatchNullColumns(t *testing.T) {
+	fx := setupFixture(t)
+	ctx := context.Background()
+	scimKey := mintSCIMAPIKey(t, fx, "owner@acme.test", "acme", []string{"scim:admin"})
+
+	// Create a user with both display_name = NULL and idp_subject = NULL.
+	createRec := doRequest(t, fx.router, http.MethodPost, "/scim/v2/Users", scimKey, kit.ContentTypeSCIMJSON, map[string]any{
+		"schemas":  []string{scim.SchemaUser},
+		"userName": "nullfields@acme.test",
+		"active":   true,
+	}, nil)
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create nullfields user status = %d, want 201", createRec.Code)
+	}
+	var nullUser gen.ScimUser
+	if err := json.Unmarshal(createRec.Body.Bytes(), &nullUser); err != nil {
+		t.Fatalf("unmarshal nullUser: %v", err)
+	}
+
+	uRow, err := fx.store.Users().Get(ctx, nullUser.Id)
+	if err != nil {
+		t.Fatalf("get nullUser: %v", err)
+	}
+	if uRow.DisplayName != nil || uRow.IDPSubject != nil {
+		t.Fatalf("expected NULL display_name and idp_subject, got display=%v sub=%v", uRow.DisplayName, uRow.IDPSubject)
+	}
+
+	// Empty / whitespace filters must match 0 rows (never NULL columns).
+	for _, f := range []string{
+		`externalId eq ""`,
+		`externalId eq "   "`,
+		`displayName eq ""`,
+		`displayName eq "   "`,
+		`userName eq ""`,
+		`id eq ""`,
+	} {
+		rec := doRequest(t, fx.router, http.MethodGet, "/scim/v2/Users?filter="+url.QueryEscape(f), scimKey, "", nil, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("filter %q status = %d, want 200; body=%s", f, rec.Code, rec.Body.String())
+		}
+		var list gen.ScimUserListResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+			t.Fatalf("unmarshal filter %q: %v", f, err)
+		}
+		if list.TotalResults != 0 || len(list.Resources) != 0 {
+			t.Errorf("filter %q matched totalResults=%d resources=%d, want 0 (must not match NULL columns)", f, list.TotalResults, len(list.Resources))
+		}
+	}
+
+	// Bind non-null idp_subject and display_name and confirm exact match works while empty still returns 0.
+	if err := fx.store.DB().Table("users").Where("id = ?", nullUser.Id).Updates(map[string]any{
+		"idp_subject":  "sub-nonnull-01",
+		"display_name": "Non Null User",
+	}).Error; err != nil {
+		t.Fatalf("update non-null fields: %v", err)
+	}
+
+	for _, f := range []string{
+		`externalId eq "sub-nonnull-01"`,
+		`displayName eq "non null user"`,
+	} {
+		rec := doRequest(t, fx.router, http.MethodGet, "/scim/v2/Users?filter="+url.QueryEscape(f), scimKey, "", nil, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("non-empty filter %q status = %d, want 200", f, rec.Code)
+		}
+		var list gen.ScimUserListResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+			t.Fatalf("unmarshal non-empty filter %q: %v", f, err)
+		}
+		if list.TotalResults != 1 || len(list.Resources) != 1 || list.Resources[0].Id != nullUser.Id {
+			t.Errorf("non-empty filter %q got total=%d resources=%+v, want [%s]", f, list.TotalResults, list.Resources, nullUser.Id)
+		}
+	}
+}
+
+// TestBugbotR1_5_Internal500ProblemJSONAndScimUsersYAMLHarness verifies Bugbot Finding 5:
+//   - Internal 500 errors from SCIM User handlers emit RFC 9457
+//     `application/problem+json` matching `components/responses/Internal` in
+//     `api/openapi/hugo.v1.yaml` without leaking raw database error strings.
+//   - Every case in `tests/plan/cases/api/scim_users.yaml` (including all
+//     `cross_tenant` 404 cases) passes end-to-end with OpenAPI schema validation.
+func TestBugbotR1_5_Internal500ProblemJSONAndScimUsersYAMLHarness(t *testing.T) {
+	t.Run("internal_500_emits_problem_json_matching_openapi", func(t *testing.T) {
+		fx := setupFixture(t)
+
+		handler, err := scimusers.NewHandler(scimusers.Config{
+			Store:              fx.store,
+			Enforcer:           fx.enforcer,
+			SkipHandlerEnforce: true,
+			Clock:              fx.clock,
+			Logger:             fx.logger,
+		})
+		if err != nil {
+			t.Fatalf("scimusers.NewHandler: %v", err)
+		}
+
+		// Force a database failure by closing the underlying SQLite connection.
+		sqlDB, err := fx.store.DB().DB()
+		if err != nil {
+			t.Fatalf("store.DB().DB(): %v", err)
+		}
+		if err := sqlDB.Close(); err != nil {
+			t.Fatalf("close sqlDB: %v", err)
+		}
+
+		req := httptest.NewRequest(http.MethodGet, "/scim/v2/Users", nil)
+		req = req.WithContext(enforcer.WithPrincipal(req.Context(), enforcer.Principal{
+			Subject:     enforcer.SubjectForUser(acmeOwnerID),
+			UserID:      acmeOwnerID,
+			AccountID:   acmeAccountID,
+			AccountSlug: "acme",
+		}))
+		rec := httptest.NewRecorder()
+		handler.ScimListUsers(rec, req, gen.ScimListUsersParams{})
+
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("closed-DB ScimListUsers status = %d, want 500; body=%s", rec.Code, rec.Body.String())
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, httpx.ContentTypeProblemJSON) {
+			t.Fatalf("500 Content-Type = %q, want %q", ct, httpx.ContentTypeProblemJSON)
+		}
+		prob := decodeProblem(t, rec)
+		if prob.Status != http.StatusInternalServerError || prob.Code != httpx.CodeInternal {
+			t.Errorf("500 problem = %+v, want status=500 code=%q", prob, httpx.CodeInternal)
+		}
+		if strings.Contains(strings.ToLower(rec.Body.String()), "database is closed") || strings.Contains(strings.ToLower(rec.Body.String()), "sql:") {
+			t.Errorf("500 response leaked raw DB error: %s", rec.Body.String())
+		}
+
+		// Validate the 500 response against api/openapi/hugo.v1.yaml (`components/responses/Internal`).
+		loader := openapi3.NewLoader()
+		loader.IsExternalRefsAllowed = true
+		specDoc, err := loader.LoadFromFile(filepath.Join(repoRoot(t), "api", "openapi", "hugo.v1.yaml"))
+		if err != nil {
+			t.Fatalf("load openapi spec: %v", err)
+		}
+		specRouter := newChiSpecRouter(specDoc)
+		route, pathParams, err := specRouter.FindRoute(req)
+		if err != nil {
+			t.Fatalf("FindRoute(GET /scim/v2/Users): %v", err)
+		}
+		rvi := &openapi3filter.ResponseValidationInput{
+			RequestValidationInput: &openapi3filter.RequestValidationInput{
+				Request:    req,
+				PathParams: pathParams,
+				Route:      route,
+				Options:    &openapi3filter.Options{AuthenticationFunc: openapi3filter.NoopAuthenticationFunc},
+			},
+			Status: rec.Code,
+			Header: rec.Header(),
+			Body:   io.NopCloser(bytes.NewReader(rec.Body.Bytes())),
+			Options: &openapi3filter.Options{
+				IncludeResponseStatus: true,
+			},
+		}
+		if err := openapi3filter.ValidateResponse(context.Background(), rvi); err != nil {
+			t.Fatalf("OpenAPI response validation failed for 500 Internal: %v (body=%s)", err, rec.Body.String())
+		}
+	})
+
+	t.Run("scim_users_yaml_cases_pass_including_cross_tenant", func(t *testing.T) {
+		fx := setupFixture(t)
+		ts := httptest.NewServer(fx.router)
+		t.Cleanup(ts.Close)
+
+		// Stage only scim_users.yaml in a temporary directory so the API harness runs every SCIM case.
+		casesDir := t.TempDir()
+		rawYAML, err := os.ReadFile(filepath.Join(repoRoot(t), "tests", "plan", "cases", "api", "scim_users.yaml"))
+		if err != nil {
+			t.Fatalf("read tests/plan/cases/api/scim_users.yaml: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(casesDir, "scim_users.yaml"), rawYAML, 0o600); err != nil {
+			t.Fatalf("write temp scim_users.yaml: %v", err)
+		}
+
+		loader := openapi3.NewLoader()
+		loader.IsExternalRefsAllowed = true
+		specDoc, err := loader.LoadFromFile(filepath.Join(repoRoot(t), "api", "openapi", "hugo.v1.yaml"))
+		if err != nil {
+			t.Fatalf("load openapi spec: %v", err)
+		}
+
+		res, err := apiharness.Run(context.Background(), apiharness.RunnerOptions{
+			BaseURL:     ts.URL,
+			CasesDir:    casesDir,
+			OpenAPISpec: specDoc,
+			HTTPClient:  ts.Client(),
+			TokenMintFunc: func(email, account string) (string, error) {
+				return mintDevToken(t, email, account, fx.clock.Now()), nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("apiharness.Run(scim_users.yaml): %v", err)
+		}
+		if !res.Passed || res.FailCnt != 0 || res.Total == 0 {
+			for _, c := range res.Cases {
+				if c.Status != "pass" {
+					t.Errorf("case %s (%s %s) status=%s actual=%d err=%s schema=%v", c.ID, c.Method, c.URL, c.Status, c.ActualStatus, c.Error, c.SchemaErrors)
+				}
+			}
+			t.Fatalf("scim_users.yaml harness failed: total=%d passed=%d failed=%d", res.Total, res.PassCnt, res.FailCnt)
 		}
 	})
 }

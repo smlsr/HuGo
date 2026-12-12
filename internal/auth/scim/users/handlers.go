@@ -38,12 +38,15 @@ const (
 	// LogEvent is the canonical structured log event name for AUTH-SCIM-USERS.
 	LogEvent = "auth.auth_scim_users"
 
-	scimAuthzObj = "scim"
-	scimAuthzAct = "admin"
+	scimAuthzObj       = "scim"
+	scimAuthzAct       = "admin"
+	scimTypeMutability = "mutability"
 
 	authTypeSSO    = "sso"
 	statusActive   = "active"
 	statusDisabled = "disabled"
+	roleOwner      = "owner"
+	casbinOwnerSub = "role:owner"
 
 	defaultPageCount = 50
 	maxPageCount     = 200
@@ -260,7 +263,7 @@ func (h *Handler) ScimListUsers(w http.ResponseWriter, r *http.Request, params g
 	}
 
 	h.logEvent(r.Context(), slog.LevelInfo, p.AccountID, "list_ok")
-	writeSCIMJSON(w, http.StatusOK, "", resp)
+	writeSCIMJSON(w, r, http.StatusOK, "", resp)
 }
 
 // ScimCreateUser implements POST /scim/v2/Users using `ssokit/scim.Flatten`,
@@ -483,7 +486,7 @@ func (h *Handler) ScimGetUser(w http.ResponseWriter, r *http.Request, id string)
 	}
 
 	h.logEvent(r.Context(), slog.LevelInfo, p.AccountID, "get_ok")
-	writeSCIMJSON(w, http.StatusOK, "", toSCIMUser(row))
+	writeSCIMJSON(w, r, http.StatusOK, "", toSCIMUser(row))
 }
 
 // ScimPatchUser implements PATCH /scim/v2/Users/{id} using `ssokit/scim.ApplyPatch`,
@@ -546,6 +549,11 @@ func (h *Handler) ScimPatchUser(w http.ResponseWriter, r *http.Request, id strin
 		writeSCIMError(w, r, scim.Bad(scim.InvalidSyntax, "a PATCH names at least one operation"))
 		return
 	}
+	if err := validatePatchUserNameOps(patchOp.Operations); err != nil {
+		h.logEvent(r.Context(), slog.LevelWarn, p.AccountID, "invalid_username")
+		writeSCIMError(w, r, err)
+		return
+	}
 
 	targetPath := "/scim/v2/Users/" + userID
 	reqHash := hashCanonicalRequest(http.MethodPatch, targetPath, rawBody)
@@ -603,7 +611,7 @@ func (h *Handler) ScimPatchUser(w http.ResponseWriter, r *http.Request, id strin
 		}
 
 		flat := scim.Flatten(resMap)
-		newEmail, err := extractPatchedEmail(flat, oldEmail)
+		newEmail, err := extractPatchedEmail(resMap, flat, oldEmail)
 		if err != nil {
 			return err
 		}
@@ -621,7 +629,84 @@ func (h *Handler) ScimPatchUser(w http.ResponseWriter, r *http.Request, id strin
 			return scim.Bad(scim.InvalidValue, "displayName exceeds maximum length")
 		}
 
-		if newEmail != oldEmail {
+		emailChanged := newEmail != oldEmail
+		displayChanged := newDisplay != oldDisplay
+		deactivating := !newActive
+		reactivating := newActive && !oldActive
+
+		var otherTenantCount int64
+		if err := tx.Table("memberships").
+			Where("user_id = ? AND account_id <> ?", userID, p.AccountID).
+			Count(&otherTenantCount).Error; err != nil {
+			return fmt.Errorf("scim/users: count sibling tenant memberships: %w", err)
+		}
+
+		if otherTenantCount > 0 {
+			if emailChanged {
+				return scim.Err(http.StatusConflict, scimTypeMutability, "cannot modify userName on a multi-tenant user from a single-tenant SCIM endpoint")
+			}
+			if displayChanged {
+				return scim.Err(http.StatusConflict, scimTypeMutability, "cannot modify displayName on a multi-tenant user from a single-tenant SCIM endpoint")
+			}
+			if reactivating {
+				return scim.Err(http.StatusConflict, scimTypeMutability, "cannot modify global status on a multi-tenant user from a single-tenant SCIM endpoint")
+			}
+
+			auditAction := auditActionUserUpdated
+			if deactivating {
+				if err := h.ensureNotLastOwnerTx(tx, p.AccountID, userID); err != nil {
+					return err
+				}
+				if err := tx.Table("sessions").
+					Where("account_id = ? AND user_id = ? AND revoked_at IS NULL", p.AccountID, userID).
+					Update("revoked_at", now).Error; err != nil {
+					return fmt.Errorf("scim/users: revoke sessions on tenant deactivate: %w", err)
+				}
+				if err := tx.Table("push_tokens").
+					Where("account_id = ? AND user_id = ?", p.AccountID, userID).
+					Delete(&corestore.PushToken{}).Error; err != nil {
+					return fmt.Errorf("scim/users: delete push tokens on tenant deactivate: %w", err)
+				}
+				if err := tx.Table("grants").
+					Where("account_id = ? AND user_id = ?", p.AccountID, userID).
+					Delete(&corestore.Grant{}).Error; err != nil {
+					return fmt.Errorf("scim/users: revoke grants on tenant deactivate: %w", err)
+				}
+				casbinRes := tx.Table((corestore.CasbinRule{}).TableName()).
+					Where("ptype = ? AND v0 = ? AND v2 = ?", "g", enforcer.SubjectForUser(userID), enforcer.DomainForAccount(p.AccountID)).
+					Delete(&corestore.CasbinRule{})
+				if casbinRes.Error != nil {
+					return fmt.Errorf("scim/users: revoke casbin groupings on tenant deactivate: %w", casbinRes.Error)
+				}
+				if casbinRes.RowsAffected > 0 {
+					casbinChanged = true
+				}
+				if err := tx.Table("memberships").
+					Where("account_id = ? AND user_id = ?", p.AccountID, userID).
+					Delete(&corestore.Membership{}).Error; err != nil {
+					return fmt.Errorf("scim/users: delete membership on tenant deactivate: %w", err)
+				}
+				auditAction = auditActionUserDisabled
+			}
+
+			if err := h.appendAuditTx(tx, p.AccountID, p.Subject, auditAction, "user:"+userID, "allow", now); err != nil {
+				return err
+			}
+
+			updatedUser = current
+			if deactivating {
+				updatedUser.Status = statusDisabled
+			}
+			return nil
+		}
+
+		if deactivating {
+			if err := h.ensureNotLastOwnerTx(tx, p.AccountID, userID); err != nil {
+				return err
+			}
+		}
+
+		if emailChanged {
 			var dupCount int64
 			if err := tx.Table("users").Where("LOWER(email) = ? AND id <> ?", newEmail, userID).Count(&dupCount).Error; err != nil {
 				return fmt.Errorf("scim/users: check duplicate email on patch: %w", err)
@@ -804,6 +889,10 @@ func (h *Handler) ScimDeleteUser(w http.ResponseWriter, r *http.Request, id stri
 		}
 		found = true
 
+		if err := h.ensureNotLastOwnerTx(tx, p.AccountID, userID); err != nil {
+			return err
+		}
+
 		if err := tx.Table("grants").
 			Where("account_id = ? AND user_id = ?", p.AccountID, userID).
 			Delete(&corestore.Grant{}).Error; err != nil {
@@ -867,6 +956,12 @@ func (h *Handler) ScimDeleteUser(w http.ResponseWriter, r *http.Request, id stri
 		return nil
 	})
 	if txErr != nil {
+		var scimErr *scim.Error
+		if errors.As(txErr, &scimErr) {
+			h.logEvent(r.Context(), slog.LevelWarn, p.AccountID, "delete_rejected")
+			writeSCIMError(w, r, scimErr)
+			return
+		}
 		h.logEvent(r.Context(), slog.LevelError, p.AccountID, "delete_error")
 		writeInternalSCIMError(w, r)
 		return
@@ -986,6 +1081,48 @@ func (h *Handler) runTx(ctx context.Context, accountID string, fn func(tx *gorm.
 		}
 		return fn(tx)
 	})
+}
+
+func (h *Handler) ensureNotLastOwnerTx(tx *gorm.DB, accountID, userID string) error {
+	if h.isPostgres {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "hugo:account_owners:"+accountID).Error; err != nil {
+			return fmt.Errorf("scim/users: lock account owners: %w", err)
+		}
+	}
+
+	var targetOwnerCount int64
+	if err := tx.Table("grants").
+		Where("account_id = ? AND user_id = ? AND LOWER(role) = ?", accountID, userID, roleOwner).
+		Count(&targetOwnerCount).Error; err != nil {
+		return fmt.Errorf("scim/users: check target owner grant: %w", err)
+	}
+	if targetOwnerCount == 0 {
+		var casbinOwnerCount int64
+		if err := tx.Table((corestore.CasbinRule{}).TableName()).
+			Where("ptype = ? AND v0 = ? AND v1 = ? AND v2 = ?",
+				"g", enforcer.SubjectForUser(userID), casbinOwnerSub, enforcer.DomainForAccount(accountID)).
+			Count(&casbinOwnerCount).Error; err != nil {
+			return fmt.Errorf("scim/users: check target owner casbin grouping: %w", err)
+		}
+		if casbinOwnerCount == 0 {
+			return nil
+		}
+	}
+
+	var otherActiveOwners int64
+	if err := tx.Table("grants AS g").
+		Joins("INNER JOIN memberships AS m ON m.account_id = g.account_id AND m.user_id = g.user_id").
+		Joins("INNER JOIN users AS u ON u.id = g.user_id").
+		Where("g.account_id = ? AND g.user_id <> ? AND LOWER(g.role) = ? AND LOWER(u.status) = ?",
+			accountID, userID, roleOwner, statusActive).
+		Distinct("g.user_id").
+		Count(&otherActiveOwners).Error; err != nil {
+		return fmt.Errorf("scim/users: count other active owners: %w", err)
+	}
+	if otherActiveOwners == 0 {
+		return scim.Err(http.StatusConflict, scimTypeMutability, "cannot delete or deactivate the last active account owner")
+	}
+	return nil
 }
 
 func (h *Handler) appendAuditTx(tx *gorm.DB, accountID, actor, action, target, outcome string, at time.Time) error {
@@ -1141,13 +1278,29 @@ func buildFilterSQL(attr, val string) (string, []any, error) {
 
 	switch lowerAttr {
 	case "username", "mail", "email", "emails", "emails.value":
-		return "LOWER(u.email) = ?", []any{strings.ToLower(strings.TrimSpace(val))}, nil
+		target := strings.ToLower(strings.TrimSpace(val))
+		if target == "" {
+			return "1 = 0", nil, nil
+		}
+		return "LOWER(u.email) = ?", []any{target}, nil
 	case "displayname":
-		return "LOWER(COALESCE(u.display_name, '')) = ?", []any{strings.ToLower(strings.TrimSpace(val))}, nil
+		target := strings.ToLower(strings.TrimSpace(val))
+		if target == "" {
+			return "1 = 0", nil, nil
+		}
+		return "u.display_name IS NOT NULL AND LOWER(u.display_name) = ?", []any{target}, nil
 	case "externalid":
-		return "COALESCE(u.idp_subject, '') = ?", []any{strings.TrimSpace(val)}, nil
+		target := strings.TrimSpace(val)
+		if target == "" {
+			return "1 = 0", nil, nil
+		}
+		return "u.idp_subject IS NOT NULL AND u.idp_subject = ?", []any{target}, nil
 	case "id":
-		return "u.id = ?", []any{trimFixedID(val)}, nil
+		target := trimFixedID(val)
+		if target == "" {
+			return "1 = 0", nil, nil
+		}
+		return "u.id = ?", []any{target}, nil
 	case "active":
 		switch strings.ToLower(strings.TrimSpace(val)) {
 		case "true":
@@ -1234,8 +1387,88 @@ func extractCreateEmail(flat map[string]string) (string, error) {
 	return "", scim.Bad(scim.InvalidValue, "userName is required and must be a valid email address")
 }
 
-func extractPatchedEmail(flat map[string]string, oldEmail string) (string, error) {
-	userName := normalizeEmail(flat["username"])
+func stripCoreUserURN(attr string) string {
+	trimmed := strings.TrimSpace(attr)
+	prefix := scim.SchemaUser + ":"
+	if len(trimmed) >= len(prefix) && strings.EqualFold(trimmed[:len(prefix)], prefix) {
+		return strings.TrimSpace(trimmed[len(prefix):])
+	}
+	return trimmed
+}
+
+func validateUserNameValue(v any) error {
+	s, ok := v.(string)
+	if !ok || strings.TrimSpace(s) == "" {
+		return scim.Bad(scim.InvalidValue, "userName is required and must be a non-empty string")
+	}
+	return nil
+}
+
+func validatePatchUserNameOps(ops []scim.PatchOperation) error {
+	for _, op := range ops {
+		kind := strings.ToLower(strings.TrimSpace(op.Op))
+		path := stripCoreUserURN(op.Path)
+		if strings.EqualFold(path, "username") {
+			if kind == "remove" {
+				return scim.Bad(scim.InvalidValue, "userName is required and cannot be removed")
+			}
+			if kind == "add" || kind == "replace" {
+				if err := validateUserNameValue(op.Value); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if path == "" && (kind == "add" || kind == "replace") {
+			obj, ok := op.Value.(map[string]any)
+			if !ok {
+				continue
+			}
+			for k, v := range obj {
+				if strings.EqualFold(stripCoreUserURN(k), "username") {
+					if err := validateUserNameValue(v); err != nil {
+						return err
+					}
+				}
+				if strings.EqualFold(strings.TrimSpace(k), scim.SchemaUser) {
+					if nested, ok := v.(map[string]any); ok {
+						for nk, nv := range nested {
+							if strings.EqualFold(stripCoreUserURN(nk), "username") {
+								if err := validateUserNameValue(nv); err != nil {
+									return err
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func lookupRawAttr(m map[string]any, name string) (any, bool) {
+	for k, v := range m {
+		if strings.EqualFold(k, name) {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
+func extractPatchedEmail(resMap map[string]any, flat map[string]string, oldEmail string) (string, error) {
+	rawUserName, hasUserName := lookupRawAttr(resMap, "userName")
+	if !hasUserName {
+		return "", scim.Bad(scim.InvalidValue, "userName is required and cannot be removed")
+	}
+	if err := validateUserNameValue(rawUserName); err != nil {
+		return "", err
+	}
+	userName, err := validateEmail(rawUserName.(string))
+	if err != nil {
+		return "", err
+	}
+
 	primaryEmail := normalizeEmail(flat["emails"])
 	if primaryEmail == "" {
 		primaryEmail = normalizeEmail(flat["email"])
@@ -1244,18 +1477,13 @@ func extractPatchedEmail(flat map[string]string, oldEmail string) (string, error
 		primaryEmail = normalizeEmail(flat["mail"])
 	}
 
-	switch {
-	case userName != "" && userName != oldEmail:
-		return validateEmail(userName)
-	case primaryEmail != "" && primaryEmail != oldEmail:
-		return validateEmail(primaryEmail)
-	case userName != "":
-		return validateEmail(userName)
-	case primaryEmail != "":
-		return validateEmail(primaryEmail)
-	default:
-		return "", scim.Bad(scim.InvalidValue, "userName is required and must be a valid email address")
+	if userName != oldEmail {
+		return userName, nil
 	}
+	if primaryEmail != "" && primaryEmail != oldEmail {
+		return validateEmail(primaryEmail)
+	}
+	return userName, nil
 }
 
 func validateEmail(raw string) (string, error) {
@@ -1453,13 +1681,24 @@ func writeSCIMError(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func writeInternalSCIMError(w http.ResponseWriter, r *http.Request) {
-	kit.WriteError(w, r, scim.Err(http.StatusInternalServerError, "", "internal server error"))
+	traceID := ""
+	if r != nil {
+		traceID = httpx.TraceIDFromContext(r.Context())
+	}
+	httpx.WriteProblem(w, httpx.Problem{
+		Type:    httpx.DefaultProblemType,
+		Title:   http.StatusText(http.StatusInternalServerError),
+		Status:  http.StatusInternalServerError,
+		Code:    httpx.CodeInternal,
+		Detail:  "internal server error",
+		TraceID: traceID,
+	})
 }
 
-func writeSCIMJSON(w http.ResponseWriter, status int, location string, body any) {
+func writeSCIMJSON(w http.ResponseWriter, r *http.Request, status int, location string, body any) {
 	encoded, err := json.Marshal(body)
 	if err != nil {
-		writeInternalSCIMError(w, nil)
+		writeInternalSCIMError(w, r)
 		return
 	}
 	writeRawSCIMResponse(w, status, location, encoded)
