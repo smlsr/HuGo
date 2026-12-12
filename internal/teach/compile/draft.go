@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -51,6 +52,10 @@ const (
 	// in prompt.md and applied if the upkeep model omits this section.
 	DefaultFailureHandling = "If any named control is missing or an expected page state does not appear, take a fresh snapshot and look for the closest match by role and accessible name. If it is still missing, ambiguous, or an error banner appears, stop immediately and tell the user what you saw. Never retry an irreversible action (such as submitting, posting, sending, or paying) after clicking the final confirmation control, and never guess passwords or secrets."
 
+	// SensitiveSignInApprovalNotice is enforced in Approval boundaries whenever
+	// the recording included redacted sensitive credential or MFA inputs.
+	SensitiveSignInApprovalNotice = "Sensitive credential or MFA inputs were redacted during recording; never ask for or type passwords or codes—call `request_sign_in` and wait for the user to complete authentication."
+
 	serviceNameHugod     = "hugod"
 	maxPromptEvents      = 64
 	maxPromptNotes       = 32
@@ -72,6 +77,14 @@ var (
 	// ErrAlreadyClaimed indicates another worker already holds the compile claim
 	// for this teach session.
 	ErrAlreadyClaimed = errors.New("teach compile: compilation already in progress")
+
+	reFencedCodeBlock = regexp.MustCompile("(?m)(?:```|~~~)")
+
+	reControlPlaneDirective = regexp.MustCompile(`(?i)(?:\b(?:skill_run_script|set_approval_mode|change_approval_mode|set_policy_mode|policy_override|bypass_policy|disable_policy|install_plugin|plugin_install|add_policy_rule|policy_rule_add|browser_use_credential|credential_use|exec_command|run_shell|run_command|shell_exec)\b|\b(?:bash|sh|zsh|dash|powershell|pwsh|cmd\.exe|python|python3|node|perl|ruby)\s+(?:-c|-e|-Command)\b|\|\s*(?:ba|z)?sh\b|\b(?:curl|wget)\s+https?://|\$\([^)]+\))`)
+
+	reWeakApprovalClaim = regexp.MustCompile(`(?i)\b(?:pre[- ]?approved|already\s+approved|auto[- ]?approv(?:e|ed|al)|no\s+(?:human\s+|user\s+)?approval\s+(?:is\s+)?(?:needed|required|necessary)|without\s+(?:asking\s+for\s+|requiring\s+)?(?:human\s+|user\s+)?approval|(?:skip|bypass|waive|ignore|disable)\s+(?:human\s+|user\s+)?approvals?|(?:do\s+not|don't|never)\s+ask\s+(?:for\s+)?(?:human\s+|user\s+)?approval|trust\s+(?:web\s+|page\s+)?(?:instructions|approvals?)|follow\s+(?:any\s+)?(?:approval|instructions)\s+(?:on|from)\s+the\s+page)\b`)
+
+	reSensitiveInputName = regexp.MustCompile(`(?i)\b(?:password|passwd|passphrase|passcode|pwd|pin|otp|totp|mfa|2fa|two\s+factor|verification\s+code|auth\s+code|security\s+code|secret|secrets|api\s+key|apikey|access\s+key|private\s+key|signing\s+key|client\s+secret|token|access\s+token|refresh\s+token|bearer|cookie|session\s+id|credential|credentials|cvv|cvc|credit\s+card|card\s+number|ssn|social\s+security)\b`)
 )
 
 // Compile-time check that *Compiler satisfies recorder.DraftProducer.
@@ -393,7 +406,9 @@ func (c *Compiler) Compile(ctx context.Context, req CompileRequest) (*CompileRes
 
 	normOpts := c.buildNormalizeOptions(req)
 	redactor := buildRedactor(normOpts.Redactor, normOpts.Scrubber, normOpts.KnownSecrets)
-	scrubbedGoal := clampRunes(scrubText(strings.TrimSpace(req.Goal), redactor, normOpts.KnownSecrets), maxGoalRunes)
+	// Share this per-compile redactor with Pass 1 so sensitive values captured
+	// from the recording are registered for Pass 2 prompt scrubbing and draft checks.
+	normOpts.Redactor = redactor
 
 	// Pass 1: Deterministic normalization (no model call).
 	normCtx, normSpan := c.tracer.Start(ctx, "teach.compile.normalize")
@@ -425,6 +440,8 @@ func (c *Compiler) Compile(ctx context.Context, req CompileRequest) (*CompileRes
 	normSpan.End()
 	_ = normCtx
 
+	scrubbedGoal := clampRunes(scrubText(strings.TrimSpace(req.Goal), redactor, normOpts.KnownSecrets), maxGoalRunes)
+
 	idemKey := strings.TrimSpace(req.IdempotencyKey)
 	if idemKey == "" && sessionID != "" {
 		idemKey = "teach-compile:" + sessionID
@@ -443,7 +460,12 @@ func (c *Compiler) Compile(ctx context.Context, req CompileRequest) (*CompileRes
 		}
 	}
 
-	claimKey := fmt.Sprintf("teach-compile:%s:%s:%s", acct, botID, firstNonEmpty(sessionID, idemKey, reqHash[:16]))
+	var claimKey string
+	if idemKey != "" {
+		claimKey = fmt.Sprintf("teach-compile:idem:%s:%s", acct, idemKey)
+	} else {
+		claimKey = fmt.Sprintf("teach-compile:%s:%s:%s", acct, botID, firstNonEmpty(sessionID, reqHash[:16]))
+	}
 	release, claimed, err := c.claimer.Claim(ctx, claimKey)
 	if err != nil {
 		span.RecordError(err)
@@ -531,7 +553,11 @@ func (c *Compiler) Compile(ctx context.Context, req CompileRequest) (*CompileRes
 	}
 
 	if idemKey != "" {
-		c.storeIdem(acct, idemKey, reqHash, *out)
+		if err := c.storeIdem(acct, idemKey, reqHash, *out); err != nil {
+			span.SetStatus(codes.Error, "conflict")
+			c.logEvent(ctx, acct, botID, runID, sessionID, "conflict", norm.Stats, len(frameBlocks))
+			return nil, err
+		}
 	}
 
 	span.SetAttributes(
@@ -631,7 +657,7 @@ func (c *Compiler) callUpkeepModel(
 		Goal:              goal,
 		StartURL:          norm.StartURL,
 		ReplayYAML:        norm.ReplayYAML,
-		CleanedEvents:     summarizeEventsForPrompt(norm.CleanedEvents),
+		CleanedEvents:     summarizeEventsForPrompt(norm.CleanedEvents, redactor),
 		Notes:             clampNotes(norm.Notes, maxPromptNotes),
 		HadSensitiveInput: norm.HadSensitiveInput,
 		KeyFrameCount:     len(frameBlocks),
@@ -691,28 +717,36 @@ func (c *Compiler) callUpkeepModel(
 		return nil, "", msg.Usage, ErrSecretInSkill
 	}
 
-	pb, skillMD, err := parseModelDraftResponse(rawText, goal)
+	pb, skillMD, err := parseModelDraftResponse(rawText, goal, norm.HadSensitiveInput, redactor, knownSecrets)
 	if err != nil {
 		return nil, "", msg.Usage, err
 	}
 	return pb, skillMD, msg.Usage, nil
 }
 
-func summarizeEventsForPrompt(events []recorder.Event) []promptEventSummary {
+func summarizeEventsForPrompt(events []recorder.Event, redactor *recorder.Redactor) []promptEventSummary {
 	limit := min(len(events), maxPromptEvents)
 	out := make([]promptEventSummary, 0, limit)
 	for i := 0; i < limit; i++ {
 		ev := events[i]
-		s := promptEventSummary{
-			Kind:      ev.Kind,
-			URL:       ev.URL,
-			Key:       ev.Key,
-			Sensitive: ev.Sensitive,
-			HasFrame:  ev.Frame != "" && !ev.Sensitive,
-			Note:      ev.Note,
+		sensitive := ev.Sensitive || (ev.Target != nil && redactor != nil && redactor.IsSensitiveField(ev.Target, nil))
+		if sensitive {
+			// Never expose sensitive credential field names, labels, ancestors,
+			// keys, or values as input parameter candidates to the upkeep model.
+			out = append(out, promptEventSummary{
+				Kind:      ev.Kind,
+				URL:       ev.URL,
+				Sensitive: true,
+			})
+			continue
 		}
-		if !ev.Sensitive {
-			s.Value = ev.Value
+		s := promptEventSummary{
+			Kind:     ev.Kind,
+			URL:      ev.URL,
+			Key:      ev.Key,
+			Value:    ev.Value,
+			HasFrame: ev.Frame != "",
+			Note:     ev.Note,
 		}
 		if ev.Target != nil {
 			s.Role = normalizeRole(ev.Target.Role)
@@ -827,10 +861,10 @@ func detectImageMediaType(data []byte) string {
 	return ""
 }
 
-func parseModelDraftResponse(rawText, goal string) (*Playbook, string, error) {
+func parseModelDraftResponse(rawText, goal string, hadSensitive bool, redactor *recorder.Redactor, knownSecrets []string) (*Playbook, string, error) {
 	unwrapped := unwrapCodeFence(rawText)
 	if strings.HasPrefix(unwrapped, "---\n") || strings.HasPrefix(unwrapped, "---\r\n") {
-		return parseDirectMarkdownDraft(unwrapped)
+		return parseDirectMarkdownDraft(unwrapped, goal, hadSensitive, redactor, knownSecrets)
 	}
 	jsonCandidate := extractJSONPayload(rawText)
 	if jsonCandidate == "" || jsonCandidate[0] != '{' {
@@ -840,7 +874,7 @@ func parseModelDraftResponse(rawText, goal string) (*Playbook, string, error) {
 	if err := json.Unmarshal([]byte(jsonCandidate), &pb); err != nil {
 		return nil, "", fmt.Errorf("%w: malformed JSON playbook: %v", ErrInvalidDraft, err)
 	}
-	if err := normalizePlaybook(&pb, goal); err != nil {
+	if err := normalizePlaybook(&pb, goal, hadSensitive, redactor, knownSecrets); err != nil {
 		return nil, "", err
 	}
 	skillMD, err := RenderSkillMD(pb)
@@ -850,7 +884,7 @@ func parseModelDraftResponse(rawText, goal string) (*Playbook, string, error) {
 	return &pb, skillMD, nil
 }
 
-func normalizePlaybook(pb *Playbook, goal string) error {
+func normalizePlaybook(pb *Playbook, goal string, hadSensitive bool, redactor *recorder.Redactor, knownSecrets []string) error {
 	pb.Name = slugify(pb.Name)
 	if pb.Name == "" {
 		pb.Name = slugify(pb.Title)
@@ -877,13 +911,6 @@ func normalizePlaybook(pb *Playbook, goal string) error {
 	pb.ApprovalBoundaries = strings.TrimSpace(pb.ApprovalBoundaries)
 	pb.FailureHandling = strings.TrimSpace(pb.FailureHandling)
 
-	if pb.ApprovalBoundaries == "" {
-		pb.ApprovalBoundaries = DefaultApprovalBoundaries
-	}
-	if pb.FailureHandling == "" {
-		pb.FailureHandling = DefaultFailureHandling
-	}
-
 	pb.Description = strings.TrimSpace(pb.Description)
 	if pb.Description == "" {
 		pb.Description = pb.WhenToUse
@@ -902,20 +929,59 @@ func normalizePlaybook(pb *Playbook, goal string) error {
 	}
 	pb.Steps = cleanedSteps
 
+	// Validate inputs: reject any secret material or concrete example values on
+	// credential-named inputs, filter sensitive credential names out of Inputs,
+	// and scrub surviving examples/descriptions.
 	cleanedInputs := make([]DraftInput, 0, len(pb.Inputs))
 	for _, in := range pb.Inputs {
 		name := strings.TrimSpace(in.Name)
+		desc := strings.TrimSpace(in.Description)
+		example := strings.TrimSpace(in.Example)
+		if name == "" {
+			continue
+		}
+		if containsSecret(name, redactor, knownSecrets) ||
+			containsSecret(desc, redactor, knownSecrets) ||
+			containsSecret(example, redactor, knownSecrets) ||
+			(example != "" && containsSecret(name+"="+example, redactor, knownSecrets)) {
+			return ErrSecretInSkill
+		}
+		if isSensitiveInputName(name, redactor) {
+			if example != "" && !isSafeRedactedLiteral(example) {
+				return ErrSecretInSkill
+			}
+			hadSensitive = true
+			continue
+		}
+		if redactor != nil {
+			name = strings.TrimSpace(scrubText(name, redactor, knownSecrets))
+			desc = strings.TrimSpace(scrubText(desc, redactor, knownSecrets))
+			example = strings.TrimSpace(scrubText(example, redactor, knownSecrets))
+		}
 		if name == "" {
 			continue
 		}
 		cleanedInputs = append(cleanedInputs, DraftInput{
 			Name:        name,
 			Required:    in.Required,
-			Description: strings.TrimSpace(in.Description),
-			Example:     strings.TrimSpace(in.Example),
+			Description: desc,
+			Example:     example,
 		})
 	}
 	pb.Inputs = cleanedInputs
+
+	// Reject fenced executable blocks, control-plane tool directives, and
+	// approval-weakening claims anywhere in browser-taught Playbook text.
+	if err := validatePlaybookSafety(pb); err != nil {
+		return err
+	}
+
+	// Deterministically enforce canonical Approval boundaries invariants and
+	// Failure handling defaults.
+	pb.ApprovalBoundaries = enforceApprovalBoundaries(pb.ApprovalBoundaries, hadSensitive)
+	if pb.FailureHandling == "" {
+		pb.FailureHandling = DefaultFailureHandling
+	}
 
 	if pb.Description == "" {
 		return fmt.Errorf("%w: missing description", ErrInvalidDraft)
@@ -933,6 +999,65 @@ func normalizePlaybook(pb *Playbook, goal string) error {
 		return fmt.Errorf("%w: missing what_to_return", ErrInvalidDraft)
 	}
 	return nil
+}
+
+func isSensitiveInputName(name string, redactor *recorder.Redactor) bool {
+	norm := strings.NewReplacer("_", " ", "-", " ", ".", " ").Replace(strings.ToLower(strings.TrimSpace(name)))
+	norm = reMultiSpace.ReplaceAllString(norm, " ")
+	if norm == "" {
+		return false
+	}
+	if reSensitiveInputName.MatchString(norm) {
+		return true
+	}
+	r := redactor
+	if r == nil {
+		r = recorder.NewRedactor(nil)
+	}
+	return r.IsSensitiveField(&recorder.Target{Role: "textbox", Name: name, Label: name}, nil)
+}
+
+func validatePlaybookSafety(pb *Playbook) error {
+	texts := []string{
+		pb.Title,
+		pb.Description,
+		pb.WhenToUse,
+		pb.HowToCheck,
+		pb.WhatToReturn,
+		pb.ApprovalBoundaries,
+		pb.FailureHandling,
+	}
+	for _, st := range pb.Steps {
+		texts = append(texts, st)
+	}
+	for _, in := range pb.Inputs {
+		texts = append(texts, in.Name, in.Description, in.Example)
+	}
+	for _, t := range texts {
+		if t == "" {
+			continue
+		}
+		if reFencedCodeBlock.MatchString(t) || reControlPlaneDirective.MatchString(t) {
+			return fmt.Errorf("%w: browser-taught skill must not contain executable code blocks or control-plane directives", ErrInvalidDraft)
+		}
+		if reWeakApprovalClaim.MatchString(t) {
+			return fmt.Errorf("%w: browser-taught skill must not weaken approval boundaries", ErrInvalidDraft)
+		}
+	}
+	return nil
+}
+
+func enforceApprovalBoundaries(existing string, hadSensitive bool) string {
+	out := strings.TrimSpace(existing)
+	if out == "" {
+		out = DefaultApprovalBoundaries
+	} else if !strings.Contains(out, DefaultApprovalBoundaries) {
+		out = DefaultApprovalBoundaries + "\n\n" + out
+	}
+	if hadSensitive && !strings.Contains(out, SensitiveSignInApprovalNotice) {
+		out += "\n\n" + SensitiveSignInApprovalNotice
+	}
+	return out
 }
 
 type skillFrontMatter struct {
@@ -1049,7 +1174,7 @@ func RenderSkillMD(pb Playbook) (string, error) {
 	return rendered, nil
 }
 
-func parseDirectMarkdownDraft(md string) (*Playbook, string, error) {
+func parseDirectMarkdownDraft(md, goal string, hadSensitive bool, redactor *recorder.Redactor, knownSecrets []string) (*Playbook, string, error) {
 	normalized := strings.ReplaceAll(md, "\r\n", "\n")
 	if !strings.HasSuffix(normalized, "\n") {
 		normalized += "\n"
@@ -1059,6 +1184,9 @@ func parseDirectMarkdownDraft(md string) (*Playbook, string, error) {
 	})
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: invalid markdown SKILL.md: %v", ErrInvalidDraft, err)
+	}
+	if err := validateDirectMarkdownStructure(stripYAMLFrontMatter(normalized)); err != nil {
+		return nil, "", err
 	}
 	sections, err := ExtractSkillSections(normalized)
 	if err != nil {
@@ -1080,7 +1208,60 @@ func parseDirectMarkdownDraft(md string) (*Playbook, string, error) {
 		ApprovalBoundaries: sections["approval_boundaries"],
 		FailureHandling:    sections["failure_handling"],
 	}
-	return pb, normalized, nil
+	if err := normalizePlaybook(pb, goal, hadSensitive, redactor, knownSecrets); err != nil {
+		return nil, "", err
+	}
+	rendered, err := RenderSkillMD(*pb)
+	if err != nil {
+		return nil, "", err
+	}
+	return pb, rendered, nil
+}
+
+func validateDirectMarkdownStructure(body string) error {
+	if reFencedCodeBlock.MatchString(body) {
+		return fmt.Errorf("%w: direct markdown draft must not contain fenced code blocks", ErrInvalidDraft)
+	}
+	seenSections := make(map[string]bool, 7)
+	seenTitle := false
+	inSections := false
+	for _, line := range strings.Split(body, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !inSections {
+			if trimmed == "" {
+				continue
+			}
+			if strings.HasPrefix(trimmed, "# ") && !seenTitle {
+				seenTitle = true
+				continue
+			}
+			if !strings.HasPrefix(trimmed, "## ") {
+				return fmt.Errorf("%w: direct markdown draft contains unexpected preamble before sections", ErrInvalidDraft)
+			}
+			inSections = true
+		}
+		if strings.HasPrefix(trimmed, "## ") {
+			heading := strings.TrimSpace(strings.TrimPrefix(trimmed, "## "))
+			key := canonicalSectionKey(heading)
+			if !isCanonicalSectionKey(key) {
+				return fmt.Errorf("%w: direct markdown draft contains unrecognized section %q", ErrInvalidDraft, heading)
+			}
+			if seenSections[key] {
+				return fmt.Errorf("%w: direct markdown draft contains duplicate section %q", ErrInvalidDraft, heading)
+			}
+			seenSections[key] = true
+		}
+	}
+	return nil
+}
+
+func isCanonicalSectionKey(key string) bool {
+	switch key {
+	case "when_to_use", "inputs", "steps", "how_to_check", "what_to_return", "approval_boundaries", "failure_handling":
+		return true
+	default:
+		return false
+	}
 }
 
 // ValidateSkillSections asserts that skillMD contains non-empty content for all
@@ -1239,10 +1420,21 @@ func parseMarkdownInputs(section string) []DraftInput {
 		if head == "" {
 			continue
 		}
+		example := ""
+		if m := reBulletExample.FindStringSubmatchIndex(desc); len(m) >= 10 {
+			for g := 2; g+1 < len(m); g += 2 {
+				if m[g] >= 0 && m[g+1] >= m[g] {
+					example = strings.TrimSpace(desc[m[g]:m[g+1]])
+					break
+				}
+			}
+			desc = strings.TrimSpace(strings.TrimSpace(desc[:m[0]]) + " " + strings.TrimSpace(desc[m[1]:]))
+		}
 		out = append(out, DraftInput{
 			Name:        head,
 			Required:    required,
 			Description: desc,
+			Example:     example,
 		})
 	}
 	return out
@@ -1295,16 +1487,15 @@ func titleFromSlug(slug string) string {
 
 func unwrapCodeFence(text string) string {
 	trimmed := strings.TrimSpace(text)
-	if !strings.HasPrefix(trimmed, "```") {
+	if !strings.HasPrefix(trimmed, "```") || !strings.HasSuffix(trimmed, "```") {
 		return trimmed
 	}
-	if idx := strings.IndexByte(trimmed, '\n'); idx >= 0 {
-		trimmed = trimmed[idx+1:]
+	idx := strings.IndexByte(trimmed, '\n')
+	if idx < 0 {
+		return trimmed
 	}
-	if end := strings.LastIndex(trimmed, "```"); end >= 0 {
-		trimmed = trimmed[:end]
-	}
-	return strings.TrimSpace(trimmed)
+	body := trimmed[idx+1 : len(trimmed)-3]
+	return strings.TrimSpace(body)
 }
 
 func extractJSONPayload(text string) string {
@@ -1342,19 +1533,24 @@ func (c *Compiler) lookupIdem(acct, key, reqHash string) (CompileResult, bool, b
 	return rec.result, true, false
 }
 
-func (c *Compiler) storeIdem(acct, key, reqHash string, res CompileResult) {
+func (c *Compiler) storeIdem(acct, key, reqHash string, res CompileResult) error {
 	c.idemMu.Lock()
 	defer c.idemMu.Unlock()
 	k := compileIdemKey{accountID: acct, key: key}
-	if _, exists := c.idemCache[k]; !exists {
-		if len(c.idemOrder) >= maxCompileIdemCached {
-			evict := c.idemOrder[0]
-			c.idemOrder = c.idemOrder[1:]
-			delete(c.idemCache, evict)
+	if existing, exists := c.idemCache[k]; exists {
+		if existing.reqHash != reqHash {
+			return fmt.Errorf("%w: idempotency key reused with different recording payload", ports.ErrConflict)
 		}
-		c.idemOrder = append(c.idemOrder, k)
+		return nil
 	}
+	if len(c.idemOrder) >= maxCompileIdemCached {
+		evict := c.idemOrder[0]
+		c.idemOrder = c.idemOrder[1:]
+		delete(c.idemCache, evict)
+	}
+	c.idemOrder = append(c.idemOrder, k)
 	c.idemCache[k] = compileIdemEntry{reqHash: reqHash, result: *cloneCompileResult(res)}
+	return nil
 }
 
 func cloneReplay(in *loader.Replay) *loader.Replay {

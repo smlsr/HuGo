@@ -53,9 +53,10 @@ const (
 	// for the upkeep model pass.
 	DefaultMaxKeyFrames = 4
 
-	maxStepIDRunes         = 48
-	maxFinderTextRunes     = 120
-	smallPointerJitterSqPx = 16 // <= 4px pointer down/up jitter
+	maxStepIDRunes             = 48
+	maxFinderTextRunes         = 120
+	smallPointerJitterSqPx     = 16 // <= 4px pointer down/up jitter
+	minAutoRegisterSecretRunes = 4
 )
 
 // ErrEmptyRecording is returned when a teach recording contains zero actionable
@@ -138,6 +139,8 @@ var (
 	reCookieChain     = regexp.MustCompile(`(?i)\b(set-cookie|cookie)\b(\s*:\s*)(?:[a-z0-9_.-]+=[^\s;,"'}\]]+(?:\s*;\s*[a-z0-9_.-]+=[^\s;,"'}\]]+)*)`)
 	reHeaderSecret    = regexp.MustCompile(`(?i)\b(cookie|set-cookie|proxy-authorization|x-bf-vk|x-api-key|x-hugo-token|x-auth-token)\b(\s*[:=]\s*)(?:("(?:\\.|[^"\\])*")|('(?:\\.|[^'\\])*')|((?:\[REDACTED\]|\[secret:[A-Za-z0-9._-]+\])[^\s;,"'}\]]*|[^\s;,"'}\]]+))`)
 	reInlineCheck     = regexp.MustCompile(`(?i)(["']?)\b((?:[a-z0-9_-]*[_-])?(?:password|passwd|passphrase|pwd|secret|api[_-]?key|apikey|private[_-]?key|signing[_-]?key|credential|credentials|authorization|token))\b(["']?)(\s*[:=]\s*)(?:("(?:\\.|[^"\\])*")|('(?:\\.|[^'\\])*')|((?:\[REDACTED\]|\[secret:[A-Za-z0-9._-]+\])[^\s,&;"'}\]]*|[^\s,&;"'}\]]+))`)
+	reBulletSecret    = regexp.MustCompile("(?im)^\\s*[-*]\\s*`?(?:[a-z0-9 _-]*[\\s_-])?(?:password|passwd|passphrase|passcode|pwd|pin|otp|totp|secret|api[_ -]?key|apikey|private[_ -]?key|signing[_ -]?key|client[_ -]?secret|credential|credentials|authorization|token)`?\\s*\\((?:required|optional)\\)\\s*:\\s*(.*)$")
+	reBulletExample   = regexp.MustCompile("(?i)\\(\\s*example\\s*:\\s*(?:`([^`]*)`|\"([^\"]*)\"|'([^']*)'|([^)]*))\\s*\\)")
 	reSafeRedactedURL = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s?#@]+)@`)
 	reSafeBearer      = regexp.MustCompile(`(?i)\b(?:Bearer|Basic)\s+(\[REDACTED\][^\s,"';}]*)`)
 	reSecretHolder    = regexp.MustCompile(`^\[secret:[A-Za-z0-9._-]+\]$`)
@@ -489,6 +492,7 @@ func buildRedactor(existing *recorder.Redactor, scrubber ports.SecretScrubber, k
 
 func redactEventDeep(ev recorder.Event, redactor *recorder.Redactor, knownSecrets []string) recorder.Event {
 	rawURL := ev.URL
+	rawValue := ev.Value
 	out := redactor.RedactEvent(ev, nil)
 	if rawURL != "" {
 		out.URL = sanitizeReplayURL(rawURL, redactor, knownSecrets)
@@ -513,10 +517,12 @@ func redactEventDeep(ev recorder.Event, redactor *recorder.Redactor, knownSecret
 		}
 		out.Target = &cp
 	}
-	if !out.Sensitive && out.Value != "" && containsSecret(out.Value, redactor, knownSecrets) {
+	if !out.Sensitive && rawValue != "" &&
+		(redactor.ScrubText(rawValue) != rawValue || containsSecret(rawValue, redactor, knownSecrets)) {
 		out.Sensitive = true
 	}
 	if out.Sensitive {
+		registerSensitiveSecret(redactor, rawValue)
 		out.Value = ""
 		out.Frame = ""
 		if strings.EqualFold(out.Kind, recorder.KindKey) && !isNavKey(out.Key) {
@@ -529,6 +535,17 @@ func redactEventDeep(ev recorder.Event, redactor *recorder.Redactor, knownSecret
 		out.Note = scrubText(out.Note, redactor, knownSecrets)
 	}
 	return out
+}
+
+func registerSensitiveSecret(redactor *recorder.Redactor, rawValue string) {
+	if redactor == nil || rawValue == "" {
+		return
+	}
+	trimmed := strings.TrimSpace(rawValue)
+	if utf8.RuneCountInString(trimmed) < minAutoRegisterSecretRunes || isSafeRedactedLiteral(trimmed) {
+		return
+	}
+	redactor.RegisterSecret(rawValue)
 }
 
 func sanitizeReplayURL(rawURL string, redactor *recorder.Redactor, knownSecrets []string) string {
@@ -786,12 +803,16 @@ func mergeKeystrokesAndInputs(
 		// single-character keystrokes so a secret typed char-by-char is redacted.
 		if redactor.IsSensitiveField(ev.Target, nil) ||
 			redactor.LooksLikeSecretValue(text) ||
+			redactor.ScrubText(text) != text ||
 			containsSecret(text, redactor, knownSecrets) {
+			registerSensitiveSecret(redactor, text)
 			ev.Sensitive = true
 			ev.Value = ""
 			ev.Frame = ""
 			hadSensitive = true
 			stats.SensitiveRedacted++
+			activeEditable = nil
+			activeEditableURL = ""
 		}
 		if pending.keyHits > 1 {
 			stats.MergedKeystrokes += pending.keyHits - 1
@@ -805,21 +826,29 @@ func mergeKeystrokesAndInputs(
 	for _, ev := range events {
 		switch ev.Kind {
 		case recorder.KindKey:
+			// Check Sensitive BEFORE dropping empty redacted keys so a sensitive
+			// keystroke always flushes pending text and clears activeEditable.
+			if ev.Sensitive {
+				flushPending()
+				activeEditable = nil
+				activeEditableURL = ""
+				out = append(out, ev)
+				continue
+			}
 			lowerKey := strings.ToLower(strings.TrimSpace(ev.Key))
 			if _, isMod := modifierOnlyKeys[lowerKey]; isMod || lowerKey == "" {
 				continue
 			}
-			if ev.Sensitive {
-				flushPending()
-				out = append(out, ev)
-				continue
-			}
 			if lowerKey == "tab" {
 				flushPending()
+				activeEditable = nil
+				activeEditableURL = ""
 				continue
 			}
 			if lowerKey == "enter" || lowerKey == "escape" {
 				flushPending()
+				activeEditable = nil
+				activeEditableURL = ""
 				out = append(out, ev)
 				continue
 			}
@@ -871,16 +900,21 @@ func mergeKeystrokesAndInputs(
 			// If keystrokes were buffered for this exact target right before an
 			// authoritative DOM input/change event, absorb them into this input.
 			if pending.active && sameTarget(pending.target, ev.Target) {
-				stats.MergedKeystrokes += pending.keyHits
-				if ev.Frame == "" {
+				if ev.Sensitive {
+					registerSensitiveSecret(redactor, string(pending.runes))
+				} else if ev.Frame == "" {
 					ev.Frame = pending.frame
 				}
+				stats.MergedKeystrokes += pending.keyHits
 				pending.reset()
 			} else {
 				flushPending()
 			}
 
-			if ev.Target != nil && !ev.Sensitive {
+			if ev.Sensitive {
+				activeEditable = nil
+				activeEditableURL = ""
+			} else if ev.Target != nil {
 				activeEditable = cloneTarget(ev.Target)
 				activeEditableURL = ev.URL
 			}
@@ -903,6 +937,8 @@ func mergeKeystrokesAndInputs(
 
 		case recorder.KindSelect:
 			flushPending()
+			activeEditable = nil
+			activeEditableURL = ""
 			if !ev.Sensitive && len(out) > 0 {
 				prev := &out[len(out)-1]
 				if prev.Kind == recorder.KindSelect && !prev.Sensitive &&
@@ -920,15 +956,15 @@ func mergeKeystrokesAndInputs(
 
 		case recorder.KindClick:
 			// Ignore a focus click on the same target while mid-typing keystrokes.
-			if pending.active && sameTarget(pending.target, ev.Target) && isEditableTarget(ev.Target) {
+			if pending.active && sameTarget(pending.target, ev.Target) && isEditableTarget(ev.Target) && !ev.Sensitive {
 				stats.DroppedNoOpClicks++
 				continue
 			}
 			flushPending()
-			if isEditableTarget(ev.Target) && !ev.Sensitive {
+			if isEditableTarget(ev.Target) && !ev.Sensitive && !redactor.IsSensitiveField(ev.Target, nil) {
 				activeEditable = cloneTarget(ev.Target)
 				activeEditableURL = ev.URL
-			} else if ev.Kind == recorder.KindClick {
+			} else {
 				activeEditable = nil
 				activeEditableURL = ""
 			}
@@ -1439,20 +1475,46 @@ func containsSecret(text string, redactor *recorder.Redactor, knownSecrets []str
 			}
 		}
 	}
-	// First catch any unredacted inline/header secret assignments directly
-	// (ignoring only exact `[REDACTED]` or `[secret:<name>]` placeholders).
-	if hasUnredactedHeaderSecret(text) || hasUnredactedInlineSecret(text) {
+	// First catch any unredacted inline/header secret assignments and rendered
+	// credential input bullets directly (ignoring only exact `[REDACTED]` or
+	// `[secret:<name>]` placeholders).
+	if hasUnredactedHeaderSecret(text) || hasUnredactedInlineSecret(text) || hasUnredactedInputBulletSecret(text) {
 		return true
 	}
 	// Neutralize exact safe redacted tokens/assignments before running generic
 	// scrubbers so already-redacted placeholders do not false-positive while any
-	// unredacted secret (JWT, sk-, ghp_, PEM, URL userinfo, Luhn, SSN) still hits.
+	// unredacted secret (JWT, sk-, ghp_, PEM, URL userinfo, Luhn, SSN, or any
+	// secret registered via CompilerConfig.Scrubber / sensitive events) still hits.
 	cleaned := stripSafeRedactedAssignments(text)
-	if redactor != nil && redactor.LooksLikeSecretValue(cleaned) {
+	if redactor != nil && (redactor.LooksLikeSecretValue(cleaned) || redactor.ScrubText(cleaned) != cleaned) {
 		return true
 	}
 	if telemetry.ScrubString(cleaned, false) != cleaned {
 		return true
+	}
+	return false
+}
+
+func hasUnredactedInputBulletSecret(text string) bool {
+	for _, m := range reBulletSecret.FindAllStringSubmatch(text, -1) {
+		tail := strings.TrimSpace(m[1])
+		if tail == "" {
+			continue
+		}
+		if exMatches := reBulletExample.FindAllStringSubmatch(tail, -1); len(exMatches) > 0 {
+			for _, ex := range exMatches {
+				val := firstNonEmpty(ex[1], ex[2], ex[3], ex[4])
+				if val != "" && !isSafeRedactedLiteral(val) {
+					return true
+				}
+			}
+			continue
+		}
+		// A single non-whitespace literal right after `- password (required): <val>`
+		// (e.g. `hunter2`) is treated as an unredacted secret unless it is a safe placeholder.
+		if !strings.ContainsAny(tail, " \t") && !isSafeRedactedLiteral(tail) {
+			return true
+		}
 	}
 	return false
 }
