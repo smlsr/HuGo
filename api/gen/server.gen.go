@@ -23,6 +23,219 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for BrowserBackendHealthState.
+const (
+	BrowserBackendHealthStateDegraded  BrowserBackendHealthState = "degraded"
+	BrowserBackendHealthStateDisabled  BrowserBackendHealthState = "disabled"
+	BrowserBackendHealthStateHealthy   BrowserBackendHealthState = "healthy"
+	BrowserBackendHealthStateUnhealthy BrowserBackendHealthState = "unhealthy"
+	BrowserBackendHealthStateUnknown   BrowserBackendHealthState = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the BrowserBackendHealthState enum.
+func (e BrowserBackendHealthState) Valid() bool {
+	switch e {
+	case BrowserBackendHealthStateDegraded:
+		return true
+	case BrowserBackendHealthStateDisabled:
+		return true
+	case BrowserBackendHealthStateHealthy:
+		return true
+	case BrowserBackendHealthStateUnhealthy:
+		return true
+	case BrowserBackendHealthStateUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BrowserBackendKind.
+const (
+	BoxChromedp             BrowserBackendKind = "box-chromedp"
+	BrowserbaseMcp          BrowserBackendKind = "browserbase-mcp"
+	ChromeDevtoolsMcp       BrowserBackendKind = "chrome-devtools-mcp"
+	CustomMcpBrowser        BrowserBackendKind = "custom-mcp-browser"
+	KernelMcp               BrowserBackendKind = "kernel-mcp"
+	PlaywrightMcp           BrowserBackendKind = "playwright-mcp"
+	PlaywrightPersistentMcp BrowserBackendKind = "playwright-persistent-mcp"
+)
+
+// Valid indicates whether the value is a known member of the BrowserBackendKind enum.
+func (e BrowserBackendKind) Valid() bool {
+	switch e {
+	case BoxChromedp:
+		return true
+	case BrowserbaseMcp:
+		return true
+	case ChromeDevtoolsMcp:
+		return true
+	case CustomMcpBrowser:
+		return true
+	case KernelMcp:
+		return true
+	case PlaywrightMcp:
+		return true
+	case PlaywrightPersistentMcp:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BrowserCredentialSource.
+const (
+	BrowserCredentialSourceByok           BrowserCredentialSource = "byok"
+	BrowserCredentialSourceNone           BrowserCredentialSource = "none"
+	BrowserCredentialSourcePlatformSecret BrowserCredentialSource = "platform_secret"
+	BrowserCredentialSourceVaultRef       BrowserCredentialSource = "vault_ref"
+)
+
+// Valid indicates whether the value is a known member of the BrowserCredentialSource enum.
+func (e BrowserCredentialSource) Valid() bool {
+	switch e {
+	case BrowserCredentialSourceByok:
+		return true
+	case BrowserCredentialSourceNone:
+		return true
+	case BrowserCredentialSourcePlatformSecret:
+		return true
+	case BrowserCredentialSourceVaultRef:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BrowserOfflineFallback.
+const (
+	FailHostOffline      BrowserOfflineFallback = "fail_host_offline"
+	FallbackCloudStealth BrowserOfflineFallback = "fallback_cloud_stealth"
+	QueueAndNotify       BrowserOfflineFallback = "queue_and_notify"
+)
+
+// Valid indicates whether the value is a known member of the BrowserOfflineFallback enum.
+func (e BrowserOfflineFallback) Valid() bool {
+	switch e {
+	case FailHostOffline:
+		return true
+	case FallbackCloudStealth:
+		return true
+	case QueueAndNotify:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BrowserRoutingMode.
+const (
+	BrowserRoutingModeAuto           BrowserRoutingMode = "auto"
+	BrowserRoutingModeCloudStateless BrowserRoutingMode = "cloud_stateless"
+	BrowserRoutingModeCloudStealth   BrowserRoutingMode = "cloud_stealth"
+	BrowserRoutingModeLocalOnly      BrowserRoutingMode = "local_only"
+)
+
+// Valid indicates whether the value is a known member of the BrowserRoutingMode enum.
+func (e BrowserRoutingMode) Valid() bool {
+	switch e {
+	case BrowserRoutingModeAuto:
+		return true
+	case BrowserRoutingModeCloudStateless:
+		return true
+	case BrowserRoutingModeCloudStealth:
+		return true
+	case BrowserRoutingModeLocalOnly:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BrowserRoutingPolicyScope.
+const (
+	BrowserRoutingPolicyScopeBot BrowserRoutingPolicyScope = "bot"
+	BrowserRoutingPolicyScopeOrg BrowserRoutingPolicyScope = "org"
+)
+
+// Valid indicates whether the value is a known member of the BrowserRoutingPolicyScope enum.
+func (e BrowserRoutingPolicyScope) Valid() bool {
+	switch e {
+	case BrowserRoutingPolicyScopeBot:
+		return true
+	case BrowserRoutingPolicyScopeOrg:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BrowserRunsOn.
+const (
+	BrowserRunsOnCloud    BrowserRunsOn = "cloud"
+	BrowserRunsOnComputer BrowserRunsOn = "computer"
+	BrowserRunsOnGateway  BrowserRunsOn = "gateway"
+	BrowserRunsOnHost     BrowserRunsOn = "host"
+)
+
+// Valid indicates whether the value is a known member of the BrowserRunsOn enum.
+func (e BrowserRunsOn) Valid() bool {
+	switch e {
+	case BrowserRunsOnCloud:
+		return true
+	case BrowserRunsOnComputer:
+		return true
+	case BrowserRunsOnGateway:
+		return true
+	case BrowserRunsOnHost:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BrowserScreenshotMode.
+const (
+	BrowserScreenshotModeAlways   BrowserScreenshotMode = "always"
+	BrowserScreenshotModeDisabled BrowserScreenshotMode = "disabled"
+	BrowserScreenshotModeOnDemand BrowserScreenshotMode = "on_demand"
+)
+
+// Valid indicates whether the value is a known member of the BrowserScreenshotMode enum.
+func (e BrowserScreenshotMode) Valid() bool {
+	switch e {
+	case BrowserScreenshotModeAlways:
+		return true
+	case BrowserScreenshotModeDisabled:
+		return true
+	case BrowserScreenshotModeOnDemand:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BrowserTier.
+const (
+	Tier1Stateless    BrowserTier = "tier1_stateless"
+	Tier2LocalPortal  BrowserTier = "tier2_local_portal"
+	Tier3CloudStealth BrowserTier = "tier3_cloud_stealth"
+)
+
+// Valid indicates whether the value is a known member of the BrowserTier enum.
+func (e BrowserTier) Valid() bool {
+	switch e {
+	case Tier1Stateless:
+		return true
+	case Tier2LocalPortal:
+		return true
+	case Tier3CloudStealth:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for DiscoveredIntegrationStatus.
 const (
 	Approved   DiscoveredIntegrationStatus = "approved"
@@ -493,6 +706,125 @@ type BotGrant struct {
 	Ref string `json:"ref"`
 }
 
+// BrowserBackend Non-secret projection of table `browser_backends` (`secret_enc` and tenant columns never returned).
+type BrowserBackend struct {
+	Config           *map[string]any           `json:"config,omitempty"`
+	CreatedAt        time.Time                 `json:"created_at"`
+	CredentialSource BrowserCredentialSource   `json:"credential_source"`
+	Enabled          bool                      `json:"enabled"`
+	EndpointUrl      *string                   `json:"endpoint_url,omitempty"`
+	HasSecret        bool                      `json:"has_secret"`
+	Health           BrowserBackendHealthState `json:"health"`
+	Id               string                    `json:"id"`
+	Kind             BrowserBackendKind        `json:"kind"`
+	LastProbedAt     *time.Time                `json:"last_probed_at,omitempty"`
+	Name             string                    `json:"name"`
+	RunsOn           BrowserRunsOn             `json:"runs_on"`
+	SecretRef        *string                   `json:"secret_ref,omitempty"`
+	Tier             BrowserTier               `json:"tier"`
+	UpdatedAt        time.Time                 `json:"updated_at"`
+	Version          int64                     `json:"version"`
+}
+
+// BrowserBackendHealthState defines model for BrowserBackendHealthState.
+type BrowserBackendHealthState string
+
+// BrowserBackendKind defines model for BrowserBackendKind.
+type BrowserBackendKind string
+
+// BrowserBackendTestResult Non-secret health probe result returned by `POST /api/v1/browser/backends/{backendId}/test`.
+type BrowserBackendTestResult struct {
+	BackendId string                    `json:"backend_id"`
+	CheckedAt time.Time                 `json:"checked_at"`
+	Health    BrowserBackendHealthState `json:"health"`
+	Kind      BrowserBackendKind        `json:"kind"`
+	LatencyMs *int64                    `json:"latency_ms,omitempty"`
+	Message   *string                   `json:"message,omitempty"`
+	Ok        bool                      `json:"ok"`
+}
+
+// BrowserCredentialSource defines model for BrowserCredentialSource.
+type BrowserCredentialSource string
+
+// BrowserOfflineFallback defines model for BrowserOfflineFallback.
+type BrowserOfflineFallback string
+
+// BrowserRoutingMode defines model for BrowserRoutingMode.
+type BrowserRoutingMode string
+
+// BrowserRoutingPolicy Organization-default or per-bot browser routing policy and ordered domain rules.
+type BrowserRoutingPolicy struct {
+	BackendOrder       *[]BrowserBackendKind     `json:"backend_order,omitempty"`
+	BotId              *string                   `json:"bot_id,omitempty"`
+	Id                 string                    `json:"id"`
+	InheritsOrgDefault *bool                     `json:"inherits_org_default,omitempty"`
+	Mode               BrowserRoutingMode        `json:"mode"`
+	OfflineFallback    BrowserOfflineFallback    `json:"offline_fallback"`
+	Rules              []BrowserRoutingRule      `json:"rules"`
+	Scope              BrowserRoutingPolicyScope `json:"scope"`
+	ScreenshotMode     BrowserScreenshotMode     `json:"screenshot_mode"`
+	SnapshotFirst      bool                      `json:"snapshot_first"`
+	UpdatedAt          time.Time                 `json:"updated_at"`
+	Version            int64                     `json:"version"`
+}
+
+// BrowserRoutingPolicyScope defines model for BrowserRoutingPolicy.Scope.
+type BrowserRoutingPolicyScope string
+
+// BrowserRoutingPreviewRequest Dry-run request for `POST /api/v1/browser/routing/preview`.
+type BrowserRoutingPreviewRequest struct {
+	BotId            *string             `json:"bot_id,omitempty"`
+	HostOnline       *bool               `json:"host_online,omitempty"`
+	Placement        *string             `json:"placement,omitempty"`
+	PreferredBackend *BrowserBackendKind `json:"preferred_backend,omitempty"`
+	RunOrigin        *string             `json:"run_origin,omitempty"`
+	Url              string              `json:"url"`
+}
+
+// BrowserRoutingPreviewResponse Deterministic routing decision returned by `POST /api/v1/browser/routing/preview`.
+type BrowserRoutingPreviewResponse struct {
+	BackendId         *string                 `json:"backend_id,omitempty"`
+	BackendKind       BrowserBackendKind      `json:"backend_kind"`
+	FallbackOrder     *[]BrowserBackendKind   `json:"fallback_order,omitempty"`
+	Locked            *bool                   `json:"locked,omitempty"`
+	MatchedRuleId     *string                 `json:"matched_rule_id,omitempty"`
+	MatchedScope      *string                 `json:"matched_scope,omitempty"`
+	Mode              BrowserRoutingMode      `json:"mode"`
+	OfflineAction     *BrowserOfflineFallback `json:"offline_action,omitempty"`
+	PersistentContext *bool                   `json:"persistent_context,omitempty"`
+	ProxyCountry      *string                 `json:"proxy_country,omitempty"`
+	Reason            *string                 `json:"reason,omitempty"`
+	RunsOn            BrowserRunsOn           `json:"runs_on"`
+	ScreenshotMode    BrowserScreenshotMode   `json:"screenshot_mode"`
+	SnapshotFirst     bool                    `json:"snapshot_first"`
+	StickyProxy       *bool                   `json:"sticky_proxy,omitempty"`
+	Tier              BrowserTier             `json:"tier"`
+}
+
+// BrowserRoutingRule Ordered domain-pattern routing rule attached to a `BrowserRoutingPolicy`.
+type BrowserRoutingRule struct {
+	BackendOrder      *[]BrowserBackendKind  `json:"backend_order,omitempty"`
+	CreatedAt         *time.Time             `json:"created_at,omitempty"`
+	DomainPattern     string                 `json:"domain_pattern"`
+	Id                *string                `json:"id,omitempty"`
+	Locked            *bool                  `json:"locked,omitempty"`
+	Mode              BrowserRoutingMode     `json:"mode"`
+	OfflineFallback   BrowserOfflineFallback `json:"offline_fallback"`
+	PersistentContext *bool                  `json:"persistent_context,omitempty"`
+	Priority          int                    `json:"priority"`
+	ProxyCountry      *string                `json:"proxy_country,omitempty"`
+	StickyProxy       *bool                  `json:"sticky_proxy,omitempty"`
+}
+
+// BrowserRunsOn defines model for BrowserRunsOn.
+type BrowserRunsOn string
+
+// BrowserScreenshotMode defines model for BrowserScreenshotMode.
+type BrowserScreenshotMode string
+
+// BrowserTier defines model for BrowserTier.
+type BrowserTier string
+
 // Channel Projection of table `channels` (secret and tenant columns never returned).
 type Channel struct {
 	Id           *string `json:"id,omitempty"`
@@ -531,6 +863,22 @@ type Conversation struct {
 	Kind      *string    `json:"kind,omitempty"`
 	ParentId  *string    `json:"parent_id,omitempty"`
 	Title     *string    `json:"title,omitempty"`
+}
+
+// CreateBrowserBackendRequest Request payload to create a tenant-scoped Browser MCP backend configuration.
+type CreateBrowserBackendRequest struct {
+	Config           *map[string]any          `json:"config,omitempty"`
+	CredentialSource *BrowserCredentialSource `json:"credential_source,omitempty"`
+	Enabled          *bool                    `json:"enabled,omitempty"`
+	EndpointUrl      *string                  `json:"endpoint_url,omitempty"`
+	Id               *string                  `json:"id,omitempty"`
+	Kind             BrowserBackendKind       `json:"kind"`
+	Name             string                   `json:"name"`
+	RunsOn           *BrowserRunsOn           `json:"runs_on,omitempty"`
+
+	// Secret Optional write-only BYOK provider secret encrypted via KMS on write and never returned.
+	Secret    *string `json:"secret,omitempty"`
+	SecretRef *string `json:"secret_ref,omitempty"`
 }
 
 // Device Projection of table `devices` (secret and tenant columns never returned).
@@ -969,6 +1317,17 @@ type PushToken struct {
 	UserId    *string    `json:"user_id,omitempty"`
 }
 
+// PutBrowserRoutingRequest Upsert payload for organization-default or per-bot browser routing policy and rules.
+type PutBrowserRoutingRequest struct {
+	BackendOrder    *[]BrowserBackendKind  `json:"backend_order,omitempty"`
+	Mode            BrowserRoutingMode     `json:"mode"`
+	OfflineFallback BrowserOfflineFallback `json:"offline_fallback"`
+	Rules           *[]BrowserRoutingRule  `json:"rules,omitempty"`
+	ScreenshotMode  *BrowserScreenshotMode `json:"screenshot_mode,omitempty"`
+	SnapshotFirst   *bool                  `json:"snapshot_first,omitempty"`
+	Version         int64                  `json:"version"`
+}
+
 // PutIntegrationDomainPolicyRequest Upsert request for a per-org or per-bot domain integration routing policy.
 type PutIntegrationDomainPolicyRequest struct {
 	ApprovedConnectors *[]string                                    `json:"approved_connectors,omitempty"`
@@ -1059,6 +1418,23 @@ type TeachSession struct {
 	StartedAt *time.Time `json:"started_at,omitempty"`
 	Status    *string    `json:"status,omitempty"`
 	StoppedAt *time.Time `json:"stopped_at,omitempty"`
+}
+
+// UpdateBrowserBackendRequest Request payload to update a Browser MCP backend with optimistic concurrency checking on `version`.
+type UpdateBrowserBackendRequest struct {
+	// ClearSecret When true, clears any stored KMS-encrypted BYOK secret on this backend.
+	ClearSecret      *bool                    `json:"clear_secret,omitempty"`
+	Config           *map[string]any          `json:"config,omitempty"`
+	CredentialSource *BrowserCredentialSource `json:"credential_source,omitempty"`
+	Enabled          *bool                    `json:"enabled,omitempty"`
+	EndpointUrl      *string                  `json:"endpoint_url,omitempty"`
+	Name             *string                  `json:"name,omitempty"`
+	RunsOn           *BrowserRunsOn           `json:"runs_on,omitempty"`
+
+	// Secret Optional write-only BYOK provider secret replacing the KMS-encrypted ciphertext; never returned.
+	Secret    *string `json:"secret,omitempty"`
+	SecretRef *string `json:"secret_ref,omitempty"`
+	Version   int64   `json:"version"`
 }
 
 // WebhookEndpoint Projection of table `webhook_endpoints` (secret and tenant columns never returned).
@@ -1330,6 +1706,16 @@ type UpdateBotParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
 
+// DeleteBotBrowserRoutingParams defines parameters for DeleteBotBrowserRouting.
+type DeleteBotBrowserRoutingParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// PutBotBrowserRoutingParams defines parameters for PutBotBrowserRouting.
+type PutBotBrowserRoutingParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
 // ListConversationsParams defines parameters for ListConversations.
 type ListConversationsParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
@@ -1417,6 +1803,47 @@ type StartTeachSessionJSONBody map[string]any
 
 // StartTeachSessionParams defines parameters for StartTeachSession.
 type StartTeachSessionParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// ListBrowserBackendsParams defines parameters for ListBrowserBackends.
+type ListBrowserBackendsParams struct {
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Kind Optional filter on browser backend kind.
+	Kind *BrowserBackendKind `form:"kind,omitempty" json:"kind,omitempty"`
+
+	// RunsOn Optional filter on execution placement.
+	RunsOn *BrowserRunsOn `form:"runs_on,omitempty" json:"runs_on,omitempty"`
+
+	// Health Optional filter on last probed health state.
+	Health *BrowserBackendHealthState `form:"health,omitempty" json:"health,omitempty"`
+
+	// Enabled Optional filter on enabled flag.
+	Enabled *bool `form:"enabled,omitempty" json:"enabled,omitempty"`
+
+	// Name Optional exact-match filter on backend display name.
+	Name *string `form:"name,omitempty" json:"name,omitempty"`
+}
+
+// CreateBrowserBackendParams defines parameters for CreateBrowserBackend.
+type CreateBrowserBackendParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// DeleteBrowserBackendParams defines parameters for DeleteBrowserBackend.
+type DeleteBrowserBackendParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// UpdateBrowserBackendParams defines parameters for UpdateBrowserBackend.
+type UpdateBrowserBackendParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// PutOrgBrowserRoutingParams defines parameters for PutOrgBrowserRouting.
+type PutOrgBrowserRoutingParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
 
@@ -2167,6 +2594,9 @@ type ImportBotJSONRequestBody ImportBotJSONBody
 // UpdateBotJSONRequestBody defines body for UpdateBot for application/json ContentType.
 type UpdateBotJSONRequestBody UpdateBotJSONBody
 
+// PutBotBrowserRoutingJSONRequestBody defines body for PutBotBrowserRouting for application/json ContentType.
+type PutBotBrowserRoutingJSONRequestBody = PutBrowserRoutingRequest
+
 // CreateConversationJSONRequestBody defines body for CreateConversation for application/json ContentType.
 type CreateConversationJSONRequestBody CreateConversationJSONBody
 
@@ -2193,6 +2623,18 @@ type CreateRoutineJSONRequestBody CreateRoutineJSONBody
 
 // StartTeachSessionJSONRequestBody defines body for StartTeachSession for application/json ContentType.
 type StartTeachSessionJSONRequestBody StartTeachSessionJSONBody
+
+// CreateBrowserBackendJSONRequestBody defines body for CreateBrowserBackend for application/json ContentType.
+type CreateBrowserBackendJSONRequestBody = CreateBrowserBackendRequest
+
+// UpdateBrowserBackendJSONRequestBody defines body for UpdateBrowserBackend for application/json ContentType.
+type UpdateBrowserBackendJSONRequestBody = UpdateBrowserBackendRequest
+
+// PutOrgBrowserRoutingJSONRequestBody defines body for PutOrgBrowserRouting for application/json ContentType.
+type PutOrgBrowserRoutingJSONRequestBody = PutBrowserRoutingRequest
+
+// PreviewBrowserRoutingJSONRequestBody defines body for PreviewBrowserRouting for application/json ContentType.
+type PreviewBrowserRoutingJSONRequestBody = BrowserRoutingPreviewRequest
 
 // CreateChannelJSONRequestBody defines body for CreateChannel for application/json ContentType.
 type CreateChannelJSONRequestBody CreateChannelJSONBody
@@ -2904,6 +3346,63 @@ type ClientInterface interface {
 	// Corresponds with PATCH /api/v1/bots/{botId} (the `UpdateBot` operationId).
 	UpdateBot(ctx context.Context, botId string, params *UpdateBotParams, body UpdateBotJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// DeleteBotBrowserRouting Delete per-bot browser routing override
+	//
+	// Removes the per-bot browser routing override so `botId` falls back to the org
+	// default policy. Appends an `audit_events` row. Cross-tenant `botId` returns
+	// `404 not_found`.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: write}`).
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+	//
+	// Corresponds with DELETE /api/v1/bots/{botId}/browser-routing (the `DeleteBotBrowserRouting` operationId).
+	DeleteBotBrowserRouting(ctx context.Context, botId string, params *DeleteBotBrowserRoutingParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetBotBrowserRouting Get per-bot browser routing override
+	//
+	// Returns the per-bot browser routing override policy and rules for `botId`, or
+	// the effective org default marked with `inherits_org_default: true` and `version: 0`
+	// when no bot override exists. Cross-tenant `botId` returns `404 not_found`.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: read}`).
+	//
+	// Corresponds with GET /api/v1/bots/{botId}/browser-routing (the `GetBotBrowserRouting` operationId).
+	GetBotBrowserRouting(ctx context.Context, botId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutBotBrowserRoutingWithBody Upsert per-bot browser routing override
+	//
+	// Replaces the per-bot browser routing override policy and rules for `botId` with
+	// optimistic `version` checking (`409 conflict` on mismatch). Rejects `local_only`
+	// combined with `fallback_cloud_stealth`, private/VPN patterns with
+	// `fallback_cloud_stealth`, and any rule attempting to weaken an org `locked: true`
+	// rule (`422 validation_failed`). Appends an `audit_events` row.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: write}`).
+	// - Cross-tenant `botId` returns `404 not_found`.
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /api/v1/bots/{botId}/browser-routing (the `PutBotBrowserRouting` operationId).
+	PutBotBrowserRoutingWithBody(ctx context.Context, botId string, params *PutBotBrowserRoutingParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutBotBrowserRouting Upsert per-bot browser routing override
+	//
+	// Replaces the per-bot browser routing override policy and rules for `botId` with
+	// optimistic `version` checking (`409 conflict` on mismatch). Rejects `local_only`
+	// combined with `fallback_cloud_stealth`, private/VPN patterns with
+	// `fallback_cloud_stealth`, and any rule attempting to weaken an org `locked: true`
+	// rule (`422 validation_failed`). Appends an `audit_events` row.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: write}`).
+	// - Cross-tenant `botId` returns `404 not_found`.
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /api/v1/bots/{botId}/browser-routing (the `PutBotBrowserRouting` operationId).
+	PutBotBrowserRouting(ctx context.Context, botId string, params *PutBotBrowserRoutingParams, body PutBotBrowserRoutingJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ListConversations List conversations
 	//
 	// Corresponds with GET /api/v1/bots/{botId}/conversations (the `ListConversations` operationId).
@@ -3126,6 +3625,182 @@ type ClientInterface interface {
 	//
 	// Corresponds with POST /api/v1/bots/{botId}/teach/sessions (the `StartTeachSession` operationId).
 	StartTeachSession(ctx context.Context, botId string, params *StartTeachSessionParams, body StartTeachSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListBrowserBackends List browser backends
+	//
+	// Returns a cursor-paginated list of tenant-scoped Browser MCP backends
+	// configured for the caller's active account (`CR-007`, `D-045`..`D-047`).
+	// Never returns encrypted or plaintext BYOK credentials (`has_secret` only).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: read}`).
+	// - Supports optional exact-match filters (`kind`, `runs_on`, `health`, `enabled`, `name`).
+	//
+	// Corresponds with GET /api/v1/browser/backends (the `ListBrowserBackends` operationId).
+	ListBrowserBackends(ctx context.Context, params *ListBrowserBackendsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateBrowserBackendWithBody Create browser backend
+	//
+	// Creates a tenant-scoped Browser MCP backend configuration (`browser_backends`),
+	// envelope-encrypting optional write-only BYOK `secret` material via KMS (`KMS_KEY_TOKENS`)
+	// without ever returning plaintext secrets. Appends an `audit_events` row on write.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: admin}`).
+	// - Rejects non-loopback `chrome-devtools-mcp` endpoints or non-`host` placement with `422 validation_failed`.
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/browser/backends (the `CreateBrowserBackend` operationId).
+	CreateBrowserBackendWithBody(ctx context.Context, params *CreateBrowserBackendParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateBrowserBackend Create browser backend
+	//
+	// Creates a tenant-scoped Browser MCP backend configuration (`browser_backends`),
+	// envelope-encrypting optional write-only BYOK `secret` material via KMS (`KMS_KEY_TOKENS`)
+	// without ever returning plaintext secrets. Appends an `audit_events` row on write.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: admin}`).
+	// - Rejects non-loopback `chrome-devtools-mcp` endpoints or non-`host` placement with `422 validation_failed`.
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/browser/backends (the `CreateBrowserBackend` operationId).
+	CreateBrowserBackend(ctx context.Context, params *CreateBrowserBackendParams, body CreateBrowserBackendJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DeleteBrowserBackend Delete browser backend
+	//
+	// Deletes a tenant-scoped Browser MCP backend configuration and appends an
+	// `audit_events` row. Cross-tenant `backendId` returns `404 not_found`.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: admin}`).
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+	//
+	// Corresponds with DELETE /api/v1/browser/backends/{backendId} (the `DeleteBrowserBackend` operationId).
+	DeleteBrowserBackend(ctx context.Context, backendId string, params *DeleteBrowserBackendParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetBrowserBackend Get browser backend
+	//
+	// Returns non-secret metadata for a single browser backend owned by the caller's
+	// tenant account. Cross-tenant IDs return `404 not_found` without existence leaks.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: read}`).
+	//
+	// Corresponds with GET /api/v1/browser/backends/{backendId} (the `GetBrowserBackend` operationId).
+	GetBrowserBackend(ctx context.Context, backendId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdateBrowserBackendWithBody Update browser backend
+	//
+	// Updates a tenant-scoped Browser MCP backend with optimistic concurrency checking
+	// on `version` (`409 conflict` on mismatch). Optional write-only `secret` updates
+	// the KMS-encrypted BYOK ciphertext without ever returning plaintext. Appends an
+	// `audit_events` row on write.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: admin}`).
+	// - Cross-tenant `backendId` returns `404 not_found`.
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PATCH /api/v1/browser/backends/{backendId} (the `UpdateBrowserBackend` operationId).
+	UpdateBrowserBackendWithBody(ctx context.Context, backendId string, params *UpdateBrowserBackendParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdateBrowserBackend Update browser backend
+	//
+	// Updates a tenant-scoped Browser MCP backend with optimistic concurrency checking
+	// on `version` (`409 conflict` on mismatch). Optional write-only `secret` updates
+	// the KMS-encrypted BYOK ciphertext without ever returning plaintext. Appends an
+	// `audit_events` row on write.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: admin}`).
+	// - Cross-tenant `backendId` returns `404 not_found`.
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PATCH /api/v1/browser/backends/{backendId} (the `UpdateBrowserBackend` operationId).
+	UpdateBrowserBackend(ctx context.Context, backendId string, params *UpdateBrowserBackendParams, body UpdateBrowserBackendJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// TestBrowserBackend Test browser backend health
+	//
+	// Probes the health of a configured Browser MCP backend, updates `health` and
+	// `last_probed_at` on the persisted record, appends an `audit_events` row, and
+	// returns non-secret probe diagnostics (never returning API keys or credentials).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: write}`).
+	// - Cross-tenant `backendId` returns `404 not_found`.
+	//
+	// Corresponds with POST /api/v1/browser/backends/{backendId}/test (the `TestBrowserBackend` operationId).
+	TestBrowserBackend(ctx context.Context, backendId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetOrgBrowserRouting Get organization default browser routing policy
+	//
+	// Returns the tenant account's organization-default browser routing policy and
+	// ordered domain-pattern rules (`CR-007`, `D-046`). Returns default `auto` policy
+	// with `version: 0` when no policy has been persisted yet.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: read}`).
+	//
+	// Corresponds with GET /api/v1/browser/routing (the `GetOrgBrowserRouting` operationId).
+	GetOrgBrowserRouting(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutOrgBrowserRoutingWithBody Upsert organization default browser routing policy
+	//
+	// Replaces the organization-default browser routing policy and its ordered domain
+	// routing rules using optimistic concurrency checking on `version` (`0` for initial
+	// write; current `version` for subsequent updates, returning `409 conflict` on
+	// mismatch). Rejects `local_only` or private/VPN patterns combined with
+	// `fallback_cloud_stealth` (`422 validation_failed`). Appends an `audit_events` row.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: admin}`).
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /api/v1/browser/routing (the `PutOrgBrowserRouting` operationId).
+	PutOrgBrowserRoutingWithBody(ctx context.Context, params *PutOrgBrowserRoutingParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutOrgBrowserRouting Upsert organization default browser routing policy
+	//
+	// Replaces the organization-default browser routing policy and its ordered domain
+	// routing rules using optimistic concurrency checking on `version` (`0` for initial
+	// write; current `version` for subsequent updates, returning `409 conflict` on
+	// mismatch). Rejects `local_only` or private/VPN patterns combined with
+	// `fallback_cloud_stealth` (`422 validation_failed`). Appends an `audit_events` row.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: admin}`).
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /api/v1/browser/routing (the `PutOrgBrowserRouting` operationId).
+	PutOrgBrowserRouting(ctx context.Context, params *PutOrgBrowserRoutingParams, body PutOrgBrowserRoutingJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PreviewBrowserRoutingWithBody Preview browser routing decision for a URL
+	//
+	// Evaluates hierarchical org/bot/domain browser routing rules and host online/offline
+	// state without mutating state or opening a browser session (`CR-007`, `D-046`).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: read}`).
+	// - Cross-tenant `bot_id` returns `404 not_found`.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/browser/routing/preview (the `PreviewBrowserRouting` operationId).
+	PreviewBrowserRoutingWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PreviewBrowserRouting Preview browser routing decision for a URL
+	//
+	// Evaluates hierarchical org/bot/domain browser routing rules and host online/offline
+	// state without mutating state or opening a browser session (`CR-007`, `D-046`).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: read}`).
+	// - Cross-tenant `bot_id` returns `404 not_found`.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/browser/routing/preview (the `PreviewBrowserRouting` operationId).
+	PreviewBrowserRouting(ctx context.Context, body PreviewBrowserRoutingJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListChannels List channels
 	//
@@ -5309,6 +5984,103 @@ func (c *Client) UpdateBot(ctx context.Context, botId string, params *UpdateBotP
 	return c.Client.Do(req)
 }
 
+// DeleteBotBrowserRouting Delete per-bot browser routing override
+//
+// Removes the per-bot browser routing override so `botId` falls back to the org
+// default policy. Appends an `audit_events` row. Cross-tenant `botId` returns
+// `404 not_found`.
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: write}`).
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+//
+// Corresponds with DELETE /api/v1/bots/{botId}/browser-routing (the `DeleteBotBrowserRouting` operationId).
+func (c *Client) DeleteBotBrowserRouting(ctx context.Context, botId string, params *DeleteBotBrowserRoutingParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteBotBrowserRoutingRequest(c.Server, botId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetBotBrowserRouting Get per-bot browser routing override
+//
+// Returns the per-bot browser routing override policy and rules for `botId`, or
+// the effective org default marked with `inherits_org_default: true` and `version: 0`
+// when no bot override exists. Cross-tenant `botId` returns `404 not_found`.
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: read}`).
+//
+// Corresponds with GET /api/v1/bots/{botId}/browser-routing (the `GetBotBrowserRouting` operationId).
+func (c *Client) GetBotBrowserRouting(ctx context.Context, botId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetBotBrowserRoutingRequest(c.Server, botId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutBotBrowserRoutingWithBody Upsert per-bot browser routing override
+//
+// Replaces the per-bot browser routing override policy and rules for `botId` with
+// optimistic `version` checking (`409 conflict` on mismatch). Rejects `local_only`
+// combined with `fallback_cloud_stealth`, private/VPN patterns with
+// `fallback_cloud_stealth`, and any rule attempting to weaken an org `locked: true`
+// rule (`422 validation_failed`). Appends an `audit_events` row.
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: write}`).
+// - Cross-tenant `botId` returns `404 not_found`.
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /api/v1/bots/{botId}/browser-routing (the `PutBotBrowserRouting` operationId).
+func (c *Client) PutBotBrowserRoutingWithBody(ctx context.Context, botId string, params *PutBotBrowserRoutingParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutBotBrowserRoutingRequestWithBody(c.Server, botId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutBotBrowserRouting Upsert per-bot browser routing override
+//
+// Replaces the per-bot browser routing override policy and rules for `botId` with
+// optimistic `version` checking (`409 conflict` on mismatch). Rejects `local_only`
+// combined with `fallback_cloud_stealth`, private/VPN patterns with
+// `fallback_cloud_stealth`, and any rule attempting to weaken an org `locked: true`
+// rule (`422 validation_failed`). Appends an `audit_events` row.
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: write}`).
+// - Cross-tenant `botId` returns `404 not_found`.
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /api/v1/bots/{botId}/browser-routing (the `PutBotBrowserRouting` operationId).
+func (c *Client) PutBotBrowserRouting(ctx context.Context, botId string, params *PutBotBrowserRoutingParams, body PutBotBrowserRoutingJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutBotBrowserRoutingRequest(c.Server, botId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // ListConversations List conversations
 //
 // Corresponds with GET /api/v1/bots/{botId}/conversations (the `ListConversations` operationId).
@@ -5752,6 +6524,312 @@ func (c *Client) StartTeachSessionWithBody(ctx context.Context, botId string, pa
 // Corresponds with POST /api/v1/bots/{botId}/teach/sessions (the `StartTeachSession` operationId).
 func (c *Client) StartTeachSession(ctx context.Context, botId string, params *StartTeachSessionParams, body StartTeachSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewStartTeachSessionRequest(c.Server, botId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListBrowserBackends List browser backends
+//
+// Returns a cursor-paginated list of tenant-scoped Browser MCP backends
+// configured for the caller's active account (`CR-007`, `D-045`..`D-047`).
+// Never returns encrypted or plaintext BYOK credentials (`has_secret` only).
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: read}`).
+// - Supports optional exact-match filters (`kind`, `runs_on`, `health`, `enabled`, `name`).
+//
+// Corresponds with GET /api/v1/browser/backends (the `ListBrowserBackends` operationId).
+func (c *Client) ListBrowserBackends(ctx context.Context, params *ListBrowserBackendsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListBrowserBackendsRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateBrowserBackendWithBody Create browser backend
+//
+// Creates a tenant-scoped Browser MCP backend configuration (`browser_backends`),
+// envelope-encrypting optional write-only BYOK `secret` material via KMS (`KMS_KEY_TOKENS`)
+// without ever returning plaintext secrets. Appends an `audit_events` row on write.
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: admin}`).
+// - Rejects non-loopback `chrome-devtools-mcp` endpoints or non-`host` placement with `422 validation_failed`.
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/browser/backends (the `CreateBrowserBackend` operationId).
+func (c *Client) CreateBrowserBackendWithBody(ctx context.Context, params *CreateBrowserBackendParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateBrowserBackendRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateBrowserBackend Create browser backend
+//
+// Creates a tenant-scoped Browser MCP backend configuration (`browser_backends`),
+// envelope-encrypting optional write-only BYOK `secret` material via KMS (`KMS_KEY_TOKENS`)
+// without ever returning plaintext secrets. Appends an `audit_events` row on write.
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: admin}`).
+// - Rejects non-loopback `chrome-devtools-mcp` endpoints or non-`host` placement with `422 validation_failed`.
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/browser/backends (the `CreateBrowserBackend` operationId).
+func (c *Client) CreateBrowserBackend(ctx context.Context, params *CreateBrowserBackendParams, body CreateBrowserBackendJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateBrowserBackendRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// DeleteBrowserBackend Delete browser backend
+//
+// Deletes a tenant-scoped Browser MCP backend configuration and appends an
+// `audit_events` row. Cross-tenant `backendId` returns `404 not_found`.
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: admin}`).
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+//
+// Corresponds with DELETE /api/v1/browser/backends/{backendId} (the `DeleteBrowserBackend` operationId).
+func (c *Client) DeleteBrowserBackend(ctx context.Context, backendId string, params *DeleteBrowserBackendParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteBrowserBackendRequest(c.Server, backendId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetBrowserBackend Get browser backend
+//
+// Returns non-secret metadata for a single browser backend owned by the caller's
+// tenant account. Cross-tenant IDs return `404 not_found` without existence leaks.
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: read}`).
+//
+// Corresponds with GET /api/v1/browser/backends/{backendId} (the `GetBrowserBackend` operationId).
+func (c *Client) GetBrowserBackend(ctx context.Context, backendId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetBrowserBackendRequest(c.Server, backendId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UpdateBrowserBackendWithBody Update browser backend
+//
+// Updates a tenant-scoped Browser MCP backend with optimistic concurrency checking
+// on `version` (`409 conflict` on mismatch). Optional write-only `secret` updates
+// the KMS-encrypted BYOK ciphertext without ever returning plaintext. Appends an
+// `audit_events` row on write.
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: admin}`).
+// - Cross-tenant `backendId` returns `404 not_found`.
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PATCH /api/v1/browser/backends/{backendId} (the `UpdateBrowserBackend` operationId).
+func (c *Client) UpdateBrowserBackendWithBody(ctx context.Context, backendId string, params *UpdateBrowserBackendParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateBrowserBackendRequestWithBody(c.Server, backendId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UpdateBrowserBackend Update browser backend
+//
+// Updates a tenant-scoped Browser MCP backend with optimistic concurrency checking
+// on `version` (`409 conflict` on mismatch). Optional write-only `secret` updates
+// the KMS-encrypted BYOK ciphertext without ever returning plaintext. Appends an
+// `audit_events` row on write.
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: admin}`).
+// - Cross-tenant `backendId` returns `404 not_found`.
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PATCH /api/v1/browser/backends/{backendId} (the `UpdateBrowserBackend` operationId).
+func (c *Client) UpdateBrowserBackend(ctx context.Context, backendId string, params *UpdateBrowserBackendParams, body UpdateBrowserBackendJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateBrowserBackendRequest(c.Server, backendId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// TestBrowserBackend Test browser backend health
+//
+// Probes the health of a configured Browser MCP backend, updates `health` and
+// `last_probed_at` on the persisted record, appends an `audit_events` row, and
+// returns non-secret probe diagnostics (never returning API keys or credentials).
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: write}`).
+// - Cross-tenant `backendId` returns `404 not_found`.
+//
+// Corresponds with POST /api/v1/browser/backends/{backendId}/test (the `TestBrowserBackend` operationId).
+func (c *Client) TestBrowserBackend(ctx context.Context, backendId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewTestBrowserBackendRequest(c.Server, backendId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetOrgBrowserRouting Get organization default browser routing policy
+//
+// Returns the tenant account's organization-default browser routing policy and
+// ordered domain-pattern rules (`CR-007`, `D-046`). Returns default `auto` policy
+// with `version: 0` when no policy has been persisted yet.
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: read}`).
+//
+// Corresponds with GET /api/v1/browser/routing (the `GetOrgBrowserRouting` operationId).
+func (c *Client) GetOrgBrowserRouting(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetOrgBrowserRoutingRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutOrgBrowserRoutingWithBody Upsert organization default browser routing policy
+//
+// Replaces the organization-default browser routing policy and its ordered domain
+// routing rules using optimistic concurrency checking on `version` (`0` for initial
+// write; current `version` for subsequent updates, returning `409 conflict` on
+// mismatch). Rejects `local_only` or private/VPN patterns combined with
+// `fallback_cloud_stealth` (`422 validation_failed`). Appends an `audit_events` row.
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: admin}`).
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /api/v1/browser/routing (the `PutOrgBrowserRouting` operationId).
+func (c *Client) PutOrgBrowserRoutingWithBody(ctx context.Context, params *PutOrgBrowserRoutingParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutOrgBrowserRoutingRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutOrgBrowserRouting Upsert organization default browser routing policy
+//
+// Replaces the organization-default browser routing policy and its ordered domain
+// routing rules using optimistic concurrency checking on `version` (`0` for initial
+// write; current `version` for subsequent updates, returning `409 conflict` on
+// mismatch). Rejects `local_only` or private/VPN patterns combined with
+// `fallback_cloud_stealth` (`422 validation_failed`). Appends an `audit_events` row.
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: admin}`).
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /api/v1/browser/routing (the `PutOrgBrowserRouting` operationId).
+func (c *Client) PutOrgBrowserRouting(ctx context.Context, params *PutOrgBrowserRoutingParams, body PutOrgBrowserRoutingJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutOrgBrowserRoutingRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PreviewBrowserRoutingWithBody Preview browser routing decision for a URL
+//
+// Evaluates hierarchical org/bot/domain browser routing rules and host online/offline
+// state without mutating state or opening a browser session (`CR-007`, `D-046`).
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: read}`).
+// - Cross-tenant `bot_id` returns `404 not_found`.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/browser/routing/preview (the `PreviewBrowserRouting` operationId).
+func (c *Client) PreviewBrowserRoutingWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPreviewBrowserRoutingRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PreviewBrowserRouting Preview browser routing decision for a URL
+//
+// Evaluates hierarchical org/bot/domain browser routing rules and host online/offline
+// state without mutating state or opening a browser session (`CR-007`, `D-046`).
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: read}`).
+// - Cross-tenant `bot_id` returns `404 not_found`.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/browser/routing/preview (the `PreviewBrowserRouting` operationId).
+func (c *Client) PreviewBrowserRouting(ctx context.Context, body PreviewBrowserRoutingJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPreviewBrowserRoutingRequest(c.Server, body)
 	if err != nil {
 		return nil, err
 	}
@@ -10813,6 +11891,151 @@ func NewUpdateBotRequestWithBody(server string, botId string, params *UpdateBotP
 	return req, nil
 }
 
+// NewDeleteBotBrowserRoutingRequest constructs an http.Request for the DeleteBotBrowserRouting method
+func NewDeleteBotBrowserRoutingRequest(server string, botId string, params *DeleteBotBrowserRoutingParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "botId", botId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/bots/" + pathParam0 + "/browser-routing"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewGetBotBrowserRoutingRequest constructs an http.Request for the GetBotBrowserRouting method
+func NewGetBotBrowserRoutingRequest(server string, botId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "botId", botId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/bots/" + pathParam0 + "/browser-routing"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewPutBotBrowserRoutingRequest calls the generic PutBotBrowserRouting builder with application/json body
+func NewPutBotBrowserRoutingRequest(server string, botId string, params *PutBotBrowserRoutingParams, body PutBotBrowserRoutingJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPutBotBrowserRoutingRequestWithBody(server, botId, params, "application/json", bodyReader)
+}
+
+// NewPutBotBrowserRoutingRequestWithBody constructs an http.Request for the PutBotBrowserRouting method, with any body, and a specified content type
+func NewPutBotBrowserRoutingRequestWithBody(server string, botId string, params *PutBotBrowserRoutingParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "botId", botId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/bots/" + pathParam0 + "/browser-routing"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewListConversationsRequest constructs an http.Request for the ListConversations method
 func NewListConversationsRequest(server string, botId string, params *ListConversationsParams) (*http.Request, error) {
 	var err error
@@ -11654,6 +12877,488 @@ func NewStartTeachSessionRequestWithBody(server string, botId string, params *St
 		}
 
 	}
+
+	return req, nil
+}
+
+// NewListBrowserBackendsRequest constructs an http.Request for the ListBrowserBackends method
+func NewListBrowserBackendsRequest(server string, params *ListBrowserBackendsParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/browser/backends"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Kind != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "kind", *params.Kind, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.RunsOn != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "runs_on", *params.RunsOn, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Health != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "health", *params.Health, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Enabled != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "enabled", *params.Enabled, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Name != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "name", *params.Name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewCreateBrowserBackendRequest calls the generic CreateBrowserBackend builder with application/json body
+func NewCreateBrowserBackendRequest(server string, params *CreateBrowserBackendParams, body CreateBrowserBackendJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateBrowserBackendRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewCreateBrowserBackendRequestWithBody constructs an http.Request for the CreateBrowserBackend method, with any body, and a specified content type
+func NewCreateBrowserBackendRequestWithBody(server string, params *CreateBrowserBackendParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/browser/backends"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewDeleteBrowserBackendRequest constructs an http.Request for the DeleteBrowserBackend method
+func NewDeleteBrowserBackendRequest(server string, backendId string, params *DeleteBrowserBackendParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "backendId", backendId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/browser/backends/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewGetBrowserBackendRequest constructs an http.Request for the GetBrowserBackend method
+func NewGetBrowserBackendRequest(server string, backendId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "backendId", backendId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/browser/backends/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUpdateBrowserBackendRequest calls the generic UpdateBrowserBackend builder with application/json body
+func NewUpdateBrowserBackendRequest(server string, backendId string, params *UpdateBrowserBackendParams, body UpdateBrowserBackendJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUpdateBrowserBackendRequestWithBody(server, backendId, params, "application/json", bodyReader)
+}
+
+// NewUpdateBrowserBackendRequestWithBody constructs an http.Request for the UpdateBrowserBackend method, with any body, and a specified content type
+func NewUpdateBrowserBackendRequestWithBody(server string, backendId string, params *UpdateBrowserBackendParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "backendId", backendId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/browser/backends/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPatch, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewTestBrowserBackendRequest constructs an http.Request for the TestBrowserBackend method
+func NewTestBrowserBackendRequest(server string, backendId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "backendId", backendId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/browser/backends/" + pathParam0 + "/test"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetOrgBrowserRoutingRequest constructs an http.Request for the GetOrgBrowserRouting method
+func NewGetOrgBrowserRoutingRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/browser/routing"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewPutOrgBrowserRoutingRequest calls the generic PutOrgBrowserRouting builder with application/json body
+func NewPutOrgBrowserRoutingRequest(server string, params *PutOrgBrowserRoutingParams, body PutOrgBrowserRoutingJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPutOrgBrowserRoutingRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewPutOrgBrowserRoutingRequestWithBody constructs an http.Request for the PutOrgBrowserRouting method, with any body, and a specified content type
+func NewPutOrgBrowserRoutingRequestWithBody(server string, params *PutOrgBrowserRoutingParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/browser/routing"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewPreviewBrowserRoutingRequest calls the generic PreviewBrowserRouting builder with application/json body
+func NewPreviewBrowserRoutingRequest(server string, body PreviewBrowserRoutingJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPreviewBrowserRoutingRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewPreviewBrowserRoutingRequestWithBody constructs an http.Request for the PreviewBrowserRouting method, with any body, and a specified content type
+func NewPreviewBrowserRoutingRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/browser/routing/preview"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -18874,6 +20579,67 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with PATCH /api/v1/bots/{botId} (the `UpdateBot` operationId).
 	UpdateBotWithResponse(ctx context.Context, botId string, params *UpdateBotParams, body UpdateBotJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateBotResponse, error)
 
+	// DeleteBotBrowserRoutingWithResponse Delete per-bot browser routing override
+	//
+	// Removes the per-bot browser routing override so `botId` falls back to the org
+	// default policy. Appends an `audit_events` row. Cross-tenant `botId` returns
+	// `404 not_found`.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: write}`).
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /api/v1/bots/{botId}/browser-routing (the `DeleteBotBrowserRouting` operationId).
+	DeleteBotBrowserRoutingWithResponse(ctx context.Context, botId string, params *DeleteBotBrowserRoutingParams, reqEditors ...RequestEditorFn) (*DeleteBotBrowserRoutingResponse, error)
+
+	// GetBotBrowserRoutingWithResponse Get per-bot browser routing override
+	//
+	// Returns the per-bot browser routing override policy and rules for `botId`, or
+	// the effective org default marked with `inherits_org_default: true` and `version: 0`
+	// when no bot override exists. Cross-tenant `botId` returns `404 not_found`.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: read}`).
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/bots/{botId}/browser-routing (the `GetBotBrowserRouting` operationId).
+	GetBotBrowserRoutingWithResponse(ctx context.Context, botId string, reqEditors ...RequestEditorFn) (*GetBotBrowserRoutingResponse, error)
+
+	// PutBotBrowserRoutingWithBodyWithResponse Upsert per-bot browser routing override
+	//
+	// Replaces the per-bot browser routing override policy and rules for `botId` with
+	// optimistic `version` checking (`409 conflict` on mismatch). Rejects `local_only`
+	// combined with `fallback_cloud_stealth`, private/VPN patterns with
+	// `fallback_cloud_stealth`, and any rule attempting to weaken an org `locked: true`
+	// rule (`422 validation_failed`). Appends an `audit_events` row.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: write}`).
+	// - Cross-tenant `botId` returns `404 not_found`.
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/bots/{botId}/browser-routing (the `PutBotBrowserRouting` operationId).
+	PutBotBrowserRoutingWithBodyWithResponse(ctx context.Context, botId string, params *PutBotBrowserRoutingParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutBotBrowserRoutingResponse, error)
+
+	// PutBotBrowserRoutingWithResponse Upsert per-bot browser routing override
+	//
+	// Replaces the per-bot browser routing override policy and rules for `botId` with
+	// optimistic `version` checking (`409 conflict` on mismatch). Rejects `local_only`
+	// combined with `fallback_cloud_stealth`, private/VPN patterns with
+	// `fallback_cloud_stealth`, and any rule attempting to weaken an org `locked: true`
+	// rule (`422 validation_failed`). Appends an `audit_events` row.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: write}`).
+	// - Cross-tenant `botId` returns `404 not_found`.
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/bots/{botId}/browser-routing (the `PutBotBrowserRouting` operationId).
+	PutBotBrowserRoutingWithResponse(ctx context.Context, botId string, params *PutBotBrowserRoutingParams, body PutBotBrowserRoutingJSONRequestBody, reqEditors ...RequestEditorFn) (*PutBotBrowserRoutingResponse, error)
+
 	// ListConversationsWithResponse List conversations
 	//
 	// Returns a wrapper object for the known response body format(s).
@@ -19106,6 +20872,192 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with POST /api/v1/bots/{botId}/teach/sessions (the `StartTeachSession` operationId).
 	StartTeachSessionWithResponse(ctx context.Context, botId string, params *StartTeachSessionParams, body StartTeachSessionJSONRequestBody, reqEditors ...RequestEditorFn) (*StartTeachSessionResponse, error)
+
+	// ListBrowserBackendsWithResponse List browser backends
+	//
+	// Returns a cursor-paginated list of tenant-scoped Browser MCP backends
+	// configured for the caller's active account (`CR-007`, `D-045`..`D-047`).
+	// Never returns encrypted or plaintext BYOK credentials (`has_secret` only).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: read}`).
+	// - Supports optional exact-match filters (`kind`, `runs_on`, `health`, `enabled`, `name`).
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/browser/backends (the `ListBrowserBackends` operationId).
+	ListBrowserBackendsWithResponse(ctx context.Context, params *ListBrowserBackendsParams, reqEditors ...RequestEditorFn) (*ListBrowserBackendsResponse, error)
+
+	// CreateBrowserBackendWithBodyWithResponse Create browser backend
+	//
+	// Creates a tenant-scoped Browser MCP backend configuration (`browser_backends`),
+	// envelope-encrypting optional write-only BYOK `secret` material via KMS (`KMS_KEY_TOKENS`)
+	// without ever returning plaintext secrets. Appends an `audit_events` row on write.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: admin}`).
+	// - Rejects non-loopback `chrome-devtools-mcp` endpoints or non-`host` placement with `422 validation_failed`.
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/browser/backends (the `CreateBrowserBackend` operationId).
+	CreateBrowserBackendWithBodyWithResponse(ctx context.Context, params *CreateBrowserBackendParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateBrowserBackendResponse, error)
+
+	// CreateBrowserBackendWithResponse Create browser backend
+	//
+	// Creates a tenant-scoped Browser MCP backend configuration (`browser_backends`),
+	// envelope-encrypting optional write-only BYOK `secret` material via KMS (`KMS_KEY_TOKENS`)
+	// without ever returning plaintext secrets. Appends an `audit_events` row on write.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: admin}`).
+	// - Rejects non-loopback `chrome-devtools-mcp` endpoints or non-`host` placement with `422 validation_failed`.
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/browser/backends (the `CreateBrowserBackend` operationId).
+	CreateBrowserBackendWithResponse(ctx context.Context, params *CreateBrowserBackendParams, body CreateBrowserBackendJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateBrowserBackendResponse, error)
+
+	// DeleteBrowserBackendWithResponse Delete browser backend
+	//
+	// Deletes a tenant-scoped Browser MCP backend configuration and appends an
+	// `audit_events` row. Cross-tenant `backendId` returns `404 not_found`.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: admin}`).
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /api/v1/browser/backends/{backendId} (the `DeleteBrowserBackend` operationId).
+	DeleteBrowserBackendWithResponse(ctx context.Context, backendId string, params *DeleteBrowserBackendParams, reqEditors ...RequestEditorFn) (*DeleteBrowserBackendResponse, error)
+
+	// GetBrowserBackendWithResponse Get browser backend
+	//
+	// Returns non-secret metadata for a single browser backend owned by the caller's
+	// tenant account. Cross-tenant IDs return `404 not_found` without existence leaks.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: read}`).
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/browser/backends/{backendId} (the `GetBrowserBackend` operationId).
+	GetBrowserBackendWithResponse(ctx context.Context, backendId string, reqEditors ...RequestEditorFn) (*GetBrowserBackendResponse, error)
+
+	// UpdateBrowserBackendWithBodyWithResponse Update browser backend
+	//
+	// Updates a tenant-scoped Browser MCP backend with optimistic concurrency checking
+	// on `version` (`409 conflict` on mismatch). Optional write-only `secret` updates
+	// the KMS-encrypted BYOK ciphertext without ever returning plaintext. Appends an
+	// `audit_events` row on write.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: admin}`).
+	// - Cross-tenant `backendId` returns `404 not_found`.
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PATCH /api/v1/browser/backends/{backendId} (the `UpdateBrowserBackend` operationId).
+	UpdateBrowserBackendWithBodyWithResponse(ctx context.Context, backendId string, params *UpdateBrowserBackendParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateBrowserBackendResponse, error)
+
+	// UpdateBrowserBackendWithResponse Update browser backend
+	//
+	// Updates a tenant-scoped Browser MCP backend with optimistic concurrency checking
+	// on `version` (`409 conflict` on mismatch). Optional write-only `secret` updates
+	// the KMS-encrypted BYOK ciphertext without ever returning plaintext. Appends an
+	// `audit_events` row on write.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: admin}`).
+	// - Cross-tenant `backendId` returns `404 not_found`.
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PATCH /api/v1/browser/backends/{backendId} (the `UpdateBrowserBackend` operationId).
+	UpdateBrowserBackendWithResponse(ctx context.Context, backendId string, params *UpdateBrowserBackendParams, body UpdateBrowserBackendJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateBrowserBackendResponse, error)
+
+	// TestBrowserBackendWithResponse Test browser backend health
+	//
+	// Probes the health of a configured Browser MCP backend, updates `health` and
+	// `last_probed_at` on the persisted record, appends an `audit_events` row, and
+	// returns non-secret probe diagnostics (never returning API keys or credentials).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: write}`).
+	// - Cross-tenant `backendId` returns `404 not_found`.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/browser/backends/{backendId}/test (the `TestBrowserBackend` operationId).
+	TestBrowserBackendWithResponse(ctx context.Context, backendId string, reqEditors ...RequestEditorFn) (*TestBrowserBackendResponse, error)
+
+	// GetOrgBrowserRoutingWithResponse Get organization default browser routing policy
+	//
+	// Returns the tenant account's organization-default browser routing policy and
+	// ordered domain-pattern rules (`CR-007`, `D-046`). Returns default `auto` policy
+	// with `version: 0` when no policy has been persisted yet.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: read}`).
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/browser/routing (the `GetOrgBrowserRouting` operationId).
+	GetOrgBrowserRoutingWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetOrgBrowserRoutingResponse, error)
+
+	// PutOrgBrowserRoutingWithBodyWithResponse Upsert organization default browser routing policy
+	//
+	// Replaces the organization-default browser routing policy and its ordered domain
+	// routing rules using optimistic concurrency checking on `version` (`0` for initial
+	// write; current `version` for subsequent updates, returning `409 conflict` on
+	// mismatch). Rejects `local_only` or private/VPN patterns combined with
+	// `fallback_cloud_stealth` (`422 validation_failed`). Appends an `audit_events` row.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: admin}`).
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/browser/routing (the `PutOrgBrowserRouting` operationId).
+	PutOrgBrowserRoutingWithBodyWithResponse(ctx context.Context, params *PutOrgBrowserRoutingParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutOrgBrowserRoutingResponse, error)
+
+	// PutOrgBrowserRoutingWithResponse Upsert organization default browser routing policy
+	//
+	// Replaces the organization-default browser routing policy and its ordered domain
+	// routing rules using optimistic concurrency checking on `version` (`0` for initial
+	// write; current `version` for subsequent updates, returning `409 conflict` on
+	// mismatch). Rejects `local_only` or private/VPN patterns combined with
+	// `fallback_cloud_stealth` (`422 validation_failed`). Appends an `audit_events` row.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: admin}`).
+	// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/browser/routing (the `PutOrgBrowserRouting` operationId).
+	PutOrgBrowserRoutingWithResponse(ctx context.Context, params *PutOrgBrowserRoutingParams, body PutOrgBrowserRoutingJSONRequestBody, reqEditors ...RequestEditorFn) (*PutOrgBrowserRoutingResponse, error)
+
+	// PreviewBrowserRoutingWithBodyWithResponse Preview browser routing decision for a URL
+	//
+	// Evaluates hierarchical org/bot/domain browser routing rules and host online/offline
+	// state without mutating state or opening a browser session (`CR-007`, `D-046`).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: read}`).
+	// - Cross-tenant `bot_id` returns `404 not_found`.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/browser/routing/preview (the `PreviewBrowserRouting` operationId).
+	PreviewBrowserRoutingWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PreviewBrowserRoutingResponse, error)
+
+	// PreviewBrowserRoutingWithResponse Preview browser routing decision for a URL
+	//
+	// Evaluates hierarchical org/bot/domain browser routing rules and host online/offline
+	// state without mutating state or opening a browser session (`CR-007`, `D-046`).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: read}`).
+	// - Cross-tenant `bot_id` returns `404 not_found`.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/browser/routing/preview (the `PreviewBrowserRouting` operationId).
+	PreviewBrowserRoutingWithResponse(ctx context.Context, body PreviewBrowserRoutingJSONRequestBody, reqEditors ...RequestEditorFn) (*PreviewBrowserRoutingResponse, error)
 
 	// ListChannelsWithResponse List channels
 	//
@@ -24524,6 +26476,327 @@ func (r UpdateBotResponse) ContentType() string {
 	return ""
 }
 
+type DeleteBotBrowserRoutingResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r DeleteBotBrowserRoutingResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r DeleteBotBrowserRoutingResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r DeleteBotBrowserRoutingResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r DeleteBotBrowserRoutingResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r DeleteBotBrowserRoutingResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r DeleteBotBrowserRoutingResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r DeleteBotBrowserRoutingResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r DeleteBotBrowserRoutingResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r DeleteBotBrowserRoutingResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r DeleteBotBrowserRoutingResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteBotBrowserRoutingResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteBotBrowserRoutingResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DeleteBotBrowserRoutingResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// GetBotBrowserRoutingResponse200Headers the declared response headers of an HTTP 200 response for GetBotBrowserRouting
+type GetBotBrowserRoutingResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type GetBotBrowserRoutingResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *BrowserRoutingPolicy
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *GetBotBrowserRoutingResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetBotBrowserRoutingResponse) GetJSON200() *BrowserRoutingPolicy {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r GetBotBrowserRoutingResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetBotBrowserRoutingResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetBotBrowserRoutingResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r GetBotBrowserRoutingResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r GetBotBrowserRoutingResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r GetBotBrowserRoutingResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r GetBotBrowserRoutingResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r GetBotBrowserRoutingResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r GetBotBrowserRoutingResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r GetBotBrowserRoutingResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetBotBrowserRoutingResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetBotBrowserRoutingResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetBotBrowserRoutingResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// PutBotBrowserRoutingResponse200Headers the declared response headers of an HTTP 200 response for PutBotBrowserRouting
+type PutBotBrowserRoutingResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PutBotBrowserRoutingResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *BrowserRoutingPolicy
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *PutBotBrowserRoutingResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r PutBotBrowserRoutingResponse) GetJSON200() *BrowserRoutingPolicy {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r PutBotBrowserRoutingResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r PutBotBrowserRoutingResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r PutBotBrowserRoutingResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r PutBotBrowserRoutingResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r PutBotBrowserRoutingResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r PutBotBrowserRoutingResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r PutBotBrowserRoutingResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r PutBotBrowserRoutingResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r PutBotBrowserRoutingResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r PutBotBrowserRoutingResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PutBotBrowserRoutingResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PutBotBrowserRoutingResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PutBotBrowserRoutingResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // ListConversationsResponse200Headers the declared response headers of an HTTP 200 response for ListConversations
 type ListConversationsResponse200Headers struct {
 	XHugoVersion        *string
@@ -26109,6 +28382,1006 @@ func (r StartTeachSessionResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r StartTeachSessionResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ListBrowserBackendsResponse200Headers the declared response headers of an HTTP 200 response for ListBrowserBackends
+type ListBrowserBackendsResponse200Headers struct {
+	Link                *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ListBrowserBackendsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *struct {
+		Items      []BrowserBackend `json:"items"`
+		NextCursor *string          `json:"next_cursor,omitempty"`
+	}
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *ListBrowserBackendsResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListBrowserBackendsResponse) GetJSON200() *struct {
+	Items      []BrowserBackend `json:"items"`
+	NextCursor *string          `json:"next_cursor,omitempty"`
+} {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ListBrowserBackendsResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListBrowserBackendsResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListBrowserBackendsResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ListBrowserBackendsResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r ListBrowserBackendsResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ListBrowserBackendsResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ListBrowserBackendsResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ListBrowserBackendsResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ListBrowserBackendsResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ListBrowserBackendsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListBrowserBackendsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListBrowserBackendsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListBrowserBackendsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// CreateBrowserBackendResponse200Headers the declared response headers of an HTTP 200 response for CreateBrowserBackend
+type CreateBrowserBackendResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type CreateBrowserBackendResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *BrowserBackend
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *CreateBrowserBackendResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r CreateBrowserBackendResponse) GetJSON200() *BrowserBackend {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r CreateBrowserBackendResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r CreateBrowserBackendResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r CreateBrowserBackendResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r CreateBrowserBackendResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r CreateBrowserBackendResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r CreateBrowserBackendResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r CreateBrowserBackendResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r CreateBrowserBackendResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r CreateBrowserBackendResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r CreateBrowserBackendResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateBrowserBackendResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateBrowserBackendResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CreateBrowserBackendResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type DeleteBrowserBackendResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r DeleteBrowserBackendResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r DeleteBrowserBackendResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r DeleteBrowserBackendResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r DeleteBrowserBackendResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r DeleteBrowserBackendResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r DeleteBrowserBackendResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r DeleteBrowserBackendResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r DeleteBrowserBackendResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r DeleteBrowserBackendResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r DeleteBrowserBackendResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteBrowserBackendResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteBrowserBackendResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DeleteBrowserBackendResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// GetBrowserBackendResponse200Headers the declared response headers of an HTTP 200 response for GetBrowserBackend
+type GetBrowserBackendResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type GetBrowserBackendResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *BrowserBackend
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *GetBrowserBackendResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetBrowserBackendResponse) GetJSON200() *BrowserBackend {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r GetBrowserBackendResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetBrowserBackendResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetBrowserBackendResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r GetBrowserBackendResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r GetBrowserBackendResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r GetBrowserBackendResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r GetBrowserBackendResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r GetBrowserBackendResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r GetBrowserBackendResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r GetBrowserBackendResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetBrowserBackendResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetBrowserBackendResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetBrowserBackendResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// UpdateBrowserBackendResponse200Headers the declared response headers of an HTTP 200 response for UpdateBrowserBackend
+type UpdateBrowserBackendResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type UpdateBrowserBackendResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *BrowserBackend
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *UpdateBrowserBackendResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r UpdateBrowserBackendResponse) GetJSON200() *BrowserBackend {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r UpdateBrowserBackendResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r UpdateBrowserBackendResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r UpdateBrowserBackendResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r UpdateBrowserBackendResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r UpdateBrowserBackendResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r UpdateBrowserBackendResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r UpdateBrowserBackendResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r UpdateBrowserBackendResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r UpdateBrowserBackendResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r UpdateBrowserBackendResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r UpdateBrowserBackendResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UpdateBrowserBackendResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r UpdateBrowserBackendResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// TestBrowserBackendResponse200Headers the declared response headers of an HTTP 200 response for TestBrowserBackend
+type TestBrowserBackendResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type TestBrowserBackendResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *BrowserBackendTestResult
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *TestBrowserBackendResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r TestBrowserBackendResponse) GetJSON200() *BrowserBackendTestResult {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r TestBrowserBackendResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r TestBrowserBackendResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r TestBrowserBackendResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r TestBrowserBackendResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r TestBrowserBackendResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r TestBrowserBackendResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r TestBrowserBackendResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r TestBrowserBackendResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r TestBrowserBackendResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r TestBrowserBackendResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r TestBrowserBackendResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r TestBrowserBackendResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r TestBrowserBackendResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// GetOrgBrowserRoutingResponse200Headers the declared response headers of an HTTP 200 response for GetOrgBrowserRouting
+type GetOrgBrowserRoutingResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type GetOrgBrowserRoutingResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *BrowserRoutingPolicy
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *GetOrgBrowserRoutingResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetOrgBrowserRoutingResponse) GetJSON200() *BrowserRoutingPolicy {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r GetOrgBrowserRoutingResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetOrgBrowserRoutingResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetOrgBrowserRoutingResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r GetOrgBrowserRoutingResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r GetOrgBrowserRoutingResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r GetOrgBrowserRoutingResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r GetOrgBrowserRoutingResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r GetOrgBrowserRoutingResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r GetOrgBrowserRoutingResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r GetOrgBrowserRoutingResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetOrgBrowserRoutingResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetOrgBrowserRoutingResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetOrgBrowserRoutingResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// PutOrgBrowserRoutingResponse200Headers the declared response headers of an HTTP 200 response for PutOrgBrowserRouting
+type PutOrgBrowserRoutingResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PutOrgBrowserRoutingResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *BrowserRoutingPolicy
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *PutOrgBrowserRoutingResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r PutOrgBrowserRoutingResponse) GetJSON200() *BrowserRoutingPolicy {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r PutOrgBrowserRoutingResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r PutOrgBrowserRoutingResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r PutOrgBrowserRoutingResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r PutOrgBrowserRoutingResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r PutOrgBrowserRoutingResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r PutOrgBrowserRoutingResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r PutOrgBrowserRoutingResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r PutOrgBrowserRoutingResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r PutOrgBrowserRoutingResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r PutOrgBrowserRoutingResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PutOrgBrowserRoutingResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PutOrgBrowserRoutingResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PutOrgBrowserRoutingResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// PreviewBrowserRoutingResponse200Headers the declared response headers of an HTTP 200 response for PreviewBrowserRouting
+type PreviewBrowserRoutingResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PreviewBrowserRoutingResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *BrowserRoutingPreviewResponse
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *PreviewBrowserRoutingResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r PreviewBrowserRoutingResponse) GetJSON200() *BrowserRoutingPreviewResponse {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r PreviewBrowserRoutingResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r PreviewBrowserRoutingResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r PreviewBrowserRoutingResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r PreviewBrowserRoutingResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r PreviewBrowserRoutingResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r PreviewBrowserRoutingResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r PreviewBrowserRoutingResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r PreviewBrowserRoutingResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r PreviewBrowserRoutingResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r PreviewBrowserRoutingResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PreviewBrowserRoutingResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PreviewBrowserRoutingResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PreviewBrowserRoutingResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -40136,6 +43409,91 @@ func (c *ClientWithResponses) UpdateBotWithResponse(ctx context.Context, botId s
 	return ParseUpdateBotResponse(rsp)
 }
 
+// DeleteBotBrowserRoutingWithResponse Delete per-bot browser routing override
+//
+// Removes the per-bot browser routing override so `botId` falls back to the org
+// default policy. Appends an `audit_events` row. Cross-tenant `botId` returns
+// `404 not_found`.
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: write}`).
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /api/v1/bots/{botId}/browser-routing (the `DeleteBotBrowserRouting` operationId).
+func (c *ClientWithResponses) DeleteBotBrowserRoutingWithResponse(ctx context.Context, botId string, params *DeleteBotBrowserRoutingParams, reqEditors ...RequestEditorFn) (*DeleteBotBrowserRoutingResponse, error) {
+	rsp, err := c.DeleteBotBrowserRouting(ctx, botId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteBotBrowserRoutingResponse(rsp)
+}
+
+// GetBotBrowserRoutingWithResponse Get per-bot browser routing override
+//
+// Returns the per-bot browser routing override policy and rules for `botId`, or
+// the effective org default marked with `inherits_org_default: true` and `version: 0`
+// when no bot override exists. Cross-tenant `botId` returns `404 not_found`.
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: read}`).
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/bots/{botId}/browser-routing (the `GetBotBrowserRouting` operationId).
+func (c *ClientWithResponses) GetBotBrowserRoutingWithResponse(ctx context.Context, botId string, reqEditors ...RequestEditorFn) (*GetBotBrowserRoutingResponse, error) {
+	rsp, err := c.GetBotBrowserRouting(ctx, botId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetBotBrowserRoutingResponse(rsp)
+}
+
+// PutBotBrowserRoutingWithBodyWithResponse Upsert per-bot browser routing override
+//
+// Replaces the per-bot browser routing override policy and rules for `botId` with
+// optimistic `version` checking (`409 conflict` on mismatch). Rejects `local_only`
+// combined with `fallback_cloud_stealth`, private/VPN patterns with
+// `fallback_cloud_stealth`, and any rule attempting to weaken an org `locked: true`
+// rule (`422 validation_failed`). Appends an `audit_events` row.
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: write}`).
+// - Cross-tenant `botId` returns `404 not_found`.
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/bots/{botId}/browser-routing (the `PutBotBrowserRouting` operationId).
+func (c *ClientWithResponses) PutBotBrowserRoutingWithBodyWithResponse(ctx context.Context, botId string, params *PutBotBrowserRoutingParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutBotBrowserRoutingResponse, error) {
+	rsp, err := c.PutBotBrowserRoutingWithBody(ctx, botId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutBotBrowserRoutingResponse(rsp)
+}
+
+// PutBotBrowserRoutingWithResponse Upsert per-bot browser routing override
+//
+// Replaces the per-bot browser routing override policy and rules for `botId` with
+// optimistic `version` checking (`409 conflict` on mismatch). Rejects `local_only`
+// combined with `fallback_cloud_stealth`, private/VPN patterns with
+// `fallback_cloud_stealth`, and any rule attempting to weaken an org `locked: true`
+// rule (`422 validation_failed`). Appends an `audit_events` row.
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: write}`).
+// - Cross-tenant `botId` returns `404 not_found`.
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/bots/{botId}/browser-routing (the `PutBotBrowserRouting` operationId).
+func (c *ClientWithResponses) PutBotBrowserRoutingWithResponse(ctx context.Context, botId string, params *PutBotBrowserRoutingParams, body PutBotBrowserRoutingJSONRequestBody, reqEditors ...RequestEditorFn) (*PutBotBrowserRoutingResponse, error) {
+	rsp, err := c.PutBotBrowserRouting(ctx, botId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutBotBrowserRoutingResponse(rsp)
+}
+
 // ListConversationsWithResponse List conversations
 //
 // Returns a wrapper object for the known response body format(s).
@@ -40505,6 +43863,270 @@ func (c *ClientWithResponses) StartTeachSessionWithResponse(ctx context.Context,
 		return nil, err
 	}
 	return ParseStartTeachSessionResponse(rsp)
+}
+
+// ListBrowserBackendsWithResponse List browser backends
+//
+// Returns a cursor-paginated list of tenant-scoped Browser MCP backends
+// configured for the caller's active account (`CR-007`, `D-045`..`D-047`).
+// Never returns encrypted or plaintext BYOK credentials (`has_secret` only).
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: read}`).
+// - Supports optional exact-match filters (`kind`, `runs_on`, `health`, `enabled`, `name`).
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/browser/backends (the `ListBrowserBackends` operationId).
+func (c *ClientWithResponses) ListBrowserBackendsWithResponse(ctx context.Context, params *ListBrowserBackendsParams, reqEditors ...RequestEditorFn) (*ListBrowserBackendsResponse, error) {
+	rsp, err := c.ListBrowserBackends(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListBrowserBackendsResponse(rsp)
+}
+
+// CreateBrowserBackendWithBodyWithResponse Create browser backend
+//
+// Creates a tenant-scoped Browser MCP backend configuration (`browser_backends`),
+// envelope-encrypting optional write-only BYOK `secret` material via KMS (`KMS_KEY_TOKENS`)
+// without ever returning plaintext secrets. Appends an `audit_events` row on write.
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: admin}`).
+// - Rejects non-loopback `chrome-devtools-mcp` endpoints or non-`host` placement with `422 validation_failed`.
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/browser/backends (the `CreateBrowserBackend` operationId).
+func (c *ClientWithResponses) CreateBrowserBackendWithBodyWithResponse(ctx context.Context, params *CreateBrowserBackendParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateBrowserBackendResponse, error) {
+	rsp, err := c.CreateBrowserBackendWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateBrowserBackendResponse(rsp)
+}
+
+// CreateBrowserBackendWithResponse Create browser backend
+//
+// Creates a tenant-scoped Browser MCP backend configuration (`browser_backends`),
+// envelope-encrypting optional write-only BYOK `secret` material via KMS (`KMS_KEY_TOKENS`)
+// without ever returning plaintext secrets. Appends an `audit_events` row on write.
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: admin}`).
+// - Rejects non-loopback `chrome-devtools-mcp` endpoints or non-`host` placement with `422 validation_failed`.
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/browser/backends (the `CreateBrowserBackend` operationId).
+func (c *ClientWithResponses) CreateBrowserBackendWithResponse(ctx context.Context, params *CreateBrowserBackendParams, body CreateBrowserBackendJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateBrowserBackendResponse, error) {
+	rsp, err := c.CreateBrowserBackend(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateBrowserBackendResponse(rsp)
+}
+
+// DeleteBrowserBackendWithResponse Delete browser backend
+//
+// Deletes a tenant-scoped Browser MCP backend configuration and appends an
+// `audit_events` row. Cross-tenant `backendId` returns `404 not_found`.
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: admin}`).
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /api/v1/browser/backends/{backendId} (the `DeleteBrowserBackend` operationId).
+func (c *ClientWithResponses) DeleteBrowserBackendWithResponse(ctx context.Context, backendId string, params *DeleteBrowserBackendParams, reqEditors ...RequestEditorFn) (*DeleteBrowserBackendResponse, error) {
+	rsp, err := c.DeleteBrowserBackend(ctx, backendId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteBrowserBackendResponse(rsp)
+}
+
+// GetBrowserBackendWithResponse Get browser backend
+//
+// Returns non-secret metadata for a single browser backend owned by the caller's
+// tenant account. Cross-tenant IDs return `404 not_found` without existence leaks.
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: read}`).
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/browser/backends/{backendId} (the `GetBrowserBackend` operationId).
+func (c *ClientWithResponses) GetBrowserBackendWithResponse(ctx context.Context, backendId string, reqEditors ...RequestEditorFn) (*GetBrowserBackendResponse, error) {
+	rsp, err := c.GetBrowserBackend(ctx, backendId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetBrowserBackendResponse(rsp)
+}
+
+// UpdateBrowserBackendWithBodyWithResponse Update browser backend
+//
+// Updates a tenant-scoped Browser MCP backend with optimistic concurrency checking
+// on `version` (`409 conflict` on mismatch). Optional write-only `secret` updates
+// the KMS-encrypted BYOK ciphertext without ever returning plaintext. Appends an
+// `audit_events` row on write.
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: admin}`).
+// - Cross-tenant `backendId` returns `404 not_found`.
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PATCH /api/v1/browser/backends/{backendId} (the `UpdateBrowserBackend` operationId).
+func (c *ClientWithResponses) UpdateBrowserBackendWithBodyWithResponse(ctx context.Context, backendId string, params *UpdateBrowserBackendParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateBrowserBackendResponse, error) {
+	rsp, err := c.UpdateBrowserBackendWithBody(ctx, backendId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateBrowserBackendResponse(rsp)
+}
+
+// UpdateBrowserBackendWithResponse Update browser backend
+//
+// Updates a tenant-scoped Browser MCP backend with optimistic concurrency checking
+// on `version` (`409 conflict` on mismatch). Optional write-only `secret` updates
+// the KMS-encrypted BYOK ciphertext without ever returning plaintext. Appends an
+// `audit_events` row on write.
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: admin}`).
+// - Cross-tenant `backendId` returns `404 not_found`.
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PATCH /api/v1/browser/backends/{backendId} (the `UpdateBrowserBackend` operationId).
+func (c *ClientWithResponses) UpdateBrowserBackendWithResponse(ctx context.Context, backendId string, params *UpdateBrowserBackendParams, body UpdateBrowserBackendJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateBrowserBackendResponse, error) {
+	rsp, err := c.UpdateBrowserBackend(ctx, backendId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateBrowserBackendResponse(rsp)
+}
+
+// TestBrowserBackendWithResponse Test browser backend health
+//
+// Probes the health of a configured Browser MCP backend, updates `health` and
+// `last_probed_at` on the persisted record, appends an `audit_events` row, and
+// returns non-secret probe diagnostics (never returning API keys or credentials).
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_backend, act: write}`).
+// - Cross-tenant `backendId` returns `404 not_found`.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/browser/backends/{backendId}/test (the `TestBrowserBackend` operationId).
+func (c *ClientWithResponses) TestBrowserBackendWithResponse(ctx context.Context, backendId string, reqEditors ...RequestEditorFn) (*TestBrowserBackendResponse, error) {
+	rsp, err := c.TestBrowserBackend(ctx, backendId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseTestBrowserBackendResponse(rsp)
+}
+
+// GetOrgBrowserRoutingWithResponse Get organization default browser routing policy
+//
+// Returns the tenant account's organization-default browser routing policy and
+// ordered domain-pattern rules (`CR-007`, `D-046`). Returns default `auto` policy
+// with `version: 0` when no policy has been persisted yet.
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: read}`).
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/browser/routing (the `GetOrgBrowserRouting` operationId).
+func (c *ClientWithResponses) GetOrgBrowserRoutingWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetOrgBrowserRoutingResponse, error) {
+	rsp, err := c.GetOrgBrowserRouting(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetOrgBrowserRoutingResponse(rsp)
+}
+
+// PutOrgBrowserRoutingWithBodyWithResponse Upsert organization default browser routing policy
+//
+// Replaces the organization-default browser routing policy and its ordered domain
+// routing rules using optimistic concurrency checking on `version` (`0` for initial
+// write; current `version` for subsequent updates, returning `409 conflict` on
+// mismatch). Rejects `local_only` or private/VPN patterns combined with
+// `fallback_cloud_stealth` (`422 validation_failed`). Appends an `audit_events` row.
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: admin}`).
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/browser/routing (the `PutOrgBrowserRouting` operationId).
+func (c *ClientWithResponses) PutOrgBrowserRoutingWithBodyWithResponse(ctx context.Context, params *PutOrgBrowserRoutingParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutOrgBrowserRoutingResponse, error) {
+	rsp, err := c.PutOrgBrowserRoutingWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutOrgBrowserRoutingResponse(rsp)
+}
+
+// PutOrgBrowserRoutingWithResponse Upsert organization default browser routing policy
+//
+// Replaces the organization-default browser routing policy and its ordered domain
+// routing rules using optimistic concurrency checking on `version` (`0` for initial
+// write; current `version` for subsequent updates, returning `409 conflict` on
+// mismatch). Rejects `local_only` or private/VPN patterns combined with
+// `fallback_cloud_stealth` (`422 validation_failed`). Appends an `audit_events` row.
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: admin}`).
+// - Supports `Idempotency-Key` replay and `409 idempotency_key_reuse`.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/browser/routing (the `PutOrgBrowserRouting` operationId).
+func (c *ClientWithResponses) PutOrgBrowserRoutingWithResponse(ctx context.Context, params *PutOrgBrowserRoutingParams, body PutOrgBrowserRoutingJSONRequestBody, reqEditors ...RequestEditorFn) (*PutOrgBrowserRoutingResponse, error) {
+	rsp, err := c.PutOrgBrowserRouting(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutOrgBrowserRoutingResponse(rsp)
+}
+
+// PreviewBrowserRoutingWithBodyWithResponse Preview browser routing decision for a URL
+//
+// Evaluates hierarchical org/bot/domain browser routing rules and host online/offline
+// state without mutating state or opening a browser session (`CR-007`, `D-046`).
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: read}`).
+// - Cross-tenant `bot_id` returns `404 not_found`.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/browser/routing/preview (the `PreviewBrowserRouting` operationId).
+func (c *ClientWithResponses) PreviewBrowserRoutingWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PreviewBrowserRoutingResponse, error) {
+	rsp, err := c.PreviewBrowserRoutingWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePreviewBrowserRoutingResponse(rsp)
+}
+
+// PreviewBrowserRoutingWithResponse Preview browser routing decision for a URL
+//
+// Evaluates hierarchical org/bot/domain browser routing rules and host online/offline
+// state without mutating state or opening a browser session (`CR-007`, `D-046`).
+//
+// - Enforced by Casbin (`x-authz: {obj: browser_routing, act: read}`).
+// - Cross-tenant `bot_id` returns `404 not_found`.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/browser/routing/preview (the `PreviewBrowserRouting` operationId).
+func (c *ClientWithResponses) PreviewBrowserRoutingWithResponse(ctx context.Context, body PreviewBrowserRoutingJSONRequestBody, reqEditors ...RequestEditorFn) (*PreviewBrowserRoutingResponse, error) {
+	rsp, err := c.PreviewBrowserRouting(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePreviewBrowserRoutingResponse(rsp)
 }
 
 // ListChannelsWithResponse List channels
@@ -46883,6 +50505,309 @@ func ParseUpdateBotResponse(rsp *http.Response) (*UpdateBotResponse, error) {
 	return response, nil
 }
 
+// ParseDeleteBotBrowserRoutingResponse parses an HTTP response from a DeleteBotBrowserRoutingWithResponse call
+func ParseDeleteBotBrowserRoutingResponse(rsp *http.Response) (*DeleteBotBrowserRoutingResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteBotBrowserRoutingResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetBotBrowserRoutingResponse parses an HTTP response from a GetBotBrowserRoutingWithResponse call
+func ParseGetBotBrowserRoutingResponse(rsp *http.Response) (*GetBotBrowserRoutingResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetBotBrowserRoutingResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest BrowserRoutingPolicy
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers GetBotBrowserRoutingResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParsePutBotBrowserRoutingResponse parses an HTTP response from a PutBotBrowserRoutingWithResponse call
+func ParsePutBotBrowserRoutingResponse(rsp *http.Response) (*PutBotBrowserRoutingResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PutBotBrowserRoutingResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest BrowserRoutingPolicy
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers PutBotBrowserRoutingResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
 // ParseListConversationsResponse parses an HTTP response from a ListConversationsWithResponse call
 func ParseListConversationsResponse(rsp *http.Response) (*ListConversationsResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -48433,6 +52358,973 @@ func ParseStartTeachSessionResponse(rsp *http.Response) (*StartTeachSessionRespo
 	switch {
 	case rsp.StatusCode == 200:
 		var headers StartTeachSessionResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseListBrowserBackendsResponse parses an HTTP response from a ListBrowserBackendsWithResponse call
+func ParseListBrowserBackendsResponse(rsp *http.Response) (*ListBrowserBackendsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListBrowserBackendsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest struct {
+			Items      []BrowserBackend `json:"items"`
+			NextCursor *string          `json:"next_cursor,omitempty"`
+		}
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers ListBrowserBackendsResponse200Headers
+		if values := rsp.Header.Values("Link"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Link", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.Link = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseCreateBrowserBackendResponse parses an HTTP response from a CreateBrowserBackendWithResponse call
+func ParseCreateBrowserBackendResponse(rsp *http.Response) (*CreateBrowserBackendResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateBrowserBackendResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest BrowserBackend
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers CreateBrowserBackendResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseDeleteBrowserBackendResponse parses an HTTP response from a DeleteBrowserBackendWithResponse call
+func ParseDeleteBrowserBackendResponse(rsp *http.Response) (*DeleteBrowserBackendResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteBrowserBackendResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetBrowserBackendResponse parses an HTTP response from a GetBrowserBackendWithResponse call
+func ParseGetBrowserBackendResponse(rsp *http.Response) (*GetBrowserBackendResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetBrowserBackendResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest BrowserBackend
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers GetBrowserBackendResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseUpdateBrowserBackendResponse parses an HTTP response from a UpdateBrowserBackendWithResponse call
+func ParseUpdateBrowserBackendResponse(rsp *http.Response) (*UpdateBrowserBackendResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UpdateBrowserBackendResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest BrowserBackend
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers UpdateBrowserBackendResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseTestBrowserBackendResponse parses an HTTP response from a TestBrowserBackendWithResponse call
+func ParseTestBrowserBackendResponse(rsp *http.Response) (*TestBrowserBackendResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &TestBrowserBackendResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest BrowserBackendTestResult
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers TestBrowserBackendResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseGetOrgBrowserRoutingResponse parses an HTTP response from a GetOrgBrowserRoutingWithResponse call
+func ParseGetOrgBrowserRoutingResponse(rsp *http.Response) (*GetOrgBrowserRoutingResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetOrgBrowserRoutingResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest BrowserRoutingPolicy
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers GetOrgBrowserRoutingResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParsePutOrgBrowserRoutingResponse parses an HTTP response from a PutOrgBrowserRoutingWithResponse call
+func ParsePutOrgBrowserRoutingResponse(rsp *http.Response) (*PutOrgBrowserRoutingResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PutOrgBrowserRoutingResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest BrowserRoutingPolicy
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers PutOrgBrowserRoutingResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParsePreviewBrowserRoutingResponse parses an HTTP response from a PreviewBrowserRoutingWithResponse call
+func ParsePreviewBrowserRoutingResponse(rsp *http.Response) (*PreviewBrowserRoutingResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PreviewBrowserRoutingResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest BrowserRoutingPreviewResponse
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers PreviewBrowserRoutingResponse200Headers
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -61324,6 +66216,15 @@ type ServerInterface interface {
 	// UpdateBot Update bot
 	// (PATCH /api/v1/bots/{botId})
 	UpdateBot(w http.ResponseWriter, r *http.Request, botId string, params UpdateBotParams)
+	// DeleteBotBrowserRouting Delete per-bot browser routing override
+	// (DELETE /api/v1/bots/{botId}/browser-routing)
+	DeleteBotBrowserRouting(w http.ResponseWriter, r *http.Request, botId string, params DeleteBotBrowserRoutingParams)
+	// GetBotBrowserRouting Get per-bot browser routing override
+	// (GET /api/v1/bots/{botId}/browser-routing)
+	GetBotBrowserRouting(w http.ResponseWriter, r *http.Request, botId string)
+	// PutBotBrowserRouting Upsert per-bot browser routing override
+	// (PUT /api/v1/bots/{botId}/browser-routing)
+	PutBotBrowserRouting(w http.ResponseWriter, r *http.Request, botId string, params PutBotBrowserRoutingParams)
 	// ListConversations List conversations
 	// (GET /api/v1/bots/{botId}/conversations)
 	ListConversations(w http.ResponseWriter, r *http.Request, botId string, params ListConversationsParams)
@@ -61366,6 +66267,33 @@ type ServerInterface interface {
 	// StartTeachSession Start teach session
 	// (POST /api/v1/bots/{botId}/teach/sessions)
 	StartTeachSession(w http.ResponseWriter, r *http.Request, botId string, params StartTeachSessionParams)
+	// ListBrowserBackends List browser backends
+	// (GET /api/v1/browser/backends)
+	ListBrowserBackends(w http.ResponseWriter, r *http.Request, params ListBrowserBackendsParams)
+	// CreateBrowserBackend Create browser backend
+	// (POST /api/v1/browser/backends)
+	CreateBrowserBackend(w http.ResponseWriter, r *http.Request, params CreateBrowserBackendParams)
+	// DeleteBrowserBackend Delete browser backend
+	// (DELETE /api/v1/browser/backends/{backendId})
+	DeleteBrowserBackend(w http.ResponseWriter, r *http.Request, backendId string, params DeleteBrowserBackendParams)
+	// GetBrowserBackend Get browser backend
+	// (GET /api/v1/browser/backends/{backendId})
+	GetBrowserBackend(w http.ResponseWriter, r *http.Request, backendId string)
+	// UpdateBrowserBackend Update browser backend
+	// (PATCH /api/v1/browser/backends/{backendId})
+	UpdateBrowserBackend(w http.ResponseWriter, r *http.Request, backendId string, params UpdateBrowserBackendParams)
+	// TestBrowserBackend Test browser backend health
+	// (POST /api/v1/browser/backends/{backendId}/test)
+	TestBrowserBackend(w http.ResponseWriter, r *http.Request, backendId string)
+	// GetOrgBrowserRouting Get organization default browser routing policy
+	// (GET /api/v1/browser/routing)
+	GetOrgBrowserRouting(w http.ResponseWriter, r *http.Request)
+	// PutOrgBrowserRouting Upsert organization default browser routing policy
+	// (PUT /api/v1/browser/routing)
+	PutOrgBrowserRouting(w http.ResponseWriter, r *http.Request, params PutOrgBrowserRoutingParams)
+	// PreviewBrowserRouting Preview browser routing decision for a URL
+	// (POST /api/v1/browser/routing/preview)
+	PreviewBrowserRouting(w http.ResponseWriter, r *http.Request)
 	// ListChannels List channels
 	// (GET /api/v1/channels)
 	ListChannels(w http.ResponseWriter, r *http.Request, params ListChannelsParams)
@@ -61950,6 +66878,24 @@ func (_ Unimplemented) UpdateBot(w http.ResponseWriter, r *http.Request, botId s
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
+// DeleteBotBrowserRouting Delete per-bot browser routing override
+// (DELETE /api/v1/bots/{botId}/browser-routing)
+func (_ Unimplemented) DeleteBotBrowserRouting(w http.ResponseWriter, r *http.Request, botId string, params DeleteBotBrowserRoutingParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetBotBrowserRouting Get per-bot browser routing override
+// (GET /api/v1/bots/{botId}/browser-routing)
+func (_ Unimplemented) GetBotBrowserRouting(w http.ResponseWriter, r *http.Request, botId string) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// PutBotBrowserRouting Upsert per-bot browser routing override
+// (PUT /api/v1/bots/{botId}/browser-routing)
+func (_ Unimplemented) PutBotBrowserRouting(w http.ResponseWriter, r *http.Request, botId string, params PutBotBrowserRoutingParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
 // ListConversations List conversations
 // (GET /api/v1/bots/{botId}/conversations)
 func (_ Unimplemented) ListConversations(w http.ResponseWriter, r *http.Request, botId string, params ListConversationsParams) {
@@ -62031,6 +66977,60 @@ func (_ Unimplemented) CreateRoutine(w http.ResponseWriter, r *http.Request, bot
 // StartTeachSession Start teach session
 // (POST /api/v1/bots/{botId}/teach/sessions)
 func (_ Unimplemented) StartTeachSession(w http.ResponseWriter, r *http.Request, botId string, params StartTeachSessionParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListBrowserBackends List browser backends
+// (GET /api/v1/browser/backends)
+func (_ Unimplemented) ListBrowserBackends(w http.ResponseWriter, r *http.Request, params ListBrowserBackendsParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// CreateBrowserBackend Create browser backend
+// (POST /api/v1/browser/backends)
+func (_ Unimplemented) CreateBrowserBackend(w http.ResponseWriter, r *http.Request, params CreateBrowserBackendParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// DeleteBrowserBackend Delete browser backend
+// (DELETE /api/v1/browser/backends/{backendId})
+func (_ Unimplemented) DeleteBrowserBackend(w http.ResponseWriter, r *http.Request, backendId string, params DeleteBrowserBackendParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetBrowserBackend Get browser backend
+// (GET /api/v1/browser/backends/{backendId})
+func (_ Unimplemented) GetBrowserBackend(w http.ResponseWriter, r *http.Request, backendId string) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// UpdateBrowserBackend Update browser backend
+// (PATCH /api/v1/browser/backends/{backendId})
+func (_ Unimplemented) UpdateBrowserBackend(w http.ResponseWriter, r *http.Request, backendId string, params UpdateBrowserBackendParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// TestBrowserBackend Test browser backend health
+// (POST /api/v1/browser/backends/{backendId}/test)
+func (_ Unimplemented) TestBrowserBackend(w http.ResponseWriter, r *http.Request, backendId string) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetOrgBrowserRouting Get organization default browser routing policy
+// (GET /api/v1/browser/routing)
+func (_ Unimplemented) GetOrgBrowserRouting(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// PutOrgBrowserRouting Upsert organization default browser routing policy
+// (PUT /api/v1/browser/routing)
+func (_ Unimplemented) PutOrgBrowserRouting(w http.ResponseWriter, r *http.Request, params PutOrgBrowserRoutingParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// PreviewBrowserRouting Preview browser routing decision for a URL
+// (POST /api/v1/browser/routing/preview)
+func (_ Unimplemented) PreviewBrowserRouting(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -64333,6 +69333,132 @@ func (siw *ServerInterfaceWrapper) UpdateBot(w http.ResponseWriter, r *http.Requ
 	handler.ServeHTTP(w, r)
 }
 
+// DeleteBotBrowserRouting operation middleware
+func (siw *ServerInterfaceWrapper) DeleteBotBrowserRouting(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "botId" -------------
+	var botId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "botId", chi.URLParam(r, "botId"), &botId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "botId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DeleteBotBrowserRoutingParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteBotBrowserRouting(w, r, botId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetBotBrowserRouting operation middleware
+func (siw *ServerInterfaceWrapper) GetBotBrowserRouting(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "botId" -------------
+	var botId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "botId", chi.URLParam(r, "botId"), &botId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "botId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetBotBrowserRouting(w, r, botId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutBotBrowserRouting operation middleware
+func (siw *ServerInterfaceWrapper) PutBotBrowserRouting(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "botId" -------------
+	var botId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "botId", chi.URLParam(r, "botId"), &botId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "botId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PutBotBrowserRoutingParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutBotBrowserRouting(w, r, botId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListConversations operation middleware
 func (siw *ServerInterfaceWrapper) ListConversations(w http.ResponseWriter, r *http.Request) {
 
@@ -64991,6 +70117,379 @@ func (siw *ServerInterfaceWrapper) StartTeachSession(w http.ResponseWriter, r *h
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.StartTeachSession(w, r, botId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListBrowserBackends operation middleware
+func (siw *ServerInterfaceWrapper) ListBrowserBackends(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListBrowserBackendsParams
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "kind" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "kind", r.URL.Query(), &params.Kind, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "kind"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "kind", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "runs_on" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "runs_on", r.URL.Query(), &params.RunsOn, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "runs_on"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "runs_on", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "health" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "health", r.URL.Query(), &params.Health, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "health"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "health", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "enabled" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "enabled", r.URL.Query(), &params.Enabled, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "enabled"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "enabled", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "name" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "name", r.URL.Query(), &params.Name, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "name"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListBrowserBackends(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateBrowserBackend operation middleware
+func (siw *ServerInterfaceWrapper) CreateBrowserBackend(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params CreateBrowserBackendParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateBrowserBackend(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteBrowserBackend operation middleware
+func (siw *ServerInterfaceWrapper) DeleteBrowserBackend(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "backendId" -------------
+	var backendId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "backendId", chi.URLParam(r, "backendId"), &backendId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "backendId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DeleteBrowserBackendParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteBrowserBackend(w, r, backendId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetBrowserBackend operation middleware
+func (siw *ServerInterfaceWrapper) GetBrowserBackend(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "backendId" -------------
+	var backendId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "backendId", chi.URLParam(r, "backendId"), &backendId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "backendId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetBrowserBackend(w, r, backendId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// UpdateBrowserBackend operation middleware
+func (siw *ServerInterfaceWrapper) UpdateBrowserBackend(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "backendId" -------------
+	var backendId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "backendId", chi.URLParam(r, "backendId"), &backendId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "backendId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params UpdateBrowserBackendParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpdateBrowserBackend(w, r, backendId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// TestBrowserBackend operation middleware
+func (siw *ServerInterfaceWrapper) TestBrowserBackend(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "backendId" -------------
+	var backendId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "backendId", chi.URLParam(r, "backendId"), &backendId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "backendId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.TestBrowserBackend(w, r, backendId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetOrgBrowserRouting operation middleware
+func (siw *ServerInterfaceWrapper) GetOrgBrowserRouting(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetOrgBrowserRouting(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutOrgBrowserRouting operation middleware
+func (siw *ServerInterfaceWrapper) PutOrgBrowserRouting(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PutOrgBrowserRoutingParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutOrgBrowserRouting(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PreviewBrowserRouting operation middleware
+func (siw *ServerInterfaceWrapper) PreviewBrowserRouting(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PreviewBrowserRouting(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -70433,6 +75932,42 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/v1/bots/{botId}/export", wrapper.ExportBot)
+	})
+	r.Group(func(r chi.Router) {
+		r.Delete(options.BaseURL+"/api/v1/bots/{botId}/browser-routing", wrapper.DeleteBotBrowserRouting)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/bots/{botId}/browser-routing", wrapper.GetBotBrowserRouting)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/api/v1/bots/{botId}/browser-routing", wrapper.PutBotBrowserRouting)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/browser/backends", wrapper.ListBrowserBackends)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/browser/backends", wrapper.CreateBrowserBackend)
+	})
+	r.Group(func(r chi.Router) {
+		r.Delete(options.BaseURL+"/api/v1/browser/backends/{backendId}", wrapper.DeleteBrowserBackend)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/browser/backends/{backendId}", wrapper.GetBrowserBackend)
+	})
+	r.Group(func(r chi.Router) {
+		r.Patch(options.BaseURL+"/api/v1/browser/backends/{backendId}", wrapper.UpdateBrowserBackend)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/browser/backends/{backendId}/test", wrapper.TestBrowserBackend)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/browser/routing", wrapper.GetOrgBrowserRouting)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/api/v1/browser/routing", wrapper.PutOrgBrowserRouting)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/browser/routing/preview", wrapper.PreviewBrowserRouting)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/v1/bots/{botId}/conversations", wrapper.ListConversations)
@@ -77874,6 +83409,553 @@ func (response UpdateBot503ApplicationProblemPlusJSONResponse) VisitUpdateBotRes
 	return err
 }
 
+type DeleteBotBrowserRoutingRequestObject struct {
+	BotId  string `json:"botId"`
+	Params DeleteBotBrowserRoutingParams
+}
+
+type DeleteBotBrowserRoutingResponseObject interface {
+	VisitDeleteBotBrowserRoutingResponse(w http.ResponseWriter) error
+}
+
+type DeleteBotBrowserRouting204Response struct {
+}
+
+func (response DeleteBotBrowserRouting204Response) VisitDeleteBotBrowserRoutingResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteBotBrowserRouting400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteBotBrowserRouting400ApplicationProblemPlusJSONResponse) VisitDeleteBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBotBrowserRouting401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteBotBrowserRouting401ApplicationProblemPlusJSONResponse) VisitDeleteBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBotBrowserRouting403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteBotBrowserRouting403ApplicationProblemPlusJSONResponse) VisitDeleteBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBotBrowserRouting404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteBotBrowserRouting404ApplicationProblemPlusJSONResponse) VisitDeleteBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBotBrowserRouting409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteBotBrowserRouting409ApplicationProblemPlusJSONResponse) VisitDeleteBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBotBrowserRouting422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteBotBrowserRouting422ApplicationProblemPlusJSONResponse) VisitDeleteBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBotBrowserRouting429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteBotBrowserRouting429ApplicationProblemPlusJSONResponse) VisitDeleteBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBotBrowserRouting500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteBotBrowserRouting500ApplicationProblemPlusJSONResponse) VisitDeleteBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBotBrowserRouting503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteBotBrowserRouting503ApplicationProblemPlusJSONResponse) VisitDeleteBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBotBrowserRoutingRequestObject struct {
+	BotId string `json:"botId"`
+}
+
+type GetBotBrowserRoutingResponseObject interface {
+	VisitGetBotBrowserRoutingResponse(w http.ResponseWriter) error
+}
+
+type GetBotBrowserRouting200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type GetBotBrowserRouting200JSONResponse struct {
+	Body    BrowserRoutingPolicy
+	Headers GetBotBrowserRouting200ResponseHeaders
+}
+
+func (response GetBotBrowserRouting200JSONResponse) VisitGetBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBotBrowserRouting400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response GetBotBrowserRouting400ApplicationProblemPlusJSONResponse) VisitGetBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBotBrowserRouting401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetBotBrowserRouting401ApplicationProblemPlusJSONResponse) VisitGetBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBotBrowserRouting403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response GetBotBrowserRouting403ApplicationProblemPlusJSONResponse) VisitGetBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBotBrowserRouting404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response GetBotBrowserRouting404ApplicationProblemPlusJSONResponse) VisitGetBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBotBrowserRouting409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response GetBotBrowserRouting409ApplicationProblemPlusJSONResponse) VisitGetBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBotBrowserRouting422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response GetBotBrowserRouting422ApplicationProblemPlusJSONResponse) VisitGetBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBotBrowserRouting429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response GetBotBrowserRouting429ApplicationProblemPlusJSONResponse) VisitGetBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBotBrowserRouting500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response GetBotBrowserRouting500ApplicationProblemPlusJSONResponse) VisitGetBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBotBrowserRouting503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response GetBotBrowserRouting503ApplicationProblemPlusJSONResponse) VisitGetBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutBotBrowserRoutingRequestObject struct {
+	BotId  string `json:"botId"`
+	Params PutBotBrowserRoutingParams
+	Body   *PutBotBrowserRoutingJSONRequestBody
+}
+
+type PutBotBrowserRoutingResponseObject interface {
+	VisitPutBotBrowserRoutingResponse(w http.ResponseWriter) error
+}
+
+type PutBotBrowserRouting200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PutBotBrowserRouting200JSONResponse struct {
+	Body    BrowserRoutingPolicy
+	Headers PutBotBrowserRouting200ResponseHeaders
+}
+
+func (response PutBotBrowserRouting200JSONResponse) VisitPutBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutBotBrowserRouting400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response PutBotBrowserRouting400ApplicationProblemPlusJSONResponse) VisitPutBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutBotBrowserRouting401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response PutBotBrowserRouting401ApplicationProblemPlusJSONResponse) VisitPutBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutBotBrowserRouting403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response PutBotBrowserRouting403ApplicationProblemPlusJSONResponse) VisitPutBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutBotBrowserRouting404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response PutBotBrowserRouting404ApplicationProblemPlusJSONResponse) VisitPutBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutBotBrowserRouting409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response PutBotBrowserRouting409ApplicationProblemPlusJSONResponse) VisitPutBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutBotBrowserRouting422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response PutBotBrowserRouting422ApplicationProblemPlusJSONResponse) VisitPutBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutBotBrowserRouting429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response PutBotBrowserRouting429ApplicationProblemPlusJSONResponse) VisitPutBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutBotBrowserRouting500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response PutBotBrowserRouting500ApplicationProblemPlusJSONResponse) VisitPutBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutBotBrowserRouting503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response PutBotBrowserRouting503ApplicationProblemPlusJSONResponse) VisitPutBotBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListConversationsRequestObject struct {
 	BotId  string `json:"botId"`
 	Params ListConversationsParams
@@ -80631,6 +86713,1719 @@ type StartTeachSession503ApplicationProblemPlusJSONResponse struct {
 }
 
 func (response StartTeachSession503ApplicationProblemPlusJSONResponse) VisitStartTeachSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListBrowserBackendsRequestObject struct {
+	Params ListBrowserBackendsParams
+}
+
+type ListBrowserBackendsResponseObject interface {
+	VisitListBrowserBackendsResponse(w http.ResponseWriter) error
+}
+
+type ListBrowserBackends200ResponseHeaders struct {
+	Link                *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ListBrowserBackends200JSONResponse struct {
+	Body struct {
+		Items      []BrowserBackend `json:"items"`
+		NextCursor *string          `json:"next_cursor,omitempty"`
+	}
+	Headers ListBrowserBackends200ResponseHeaders
+}
+
+func (response ListBrowserBackends200JSONResponse) VisitListBrowserBackendsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.Link != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Link", *response.Headers.Link, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Link: %w", err)
+			}
+			w.Header().Set("Link", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListBrowserBackends400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response ListBrowserBackends400ApplicationProblemPlusJSONResponse) VisitListBrowserBackendsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListBrowserBackends401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ListBrowserBackends401ApplicationProblemPlusJSONResponse) VisitListBrowserBackendsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListBrowserBackends403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ListBrowserBackends403ApplicationProblemPlusJSONResponse) VisitListBrowserBackendsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListBrowserBackends404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response ListBrowserBackends404ApplicationProblemPlusJSONResponse) VisitListBrowserBackendsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListBrowserBackends409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response ListBrowserBackends409ApplicationProblemPlusJSONResponse) VisitListBrowserBackendsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListBrowserBackends422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response ListBrowserBackends422ApplicationProblemPlusJSONResponse) VisitListBrowserBackendsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListBrowserBackends429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response ListBrowserBackends429ApplicationProblemPlusJSONResponse) VisitListBrowserBackendsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListBrowserBackends500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response ListBrowserBackends500ApplicationProblemPlusJSONResponse) VisitListBrowserBackendsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListBrowserBackends503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response ListBrowserBackends503ApplicationProblemPlusJSONResponse) VisitListBrowserBackendsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateBrowserBackendRequestObject struct {
+	Params CreateBrowserBackendParams
+	Body   *CreateBrowserBackendJSONRequestBody
+}
+
+type CreateBrowserBackendResponseObject interface {
+	VisitCreateBrowserBackendResponse(w http.ResponseWriter) error
+}
+
+type CreateBrowserBackend200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type CreateBrowserBackend200JSONResponse struct {
+	Body    BrowserBackend
+	Headers CreateBrowserBackend200ResponseHeaders
+}
+
+func (response CreateBrowserBackend200JSONResponse) VisitCreateBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateBrowserBackend400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response CreateBrowserBackend400ApplicationProblemPlusJSONResponse) VisitCreateBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateBrowserBackend401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response CreateBrowserBackend401ApplicationProblemPlusJSONResponse) VisitCreateBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateBrowserBackend403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response CreateBrowserBackend403ApplicationProblemPlusJSONResponse) VisitCreateBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateBrowserBackend404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response CreateBrowserBackend404ApplicationProblemPlusJSONResponse) VisitCreateBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateBrowserBackend409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response CreateBrowserBackend409ApplicationProblemPlusJSONResponse) VisitCreateBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateBrowserBackend422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response CreateBrowserBackend422ApplicationProblemPlusJSONResponse) VisitCreateBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateBrowserBackend429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response CreateBrowserBackend429ApplicationProblemPlusJSONResponse) VisitCreateBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateBrowserBackend500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response CreateBrowserBackend500ApplicationProblemPlusJSONResponse) VisitCreateBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateBrowserBackend503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response CreateBrowserBackend503ApplicationProblemPlusJSONResponse) VisitCreateBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBrowserBackendRequestObject struct {
+	BackendId string `json:"backendId"`
+	Params    DeleteBrowserBackendParams
+}
+
+type DeleteBrowserBackendResponseObject interface {
+	VisitDeleteBrowserBackendResponse(w http.ResponseWriter) error
+}
+
+type DeleteBrowserBackend204Response struct {
+}
+
+func (response DeleteBrowserBackend204Response) VisitDeleteBrowserBackendResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteBrowserBackend400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteBrowserBackend400ApplicationProblemPlusJSONResponse) VisitDeleteBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBrowserBackend401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteBrowserBackend401ApplicationProblemPlusJSONResponse) VisitDeleteBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBrowserBackend403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteBrowserBackend403ApplicationProblemPlusJSONResponse) VisitDeleteBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBrowserBackend404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteBrowserBackend404ApplicationProblemPlusJSONResponse) VisitDeleteBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBrowserBackend409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteBrowserBackend409ApplicationProblemPlusJSONResponse) VisitDeleteBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBrowserBackend422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteBrowserBackend422ApplicationProblemPlusJSONResponse) VisitDeleteBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBrowserBackend429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteBrowserBackend429ApplicationProblemPlusJSONResponse) VisitDeleteBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBrowserBackend500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteBrowserBackend500ApplicationProblemPlusJSONResponse) VisitDeleteBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteBrowserBackend503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response DeleteBrowserBackend503ApplicationProblemPlusJSONResponse) VisitDeleteBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBrowserBackendRequestObject struct {
+	BackendId string `json:"backendId"`
+}
+
+type GetBrowserBackendResponseObject interface {
+	VisitGetBrowserBackendResponse(w http.ResponseWriter) error
+}
+
+type GetBrowserBackend200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type GetBrowserBackend200JSONResponse struct {
+	Body    BrowserBackend
+	Headers GetBrowserBackend200ResponseHeaders
+}
+
+func (response GetBrowserBackend200JSONResponse) VisitGetBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBrowserBackend400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response GetBrowserBackend400ApplicationProblemPlusJSONResponse) VisitGetBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBrowserBackend401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetBrowserBackend401ApplicationProblemPlusJSONResponse) VisitGetBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBrowserBackend403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response GetBrowserBackend403ApplicationProblemPlusJSONResponse) VisitGetBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBrowserBackend404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response GetBrowserBackend404ApplicationProblemPlusJSONResponse) VisitGetBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBrowserBackend409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response GetBrowserBackend409ApplicationProblemPlusJSONResponse) VisitGetBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBrowserBackend422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response GetBrowserBackend422ApplicationProblemPlusJSONResponse) VisitGetBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBrowserBackend429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response GetBrowserBackend429ApplicationProblemPlusJSONResponse) VisitGetBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBrowserBackend500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response GetBrowserBackend500ApplicationProblemPlusJSONResponse) VisitGetBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetBrowserBackend503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response GetBrowserBackend503ApplicationProblemPlusJSONResponse) VisitGetBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateBrowserBackendRequestObject struct {
+	BackendId string `json:"backendId"`
+	Params    UpdateBrowserBackendParams
+	Body      *UpdateBrowserBackendJSONRequestBody
+}
+
+type UpdateBrowserBackendResponseObject interface {
+	VisitUpdateBrowserBackendResponse(w http.ResponseWriter) error
+}
+
+type UpdateBrowserBackend200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type UpdateBrowserBackend200JSONResponse struct {
+	Body    BrowserBackend
+	Headers UpdateBrowserBackend200ResponseHeaders
+}
+
+func (response UpdateBrowserBackend200JSONResponse) VisitUpdateBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateBrowserBackend400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response UpdateBrowserBackend400ApplicationProblemPlusJSONResponse) VisitUpdateBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateBrowserBackend401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response UpdateBrowserBackend401ApplicationProblemPlusJSONResponse) VisitUpdateBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateBrowserBackend403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response UpdateBrowserBackend403ApplicationProblemPlusJSONResponse) VisitUpdateBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateBrowserBackend404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response UpdateBrowserBackend404ApplicationProblemPlusJSONResponse) VisitUpdateBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateBrowserBackend409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response UpdateBrowserBackend409ApplicationProblemPlusJSONResponse) VisitUpdateBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateBrowserBackend422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response UpdateBrowserBackend422ApplicationProblemPlusJSONResponse) VisitUpdateBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateBrowserBackend429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response UpdateBrowserBackend429ApplicationProblemPlusJSONResponse) VisitUpdateBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateBrowserBackend500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response UpdateBrowserBackend500ApplicationProblemPlusJSONResponse) VisitUpdateBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateBrowserBackend503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response UpdateBrowserBackend503ApplicationProblemPlusJSONResponse) VisitUpdateBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestBrowserBackendRequestObject struct {
+	BackendId string `json:"backendId"`
+}
+
+type TestBrowserBackendResponseObject interface {
+	VisitTestBrowserBackendResponse(w http.ResponseWriter) error
+}
+
+type TestBrowserBackend200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type TestBrowserBackend200JSONResponse struct {
+	Body    BrowserBackendTestResult
+	Headers TestBrowserBackend200ResponseHeaders
+}
+
+func (response TestBrowserBackend200JSONResponse) VisitTestBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestBrowserBackend400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response TestBrowserBackend400ApplicationProblemPlusJSONResponse) VisitTestBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestBrowserBackend401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response TestBrowserBackend401ApplicationProblemPlusJSONResponse) VisitTestBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestBrowserBackend403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response TestBrowserBackend403ApplicationProblemPlusJSONResponse) VisitTestBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestBrowserBackend404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response TestBrowserBackend404ApplicationProblemPlusJSONResponse) VisitTestBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestBrowserBackend409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response TestBrowserBackend409ApplicationProblemPlusJSONResponse) VisitTestBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestBrowserBackend422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response TestBrowserBackend422ApplicationProblemPlusJSONResponse) VisitTestBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestBrowserBackend429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response TestBrowserBackend429ApplicationProblemPlusJSONResponse) VisitTestBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestBrowserBackend500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response TestBrowserBackend500ApplicationProblemPlusJSONResponse) VisitTestBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestBrowserBackend503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response TestBrowserBackend503ApplicationProblemPlusJSONResponse) VisitTestBrowserBackendResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetOrgBrowserRoutingRequestObject struct {
+}
+
+type GetOrgBrowserRoutingResponseObject interface {
+	VisitGetOrgBrowserRoutingResponse(w http.ResponseWriter) error
+}
+
+type GetOrgBrowserRouting200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type GetOrgBrowserRouting200JSONResponse struct {
+	Body    BrowserRoutingPolicy
+	Headers GetOrgBrowserRouting200ResponseHeaders
+}
+
+func (response GetOrgBrowserRouting200JSONResponse) VisitGetOrgBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetOrgBrowserRouting400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response GetOrgBrowserRouting400ApplicationProblemPlusJSONResponse) VisitGetOrgBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetOrgBrowserRouting401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetOrgBrowserRouting401ApplicationProblemPlusJSONResponse) VisitGetOrgBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetOrgBrowserRouting403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response GetOrgBrowserRouting403ApplicationProblemPlusJSONResponse) VisitGetOrgBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetOrgBrowserRouting404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response GetOrgBrowserRouting404ApplicationProblemPlusJSONResponse) VisitGetOrgBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetOrgBrowserRouting409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response GetOrgBrowserRouting409ApplicationProblemPlusJSONResponse) VisitGetOrgBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetOrgBrowserRouting422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response GetOrgBrowserRouting422ApplicationProblemPlusJSONResponse) VisitGetOrgBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetOrgBrowserRouting429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response GetOrgBrowserRouting429ApplicationProblemPlusJSONResponse) VisitGetOrgBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetOrgBrowserRouting500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response GetOrgBrowserRouting500ApplicationProblemPlusJSONResponse) VisitGetOrgBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetOrgBrowserRouting503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response GetOrgBrowserRouting503ApplicationProblemPlusJSONResponse) VisitGetOrgBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutOrgBrowserRoutingRequestObject struct {
+	Params PutOrgBrowserRoutingParams
+	Body   *PutOrgBrowserRoutingJSONRequestBody
+}
+
+type PutOrgBrowserRoutingResponseObject interface {
+	VisitPutOrgBrowserRoutingResponse(w http.ResponseWriter) error
+}
+
+type PutOrgBrowserRouting200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PutOrgBrowserRouting200JSONResponse struct {
+	Body    BrowserRoutingPolicy
+	Headers PutOrgBrowserRouting200ResponseHeaders
+}
+
+func (response PutOrgBrowserRouting200JSONResponse) VisitPutOrgBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutOrgBrowserRouting400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response PutOrgBrowserRouting400ApplicationProblemPlusJSONResponse) VisitPutOrgBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutOrgBrowserRouting401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response PutOrgBrowserRouting401ApplicationProblemPlusJSONResponse) VisitPutOrgBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutOrgBrowserRouting403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response PutOrgBrowserRouting403ApplicationProblemPlusJSONResponse) VisitPutOrgBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutOrgBrowserRouting404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response PutOrgBrowserRouting404ApplicationProblemPlusJSONResponse) VisitPutOrgBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutOrgBrowserRouting409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response PutOrgBrowserRouting409ApplicationProblemPlusJSONResponse) VisitPutOrgBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutOrgBrowserRouting422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response PutOrgBrowserRouting422ApplicationProblemPlusJSONResponse) VisitPutOrgBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutOrgBrowserRouting429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response PutOrgBrowserRouting429ApplicationProblemPlusJSONResponse) VisitPutOrgBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutOrgBrowserRouting500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response PutOrgBrowserRouting500ApplicationProblemPlusJSONResponse) VisitPutOrgBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutOrgBrowserRouting503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response PutOrgBrowserRouting503ApplicationProblemPlusJSONResponse) VisitPutOrgBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewBrowserRoutingRequestObject struct {
+	Body *PreviewBrowserRoutingJSONRequestBody
+}
+
+type PreviewBrowserRoutingResponseObject interface {
+	VisitPreviewBrowserRoutingResponse(w http.ResponseWriter) error
+}
+
+type PreviewBrowserRouting200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PreviewBrowserRouting200JSONResponse struct {
+	Body    BrowserRoutingPreviewResponse
+	Headers PreviewBrowserRouting200ResponseHeaders
+}
+
+func (response PreviewBrowserRouting200JSONResponse) VisitPreviewBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewBrowserRouting400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewBrowserRouting400ApplicationProblemPlusJSONResponse) VisitPreviewBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewBrowserRouting401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewBrowserRouting401ApplicationProblemPlusJSONResponse) VisitPreviewBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewBrowserRouting403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewBrowserRouting403ApplicationProblemPlusJSONResponse) VisitPreviewBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewBrowserRouting404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewBrowserRouting404ApplicationProblemPlusJSONResponse) VisitPreviewBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewBrowserRouting409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewBrowserRouting409ApplicationProblemPlusJSONResponse) VisitPreviewBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewBrowserRouting422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewBrowserRouting422ApplicationProblemPlusJSONResponse) VisitPreviewBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewBrowserRouting429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewBrowserRouting429ApplicationProblemPlusJSONResponse) VisitPreviewBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewBrowserRouting500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewBrowserRouting500ApplicationProblemPlusJSONResponse) VisitPreviewBrowserRoutingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewBrowserRouting503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewBrowserRouting503ApplicationProblemPlusJSONResponse) VisitPreviewBrowserRoutingResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
@@ -103329,6 +111124,15 @@ type StrictServerInterface interface {
 	// UpdateBot Update bot
 	// (PATCH /api/v1/bots/{botId})
 	UpdateBot(ctx context.Context, request UpdateBotRequestObject) (UpdateBotResponseObject, error)
+	// DeleteBotBrowserRouting Delete per-bot browser routing override
+	// (DELETE /api/v1/bots/{botId}/browser-routing)
+	DeleteBotBrowserRouting(ctx context.Context, request DeleteBotBrowserRoutingRequestObject) (DeleteBotBrowserRoutingResponseObject, error)
+	// GetBotBrowserRouting Get per-bot browser routing override
+	// (GET /api/v1/bots/{botId}/browser-routing)
+	GetBotBrowserRouting(ctx context.Context, request GetBotBrowserRoutingRequestObject) (GetBotBrowserRoutingResponseObject, error)
+	// PutBotBrowserRouting Upsert per-bot browser routing override
+	// (PUT /api/v1/bots/{botId}/browser-routing)
+	PutBotBrowserRouting(ctx context.Context, request PutBotBrowserRoutingRequestObject) (PutBotBrowserRoutingResponseObject, error)
 	// ListConversations List conversations
 	// (GET /api/v1/bots/{botId}/conversations)
 	ListConversations(ctx context.Context, request ListConversationsRequestObject) (ListConversationsResponseObject, error)
@@ -103371,6 +111175,33 @@ type StrictServerInterface interface {
 	// StartTeachSession Start teach session
 	// (POST /api/v1/bots/{botId}/teach/sessions)
 	StartTeachSession(ctx context.Context, request StartTeachSessionRequestObject) (StartTeachSessionResponseObject, error)
+	// ListBrowserBackends List browser backends
+	// (GET /api/v1/browser/backends)
+	ListBrowserBackends(ctx context.Context, request ListBrowserBackendsRequestObject) (ListBrowserBackendsResponseObject, error)
+	// CreateBrowserBackend Create browser backend
+	// (POST /api/v1/browser/backends)
+	CreateBrowserBackend(ctx context.Context, request CreateBrowserBackendRequestObject) (CreateBrowserBackendResponseObject, error)
+	// DeleteBrowserBackend Delete browser backend
+	// (DELETE /api/v1/browser/backends/{backendId})
+	DeleteBrowserBackend(ctx context.Context, request DeleteBrowserBackendRequestObject) (DeleteBrowserBackendResponseObject, error)
+	// GetBrowserBackend Get browser backend
+	// (GET /api/v1/browser/backends/{backendId})
+	GetBrowserBackend(ctx context.Context, request GetBrowserBackendRequestObject) (GetBrowserBackendResponseObject, error)
+	// UpdateBrowserBackend Update browser backend
+	// (PATCH /api/v1/browser/backends/{backendId})
+	UpdateBrowserBackend(ctx context.Context, request UpdateBrowserBackendRequestObject) (UpdateBrowserBackendResponseObject, error)
+	// TestBrowserBackend Test browser backend health
+	// (POST /api/v1/browser/backends/{backendId}/test)
+	TestBrowserBackend(ctx context.Context, request TestBrowserBackendRequestObject) (TestBrowserBackendResponseObject, error)
+	// GetOrgBrowserRouting Get organization default browser routing policy
+	// (GET /api/v1/browser/routing)
+	GetOrgBrowserRouting(ctx context.Context, request GetOrgBrowserRoutingRequestObject) (GetOrgBrowserRoutingResponseObject, error)
+	// PutOrgBrowserRouting Upsert organization default browser routing policy
+	// (PUT /api/v1/browser/routing)
+	PutOrgBrowserRouting(ctx context.Context, request PutOrgBrowserRoutingRequestObject) (PutOrgBrowserRoutingResponseObject, error)
+	// PreviewBrowserRouting Preview browser routing decision for a URL
+	// (POST /api/v1/browser/routing/preview)
+	PreviewBrowserRouting(ctx context.Context, request PreviewBrowserRoutingRequestObject) (PreviewBrowserRoutingResponseObject, error)
 	// ListChannels List channels
 	// (GET /api/v1/channels)
 	ListChannels(ctx context.Context, request ListChannelsRequestObject) (ListChannelsResponseObject, error)
@@ -104858,6 +112689,93 @@ func (sh *strictHandler) UpdateBot(w http.ResponseWriter, r *http.Request, botId
 	}
 }
 
+// DeleteBotBrowserRouting operation middleware
+func (sh *strictHandler) DeleteBotBrowserRouting(w http.ResponseWriter, r *http.Request, botId string, params DeleteBotBrowserRoutingParams) {
+	var request DeleteBotBrowserRoutingRequestObject
+
+	request.BotId = botId
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DeleteBotBrowserRouting(ctx, request.(DeleteBotBrowserRoutingRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteBotBrowserRouting")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteBotBrowserRoutingResponseObject); ok {
+		if err := validResponse.VisitDeleteBotBrowserRoutingResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetBotBrowserRouting operation middleware
+func (sh *strictHandler) GetBotBrowserRouting(w http.ResponseWriter, r *http.Request, botId string) {
+	var request GetBotBrowserRoutingRequestObject
+
+	request.BotId = botId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetBotBrowserRouting(ctx, request.(GetBotBrowserRoutingRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetBotBrowserRouting")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetBotBrowserRoutingResponseObject); ok {
+		if err := validResponse.VisitGetBotBrowserRoutingResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutBotBrowserRouting operation middleware
+func (sh *strictHandler) PutBotBrowserRouting(w http.ResponseWriter, r *http.Request, botId string, params PutBotBrowserRoutingParams) {
+	var request PutBotBrowserRoutingRequestObject
+
+	request.BotId = botId
+	request.Params = params
+
+	var body PutBotBrowserRoutingJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PutBotBrowserRouting(ctx, request.(PutBotBrowserRoutingRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutBotBrowserRouting")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutBotBrowserRoutingResponseObject); ok {
+		if err := validResponse.VisitPutBotBrowserRoutingResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListConversations operation middleware
 func (sh *strictHandler) ListConversations(w http.ResponseWriter, r *http.Request, botId string, params ListConversationsParams) {
 	var request ListConversationsRequestObject
@@ -105290,6 +113208,266 @@ func (sh *strictHandler) StartTeachSession(w http.ResponseWriter, r *http.Reques
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(StartTeachSessionResponseObject); ok {
 		if err := validResponse.VisitStartTeachSessionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListBrowserBackends operation middleware
+func (sh *strictHandler) ListBrowserBackends(w http.ResponseWriter, r *http.Request, params ListBrowserBackendsParams) {
+	var request ListBrowserBackendsRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListBrowserBackends(ctx, request.(ListBrowserBackendsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListBrowserBackends")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListBrowserBackendsResponseObject); ok {
+		if err := validResponse.VisitListBrowserBackendsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateBrowserBackend operation middleware
+func (sh *strictHandler) CreateBrowserBackend(w http.ResponseWriter, r *http.Request, params CreateBrowserBackendParams) {
+	var request CreateBrowserBackendRequestObject
+
+	request.Params = params
+
+	var body CreateBrowserBackendJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CreateBrowserBackend(ctx, request.(CreateBrowserBackendRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateBrowserBackend")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateBrowserBackendResponseObject); ok {
+		if err := validResponse.VisitCreateBrowserBackendResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteBrowserBackend operation middleware
+func (sh *strictHandler) DeleteBrowserBackend(w http.ResponseWriter, r *http.Request, backendId string, params DeleteBrowserBackendParams) {
+	var request DeleteBrowserBackendRequestObject
+
+	request.BackendId = backendId
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.DeleteBrowserBackend(ctx, request.(DeleteBrowserBackendRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteBrowserBackend")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteBrowserBackendResponseObject); ok {
+		if err := validResponse.VisitDeleteBrowserBackendResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetBrowserBackend operation middleware
+func (sh *strictHandler) GetBrowserBackend(w http.ResponseWriter, r *http.Request, backendId string) {
+	var request GetBrowserBackendRequestObject
+
+	request.BackendId = backendId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetBrowserBackend(ctx, request.(GetBrowserBackendRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetBrowserBackend")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetBrowserBackendResponseObject); ok {
+		if err := validResponse.VisitGetBrowserBackendResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UpdateBrowserBackend operation middleware
+func (sh *strictHandler) UpdateBrowserBackend(w http.ResponseWriter, r *http.Request, backendId string, params UpdateBrowserBackendParams) {
+	var request UpdateBrowserBackendRequestObject
+
+	request.BackendId = backendId
+	request.Params = params
+
+	var body UpdateBrowserBackendJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.UpdateBrowserBackend(ctx, request.(UpdateBrowserBackendRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UpdateBrowserBackend")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(UpdateBrowserBackendResponseObject); ok {
+		if err := validResponse.VisitUpdateBrowserBackendResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// TestBrowserBackend operation middleware
+func (sh *strictHandler) TestBrowserBackend(w http.ResponseWriter, r *http.Request, backendId string) {
+	var request TestBrowserBackendRequestObject
+
+	request.BackendId = backendId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.TestBrowserBackend(ctx, request.(TestBrowserBackendRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "TestBrowserBackend")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(TestBrowserBackendResponseObject); ok {
+		if err := validResponse.VisitTestBrowserBackendResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetOrgBrowserRouting operation middleware
+func (sh *strictHandler) GetOrgBrowserRouting(w http.ResponseWriter, r *http.Request) {
+	var request GetOrgBrowserRoutingRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetOrgBrowserRouting(ctx, request.(GetOrgBrowserRoutingRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetOrgBrowserRouting")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetOrgBrowserRoutingResponseObject); ok {
+		if err := validResponse.VisitGetOrgBrowserRoutingResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutOrgBrowserRouting operation middleware
+func (sh *strictHandler) PutOrgBrowserRouting(w http.ResponseWriter, r *http.Request, params PutOrgBrowserRoutingParams) {
+	var request PutOrgBrowserRoutingRequestObject
+
+	request.Params = params
+
+	var body PutOrgBrowserRoutingJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PutOrgBrowserRouting(ctx, request.(PutOrgBrowserRoutingRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutOrgBrowserRouting")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutOrgBrowserRoutingResponseObject); ok {
+		if err := validResponse.VisitPutOrgBrowserRoutingResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PreviewBrowserRouting operation middleware
+func (sh *strictHandler) PreviewBrowserRouting(w http.ResponseWriter, r *http.Request) {
+	var request PreviewBrowserRoutingRequestObject
+
+	var body PreviewBrowserRoutingJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PreviewBrowserRouting(ctx, request.(PreviewBrowserRoutingRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PreviewBrowserRouting")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PreviewBrowserRoutingResponseObject); ok {
+		if err := validResponse.VisitPreviewBrowserRoutingResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -108867,340 +117045,408 @@ func (sh *strictHandler) ScimPatchUser(w http.ResponseWriter, r *http.Request, i
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
+	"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",
+	"AAD//w==",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

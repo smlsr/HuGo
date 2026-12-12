@@ -104,6 +104,18 @@ Class | Method | HTTP request | Description
 [*BotsApi*](doc/BotsApi.md) | [**putBotInstructions**](doc/BotsApi.md#putbotinstructions) | **PUT** /api/v1/bots/{botId}/instructions | Put bot instructions
 [*BotsApi*](doc/BotsApi.md) | [**setBotPlacement**](doc/BotsApi.md#setbotplacement) | **PUT** /api/v1/bots/{botId}/placement | Set bot placement
 [*BotsApi*](doc/BotsApi.md) | [**updateBot**](doc/BotsApi.md#updatebot) | **PATCH** /api/v1/bots/{botId} | Update bot
+[*BrowserApi*](doc/BrowserApi.md) | [**createBrowserBackend**](doc/BrowserApi.md#createbrowserbackend) | **POST** /api/v1/browser/backends | Create browser backend
+[*BrowserApi*](doc/BrowserApi.md) | [**deleteBotBrowserRouting**](doc/BrowserApi.md#deletebotbrowserrouting) | **DELETE** /api/v1/bots/{botId}/browser-routing | Delete per-bot browser routing override
+[*BrowserApi*](doc/BrowserApi.md) | [**deleteBrowserBackend**](doc/BrowserApi.md#deletebrowserbackend) | **DELETE** /api/v1/browser/backends/{backendId} | Delete browser backend
+[*BrowserApi*](doc/BrowserApi.md) | [**getBotBrowserRouting**](doc/BrowserApi.md#getbotbrowserrouting) | **GET** /api/v1/bots/{botId}/browser-routing | Get per-bot browser routing override
+[*BrowserApi*](doc/BrowserApi.md) | [**getBrowserBackend**](doc/BrowserApi.md#getbrowserbackend) | **GET** /api/v1/browser/backends/{backendId} | Get browser backend
+[*BrowserApi*](doc/BrowserApi.md) | [**getOrgBrowserRouting**](doc/BrowserApi.md#getorgbrowserrouting) | **GET** /api/v1/browser/routing | Get organization default browser routing policy
+[*BrowserApi*](doc/BrowserApi.md) | [**listBrowserBackends**](doc/BrowserApi.md#listbrowserbackends) | **GET** /api/v1/browser/backends | List browser backends
+[*BrowserApi*](doc/BrowserApi.md) | [**previewBrowserRouting**](doc/BrowserApi.md#previewbrowserrouting) | **POST** /api/v1/browser/routing/preview | Preview browser routing decision for a URL
+[*BrowserApi*](doc/BrowserApi.md) | [**putBotBrowserRouting**](doc/BrowserApi.md#putbotbrowserrouting) | **PUT** /api/v1/bots/{botId}/browser-routing | Upsert per-bot browser routing override
+[*BrowserApi*](doc/BrowserApi.md) | [**putOrgBrowserRouting**](doc/BrowserApi.md#putorgbrowserrouting) | **PUT** /api/v1/browser/routing | Upsert organization default browser routing policy
+[*BrowserApi*](doc/BrowserApi.md) | [**testBrowserBackend**](doc/BrowserApi.md#testbrowserbackend) | **POST** /api/v1/browser/backends/{backendId}/test | Test browser backend health
+[*BrowserApi*](doc/BrowserApi.md) | [**updateBrowserBackend**](doc/BrowserApi.md#updatebrowserbackend) | **PATCH** /api/v1/browser/backends/{backendId} | Update browser backend
 [*ChannelsApi*](doc/ChannelsApi.md) | [**createChannel**](doc/ChannelsApi.md#createchannel) | **POST** /api/v1/channels | Create channel
 [*ChannelsApi*](doc/ChannelsApi.md) | [**getChannel**](doc/ChannelsApi.md#getchannel) | **GET** /api/v1/channels/{channelId} | Get channel
 [*ChannelsApi*](doc/ChannelsApi.md) | [**listChannels**](doc/ChannelsApi.md#listchannels) | **GET** /api/v1/channels | List channels
@@ -247,9 +259,24 @@ Class | Method | HTTP request | Description
  - [Blob](doc/Blob.md)
  - [Bot](doc/Bot.md)
  - [BotGrant](doc/BotGrant.md)
+ - [BrowserBackend](doc/BrowserBackend.md)
+ - [BrowserBackendHealthState](doc/BrowserBackendHealthState.md)
+ - [BrowserBackendKind](doc/BrowserBackendKind.md)
+ - [BrowserBackendTestResult](doc/BrowserBackendTestResult.md)
+ - [BrowserCredentialSource](doc/BrowserCredentialSource.md)
+ - [BrowserOfflineFallback](doc/BrowserOfflineFallback.md)
+ - [BrowserRoutingMode](doc/BrowserRoutingMode.md)
+ - [BrowserRoutingPolicy](doc/BrowserRoutingPolicy.md)
+ - [BrowserRoutingPreviewRequest](doc/BrowserRoutingPreviewRequest.md)
+ - [BrowserRoutingPreviewResponse](doc/BrowserRoutingPreviewResponse.md)
+ - [BrowserRoutingRule](doc/BrowserRoutingRule.md)
+ - [BrowserRunsOn](doc/BrowserRunsOn.md)
+ - [BrowserScreenshotMode](doc/BrowserScreenshotMode.md)
+ - [BrowserTier](doc/BrowserTier.md)
  - [Channel](doc/Channel.md)
  - [Computer](doc/Computer.md)
  - [Conversation](doc/Conversation.md)
+ - [CreateBrowserBackendRequest](doc/CreateBrowserBackendRequest.md)
  - [Device](doc/Device.md)
  - [DiscoveredIntegration](doc/DiscoveredIntegration.md)
  - [FleetReport](doc/FleetReport.md)
@@ -266,6 +293,7 @@ Class | Method | HTTP request | Description
  - [ListApprovals200Response](doc/ListApprovals200Response.md)
  - [ListAuditEvents200Response](doc/ListAuditEvents200Response.md)
  - [ListBots200Response](doc/ListBots200Response.md)
+ - [ListBrowserBackends200Response](doc/ListBrowserBackends200Response.md)
  - [ListChannels200Response](doc/ListChannels200Response.md)
  - [ListComputerFiles200Response](doc/ListComputerFiles200Response.md)
  - [ListComputers200Response](doc/ListComputers200Response.md)
@@ -305,6 +333,7 @@ Class | Method | HTTP request | Description
  - [PolicyRule](doc/PolicyRule.md)
  - [Problem](doc/Problem.md)
  - [PushToken](doc/PushToken.md)
+ - [PutBrowserRoutingRequest](doc/PutBrowserRoutingRequest.md)
  - [PutIntegrationDomainPolicyRequest](doc/PutIntegrationDomainPolicyRequest.md)
  - [RegistryPlugin](doc/RegistryPlugin.md)
  - [Routine](doc/Routine.md)
@@ -313,6 +342,7 @@ Class | Method | HTTP request | Description
  - [SignInRequest](doc/SignInRequest.md)
  - [Skill](doc/Skill.md)
  - [TeachSession](doc/TeachSession.md)
+ - [UpdateBrowserBackendRequest](doc/UpdateBrowserBackendRequest.md)
  - [WebhookEndpoint](doc/WebhookEndpoint.md)
 
 

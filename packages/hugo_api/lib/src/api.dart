@@ -15,6 +15,7 @@ import 'package:hugo_api/src/api/auth_api.dart';
 import 'package:hugo_api/src/api/billing_api.dart';
 import 'package:hugo_api/src/api/blobs_api.dart';
 import 'package:hugo_api/src/api/bots_api.dart';
+import 'package:hugo_api/src/api/browser_api.dart';
 import 'package:hugo_api/src/api/channels_api.dart';
 import 'package:hugo_api/src/api/computerctl_api.dart';
 import 'package:hugo_api/src/api/computers_api.dart';
@@ -180,6 +181,12 @@ class HugoApi {
   /// by doing that all interceptors will not be executed
   BotsApi getBotsApi() {
     return BotsApi(dio);
+  }
+
+  /// Get BrowserApi instance, base route and serializer can be overridden by a given but be careful,
+  /// by doing that all interceptors will not be executed
+  BrowserApi getBrowserApi() {
+    return BrowserApi(dio);
   }
 
   /// Get ChannelsApi instance, base route and serializer can be overridden by a given but be careful,

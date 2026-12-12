@@ -7,6 +7,7 @@ import (
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
 	botsapi "github.com/hugo-ai/hugo/internal/cloud/api/bots"
+	browserbackendsapi "github.com/hugo-ai/hugo/internal/cloud/api/browserbackends"
 	apimcp "github.com/hugo-ai/hugo/internal/cloud/api/mcp"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
@@ -60,4 +61,5 @@ func init() {
 	register(authzenforcer.WireApp)
 	register(botsapi.WireApp)
 	register(apimcp.WireApp)
+	register(browserbackendsapi.WireApp)
 }
