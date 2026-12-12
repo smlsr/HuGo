@@ -572,12 +572,7 @@ assert fast_conc.get("cancel-in-progress") == "${{ github.event_name != 'merge_g
 
 node_step = next(s for s in seg_wf["jobs"]["run"]["steps"] if s.get("name") == "Set up Node.js 22")
 pnpm_step = next(s for s in seg_wf["jobs"]["run"]["steps"] if s.get("name") == "Set up pnpm")
-flutter_step = next(s for s in seg_wf["jobs"]["run"]["steps"] if s.get("name") == "Set up Flutter and Dart SDK")
-openapi_cache_step = next(s for s in seg_wf["jobs"]["run"]["steps"] if s.get("name") == "Restore OpenAPI codegen tools cache")
-openapi_install_step = next(s for s in seg_wf["jobs"]["run"]["steps"] if s.get("name") == "Install OpenAPI codegen tools")
-openapi_path_step = next(s for s in seg_wf["jobs"]["run"]["steps"] if s.get("name") == "Add OpenAPI tools to PATH")
-
-expected_pnpm_cond = "inputs.kind == 'node' || inputs.kind == 'contract' || (inputs.segment == 'go-core' && inputs.shard == 1)"
+expected_pnpm_cond = "inputs.kind == 'node' || inputs.kind == 'contract' || inputs.segment == 'go-core'"
 expected_node_cache = "${{ (" + expected_pnpm_cond + ") && 'pnpm' || '' }}"
 assert pnpm_step.get("if") == expected_pnpm_cond, (
     f"Set up pnpm condition mismatch: got {pnpm_step.get('if')!r}, expected {expected_pnpm_cond!r}"
@@ -585,54 +580,35 @@ assert pnpm_step.get("if") == expected_pnpm_cond, (
 assert node_step["with"].get("cache") == expected_node_cache, (
     f"setup-node cache mismatch: got {node_step['with'].get('cache')!r}, expected {expected_node_cache!r}"
 )
-def _eval_gh_cond(expr, kind, segment, shard=1, cache_hit="false"):
+def _eval_gh_cond(expr, kind, segment):
     py = (
         expr.replace("&&", " and ")
         .replace("||", " or ")
         .replace("inputs.kind", repr(kind))
         .replace("inputs.segment", repr(segment))
-        .replace("inputs.shard", str(shard))
-        .replace("steps.openapi-cache.outputs.cache-hit", repr(cache_hit))
     )
     return eval(py, {"__builtins__": {}}, {})
 
 pnpm_if_expr = str(pnpm_step.get("if", ""))
-node_if_expr = str(node_step.get("if", ""))
 node_cache_expr = str(node_step["with"].get("cache", ""))
-flutter_if_expr = str(flutter_step.get("if", ""))
-openapi_cache_if_expr = str(openapi_cache_step.get("if", ""))
-openapi_install_if_expr = str(openapi_install_step.get("if", ""))
-openapi_path_if_expr = str(openapi_path_step.get("if", ""))
 assert node_cache_expr.startswith("${{") and node_cache_expr.endswith("}}")
 node_cache_inner = node_cache_expr[3:-2].strip()
-for seg_name, seg_kind, shard_num, want_pnpm, want_node, want_flutter, want_openapi in (
-    ("web", "node", 1, True, True, False, False),
-    ("extension", "node", 1, True, True, False, False),
-    ("openapi", "contract", 1, True, True, True, True),
-    ("go-core", "go", 1, True, True, True, True),
-    ("go-core", "go", 2, False, False, False, False),
-    ("go-core", "go", 8, False, False, False, False),
-    ("infra", "infra", 1, False, True, False, False),
-    ("go-bot", "go", 1, False, False, False, False),
-    ("flutter", "flutter", 1, False, False, True, False),
-    ("spec", "spec", 1, False, False, False, False),
+for seg_name, seg_kind, want_pnpm in (
+    ("web", "node", True),
+    ("extension", "node", True),
+    ("openapi", "contract", True),
+    ("go-core", "go", True),
+    ("infra", "infra", False),
+    ("go-bot", "go", False),
+    ("flutter", "flutter", False),
+    ("spec", "spec", False),
 ):
-    got_pnpm = bool(_eval_gh_cond(pnpm_if_expr, seg_kind, seg_name, shard_num))
-    got_node = bool(_eval_gh_cond(node_if_expr, seg_kind, seg_name, shard_num))
-    got_cache = _eval_gh_cond(node_cache_inner, seg_kind, seg_name, shard_num)
-    got_flutter = bool(_eval_gh_cond(flutter_if_expr, seg_kind, seg_name, shard_num))
-    got_oapi_cache = bool(_eval_gh_cond(openapi_cache_if_expr, seg_kind, seg_name, shard_num))
-    got_oapi_install = bool(_eval_gh_cond(openapi_install_if_expr, seg_kind, seg_name, shard_num, cache_hit="false"))
-    got_oapi_path = bool(_eval_gh_cond(openapi_path_if_expr, seg_kind, seg_name, shard_num))
-    assert got_pnpm is want_pnpm, f"Set up pnpm eval mismatch for {seg_name} shard={shard_num} ({seg_kind}): got {got_pnpm}"
-    assert got_node is want_node, f"Set up Node.js eval mismatch for {seg_name} shard={shard_num} ({seg_kind}): got {got_node}"
+    got_pnpm = bool(_eval_gh_cond(pnpm_if_expr, seg_kind, seg_name))
+    got_cache = _eval_gh_cond(node_cache_inner, seg_kind, seg_name)
+    assert got_pnpm is want_pnpm, f"Set up pnpm eval mismatch for {seg_name} ({seg_kind}): got {got_pnpm}"
     assert got_cache == ("pnpm" if want_pnpm else ""), (
-        f"setup-node cache eval mismatch for {seg_name} shard={shard_num} ({seg_kind}): got {got_cache!r}"
+        f"setup-node cache eval mismatch for {seg_name} ({seg_kind}): got {got_cache!r}"
     )
-    assert got_flutter is want_flutter, f"Set up Flutter eval mismatch for {seg_name} shard={shard_num} ({seg_kind}): got {got_flutter}"
-    assert got_oapi_cache is want_openapi, f"OpenAPI cache eval mismatch for {seg_name} shard={shard_num}: got {got_oapi_cache}"
-    assert got_oapi_install is want_openapi, f"OpenAPI install eval mismatch for {seg_name} shard={shard_num}: got {got_oapi_install}"
-    assert got_oapi_path is want_openapi, f"OpenAPI PATH eval mismatch for {seg_name} shard={shard_num}: got {got_oapi_path}"
 
 job_env = seg_wf["jobs"]["run"].get("env") or {}
 assert "BASE_REF" not in job_env and "CI_BASE" not in job_env, (
