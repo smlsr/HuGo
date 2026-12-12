@@ -2009,6 +2009,8 @@ Implementation (`POL-TAINT`): `internal/policy/taint` (`taint.go`, `taint_test.g
 
 `audit_events` records actor, bot, run, tool, kind, target, rule that decided, outcome, and a hash of the previous row. Clients can filter and export CSV. Organization admins get policy management, model and MCP allowlists, and admin-approved skill learning, matching what OpenBot puts in its Business tier (`api/openapi/audit-events.yaml`, `admin-settings.yaml`).
 
+Implementation (`POL-AUDIT`): `internal/policy/audit` (`recorder.go`, `recorder_test.go`) implements `Recorder` over `approvals.AuditChain` (`Chain`), satisfying `engine.AuditWriter` (`RecordDecision`) and providing `Record`, `RecordAndDispatch`, and `Verify`. It writes the redacted hash-chained audit row before invoking any tool handler, scrubs secrets (known values in raw/URL/base64 forms, tokens, DSNs, headers, PEM keys) and message-content fields, emits `pol.pol_audit` structured logs, and fails closed with `ErrAuditUnavailable` (`audit_unavailable`) without dispatching on any append failure.
+
 ## 16. Memory
 
 Each bot keeps notes between conversations as plain Markdown files the person can read, edit and delete. The design is the one OpenMausBot and Rakazo share; HUGO adds cloud sync and a change journal with undo.
