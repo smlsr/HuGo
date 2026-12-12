@@ -538,18 +538,16 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) (Report, error) {
 			}
 			report.Manifests = append(report.Manifests, mr)
 		}
+		if hook, ok := r.store.(postSeedHook); ok {
+			if hookErr := hook.AfterSeed(txCtx, report); hookErr != nil {
+				return hookErr
+			}
+		}
 		return nil
 	})
 	if err != nil {
 		r.logOutcome(ctx, slog.LevelError, "failed", len(manifests), report.RowsChanged, report.RowsReset, opts.Reset)
 		return Report{}, err
-	}
-
-	if hook, ok := r.store.(postSeedHook); ok {
-		if hookErr := hook.AfterSeed(ctx, report); hookErr != nil {
-			r.logOutcome(ctx, slog.LevelError, "failed", len(manifests), report.RowsChanged, report.RowsReset, opts.Reset)
-			return Report{}, hookErr
-		}
 	}
 
 	outcome := "up_to_date"

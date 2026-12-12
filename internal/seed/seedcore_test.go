@@ -50,8 +50,8 @@ const (
 	seedCoreGlobexID   = "01J0000000000000000000GLOB"
 	seedCorePlatformID = "01J0000000000000000000PLAT"
 
-	// 3 plans + 3 accounts + 11 users + 11 memberships + 11 grants + 10 sso_group_mappings + 2 oidc_providers.
-	seedCoreExpectedTotalRecords = 51
+	// 3 plans + 3 accounts + 11 users + 11 memberships + 12 grants + 10 sso_group_mappings + 2 oidc_providers.
+	seedCoreExpectedTotalRecords = 52
 )
 
 var seedCoreManifestFiles = []string{
@@ -373,10 +373,11 @@ CREATE TABLE IF NOT EXISTS plans (
 }
 
 type seedCoreAuthHarness struct {
-	apiSrv *httptest.Server
-	idpSrv *httptest.Server
-	enf    *authzenforcer.Enforcer
-	store  *corestore.Store
+	apiSrv   *httptest.Server
+	idpSrv   *httptest.Server
+	enf      *authzenforcer.Enforcer
+	jwtAuthn *authzenforcer.JWTAuthenticator
+	store    *corestore.Store
 }
 
 func startSeedCoreAuthHarness(t *testing.T, root string, store *corestore.Store, clk *fakes.FakeClock, logger *slog.Logger) *seedCoreAuthHarness {
@@ -525,10 +526,11 @@ func startSeedCoreAuthHarness(t *testing.T, root string, store *corestore.Store,
 	handlerHolder = r
 
 	return &seedCoreAuthHarness{
-		apiSrv: apiSrv,
-		idpSrv: idpSrv,
-		enf:    enf,
-		store:  store,
+		apiSrv:   apiSrv,
+		idpSrv:   idpSrv,
+		enf:      enf,
+		jwtAuthn: jwtAuthn,
+		store:    store,
 	}
 }
 
@@ -663,7 +665,7 @@ func TestSEEDCORE_AC1_SignInAndPermissionsMatrix(t *testing.T) {
 	assertTableCount(t, store.SQLDB(), "accounts", 3)
 	assertTableCount(t, store.SQLDB(), "users", 11)
 	assertTableCount(t, store.SQLDB(), "memberships", 11)
-	assertTableCount(t, store.SQLDB(), "grants", 11)
+	assertTableCount(t, store.SQLDB(), "grants", 12)
 	assertTableCount(t, store.SQLDB(), "sso_group_mappings", 10)
 	assertTableCount(t, store.SQLDB(), "oidc_providers", 2)
 
@@ -727,28 +729,103 @@ func TestSEEDCORE_AC1_SignInAndPermissionsMatrix(t *testing.T) {
 	}
 
 	// Verify the 11th persona (operator@hugo.test) signs in through the fake IdP
-	// and holds the exact platform-domain `*` operator permissions from the matrix.
+	// and holds the exact operator permissions in BOTH its authenticated session
+	// domain (`acct:01J0000000000000000000PLAT`) and the platform wildcard domain `*`,
+	// while remaining denied on tenant domains such as `acme`.
 	t.Run("operator@hugo.test", func(t *testing.T) {
 		sess := signInPersonaViaFakeIDP(t, h, "operator@hugo.test")
-		if strings.TrimSpace(sessionToken(sess)) == "" {
+		tok := sessionToken(sess)
+		if strings.TrimSpace(tok) == "" {
 			t.Fatal("expected access_token for operator@hugo.test")
 		}
-		opPerms, err := h.enf.AllowedPermissions(ctx, authzenforcer.SubjectForUser("01J00000000000000000PLAT01"), authzenforcer.PlatformDomain)
+
+		// Authenticate the real session JWT to obtain the exact Principal used by
+		// enforcer.Middleware (`principal.Domain() == acct:01J0000000000000000000PLAT`).
+		authReq, err := http.NewRequest(http.MethodGet, h.apiSrv.URL+"/api/v1/admin/plans", nil)
 		if err != nil {
-			t.Fatalf("AllowedPermissions(operator, *): %v", err)
+			t.Fatalf("new auth req: %v", err)
 		}
-		got := make([]string, 0, len(opPerms))
-		for _, p := range opPerms {
-			got = append(got, p.Obj+":"+p.Act)
+		authReq.Header.Set("Authorization", "Bearer "+tok)
+		principal, err := h.jwtAuthn.Authenticate(ctx, authReq)
+		if err != nil {
+			t.Fatalf("Authenticate(operator): %v", err)
 		}
-		slices.Sort(got)
+		if principal.AccountID != seedCorePlatformID {
+			t.Fatalf("operator principal.AccountID = %q, want %q", principal.AccountID, seedCorePlatformID)
+		}
+		wantSessionDom := authzenforcer.DomainForAccount(seedCorePlatformID)
+		if principal.Domain() != wantSessionDom {
+			t.Fatalf("operator principal.Domain() = %q, want %q", principal.Domain(), wantSessionDom)
+		}
+
+		// Regression: Enforcer.Enforce MUST allow operator in principal.Domain()
+		// (non-target platform routes) AND in PlatformDomain `*` (cross-tenant).
+		for _, check := range []struct {
+			dom string
+			obj string
+			act string
+		}{
+			{principal.Domain(), "platform", "read"},
+			{principal.Domain(), "platform", "admin"},
+			{principal.Domain(), "platform_admin", "read"},
+			{principal.Domain(), "registry", "admin"},
+			{authzenforcer.PlatformDomain, "platform", "read"},
+			{authzenforcer.PlatformDomain, "platform", "admin"},
+		} {
+			ok, err := h.enf.Enforce(ctx, principal.Subject, check.dom, check.obj, check.act)
+			if err != nil {
+				t.Fatalf("Enforce(operator, %s, %s, %s): %v", check.dom, check.obj, check.act, err)
+			}
+			if !ok {
+				t.Errorf("Enforce(operator, %s, %s, %s) = false, want true", check.dom, check.obj, check.act)
+			}
+		}
+
 		want := expectedPermissionsForRole(t, h.enf, "operator")
-		if !slices.Equal(got, want) {
-			t.Errorf("operator permissions in domain * mismatch:\ngot  (%d): %v\nwant (%d): %v", len(got), got, len(want), want)
+		for _, dom := range []string{principal.Domain(), authzenforcer.PlatformDomain} {
+			opPerms, err := h.enf.AllowedPermissions(ctx, principal.Subject, dom)
+			if err != nil {
+				t.Fatalf("AllowedPermissions(operator, %s): %v", dom, err)
+			}
+			got := make([]string, 0, len(opPerms))
+			for _, p := range opPerms {
+				got = append(got, p.Obj+":"+p.Act)
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Errorf("operator permissions in domain %s mismatch:\ngot  (%d): %v\nwant (%d): %v", dom, len(got), got, len(want), want)
+			}
+		}
+
+		// End-to-end HTTP middleware check: GET /api/v1/admin/plans (`platform:read`)
+		// passes Casbin authorization for operator@hugo.test (reaching the planned
+		// unimplemented 501 handler rather than 401/403), while owner@acme.test gets 403.
+		opResp, err := http.DefaultClient.Do(authReq)
+		if err != nil {
+			t.Fatalf("GET /api/v1/admin/plans as operator: %v", err)
+		}
+		_ = opResp.Body.Close()
+		if opResp.StatusCode == http.StatusUnauthorized || opResp.StatusCode == http.StatusForbidden {
+			t.Errorf("GET /api/v1/admin/plans as operator status = %d, want Casbin allow (not 401/403)", opResp.StatusCode)
+		}
+
+		acmeOwnerSess := signInPersonaViaFakeIDP(t, h, "owner@acme.test")
+		ownerPlansReq, err := http.NewRequest(http.MethodGet, h.apiSrv.URL+"/api/v1/admin/plans", nil)
+		if err != nil {
+			t.Fatalf("new owner plans req: %v", err)
+		}
+		ownerPlansReq.Header.Set("Authorization", "Bearer "+sessionToken(acmeOwnerSess))
+		ownerPlansResp, err := http.DefaultClient.Do(ownerPlansReq)
+		if err != nil {
+			t.Fatalf("GET /api/v1/admin/plans as owner@acme.test: %v", err)
+		}
+		_ = ownerPlansResp.Body.Close()
+		if ownerPlansResp.StatusCode != http.StatusForbidden {
+			t.Errorf("GET /api/v1/admin/plans as owner@acme.test status = %d, want 403", ownerPlansResp.StatusCode)
 		}
 
 		// Operator has no tenant-domain permissions in acme.
-		acmePerms, err := h.enf.AllowedPermissions(ctx, authzenforcer.SubjectForUser("01J00000000000000000PLAT01"), authzenforcer.DomainForAccount(seedCoreAcmeID))
+		acmePerms, err := h.enf.AllowedPermissions(ctx, principal.Subject, authzenforcer.DomainForAccount(seedCoreAcmeID))
 		if err != nil {
 			t.Fatalf("AllowedPermissions(operator, acct:acme): %v", err)
 		}
@@ -801,8 +878,8 @@ func TestSEEDCORE_AC2_IdempotentSecondRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Backfill #1: %v", err)
 	}
-	if bf1.Inserted != 11 {
-		t.Fatalf("Backfill #1 inserted = %d, want 11", bf1.Inserted)
+	if bf1.Inserted != 12 {
+		t.Fatalf("Backfill #1 inserted = %d, want 12", bf1.Inserted)
 	}
 	bf2, err := authzgrants.Backfill(ctx, store.DB(), authzgrants.WithBackfillLogger(logger))
 	if err != nil {
@@ -983,4 +1060,65 @@ func TestSEEDCORE_AC4_ManifestValidationAndReadme(t *testing.T) {
 			t.Errorf("seed/seed-core/README.md missing reference to %q", token)
 		}
 	}
+}
+
+type failingAfterSeedStore struct {
+	*sqliteSeedStore
+	sawTxInAfterSeed bool
+	failErr          error
+}
+
+func (s *failingAfterSeedStore) AfterSeed(ctx context.Context, _ seed.Report) error {
+	if tx, ok := ctx.Value(sqliteTxKey{}).(*sql.Tx); ok && tx != nil {
+		s.sawTxInAfterSeed = true
+	}
+	return s.failErr
+}
+
+// TestSEEDCORE_AC2_AfterSeedRunsInsideTxAndRollsBackOnFailure verifies that
+// Runner.Run executes postSeedHook.AfterSeed inside the same database
+// transaction as --reset and manifest upserts, so an AfterSeed error rolls back
+// all reset deletions and upserts cleanly without leaving partial state.
+func TestSEEDCORE_AC2_AfterSeedRunsInsideTxAndRollsBackOnFailure(t *testing.T) {
+	root := seedCoreRepoRoot(t)
+	ctx := context.Background()
+	store, seedStore, _, logger := openSeedCoreSQLite(t)
+
+	// Populate initial state and mutate acme's name as a rollback sentinel.
+	baseRunner, err := seed.NewRunner(seedStore, seed.WithFS(seedCoreFS(t, root)), seed.WithLogger(logger))
+	if err != nil {
+		t.Fatalf("NewRunner(base): %v", err)
+	}
+	if _, err := baseRunner.Run(ctx, seed.RunOptions{}); err != nil {
+		t.Fatalf("initial Run: %v", err)
+	}
+	if _, err := store.SQLDB().ExecContext(ctx, `UPDATE accounts SET name = 'MustSurviveRollback' WHERE slug = 'acme'`); err != nil {
+		t.Fatalf("set sentinel name: %v", err)
+	}
+
+	wantErr := fmt.Errorf("simulated casbin sync failure")
+	wrapped := &failingAfterSeedStore{
+		sqliteSeedStore: seedStore,
+		failErr:         wantErr,
+	}
+	failRunner, err := seed.NewRunner(wrapped, seed.WithFS(seedCoreFS(t, root)), seed.WithLogger(logger))
+	if err != nil {
+		t.Fatalf("NewRunner(fail): %v", err)
+	}
+	if _, err := failRunner.Run(ctx, seed.RunOptions{Reset: true}); err == nil {
+		t.Fatal("expected error from Run when AfterSeed fails, got nil")
+	}
+	if !wrapped.sawTxInAfterSeed {
+		t.Fatal("AfterSeed did not execute inside the active seed transaction")
+	}
+
+	// Verify the --reset + upsert transaction rolled back completely.
+	var acmeName string
+	if err := store.SQLDB().QueryRow(`SELECT name FROM accounts WHERE slug = 'acme'`).Scan(&acmeName); err != nil {
+		t.Fatalf("query acme after rollback: %v", err)
+	}
+	if acmeName != "MustSurviveRollback" {
+		t.Errorf("acme name after rollback = %q, want %q (tx must roll back on AfterSeed error)", acmeName, "MustSurviveRollback")
+	}
+	assertTableCount(t, store.SQLDB(), "grants", 12)
 }
