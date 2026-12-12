@@ -563,6 +563,11 @@ _responseData = rawData == null ? null : deserialize<Bot, Bot>(rawData, 'Bot', g
   /// Parameters:
   /// * [cursor] 
   /// * [limit] 
+  /// * [placement] - Optional exact-match filter on bot placement.
+  /// * [approvalMode] - Optional exact-match filter on bot approval mode.
+  /// * [name] - Optional exact-match filter on bot name.
+  /// * [computerId] - Optional exact-match filter on target computer ULID.
+  /// * [memoryOn] - Optional exact-match filter on whether bot memory is enabled.
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -575,6 +580,11 @@ _responseData = rawData == null ? null : deserialize<Bot, Bot>(rawData, 'Bot', g
   Future<Response<ListBots200Response>> listBots({ 
     String? cursor,
     int? limit = 50,
+    String? placement,
+    String? approvalMode,
+    String? name,
+    String? computerId,
+    bool? memoryOn,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -608,6 +618,11 @@ _responseData = rawData == null ? null : deserialize<Bot, Bot>(rawData, 'Bot', g
     final _queryParameters = <String, dynamic>{
       if (cursor != null) r'cursor': cursor,
       if (limit != null) r'limit': limit,
+      if (placement != null) r'placement': placement,
+      if (approvalMode != null) r'approval_mode': approvalMode,
+      if (name != null) r'name': name,
+      if (computerId != null) r'computer_id': computerId,
+      if (memoryOn != null) r'memory_on': memoryOn,
     };
 
     final _response = await _dio.request<Object>(

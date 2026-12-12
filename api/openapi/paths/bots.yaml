@@ -26,6 +26,54 @@
     parameters:
     - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
     - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    - name: placement
+      in: query
+      required: false
+      description: Optional exact-match filter on bot placement.
+      schema:
+        type: string
+        enum:
+        - host
+        - companion
+        - host_with_failover
+        - local
+        - cloud
+        - hybrid
+    - name: approval_mode
+      in: query
+      required: false
+      description: Optional exact-match filter on bot approval mode.
+      schema:
+        type: string
+        enum:
+        - ask
+        - auto
+        - full
+        - safe
+        - normal
+        - ask_all
+        - full_auto
+    - name: name
+      in: query
+      required: false
+      description: Optional exact-match filter on bot name.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+    - name: computer_id
+      in: query
+      required: false
+      description: Optional exact-match filter on target computer ULID.
+      schema:
+        type: string
+        pattern: '^[0-9A-HJKMNP-TV-Z]{26}$'
+    - name: memory_on
+      in: query
+      required: false
+      description: Optional exact-match filter on whether bot memory is enabled.
+      schema:
+        type: boolean
     responses:
       '200':
         description: OK

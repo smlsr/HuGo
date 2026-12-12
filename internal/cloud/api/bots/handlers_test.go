@@ -588,7 +588,7 @@ func TestAC1_AllElevenOperationsMatchOpenAPI(t *testing.T) {
 	if err := json.Unmarshal(crBody, &created); err != nil {
 		t.Fatalf("unmarshal created bot: %v", err)
 	}
-	if created.DefaultSelection == nil || created.DefaultSelection.Mode != gen.Profile ||
+	if created.DefaultSelection == nil || created.DefaultSelection.Mode != gen.ModelSelectionModeProfile ||
 		created.DefaultSelection.ProfileId == nil || *created.DefaultSelection.ProfileId != "prof-acme-adaptive" {
 		t.Fatalf("unexpected default_selection on create: %+v", created.DefaultSelection)
 	}
@@ -613,7 +613,7 @@ func TestAC1_AllElevenOperationsMatchOpenAPI(t *testing.T) {
 	}
 	var updated gen.Bot
 	_ = json.Unmarshal(upBody, &updated)
-	if updated.DefaultSelection == nil || updated.DefaultSelection.Mode != gen.Manual ||
+	if updated.DefaultSelection == nil || updated.DefaultSelection.Mode != gen.ModelSelectionModeManual ||
 		updated.DefaultSelection.ModelRef == nil || *updated.DefaultSelection.ModelRef != "cloud:google/gemini-4-neon" {
 		t.Fatalf("unexpected updated default_selection: %+v", updated.DefaultSelection)
 	}
@@ -1096,7 +1096,10 @@ func TestAC7_OfflineQueueForwarder503AppliersAndLogHygiene(t *testing.T) {
 	// 3. Replay all 7 command types through bot-side RegisterAppliers on a fresh
 	// bot-local MemoryRepo (F4 end-to-end sync verification).
 	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC))
-	localBots := fakes.NewMemoryRepo(func(b botsstore.Bot) string { return b.ID })
+	localBots := fakes.NewMemoryRepo(
+		func(b botsstore.Bot) string { return b.ID },
+		fakes.WithVersionCheck(func(b botsstore.Bot) int64 { return b.Version }),
+	)
 	localGrants := fakes.NewMemoryRepo(func(g botsstore.BotGrant) string { return g.ID })
 	reg := fakes.NewMemoryAppliers()
 

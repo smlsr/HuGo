@@ -3,6 +3,8 @@ package bots
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,9 +12,15 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/hugo-ai/hugo/api/gen"
 	enforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
@@ -21,6 +29,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/lease"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	botsstore "github.com/hugo-ai/hugo/internal/store/bots"
+	"github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/devices"
 	"github.com/hugo-ai/hugo/pkg/ports"
@@ -31,6 +40,10 @@ const (
 	// CodeModelPolicyViolation is the RFC 7807 Problem code returned when a
 	// bot's default_selection violates the account/role/bot model policy (CR-010).
 	CodeModelPolicyViolation = "model_policy_violation"
+
+	// CodeBotLimit is the RFC 7807 Problem code returned when creating or
+	// importing a bot would exceed the account's MaxBots entitlement ceiling.
+	CodeBotLimit = "bot_limit"
 
 	// HeaderForwardMode lets callers request live device forwarding over the
 	// connected tunnel (`live`) instead of cloud-side command queueing.
@@ -55,6 +68,8 @@ const (
 )
 
 var (
+	errServiceUnavailable = errors.New("bots: service unavailable")
+
 	ulidPattern      = regexp.MustCompile(`^[0-9A-HJKMNP-TV-Z]{26}$`)
 	grantKindPattern = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,63}$`)
 
@@ -96,20 +111,39 @@ var (
 	}
 )
 
+// DeviceResolver resolves the target device ID for a bot (for example from a
+// lease manager or placement router). Returning an empty deviceID falls through
+// to lease/computer/device lookup.
+type DeviceResolver interface {
+	ResolveDevice(ctx context.Context, bot botsstore.Bot) (string, error)
+}
+
+// EntitlementChecker checks whether an account may create another bot given its
+// current active bot count. A non-positive limit indicates unlimited.
+type EntitlementChecker interface {
+	CheckMaxBots(ctx context.Context, accountID string, activeBotCount int) (limit int, exceeded bool, err error)
+}
+
 // Config supplies the port dependencies for the cloud bots HTTP handlers.
 type Config struct {
 	Bots   ports.BotRepo[botsstore.Bot]
 	Grants ports.Repo[botsstore.BotGrant]
 	Tx     ports.Tx
 
-	Commands  ports.Commands
-	Forwarder ports.Forwarder
-	Devices   ports.DeviceRepo[devices.Device]
-	Leases    ports.BotLeaseRepo[devices.BotLease]
-	Bus       ports.Bus
+	Commands       ports.Commands
+	Forwarder      ports.Forwarder
+	Devices        ports.DeviceRepo[devices.Device]
+	Leases         ports.BotLeaseRepo[devices.BotLease]
+	Computers      ports.ComputerRepo[computers.Computer]
+	DeviceResolver DeviceResolver
+	Entitlements   EntitlementChecker
+	Idempotency    ports.Repo[httpx.IdempotencyRecord]
+	Bus            ports.Bus
 
 	Enforcer         *enforcer.Enforcer
+	AppEnforcer      app.Enforcer
 	EnforceInHandler bool
+	DisableAuthz     bool
 	Auditor          enforcer.AuditRecorder
 
 	ModelPolicies modelselect.AccountModelPolicyRepo
@@ -119,29 +153,75 @@ type Config struct {
 	Logger *slog.Logger
 }
 
+type botIdemInflight struct {
+	done   chan struct{}
+	record *httpx.IdempotencyRecord
+}
+
+type sharedLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+type botLimitError struct {
+	limit   int
+	current int
+}
+
+func (e *botLimitError) Error() string {
+	return fmt.Sprintf("bot limit reached (%d/%d)", e.current, e.limit)
+}
+
 // Server implements the 11 bots operations of gen.ServerInterface and delegates
 // all other operations to an optional embedded gen.ServerInterface.
 type Server struct {
 	gen.ServerInterface
 
-	bots             ports.BotRepo[botsstore.Bot]
-	grants           ports.Repo[botsstore.BotGrant]
-	tx               ports.Tx
-	commands         ports.Commands
-	forwarder        ports.Forwarder
-	devices          ports.DeviceRepo[devices.Device]
-	leases           ports.BotLeaseRepo[devices.BotLease]
-	bus              ports.Bus
-	enforcer         *enforcer.Enforcer
-	enforceInHandler bool
-	auditor          enforcer.AuditRecorder
-	modelPolicies    modelselect.AccountModelPolicyRepo
-	modelProfiles    modelselect.ModelProfileRepo
-	clock            ports.Clock
-	logger           *slog.Logger
+	bots           ports.BotRepo[botsstore.Bot]
+	grants         ports.Repo[botsstore.BotGrant]
+	tx             ports.Tx
+	commands       ports.Commands
+	forwarder      ports.Forwarder
+	devices        ports.DeviceRepo[devices.Device]
+	leases         ports.BotLeaseRepo[devices.BotLease]
+	computers      ports.ComputerRepo[computers.Computer]
+	deviceResolver DeviceResolver
+	entitlements   EntitlementChecker
+	idempotency    ports.Repo[httpx.IdempotencyRecord]
+	bus            ports.Bus
+	enforcer       *enforcer.Enforcer
+	appEnforcer    app.Enforcer
+	disableAuthz   bool
+	auditor        enforcer.AuditRecorder
+	modelPolicies  modelselect.AccountModelPolicyRepo
+	modelProfiles  modelselect.ModelProfileRepo
+	clock          ports.Clock
+	logger         *slog.Logger
+
+	// Optional lazy references wired by WireApp so late-registered ports on
+	// app.App (Forwarder, Commands, Enforcer, Bus, Repos) are never snapshotted
+	// as nil during cmd/hugo-cloud/wire.go registration order.
+	cloudApp            *app.App
+	sqlDB               *gorm.DB
+	sqlBotsBacked       bool
+	botsDialect         botsstore.Dialect
+	devicesDialect      devices.Dialect
+	computersDialect    computers.Dialect
+	defaultCommands     ports.Commands
+	defaultComputers    ports.ComputerRepo[computers.Computer]
+	defaultEntitlements EntitlementChecker
+
+	lockMu       sync.Mutex
+	botLocks     map[string]*sharedLockEntry
+	accountLocks map[string]*sharedLockEntry
+
+	idemMu       sync.Mutex
+	idemInflight map[string]*botIdemInflight
 }
 
 // NewServer validates cfg and constructs a bots API Server.
+// In cloud mode (default), Casbin authorization is always enforced fail-closed
+// inside every handler unless DisableAuthz is set (via NewLocalServer).
 func NewServer(cfg Config) (*Server, error) {
 	if cfg.Bots == nil {
 		return nil, fmt.Errorf("%w: bots repository is required", ports.ErrInvalidInput)
@@ -154,29 +234,42 @@ func NewServer(cfg Config) (*Server, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	appEnf := cfg.AppEnforcer
+	if appEnf == nil && cfg.Enforcer != nil {
+		appEnf = cfg.Enforcer
+	}
 	return &Server{
-		ServerInterface:  gen.Unimplemented{},
-		bots:             cfg.Bots,
-		grants:           cfg.Grants,
-		tx:               cfg.Tx,
-		commands:         cfg.Commands,
-		forwarder:        cfg.Forwarder,
-		devices:          cfg.Devices,
-		leases:           cfg.Leases,
-		bus:              cfg.Bus,
-		enforcer:         cfg.Enforcer,
-		enforceInHandler: cfg.EnforceInHandler,
-		auditor:          cfg.Auditor,
-		modelPolicies:    cfg.ModelPolicies,
-		modelProfiles:    cfg.ModelProfiles,
-		clock:            clk,
-		logger:           logger,
+		ServerInterface: gen.Unimplemented{},
+		bots:            cfg.Bots,
+		grants:          cfg.Grants,
+		tx:              cfg.Tx,
+		commands:        cfg.Commands,
+		forwarder:       cfg.Forwarder,
+		devices:         cfg.Devices,
+		leases:          cfg.Leases,
+		computers:       cfg.Computers,
+		deviceResolver:  cfg.DeviceResolver,
+		entitlements:    cfg.Entitlements,
+		idempotency:     cfg.Idempotency,
+		bus:             cfg.Bus,
+		enforcer:        cfg.Enforcer,
+		appEnforcer:     appEnf,
+		disableAuthz:    cfg.DisableAuthz,
+		auditor:         cfg.Auditor,
+		modelPolicies:   cfg.ModelPolicies,
+		modelProfiles:   cfg.ModelProfiles,
+		clock:           clk,
+		logger:          logger,
+		botLocks:        make(map[string]*sharedLockEntry),
+		accountLocks:    make(map[string]*sharedLockEntry),
+		idemInflight:    make(map[string]*botIdemInflight),
 	}, nil
 }
 
 // NewLocalServer constructs a bots Server suitable for local hugod reuse
 // without cloud-only command queueing or Casbin middleware.
 func NewLocalServer(cfg Config) (*Server, error) {
+	cfg.DisableAuthz = true
 	cfg.EnforceInHandler = false
 	return NewServer(cfg)
 }
@@ -193,9 +286,49 @@ func WrapServer(base gen.ServerInterface, srv *Server) gen.ServerInterface {
 	if base == nil {
 		base = gen.Unimplemented{}
 	}
-	wrapped := *srv
-	wrapped.ServerInterface = base
-	return &wrapped
+	return &wrappedServer{
+		ServerInterface: base,
+		bots:            srv,
+	}
+}
+
+type wrappedServer struct {
+	gen.ServerInterface
+	bots *Server
+}
+
+func (w *wrappedServer) ListBots(rw http.ResponseWriter, r *http.Request, p gen.ListBotsParams) {
+	w.bots.ListBots(rw, r, p)
+}
+func (w *wrappedServer) CreateBot(rw http.ResponseWriter, r *http.Request, p gen.CreateBotParams) {
+	w.bots.CreateBot(rw, r, p)
+}
+func (w *wrappedServer) ImportBot(rw http.ResponseWriter, r *http.Request, p gen.ImportBotParams) {
+	w.bots.ImportBot(rw, r, p)
+}
+func (w *wrappedServer) GetBot(rw http.ResponseWriter, r *http.Request, id string) {
+	w.bots.GetBot(rw, r, id)
+}
+func (w *wrappedServer) UpdateBot(rw http.ResponseWriter, r *http.Request, id string, p gen.UpdateBotParams) {
+	w.bots.UpdateBot(rw, r, id, p)
+}
+func (w *wrappedServer) DeleteBot(rw http.ResponseWriter, r *http.Request, id string, p gen.DeleteBotParams) {
+	w.bots.DeleteBot(rw, r, id, p)
+}
+func (w *wrappedServer) PutBotInstructions(rw http.ResponseWriter, r *http.Request, id string, p gen.PutBotInstructionsParams) {
+	w.bots.PutBotInstructions(rw, r, id, p)
+}
+func (w *wrappedServer) GetBotGrants(rw http.ResponseWriter, r *http.Request, id string) {
+	w.bots.GetBotGrants(rw, r, id)
+}
+func (w *wrappedServer) PutBotGrants(rw http.ResponseWriter, r *http.Request, id string, p gen.PutBotGrantsParams) {
+	w.bots.PutBotGrants(rw, r, id, p)
+}
+func (w *wrappedServer) SetBotPlacement(rw http.ResponseWriter, r *http.Request, id string, p gen.SetBotPlacementParams) {
+	w.bots.SetBotPlacement(rw, r, id, p)
+}
+func (w *wrappedServer) ExportBot(rw http.ResponseWriter, r *http.Request, id string, p gen.ExportBotParams) {
+	w.bots.ExportBot(rw, r, id, p)
 }
 
 // WireApp attaches the cloud bots API handlers and backing repositories to a
@@ -208,12 +341,19 @@ func WireApp(a *app.App) {
 	}
 
 	var (
-		botsRepo   ports.BotRepo[botsstore.Bot]
-		grantsRepo ports.Repo[botsstore.BotGrant]
-		txRunner   ports.Tx
-		deviceRepo ports.DeviceRepo[devices.Device]
-		leaseRepo  ports.BotLeaseRepo[devices.BotLease]
-		cmdPort    = a.Commands
+		botsRepo            ports.BotRepo[botsstore.Bot]
+		grantsRepo          ports.Repo[botsstore.BotGrant]
+		txRunner            ports.Tx
+		deviceRepo          ports.DeviceRepo[devices.Device]
+		leaseRepo           ports.BotLeaseRepo[devices.BotLease]
+		defaultCommands     ports.Commands
+		defaultComputers    ports.ComputerRepo[computers.Computer]
+		defaultEntitlements EntitlementChecker
+		sqlDB               *gorm.DB
+		sqlBotsBacked       bool
+		botsDialect         botsstore.Dialect
+		devicesDialect      devices.Dialect
+		computersDialect    computers.Dialect
 	)
 
 	if raw, ok := a.Repos.Lookup("bots.bots"); ok {
@@ -242,135 +382,122 @@ func WireApp(a *app.App) {
 		}
 	}
 
-	if botsRepo == nil {
-		rawCore, ok := a.Repos.Lookup("core.store")
-		if !ok {
-			return
-		}
-		coreStore, ok := rawCore.(*corestore.Store)
-		if !ok || coreStore == nil || coreStore.DB() == nil {
-			return
-		}
+	if rawCore, ok := a.Repos.Lookup("core.store"); ok {
+		if coreStore, ok := rawCore.(*corestore.Store); ok && coreStore != nil && coreStore.DB() != nil {
+			sqlDB = coreStore.DB()
+			bDialect := botsstore.DialectPostgres
+			dDialect := devices.DialectPostgres
+			cDialect := computers.DialectPostgres
+			if coreStore.Dialect() == corestore.DialectSQLite {
+				bDialect = botsstore.DialectSQLite
+				dDialect = devices.DialectSQLite
+				cDialect = computers.DialectSQLite
+			}
+			botsDialect = bDialect
+			devicesDialect = dDialect
+			computersDialect = cDialect
 
-		bDialect := botsstore.DialectPostgres
-		dDialect := devices.DialectPostgres
-		if coreStore.Dialect() == corestore.DialectSQLite {
-			bDialect = botsstore.DialectSQLite
-			dDialect = devices.DialectSQLite
-		}
+			if botsRepo == nil {
+				bStore, err := botsstore.New(
+					sqlDB,
+					bDialect,
+					botsstore.WithClock(a.Clock),
+					botsstore.WithLogger(a.Logger),
+				)
+				if err != nil {
+					logWireError(a.Logger, "bots_store_init_failed", err)
+					return
+				}
+				a.Repos.Register("bots.store", bStore)
+				a.Repos.Register("bots.bots", bStore.Bots())
+				a.Repos.Register("bots.grants", bStore.BotGrants())
+				a.Repos.Register("bots.tx", bStore)
+				botsRepo = bStore.Bots()
+				grantsRepo = bStore.BotGrants()
+				txRunner = bStore
+				sqlBotsBacked = true
+			}
 
-		bStore, err := botsstore.New(
-			coreStore.DB(),
-			bDialect,
-			botsstore.WithClock(a.Clock),
-			botsstore.WithLogger(a.Logger),
-		)
-		if err != nil {
-			logWireError(a.Logger, "bots_store_init_failed", err)
-			return
-		}
-		a.Repos.Register("bots.store", bStore)
-		a.Repos.Register("bots.bots", bStore.Bots())
-		a.Repos.Register("bots.grants", bStore.BotGrants())
-		a.Repos.Register("bots.tx", bStore)
-		botsRepo = bStore.Bots()
-		grantsRepo = bStore.BotGrants()
-		txRunner = bStore
-
-		if deviceRepo == nil || leaseRepo == nil || cmdPort == nil {
-			dStore, derr := devices.NewStore(
-				coreStore.DB(),
+			if dStore, derr := devices.NewStore(
+				sqlDB,
 				dDialect,
 				devices.WithClock(a.Clock),
 				devices.WithLogger(a.Logger),
-			)
-			if derr != nil {
+			); derr != nil {
 				logWireError(a.Logger, "devices_store_init_failed", derr)
 			} else {
-				a.Repos.Register("devices.store", dStore)
-				a.Repos.Register("devices.devices", dStore.Devices)
-				a.Repos.Register("devices.commands", dStore.Commands)
-				a.Repos.Register("devices.leases", dStore.BotLeases)
+				if _, exists := a.Repos.Lookup("devices.store"); !exists {
+					a.Repos.Register("devices.store", dStore)
+				}
+				if _, exists := a.Repos.Lookup("devices.devices"); !exists {
+					a.Repos.Register("devices.devices", dStore.Devices)
+				}
+				if _, exists := a.Repos.Lookup("devices.commands"); !exists {
+					a.Repos.Register("devices.commands", dStore.Commands)
+				}
+				if _, exists := a.Repos.Lookup("devices.leases"); !exists {
+					a.Repos.Register("devices.leases", dStore.BotLeases)
+				}
 				if deviceRepo == nil {
 					deviceRepo = dStore.Devices
 				}
 				if leaseRepo == nil {
 					leaseRepo = dStore.BotLeases
 				}
-				if cmdPort == nil {
-					cmdPort = lease.NewCommandAdapter(dStore.Commands)
-					a.Commands = cmdPort
+				defaultCommands = lease.NewCommandAdapter(dStore.Commands)
+				if a.Commands == nil {
+					a.Commands = defaultCommands
+				}
+			}
+
+			if cStore, cerr := computers.NewStore(
+				sqlDB,
+				cDialect,
+				computers.WithLogger(a.Logger),
+			); cerr == nil {
+				defaultComputers = cStore.Computers()
+				defaultEntitlements = &storeEntitlementChecker{
+					db:      sqlDB,
+					dialect: cDialect,
+					logger:  a.Logger,
 				}
 			}
 		}
 	}
 
-	var (
-		enf           *enforcer.Enforcer
-		auditor       enforcer.AuditRecorder
-		forwarder     ports.Forwarder
-		modelPolicies modelselect.AccountModelPolicyRepo
-		modelProfiles modelselect.ModelProfileRepo
-	)
-	if raw, ok := a.Repos.Lookup("authz.enforcer"); ok {
-		if e, ok := raw.(*enforcer.Enforcer); ok {
-			enf = e
-		}
-	}
-	if raw, ok := a.Repos.Lookup("authz.auditor"); ok {
-		if aud, ok := raw.(enforcer.AuditRecorder); ok {
-			auditor = aud
-		}
-	}
-	if raw, ok := a.Repos.Lookup("tunnel.forwarder"); ok {
-		if fwd, ok := raw.(ports.Forwarder); ok {
-			forwarder = fwd
-		}
-	}
-	if raw, ok := a.Repos.Lookup("modelselect.policies"); ok {
-		if mp, ok := raw.(modelselect.AccountModelPolicyRepo); ok {
-			modelPolicies = mp
-		}
-	}
-	if raw, ok := a.Repos.Lookup("modelselect.profiles"); ok {
-		if mp, ok := raw.(modelselect.ModelProfileRepo); ok {
-			modelProfiles = mp
-		}
+	if botsRepo == nil {
+		return
 	}
 
 	srv, err := NewServer(Config{
-		Bots:          botsRepo,
-		Grants:        grantsRepo,
-		Tx:            txRunner,
-		Commands:      cmdPort,
-		Forwarder:     forwarder,
-		Devices:       deviceRepo,
-		Leases:        leaseRepo,
-		Bus:           a.Bus,
-		Enforcer:      enf,
-		Auditor:       auditor,
-		ModelPolicies: modelPolicies,
-		ModelProfiles: modelProfiles,
-		Clock:         a.Clock,
-		Logger:        a.Logger,
+		Bots:             botsRepo,
+		Grants:           grantsRepo,
+		Tx:               txRunner,
+		Devices:          deviceRepo,
+		Leases:           leaseRepo,
+		EnforceInHandler: true,
+		Clock:            a.Clock,
+		Logger:           a.Logger,
 	})
 	if err != nil {
 		logWireError(a.Logger, "bots_server_init_failed", err)
 		return
 	}
 
-	a.Server = WrapServer(a.Server, srv)
+	// Bind live app reference so late registrations (Enforcer, Auditor,
+	// Forwarder, Commands, Bus, ModelPolicies/Profiles, Idempotency,
+	// DeviceResolver, Entitlements, Computers) resolve lazily at request time.
+	srv.cloudApp = a
+	srv.sqlDB = sqlDB
+	srv.sqlBotsBacked = sqlBotsBacked
+	srv.botsDialect = botsDialect
+	srv.devicesDialect = devicesDialect
+	srv.computersDialect = computersDialect
+	srv.defaultCommands = defaultCommands
+	srv.defaultComputers = defaultComputers
+	srv.defaultEntitlements = defaultEntitlements
 
-	if a.Repos.Idempotency != nil {
-		if _, already := a.Repos.Lookup("httpx.idempotency_wired"); !already {
-			a.Repos.Register("httpx.idempotency_wired", true)
-			a.APIMiddlewares = append(a.APIMiddlewares, httpx.Idempotency(httpx.IdempotencyConfig{
-				Repo:         a.Repos.Idempotency,
-				Clock:        a.Clock,
-				MaxBodyBytes: a.Config.MaxBodyBytes,
-			}))
-		}
-	}
+	a.Server = WrapServer(a.Server, srv)
 }
 
 func logWireError(logger *slog.Logger, outcome string, err error) {
@@ -386,10 +513,238 @@ func logWireError(logger *slog.Logger, outcome string, err error) {
 	)
 }
 
+// ---- Lazy dependency resolvers ----
+
+func (s *Server) resolveEnforcer() (*enforcer.Enforcer, app.Enforcer) {
+	if s.enforcer != nil {
+		return s.enforcer, s.enforcer
+	}
+	if s.appEnforcer != nil {
+		if concrete, ok := s.appEnforcer.(*enforcer.Enforcer); ok {
+			return concrete, concrete
+		}
+		return nil, s.appEnforcer
+	}
+	if s.cloudApp != nil {
+		if s.cloudApp.Repos != nil {
+			if raw, ok := s.cloudApp.Repos.Lookup("authz.enforcer"); ok {
+				if e, ok := raw.(*enforcer.Enforcer); ok && e != nil {
+					return e, e
+				}
+				if ae, ok := raw.(app.Enforcer); ok && ae != nil {
+					return nil, ae
+				}
+			}
+		}
+		if s.cloudApp.Enforcer != nil {
+			if concrete, ok := s.cloudApp.Enforcer.(*enforcer.Enforcer); ok && concrete != nil {
+				return concrete, concrete
+			}
+			return nil, s.cloudApp.Enforcer
+		}
+	}
+	return nil, nil
+}
+
+func (s *Server) resolveAuditor() enforcer.AuditRecorder {
+	if s.auditor != nil {
+		return s.auditor
+	}
+	if s.cloudApp != nil && s.cloudApp.Repos != nil {
+		if raw, ok := s.cloudApp.Repos.Lookup("authz.auditor"); ok {
+			if aud, ok := raw.(enforcer.AuditRecorder); ok {
+				return aud
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Server) resolveCommands() ports.Commands {
+	if s.commands != nil {
+		return s.commands
+	}
+	if s.cloudApp != nil && s.cloudApp.Commands != nil {
+		return s.cloudApp.Commands
+	}
+	return s.defaultCommands
+}
+
+func (s *Server) resolveForwarder() ports.Forwarder {
+	if s.forwarder != nil {
+		return s.forwarder
+	}
+	if s.cloudApp != nil {
+		if s.cloudApp.Forwarder != nil {
+			return s.cloudApp.Forwarder
+		}
+		if s.cloudApp.Repos != nil {
+			if raw, ok := s.cloudApp.Repos.Lookup("tunnel.forwarder"); ok {
+				if fwd, ok := raw.(ports.Forwarder); ok {
+					return fwd
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Server) resolveBus() ports.Bus {
+	if s.bus != nil {
+		return s.bus
+	}
+	if s.cloudApp != nil {
+		return s.cloudApp.Bus
+	}
+	return nil
+}
+
+func (s *Server) resolveDevices() ports.DeviceRepo[devices.Device] {
+	if s.devices != nil {
+		return s.devices
+	}
+	if s.cloudApp != nil && s.cloudApp.Repos != nil {
+		if raw, ok := s.cloudApp.Repos.Lookup("devices.devices"); ok {
+			if r, ok := raw.(ports.DeviceRepo[devices.Device]); ok {
+				return r
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Server) resolveLeases() ports.BotLeaseRepo[devices.BotLease] {
+	if s.leases != nil {
+		return s.leases
+	}
+	if s.cloudApp != nil && s.cloudApp.Repos != nil {
+		if raw, ok := s.cloudApp.Repos.Lookup("devices.leases"); ok {
+			if r, ok := raw.(ports.BotLeaseRepo[devices.BotLease]); ok {
+				return r
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Server) resolveComputers() ports.ComputerRepo[computers.Computer] {
+	if s.computers != nil {
+		return s.computers
+	}
+	if s.cloudApp != nil && s.cloudApp.Repos != nil {
+		if raw, ok := s.cloudApp.Repos.Lookup("computers.computers"); ok {
+			if r, ok := raw.(ports.ComputerRepo[computers.Computer]); ok {
+				return r
+			}
+		}
+	}
+	return s.defaultComputers
+}
+
+func (s *Server) resolveDeviceResolver() DeviceResolver {
+	if s.deviceResolver != nil {
+		return s.deviceResolver
+	}
+	if s.cloudApp != nil && s.cloudApp.Repos != nil {
+		if raw, ok := s.cloudApp.Repos.Lookup("bots.device_resolver"); ok {
+			if dr, ok := raw.(DeviceResolver); ok {
+				return dr
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Server) resolveEntitlements() EntitlementChecker {
+	if s.entitlements != nil {
+		return s.entitlements
+	}
+	if s.cloudApp != nil && s.cloudApp.Repos != nil {
+		if raw, ok := s.cloudApp.Repos.Lookup("entitlements.checker"); ok {
+			if ec, ok := raw.(EntitlementChecker); ok {
+				return ec
+			}
+		}
+	}
+	return s.defaultEntitlements
+}
+
+func (s *Server) resolveModelPolicies() modelselect.AccountModelPolicyRepo {
+	if s.modelPolicies != nil {
+		return s.modelPolicies
+	}
+	if s.cloudApp != nil && s.cloudApp.Repos != nil {
+		if raw, ok := s.cloudApp.Repos.Lookup("modelselect.policies"); ok {
+			if mp, ok := raw.(modelselect.AccountModelPolicyRepo); ok {
+				return mp
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Server) resolveModelProfiles() modelselect.ModelProfileRepo {
+	if s.modelProfiles != nil {
+		return s.modelProfiles
+	}
+	if s.cloudApp != nil && s.cloudApp.Repos != nil {
+		if raw, ok := s.cloudApp.Repos.Lookup("modelselect.profiles"); ok {
+			if mp, ok := raw.(modelselect.ModelProfileRepo); ok {
+				return mp
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Server) resolveIdempotency() ports.Repo[httpx.IdempotencyRecord] {
+	if s.idempotency != nil {
+		return s.idempotency
+	}
+	if s.cloudApp != nil && s.cloudApp.Repos != nil {
+		return s.cloudApp.Repos.Idempotency
+	}
+	return nil
+}
+
+// ---- Per-bot & per-account serialization locks ----
+
+func (s *Server) acquireKeyedLock(m map[string]*sharedLockEntry, key string) func() {
+	s.lockMu.Lock()
+	entry, ok := m[key]
+	if !ok {
+		entry = &sharedLockEntry{}
+		m[key] = entry
+	}
+	entry.refs++
+	s.lockMu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		s.lockMu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(m, key)
+		}
+		s.lockMu.Unlock()
+	}
+}
+
+func (s *Server) lockBot(accountID, botID string) func() {
+	return s.acquireKeyedLock(s.botLocks, accountID+"\x00"+botID)
+}
+
+func (s *Server) lockAccountCreate(accountID string) func() {
+	return s.acquireKeyedLock(s.accountLocks, accountID)
+}
+
+// ---- HTTP Handlers (11 operations) ----
+
 // ListBots handles GET /api/v1/bots.
 func (s *Server) ListBots(w http.ResponseWriter, r *http.Request, params gen.ListBotsParams) {
 	ctx := r.Context()
-	accountID, ok := s.requireAccountAndAuthz(w, r, "bot", "read")
+	accountID, _, ok := s.requireAccountAndAuthz(w, r, "bot", "read")
 	if !ok {
 		return
 	}
@@ -409,7 +764,12 @@ func (s *Server) ListBots(w http.ResponseWriter, r *http.Request, params gen.Lis
 	if params.Cursor != nil && r.URL.Query().Get("cursor") == "" {
 		opts.Cursor = *params.Cursor
 	}
-	if filter := extractBotListFilter(r); len(filter) > 0 {
+	filter, ferr := extractBotListFilter(r, params)
+	if ferr != nil {
+		httpx.ErrorContext(w, ctx, http.StatusBadRequest, httpx.CodeInvalidRequest, ferr)
+		return
+	}
+	if len(filter) > 0 {
 		opts.Filter = filter
 	}
 
@@ -438,62 +798,78 @@ func (s *Server) ListBots(w http.ResponseWriter, r *http.Request, params gen.Lis
 // CreateBot handles POST /api/v1/bots.
 func (s *Server) CreateBot(w http.ResponseWriter, r *http.Request, _ gen.CreateBotParams) {
 	ctx := r.Context()
-	accountID, ok := s.requireAccountAndAuthz(w, r, "bot", "write")
+	accountID, principal, ok := s.requireAccountAndAuthz(w, r, "bot", "write")
 	if !ok {
 		return
 	}
 
-	raw, ok := s.decodeObjectBody(w, r)
+	raw, rawBody, ok := s.decodeObjectBody(w, r)
 	if !ok {
 		return
 	}
 
-	bot, sel, hasSel, verr := parseCreateBotPayload(raw, "", accountID, s.clock)
+	bot, sel, _, verr := parseCreateBotPayload(raw, "", accountID, s.clock)
 	if verr != nil {
 		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, verr)
 		return
 	}
 
-	if hasSel && sel != nil {
-		if !s.enforceModelSelectionPolicy(w, r, accountID, bot.ID, *sel) {
-			return
-		}
+	effectiveSel := modelselect.ModelSelection{Mode: modelselect.SelectionModeCloud}
+	if sel != nil {
+		effectiveSel = *sel
 		bot.Models = setDefaultSelectionInModels(bot.Models, sel)
 	}
-
-	if s.maybeForwardLive(w, r, accountID, bot) {
+	if !s.enforceModelSelectionPolicy(w, r, accountID, bot.ID, effectiveSel) {
 		return
 	}
 
-	if err := s.inTx(ctx, func(txCtx context.Context) error {
-		return s.createBotRecord(txCtx, bot)
-	}); err != nil {
-		s.writeStoreError(w, r, accountID, bot.ID, "create_bot", err)
-		return
-	}
+	s.withIdempotency(w, r, accountID, principal.Subject, rawBody, func(rw http.ResponseWriter) {
+		if s.maybeForwardLive(rw, r, accountID, principal, bot, rawBody) {
+			return
+		}
 
-	var cmdCSeq *int64
-	if cseq, ok := s.enqueueBotCommand(ctx, accountID, bot, CmdBotCreate, BotCreatePayload{
-		Bot:              bot,
-		DefaultSelection: sel,
-	}); ok {
-		cmdCSeq = &cseq
-	}
+		unlock := s.lockAccountCreate(accountID)
+		defer unlock()
 
-	s.publishConfigChanged(ctx, accountID, bot.ID, bot.Version, 0, "create")
-	s.logOutcome(ctx, accountID, bot.ID, "create_bot_ok")
-	s.writeJSON(w, http.StatusOK, s.toGenBot(bot, nil, cmdCSeq, nil))
+		var cmdCSeq *int64
+		if err := s.runWriteTx(ctx, func(txCtx context.Context, scope writeScope) error {
+			if err := s.checkBotLimit(txCtx, accountID, scope); err != nil {
+				return err
+			}
+			if err := s.createBotRecord(txCtx, scope.bots, bot); err != nil {
+				return err
+			}
+			cseq, queued, err := s.enqueueBotCommandTx(txCtx, scope, accountID, bot, CmdBotCreate, BotCreatePayload{
+				Bot:              bot,
+				DefaultSelection: sel,
+			})
+			if err != nil {
+				return err
+			}
+			if queued {
+				cmdCSeq = &cseq
+			}
+			return nil
+		}); err != nil {
+			s.writeMutationError(rw, r, accountID, bot.ID, "create_bot", err)
+			return
+		}
+
+		s.publishConfigChanged(ctx, accountID, bot.ID, bot.Version, 0, "create")
+		s.logOutcome(ctx, accountID, bot.ID, "create_bot_ok")
+		s.writeJSON(rw, http.StatusOK, s.toGenBot(bot, nil, cmdCSeq, nil))
+	})
 }
 
 // ImportBot handles POST /api/v1/bots/import.
 func (s *Server) ImportBot(w http.ResponseWriter, r *http.Request, _ gen.ImportBotParams) {
 	ctx := r.Context()
-	accountID, ok := s.requireAccountAndAuthz(w, r, "bot", "write")
+	accountID, principal, ok := s.requireAccountAndAuthz(w, r, "bot", "write")
 	if !ok {
 		return
 	}
 
-	raw, ok := s.decodeObjectBody(w, r)
+	raw, rawBody, ok := s.decodeObjectBody(w, r)
 	if !ok {
 		return
 	}
@@ -513,7 +889,7 @@ func (s *Server) ImportBot(w http.ResponseWriter, r *http.Request, _ gen.ImportB
 		pointerPrefix = "/bot"
 	}
 
-	bot, sel, hasSel, verr := parseCreateBotPayload(botObj, pointerPrefix, accountID, s.clock)
+	bot, sel, _, verr := parseCreateBotPayload(botObj, pointerPrefix, accountID, s.clock)
 	if verr != nil {
 		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, verr)
 		return
@@ -521,11 +897,13 @@ func (s *Server) ImportBot(w http.ResponseWriter, r *http.Request, _ gen.ImportB
 	// Strip any secret-bearing keys from imported model config.
 	bot.Models = scrubModelsJSON(bot.Models)
 
-	if hasSel && sel != nil {
-		if !s.enforceModelSelectionPolicy(w, r, accountID, bot.ID, *sel) {
-			return
-		}
+	effectiveSel := modelselect.ModelSelection{Mode: modelselect.SelectionModeCloud}
+	if sel != nil {
+		effectiveSel = *sel
 		bot.Models = setDefaultSelectionInModels(bot.Models, sel)
+	}
+	if !s.enforceModelSelectionPolicy(w, r, accountID, bot.ID, effectiveSel) {
+		return
 	}
 
 	var grants []botsstore.BotGrant
@@ -545,41 +923,62 @@ func (s *Server) ImportBot(w http.ResponseWriter, r *http.Request, _ gen.ImportB
 		grants = parsedGrants
 	}
 
-	if s.maybeForwardLive(w, r, accountID, bot) {
+	if len(grants) > 0 && s.grants == nil {
+		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("grants repository is not configured"))
 		return
 	}
 
-	if err := s.inTx(ctx, func(txCtx context.Context) error {
-		if err := s.createBotRecord(txCtx, bot); err != nil {
-			return err
+	s.withIdempotency(w, r, accountID, principal.Subject, rawBody, func(rw http.ResponseWriter) {
+		if s.maybeForwardLive(rw, r, accountID, principal, bot, rawBody) {
+			return
 		}
-		if len(grants) > 0 && s.grants != nil {
-			return s.replaceBotGrants(txCtx, bot.ID, grants)
+
+		unlock := s.lockAccountCreate(accountID)
+		defer unlock()
+
+		var cmdCSeq *int64
+		if err := s.runWriteTx(ctx, func(txCtx context.Context, scope writeScope) error {
+			if err := s.checkBotLimit(txCtx, accountID, scope); err != nil {
+				return err
+			}
+			if err := s.createBotRecord(txCtx, scope.bots, bot); err != nil {
+				return err
+			}
+			if len(grants) > 0 {
+				if scope.grants == nil {
+					return fmt.Errorf("%w: grants repository is not configured", errServiceUnavailable)
+				}
+				if err := replaceGrants(txCtx, scope.grants, bot.ID, grants, s.clock); err != nil {
+					return err
+				}
+			}
+			cseq, queued, err := s.enqueueBotCommandTx(txCtx, scope, accountID, bot, CmdBotImport, BotImportPayload{
+				Bot:              bot,
+				Grants:           grants,
+				DefaultSelection: sel,
+			})
+			if err != nil {
+				return err
+			}
+			if queued {
+				cmdCSeq = &cseq
+			}
+			return nil
+		}); err != nil {
+			s.writeMutationError(rw, r, accountID, bot.ID, "import_bot", err)
+			return
 		}
-		return nil
-	}); err != nil {
-		s.writeStoreError(w, r, accountID, bot.ID, "import_bot", err)
-		return
-	}
 
-	var cmdCSeq *int64
-	if cseq, ok := s.enqueueBotCommand(ctx, accountID, bot, CmdBotImport, BotImportPayload{
-		Bot:              bot,
-		Grants:           grants,
-		DefaultSelection: sel,
-	}); ok {
-		cmdCSeq = &cseq
-	}
-
-	s.publishConfigChanged(ctx, accountID, bot.ID, bot.Version, 0, "import")
-	s.logOutcome(ctx, accountID, bot.ID, "import_bot_ok")
-	s.writeJSON(w, http.StatusOK, s.toGenBot(bot, grants, cmdCSeq, nil))
+		s.publishConfigChanged(ctx, accountID, bot.ID, bot.Version, 0, "import")
+		s.logOutcome(ctx, accountID, bot.ID, "import_bot_ok")
+		s.writeJSON(rw, http.StatusOK, s.toGenBot(bot, grants, cmdCSeq, nil))
+	})
 }
 
 // GetBot handles GET /api/v1/bots/{botId}.
 func (s *Server) GetBot(w http.ResponseWriter, r *http.Request, botId string) {
 	ctx := r.Context()
-	accountID, ok := s.requireAccountAndAuthz(w, r, "bot", "read")
+	accountID, _, ok := s.requireAccountAndAuthz(w, r, "bot", "read")
 	if !ok {
 		return
 	}
@@ -596,211 +995,278 @@ func (s *Server) GetBot(w http.ResponseWriter, r *http.Request, botId string) {
 // UpdateBot handles PATCH /api/v1/bots/{botId}.
 func (s *Server) UpdateBot(w http.ResponseWriter, r *http.Request, botId string, _ gen.UpdateBotParams) {
 	ctx := r.Context()
-	accountID, ok := s.requireAccountAndAuthz(w, r, "bot", "write")
+	accountID, principal, ok := s.requireAccountAndAuthz(w, r, "bot", "write")
 	if !ok {
 		return
 	}
 
-	raw, ok := s.decodeObjectBody(w, r)
+	raw, rawBody, ok := s.decodeObjectBody(w, r)
 	if !ok {
 		return
 	}
 
-	existing, found := s.loadBotOrNotFound(w, r, accountID, botId, "bot", "write")
-	if !found {
-		return
-	}
-
-	baseVersion, hasBase, verr := parseOptionalBaseVersion(raw)
-	if verr != nil {
-		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, verr)
-		return
-	}
-	if hasBase && existing.Version != baseVersion {
-		s.writeVersionConflict(w, r, accountID, existing.ID, existing.Version, baseVersion)
-		return
-	}
-
-	updated, sel, selUpdated, verr := applyUpdateBotPatch(existing, raw)
-	if verr != nil {
-		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, verr)
-		return
-	}
-
-	if selUpdated && sel != nil {
-		if !s.enforceModelSelectionPolicy(w, r, accountID, existing.ID, *sel) {
+	// Evaluate CR-010 model policy BEFORE idempotency lookup whenever
+	// default_selection is provided (including explicit null -> cloud default).
+	if selRaw, hasSel := raw["default_selection"]; hasSel {
+		effectiveSel := modelselect.ModelSelection{Mode: modelselect.SelectionModeCloud}
+		if !isJSONNull(selRaw) {
+			parsedSel, serr := parseModelSelection(selRaw, "/default_selection")
+			if serr != nil {
+				httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, serr)
+				return
+			}
+			effectiveSel = parsedSel
+		}
+		policyBotID := s.resolveBotIDBestEffort(ctx, accountID, botId)
+		if !s.enforceModelSelectionPolicy(w, r, accountID, policyBotID, effectiveSel) {
 			return
 		}
 	}
 
-	if s.maybeForwardLive(w, r, accountID, updated) {
-		return
-	}
+	s.withIdempotency(w, r, accountID, principal.Subject, rawBody, func(rw http.ResponseWriter) {
+		initial, found := s.loadBotOrNotFound(rw, r, accountID, botId, "bot", "write")
+		if !found {
+			return
+		}
 
-	expectedBase := existing.Version
-	if hasBase {
-		expectedBase = baseVersion
-	}
-	updated.Version = expectedBase + 1
+		unlock := s.lockBot(accountID, initial.ID)
+		defer unlock()
 
-	if err := s.inTx(ctx, func(txCtx context.Context) error {
-		return s.updateBotRecord(txCtx, updated, expectedBase)
-	}); err != nil {
-		s.writeStoreError(w, r, accountID, existing.ID, "update_bot", err)
-		return
-	}
+		existing, found := s.loadBotOrNotFound(rw, r, accountID, initial.ID, "bot", "write")
+		if !found {
+			return
+		}
 
-	var cmdCSeq *int64
-	if cseq, ok := s.enqueueBotCommand(ctx, accountID, updated, CmdBotUpdate, BotUpdatePayload{
-		Bot:              updated,
-		BaseVersion:      expectedBase,
-		DefaultSelection: extractDefaultSelection(updated.Models),
-	}); ok {
-		cmdCSeq = &cseq
-	}
+		baseVersion, hasBase, verr := parseOptionalBaseVersion(raw)
+		if verr != nil {
+			httpx.ErrorContext(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, verr)
+			return
+		}
+		if hasBase && existing.Version != baseVersion {
+			s.writeVersionConflict(rw, r, accountID, existing.ID, existing.Version, baseVersion)
+			return
+		}
 
-	s.publishConfigChanged(ctx, accountID, updated.ID, updated.Version, expectedBase, "update")
-	s.logOutcome(ctx, accountID, updated.ID, "update_bot_ok")
-	s.writeJSON(w, http.StatusOK, s.toGenBot(updated, nil, cmdCSeq, nil))
+		updated, sel, selUpdated, verr := applyUpdateBotPatch(existing, raw)
+		if verr != nil {
+			httpx.ErrorContext(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, verr)
+			return
+		}
+
+		if selUpdated {
+			effectiveSel := modelselect.ModelSelection{Mode: modelselect.SelectionModeCloud}
+			if sel != nil {
+				effectiveSel = *sel
+			}
+			if !s.enforceModelSelectionPolicy(rw, r, accountID, existing.ID, effectiveSel) {
+				return
+			}
+		}
+
+		if s.maybeForwardLive(rw, r, accountID, principal, updated, rawBody) {
+			return
+		}
+
+		expectedBase := existing.Version
+		if hasBase {
+			expectedBase = baseVersion
+		}
+		updated.Version = expectedBase + 1
+
+		var cmdCSeq *int64
+		if err := s.runWriteTx(ctx, func(txCtx context.Context, scope writeScope) error {
+			if err := s.updateBotRecord(txCtx, scope.bots, updated, expectedBase); err != nil {
+				return err
+			}
+			cseq, queued, err := s.enqueueBotCommandTx(txCtx, scope, accountID, updated, CmdBotUpdate, BotUpdatePayload{
+				Bot:              updated,
+				BaseVersion:      expectedBase,
+				DefaultSelection: extractDefaultSelection(updated.Models),
+			})
+			if err != nil {
+				return err
+			}
+			if queued {
+				cmdCSeq = &cseq
+			}
+			return nil
+		}); err != nil {
+			s.writeMutationError(rw, r, accountID, existing.ID, "update_bot", err)
+			return
+		}
+
+		s.publishConfigChanged(ctx, accountID, updated.ID, updated.Version, expectedBase, "update")
+		s.logOutcome(ctx, accountID, updated.ID, "update_bot_ok")
+		s.writeJSON(rw, http.StatusOK, s.toGenBot(updated, nil, cmdCSeq, nil))
+	})
 }
 
 // DeleteBot handles DELETE /api/v1/bots/{botId}.
 func (s *Server) DeleteBot(w http.ResponseWriter, r *http.Request, botId string, _ gen.DeleteBotParams) {
 	ctx := r.Context()
-	accountID, ok := s.requireAccountAndAuthz(w, r, "bot", "admin")
+	accountID, principal, ok := s.requireAccountAndAuthz(w, r, "bot", "admin")
 	if !ok {
 		return
 	}
 
-	existing, found := s.loadBotOrNotFound(w, r, accountID, botId, "bot", "admin")
-	if !found {
-		return
-	}
+	s.withIdempotency(w, r, accountID, principal.Subject, nil, func(rw http.ResponseWriter) {
+		initial, found := s.loadBotOrNotFound(rw, r, accountID, botId, "bot", "admin")
+		if !found {
+			return
+		}
 
-	if s.maybeForwardLive(w, r, accountID, existing) {
-		return
-	}
+		unlock := s.lockBot(accountID, initial.ID)
+		defer unlock()
 
-	if err := s.inTx(ctx, func(txCtx context.Context) error {
-		return s.bots.Delete(txCtx, existing.ID)
-	}); err != nil {
-		s.writeStoreError(w, r, accountID, existing.ID, "delete_bot", err)
-		return
-	}
+		existing, found := s.loadBotOrNotFound(rw, r, accountID, initial.ID, "bot", "admin")
+		if !found {
+			return
+		}
 
-	s.enqueueBotCommand(ctx, accountID, existing, CmdBotDelete, BotDeletePayload{
-		BotID:       existing.ID,
-		BaseVersion: existing.Version,
+		if s.maybeForwardLive(rw, r, accountID, principal, existing, nil) {
+			return
+		}
+
+		if err := s.runWriteTx(ctx, func(txCtx context.Context, scope writeScope) error {
+			if err := scope.bots.Delete(txCtx, existing.ID); err != nil {
+				return err
+			}
+			_, _, err := s.enqueueBotCommandTx(txCtx, scope, accountID, existing, CmdBotDelete, BotDeletePayload{
+				BotID:       existing.ID,
+				BaseVersion: existing.Version,
+			})
+			return err
+		}); err != nil {
+			s.writeMutationError(rw, r, accountID, existing.ID, "delete_bot", err)
+			return
+		}
+
+		s.publishConfigChanged(ctx, accountID, existing.ID, existing.Version+1, existing.Version, "delete")
+		s.logOutcome(ctx, accountID, existing.ID, "delete_bot_ok")
+
+		buildinfo.WriteHealthHeader(rw)
+		rw.WriteHeader(http.StatusNoContent)
 	})
-	s.publishConfigChanged(ctx, accountID, existing.ID, existing.Version+1, existing.Version, "delete")
-	s.logOutcome(ctx, accountID, existing.ID, "delete_bot_ok")
-
-	buildinfo.WriteHealthHeader(w)
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // PutBotInstructions handles PUT /api/v1/bots/{botId}/instructions.
 func (s *Server) PutBotInstructions(w http.ResponseWriter, r *http.Request, botId string, _ gen.PutBotInstructionsParams) {
 	ctx := r.Context()
-	accountID, ok := s.requireAccountAndAuthz(w, r, "bot", "write")
+	accountID, principal, ok := s.requireAccountAndAuthz(w, r, "bot", "write")
 	if !ok {
 		return
 	}
 
-	raw, ok := s.decodeObjectBody(w, r)
+	raw, rawBody, ok := s.decodeObjectBody(w, r)
 	if !ok {
 		return
 	}
 
-	existing, found := s.loadBotOrNotFound(w, r, accountID, botId, "bot", "write")
-	if !found {
-		return
-	}
-
-	baseVersion, hasBase, verr := parseOptionalBaseVersion(raw)
-	if verr != nil {
-		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, verr)
-		return
-	}
-	if hasBase && existing.Version != baseVersion {
-		s.writeVersionConflict(w, r, accountID, existing.ID, existing.Version, baseVersion)
-		return
-	}
-
-	instrKey := "instructions"
-	instrRaw, exists := raw["instructions"]
-	if !exists {
-		if alt, ok := raw["content"]; ok {
-			instrRaw = alt
-			exists = true
-			instrKey = "content"
-		} else if alt, ok := raw["soul"]; ok {
-			instrRaw = alt
-			exists = true
-			instrKey = "soul"
+	s.withIdempotency(w, r, accountID, principal.Subject, rawBody, func(rw http.ResponseWriter) {
+		initial, found := s.loadBotOrNotFound(rw, r, accountID, botId, "bot", "write")
+		if !found {
+			return
 		}
-	}
-	if !exists || isJSONNull(instrRaw) {
-		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, &httpx.FieldError{
-			Field:   "/instructions",
-			Message: "instructions is required",
-		})
-		return
-	}
-	var instructions string
-	if err := json.Unmarshal(instrRaw, &instructions); err != nil {
-		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, &httpx.FieldError{
-			Field:   "/" + instrKey,
-			Message: "instructions must be a string",
-		})
-		return
-	}
-	if len(instructions) > maxInstructionsBytes {
-		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, &httpx.FieldError{
-			Field:   "/" + instrKey,
-			Message: fmt.Sprintf("instructions exceeds %d bytes", maxInstructionsBytes),
-		})
-		return
-	}
 
-	if s.maybeForwardLive(w, r, accountID, existing) {
-		return
-	}
+		unlock := s.lockBot(accountID, initial.ID)
+		defer unlock()
 
-	expectedBase := existing.Version
-	if hasBase {
-		expectedBase = baseVersion
-	}
-	updated := existing
-	updated.Instructions = instructions
-	updated.Version = expectedBase + 1
+		existing, found := s.loadBotOrNotFound(rw, r, accountID, initial.ID, "bot", "write")
+		if !found {
+			return
+		}
 
-	if err := s.inTx(ctx, func(txCtx context.Context) error {
-		return s.updateBotRecord(txCtx, updated, expectedBase)
-	}); err != nil {
-		s.writeStoreError(w, r, accountID, existing.ID, "put_bot_instructions", err)
-		return
-	}
+		baseVersion, hasBase, verr := parseOptionalBaseVersion(raw)
+		if verr != nil {
+			httpx.ErrorContext(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, verr)
+			return
+		}
+		if hasBase && existing.Version != baseVersion {
+			s.writeVersionConflict(rw, r, accountID, existing.ID, existing.Version, baseVersion)
+			return
+		}
 
-	var cmdCSeq *int64
-	if cseq, ok := s.enqueueBotCommand(ctx, accountID, updated, CmdBotInstructionsPut, BotInstructionsPayload{
-		BotID:        updated.ID,
-		Instructions: instructions,
-		BaseVersion:  expectedBase,
-		Version:      updated.Version,
-	}); ok {
-		cmdCSeq = &cseq
-	}
+		instrKey := "instructions"
+		instrRaw, exists := raw["instructions"]
+		if !exists {
+			if alt, ok := raw["content"]; ok {
+				instrRaw = alt
+				exists = true
+				instrKey = "content"
+			} else if alt, ok := raw["soul"]; ok {
+				instrRaw = alt
+				exists = true
+				instrKey = "soul"
+			}
+		}
+		if !exists || isJSONNull(instrRaw) {
+			httpx.ErrorContext(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, &httpx.FieldError{
+				Field:   "/instructions",
+				Message: "instructions is required",
+			})
+			return
+		}
+		var instructions string
+		if err := json.Unmarshal(instrRaw, &instructions); err != nil {
+			httpx.ErrorContext(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, &httpx.FieldError{
+				Field:   "/" + instrKey,
+				Message: "instructions must be a string",
+			})
+			return
+		}
+		if len(instructions) > maxInstructionsBytes {
+			httpx.ErrorContext(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, &httpx.FieldError{
+				Field:   "/" + instrKey,
+				Message: fmt.Sprintf("instructions exceeds %d bytes", maxInstructionsBytes),
+			})
+			return
+		}
 
-	s.publishConfigChanged(ctx, accountID, updated.ID, updated.Version, expectedBase, "instructions.put")
-	s.logOutcome(ctx, accountID, updated.ID, "put_bot_instructions_ok")
-	s.writeJSON(w, http.StatusOK, s.toGenBot(updated, nil, cmdCSeq, nil))
+		if s.maybeForwardLive(rw, r, accountID, principal, existing, rawBody) {
+			return
+		}
+
+		expectedBase := existing.Version
+		if hasBase {
+			expectedBase = baseVersion
+		}
+		updated := existing
+		updated.Instructions = instructions
+		updated.Version = expectedBase + 1
+
+		var cmdCSeq *int64
+		if err := s.runWriteTx(ctx, func(txCtx context.Context, scope writeScope) error {
+			if err := s.updateBotRecord(txCtx, scope.bots, updated, expectedBase); err != nil {
+				return err
+			}
+			cseq, queued, err := s.enqueueBotCommandTx(txCtx, scope, accountID, updated, CmdBotInstructionsPut, BotInstructionsPayload{
+				BotID:        updated.ID,
+				Instructions: instructions,
+				BaseVersion:  expectedBase,
+				Version:      updated.Version,
+			})
+			if err != nil {
+				return err
+			}
+			if queued {
+				cmdCSeq = &cseq
+			}
+			return nil
+		}); err != nil {
+			s.writeMutationError(rw, r, accountID, existing.ID, "put_bot_instructions", err)
+			return
+		}
+
+		s.publishConfigChanged(ctx, accountID, updated.ID, updated.Version, expectedBase, "instructions.put")
+		s.logOutcome(ctx, accountID, updated.ID, "put_bot_instructions_ok")
+		s.writeJSON(rw, http.StatusOK, s.toGenBot(updated, nil, cmdCSeq, nil))
+	})
 }
 
 // GetBotGrants handles GET /api/v1/bots/{botId}/grants.
 func (s *Server) GetBotGrants(w http.ResponseWriter, r *http.Request, botId string) {
 	ctx := r.Context()
-	accountID, ok := s.requireAccountAndAuthz(w, r, "bot", "read")
+	accountID, _, ok := s.requireAccountAndAuthz(w, r, "bot", "read")
 	if !ok {
 		return
 	}
@@ -823,201 +1289,236 @@ func (s *Server) GetBotGrants(w http.ResponseWriter, r *http.Request, botId stri
 // PutBotGrants handles PUT /api/v1/bots/{botId}/grants.
 func (s *Server) PutBotGrants(w http.ResponseWriter, r *http.Request, botId string, _ gen.PutBotGrantsParams) {
 	ctx := r.Context()
-	accountID, ok := s.requireAccountAndAuthz(w, r, "bot", "write")
+	accountID, principal, ok := s.requireAccountAndAuthz(w, r, "bot", "write")
 	if !ok {
 		return
 	}
 
-	raw, ok := s.decodeObjectBody(w, r)
+	raw, rawBody, ok := s.decodeObjectBody(w, r)
 	if !ok {
-		return
-	}
-
-	existing, found := s.loadBotOrNotFound(w, r, accountID, botId, "bot", "write")
-	if !found {
-		return
-	}
-
-	baseVersion, hasBase, verr := parseOptionalBaseVersion(raw)
-	if verr != nil {
-		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, verr)
-		return
-	}
-	if hasBase && existing.Version != baseVersion {
-		s.writeVersionConflict(w, r, accountID, existing.ID, existing.Version, baseVersion)
-		return
-	}
-
-	grants, verr := parsePutBotGrantsBody(raw, accountID, existing.ID, s.clock)
-	if verr != nil {
-		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, verr)
 		return
 	}
 
 	if s.grants == nil {
-		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("grants repository is not configured"))
+		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("grants repository is not configured"))
 		return
 	}
 
-	if s.maybeForwardLive(w, r, accountID, existing) {
-		return
-	}
-
-	expectedBase := existing.Version
-	if hasBase {
-		expectedBase = baseVersion
-	}
-	updated := existing
-	updated.Version = expectedBase + 1
-
-	if err := s.inTx(ctx, func(txCtx context.Context) error {
-		if err := s.updateBotRecord(txCtx, updated, expectedBase); err != nil {
-			return err
+	s.withIdempotency(w, r, accountID, principal.Subject, rawBody, func(rw http.ResponseWriter) {
+		initial, found := s.loadBotOrNotFound(rw, r, accountID, botId, "bot", "write")
+		if !found {
+			return
 		}
-		return s.replaceBotGrants(txCtx, existing.ID, grants)
-	}); err != nil {
-		s.writeStoreError(w, r, accountID, existing.ID, "put_bot_grants", err)
-		return
-	}
 
-	var cmdCSeq *int64
-	if cseq, ok := s.enqueueBotCommand(ctx, accountID, updated, CmdBotGrantsPut, BotGrantsPayload{
-		BotID:       updated.ID,
-		Grants:      grants,
-		BaseVersion: expectedBase,
-		Version:     updated.Version,
-	}); ok {
-		cmdCSeq = &cseq
-	}
+		unlock := s.lockBot(accountID, initial.ID)
+		defer unlock()
 
-	s.publishConfigChanged(ctx, accountID, updated.ID, updated.Version, expectedBase, "grants.put")
-	s.logOutcome(ctx, accountID, updated.ID, "put_bot_grants_ok")
-	s.writeJSON(w, http.StatusOK, s.toGenBot(updated, grants, cmdCSeq, nil))
+		existing, found := s.loadBotOrNotFound(rw, r, accountID, initial.ID, "bot", "write")
+		if !found {
+			return
+		}
+
+		baseVersion, hasBase, verr := parseOptionalBaseVersion(raw)
+		if verr != nil {
+			httpx.ErrorContext(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, verr)
+			return
+		}
+		if hasBase && existing.Version != baseVersion {
+			s.writeVersionConflict(rw, r, accountID, existing.ID, existing.Version, baseVersion)
+			return
+		}
+
+		grants, verr := parsePutBotGrantsBody(raw, accountID, existing.ID, s.clock)
+		if verr != nil {
+			httpx.ErrorContext(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, verr)
+			return
+		}
+
+		if s.maybeForwardLive(rw, r, accountID, principal, existing, rawBody) {
+			return
+		}
+
+		expectedBase := existing.Version
+		if hasBase {
+			expectedBase = baseVersion
+		}
+		updated := existing
+		updated.Version = expectedBase + 1
+
+		var cmdCSeq *int64
+		if err := s.runWriteTx(ctx, func(txCtx context.Context, scope writeScope) error {
+			if err := s.updateBotRecord(txCtx, scope.bots, updated, expectedBase); err != nil {
+				return err
+			}
+			if scope.grants == nil {
+				return fmt.Errorf("%w: grants repository is not configured", errServiceUnavailable)
+			}
+			if err := replaceGrants(txCtx, scope.grants, existing.ID, grants, s.clock); err != nil {
+				return err
+			}
+			cseq, queued, err := s.enqueueBotCommandTx(txCtx, scope, accountID, updated, CmdBotGrantsPut, BotGrantsPayload{
+				BotID:       updated.ID,
+				Grants:      grants,
+				BaseVersion: expectedBase,
+				Version:     updated.Version,
+			})
+			if err != nil {
+				return err
+			}
+			if queued {
+				cmdCSeq = &cseq
+			}
+			return nil
+		}); err != nil {
+			s.writeMutationError(rw, r, accountID, existing.ID, "put_bot_grants", err)
+			return
+		}
+
+		s.publishConfigChanged(ctx, accountID, updated.ID, updated.Version, expectedBase, "grants.put")
+		s.logOutcome(ctx, accountID, updated.ID, "put_bot_grants_ok")
+		s.writeJSON(rw, http.StatusOK, s.toGenBot(updated, grants, cmdCSeq, nil))
+	})
 }
 
 // SetBotPlacement handles PUT /api/v1/bots/{botId}/placement.
 func (s *Server) SetBotPlacement(w http.ResponseWriter, r *http.Request, botId string, _ gen.SetBotPlacementParams) {
 	ctx := r.Context()
-	accountID, ok := s.requireAccountAndAuthz(w, r, "bot", "write")
+	accountID, principal, ok := s.requireAccountAndAuthz(w, r, "bot", "write")
 	if !ok {
 		return
 	}
 
-	raw, ok := s.decodeObjectBody(w, r)
+	raw, rawBody, ok := s.decodeObjectBody(w, r)
 	if !ok {
 		return
 	}
 
-	existing, found := s.loadBotOrNotFound(w, r, accountID, botId, "bot", "write")
-	if !found {
-		return
-	}
+	s.withIdempotency(w, r, accountID, principal.Subject, rawBody, func(rw http.ResponseWriter) {
+		initial, found := s.loadBotOrNotFound(rw, r, accountID, botId, "bot", "write")
+		if !found {
+			return
+		}
 
-	baseVersion, hasBase, verr := parseOptionalBaseVersion(raw)
-	if verr != nil {
-		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, verr)
-		return
-	}
-	if hasBase && existing.Version != baseVersion {
-		s.writeVersionConflict(w, r, accountID, existing.ID, existing.Version, baseVersion)
-		return
-	}
+		unlock := s.lockBot(accountID, initial.ID)
+		defer unlock()
 
-	placementRaw, exists := raw["placement"]
-	if !exists || isJSONNull(placementRaw) {
-		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, &httpx.FieldError{
-			Field:   "/placement",
-			Message: "placement is required",
-		})
-		return
-	}
-	var placement string
-	if err := json.Unmarshal(placementRaw, &placement); err != nil {
-		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, &httpx.FieldError{
-			Field:   "/placement",
-			Message: "placement must be a string",
-		})
-		return
-	}
-	placement = strings.TrimSpace(placement)
-	if !validPlacements[placement] {
-		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, &httpx.FieldError{
-			Field:   "/placement",
-			Message: "placement must be one of host, companion, host_with_failover, local, cloud, hybrid",
-		})
-		return
-	}
+		existing, found := s.loadBotOrNotFound(rw, r, accountID, initial.ID, "bot", "write")
+		if !found {
+			return
+		}
 
-	updated := existing
-	updated.Placement = placement
+		baseVersion, hasBase, verr := parseOptionalBaseVersion(raw)
+		if verr != nil {
+			httpx.ErrorContext(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, verr)
+			return
+		}
+		if hasBase && existing.Version != baseVersion {
+			s.writeVersionConflict(rw, r, accountID, existing.ID, existing.Version, baseVersion)
+			return
+		}
 
-	for _, key := range []string{"computer_id", "device_id"} {
-		if cidRaw, ok := raw[key]; ok {
-			if isJSONNull(cidRaw) {
-				updated.ComputerID = nil
-			} else {
-				var cid string
-				if err := json.Unmarshal(cidRaw, &cid); err != nil {
-					httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, &httpx.FieldError{
-						Field:   "/" + key,
-						Message: key + " must be a string or null",
-					})
-					return
-				}
-				cid = strings.TrimSpace(cid)
-				if len(cid) > maxComputerIDLength {
-					httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, &httpx.FieldError{
-						Field:   "/" + key,
-						Message: fmt.Sprintf("%s exceeds %d characters", key, maxComputerIDLength),
-					})
-					return
-				}
-				if cid == "" {
+		placementRaw, exists := raw["placement"]
+		if !exists || isJSONNull(placementRaw) {
+			httpx.ErrorContext(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, &httpx.FieldError{
+				Field:   "/placement",
+				Message: "placement is required",
+			})
+			return
+		}
+		var placement string
+		if err := json.Unmarshal(placementRaw, &placement); err != nil {
+			httpx.ErrorContext(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, &httpx.FieldError{
+				Field:   "/placement",
+				Message: "placement must be a string",
+			})
+			return
+		}
+		placement = strings.TrimSpace(placement)
+		if !validPlacements[placement] {
+			httpx.ErrorContext(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, &httpx.FieldError{
+				Field:   "/placement",
+				Message: "placement must be one of host, companion, host_with_failover, local, cloud, hybrid",
+			})
+			return
+		}
+
+		updated := existing
+		updated.Placement = placement
+
+		for _, key := range []string{"computer_id", "device_id"} {
+			if cidRaw, ok := raw[key]; ok {
+				if isJSONNull(cidRaw) {
 					updated.ComputerID = nil
 				} else {
-					updated.ComputerID = &cid
+					var cid string
+					if err := json.Unmarshal(cidRaw, &cid); err != nil {
+						httpx.ErrorContext(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, &httpx.FieldError{
+							Field:   "/" + key,
+							Message: key + " must be a string or null",
+						})
+						return
+					}
+					cid = strings.TrimSpace(cid)
+					if len(cid) > maxComputerIDLength {
+						httpx.ErrorContext(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, &httpx.FieldError{
+							Field:   "/" + key,
+							Message: fmt.Sprintf("%s exceeds %d characters", key, maxComputerIDLength),
+						})
+						return
+					}
+					if cid == "" {
+						updated.ComputerID = nil
+					} else {
+						updated.ComputerID = &cid
+					}
 				}
 			}
 		}
-	}
 
-	if s.maybeForwardLive(w, r, accountID, updated) {
-		return
-	}
+		if s.maybeForwardLive(rw, r, accountID, principal, updated, rawBody) {
+			return
+		}
 
-	expectedBase := existing.Version
-	if hasBase {
-		expectedBase = baseVersion
-	}
-	updated.Version = expectedBase + 1
+		expectedBase := existing.Version
+		if hasBase {
+			expectedBase = baseVersion
+		}
+		updated.Version = expectedBase + 1
 
-	if err := s.inTx(ctx, func(txCtx context.Context) error {
-		return s.updateBotRecord(txCtx, updated, expectedBase)
-	}); err != nil {
-		s.writeStoreError(w, r, accountID, existing.ID, "set_bot_placement", err)
-		return
-	}
+		var cmdCSeq *int64
+		if err := s.runWriteTx(ctx, func(txCtx context.Context, scope writeScope) error {
+			if err := s.updateBotRecord(txCtx, scope.bots, updated, expectedBase); err != nil {
+				return err
+			}
+			cseq, queued, err := s.enqueueBotCommandTx(txCtx, scope, accountID, updated, CmdBotPlacementSet, BotPlacementPayload{
+				BotID:       updated.ID,
+				Placement:   updated.Placement,
+				ComputerID:  updated.ComputerID,
+				BaseVersion: expectedBase,
+				Version:     updated.Version,
+			})
+			if err != nil {
+				return err
+			}
+			if queued {
+				cmdCSeq = &cseq
+			}
+			return nil
+		}); err != nil {
+			s.writeMutationError(rw, r, accountID, existing.ID, "set_bot_placement", err)
+			return
+		}
 
-	var cmdCSeq *int64
-	if cseq, ok := s.enqueueBotCommand(ctx, accountID, updated, CmdBotPlacementSet, BotPlacementPayload{
-		BotID:       updated.ID,
-		Placement:   updated.Placement,
-		ComputerID:  updated.ComputerID,
-		BaseVersion: expectedBase,
-		Version:     updated.Version,
-	}); ok {
-		cmdCSeq = &cseq
-	}
-
-	s.publishConfigChanged(ctx, accountID, updated.ID, updated.Version, expectedBase, "placement.set")
-	s.logOutcome(ctx, accountID, updated.ID, "set_bot_placement_ok")
-	s.writeJSON(w, http.StatusOK, s.toGenBot(updated, nil, cmdCSeq, nil))
+		s.publishConfigChanged(ctx, accountID, updated.ID, updated.Version, expectedBase, "placement.set")
+		s.logOutcome(ctx, accountID, updated.ID, "set_bot_placement_ok")
+		s.writeJSON(rw, http.StatusOK, s.toGenBot(updated, nil, cmdCSeq, nil))
+	})
 }
 
 // ExportBot handles POST /api/v1/bots/{botId}/export.
 func (s *Server) ExportBot(w http.ResponseWriter, r *http.Request, botId string, _ gen.ExportBotParams) {
 	ctx := r.Context()
-	accountID, ok := s.requireAccountAndAuthz(w, r, "bot", "read")
+	accountID, _, ok := s.requireAccountAndAuthz(w, r, "bot", "read")
 	if !ok {
 		return
 	}
@@ -1052,36 +1553,85 @@ func (s *Server) ExportBot(w http.ResponseWriter, r *http.Request, botId string,
 
 // ---- Authorization & tenant lookup helpers ----
 
-func (s *Server) requireAccountAndAuthz(w http.ResponseWriter, r *http.Request, obj, act string) (string, bool) {
+func (s *Server) requireAccountAndAuthz(w http.ResponseWriter, r *http.Request, obj, act string) (string, enforcer.Principal, bool) {
 	ctx := r.Context()
 	accountID, err := ports.RequireAccount(ctx)
 	if err != nil {
 		httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("authentication required"))
-		return "", false
+		return "", enforcer.Principal{}, false
 	}
 
-	if s.enforceInHandler && s.enforcer != nil {
-		principal, hasPrincipal := enforcer.PrincipalFromContext(ctx)
-		if !hasPrincipal || principal.Subject == "" {
-			httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("authentication required"))
-			return "", false
-		}
-		dom := principal.Domain()
-		if dom == "" {
-			dom = accountID
-		}
-		allowed, err := s.enforcer.Enforce(ctx, principal.Subject, dom, obj, act)
-		if err != nil {
-			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, err)
-			return "", false
-		}
-		if !allowed {
-			httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("permission denied"))
-			return "", false
-		}
+	if s.disableAuthz {
+		principal, _ := enforcer.PrincipalFromContext(ctx)
+		return accountID, principal, true
 	}
 
-	return accountID, true
+	concreteEnf, anyEnf := s.resolveEnforcer()
+	if anyEnf == nil {
+		s.logOutcome(ctx, accountID, "", "authz_enforcer_unavailable")
+		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("authorization service unavailable"))
+		return "", enforcer.Principal{}, false
+	}
+
+	principal, hasPrincipal := enforcer.PrincipalFromContext(ctx)
+	if !hasPrincipal || strings.TrimSpace(principal.Subject) == "" || strings.TrimSpace(principal.AccountID) == "" {
+		httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("authentication required"))
+		return "", enforcer.Principal{}, false
+	}
+
+	// Check cross-tenant mismatch FIRST and return canonical 404 + audit refusal.
+	if principal.AccountID != accountID {
+		enforcer.RejectCrossTenant(w, r, principal, obj, act, s.resolveAuditor(), concreteEnf, s.logger)
+		return "", enforcer.Principal{}, false
+	}
+
+	dom := enforcer.DomainForAccount(accountID)
+	allowed, err := anyEnf.Enforce(ctx, principal.Subject, dom, obj, act)
+	if err != nil {
+		s.logOutcome(ctx, accountID, "", "authz_enforce_error")
+		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("authorization check failed"))
+		return "", enforcer.Principal{}, false
+	}
+	if !allowed {
+		s.recordAuthzRefusal(ctx, principal, accountID, obj, act, "casbin_deny", http.StatusForbidden)
+		s.logOutcome(ctx, accountID, "", "authz_forbidden")
+		httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("permission denied"))
+		return "", enforcer.Principal{}, false
+	}
+
+	return accountID, principal, true
+}
+
+func (s *Server) recordAuthzRefusal(ctx context.Context, principal enforcer.Principal, accountID, obj, act, reason string, status int) {
+	aud := s.resolveAuditor()
+	if aud == nil {
+		return
+	}
+	_ = aud.RecordAuthzRefusal(ctx, enforcer.RefusalAuditEvent{
+		At:        s.clock.Now().UTC(),
+		AccountID: accountID,
+		Actor:     principal.Subject,
+		Obj:       obj,
+		Act:       act,
+		Target:    obj,
+		Outcome:   "deny",
+		Reason:    reason,
+		Status:    status,
+	})
+}
+
+func (s *Server) resolveBotIDBestEffort(ctx context.Context, accountID, botIDOrName string) string {
+	id := strings.TrimSpace(botIDOrName)
+	if id == "" {
+		return ""
+	}
+	if bot, err := s.bots.Get(ctx, id); err == nil && bot.DeletedAt == nil && (bot.AccountID == "" || bot.AccountID == accountID) {
+		return bot.ID
+	}
+	if resolved, ok, err := s.findUniqueBotByName(ctx, accountID, id); err == nil && ok {
+		return resolved.ID
+	}
+	return id
 }
 
 func (s *Server) loadBotOrNotFound(w http.ResponseWriter, r *http.Request, accountID, botID, obj, act string) (botsstore.Bot, bool) {
@@ -1125,23 +1675,38 @@ func (s *Server) loadBotOrNotFound(w http.ResponseWriter, r *http.Request, accou
 }
 
 func (s *Server) findUniqueBotByName(ctx context.Context, accountID, name string) (botsstore.Bot, bool, error) {
-	page, err := s.bots.List(ctx, ports.ListOpts{Limit: ports.MaxPageLimit})
-	if err != nil {
-		return botsstore.Bot{}, false, err
-	}
-	var match botsstore.Bot
-	matches := 0
-	for _, b := range page.Items {
-		if b.AccountID != "" && b.AccountID != accountID {
-			continue
+	var (
+		match   botsstore.Bot
+		matches int
+		cursor  string
+	)
+	for pageNum := 0; pageNum < maxPaginationPages; pageNum++ {
+		page, err := s.bots.List(ctx, ports.ListOpts{
+			Limit:  ports.MaxPageLimit,
+			Cursor: cursor,
+		})
+		if err != nil {
+			return botsstore.Bot{}, false, err
 		}
-		if b.DeletedAt != nil {
-			continue
+		for _, b := range page.Items {
+			if b.AccountID != "" && b.AccountID != accountID {
+				continue
+			}
+			if b.DeletedAt != nil {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(b.Name), name) {
+				match = b
+				matches++
+				if matches > 1 {
+					return botsstore.Bot{}, false, nil
+				}
+			}
 		}
-		if strings.EqualFold(strings.TrimSpace(b.Name), name) {
-			match = b
-			matches++
+		if page.NextCursor == "" || page.NextCursor == cursor {
+			break
 		}
+		cursor = page.NextCursor
 	}
 	if matches == 1 {
 		return match, true, nil
@@ -1150,11 +1715,430 @@ func (s *Server) findUniqueBotByName(ctx context.Context, accountID, name string
 }
 
 func (s *Server) writeBotNotFound(w http.ResponseWriter, r *http.Request, obj, act string) {
-	if principal, ok := enforcer.PrincipalFromContext(r.Context()); ok && s.enforcer != nil {
-		enforcer.RejectCrossTenant(w, r, principal, obj, act, s.auditor, s.enforcer, s.logger)
+	concreteEnf, _ := s.resolveEnforcer()
+	if principal, ok := enforcer.PrincipalFromContext(r.Context()); ok && (concreteEnf != nil || s.resolveAuditor() != nil) {
+		enforcer.RejectCrossTenant(w, r, principal, obj, act, s.resolveAuditor(), concreteEnf, s.logger)
 		return
 	}
 	httpx.ErrorContext(w, r.Context(), http.StatusNotFound, httpx.CodeNotFound, errors.New("resource not found"))
+}
+
+// ---- Per-principal, post-authz Idempotency-Key handling ----
+
+func (s *Server) withIdempotency(
+	w http.ResponseWriter,
+	r *http.Request,
+	accountID string,
+	principalID string,
+	rawBody []byte,
+	fn func(http.ResponseWriter),
+) {
+	repo := s.resolveIdempotency()
+	if repo == nil {
+		fn(w)
+		return
+	}
+	idemKey := strings.TrimSpace(r.Header.Get(httpx.HeaderIdempotencyKey))
+	if idemKey == "" {
+		fn(w)
+		return
+	}
+	if len(idemKey) > httpx.MaxIdempotencyKeyLength {
+		httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest,
+			fmt.Errorf("Idempotency-Key exceeds %d bytes", httpx.MaxIdempotencyKeyLength))
+		return
+	}
+
+	scopedPrincipal := strings.TrimSpace(principalID)
+	if scopedPrincipal == "" {
+		scopedPrincipal = "anonymous"
+	}
+	recordID := computeScopedIdempotencyID(accountID, scopedPrincipal, r.Method, r.URL.Path, idemKey)
+	reqHash := computeRequestHash(r.Method, r.URL.Path, r.URL.RawQuery, rawBody)
+
+	ctx := r.Context()
+	now := s.clock.Now().UTC()
+
+	// Check existing persisted record first.
+	if existing, err := repo.Get(ctx, recordID); err == nil {
+		if existing.ExpiresAt.IsZero() || now.Before(existing.ExpiresAt) {
+			s.replayOrConflictIdempotency(w, r, existing, reqHash)
+			return
+		}
+		_ = repo.Delete(ctx, recordID)
+	} else if !errors.Is(err, ports.ErrNotFound) {
+		httpx.FromError(w, r, err)
+		return
+	}
+
+	// Singleflight deduplication per (accountID, principalID, method, path, key).
+	s.idemMu.Lock()
+	if call, busy := s.idemInflight[recordID]; busy {
+		s.idemMu.Unlock()
+		select {
+		case <-call.done:
+			if call.record != nil {
+				s.replayOrConflictIdempotency(w, r, *call.record, reqHash)
+				return
+			}
+			if existing, err := repo.Get(ctx, recordID); err == nil && (existing.ExpiresAt.IsZero() || s.clock.Now().UTC().Before(existing.ExpiresAt)) {
+				s.replayOrConflictIdempotency(w, r, existing, reqHash)
+				return
+			}
+			// Original leader returned an uncacheable response (e.g. 5xx/403); execute fresh.
+			fn(w)
+			return
+		case <-ctx.Done():
+			httpx.ErrorContext(w, ctx, http.StatusRequestTimeout, httpx.CodeInvalidRequest, ctx.Err())
+			return
+		}
+	}
+	call := &botIdemInflight{done: make(chan struct{})}
+	s.idemInflight[recordID] = call
+	s.idemMu.Unlock()
+
+	defer func() {
+		s.idemMu.Lock()
+		delete(s.idemInflight, recordID)
+		s.idemMu.Unlock()
+		close(call.done)
+	}()
+
+	// Re-check store under singleflight leadership in case a peer just finished.
+	if existing, err := repo.Get(ctx, recordID); err == nil {
+		if existing.ExpiresAt.IsZero() || s.clock.Now().UTC().Before(existing.ExpiresAt) {
+			cp := httpx.CloneIdempotencyRecord(existing)
+			call.record = &cp
+			s.replayOrConflictIdempotency(w, r, existing, reqHash)
+			return
+		}
+		_ = repo.Delete(ctx, recordID)
+	} else if !errors.Is(err, ports.ErrNotFound) {
+		httpx.FromError(w, r, err)
+		return
+	}
+
+	rec := &responseRecorder{
+		header: make(http.Header),
+		status: http.StatusOK,
+	}
+	fn(rec)
+
+	// Persist ONLY cacheable non-authz, non-5xx responses (never cache 401/403/5xx).
+	if rec.status >= 200 && rec.status < 500 &&
+		rec.status != http.StatusUnauthorized &&
+		rec.status != http.StatusForbidden {
+		createdAt := s.clock.Now().UTC()
+		stored := httpx.IdempotencyRecord{
+			ID:          recordID,
+			AccountID:   accountID,
+			Key:         idemKey,
+			Method:      r.Method,
+			Path:        r.URL.Path,
+			RequestHash: reqHash,
+			StatusCode:  rec.status,
+			Headers:     cloneCachedHeaders(rec.header),
+			Body:        slices.Clone(rec.body.Bytes()),
+			CreatedAt:   createdAt,
+			ExpiresAt:   createdAt.Add(httpx.DefaultIdempotencyTTL),
+		}
+		persistCtx, cancel := context.WithTimeout(ports.WithAccount(context.Background(), accountID), httpx.DefaultIdempotencyPersistTimeout)
+		if perr := repo.Put(persistCtx, stored); perr == nil {
+			cp := httpx.CloneIdempotencyRecord(stored)
+			call.record = &cp
+		}
+		cancel()
+	}
+
+	copyHeaders(w.Header(), rec.header)
+	w.WriteHeader(rec.status)
+	if rec.body.Len() > 0 {
+		_, _ = w.Write(rec.body.Bytes())
+	}
+}
+
+func (s *Server) replayOrConflictIdempotency(w http.ResponseWriter, r *http.Request, rec httpx.IdempotencyRecord, reqHash string) {
+	if rec.RequestHash != reqHash {
+		httpx.ErrorContext(w, r.Context(), http.StatusConflict, httpx.CodeIdempotencyKeyReuse,
+			errors.New("Idempotency-Key was already used with a different request payload"))
+		return
+	}
+	for k, vals := range rec.Headers {
+		for _, v := range vals {
+			w.Header().Add(k, v)
+		}
+	}
+	buildinfo.WriteHealthHeader(w)
+	w.WriteHeader(rec.StatusCode)
+	if len(rec.Body) > 0 {
+		_, _ = w.Write(rec.Body)
+	}
+}
+
+func computeScopedIdempotencyID(accountID, principalID, method, path, key string) string {
+	h := sha256.New()
+	h.Write([]byte(accountID))
+	h.Write([]byte{0})
+	h.Write([]byte(principalID))
+	h.Write([]byte{0})
+	h.Write([]byte(strings.ToUpper(method)))
+	h.Write([]byte{0})
+	h.Write([]byte(path))
+	h.Write([]byte{0})
+	h.Write([]byte(key))
+	return "idem:" + hex.EncodeToString(h.Sum(nil))
+}
+
+func computeRequestHash(method, path, rawQuery string, body []byte) string {
+	h := sha256.New()
+	h.Write([]byte(strings.ToUpper(method)))
+	h.Write([]byte{0})
+	h.Write([]byte(path))
+	h.Write([]byte{0})
+	h.Write([]byte(rawQuery))
+	h.Write([]byte{0})
+	h.Write(body)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+type responseRecorder struct {
+	header      http.Header
+	status      int
+	wroteHeader bool
+	body        bytes.Buffer
+}
+
+func (r *responseRecorder) Header() http.Header { return r.header }
+
+func (r *responseRecorder) WriteHeader(code int) {
+	if r.wroteHeader {
+		return
+	}
+	r.status = code
+	r.wroteHeader = true
+}
+
+func (r *responseRecorder) Write(p []byte) (int, error) {
+	if !r.wroteHeader {
+		r.WriteHeader(http.StatusOK)
+	}
+	return r.body.Write(p)
+}
+
+func cloneCachedHeaders(src http.Header) map[string][]string {
+	dst := make(map[string][]string, len(src))
+	for k, vals := range src {
+		if strings.EqualFold(k, "Set-Cookie") || strings.EqualFold(k, "Date") {
+			continue
+		}
+		dst[k] = slices.Clone(vals)
+	}
+	return dst
+}
+
+func copyHeaders(dst, src http.Header) {
+	for k, vals := range src {
+		dst.Del(k)
+		for _, v := range vals {
+			dst.Add(k, v)
+		}
+	}
+}
+
+// ---- MaxBots entitlement checking ----
+
+type storeEntitlementChecker struct {
+	db      *gorm.DB
+	dialect computers.Dialect
+	logger  *slog.Logger
+}
+
+func sqlTableExists(db *gorm.DB, dialect computers.Dialect, table string) (bool, error) {
+	if dialect == computers.DialectSQLite {
+		var count int64
+		if err := db.Raw(`SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&count).Error; err != nil {
+			return false, err
+		}
+		return count > 0, nil
+	}
+	var exists bool
+	if err := db.Raw(`SELECT to_regclass(?) IS NOT NULL`, table).Scan(&exists).Error; err != nil {
+		return false, err
+	}
+	return exists, nil
+}
+
+func (c *storeEntitlementChecker) CheckMaxBots(ctx context.Context, accountID string, activeBotCount int) (int, bool, error) {
+	if c == nil || c.db == nil {
+		return 0, false, nil
+	}
+	db := c.db.WithContext(ctx)
+
+	// 1. Check per-account entitlement override (`key = "max_bots"`) first.
+	hasOverrides, err := sqlTableExists(db, c.dialect, "account_entitlement_overrides")
+	if err != nil {
+		return 0, false, err
+	}
+	if hasOverrides {
+		var ov computers.EntitlementOverride
+		err := db.Where("account_id = ? AND key = ?", accountID, "max_bots").Take(&ov).Error
+		if err == nil {
+			limit, ok := parseMaxBotsOverride(ov.Value)
+			if ok {
+				if limit <= 0 {
+					return 0, false, nil
+				}
+				return limit, activeBotCount >= limit, nil
+			}
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return 0, false, err
+		}
+	}
+
+	// 2. Fall back to account's plan entitlements JSON (`{"max_bots": N}`).
+	hasPlans, err := sqlTableExists(db, c.dialect, "plans")
+	if err != nil {
+		return 0, false, err
+	}
+	hasAccounts, err := sqlTableExists(db, c.dialect, "accounts")
+	if err != nil {
+		return 0, false, err
+	}
+	if hasPlans && hasAccounts {
+		var acct struct {
+			PlanID string `gorm:"column:plan_id"`
+		}
+		err := db.Table("accounts").Select("plan_id").Where("id = ?", accountID).Take(&acct).Error
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return 0, false, nil
+			}
+			return 0, false, err
+		}
+		planID := strings.TrimSpace(acct.PlanID)
+		if planID == "" {
+			return 0, false, nil
+		}
+		var plan computers.Plan
+		err = db.Where("id = ?", planID).Take(&plan).Error
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return 0, false, nil
+			}
+			return 0, false, err
+		}
+		if limit, ok := parseMaxBotsFromPlan(plan.Entitlements); ok && limit > 0 {
+			return limit, activeBotCount >= limit, nil
+		}
+	}
+
+	return 0, false, nil
+}
+
+func parseMaxBotsOverride(raw computers.JSON) (int, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return 0, false
+	}
+	var direct int
+	if err := json.Unmarshal(trimmed, &direct); err == nil {
+		return direct, true
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(trimmed, &obj); err == nil {
+		for _, k := range []string{"max_bots", "MaxBots", "value"} {
+			if v, ok := obj[k]; ok {
+				if n, ok := toInt(v); ok {
+					return n, true
+				}
+			}
+		}
+	}
+	return 0, false
+}
+
+func parseMaxBotsFromPlan(raw computers.JSON) (int, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return 0, false
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(trimmed, &obj); err != nil || obj == nil {
+		return 0, false
+	}
+	for _, k := range []string{"max_bots", "MaxBots"} {
+		if v, ok := obj[k]; ok {
+			if n, ok := toInt(v); ok {
+				return n, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func toInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case float64:
+		return int(n), true
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case json.Number:
+		i, err := n.Int64()
+		return int(i), err == nil
+	default:
+		return 0, false
+	}
+}
+
+func (s *Server) checkBotLimit(ctx context.Context, accountID string, scope writeScope) error {
+	checker := scope.entitlements
+	if checker == nil {
+		return nil
+	}
+	activeCount, err := countActiveBots(ctx, accountID, scope.bots)
+	if err != nil {
+		return err
+	}
+	limit, exceeded, err := checker.CheckMaxBots(ctx, accountID, activeCount)
+	if err != nil {
+		return err
+	}
+	if exceeded {
+		return &botLimitError{limit: limit, current: activeCount}
+	}
+	return nil
+}
+
+func countActiveBots(ctx context.Context, accountID string, repo ports.BotRepo[botsstore.Bot]) (int, error) {
+	var (
+		count  int
+		cursor string
+	)
+	for pageNum := 0; pageNum < maxPaginationPages; pageNum++ {
+		page, err := repo.List(ctx, ports.ListOpts{
+			Limit:  ports.MaxPageLimit,
+			Cursor: cursor,
+		})
+		if err != nil {
+			return 0, err
+		}
+		for _, b := range page.Items {
+			if b.DeletedAt != nil {
+				continue
+			}
+			if b.AccountID != "" && b.AccountID != accountID {
+				continue
+			}
+			count++
+		}
+		if page.NextCursor == "" || page.NextCursor == cursor {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	return count, nil
 }
 
 // ---- CR-010 Model selection policy enforcement ----
@@ -1168,14 +2152,24 @@ func (s *Server) enforceModelSelectionPolicy(
 ) bool {
 	ctx := r.Context()
 
-	if s.modelPolicies != nil {
-		roleName := s.resolveCallerRole(ctx, accountID)
-		eff, err := s.modelPolicies.ResolveEffectivePolicy(ctx, botID, roleName)
-		if err != nil && !errors.Is(err, ports.ErrNotFound) {
-			s.writeStoreError(w, r, accountID, botID, "resolve_model_policy", err)
-			return false
+	policies := s.resolveModelPolicies()
+	if policies != nil {
+		roles := s.resolveCallerRoles(ctx, accountID)
+		if len(roles) == 0 {
+			roles = []string{""}
 		}
-		if err == nil {
+		// ResolveEffectivePolicy computes a strictest-wins intersection for each
+		// role; enforcing across every assigned role computes the exact combined
+		// ceiling so no role-scoped restriction can be bypassed.
+		for _, roleName := range roles {
+			eff, err := policies.ResolveEffectivePolicy(ctx, botID, roleName)
+			if err != nil {
+				if errors.Is(err, ports.ErrNotFound) {
+					continue
+				}
+				s.writeStoreError(w, r, accountID, botID, "resolve_model_policy", err)
+				return false
+			}
 			if reason := checkSelectionAgainstPolicy(sel, eff); reason != "" {
 				s.recordPolicyViolationAudit(ctx, accountID, "model_policy_violation")
 				s.logOutcome(ctx, accountID, botID, "model_policy_violation")
@@ -1188,8 +2182,14 @@ func (s *Server) enforceModelSelectionPolicy(
 		}
 	}
 
-	if sel.Mode == modelselect.SelectionModeProfile && sel.ProfileID != "" && s.modelProfiles != nil {
-		prof, err := s.modelProfiles.Get(ctx, sel.ProfileID)
+	if sel.Mode == modelselect.SelectionModeProfile && sel.ProfileID != "" {
+		profiles := s.resolveModelProfiles()
+		if profiles == nil {
+			s.logOutcome(ctx, accountID, botID, "model_profiles_unavailable")
+			httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("model profiles repository is unavailable"))
+			return false
+		}
+		prof, err := profiles.Get(ctx, sel.ProfileID)
 		if err != nil {
 			if errors.Is(err, ports.ErrNotFound) {
 				s.writeBotNotFound(w, r, "model_profile", "read")
@@ -1201,6 +2201,13 @@ func (s *Server) enforceModelSelectionPolicy(
 		if prof.DeletedAt != nil || (prof.AccountID != "" && prof.AccountID != accountID) {
 			s.writeBotNotFound(w, r, "model_profile", "read")
 			return false
+		}
+		if prof.Scope == modelselect.ProfileScopeUser {
+			principal, hasPrincipal := enforcer.PrincipalFromContext(ctx)
+			if !hasPrincipal || strings.TrimSpace(principal.UserID) == "" || prof.OwnerUserID != principal.UserID {
+				s.writeBotNotFound(w, r, "model_profile", "read")
+				return false
+			}
 		}
 		if prof.Scope == modelselect.ProfileScopeBot && prof.BotID != "" && botID != "" && prof.BotID != botID {
 			s.recordPolicyViolationAudit(ctx, accountID, "model_profile_scope_mismatch")
@@ -1216,34 +2223,43 @@ func (s *Server) enforceModelSelectionPolicy(
 	return true
 }
 
-func (s *Server) resolveCallerRole(ctx context.Context, accountID string) string {
-	if s.enforcer == nil {
-		return ""
+func (s *Server) resolveCallerRoles(ctx context.Context, accountID string) []string {
+	concreteEnf, _ := s.resolveEnforcer()
+	if concreteEnf == nil {
+		return nil
 	}
 	principal, ok := enforcer.PrincipalFromContext(ctx)
-	if !ok || principal.Subject == "" {
-		return ""
+	if !ok || strings.TrimSpace(principal.Subject) == "" {
+		return nil
 	}
-	dom := principal.Domain()
-	if dom == "" {
-		dom = accountID
+	dom := enforcer.DomainForAccount(accountID)
+	rawRoles := concreteEnf.Synced().GetRolesForUserInDomain(principal.Subject, dom)
+	if len(rawRoles) == 0 {
+		return nil
 	}
-	roles := s.enforcer.Synced().GetRolesForUserInDomain(principal.Subject, dom)
-	if len(roles) == 0 {
-		return ""
+	out := make([]string, 0, len(rawRoles))
+	seen := make(map[string]bool, len(rawRoles))
+	for _, r := range rawRoles {
+		stripped := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(r), "role:")))
+		if stripped == "" || seen[stripped] {
+			continue
+		}
+		seen[stripped] = true
+		out = append(out, stripped)
 	}
-	return roles[0]
+	return out
 }
 
 func (s *Server) recordPolicyViolationAudit(ctx context.Context, accountID, reason string) {
-	if s.auditor == nil {
+	aud := s.resolveAuditor()
+	if aud == nil {
 		return
 	}
 	actor := ""
 	if p, ok := enforcer.PrincipalFromContext(ctx); ok {
 		actor = p.Subject
 	}
-	_ = s.auditor.RecordAuthzRefusal(ctx, enforcer.RefusalAuditEvent{
+	_ = aud.RecordAuthzRefusal(ctx, enforcer.RefusalAuditEvent{
 		At:        s.clock.Now().UTC(),
 		AccountID: accountID,
 		Actor:     actor,
@@ -1295,7 +2311,193 @@ func checkSelectionAgainstPolicy(sel modelselect.ModelSelection, eff modelselect
 	return ""
 }
 
-// ---- Persistence, command queueing, live forwarding & event publishing ----
+// ---- Transactional persistence, command queueing, live forwarding & event publishing ----
+
+type writeScope struct {
+	bots         ports.BotRepo[botsstore.Bot]
+	grants       ports.Repo[botsstore.BotGrant]
+	commands     ports.Commands
+	devices      ports.DeviceRepo[devices.Device]
+	leases       ports.BotLeaseRepo[devices.BotLease]
+	computers    ports.ComputerRepo[computers.Computer]
+	entitlements EntitlementChecker
+}
+
+// runWriteTx executes bot/grant persistence AND command enqueue in ONE atomic
+// transaction. When backed by the shared SQL database from WireApp, it opens a
+// single gorm transaction (binding all store reads/writes to tx so SQLite
+// MaxOpenConns(1) never deadlocks) so bot rows, grants, and commands commit or
+// roll back together.
+func (s *Server) runWriteTx(ctx context.Context, fn func(context.Context, writeScope) error) error {
+	cmdPort := s.resolveCommands()
+	if s.sqlDB != nil && s.sqlBotsBacked {
+		return s.sqlDB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			bStore, err := botsstore.New(
+				tx,
+				s.botsDialect,
+				botsstore.WithClock(s.clock),
+				botsstore.WithLogger(s.logger),
+			)
+			if err != nil {
+				return err
+			}
+			dStore, err := devices.NewStore(
+				tx,
+				s.devicesDialect,
+				devices.WithClock(s.clock),
+				devices.WithLogger(s.logger),
+			)
+			if err != nil {
+				return err
+			}
+			txComps := s.resolveComputers()
+			if txComps == s.defaultComputers {
+				if cStore, cerr := computers.NewStore(tx, s.computersDialect, computers.WithLogger(s.logger)); cerr == nil {
+					txComps = cStore.Computers()
+				}
+			}
+			txEnt := s.resolveEntitlements()
+			if sc, ok := txEnt.(*storeEntitlementChecker); ok {
+				txEnt = &storeEntitlementChecker{
+					db:      tx,
+					dialect: sc.dialect,
+					logger:  sc.logger,
+				}
+			}
+			txCmds := cmdPort
+			if s.defaultCommands != nil && cmdPort == s.defaultCommands {
+				txCmds = &txSQLCommands{tx: tx, dialect: s.devicesDialect, clock: s.clock}
+			}
+			scope := writeScope{
+				bots:         bStore.Bots(),
+				grants:       &txSQLGrants{tx: tx, inner: bStore.BotGrants()},
+				commands:     txCmds,
+				devices:      dStore.Devices,
+				leases:       dStore.BotLeases,
+				computers:    txComps,
+				entitlements: txEnt,
+			}
+			return fn(ctx, scope)
+		})
+	}
+
+	return s.inTx(ctx, func(txCtx context.Context) error {
+		return fn(txCtx, writeScope{
+			bots:         s.bots,
+			grants:       s.grants,
+			commands:     cmdPort,
+			devices:      s.resolveDevices(),
+			leases:       s.resolveLeases(),
+			computers:    s.resolveComputers(),
+			entitlements: s.resolveEntitlements(),
+		})
+	})
+}
+
+type txSQLGrants struct {
+	tx    *gorm.DB
+	inner *botsstore.BotGrantRepo
+}
+
+func (g *txSQLGrants) Get(ctx context.Context, id string) (botsstore.BotGrant, error) {
+	return g.inner.Get(ctx, id)
+}
+
+func (g *txSQLGrants) List(ctx context.Context, opts ports.ListOpts) (ports.Page[botsstore.BotGrant], error) {
+	return g.inner.List(ctx, opts)
+}
+
+func (g *txSQLGrants) Put(ctx context.Context, item botsstore.BotGrant) error {
+	return g.inner.Put(ctx, item)
+}
+
+func (g *txSQLGrants) Delete(ctx context.Context, id string) error {
+	return g.inner.Delete(ctx, id)
+}
+
+func (g *txSQLGrants) ListByBot(ctx context.Context, botID string) ([]botsstore.BotGrant, error) {
+	return g.inner.ListByBot(ctx, botID)
+}
+
+func (g *txSQLGrants) ReplaceForBot(ctx context.Context, botID string, grants []botsstore.BotGrant) error {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return err
+	}
+	if err := g.tx.WithContext(ctx).Where("account_id = ? AND bot_id = ?", acct, botID).Delete(&botsstore.BotGrant{}).Error; err != nil {
+		return err
+	}
+	for _, item := range grants {
+		item.AccountID = acct
+		item.BotID = botID
+		if err := g.inner.Put(ctx, item); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type txSQLCommands struct {
+	tx      *gorm.DB
+	dialect devices.Dialect
+	clock   ports.Clock
+}
+
+func (c *txSQLCommands) Enqueue(ctx context.Context, deviceID, cmdType string, payload json.RawMessage) (ports.Command, error) {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return ports.Command{}, err
+	}
+	if strings.TrimSpace(deviceID) == "" || strings.TrimSpace(cmdType) == "" {
+		return ports.Command{}, fmt.Errorf("%w: device_id and command type are required", ports.ErrInvalidInput)
+	}
+	db := c.tx.WithContext(ctx)
+	lockQ := db
+	if c.dialect == devices.DialectPostgres {
+		lockQ = lockQ.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	var lockedID string
+	if err := lockQ.Table("devices").
+		Select("id").
+		Where("id = ? AND account_id = ? AND revoked_at IS NULL", deviceID, acct).
+		Take(&lockedID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ports.Command{}, ports.ErrNotFound
+		}
+		return ports.Command{}, err
+	}
+
+	var maxCSeq int64
+	if err := db.Table("commands").
+		Select("COALESCE(MAX(cseq), 0)").
+		Where("device_id = ? AND account_id = ?", deviceID, acct).
+		Scan(&maxCSeq).Error; err != nil {
+		return ports.Command{}, err
+	}
+
+	now := c.clock.Now().UTC()
+	row := devices.Command{
+		DeviceID:  deviceID,
+		CSeq:      maxCSeq + 1,
+		AccountID: acct,
+		Type:      cmdType,
+		Payload:   devices.JSONB(payload),
+		Status:    devices.CommandStatusPending,
+		CreatedAt: now,
+	}
+	if err := db.Create(&row).Error; err != nil {
+		return ports.Command{}, err
+	}
+	return ports.Command{
+		DeviceID:  row.DeviceID,
+		CSeq:      row.CSeq,
+		AccountID: row.AccountID,
+		Type:      row.Type,
+		Payload:   json.RawMessage(row.Payload),
+		Status:    ports.CommandStatus(row.Status),
+		CreatedAt: row.CreatedAt,
+	}, nil
+}
 
 func (s *Server) inTx(ctx context.Context, fn func(context.Context) error) error {
 	if s.tx == nil {
@@ -1304,23 +2506,30 @@ func (s *Server) inTx(ctx context.Context, fn func(context.Context) error) error
 	return s.tx.InTx(ctx, fn)
 }
 
-func (s *Server) createBotRecord(ctx context.Context, bot botsstore.Bot) error {
-	if vr, ok := s.bots.(ports.VersionedRepo[botsstore.Bot]); ok {
+func (s *Server) createBotRecord(ctx context.Context, repo ports.BotRepo[botsstore.Bot], bot botsstore.Bot) error {
+	if vr, ok := repo.(ports.VersionedRepo[botsstore.Bot]); ok {
 		return vr.PutIfVersion(ctx, bot, 0)
 	}
-	if _, err := s.bots.Get(ctx, bot.ID); err == nil {
+	if _, err := repo.Get(ctx, bot.ID); err == nil {
 		return ports.ErrConflict
 	} else if !errors.Is(err, ports.ErrNotFound) {
 		return err
 	}
-	return s.bots.Put(ctx, bot)
+	return repo.Put(ctx, bot)
 }
 
-func (s *Server) updateBotRecord(ctx context.Context, bot botsstore.Bot, baseVersion int64) error {
-	if vr, ok := s.bots.(ports.VersionedRepo[botsstore.Bot]); ok {
+func (s *Server) updateBotRecord(ctx context.Context, repo ports.BotRepo[botsstore.Bot], bot botsstore.Bot, baseVersion int64) error {
+	if vr, ok := repo.(ports.VersionedRepo[botsstore.Bot]); ok {
 		return vr.PutIfVersion(ctx, bot, baseVersion)
 	}
-	return s.bots.Put(ctx, bot)
+	cur, err := repo.Get(ctx, bot.ID)
+	if err != nil {
+		return err
+	}
+	if cur.Version != baseVersion {
+		return ports.ErrConflict
+	}
+	return repo.Put(ctx, bot)
 }
 
 type botGrantLister interface {
@@ -1333,102 +2542,211 @@ type botGrantReplacer interface {
 
 func (s *Server) listBotGrants(ctx context.Context, botID string) ([]botsstore.BotGrant, error) {
 	if s.grants == nil {
-		return []botsstore.BotGrant{}, nil
+		return nil, fmt.Errorf("%w: grants repository is not configured", errServiceUnavailable)
 	}
-	if lister, ok := s.grants.(botGrantLister); ok {
-		items, err := lister.ListByBot(ctx, botID)
-		if err != nil {
-			return nil, err
-		}
-		if items == nil {
-			return []botsstore.BotGrant{}, nil
-		}
-		return items, nil
-	}
-	page, err := s.grants.List(ctx, ports.ListOpts{
-		Limit:  ports.MaxPageLimit,
-		Filter: map[string]string{"bot_id": botID},
-	})
-	if err != nil {
-		return nil, err
-	}
-	out := make([]botsstore.BotGrant, 0, len(page.Items))
-	for _, g := range page.Items {
-		if g.BotID == botID {
-			out = append(out, g)
-		}
-	}
-	return out, nil
+	return listAllBotGrants(ctx, s.grants, botID)
 }
 
-func (s *Server) replaceBotGrants(ctx context.Context, botID string, grants []botsstore.BotGrant) error {
-	if s.grants == nil {
-		return nil
+func (s *Server) isDeviceActiveForAccount(ctx context.Context, devRepo ports.DeviceRepo[devices.Device], accountID, deviceID string) bool {
+	deviceID = strings.TrimSpace(deviceID)
+	if deviceID == "" {
+		return false
 	}
-	if replacer, ok := s.grants.(botGrantReplacer); ok {
-		return replacer.ReplaceForBot(ctx, botID, grants)
+	if devRepo == nil {
+		return true
 	}
-	existing, err := s.listBotGrants(ctx, botID)
+	dev, err := devRepo.Get(ctx, deviceID)
 	if err != nil {
-		return err
+		return false
 	}
-	for _, old := range existing {
-		if err := s.grants.Delete(ctx, old.ID); err != nil && !errors.Is(err, ports.ErrNotFound) {
-			return err
-		}
+	if dev.AccountID != "" && dev.AccountID != accountID {
+		return false
 	}
-	for _, g := range grants {
-		if err := s.grants.Put(ctx, g); err != nil {
-			return err
-		}
-	}
-	return nil
+	return dev.RevokedAt == nil
 }
 
-func (s *Server) resolveTargetDeviceID(ctx context.Context, bot botsstore.Bot) string {
-	// 1. Active bot lease holder wins when leases are wired.
-	if s.leases != nil {
-		if leaseRow, err := s.leases.Get(ctx, bot.ID); err == nil && strings.TrimSpace(leaseRow.DeviceID) != "" {
-			return strings.TrimSpace(leaseRow.DeviceID)
-		}
+func (s *Server) resolveComputerDeviceID(
+	ctx context.Context,
+	devRepo ports.DeviceRepo[devices.Device],
+	compRepo ports.ComputerRepo[computers.Computer],
+	accountID string,
+	computerID string,
+) string {
+	computerID = strings.TrimSpace(computerID)
+	if computerID == "" {
+		return ""
 	}
-	// 2. Linked non-revoked device for this account (preferring bot's ComputerID if it matches a device).
-	if s.devices != nil {
-		if bot.ComputerID != nil && strings.TrimSpace(*bot.ComputerID) != "" {
-			cid := strings.TrimSpace(*bot.ComputerID)
-			if dev, err := s.devices.Get(ctx, cid); err == nil && dev.RevokedAt == nil {
-				return dev.ID
+	if compRepo != nil {
+		comp, err := compRepo.Get(ctx, computerID)
+		if err == nil {
+			if comp.AccountID != "" && comp.AccountID != accountID {
+				return ""
 			}
+			if comp.DeviceID == nil {
+				return ""
+			}
+			did := strings.TrimSpace(*comp.DeviceID)
+			if did != "" && s.isDeviceActiveForAccount(ctx, devRepo, accountID, did) {
+				return did
+			}
+			return ""
 		}
-		if page, err := s.devices.List(ctx, ports.ListOpts{Limit: 10}); err == nil {
-			for _, dev := range page.Items {
-				if dev.RevokedAt == nil && strings.TrimSpace(dev.ID) != "" {
-					return dev.ID
-				}
+		if !errors.Is(err, ports.ErrNotFound) {
+			return ""
+		}
+	}
+	// Fallback when computer_id directly references a paired device ID.
+	if devRepo != nil {
+		if dev, err := devRepo.Get(ctx, computerID); err == nil {
+			if (dev.AccountID == "" || dev.AccountID == accountID) && dev.RevokedAt == nil {
+				return dev.ID
 			}
 		}
 		return ""
 	}
-	// 3. Fallback to explicit computer_id when device repo is not wired (unit fakes).
+	return computerID
+}
+
+func (s *Server) resolveTargetDeviceID(ctx context.Context, accountID string, bot botsstore.Bot) string {
+	return s.resolveTargetDeviceIDWith(ctx, accountID, bot, s.resolveDevices(), s.resolveLeases(), s.resolveComputers())
+}
+
+func (s *Server) resolveTargetDeviceIDWith(
+	ctx context.Context,
+	accountID string,
+	bot botsstore.Bot,
+	devRepo ports.DeviceRepo[devices.Device],
+	leaseRepo ports.BotLeaseRepo[devices.BotLease],
+	compRepo ports.ComputerRepo[computers.Computer],
+) string {
+	// 1. Explicit DeviceResolver takes precedence when configured.
+	if dr := s.resolveDeviceResolver(); dr != nil {
+		if did, err := dr.ResolveDevice(ctx, bot); err == nil {
+			did = strings.TrimSpace(did)
+			if did != "" && s.isDeviceActiveForAccount(ctx, devRepo, accountID, did) {
+				return did
+			}
+		}
+	}
+
+	// 2. Active, non-expired, fenced bot lease owned by this account on a
+	//    non-revoked device.
+	if leaseRepo != nil {
+		if leaseRow, err := leaseRepo.Get(ctx, bot.ID); err == nil {
+			now := s.clock.Now().UTC()
+			did := strings.TrimSpace(leaseRow.DeviceID)
+			if did != "" &&
+				(leaseRow.AccountID == "" || leaseRow.AccountID == accountID) &&
+				leaseRow.Fence >= 1 &&
+				leaseRow.ExpiresAt.After(now) &&
+				s.isDeviceActiveForAccount(ctx, devRepo, accountID, did) {
+				return did
+			}
+		}
+	}
+
+	// 3. Respect bot.Placement strictly.
+	placement := strings.TrimSpace(bot.Placement)
+	switch placement {
+	case "cloud":
+		// Cloud-placed bots never fall back to arbitrary host devices.
+		return ""
+
+	case "companion":
+		// Companion-placed bots resolve strictly through bot.ComputerID -> computers.device_id.
+		if bot.ComputerID != nil && strings.TrimSpace(*bot.ComputerID) != "" {
+			return s.resolveComputerDeviceID(ctx, devRepo, compRepo, accountID, *bot.ComputerID)
+		}
+		return ""
+	}
+
+	// 4. Host / local / host_with_failover / hybrid: prefer bot.ComputerID first.
 	if bot.ComputerID != nil && strings.TrimSpace(*bot.ComputerID) != "" {
-		return strings.TrimSpace(*bot.ComputerID)
+		if did := s.resolveComputerDeviceID(ctx, devRepo, compRepo, accountID, *bot.ComputerID); did != "" {
+			return did
+		}
+	}
+
+	// 5. Paginate ALL non-revoked devices for this account and select one matching
+	//    the placement policy. Prefer SQL-side `revoked=false` filtering, falling
+	//    back to unfiltered pagination with in-memory RevokedAt checks if a fake
+	//    or custom DeviceRepo does not implement the `revoked` filter key.
+	if devRepo == nil {
+		return ""
+	}
+	allowCompanionFallback := placement == "host_with_failover" || placement == "hybrid"
+	if target, sawAny := scanDevicesForTarget(ctx, devRepo, accountID, allowCompanionFallback, map[string]string{"revoked": "false"}); target != "" {
+		return target
+	} else if !sawAny {
+		target, _ = scanDevicesForTarget(ctx, devRepo, accountID, allowCompanionFallback, nil)
+		return target
 	}
 	return ""
 }
 
-func (s *Server) enqueueBotCommand(
+func scanDevicesForTarget(
 	ctx context.Context,
+	devRepo ports.DeviceRepo[devices.Device],
+	accountID string,
+	allowCompanionFallback bool,
+	filter map[string]string,
+) (target string, sawAny bool) {
+	var (
+		companionCandidate string
+		cursor             string
+	)
+	for pageNum := 0; pageNum < maxPaginationPages; pageNum++ {
+		page, err := devRepo.List(ctx, ports.ListOpts{
+			Limit:  ports.MaxPageLimit,
+			Cursor: cursor,
+			Filter: filter,
+		})
+		if err != nil {
+			return "", sawAny
+		}
+		if len(page.Items) > 0 {
+			sawAny = true
+		}
+		for _, dev := range page.Items {
+			if dev.RevokedAt != nil || strings.TrimSpace(dev.ID) == "" {
+				continue
+			}
+			if dev.AccountID != "" && dev.AccountID != accountID {
+				continue
+			}
+			if dev.Kind == devices.DeviceKindCompanion {
+				if allowCompanionFallback && companionCandidate == "" {
+					companionCandidate = dev.ID
+				}
+				continue
+			}
+			return dev.ID, true
+		}
+		if page.NextCursor == "" || page.NextCursor == cursor {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	if allowCompanionFallback {
+		return companionCandidate, sawAny
+	}
+	return "", sawAny
+}
+
+func (s *Server) enqueueBotCommandTx(
+	ctx context.Context,
+	scope writeScope,
 	accountID string,
 	bot botsstore.Bot,
 	cmdType string,
 	payload any,
-) (int64, bool) {
-	if s.commands == nil {
-		return 0, false
+) (int64, bool, error) {
+	if scope.commands == nil {
+		return 0, false, nil
 	}
-	deviceID := s.resolveTargetDeviceID(ctx, bot)
+	deviceID := s.resolveTargetDeviceIDWith(ctx, accountID, bot, scope.devices, scope.leases, scope.computers)
 	if deviceID == "" {
-		return 0, false
+		return 0, false, nil
 	}
 	rawPayload, err := json.Marshal(payload)
 	if err != nil {
@@ -1438,9 +2756,9 @@ func (s *Server) enqueueBotCommand(
 			slog.String("run_id", ""),
 			slog.String("outcome", "command_marshal_failed"),
 		)
-		return 0, false
+		return 0, false, fmt.Errorf("marshal %s payload: %w", cmdType, err)
 	}
-	cmd, err := s.commands.Enqueue(ctx, deviceID, cmdType, rawPayload)
+	cmd, err := scope.commands.Enqueue(ctx, deviceID, cmdType, rawPayload)
 	if err != nil {
 		s.logger.Warn("api.api_bots",
 			slog.String("account_id", accountID),
@@ -1448,20 +2766,28 @@ func (s *Server) enqueueBotCommand(
 			slog.String("run_id", ""),
 			slog.String("outcome", "command_enqueue_failed"),
 		)
-		return 0, false
+		return 0, false, fmt.Errorf("enqueue %s: %w", cmdType, err)
 	}
-	return cmd.CSeq, true
+	return cmd.CSeq, true, nil
 }
 
-func (s *Server) maybeForwardLive(w http.ResponseWriter, r *http.Request, accountID string, bot botsstore.Bot) bool {
-	if s.forwarder == nil {
+func (s *Server) maybeForwardLive(
+	w http.ResponseWriter,
+	r *http.Request,
+	accountID string,
+	principal enforcer.Principal,
+	bot botsstore.Bot,
+	rawBody []byte,
+) bool {
+	fwd := s.resolveForwarder()
+	if fwd == nil {
 		return false
 	}
 	wantLive := strings.EqualFold(strings.TrimSpace(r.Header.Get(HeaderForwardMode)), "live")
-	if !wantLive && s.commands != nil {
+	if !wantLive && s.resolveCommands() != nil {
 		return false
 	}
-	deviceID := s.resolveTargetDeviceID(r.Context(), bot)
+	deviceID := s.resolveTargetDeviceID(r.Context(), accountID, bot)
 	if deviceID == "" {
 		if wantLive {
 			s.logOutcome(r.Context(), accountID, bot.ID, "bot_offline")
@@ -1470,7 +2796,35 @@ func (s *Server) maybeForwardLive(w http.ResponseWriter, r *http.Request, accoun
 		}
 		return false
 	}
-	err := s.forwarder.Forward(w, r, deviceID)
+
+	// Restore the drained request body, scrub caller credentials, and bind
+	// verified cloud identity headers before forwarding downstream.
+	fwdReq := r.Clone(r.Context())
+	fwdReq.Header = r.Header.Clone()
+	fwdReq.Header.Del("Authorization")
+	fwdReq.Header.Del("Cookie")
+	fwdReq.Header.Del("Proxy-Authorization")
+	fwdReq.Header.Set("X-Hugo-Account", accountID)
+	actor := principal.UserID
+	if actor == "" {
+		actor = principal.Subject
+	}
+	if actor != "" {
+		fwdReq.Header.Set("X-Hugo-Actor", actor)
+	}
+	if len(rawBody) > 0 {
+		bodyCopy := slices.Clone(rawBody)
+		fwdReq.Body = io.NopCloser(bytes.NewReader(bodyCopy))
+		fwdReq.ContentLength = int64(len(bodyCopy))
+		fwdReq.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(bodyCopy)), nil
+		}
+	} else {
+		fwdReq.Body = http.NoBody
+		fwdReq.ContentLength = 0
+	}
+
+	err := fwd.Forward(w, fwdReq, deviceID)
 	if err == nil {
 		s.logOutcome(r.Context(), accountID, bot.ID, "forwarded_live")
 		return true
@@ -1485,7 +2839,8 @@ func (s *Server) maybeForwardLive(w http.ResponseWriter, r *http.Request, accoun
 }
 
 func (s *Server) publishConfigChanged(ctx context.Context, accountID, botID string, version, baseVersion int64, op string) {
-	if s.bus == nil {
+	bus := s.resolveBus()
+	if bus == nil {
 		return
 	}
 	changedBy := ""
@@ -1515,47 +2870,47 @@ func (s *Server) publishConfigChanged(ctx context.Context, accountID, botID stri
 		return
 	}
 	topic := fmt.Sprintf("account.%s.config.changed", accountID)
-	_ = s.bus.Publish(ctx, topic, payload)
+	_ = bus.Publish(ctx, topic, payload)
 }
 
 // ---- Request decoding, validation & response projection ----
 
-func (s *Server) decodeObjectBody(w http.ResponseWriter, r *http.Request) (map[string]json.RawMessage, bool) {
+func (s *Server) decodeObjectBody(w http.ResponseWriter, r *http.Request) (map[string]json.RawMessage, []byte, bool) {
 	ctx := r.Context()
 	if r.Body == nil {
 		httpx.ErrorContext(w, ctx, http.StatusBadRequest, httpx.CodeInvalidRequest, errors.New("request body is required"))
-		return nil, false
+		return nil, nil, false
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
 	if err != nil {
 		if httpx.IsBodyTooLarge(err) {
 			httpx.ErrorContext(w, ctx, http.StatusRequestEntityTooLarge, httpx.CodePayloadTooLarge, err)
-			return nil, false
+			return nil, nil, false
 		}
 		httpx.ErrorContext(w, ctx, http.StatusBadRequest, httpx.CodeInvalidRequest, errors.New("unable to read request body"))
-		return nil, false
+		return nil, nil, false
 	}
 	if int64(len(body)) > maxBodyBytes {
 		httpx.ErrorContext(w, ctx, http.StatusRequestEntityTooLarge, httpx.CodePayloadTooLarge, errors.New("request body exceeds maximum allowed size"))
-		return nil, false
+		return nil, nil, false
 	}
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 {
 		httpx.ErrorContext(w, ctx, http.StatusBadRequest, httpx.CodeInvalidRequest, errors.New("request body must be a JSON object"))
-		return nil, false
+		return nil, nil, false
 	}
 	var obj map[string]json.RawMessage
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	if err := dec.Decode(&obj); err != nil || obj == nil {
 		httpx.ErrorContext(w, ctx, http.StatusBadRequest, httpx.CodeInvalidRequest, errors.New("request body must be a valid JSON object"))
-		return nil, false
+		return nil, nil, false
 	}
 	var extra any
 	if err := dec.Decode(&extra); err != io.EOF {
 		httpx.ErrorContext(w, ctx, http.StatusBadRequest, httpx.CodeInvalidRequest, errors.New("unexpected trailing tokens in request body"))
-		return nil, false
+		return nil, nil, false
 	}
-	return obj, true
+	return obj, body, true
 }
 
 func decodeJSONObject(raw json.RawMessage) (map[string]json.RawMessage, error) {
@@ -2184,15 +3539,66 @@ func parseGrantsFromField(
 	return out, nil
 }
 
-func extractBotListFilter(r *http.Request) map[string]string {
+func extractBotListFilter(r *http.Request, params gen.ListBotsParams) (map[string]string, error) {
 	q := r.URL.Query()
 	filter := make(map[string]string)
-	for _, key := range []string{"name", "placement", "approval_mode", "computer_id", "memory_on"} {
-		if val := strings.TrimSpace(q.Get(key)); val != "" {
-			filter[key] = val
-		}
+
+	placement := strings.TrimSpace(q.Get("placement"))
+	if placement == "" && params.Placement != nil {
+		placement = strings.TrimSpace(string(*params.Placement))
 	}
-	return filter
+	if placement != "" {
+		if !validPlacements[placement] {
+			return nil, fmt.Errorf("invalid placement filter %q", placement)
+		}
+		filter["placement"] = placement
+	}
+
+	approvalMode := strings.TrimSpace(q.Get("approval_mode"))
+	if approvalMode == "" && params.ApprovalMode != nil {
+		approvalMode = strings.TrimSpace(string(*params.ApprovalMode))
+	}
+	if approvalMode != "" {
+		if !validApprovalModes[approvalMode] {
+			return nil, fmt.Errorf("invalid approval_mode filter %q", approvalMode)
+		}
+		filter["approval_mode"] = approvalMode
+	}
+
+	name := strings.TrimSpace(q.Get("name"))
+	if name == "" && params.Name != nil {
+		name = strings.TrimSpace(*params.Name)
+	}
+	if name != "" {
+		if len(name) > maxNameLength {
+			return nil, fmt.Errorf("name filter exceeds %d characters", maxNameLength)
+		}
+		filter["name"] = name
+	}
+
+	computerID := strings.TrimSpace(q.Get("computer_id"))
+	if computerID == "" && params.ComputerId != nil {
+		computerID = strings.TrimSpace(*params.ComputerId)
+	}
+	if computerID != "" {
+		if !ulidPattern.MatchString(computerID) {
+			return nil, fmt.Errorf("computer_id filter must be a valid 26-character ULID")
+		}
+		filter["computer_id"] = computerID
+	}
+
+	memRaw := strings.TrimSpace(q.Get("memory_on"))
+	if memRaw != "" {
+		parsed, err := strconv.ParseBool(memRaw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid memory_on filter %q", memRaw)
+		}
+		filter["memory_on"] = strconv.FormatBool(parsed)
+	} else if params.MemoryOn != nil {
+		filter["memory_on"] = strconv.FormatBool(*params.MemoryOn)
+	}
+
+	return filter, nil
 }
 
 func setDefaultSelectionInModels(modelsJSON botsstore.JSON, sel *modelselect.ModelSelection) botsstore.JSON {
@@ -2384,7 +3790,22 @@ func (s *Server) writeVersionConflict(w http.ResponseWriter, r *http.Request, ac
 		fmt.Errorf("bot version mismatch: current=%d base=%d", currentVersion, baseVersion))
 }
 
+func (s *Server) writeMutationError(w http.ResponseWriter, r *http.Request, accountID, botID, op string, err error) {
+	var limitErr *botLimitError
+	if errors.As(err, &limitErr) {
+		s.logOutcome(r.Context(), accountID, botID, "bot_limit_exceeded")
+		httpx.ErrorContext(w, r.Context(), http.StatusForbidden, CodeBotLimit, limitErr)
+		return
+	}
+	s.writeStoreError(w, r, accountID, botID, op, err)
+}
+
 func (s *Server) writeStoreError(w http.ResponseWriter, r *http.Request, accountID, botID, op string, err error) {
+	if errors.Is(err, errServiceUnavailable) {
+		s.logOutcome(r.Context(), accountID, botID, op+"_unavailable")
+		httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, err)
+		return
+	}
 	outcome := op + "_error"
 	switch {
 	case errors.Is(err, ports.ErrNotFound):
