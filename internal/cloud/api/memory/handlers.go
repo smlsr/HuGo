@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,7 +54,7 @@ const (
 
 var (
 	reHeaderSecret          = regexp.MustCompile(`(?i)\b(cookie|set-cookie|x-bf-vk|x-api-key|x-hugo-token|x-auth-token)\b(\s*[:=]\s*)(?:("(?:\\.|[^"\\])*")|('(?:\\.|[^'\\])*')|(\[REDACTED\]|[^\r\n;,"'}\]]+))`)
-	reSecretPlaceholder     = regexp.MustCompile(`(?:\[secret:[A-Za-z0-9._-]+\]|\{\{secret:[A-Za-z0-9._-]+\}\}|\[REDACTED:secret:[A-Za-z0-9._-]+\]|\[REDACTED\])`)
+	reSecretPlaceholder     = regexp.MustCompile(`(?:\[secret:[A-Za-z0-9._-]+\]|\[REDACTED\])`)
 	reExtraRedactedBrackets = regexp.MustCompile(`\[REDACTED\]+`)
 	reULID                  = regexp.MustCompile(`^[0-9A-HJKMNP-TV-Z]{26}$`)
 )
@@ -61,8 +62,18 @@ var (
 // Config configures a Handler serving the 7 OpenAPI memory operations.
 type Config struct {
 	// Store executes optimistic-concurrency memory reads, writes, undo, and
-	// secret scrubbing (required unless constructed from Bots/MemoryFiles/Journal).
+	// secret scrubbing. When Store is supplied directly, Handler always invokes
+	// Store (using compensating rollback if command enqueue fails) rather than
+	// bypassing it with a bare tx-local FileStore. To combine custom FileStore
+	// options (Secrets, Scrub, Policy, Approvals, Knowledge, Events,
+	// MemorySwitch, DataDir) with single-SQL-transaction atomicity, leave Store
+	// nil and supply StoreConfig together with DB.
 	Store *memstore.FileStore
+
+	// StoreConfig optionally configures the memstore.FileStore constructed by
+	// NewHandler when Store is nil. Every non-repository dependency on
+	// StoreConfig is preserved inside shared SQL transactions.
+	StoreConfig *memstore.Config
 
 	// Bots verifies per-bot ownership within the caller's tenant account (required).
 	Bots ports.BotRepo[bots.Bot]
@@ -132,6 +143,7 @@ type Config struct {
 // Handler implements the 7 OpenAPI memory operations on gen.ServerInterface.
 type Handler struct {
 	store         *memstore.FileStore
+	storeCfg      memstore.Config
 	bots          ports.BotRepo[bots.Bot]
 	memoryFiles   memstore.MemoryFileStore
 	journal       ports.MemoryJournalRepo[bots.MemoryJournal]
@@ -205,19 +217,47 @@ func NewHandler(cfg Config) (*Handler, error) {
 		tracer = tracenoop.NewTracerProvider().Tracer("hugo.cloud.api.memory")
 	}
 
+	bus := cfg.Bus
+	if bus == nil && cfg.StoreConfig != nil {
+		bus = cfg.StoreConfig.Bus
+	}
+
+	var storeCfg memstore.Config
+	if cfg.StoreConfig != nil {
+		storeCfg = *cfg.StoreConfig
+		if len(storeCfg.Secrets) > 0 {
+			storeCfg.Secrets = slices.Clone(storeCfg.Secrets)
+		}
+	}
+	if storeCfg.Tx == nil {
+		storeCfg.Tx = cfg.Tx
+	}
+	if storeCfg.MemoryFiles == nil {
+		storeCfg.MemoryFiles = cfg.MemoryFiles
+	}
+	if storeCfg.Journal == nil {
+		storeCfg.Journal = cfg.Journal
+	}
+	if storeCfg.BotRepo == nil {
+		storeCfg.BotRepo = cfg.Bots
+	}
+	if storeCfg.Bus == nil {
+		storeCfg.Bus = bus
+	}
+	if storeCfg.MaxFileBytes <= 0 {
+		storeCfg.MaxFileBytes = maxFile
+	}
+	if storeCfg.Clock == nil {
+		storeCfg.Clock = clk
+	}
+	if storeCfg.Telemetry == nil {
+		storeCfg.Telemetry = cfg.Telemetry
+	}
+
 	fileStore := cfg.Store
 	if fileStore == nil {
 		var err error
-		fileStore, err = memstore.New(memstore.Config{
-			Tx:           cfg.Tx,
-			MemoryFiles:  cfg.MemoryFiles,
-			Journal:      cfg.Journal,
-			BotRepo:      cfg.Bots,
-			Bus:          cfg.Bus,
-			MaxFileBytes: maxFile,
-			Clock:        clk,
-			Telemetry:    cfg.Telemetry,
-		})
+		fileStore, err = memstore.New(storeCfg)
 		if err != nil {
 			return nil, fmt.Errorf("api/memory: init file store: %w", err)
 		}
@@ -256,6 +296,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 			devDialect = devices.DialectSQLite
 			compDialect = computers.DialectSQLite
 		}
+		sqlBackedCommands := false
 		if commands == nil {
 			if devStore, err := devices.NewStore(cfg.DB, devDialect, devices.WithClock(clk), devices.WithLogger(logger)); err == nil {
 				commands = devicesCommandsAdapter{repo: devStore.Commands}
@@ -265,20 +306,29 @@ func NewHandler(cfg Config) (*Handler, error) {
 				if devRepo == nil {
 					devRepo = devStore.Devices
 				}
+				sqlBackedCommands = true
 			}
-			useSQLTx = commands != nil
 		} else if _, isSQLAdapter := commands.(devicesCommandsAdapter); isSQLAdapter {
-			useSQLTx = true
+			sqlBackedCommands = true
 		}
 		if compRepo == nil {
 			if compStore, err := computers.NewStore(cfg.DB, compDialect, computers.WithLogger(logger)); err == nil {
 				compRepo = compStore.Computers()
 			}
 		}
+		// Only construct a tx-bound FileStore inside runInSharedSQLTx when
+		// NewHandler owns FileStore construction (cfg.Store == nil); an
+		// explicitly supplied cfg.Store may carry unexported Secrets, Scrub,
+		// Policy, Approvals, Knowledge, Events, MemorySwitch, or DataDir
+		// state and must never be bypassed.
+		if cfg.Store == nil && sqlBackedCommands {
+			useSQLTx = true
+		}
 	}
 
 	return &Handler{
 		store:         fileStore,
+		storeCfg:      storeCfg,
 		bots:          cfg.Bots,
 		memoryFiles:   cfg.MemoryFiles,
 		journal:       cfg.Journal,
@@ -292,7 +342,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		botLeases:     botLeases,
 		devices:       devRepo,
 		computers:     compRepo,
-		bus:           cfg.Bus,
+		bus:           bus,
 		idempotency:   idemMW,
 		enforcer:      cfg.Enforcer,
 		enforcerIface: cfg.EnforcerInterface,
@@ -802,6 +852,14 @@ func (h *Handler) resolveEnforcer() app.Enforcer {
 	return nil
 }
 
+func (h *Handler) withEnforcer(enf app.Enforcer) *Handler {
+	cp := *h
+	cp.enforcer = nil
+	cp.enforcerIface = enf
+	cp.resolveEnf = nil
+	return &cp
+}
+
 func (h *Handler) concreteEnforcer(e app.Enforcer) *authzenforcer.Enforcer {
 	if concrete, ok := e.(*authzenforcer.Enforcer); ok && concrete != nil {
 		return concrete
@@ -868,6 +926,11 @@ func (h *Handler) authorizeOperation(
 		}
 		allowed, err := enf.Enforce(ctx, principal.Subject, authzenforcer.PlatformDomain, entry.Obj, entry.Act)
 		if err != nil {
+			if errors.Is(err, errAuthorizerUnavailable) {
+				h.logEvent(ctx, slog.LevelError, accountID, "", "", operation, "enforcer_unavailable")
+				httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, err)
+				return nil, authzenforcer.Principal{}, "", false
+			}
 			h.logEvent(ctx, slog.LevelError, accountID, "", "", operation, "authz_error")
 			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
 			return nil, authzenforcer.Principal{}, "", false
@@ -887,6 +950,11 @@ func (h *Handler) authorizeOperation(
 	if !platformAuthorized {
 		allowed, err := enf.Enforce(ctx, principal.Subject, principal.Domain(), entry.Obj, entry.Act)
 		if err != nil {
+			if errors.Is(err, errAuthorizerUnavailable) {
+				h.logEvent(ctx, slog.LevelError, accountID, "", "", operation, "enforcer_unavailable")
+				httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, err)
+				return nil, authzenforcer.Principal{}, "", false
+			}
 			h.logEvent(ctx, slog.LevelError, accountID, "", "", operation, "authz_error")
 			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
 			return nil, authzenforcer.Principal{}, "", false
@@ -1187,14 +1255,26 @@ func (h *Handler) runInSharedSQLTx(
 		if err != nil {
 			return err
 		}
-		txMem, err := memstore.New(memstore.Config{
-			MemoryFiles:  txBots.MemoryFiles(),
-			Journal:      txBots.MemoryJournal(),
-			BotRepo:      txBots.Bots(),
-			MaxFileBytes: h.maxFileBytes,
-			Clock:        h.clock,
-			Telemetry:    h.telemetry,
-		})
+		txStoreCfg := h.storeCfg
+		if len(txStoreCfg.Secrets) > 0 {
+			txStoreCfg.Secrets = slices.Clone(txStoreCfg.Secrets)
+		}
+		txStoreCfg.Tx = nil
+		txStoreCfg.MemoryFiles = txBots.MemoryFiles()
+		txStoreCfg.Journal = txBots.MemoryJournal()
+		txStoreCfg.BotRepo = txBots.Bots()
+		// Publish bus events only after the surrounding SQL transaction commits.
+		txStoreCfg.Bus = nil
+		if txStoreCfg.MaxFileBytes <= 0 {
+			txStoreCfg.MaxFileBytes = h.maxFileBytes
+		}
+		if txStoreCfg.Clock == nil {
+			txStoreCfg.Clock = h.clock
+		}
+		if txStoreCfg.Telemetry == nil {
+			txStoreCfg.Telemetry = h.telemetry
+		}
+		txMem, err := memstore.New(txStoreCfg)
 		if err != nil {
 			return err
 		}
@@ -1619,6 +1699,21 @@ func (h *Handler) enqueueAccountCommand(
 	accountID, runID, cmdType string,
 	payload any,
 ) error {
+	if _, isSQL := h.commands.(devicesCommandsAdapter); isSQL && h.sqlDB != nil {
+		return h.sqlDB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if h.devDialect == devices.DialectPostgres {
+				if err := tx.Exec("SELECT set_config('app.account_id', ?, true)", accountID).Error; err != nil {
+					return err
+				}
+			}
+			txDevs, err := devices.NewStore(tx, h.devDialect, devices.WithClock(h.clock), devices.WithLogger(h.logger))
+			if err != nil {
+				return err
+			}
+			txCmds := txCommandsAdapter{tx: tx, dialect: h.devDialect, clock: h.clock}
+			return h.enqueueAccountCommandWith(ctx, txCmds, txDevs.Devices, accountID, runID, cmdType, payload)
+		})
+	}
 	return h.enqueueAccountCommandWith(ctx, h.commands, h.devices, accountID, runID, cmdType, payload)
 }
 
@@ -2073,9 +2168,10 @@ func scrubText(in string) string {
 	if in == "" {
 		return ""
 	}
-	// Preserve canonical memstore secret placeholders ([secret:<name>],
-	// {{secret:<name>}}, [REDACTED:secret:<name>]) across scrub passes so
-	// telemetry.ScrubString's inline secret matcher does not mangle them.
+	// Preserve canonical memstore secret placeholders ([secret:<name>] and
+	// [REDACTED]) across scrub passes, matching memstore.FileStore's
+	// buildSecretScrubber so telemetry.ScrubString's inline secret matcher does
+	// not mangle them and applier replay comparisons stay canonical.
 	sentinelPrefix := "\x00HUGOPRES"
 	for strings.Contains(in, sentinelPrefix) {
 		sentinelPrefix += "_"
@@ -2293,22 +2389,7 @@ func WireApp(a *app.App) {
 		auditor = authzenforcer.NewAuditChainAdapter(appStore.AuditChain())
 	}
 
-	memStore, err := memstore.New(memstore.Config{
-		Tx:          botsStore,
-		MemoryFiles: botsStore.MemoryFiles(),
-		Journal:     botsStore.MemoryJournal(),
-		BotRepo:     botsStore.Bots(),
-		Bus:         a.Bus,
-		Clock:       a.Clock,
-		Telemetry:   a.Telemetry,
-	})
-	if err != nil {
-		logWireError(a.Logger, "wire_memory_store_failed")
-		return
-	}
-
 	handler, err := NewHandler(Config{
-		Store:           memStore,
 		Bots:            botsStore.Bots(),
 		MemoryFiles:     botsStore.MemoryFiles(),
 		Journal:         botsStore.MemoryJournal(),

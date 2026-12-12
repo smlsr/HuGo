@@ -568,6 +568,62 @@ func MemoryOperationKeys() map[gen.OperationKey]struct{} {
 	}
 }
 
+const headerTunnelRole = "X-Hugo-Role"
+
+type verifiedTunnelRoleKey struct{}
+
+type localAuthzApprovalKey struct{}
+
+type localAuthzApproval struct {
+	sub       string
+	accountID string
+	obj       string
+	act       string
+}
+
+func withVerifiedTunnelRole(ctx context.Context, role string) context.Context {
+	if role == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, verifiedTunnelRoleKey{}, role)
+}
+
+func verifiedTunnelRoleFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if role, ok := ctx.Value(verifiedTunnelRoleKey{}).(string); ok {
+		return role
+	}
+	return ""
+}
+
+func withLocalAuthzApproval(ctx context.Context, a localAuthzApproval) context.Context {
+	return context.WithValue(ctx, localAuthzApprovalKey{}, a)
+}
+
+func localAuthzApprovalFromContext(ctx context.Context) (localAuthzApproval, bool) {
+	if ctx == nil {
+		return localAuthzApproval{}, false
+	}
+	a, ok := ctx.Value(localAuthzApprovalKey{}).(localAuthzApproval)
+	return a, ok
+}
+
+func normalizeTunnelRoleSubject(raw string) string {
+	r := strings.ToLower(strings.TrimSpace(raw))
+	if r == "" {
+		return ""
+	}
+	if strings.HasPrefix(r, "role:") {
+		if len(r) == len("role:") {
+			return ""
+		}
+		return r
+	}
+	return "role:" + r
+}
+
 var errAuthorizerUnavailable = errors.New("api/memory: local authorizer unavailable")
 
 // CasbinLocalAuthorizer adapts a Casbin app.Enforcer (such as
@@ -598,6 +654,98 @@ func (a *CasbinLocalAuthorizer) Can(ctx context.Context, sub, dom, obj, act stri
 	return a.enforcer.Enforce(ctx, sub, dom, obj, act)
 }
 
+// hugodCasbinAuthorizer backs WireHugod's LocalHandler using real Casbin
+// policies loaded from config/casbin/policy.csv. Because hugod's local SQLite
+// store does not mirror cloud user-to-role `g` rows, verified TransportTunnel
+// requests for user subjects (`X-Hugo-Actor: user:<id>`) evaluate against
+// `X-Hugo-Role` (when forwarded) or validate the cloud-granted `X-Hugo-Scopes`
+// against Casbin policy.csv while keeping role subjects, explicit `g` rows, and
+// platform cross-tenant checks strictly enforced.
+type hugodCasbinAuthorizer struct {
+	enforcer app.Enforcer
+}
+
+func (a *hugodCasbinAuthorizer) Can(ctx context.Context, sub, dom, obj, act string) (bool, error) {
+	if a == nil || isNilEnforcer(a.enforcer) {
+		return false, errAuthorizerUnavailable
+	}
+	sub = strings.TrimSpace(sub)
+	dom = strings.TrimSpace(dom)
+	if sub == "" || dom == "" {
+		return false, nil
+	}
+	if dom != authzenforcer.PlatformDomain && !strings.HasPrefix(dom, authzenforcer.AccountDomainPrefix) {
+		dom = authzenforcer.DomainForAccount(dom)
+	}
+
+	ok, err := a.enforcer.Enforce(ctx, sub, dom, obj, act)
+	if err != nil || ok {
+		return ok, err
+	}
+	// Never grant platform-wide ("*") cross-tenant overrides via tunnel delegation.
+	if dom == authzenforcer.PlatformDomain {
+		return false, nil
+	}
+	// Explicit Casbin role subjects (e.g. role:viewer, role:approver) were already
+	// evaluated directly against policy.csv and denied.
+	if strings.HasPrefix(sub, "role:") {
+		return false, nil
+	}
+	// If this enforcer holds explicit user->role grouping rows for sub in dom,
+	// respect the deny returned by Enforce above.
+	if concrete, ok := a.enforcer.(*authzenforcer.Enforcer); ok && concrete != nil && concrete.Synced() != nil {
+		if roles := concrete.Synced().GetRolesForUserInDomain(sub, dom); len(roles) > 0 {
+			return false, nil
+		}
+	}
+	// Only verified TransportTunnel calls carrying a non-owner tunnel identity
+	// may delegate to a cloud-forwarded X-Hugo-Role or X-Hugo-Scopes check.
+	if botapp.TransportFromContext(ctx) != botapp.TransportTunnel {
+		return false, nil
+	}
+	ident, hasIdent := localapi.IdentityFromContext(ctx)
+	if !hasIdent || ident.Transport != botapp.TransportTunnel || ident.IsOwner {
+		return false, nil
+	}
+	if !localHasScope(ident.Scopes, obj, act) {
+		return false, nil
+	}
+	if tunnelRole := verifiedTunnelRoleFromContext(ctx); tunnelRole != "" {
+		roleSub := normalizeTunnelRoleSubject(tunnelRole)
+		if roleSub == "" {
+			return false, nil
+		}
+		return a.enforcer.Enforce(ctx, roleSub, dom, obj, act)
+	}
+	return a.enforcer.Enforce(ctx, "role:member", dom, obj, act)
+}
+
+// localAuthorizerEnforcer bridges LocalConfig.Authorizer to app.Enforcer inside
+// LocalHandler's inner Handler so custom LocalConfig.Authorizer implementations
+// work seamlessly end-to-end while Handler.authorizeOperation continues running
+// fail-closed (including cross-tenant 404 checks).
+type localAuthorizerEnforcer struct {
+	authorizer localapi.Authorizer
+}
+
+func (e localAuthorizerEnforcer) Enforce(ctx context.Context, sub, dom, obj, act string) (bool, error) {
+	if isNilAuthorizer(e.authorizer) {
+		return false, errAuthorizerUnavailable
+	}
+	if dom != authzenforcer.PlatformDomain {
+		if approved, ok := localAuthzApprovalFromContext(ctx); ok {
+			normDom := strings.TrimPrefix(strings.TrimSpace(dom), authzenforcer.AccountDomainPrefix)
+			if approved.sub == strings.TrimSpace(sub) &&
+				approved.accountID == normDom &&
+				approved.obj == obj &&
+				approved.act == act {
+				return true, nil
+			}
+		}
+	}
+	return e.authorizer.Can(ctx, sub, dom, obj, act)
+}
+
 // LocalConfig configures a local hugod HTTP handler serving the 7 memory operations.
 type LocalConfig struct {
 	Handler          *Handler
@@ -624,6 +772,9 @@ func isNilAuthorizer(a localapi.Authorizer) bool {
 	if ca, ok := a.(*CasbinLocalAuthorizer); ok && ca == nil {
 		return true
 	}
+	if ha, ok := a.(*hugodCasbinAuthorizer); ok && ha == nil {
+		return true
+	}
 	return false
 }
 
@@ -646,8 +797,9 @@ func NewLocalHandler(cfg LocalConfig) (*LocalHandler, error) {
 		logger = slog.New(slog.DiscardHandler)
 	}
 
+	inner := cfg.Handler.withEnforcer(localAuthorizerEnforcer{authorizer: cfg.Authorizer})
 	lh := &LocalHandler{
-		handler:          cfg.Handler,
+		handler:          inner,
 		authorizer:       cfg.Authorizer,
 		authTable:        authzenforcer.OperationAuthTableFromGenerated(),
 		defaultAccountID: acct,
@@ -656,7 +808,7 @@ func NewLocalHandler(cfg LocalConfig) (*LocalHandler, error) {
 
 	r := chi.NewRouter()
 	r.Use(lh.authzMiddleware)
-	gen.HandlerWithOptions(WrapServer(gen.Unimplemented{}, cfg.Handler), gen.ChiServerOptions{
+	gen.HandlerWithOptions(WrapServer(gen.Unimplemented{}, inner), gen.ChiServerOptions{
 		BaseRouter: r,
 		ErrorHandlerFunc: func(w http.ResponseWriter, req *http.Request, err error) {
 			httpx.ErrorContext(w, req.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, err)
@@ -682,7 +834,7 @@ func (l *LocalHandler) authzMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		ident, req, ok := l.resolveLocalIdentity(r)
+		ident, tunnelRole, req, ok := l.resolveLocalIdentity(r)
 		if !ok {
 			httpx.ErrorContext(w, r.Context(), http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("authentication required"))
 			return
@@ -706,7 +858,12 @@ func (l *LocalHandler) authzMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		allowed, err := l.authorizeLocal(req.Context(), ident, obj, act)
+		authCtx := localapi.WithIdentity(req.Context(), ident)
+		if tunnelRole != "" {
+			authCtx = withVerifiedTunnelRole(authCtx, tunnelRole)
+		}
+
+		allowed, err := l.authorizeLocal(authCtx, ident, obj, act)
 		if err != nil {
 			if errors.Is(err, errAuthorizerUnavailable) {
 				httpx.ErrorContext(w, req.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, err)
@@ -724,11 +881,17 @@ func (l *LocalHandler) authzMiddleware(next http.Handler) http.Handler {
 		if ident.IsOwner {
 			sub = "role:owner"
 		}
-		ctx := ports.WithAccount(req.Context(), acct)
+		ctx := ports.WithAccount(authCtx, acct)
 		ctx = authzenforcer.WithPrincipal(ctx, authzenforcer.Principal{
 			Subject:   sub,
 			UserID:    ident.Actor,
 			AccountID: acct,
+		})
+		ctx = withLocalAuthzApproval(ctx, localAuthzApproval{
+			sub:       sub,
+			accountID: acct,
+			obj:       obj,
+			act:       act,
 		})
 		next.ServeHTTP(w, req.WithContext(ctx))
 	})
@@ -736,23 +899,27 @@ func (l *LocalHandler) authzMiddleware(next http.Handler) http.Handler {
 
 // resolveLocalIdentity resolves the local or tunnel caller identity while
 // ensuring X-Hugo-* headers are trusted ONLY over verified TransportTunnel.
-func (l *LocalHandler) resolveLocalIdentity(r *http.Request) (localapi.Identity, *http.Request, bool) {
+func (l *LocalHandler) resolveLocalIdentity(r *http.Request) (localapi.Identity, string, *http.Request, bool) {
 	transport := botapp.TransportFromContext(r.Context())
 
 	if transport == botapp.TransportTunnel {
+		role := strings.TrimSpace(r.Header.Get(headerTunnelRole))
+		if role != "" && !isSafeLocalHeaderToken(role) {
+			return localapi.Identity{}, "", r, false
+		}
 		if ident, ok := localapi.IdentityFromContext(r.Context()); ok {
 			if ident.Transport != botapp.TransportTunnel || !isSafeLocalHeaderToken(ident.Actor) {
-				return localapi.Identity{}, r, false
+				return localapi.Identity{}, "", r, false
 			}
-			return ident, r, true
+			return ident, role, r, true
 		}
 		actor := strings.TrimSpace(r.Header.Get(localapi.HeaderActor))
 		if !isSafeLocalHeaderToken(actor) {
-			return localapi.Identity{}, r, false
+			return localapi.Identity{}, "", r, false
 		}
 		acct := strings.TrimSpace(r.Header.Get(localapi.HeaderAccount))
 		if acct != "" && !isSafeLocalHeaderToken(acct) {
-			return localapi.Identity{}, r, false
+			return localapi.Identity{}, "", r, false
 		}
 		return localapi.Identity{
 			Actor:     actor,
@@ -760,7 +927,7 @@ func (l *LocalHandler) resolveLocalIdentity(r *http.Request) (localapi.Identity,
 			Transport: botapp.TransportTunnel,
 			IsOwner:   false,
 			Scopes:    parseLocalTunnelScopes(r.Header.Get(localapi.HeaderScopes)),
-		}, r, true
+		}, role, r, true
 	}
 
 	// Non-tunnel transport (loopback/socket): never trust X-Hugo-* headers, and
@@ -769,12 +936,12 @@ func (l *LocalHandler) resolveLocalIdentity(r *http.Request) (localapi.Identity,
 
 	if ident, ok := localapi.IdentityFromContext(sanitized.Context()); ok {
 		if ident.Transport == botapp.TransportTunnel || !ident.IsOwner {
-			return localapi.Identity{}, sanitized, false
+			return localapi.Identity{}, "", sanitized, false
 		}
 		ident.Actor = localapi.LocalOwnerActor
 		ident.Transport = transport
 		ident.Scopes = nil
-		return ident, sanitized, true
+		return ident, "", sanitized, true
 	}
 
 	if caller, ok := botapp.CallerFromContext(sanitized.Context()); ok && caller.IsOwner {
@@ -782,10 +949,10 @@ func (l *LocalHandler) resolveLocalIdentity(r *http.Request) (localapi.Identity,
 			Actor:     localapi.LocalOwnerActor,
 			Transport: transport,
 			IsOwner:   true,
-		}, sanitized, true
+		}, "", sanitized, true
 	}
 
-	return localapi.Identity{}, sanitized, false
+	return localapi.Identity{}, "", sanitized, false
 }
 
 func stripHugoIdentityHeaders(r *http.Request) *http.Request {
@@ -794,7 +961,8 @@ func stripHugoIdentityHeaders(r *http.Request) *http.Request {
 	}
 	if r.Header.Get(localapi.HeaderActor) == "" &&
 		r.Header.Get(localapi.HeaderScopes) == "" &&
-		r.Header.Get(localapi.HeaderAccount) == "" {
+		r.Header.Get(localapi.HeaderAccount) == "" &&
+		r.Header.Get(headerTunnelRole) == "" {
 		return r
 	}
 	cloned := r.Clone(r.Context())
@@ -802,6 +970,7 @@ func stripHugoIdentityHeaders(r *http.Request) *http.Request {
 	cloned.Header.Del(localapi.HeaderActor)
 	cloned.Header.Del(localapi.HeaderScopes)
 	cloned.Header.Del(localapi.HeaderAccount)
+	cloned.Header.Del(headerTunnelRole)
 	return cloned
 }
 
@@ -977,17 +1146,18 @@ func WireHugod(a *botapp.App) error {
 		}
 	}
 
+	hugodAuth := &hugodCasbinAuthorizer{enforcer: enf}
 	h, err := NewHandler(Config{
-		Store:        memStore,
-		Bots:         botsStore.Bots(),
-		MemoryFiles:  botsStore.MemoryFiles(),
-		Journal:      botsStore.MemoryJournal(),
-		Tx:           botsStore,
-		Enforcer:     enf,
-		MaxBodyBytes: a.Config.MaxBodyBytes,
-		Clock:        a.Clock,
-		Logger:       a.Logger,
-		Telemetry:    a.Telemetry,
+		Store:             memStore,
+		Bots:              botsStore.Bots(),
+		MemoryFiles:       botsStore.MemoryFiles(),
+		Journal:           botsStore.MemoryJournal(),
+		Tx:                botsStore,
+		EnforcerInterface: localAuthorizerEnforcer{authorizer: hugodAuth},
+		MaxBodyBytes:      a.Config.MaxBodyBytes,
+		Clock:             a.Clock,
+		Logger:            a.Logger,
+		Telemetry:         a.Telemetry,
 	})
 	if err != nil {
 		return err
@@ -995,7 +1165,7 @@ func WireHugod(a *botapp.App) error {
 
 	lh, err := NewLocalHandler(LocalConfig{
 		Handler:          h,
-		Authorizer:       NewCasbinLocalAuthorizer(enf),
+		Authorizer:       hugodAuth,
 		DefaultAccountID: localapi.DefaultAccountID,
 		Logger:           a.Logger,
 	})

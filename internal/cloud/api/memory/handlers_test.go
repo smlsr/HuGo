@@ -32,6 +32,7 @@ import (
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
 	localapi "github.com/hugo-ai/hugo/internal/bot/api"
 	botapp "github.com/hugo-ai/hugo/internal/bot/app"
+	"github.com/hugo-ai/hugo/internal/bot/eventlog"
 	cloudmemory "github.com/hugo-ai/hugo/internal/cloud/api/memory"
 	cloudapp "github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/httpx"
@@ -2623,11 +2624,11 @@ func TestBugbot5_ScrubTextPreservesSecretPlaceholdersAndApplierReplay(t *testing
 		t.Fatalf("ReadMemoryFile mangled placeholder: (%d, %s)", rec.Code, rec.Body.String())
 	}
 
-	// Verify [secret:crm_key], {{secret:stripe_key}}, and [REDACTED:secret:openai_key]
-	// all survive handlers.go's scrubText verbatim in ListMemoryFiles and ListMemoryJournal,
-	// while raw inline secrets in the same text are still redacted.
-	allContent := "A=[secret:crm_key] B={{secret:stripe_key}} C=[REDACTED:secret:openai_key] raw_secret=supersecretval99"
-	wantAll := "A=[secret:crm_key] B={{secret:stripe_key}} C=[REDACTED:secret:openai_key] raw_secret=[REDACTED]"
+	// Verify handlers.go's scrubText aligns strictly with memstore.FileStore:
+	// [secret:<name>] and [REDACTED] are preserved verbatim while raw inline
+	// secrets (and non-bracket forms like {{secret:...}}) are redacted identically.
+	allContent := "A=[secret:crm_key] B=[REDACTED] C={{secret:stripe_key}} D=[REDACTED:secret:openai_key] raw_secret=supersecretval99"
+	wantAll := "A=[secret:crm_key] B=[REDACTED] C={{secret:[REDACTED]}} D=[REDACTED:secret:[REDACTED]] raw_secret=[REDACTED]"
 	_ = fx.botsStore.MemoryFiles().Put(acmeCtx, bots.MemoryFile{
 		AccountID: acmeAccountID,
 		BotID:     atlasBotID,
@@ -3097,6 +3098,582 @@ func TestBugbot7_ReplicatedUndoCreationPaginationAndDiskBootstrapped(t *testing.
 		}
 		if _, statErr := os.Stat(diskPath); !errors.Is(statErr, os.ErrNotExist) {
 			t.Fatalf("expected disk file removed, stat err=%v", statErr)
+		}
+	})
+}
+
+// --- Round 2 Bugbot Regression Tests (Items 1–3) ---
+
+type recordingMemorySwitch struct {
+	mu      sync.Mutex
+	enabled map[string]bool
+	calls   int
+}
+
+func (s *recordingMemorySwitch) IsMemoryEnabled(_ context.Context, botID string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls++
+	if v, ok := s.enabled[botID]; ok {
+		return v, nil
+	}
+	return true, nil
+}
+
+type recordingEventSink struct {
+	mu     sync.Mutex
+	events []string
+}
+
+func (s *recordingEventSink) Append(_ context.Context, req eventlog.AppendRequest) (gen.EventEnvelope, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	evType := fmt.Sprintf("%T", req.Event)
+	s.events = append(s.events, evType)
+	return gen.EventEnvelope{Seq: int64(len(s.events)), Type: evType}, nil
+}
+
+type recordingKnowledgeBridge struct {
+	mu       sync.Mutex
+	synced   []string
+	archived []string
+}
+
+func (b *recordingKnowledgeBridge) GetEntry(_ context.Context, _ memstore.KnowledgeLayer, _, _ string) (memstore.KnowledgeEntry, error) {
+	return memstore.KnowledgeEntry{}, ports.ErrNotFound
+}
+
+func (b *recordingKnowledgeBridge) PutEntryIfRev(_ context.Context, entry memstore.KnowledgeEntry, _ int64, _ *string, _ string) (memstore.KnowledgeEntry, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.synced = append(b.synced, entry.Key)
+	return entry, nil
+}
+
+func (b *recordingKnowledgeBridge) ListRevisions(_ context.Context, _ memstore.KnowledgeLayer, _, _ string) ([]memstore.KnowledgeRevision, error) {
+	return nil, nil
+}
+
+func (b *recordingKnowledgeBridge) ArchiveEntry(_ context.Context, _ memstore.KnowledgeLayer, _, key string, _ int64, _ *string, _, _, _ string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.archived = append(b.archived, key)
+	return nil
+}
+
+type tenantAwareSpyAuthorizer struct {
+	mu    sync.Mutex
+	calls [][4]string
+	allow bool
+}
+
+func (s *tenantAwareSpyAuthorizer) Can(_ context.Context, sub, dom, obj, act string) (bool, error) {
+	s.mu.Lock()
+	s.calls = append(s.calls, [4]string{sub, dom, obj, act})
+	s.mu.Unlock()
+	if dom == authzenforcer.PlatformDomain {
+		return false, nil
+	}
+	return s.allow, nil
+}
+
+// TestBugbotR2_1_WireHugodTunneledUsersAndCustomLocalAuthorizer verifies Round 2 Item 1:
+// WireHugod serves verified TransportTunnel requests for user subjects (X-Hugo-Actor: user:<id>)
+// using cloud-forwarded X-Hugo-Scopes / X-Hugo-Role against Casbin policy.csv (allowing authorized
+// reads/writes, denying missing scopes, viewer writes, and cross-tenant escapes), and LocalHandler
+// delegates cleanly to custom LocalConfig.Authorizer implementations without downstream mismatch.
+func TestBugbotR2_1_WireHugodTunneledUsersAndCustomLocalAuthorizer(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("WireHugod_verified_tunnel_user_requests", func(t *testing.T) {
+		ba, err := botapp.New(ctx, botapp.Config{
+			DataDir:          t.TempDir(),
+			DisableTelemetry: true,
+			Registrars:       []func(*botapp.App) error{localapi.Wire, cloudmemory.WireHugod},
+		})
+		if err != nil {
+			t.Fatalf("botapp.New(localapi.Wire, WireHugod): %v", err)
+		}
+		t.Cleanup(func() { _ = ba.Close(context.Background()) })
+
+		// Seed a local bot under hugod's default account.
+		bStore, err := bots.NewFromSQL(ba.Store.DB(), bots.DialectSQLite)
+		if err != nil {
+			t.Fatalf("bots.NewFromSQL: %v", err)
+		}
+		defaultCtx := ports.WithAccount(ctx, localapi.DefaultAccountID)
+		if err := bStore.Bots().Put(defaultCtx, bots.Bot{
+			ID: atlasBotID, AccountID: localapi.DefaultAccountID, Name: "atlas",
+			Placement: "local", ApprovalMode: "supervised", MemoryOn: true, CreatedAt: time.Now().UTC(),
+		}); err != nil {
+			t.Fatalf("seed hugod bot: %v", err)
+		}
+
+		doTunnel := func(method, path, body, actor, scopes, role, acct string) *httptest.ResponseRecorder {
+			var r io.Reader
+			if body != "" {
+				r = strings.NewReader(body)
+			}
+			req := httptest.NewRequest(method, path, r)
+			if body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			if actor != "" {
+				req.Header.Set(localapi.HeaderActor, actor)
+			}
+			if scopes != "" {
+				req.Header.Set(localapi.HeaderScopes, scopes)
+			}
+			if role != "" {
+				req.Header.Set("X-Hugo-Role", role)
+			}
+			if acct != "" {
+				req.Header.Set(localapi.HeaderAccount, acct)
+			}
+			req = req.WithContext(botapp.WithTransport(req.Context(), botapp.TransportTunnel))
+			rec := httptest.NewRecorder()
+			ba.Router().ServeHTTP(rec, req)
+			return rec
+		}
+
+		const tunnelUser = "user:01J00000000000000000000003"
+
+		// 1. Tunneled user with memory:read succeeds on bot & shared reads, denied on write & journal.
+		if rec := doTunnel(http.MethodGet, "/api/v1/bots/"+atlasBotID+"/memory", "", tunnelUser, "memory:read", "", ""); rec.Code != http.StatusOK {
+			t.Fatalf("tunnel user memory:read listMemoryFiles = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+		if rec := doTunnel(http.MethodGet, "/api/v1/memory/shared", "", tunnelUser, "memory:read", "", ""); rec.Code != http.StatusOK {
+			t.Fatalf("tunnel user memory:read getSharedMemory = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+		if rec := doTunnel(http.MethodPut, "/api/v1/memory/shared", `{"path":"shared/MEMORY.md","content":"blocked","base_rev":0}`, tunnelUser, "memory:read", "", ""); rec.Code != http.StatusForbidden {
+			t.Fatalf("tunnel user missing memory:write = %d, want 403; body=%s", rec.Code, rec.Body.String())
+		}
+		if rec := doTunnel(http.MethodGet, "/api/v1/bots/"+atlasBotID+"/memory/journal", "", tunnelUser, "memory:read", "", ""); rec.Code != http.StatusForbidden {
+			t.Fatalf("tunnel user missing knowledge:read = %d, want 403; body=%s", rec.Code, rec.Body.String())
+		}
+
+		// 2. Tunneled user with memory:read memory:write knowledge:read succeeds on writes & journal.
+		if rec := doTunnel(http.MethodPut, "/api/v1/bots/"+atlasBotID+"/memory/file", `{"path":"MEMORY.md","content":"# Tunnel User Write\n","base_rev":0}`, tunnelUser, "memory:read memory:write", "", ""); rec.Code != http.StatusOK {
+			t.Fatalf("tunnel user memory:write bot file = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+		if rec := doTunnel(http.MethodPut, "/api/v1/memory/shared", `{"path":"shared/MEMORY.md","content":"# Tunnel Shared\n","base_rev":0}`, tunnelUser, "memory:write", "", ""); rec.Code != http.StatusOK {
+			t.Fatalf("tunnel user memory:write shared = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+		if rec := doTunnel(http.MethodGet, "/api/v1/bots/"+atlasBotID+"/memory/journal", "", tunnelUser, "knowledge:read", "", ""); rec.Code != http.StatusOK {
+			t.Fatalf("tunnel user knowledge:read journal = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+
+		// 3. Tunneled user with X-Hugo-Role: viewer is allowed read, DENIED write even with memory:write scope!
+		if rec := doTunnel(http.MethodGet, "/api/v1/memory/shared", "", tunnelUser, "memory:read", "viewer", ""); rec.Code != http.StatusOK {
+			t.Fatalf("tunnel viewer read = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+		if rec := doTunnel(http.MethodPut, "/api/v1/memory/shared", `{"path":"shared/MEMORY.md","content":"nope","base_rev":1}`, tunnelUser, "memory:write", "viewer", ""); rec.Code != http.StatusForbidden {
+			t.Fatalf("tunnel X-Hugo-Role=viewer write must be denied by Casbin -> got %d, want 403; body=%s", rec.Code, rec.Body.String())
+		}
+
+		// 4. Tunneled user with X-Hugo-Role: member + memory:write scope succeeds,
+		//    while X-Hugo-Role: member without memory:write scope is still denied!
+		if rec := doTunnel(http.MethodPut, "/api/v1/memory/shared", `{"path":"shared/MEMORY.md","content":"# Blocked No Scope\n","base_rev":1}`, tunnelUser, "memory:read", "member", ""); rec.Code != http.StatusForbidden {
+			t.Fatalf("tunnel X-Hugo-Role=member without memory:write scope = %d, want 403; body=%s", rec.Code, rec.Body.String())
+		}
+		if rec := doTunnel(http.MethodPut, "/api/v1/memory/shared", `{"path":"shared/MEMORY.md","content":"# Member Role Write\n","base_rev":1}`, tunnelUser, "memory:write", "member", ""); rec.Code != http.StatusOK {
+			t.Fatalf("tunnel X-Hugo-Role=member write = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+
+		// 5. Tunneled user attempting cross-tenant query escape -> 404 (never granted platform "*" domain).
+		if rec := doTunnel(http.MethodGet, "/api/v1/memory/shared?account_id=globex", "", tunnelUser, "memory:read", "owner", localapi.DefaultAccountID); rec.Code != http.StatusNotFound {
+			t.Fatalf("tunnel cross-tenant escape = %d, want 404; body=%s", rec.Code, rec.Body.String())
+		}
+
+		// 6. Loopback caller without install token trying to spoof X-Hugo-Role + X-Hugo-Actor -> 401.
+		spoof := httptest.NewRequest(http.MethodGet, "/api/v1/memory/shared", nil)
+		spoof.Header.Set(localapi.HeaderActor, tunnelUser)
+		spoof.Header.Set("X-Hugo-Role", "owner")
+		spoof.Header.Set(localapi.HeaderScopes, "memory:read")
+		rec := httptest.NewRecorder()
+		ba.Router().ServeHTTP(rec, spoof)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("loopback spoofed X-Hugo-Role without token = %d, want 401; body=%s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("LocalHandler_custom_Authorizer_works_end_to_end_for_non_owner", func(t *testing.T) {
+		fx := newTestFixture(t)
+		// Note: "user:custom-tunnel-actor" has ZERO g role-binding rows in fx.enforcer!
+		customAuth := &tenantAwareSpyAuthorizer{allow: true}
+		lh, err := cloudmemory.NewLocalHandler(cloudmemory.LocalConfig{
+			Handler:          fx.handler,
+			Authorizer:       customAuth,
+			DefaultAccountID: acmeAccountID,
+			Logger:           fx.logger,
+		})
+		if err != nil {
+			t.Fatalf("NewLocalHandler(customAuth): %v", err)
+		}
+
+		// Read approved by custom Authorizer succeeds 200 (not rejected by fx.handler's separate enforcer!).
+		readReq := httptest.NewRequest(http.MethodGet, "/api/v1/memory/shared", nil)
+		readReq.Header.Set(localapi.HeaderActor, "user:custom-tunnel-actor")
+		readReq.Header.Set(localapi.HeaderScopes, "memory:read")
+		readReq = readReq.WithContext(botapp.WithTransport(readReq.Context(), botapp.TransportTunnel))
+		rec := httptest.NewRecorder()
+		lh.ServeHTTP(rec, readReq)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("custom Authorizer non-owner read = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+		if len(customAuth.calls) != 1 || customAuth.calls[0][0] != "user:custom-tunnel-actor" || customAuth.calls[0][1] != acmeAccountID {
+			t.Fatalf("expected 1 customAuth call with defaulted acct, got %v", customAuth.calls)
+		}
+
+		// Write approved by custom Authorizer + matching scope succeeds 200.
+		writeReq := httptest.NewRequest(http.MethodPut, "/api/v1/memory/shared",
+			strings.NewReader(`{"path":"shared/MEMORY.md","content":"# Custom Authz Write\n","base_rev":1}`))
+		writeReq.Header.Set("Content-Type", "application/json")
+		writeReq.Header.Set(localapi.HeaderActor, "user:custom-tunnel-actor")
+		writeReq.Header.Set(localapi.HeaderScopes, "memory:write")
+		writeReq = writeReq.WithContext(botapp.WithTransport(writeReq.Context(), botapp.TransportTunnel))
+		rec = httptest.NewRecorder()
+		lh.ServeHTTP(rec, writeReq)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("custom Authorizer non-owner write = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+
+		// Cross-tenant query param STILL fails closed with 404 inside inner Handler.authorizeOperation!
+		xtReq := httptest.NewRequest(http.MethodGet, "/api/v1/memory/shared?account_id="+globexAccountID, nil)
+		xtReq.Header.Set(localapi.HeaderActor, "user:custom-tunnel-actor")
+		xtReq.Header.Set(localapi.HeaderScopes, "memory:read")
+		xtReq = xtReq.WithContext(botapp.WithTransport(xtReq.Context(), botapp.TransportTunnel))
+		rec = httptest.NewRecorder()
+		lh.ServeHTTP(rec, xtReq)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("custom Authorizer cross-tenant query = %d, want 404; body=%s", rec.Code, rec.Body.String())
+		}
+
+		// Custom Authorizer deny -> 403.
+		customAuth.allow = false
+		rec = httptest.NewRecorder()
+		lh.ServeHTTP(rec, readReq)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("custom Authorizer deny = %d, want 403; body=%s", rec.Code, rec.Body.String())
+		}
+	})
+}
+
+// TestBugbotR2_2_NonBracketSecretPlaceholdersIdempotentReplay verifies Round 2 Item 2:
+// Idempotent applier replay succeeds for bracketed ([secret:foo]), curly-brace ({{secret:foo}}),
+// nested redacted ([REDACTED:secret:foo]), and raw-secret payloads across memory.write,
+// memory.shared.write, and memory.undo without spurious revision_conflict, while mismatched
+// payloads still fail with revision_conflict.
+func TestBugbotR2_2_NonBracketSecretPlaceholdersIdempotentReplay(t *testing.T) {
+	ctx := context.Background()
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+	now := time.Now().UTC()
+
+	dbPath := filepath.Join(t.TempDir(), "r2_replay.db")
+	runner, err := migrate.OpenBot(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("migrate.OpenBot: %v", err)
+	}
+	_, _ = runner.Up(ctx)
+	_ = runner.Close()
+	cStore, err := corestore.Open(ctx, corestore.Config{Dialect: corestore.DialectSQLite, DSN: dbPath})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = cStore.Close() })
+	bStore, err := bots.New(cStore.DB(), bots.DialectSQLite)
+	if err != nil {
+		t.Fatalf("bots.New: %v", err)
+	}
+	_ = bStore.Bots().Put(acmeCtx, bots.Bot{
+		ID: atlasBotID, AccountID: acmeAccountID, Name: "atlas",
+		Placement: "local", ApprovalMode: "supervised", MemoryOn: true, CreatedAt: now,
+	})
+	fs, err := memstore.New(memstore.Config{
+		Tx: bStore, MemoryFiles: bStore.MemoryFiles(), Journal: bStore.MemoryJournal(), BotRepo: bStore.Bots(),
+	})
+	if err != nil {
+		t.Fatalf("memstore.New: %v", err)
+	}
+	reg := newFakeApplierRegistry()
+	if err := cloudmemory.RegisterAppliers(reg, fs, slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatalf("RegisterAppliers: %v", err)
+	}
+
+	cases := []struct {
+		name    string
+		path    string
+		content string
+		diff    string
+	}{
+		{
+			name:    "bracket_placeholder",
+			path:    "memory/bracket.md",
+			content: "Use [secret:crm_key] for CRM.",
+			diff:    "Use [secret:other_key] for CRM.",
+		},
+		{
+			name:    "curly_brace_placeholder",
+			path:    "memory/curly.md",
+			content: "Use {{secret:stripe_key}} for Stripe.",
+			diff:    "Use {{secret:stripe_key}} for Billing.",
+		},
+		{
+			name:    "nested_redacted_placeholder",
+			path:    "memory/redacted.md",
+			content: "Use [REDACTED:secret:openai_key] for OpenAI.",
+			diff:    "Use [REDACTED:secret:openai_key] for Anthropic.",
+		},
+		{
+			name:    "raw_inline_and_header_secrets",
+			path:    "memory/raw.md",
+			content: "api_key=sk-1234567890abcdef1234567890\nx-api-key: rawhdr999\n",
+			diff:    "api_key=sk-1234567890abcdef1234567890\nchanged line\n",
+		},
+	}
+
+	var cseq int64
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cseq++
+			payload, _ := json.Marshal(cloudmemory.MemoryWriteCommand{
+				BotID: atlasBotID, Path: tc.path, Content: tc.content, BaseRev: 0, Rev: 1, Actor: "person:" + acmeOwnerID,
+			})
+			cmd := ports.Command{
+				DeviceID: acmeDeviceID, CSeq: cseq, AccountID: acmeAccountID,
+				Type: cloudmemory.CommandTypeMemoryWrite, Payload: payload,
+			}
+			// Attempt 1 (apply) + Attempt 2 & 3 (idempotent replays) must all succeed!
+			for attempt := 1; attempt <= 3; attempt++ {
+				res, err := reg.Dispatch(ctx, cmd)
+				if err != nil || res.Rejected {
+					t.Fatalf("%s memory.write attempt %d failed: res=%+v err=%v", tc.name, attempt, res, err)
+				}
+			}
+
+			// Mismatched content at same rev MUST still reject with revision_conflict.
+			badPayload, _ := json.Marshal(cloudmemory.MemoryWriteCommand{
+				BotID: atlasBotID, Path: tc.path, Content: tc.diff, BaseRev: 0, Rev: 1, Actor: "person:" + acmeOwnerID,
+			})
+			badRes, err := reg.Dispatch(ctx, ports.Command{
+				DeviceID: acmeDeviceID, CSeq: cseq, AccountID: acmeAccountID,
+				Type: cloudmemory.CommandTypeMemoryWrite, Payload: badPayload,
+			})
+			if err != nil || !badRes.Rejected || badRes.Reason != "revision_conflict" {
+				t.Fatalf("%s mismatched replay got res=%+v err=%v, want revision_conflict", tc.name, badRes, err)
+			}
+
+			// Replicated memory.undo with RestoredContent containing the same placeholder shape replays cleanly.
+			restored := tc.content
+			undoPayload, _ := json.Marshal(cloudmemory.MemoryUndoCommand{
+				BotID: atlasBotID, JournalID: "01J00000000000000000CLDUND", Path: tc.path,
+				BaseRev: 1, TargetRev: 2, RestoredContent: &restored, HasTargetState: true, Actor: "person:" + acmeOwnerID,
+			})
+			undoCmd := ports.Command{
+				DeviceID: acmeDeviceID, CSeq: cseq + 100, AccountID: acmeAccountID,
+				Type: cloudmemory.CommandTypeMemoryUndo, Payload: undoPayload,
+			}
+			for attempt := 1; attempt <= 2; attempt++ {
+				res, err := reg.Dispatch(ctx, undoCmd)
+				if err != nil || res.Rejected {
+					t.Fatalf("%s memory.undo attempt %d failed: res=%+v err=%v", tc.name, attempt, res, err)
+				}
+			}
+		})
+	}
+
+	// Shared memory write + replay with curly-brace and nested redacted placeholders.
+	shPayload, _ := json.Marshal(cloudmemory.SharedMemoryWriteCommand{
+		Path: "shared/MEMORY.md", Content: "S1={{secret:stripe_key}} S2=[REDACTED:secret:openai_key] S3=[secret:crm_key]",
+		BaseRev: 0, Rev: 1, Actor: "person:" + acmeOwnerID,
+	})
+	shCmd := ports.Command{
+		DeviceID: acmeDeviceID, CSeq: 900, AccountID: acmeAccountID,
+		Type: cloudmemory.CommandTypeSharedMemoryWrite, Payload: shPayload,
+	}
+	for attempt := 1; attempt <= 3; attempt++ {
+		res, err := reg.Dispatch(ctx, shCmd)
+		if err != nil || res.Rejected {
+			t.Fatalf("memory.shared.write attempt %d failed: res=%+v err=%v", attempt, res, err)
+		}
+	}
+}
+
+// TestBugbotR2_3_SharedSQLTxPreservesConfiguredFileStore verifies Round 2 Item 3:
+// (a) When Config.Store AND Config.DB are both supplied, Handler invokes Config.Store
+// without bypassing its configured Secrets/Scrub/MemorySwitch/Events/Knowledge (while
+// still rolling back cleanly on command enqueue failure).
+// (b) When Config.StoreConfig AND Config.DB are supplied (Config.Store == nil),
+// runInSharedSQLTx copies every non-repo FileStore dependency into the tx-bound store
+// and commits/rolls back memory + commands in a single SQL transaction.
+func TestBugbotR2_3_SharedSQLTxPreservesConfiguredFileStore(t *testing.T) {
+	ownerPrincipal := authzenforcer.Principal{
+		Subject: authzenforcer.SubjectForUser(acmeOwnerID), UserID: acmeOwnerID, AccountID: acmeAccountID,
+	}
+
+	t.Run("explicit_Config_Store_with_DB_is_never_bypassed", func(t *testing.T) {
+		fx := newTestFixture(t)
+		acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+
+		sw := &recordingMemorySwitch{enabled: map[string]bool{atlasBotID: false}}
+		evSink := &recordingEventSink{}
+		kBridge := &recordingKnowledgeBridge{}
+		customStore, err := memstore.New(memstore.Config{
+			Tx:           fx.botsStore,
+			MemoryFiles:  fx.botsStore.MemoryFiles(),
+			Journal:      fx.botsStore.MemoryJournal(),
+			BotRepo:      fx.botsStore.Bots(),
+			MemorySwitch: sw,
+			Events:       evSink,
+			Knowledge:    kBridge,
+			Secrets:      []contextasm.NamedSecret{{Name: "billing_key", Value: "billing-secret-xyz987"}},
+			Scrub: func(s string) string {
+				return strings.ReplaceAll(s, "INTERNAL_TAG", "[SCRUBBED_TAG]")
+			},
+		})
+		if err != nil {
+			t.Fatalf("memstore.New(custom): %v", err)
+		}
+
+		h, err := cloudmemory.NewHandler(cloudmemory.Config{
+			Store:       customStore,
+			Bots:        fx.botsStore.Bots(),
+			MemoryFiles: fx.botsStore.MemoryFiles(),
+			Journal:     fx.botsStore.MemoryJournal(),
+			Tx:          fx.botsStore,
+			DB:          fx.coreStore.DB(),
+			Enforcer:    fx.enforcer,
+			Logger:      fx.logger,
+		})
+		if err != nil {
+			t.Fatalf("NewHandler(Store + DB): %v", err)
+		}
+
+		// 1. Custom MemorySwitch disables MEMORY.md even though SQL bots.memory_on=true -> 409!
+		r := httptest.NewRequest(http.MethodPut, "/api/v1/bots/"+atlasBotID+"/memory/file",
+			strings.NewReader(`{"path":"MEMORY.md","content":"blocked by custom switch","base_rev":1}`))
+		r.Header.Set("Content-Type", "application/json")
+		r = r.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(r.Context(), acmeAccountID), ownerPrincipal))
+		rec := httptest.NewRecorder()
+		h.WriteMemoryFile(rec, r, atlasBotID, gen.WriteMemoryFileParams{})
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("expected custom MemorySwitch 409, got %d; body=%s", rec.Code, rec.Body.String())
+		}
+
+		// 2. SOUL.md write exercises custom Secrets, Scrub, Events, and Knowledge AND enqueues command!
+		soulReq := func() *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/bots/"+atlasBotID+"/memory/file",
+				strings.NewReader(`{"path":"SOUL.md","content":"Key billing-secret-xyz987 and INTERNAL_TAG","base_rev":1}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set(httpx.HeaderIdempotencyKey, "r2-custom-store-1")
+			req = req.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(req.Context(), acmeAccountID), ownerPrincipal))
+			w := httptest.NewRecorder()
+			h.WriteMemoryFile(w, req, atlasBotID, gen.WriteMemoryFileParams{})
+			return w
+		}
+
+		// First trigger command enqueue failure -> rolls back SOUL.md to rev=1 cleanly!
+		if err := fx.coreStore.DB().Exec(`CREATE TRIGGER fail_cmd_r2a BEFORE INSERT ON commands BEGIN SELECT RAISE(ABORT, 'fail'); END;`).Error; err != nil {
+			t.Fatalf("create trigger: %v", err)
+		}
+		if rec = soulReq(); rec.Code < 500 {
+			t.Fatalf("expected 5xx on enqueue fail, got %d", rec.Code)
+		}
+		curSoul, _ := fx.botsStore.MemoryFiles().Get(acmeCtx, bots.MemoryFileKey(atlasBotID, "SOUL.md"))
+		if curSoul.Rev != 1 {
+			t.Fatalf("expected SOUL.md rolled back to rev=1, got rev=%d", curSoul.Rev)
+		}
+
+		// Drop trigger and retry with same base_rev=1 + Idempotency-Key -> 200 with custom scrubbing preserved!
+		if err := fx.coreStore.DB().Exec(`DROP TRIGGER fail_cmd_r2a;`).Error; err != nil {
+			t.Fatalf("drop trigger: %v", err)
+		}
+		rec = soulReq()
+		if rec.Code != http.StatusOK {
+			t.Fatalf("retry SOUL.md with custom Store = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+		var out gen.MemoryFile
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		if out.Content != "Key [secret:billing_key] and [SCRUBBED_TAG]" {
+			t.Fatalf("custom Store Secrets/Scrub dropped: got %q", out.Content)
+		}
+		if len(evSink.events) == 0 || len(kBridge.synced) == 0 {
+			t.Fatalf("expected custom Events (%d) and Knowledge (%d) invoked", len(evSink.events), len(kBridge.synced))
+		}
+	})
+
+	t.Run("StoreConfig_with_DB_preserves_all_deps_inside_shared_SQL_tx", func(t *testing.T) {
+		fx := newTestFixture(t)
+		acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+
+		sw := &recordingMemorySwitch{enabled: map[string]bool{atlasBotID: true}}
+		evSink := &recordingEventSink{}
+		kBridge := &recordingKnowledgeBridge{}
+
+		h, err := cloudmemory.NewHandler(cloudmemory.Config{
+			StoreConfig: &memstore.Config{
+				MemorySwitch: sw,
+				Events:       evSink,
+				Knowledge:    kBridge,
+				Secrets:      []contextasm.NamedSecret{{Name: "tx_secret", Value: "tx-live-secret-554433"}},
+				Scrub: func(s string) string {
+					return strings.ReplaceAll(s, "TX_CUSTOM", "[TX_SCRUBBED]")
+				},
+			},
+			Bots:        fx.botsStore.Bots(),
+			MemoryFiles: fx.botsStore.MemoryFiles(),
+			Journal:     fx.botsStore.MemoryJournal(),
+			Tx:          fx.botsStore,
+			DB:          fx.coreStore.DB(),
+			Enforcer:    fx.enforcer,
+			Logger:      fx.logger,
+		})
+		if err != nil {
+			t.Fatalf("NewHandler(StoreConfig + DB): %v", err)
+		}
+
+		doTxWrite := func() *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/bots/"+atlasBotID+"/memory/file",
+				strings.NewReader(`{"path":"memory/tx-deps.md","content":"Val tx-live-secret-554433 and TX_CUSTOM","base_rev":0}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set(httpx.HeaderIdempotencyKey, "r2-storecfg-tx-1")
+			req = req.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(req.Context(), acmeAccountID), ownerPrincipal))
+			w := httptest.NewRecorder()
+			h.WriteMemoryFile(w, req, atlasBotID, gen.WriteMemoryFileParams{})
+			return w
+		}
+
+		// Force SQL command insert abort -> entire SQL tx rolls back cleanly.
+		if err := fx.coreStore.DB().Exec(`CREATE TRIGGER fail_cmd_r2b BEFORE INSERT ON commands BEGIN SELECT RAISE(ABORT, 'fail tx'); END;`).Error; err != nil {
+			t.Fatalf("create trigger: %v", err)
+		}
+		if rec := doTxWrite(); rec.Code < 500 {
+			t.Fatalf("expected 5xx on tx abort, got %d", rec.Code)
+		}
+		if _, err := fx.botsStore.MemoryFiles().Get(acmeCtx, bots.MemoryFileKey(atlasBotID, "memory/tx-deps.md")); !errors.Is(err, ports.ErrNotFound) {
+			t.Fatalf("expected SQL tx rollback of memory/tx-deps.md, got err=%v", err)
+		}
+
+		// Drop trigger and retry -> commits atomically with ALL StoreConfig deps intact!
+		if err := fx.coreStore.DB().Exec(`DROP TRIGGER fail_cmd_r2b;`).Error; err != nil {
+			t.Fatalf("drop trigger: %v", err)
+		}
+		rec := doTxWrite()
+		if rec.Code != http.StatusOK {
+			t.Fatalf("retry StoreConfig tx write = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+		var out gen.MemoryFile
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		if out.Content != "Val [secret:tx_secret] and [TX_SCRUBBED]" {
+			t.Fatalf("StoreConfig Secrets/Scrub dropped inside SQL tx: got %q", out.Content)
+		}
+		if sw.calls == 0 || len(evSink.events) == 0 || len(kBridge.synced) == 0 {
+			t.Fatalf("expected StoreConfig MemorySwitch (%d), Events (%d), Knowledge (%d) invoked inside SQL tx",
+				sw.calls, len(evSink.events), len(kBridge.synced))
+		}
+		cmds, _ := fx.devStore.Commands.ListPending(acmeCtx, acmeDeviceID, 10)
+		if len(cmds) != 1 {
+			t.Fatalf("expected 1 queued command after atomic tx commit, got %d", len(cmds))
 		}
 	})
 }
