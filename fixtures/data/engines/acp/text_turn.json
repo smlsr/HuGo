@@ -1,0 +1,36 @@
+{
+  "name": "text_turn",
+  "session_id": "sess_acp_text_01",
+  "verify_mcp_list": true,
+  "updates": [
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "content": { "type": "text", "text": "Hello from " }
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "content": { "type": "text", "text": "the HUGO " }
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "content": { "type": "text", "text": "ACP driver." }
+    },
+    {
+      "sessionUpdate": "usage_update",
+      "usage": {
+        "inputTokens": 12,
+        "outputTokens": 7,
+        "totalTokens": 19
+      }
+    }
+  ],
+  "result": {
+    "stopReason": "end_turn",
+    "model": "claude-cli-sonnet",
+    "usage": {
+      "inputTokens": 12,
+      "outputTokens": 7,
+      "totalTokens": 19
+    }
+  }
+}

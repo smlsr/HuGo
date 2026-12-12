@@ -9,7 +9,7 @@ No test calls a live vendor. Doubles live in `hugo-fakes`; data under `fixtures/
 | IdP | `fixtures/data/idp/users.yaml`, `tokens/` | one subject per persona with groups; recorded id_tokens: good, expired, wrong issuer, wrong audience, bad signature, unverified e-mail, unknown user, multi-account, no groups |
 | MCP | `/fake/mcp` + `fixtures/data/mcp/pastes/` | tools `echo`, `create_note`, `send_note`, `big_result`; 20 paste samples |
 | Browser MCP | `/fake/browser-mcp/{playwright,devtools,browserbase,kernel,live-view}` | deterministic doubles for Playwright MCP (stateless & persistent), local loopback Chrome DevTools MCP/CDP, Browserbase MCP, Kernel MCP, signed Live View HTML page, and `?fault=429\|timeout\|captcha\|host_offline` injection (`CR-007`, `CAP-BRW-FAKES`) |
-| Engines | `fixtures/data/engines/<driver>/` | recorded HTTP exchanges per driver |
+| Engines | `fixtures/data/engines/<driver>/` | recorded HTTP or ACP stdio exchanges per driver (`acp/*.json` for `ENG-ACP`) |
 | Sites | `/fake/sites/{crm,shop,login}` | CRM with 25 leads and Export; shop with a pay button; login with password + OTP |
 | Providers | `/fake/providers/{fly,e2b}` | API doubles starting local containers |
 | Sink | `/fake/sink/{name}` | records webhooks, mail, push for assertions |
@@ -97,3 +97,13 @@ Added under `cmd/hugo-fakes/` and `fixtures/data/` with zero live vendor calls:
 
 - Served through `/fake/llm` under logical model `fake-router-fast` (and optional `/fake/router/classify` inspection helper mounted via append-only `cmd/hugo-fakes/wire.go`).
 - Deterministic classification scripts cover: adaptive reasoning effort (`"use NEON model adjusting thinking based on complexity"` → `cloud:google/gemini-4-neon` with `low`/`medium`/`high` effort), tiered complexity routing (`"use haiku for easy, neon for med-large, and opus for anything above"`), local BYOK preference (`local:anthropic/claude-opus-4-6` / `local:ollama/*`), and injectable negative cases (`?fault=inject_escalation` returning an out-of-policy model to prove server-side clamping, `?fault=timeout`, `?fault=malformed`, and `?fault=503` to exercise `fallback_heuristic`).
+
+## Recorded ACP agent exchanges (`fixtures/data/engines/acp/`, ENG-ACP)
+
+Deterministic Agent Client Protocol (ACP) JSON-RPC 2.0 NDJSON fixtures driven by the in-repo fixture ACP subprocess in `internal/engine/acp/driver_test.go` (zero live vendor calls, zero credentials):
+
+- `text_turn.json` — standard multi-chunk text and thinking streaming (`agent_thought_chunk`, `agent_message_chunk`) with usage and `end_turn` stop reason.
+- `tool_call_turn.json` — tool-calling turn verifying loopback MCP `tools/list` / `tools/call` exposure and `tool_call` / `tool_call_update` streaming (`stopReason: "tool_use"`).
+- `image_turn.json` — vision turn validating inline base64 and URL image content-block mapping alongside system prompts and untrusted content markers.
+- `auth_error.json` — JSON-RPC authentication refusal (`-32001` / `auth_required`) mapped to `engine.ErrAuth`.
+- `rate_limit_error.json` — JSON-RPC rate-limit refusal (`-32029` / `rate_limited`, `retryAfterMs`) mapped to `*engine.RateLimitError`.

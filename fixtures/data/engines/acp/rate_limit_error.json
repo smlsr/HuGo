@@ -1,0 +1,11 @@
+{
+  "name": "rate_limit_error",
+  "session_id": "sess_acp_rl_err",
+  "error": {
+    "code": -32029,
+    "message": "rate limit exceeded on subscription plan",
+    "data": {
+      "retryAfterMs": 1500
+    }
+  }
+}

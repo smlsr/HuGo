@@ -1,0 +1,60 @@
+{
+  "name": "tool_call_turn",
+  "session_id": "sess_acp_tool_01",
+  "verify_mcp_list": true,
+  "mcp_calls": [
+    {
+      "toolCallId": "call_1",
+      "name": "echo",
+      "arguments": { "text": "hello" }
+    }
+  ],
+  "updates": [
+    {
+      "sessionUpdate": "agent_thought_chunk",
+      "content": { "type": "text", "text": "Need to call echo tool." }
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "content": { "type": "text", "text": "Invoking " }
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "content": { "type": "text", "text": "echo tool." }
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "call_1",
+      "name": "echo",
+      "status": "in_progress",
+      "argumentsDelta": "{\"text\":"
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "call_1",
+      "name": "echo",
+      "status": "completed",
+      "argumentsDelta": "\"hello\"}",
+      "rawInput": { "text": "hello" }
+    },
+    {
+      "sessionUpdate": "usage_update",
+      "usage": {
+        "inputTokens": 24,
+        "outputTokens": 14,
+        "cacheReadTokens": 4,
+        "totalTokens": 38
+      }
+    }
+  ],
+  "result": {
+    "stopReason": "tool_use",
+    "model": "claude-cli-sonnet",
+    "usage": {
+      "inputTokens": 24,
+      "outputTokens": 14,
+      "cacheReadTokens": 4,
+      "totalTokens": 38
+    }
+  }
+}
