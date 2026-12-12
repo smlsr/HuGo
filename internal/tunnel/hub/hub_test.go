@@ -35,7 +35,9 @@ import (
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/httpx"
+	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	storedevices "github.com/hugo-ai/hugo/internal/store/devices"
+	prodcapstore "github.com/hugo-ai/hugo/internal/store/prodcap"
 	"github.com/hugo-ai/hugo/internal/telemetry"
 	tunnelhub "github.com/hugo-ai/hugo/internal/tunnel/hub"
 	"github.com/hugo-ai/hugo/pkg/ports"
@@ -1042,12 +1044,34 @@ func TestAC5_ObservabilityGaugeAndZeroSecretLogging(t *testing.T) {
 	})
 	defer func() { _ = h.Close() }()
 
+	registeredCh := make(chan struct{}, 1)
+	removedCh := make(chan struct{}, 1)
+	h.SetSessionHooks(
+		func(_ context.Context, _ tunnelhub.SessionInfo) {
+			select {
+			case registeredCh <- struct{}{}:
+			default:
+			}
+		},
+		func(_ context.Context, _ tunnelhub.SessionInfo) {
+			select {
+			case removedCh <- struct{}{}:
+			default:
+			}
+		},
+	)
+
 	mux := http.NewServeMux()
 	mux.Handle("/api/v1/tunnel", h)
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
 	client := dialTunnelDevice(t, srv.URL, dev, nil)
+	select {
+	case <-registeredCh:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for OnSessionRegistered")
+	}
 
 	collectGauge := func() (int64, string) {
 		t.Helper()
@@ -1096,9 +1120,11 @@ func TestAC5_ObservabilityGaugeAndZeroSecretLogging(t *testing.T) {
 	}
 
 	client.close()
-	waitForCondition(t, 3*time.Second, "session closed", func() bool {
-		return h.Sessions().Count() == 0
-	})
+	select {
+	case <-removedCh:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for OnSessionRemoved")
+	}
 	valAfter, _ := collectGauge()
 	if valAfter != 0 {
 		t.Errorf("hugo.tunnel.sessions after disconnect = %d, want 0", valAfter)
@@ -1268,6 +1294,63 @@ func TestAC6_CR009VersionGateHandshakeAndLiveEviction(t *testing.T) {
 	if h.Sessions().Count() != 0 {
 		t.Fatalf("expected 0 sessions after version eviction, got %d", h.Sessions().Count())
 	}
+
+	// 4. Malformed client version fails closed (HTTP 426 pre-upgrade & WS 4426 in AuthFrame).
+	badHdrs := http.Header{}
+	badHdrs.Set(tunnelhub.HeaderClientVersion, "not-a-valid-version")
+	badHdrs.Set(tunnelhub.HeaderClientPlatform, string(prodcap.PlatformHugod))
+	_, badResp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		Subprotocols: []string{tunnelhub.Subprotocol},
+		HTTPHeader:   badHdrs,
+	})
+	if err == nil {
+		t.Fatalf("expected HTTP 426 rejection for malformed X-Hugo-Client-Version")
+	}
+	if badResp == nil || badResp.StatusCode != http.StatusUpgradeRequired {
+		t.Fatalf("malformed header HTTP status = %v, want 426 (err=%v)", badResp, err)
+	}
+	var badProblem map[string]any
+	if err := json.NewDecoder(badResp.Body).Decode(&badProblem); err != nil {
+		t.Fatalf("decode 426 malformed version body: %v", err)
+	}
+	_ = badResp.Body.Close()
+	if badProblem["code"] != tunnelhub.CodeForceUpdateRequired {
+		t.Fatalf("malformed header 426 code = %v, want %s", badProblem["code"], tunnelhub.CodeForceUpdateRequired)
+	}
+	if badProblem["min_supported_version"] != "0.2.0.0" {
+		t.Fatalf("malformed header 426 min_supported_version = %v, want 0.2.0.0", badProblem["min_supported_version"])
+	}
+
+	wsBadVer, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{Subprotocols: []string{tunnelhub.Subprotocol}})
+	if err != nil {
+		t.Fatalf("dial wsBadVer: %v", err)
+	}
+	defer func() { _ = wsBadVer.CloseNow() }()
+	_, rawBadCh, err := wsBadVer.Read(ctx)
+	if err != nil {
+		t.Fatalf("read wsBadVer challenge: %v", err)
+	}
+	var badCh tunnelhub.ChallengeFrame
+	_ = json.Unmarshal(rawBadCh, &badCh)
+	badNonce, _ := base64.StdEncoding.DecodeString(badCh.Nonce)
+	badSig, _ := authdevices.SignChallenge(dev.priv, badNonce, dev.id, badCh.ServerName)
+	badAuthBytes, _ := json.Marshal(tunnelhub.AuthFrame{
+		Type:      "auth",
+		DeviceID:  dev.id,
+		Signature: base64.StdEncoding.EncodeToString(badSig),
+		Version:   "garbage-version",
+		Platform:  string(prodcap.PlatformHugod),
+	})
+	if err := wsBadVer.Write(ctx, websocket.MessageText, badAuthBytes); err != nil {
+		t.Fatalf("write wsBadVer auth: %v", err)
+	}
+	_, _, err = wsBadVer.Read(ctx)
+	if got := websocket.CloseStatus(err); got != tunnelhub.CloseCodeForceUpdate {
+		t.Fatalf("malformed AuthFrame version close code = %d, want 4426 (err=%v)", got, err)
+	}
+	if h.Sessions().Count() != 0 {
+		t.Fatalf("malformed AuthFrame version registered a session")
+	}
 }
 
 // ============================================================================
@@ -1275,6 +1358,13 @@ func TestAC6_CR009VersionGateHandshakeAndLiveEviction(t *testing.T) {
 // ============================================================================
 
 func TestAC7_CloudAppWireAppRoleHubAndFailClosed(t *testing.T) {
+	t.Setenv("DATABASE_URL", "")
+	t.Setenv("HUGO_HUB_DATABASE_URL", "")
+	t.Setenv("HUGO_TUNNEL_SERVER_NAME", "")
+	t.Setenv("HUGO_API_BASE_URL", "")
+	t.Setenv("HUGO_API_URL", "")
+	t.Setenv("HUGO_ENFORCE_CLIENT_VERSION", "")
+
 	// WireApp must be a no-op for non-hub roles (e.g. RoleAPI).
 	noExportOpts := app.WithTelemetryOptions(
 		telemetry.WithEndpoint("http://127.0.0.1:1"),
@@ -1355,5 +1445,488 @@ func TestAC7_CloudAppWireAppRoleHubAndFailClosed(t *testing.T) {
 
 	if _, err := h.Sessions().GetForAccount(accountID, deviceID); err != nil {
 		t.Fatalf("authenticated device not registered in wired RoleHub: %v", err)
+	}
+
+	t.Run("RoleHub_LazySQLiteStores_LateBus_And_APIServerName", func(t *testing.T) {
+		t.Setenv("HUGO_ENFORCE_CLIENT_VERSION", "true")
+		t.Setenv("HUGO_TUNNEL_SERVER_NAME", "")
+		t.Setenv("HUGO_API_BASE_URL", "")
+		t.Setenv("HUGO_API_URL", "")
+
+		dbPath := filepath.Join(t.TempDir(), "role_hub_wire_test.db")
+		seedCtx := context.Background()
+		cStore, err := corestore.Open(seedCtx, corestore.Config{
+			Dialect: corestore.DialectSQLite,
+			DSN:     dbPath,
+		})
+		if err != nil {
+			t.Fatalf("corestore.Open: %v", err)
+		}
+		if err := cStore.Migrate(seedCtx); err != nil {
+			_ = cStore.Close()
+			t.Fatalf("corestore.Migrate: %v", err)
+		}
+		sqlDB, err := cStore.DB().DB()
+		if err != nil {
+			_ = cStore.Close()
+			t.Fatalf("sql.DB: %v", err)
+		}
+		if err := storedevices.MigrateSQLiteCloudTables(seedCtx, sqlDB); err != nil {
+			_ = cStore.Close()
+			t.Fatalf("MigrateSQLiteCloudTables: %v", err)
+		}
+		if err := prodcapstore.MigrateSQLite(seedCtx, sqlDB); err != nil {
+			_ = cStore.Close()
+			t.Fatalf("prodcapstore.MigrateSQLite: %v", err)
+		}
+
+		now := time.Now().UTC()
+		const (
+			acctID = "01J0000000000000000000009A"
+			devID  = "01J00000000000000000000091"
+			botID  = "01J0000000000000000000009B"
+		)
+		if err := cStore.Accounts().Put(seedCtx, corestore.Account{
+			ID:        acctID,
+			Name:      "Acme Hub",
+			Slug:      "acme-hub",
+			PlanID:    "pro",
+			CreatedAt: now,
+		}); err != nil {
+			_ = cStore.Close()
+			t.Fatalf("seed account: %v", err)
+		}
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			_ = cStore.Close()
+			t.Fatalf("GenerateKey: %v", err)
+		}
+		devStore, err := storedevices.NewStore(cStore.DB(), storedevices.DialectSQLite)
+		if err != nil {
+			_ = cStore.Close()
+			t.Fatalf("storedevices.NewStore: %v", err)
+		}
+		if err := devStore.Devices.Put(ports.WithAccount(seedCtx, acctID), storedevices.Device{
+			ID:        devID,
+			AccountID: acctID,
+			Name:      "hub-e2e-host",
+			Kind:      "desktop",
+			PublicKey: pub,
+			CreatedAt: now,
+		}); err != nil {
+			_ = cStore.Close()
+			t.Fatalf("seed device: %v", err)
+		}
+		pcStore, err := prodcapstore.NewFromGORM(cStore.DB(), prodcapstore.DialectSQLite)
+		if err != nil {
+			_ = cStore.Close()
+			t.Fatalf("prodcapstore.NewFromGORM: %v", err)
+		}
+		if err := pcStore.ClientVersionPolicies().UpsertPolicy(seedCtx, prodcap.ClientVersionPolicy{
+			Platform:            prodcap.PlatformHugod,
+			MinSupportedVersion: "0.2.0.0",
+			RecommendedVersion:  "0.2.1.0",
+			ForceUpdate:         true,
+			UpdateURL:           "https://hugo.localtest.me/downloads",
+			Message:             "Upgrade hugod",
+			UpdatedBy:           "01J00000000000000000000001",
+			UpdatedAt:           now,
+		}); err != nil {
+			_ = cStore.Close()
+			t.Fatalf("seed client_version_policy: %v", err)
+		}
+		_ = cStore.Close()
+
+		// Boot RoleHub with web BaseURL (app.acme.test), SQLite DatabaseURL,
+		// and NO Bus assigned during WireApp — assign Bus AFTER app.New!
+		e2eApp, err := app.New(seedCtx, app.Config{
+			Role:        app.RoleHub,
+			Env:         "test",
+			BaseURL:     "https://app.acme.test",
+			DatabaseURL: dbPath,
+		}, noExportOpts, app.WithRegistrations(tunnelhub.WireApp))
+		if err != nil {
+			t.Fatalf("app.New(RoleHub with DatabaseURL): %v", err)
+		}
+		defer func() { _ = e2eApp.Close(context.Background()) }()
+
+		if _, ok := e2eApp.Repos.Lookup("devices.verifier"); !ok {
+			t.Fatalf("RoleHub WireApp failed to register devices.verifier from DatabaseURL")
+		}
+		if _, ok := e2eApp.Repos.Lookup(prodcapstore.RepoNameClientVersionPolicies); !ok {
+			t.Fatalf("RoleHub WireApp failed to register %s from DatabaseURL", prodcapstore.RepoNameClientVersionPolicies)
+		}
+
+		// Attach Bus AFTER WireApp ran to verify dynamic BusLookup resolution.
+		lateBus := fakes.NewMemoryBus(ports.RealClock{})
+		e2eApp.Bus = lateBus
+		presenceSub, err := lateBus.Subscribe(seedCtx, string(gen.EventTypeBotPresence))
+		if err != nil {
+			t.Fatalf("subscribe bot.presence: %v", err)
+		}
+		defer func() { _ = presenceSub.Unsubscribe() }()
+
+		rawE2EHub, _ := e2eApp.Repos.Lookup(tunnelhub.RepoNameHub)
+		e2eHub := rawE2EHub.(*tunnelhub.Hub)
+
+		runCtx, runCancel := context.WithCancel(context.Background())
+		runDone := make(chan error, 1)
+		go func() { runDone <- e2eHub.Run(runCtx) }()
+		defer func() {
+			runCancel()
+			<-runDone
+		}()
+
+		e2eSrv := httptest.NewServer(e2eApp.Router)
+		defer e2eSrv.Close()
+		e2eWSURL := "ws" + strings.TrimPrefix(e2eSrv.URL, "http") + "/api/v1/tunnel"
+
+		// 1. Outdated client version rejected with HTTP 426 using SQLite policy.
+		dialCtx, dialCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer dialCancel()
+		oldHdrs := http.Header{}
+		oldHdrs.Set(tunnelhub.HeaderClientVersion, "0.1.0.0.dev")
+		oldHdrs.Set(tunnelhub.HeaderClientPlatform, string(prodcap.PlatformHugod))
+		_, oldResp, err := websocket.Dial(dialCtx, e2eWSURL, &websocket.DialOptions{
+			Subprotocols: []string{tunnelhub.Subprotocol},
+			HTTPHeader:   oldHdrs,
+		})
+		if err == nil || oldResp == nil || oldResp.StatusCode != http.StatusUpgradeRequired {
+			t.Fatalf("RoleHub outdated client status = %v err=%v, want 426", oldResp, err)
+		}
+
+		// 2. Compliant client authenticates against real SQLite device and gets
+		// challenge.ServerName from request Host (127.0.0.1), NOT web app.acme.test!
+		wsConn, _, err := websocket.Dial(dialCtx, e2eWSURL, &websocket.DialOptions{
+			Subprotocols: []string{tunnelhub.Subprotocol},
+		})
+		if err != nil {
+			t.Fatalf("dial compliant RoleHub: %v", err)
+		}
+		defer func() { _ = wsConn.CloseNow() }()
+
+		_, rawCh, err := wsConn.Read(dialCtx)
+		if err != nil {
+			t.Fatalf("read challenge: %v", err)
+		}
+		var ch tunnelhub.ChallengeFrame
+		if err := json.Unmarshal(rawCh, &ch); err != nil {
+			t.Fatalf("unmarshal challenge: %v", err)
+		}
+		if ch.ServerName == "app.acme.test" {
+			t.Fatalf("challenge server_name leaked web BaseURL %q instead of request Host", ch.ServerName)
+		}
+		if ch.ServerName != "127.0.0.1" {
+			t.Fatalf("challenge server_name = %q, want 127.0.0.1 (from request Host)", ch.ServerName)
+		}
+
+		nonce, _ := base64.StdEncoding.DecodeString(ch.Nonce)
+		sig, err := authdevices.SignChallenge(priv, nonce, devID, ch.ServerName)
+		if err != nil {
+			t.Fatalf("SignChallenge: %v", err)
+		}
+		authBytes, _ := json.Marshal(tunnelhub.AuthFrame{
+			Type:      "auth",
+			DeviceID:  devID,
+			Signature: base64.StdEncoding.EncodeToString(sig),
+			Version:   "0.2.1.0.000000000",
+			Platform:  string(prodcap.PlatformHugod),
+			BotIDs:    []string{botID},
+		})
+		if err := wsConn.Write(dialCtx, websocket.MessageText, authBytes); err != nil {
+			t.Fatalf("write auth: %v", err)
+		}
+		if _, _, err := wsConn.Read(dialCtx); err != nil {
+			t.Fatalf("read ready: %v", err)
+		}
+
+		// 3. Verify bot.presence online arrived on late-assigned a.Bus!
+		_, onEvt := nextPresenceEvent(t, presenceSub.Messages(), 3*time.Second)
+		if !onEvt.Online || onEvt.DeviceID != devID {
+			t.Fatalf("unexpected online presence on late Bus: %+v", onEvt)
+		}
+
+		// 4. Verify live device.revoked on late-assigned a.Bus evicts session with 4401!
+		readErrCh := make(chan error, 1)
+		go func() {
+			rCtx, rCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer rCancel()
+			for {
+				_, _, rerr := wsConn.Read(rCtx)
+				if rerr != nil {
+					readErrCh <- rerr
+					return
+				}
+			}
+		}()
+
+		revPayload, err := gen.EncodeEventEnvelope(gen.EventEnvelope{
+			Type:      string(gen.EventTypeDeviceRevoked),
+			AccountID: acctID,
+			DeviceID:  devID,
+			Seq:       1,
+			At:        time.Now().UTC(),
+		}, gen.DeviceRevokedEvent{
+			DeviceID: devID,
+		})
+		if err != nil {
+			t.Fatalf("encode device.revoked: %v", err)
+		}
+		if err := lateBus.Publish(seedCtx, string(gen.EventTypeDeviceRevoked), revPayload); err != nil {
+			t.Fatalf("publish device.revoked: %v", err)
+		}
+
+		evictErr := <-readErrCh
+		if got := websocket.CloseStatus(evictErr); got != tunnelhub.CloseCodeUnauthorized {
+			t.Fatalf("late-bus revocation close code = %d, want 4401 (err=%v)", got, evictErr)
+		}
+		_, offEvt := nextPresenceEvent(t, presenceSub.Messages(), 3*time.Second)
+		if offEvt.Online || offEvt.DeviceID != devID {
+			t.Fatalf("unexpected offline presence after late-bus revocation: %+v", offEvt)
+		}
+	})
+
+	t.Run("RoleHub_ServerNameEnvOverrides", func(t *testing.T) {
+		for _, tc := range []struct {
+			name         string
+			apiBaseURL   string
+			tunnelServer string
+			want         string
+		}{
+			{
+				name:       "HUGO_API_BASE_URL_beats_web_BaseURL",
+				apiBaseURL: "https://api.acme.test:8443",
+				want:       "api.acme.test",
+			},
+			{
+				name:         "HUGO_TUNNEL_SERVER_NAME_takes_precedence",
+				apiBaseURL:   "https://api.acme.test",
+				tunnelServer: "tunnel.acme.test",
+				want:         "tunnel.acme.test",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Setenv("HUGO_API_BASE_URL", tc.apiBaseURL)
+				t.Setenv("HUGO_TUNNEL_SERVER_NAME", tc.tunnelServer)
+
+				envApp, err := app.New(context.Background(), app.Config{
+					Role:    app.RoleHub,
+					Env:     "test",
+					BaseURL: "https://app.acme.test",
+				}, noExportOpts, app.WithRegistrations(tunnelhub.WireApp))
+				if err != nil {
+					t.Fatalf("app.New: %v", err)
+				}
+				defer func() { _ = envApp.Close(context.Background()) }()
+				envLookup := newMemoryDeviceLookup()
+				envApp.Repos.Register("devices.verifier", authdevices.NewVerifier(envLookup, nil))
+
+				envSrv := httptest.NewServer(envApp.Router)
+				defer envSrv.Close()
+
+				cCtx, cCancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cCancel()
+				ws, _, err := websocket.Dial(cCtx, "ws"+strings.TrimPrefix(envSrv.URL, "http")+"/api/v1/tunnel", &websocket.DialOptions{
+					Subprotocols: []string{tunnelhub.Subprotocol},
+				})
+				if err != nil {
+					t.Fatalf("dial: %v", err)
+				}
+				defer func() { _ = ws.CloseNow() }()
+
+				_, rawCh, err := ws.Read(cCtx)
+				if err != nil {
+					t.Fatalf("read challenge: %v", err)
+				}
+				var ch tunnelhub.ChallengeFrame
+				if err := json.Unmarshal(rawCh, &ch); err != nil {
+					t.Fatalf("unmarshal challenge: %v", err)
+				}
+				if ch.ServerName != tc.want {
+					t.Fatalf("challenge server_name = %q, want %q", ch.ServerName, tc.want)
+				}
+			})
+		}
+	})
+}
+
+func TestAC4_FailedReplacementAndConcurrentEvictionPresenceOrdering(t *testing.T) {
+	lookup := newMemoryDeviceLookup()
+	bus := fakes.NewMemoryBus(ports.RealClock{})
+	presenceSub, err := bus.Subscribe(context.Background(), string(gen.EventTypeBotPresence))
+	if err != nil {
+		t.Fatalf("subscribe bot.presence: %v", err)
+	}
+	defer func() { _ = presenceSub.Unsubscribe() }()
+
+	const (
+		accountID = "01J0000000000000000000000A"
+		deviceID  = "01J00000000000000000000044"
+		botID     = "01J000000000000000000000B4"
+	)
+	dev := newTestDevice(t, lookup, accountID, deviceID, []string{botID})
+
+	type hookEvent struct {
+		kind      string
+		sessionID string
+	}
+	var (
+		hookMu     sync.Mutex
+		hookEvents []hookEvent
+	)
+
+	h := tunnelhub.New(tunnelhub.Config{
+		Verifier:   authdevices.NewVerifier(lookup, nil),
+		Bus:        bus,
+		ServerName: "hugo.localtest.me",
+		CloseGrace: 100 * time.Millisecond,
+	})
+	h.SetSessionHooks(
+		func(_ context.Context, info tunnelhub.SessionInfo) {
+			hookMu.Lock()
+			hookEvents = append(hookEvents, hookEvent{kind: "registered", sessionID: info.ID})
+			hookMu.Unlock()
+		},
+		func(_ context.Context, info tunnelhub.SessionInfo) {
+			hookMu.Lock()
+			hookEvents = append(hookEvents, hookEvent{kind: "removed", sessionID: info.ID})
+			hookMu.Unlock()
+		},
+	)
+	defer func() { _ = h.Close() }()
+
+	mux := http.NewServeMux()
+	mux.Handle("/api/v1/tunnel", h)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	// 1. Connect initial session and confirm online presence + registered hook.
+	first := dialTunnelDevice(t, srv.URL, dev, nil)
+	_, on1 := nextPresenceEvent(t, presenceSub.Messages(), 3*time.Second)
+	if !on1.Online {
+		t.Fatalf("expected initial online presence, got %+v", on1)
+	}
+
+	// 2. Replace with a second connection that sends valid auth and immediately
+	// drops its socket so either ready-write fails or yamux closes immediately.
+	// Regardless of exact drop timing, the hub MUST emit offline + OnSessionRemoved
+	// and must NEVER strand the device online.
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/tunnel"
+	dCtx, dCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer dCancel()
+	ws2, _, err := websocket.Dial(dCtx, wsURL, &websocket.DialOptions{Subprotocols: []string{tunnelhub.Subprotocol}})
+	if err != nil {
+		t.Fatalf("dial replacement: %v", err)
+	}
+	_, rawCh, err := ws2.Read(dCtx)
+	if err != nil {
+		t.Fatalf("read replacement challenge: %v", err)
+	}
+	var ch tunnelhub.ChallengeFrame
+	_ = json.Unmarshal(rawCh, &ch)
+	nonce, _ := base64.StdEncoding.DecodeString(ch.Nonce)
+	sig, _ := authdevices.SignChallenge(dev.priv, nonce, dev.id, ch.ServerName)
+	authBytes, _ := json.Marshal(tunnelhub.AuthFrame{
+		Type:      "auth",
+		DeviceID:  dev.id,
+		Signature: base64.StdEncoding.EncodeToString(sig),
+		BotIDs:    dev.botIDs,
+	})
+	if err := ws2.Write(dCtx, websocket.MessageText, authBytes); err != nil {
+		t.Fatalf("write replacement auth: %v", err)
+	}
+	_ = ws2.CloseNow()
+	first.close()
+
+	waitForCondition(t, 3*time.Second, "device drained after dropped replacement", func() bool {
+		return h.Sessions().Count() == 0
+	})
+	// Wait until an offline presence event arrives for the device.
+	sawOffline := false
+	deadline := time.After(3 * time.Second)
+	for !sawOffline {
+		select {
+		case msg := <-presenceSub.Messages():
+			_, ev, err := gen.DecodeEventEnvelope(msg.Payload)
+			if err != nil {
+				t.Fatalf("decode presence: %v", err)
+			}
+			if bp, ok := ev.(*gen.BotPresenceEvent); ok && !bp.Online {
+				sawOffline = true
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for offline presence after failed/dropped replacement")
+		}
+	}
+
+	// 3. Stress-race concurrent handshakes against live EvictDevice calls and
+	// verify OnSessionRemoved NEVER precedes OnSessionRegistered for any session ID
+	// and never fires twice for the same session ID.
+	var wg sync.WaitGroup
+	for i := 0; i < 12; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			cCtx, cCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cCancel()
+			ws, _, derr := websocket.Dial(cCtx, wsURL, &websocket.DialOptions{Subprotocols: []string{tunnelhub.Subprotocol}})
+			if derr != nil {
+				return
+			}
+			defer func() { _ = ws.CloseNow() }()
+			_, raw, rerr := ws.Read(cCtx)
+			if rerr != nil {
+				return
+			}
+			var cf tunnelhub.ChallengeFrame
+			if json.Unmarshal(raw, &cf) != nil {
+				return
+			}
+			n, _ := base64.StdEncoding.DecodeString(cf.Nonce)
+			s, _ := authdevices.SignChallenge(dev.priv, n, dev.id, cf.ServerName)
+			ab, _ := json.Marshal(tunnelhub.AuthFrame{
+				Type:      "auth",
+				DeviceID:  dev.id,
+				Signature: base64.StdEncoding.EncodeToString(s),
+				BotIDs:    dev.botIDs,
+			})
+			_ = ws.Write(cCtx, websocket.MessageText, ab)
+			_, _, _ = ws.Read(cCtx)
+		}()
+		go func() {
+			defer wg.Done()
+			time.Sleep(time.Duration(i%4) * time.Millisecond)
+			h.EvictDevice(context.Background(), deviceID, tunnelhub.CloseCodeUnauthorized, authdevices.CodeDeviceRevoked)
+		}()
+	}
+	wg.Wait()
+	_ = h.Close()
+
+	waitForCondition(t, 3*time.Second, "all sessions closed after race stress", func() bool {
+		return h.Sessions().Count() == 0
+	})
+
+	hookMu.Lock()
+	snapshot := append([]hookEvent(nil), hookEvents...)
+	hookMu.Unlock()
+
+	regSeen := make(map[string]int)
+	remSeen := make(map[string]int)
+	for _, ev := range snapshot {
+		switch ev.kind {
+		case "registered":
+			if remSeen[ev.sessionID] > 0 {
+				t.Fatalf("inverted lifecycle order for session %s: registered fired AFTER removed (%+v)", ev.sessionID, snapshot)
+			}
+			regSeen[ev.sessionID]++
+		case "removed":
+			if regSeen[ev.sessionID] == 0 {
+				t.Fatalf("inverted lifecycle order for session %s: removed fired WITHOUT prior registered (%+v)", ev.sessionID, snapshot)
+			}
+			remSeen[ev.sessionID]++
+			if remSeen[ev.sessionID] > 1 {
+				t.Fatalf("duplicate removed hook fired for session %s (%+v)", ev.sessionID, snapshot)
+			}
+		}
 	}
 }

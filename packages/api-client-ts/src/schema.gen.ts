@@ -2745,9 +2745,10 @@ export interface paths {
          *     - Live revocation (`device.revoked` bus event) immediately evicts the
          *       active session with WebSocket close code `4401`.
          *     - When client version policy enforcement (`CAP-UPDATE-GATE`) is active,
-         *       outdated clients are rejected with HTTP `426 Upgrade Required`
-         *       (`code: HUGO_FORCE_UPDATE_REQUIRED`) before upgrade or closed with
-         *       WebSocket close code `4426` during handshake or policy update eviction.
+         *       outdated or malformed client versions are rejected fail-closed with
+         *       HTTP `426 Upgrade Required` (`code: HUGO_FORCE_UPDATE_REQUIRED`) before
+         *       upgrade or closed with WebSocket close code `4426` during handshake or
+         *       policy update eviction.
          */
         get: operations["openTunnel"];
         put?: never;
@@ -12027,7 +12028,7 @@ export interface operations {
                      *       "status": 426,
                      *       "code": "HUGO_FORCE_UPDATE_REQUIRED",
                      *       "detail": "Client build version is below minimum supported version",
-                     *       "min_supported_version": "0.2.0.0.000000000",
+                     *       "min_supported_version": "0.2.0.0",
                      *       "current_version": "0.1.0.0.dev",
                      *       "update_url": "https://hugo.localtest.me/downloads",
                      *       "message": "Please update HuGo to continue."

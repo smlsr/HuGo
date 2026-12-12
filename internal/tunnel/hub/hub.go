@@ -32,6 +32,8 @@ import (
 	"github.com/hugo-ai/hugo/internal/buildinfo"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/httpx"
+	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	prodcapstore "github.com/hugo-ai/hugo/internal/store/prodcap"
 	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/prodcap"
@@ -92,6 +94,24 @@ func (g VersionPolicyGate) Evaluate(ctx context.Context, platform prodcap.Platfo
 			Status:        prodcap.VersionOK,
 		}, nil
 	}
+	if errors.Is(err, ports.ErrInvalidInput) {
+		// Enrich malformed-version failures with stored platform policy metadata
+		// when present so fail-closed 426 responses carry update guidance.
+		out := prodcap.ClientVersionEvaluation{
+			Platform:      platform,
+			ClientVersion: clientVersion,
+			Status:        prodcap.VersionUpdateRequired,
+			ForceUpdate:   true,
+		}
+		if pol, perr := g.Store.GetPolicy(ctx, platform); perr == nil {
+			out.MinSupportedVersion = pol.MinSupportedVersion
+			out.RecommendedVersion = pol.RecommendedVersion
+			out.UpdateURL = pol.UpdateURL
+			out.ReleaseNotesURL = pol.ReleaseNotesURL
+			out.Message = pol.Message
+		}
+		return out, err
+	}
 	return eval, err
 }
 
@@ -148,6 +168,10 @@ type Config struct {
 
 	// Bus publishes bot.presence events and subscribes to device.revoked.
 	Bus ports.Bus
+
+	// BusLookup optionally resolves a ports.Bus lazily (e.g. from app.App.Bus
+	// after all cmd/hugo-cloud/wire.go registrations finish).
+	BusLookup func() ports.Bus
 
 	// Clock provides timestamps (defaults to ports.RealClock{}).
 	Clock ports.Clock
@@ -212,6 +236,7 @@ type Config struct {
 type Hub struct {
 	sessions          *Registry
 	bus               ports.Bus
+	busLookup         func() ports.Bus
 	clock             ports.Clock
 	logger            *slog.Logger
 	tracer            trace.Tracer
@@ -294,6 +319,7 @@ func New(cfg Config) *Hub {
 	return &Hub{
 		sessions:          NewRegistry(),
 		bus:               cfg.Bus,
+		busLookup:         cfg.BusLookup,
 		clock:             clk,
 		logger:            logger,
 		tracer:            tracer,
@@ -476,8 +502,16 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if replaced != nil {
 		replaced.markSuperseded()
+		// Transfer ownership of the currently-online session before closing it
+		// so that if this replacement fails handshake/activation (or is evicted
+		// before announcing online), offline presence and OnSessionRemoved are
+		// still emitted exactly once instead of leaving stale online state.
+		if pred := replaced.inheritOnlinePredecessor(); pred != nil {
+			sess.setOnlinePredecessor(pred)
+		}
 		_ = replaced.CloseWithCode(CloseCodeReplaced, "session_replaced")
 	}
+	h.recordSessionGauge(ctx)
 
 	ready := ReadyFrame{
 		Type:             "ready",
@@ -493,10 +527,13 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	err = writeJSONFrame(readyCtx, ws, ready)
 	cancelReady()
 	if err != nil {
-		h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
+		removed := h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
 		h.recordSessionGauge(ctx)
 		h.logEvent(ctx, slog.LevelWarn, verified.AccountID, verified.DeviceID, "handshake_failed", "ready_write_failed")
 		_ = sess.CloseWithCode(CloseCodeUnauthorized, "handshake_failed")
+		if removed {
+			h.releasePredecessorOffline(context.WithoutCancel(ctx), sess, "ready_write_failed")
+		}
 		return
 	}
 
@@ -508,32 +545,40 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ymx, err := yamux.Client(netConn, h.yamuxConfig())
 	if err != nil {
 		cancelConn()
-		h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
+		removed := h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
 		h.recordSessionGauge(ctx)
 		h.logEvent(ctx, slog.LevelError, verified.AccountID, verified.DeviceID, "yamux_failed", "yamux_init_failed")
 		_ = sess.CloseWithCode(websocket.StatusInternalError, "yamux_init_failed")
+		if removed {
+			h.releasePredecessorOffline(context.WithoutCancel(ctx), sess, "yamux_init_failed")
+		}
 		return
 	}
 	if !sess.activate(ymx, cancelConn) {
-		h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
+		removed := h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
 		h.recordSessionGauge(ctx)
+		if removed {
+			h.releasePredecessorOffline(context.WithoutCancel(ctx), sess, "activation_aborted")
+		}
 		return
 	}
 
-	h.recordSessionGauge(ctx)
-	h.publishPresence(ctx, sess, true)
-	h.invokeRegisteredHook(ctx, sess.Snapshot())
-	h.logEvent(ctx, slog.LevelInfo, sess.AccountID(), sess.DeviceID(), "connected", "session_registered")
+	if !h.announceOnline(ctx, sess) {
+		removed := h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
+		_ = sess.Close()
+		h.recordSessionGauge(context.WithoutCancel(ctx))
+		if removed && !sess.isSuperseded() {
+			h.releasePredecessorOffline(context.WithoutCancel(ctx), sess, "evicted_before_online")
+		}
+		return
+	}
 
 	defer func() {
 		removed := h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
 		_ = sess.Close()
 		if removed && !sess.isSuperseded() && !sess.isEvicted() {
 			bgCtx := context.WithoutCancel(ctx)
-			h.recordSessionGauge(bgCtx)
-			h.publishPresence(bgCtx, sess, false)
-			h.invokeRemovedHook(bgCtx, sess.Snapshot())
-			h.logEvent(bgCtx, slog.LevelInfo, sess.AccountID(), sess.DeviceID(), "disconnected", "session_closed")
+			h.announceOfflineIfOnline(bgCtx, sess, "disconnected", "session_closed")
 		}
 	}()
 
@@ -689,11 +734,24 @@ func (h *Hub) serveSession(connCtx, reqCtx context.Context, sess *Session) {
 // evicts revoked device sessions until ctx is canceled. Intended for use as
 // an app.RoleRunner on app.RoleHub.
 func (h *Hub) Run(ctx context.Context) error {
-	if h.bus == nil {
-		<-ctx.Done()
-		return nil
+	bus := h.resolveBus()
+	if bus == nil {
+		if h.busLookup == nil {
+			<-ctx.Done()
+			return nil
+		}
+		ticker := time.NewTicker(25 * time.Millisecond)
+		defer ticker.Stop()
+		for bus == nil {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-ticker.C:
+				bus = h.resolveBus()
+			}
+		}
 	}
-	sub, err := h.bus.Subscribe(ctx, string(gen.EventTypeDeviceRevoked))
+	sub, err := bus.Subscribe(ctx, string(gen.EventTypeDeviceRevoked))
 	if err != nil {
 		return fmt.Errorf("tunnel/hub: subscribe %s: %w", gen.EventTypeDeviceRevoked, err)
 	}
@@ -824,9 +882,74 @@ func (h *Hub) finalizeEviction(ctx context.Context, sess *Session, code websocke
 	_ = sess.CloseWithCode(code, reason)
 	bgCtx := context.WithoutCancel(ctx)
 	h.recordSessionGauge(bgCtx)
-	h.publishPresence(bgCtx, sess, false)
-	h.invokeRemovedHook(bgCtx, sess.Snapshot())
-	h.logEvent(bgCtx, slog.LevelInfo, sess.AccountID(), sess.DeviceID(), "evicted", reason)
+
+	var pred *Session
+	sess.eventMu.Lock()
+	if sess.announcedOnline && !sess.announcedOffline {
+		sess.announcedOffline = true
+		h.publishPresence(bgCtx, sess, false)
+		h.logEvent(bgCtx, slog.LevelInfo, sess.AccountID(), sess.DeviceID(), "evicted", reason)
+		h.invokeRemovedHook(bgCtx, sess.Snapshot())
+		sess.eventMu.Unlock()
+		return
+	}
+	// Session was evicted before announcing online: mark announcedOffline so a
+	// racing ServeHTTP goroutine skips online emission, and inherit any still-
+	// online predecessor to emit its offline transition once.
+	sess.announcedOffline = true
+	pred = sess.onlinePredecessor
+	sess.onlinePredecessor = nil
+	sess.eventMu.Unlock()
+
+	if pred != nil {
+		h.announceOfflineIfOnline(bgCtx, pred, "evicted", reason)
+	}
+}
+
+func (h *Hub) announceOnline(ctx context.Context, sess *Session) bool {
+	var pred *Session
+	sess.eventMu.Lock()
+	if sess.closed.Load() || sess.isEvicted() || sess.isSuperseded() || sess.announcedOffline {
+		if !sess.isSuperseded() {
+			pred = sess.onlinePredecessor
+			sess.onlinePredecessor = nil
+		}
+		sess.eventMu.Unlock()
+		if pred != nil {
+			h.announceOfflineIfOnline(context.WithoutCancel(ctx), pred, "evicted", "evicted_before_online")
+		}
+		return false
+	}
+	sess.announcedOnline = true
+	sess.onlinePredecessor = nil
+	h.recordSessionGauge(ctx)
+	h.publishPresence(ctx, sess, true)
+	h.logEvent(ctx, slog.LevelInfo, sess.AccountID(), sess.DeviceID(), "connected", "session_registered")
+	h.invokeRegisteredHook(ctx, sess.Snapshot())
+	sess.eventMu.Unlock()
+	return true
+}
+
+func (h *Hub) announceOfflineIfOnline(ctx context.Context, sess *Session, outcome, reason string) {
+	if sess == nil {
+		return
+	}
+	sess.eventMu.Lock()
+	defer sess.eventMu.Unlock()
+	if !sess.announcedOnline || sess.announcedOffline {
+		return
+	}
+	sess.announcedOffline = true
+	h.recordSessionGauge(ctx)
+	h.publishPresence(ctx, sess, false)
+	h.logEvent(ctx, slog.LevelInfo, sess.AccountID(), sess.DeviceID(), outcome, reason)
+	h.invokeRemovedHook(ctx, sess.Snapshot())
+}
+
+func (h *Hub) releasePredecessorOffline(ctx context.Context, sess *Session, reason string) {
+	if pred := sess.takeOnlinePredecessor(); pred != nil {
+		h.announceOfflineIfOnline(ctx, pred, "disconnected", reason)
+	}
 }
 
 // Close shuts down the hub, refusing new upgrades and gracefully closing every
@@ -847,10 +970,7 @@ func (h *Hub) Close() error {
 		wg.Add(1)
 		go func(s *Session) {
 			defer wg.Done()
-			s.markEvicted()
-			_ = s.CloseWithCode(websocket.StatusGoingAway, "hub_shutdown")
-			h.publishPresence(bgCtx, s, false)
-			h.invokeRemovedHook(bgCtx, s.Snapshot())
+			h.finalizeEviction(bgCtx, s, websocket.StatusGoingAway, "hub_shutdown")
 		}(sess)
 	}
 	wg.Wait()
@@ -936,6 +1056,16 @@ func (h *Hub) invokeRemovedHook(ctx context.Context, info SessionInfo) {
 	}
 }
 
+func (h *Hub) resolveBus() ports.Bus {
+	if h.bus != nil {
+		return h.bus
+	}
+	if h.busLookup != nil {
+		return h.busLookup()
+	}
+	return nil
+}
+
 func (h *Hub) checkVersionGate(ctx context.Context, platform prodcap.Platform, clientVersion string) (bool, prodcap.ClientVersionEvaluation) {
 	gate := h.resolveVersionGate()
 	if gate == nil {
@@ -943,9 +1073,23 @@ func (h *Hub) checkVersionGate(ctx context.Context, platform prodcap.Platform, c
 	}
 	eval, err := gate.Evaluate(ctx, platform, clientVersion)
 	if err != nil {
-		// Do not fail open or closed unexpectedly on transient store lookup errors;
-		// log structured metadata and allow version gate owner (CAP-UPDATE-GATE)
-		// to control strict failure behavior via custom VersionGate implementation.
+		if errors.Is(err, ports.ErrInvalidInput) {
+			// Fail closed when version enforcement is enabled and the client
+			// supplies a malformed/unparseable version string so outdated
+			// clients cannot bypass the CR-009 update gate.
+			h.logEvent(ctx, slog.LevelWarn, "", "", "force_update_required", "invalid_client_version")
+			if eval.Platform == "" {
+				eval.Platform = platform
+			}
+			if eval.ClientVersion == "" {
+				eval.ClientVersion = clientVersion
+			}
+			eval.Status = prodcap.VersionUpdateRequired
+			eval.ForceUpdate = true
+			return true, eval
+		}
+		// Log transient store lookup errors; custom VersionGate implementations
+		// from CAP-UPDATE-GATE may control strict failure behavior directly.
 		h.logEvent(ctx, slog.LevelWarn, "", "", "version_gate_error", "evaluation_error")
 		return false, prodcap.ClientVersionEvaluation{}
 	}
@@ -961,7 +1105,8 @@ func (h *Hub) recordSessionGauge(ctx context.Context) {
 }
 
 func (h *Hub) publishPresence(ctx context.Context, sess *Session, online bool) {
-	if h.bus == nil || sess == nil {
+	bus := h.resolveBus()
+	if bus == nil || sess == nil {
 		return
 	}
 	state := "offline"
@@ -995,7 +1140,7 @@ func (h *Hub) publishPresence(ctx context.Context, sess *Session, online bool) {
 			h.logEvent(ctx, slog.LevelWarn, sess.AccountID(), sess.DeviceID(), "presence_encode_error", "encode_failed")
 			continue
 		}
-		if err := h.bus.Publish(ctx, string(gen.EventTypeBotPresence), payload); err != nil {
+		if err := bus.Publish(ctx, string(gen.EventTypeBotPresence), payload); err != nil {
 			h.logEvent(ctx, slog.LevelWarn, sess.AccountID(), sess.DeviceID(), "presence_publish_error", "bus_publish_failed")
 		}
 	}
@@ -1053,13 +1198,61 @@ func WireApp(a *app.App) {
 		tracerProvider = a.Telemetry.TracerProvider
 	}
 
-	serverName := normalizeServerName(a.Config.BaseURL)
+	// Never bind the tunnel challenge server_name to web HUGO_BASE_URL
+	// (app.<zone>). Prefer an explicit tunnel/API host env override; when
+	// unset, leave Config.ServerName empty so effectiveServerName uses the
+	// incoming HTTP request Host header (e.g. api.<zone> or hugo.localtest.me).
+	serverName := resolveHubServerName()
 	replica := strings.TrimSpace(os.Getenv("HOSTNAME"))
 	if replica == "" {
 		replica = a.Config.ServiceName
 	}
 
-	enforceVersion := envBool("HUGO_ENFORCE_CLIENT_VERSION")
+	// RoleHub.UsesPostgres() is false in app.Config so corestore.WireApp,
+	// prodcapstore.WireCloud, and authdevices.WireApp return early. When a
+	// plain DSN is supplied to RoleHub (via a.Config.DatabaseURL,
+	// HUGO_HUB_DATABASE_URL, or DATABASE_URL — never calling GSM from hub),
+	// open a lazy store (zero eager DB I/O at startup) and register
+	// devices.verifier + client_version_policies on a.Repos.
+	wireHubLazyStores(a)
+
+	var (
+		derivedMu       sync.Mutex
+		derivedCore     *corestore.Store
+		derivedVerifier ChallengeVerifier
+		derivedPolStore prodcap.VersionPolicyStore
+	)
+	deriveFromCoreStore := func() (ChallengeVerifier, prodcap.VersionPolicyStore) {
+		if a.Repos == nil {
+			return nil, nil
+		}
+		rawCore, ok := a.Repos.Lookup("core.store")
+		if !ok {
+			return nil, nil
+		}
+		cs, ok := rawCore.(*corestore.Store)
+		if !ok || cs == nil || cs.DB() == nil {
+			return nil, nil
+		}
+		derivedMu.Lock()
+		defer derivedMu.Unlock()
+		if derivedCore == cs && derivedVerifier != nil {
+			return derivedVerifier, derivedPolStore
+		}
+		v := authdevices.NewVerifier(authdevices.NewGORMDeviceLookup(cs.DB()), a.Logger)
+		pcDialect := prodcapstore.DialectPostgres
+		if cs.Dialect() == corestore.DialectSQLite {
+			pcDialect = prodcapstore.DialectSQLite
+		}
+		var polStore prodcap.VersionPolicyStore
+		if pcs, err := prodcapstore.NewFromGORM(cs.DB(), pcDialect, prodcapstore.WithLogger(a.Logger), prodcapstore.WithClock(a.Clock)); err == nil {
+			polStore = pcs.ClientVersionPolicies()
+		}
+		derivedCore = cs
+		derivedVerifier = v
+		derivedPolStore = polStore
+		return v, polStore
+	}
 
 	h := New(Config{
 		VerifierLookup: func() ChallengeVerifier {
@@ -1071,7 +1264,8 @@ func WireApp(a *app.App) {
 					return v
 				}
 			}
-			return nil
+			v, _ := deriveFromCoreStore()
+			return v
 		},
 		VersionGateLookup: func() VersionGate {
 			if a.Repos != nil {
@@ -1080,17 +1274,34 @@ func WireApp(a *app.App) {
 						return g
 					}
 				}
-				if enforceVersion {
-					if raw, ok := a.Repos.Lookup("prodcap.client_version_policies"); ok {
-						if store, ok := raw.(prodcap.VersionPolicyStore); ok && store != nil {
-							return VersionPolicyGate{Store: store}
+				if envBool("HUGO_ENFORCE_CLIENT_VERSION") {
+					for _, key := range []string{prodcapstore.RepoNameClientVersionPolicies, "prodcap.client_version_policies"} {
+						if raw, ok := a.Repos.Lookup(key); ok {
+							if store, ok := raw.(prodcap.VersionPolicyStore); ok && store != nil {
+								return VersionPolicyGate{Store: store}
+							}
 						}
+					}
+					if _, polStore := deriveFromCoreStore(); polStore != nil {
+						return VersionPolicyGate{Store: polStore}
 					}
 				}
 			}
 			return nil
 		},
-		Bus:            a.Bus,
+		BusLookup: func() ports.Bus {
+			if a.Bus != nil {
+				return a.Bus
+			}
+			if a.Repos != nil {
+				if raw, ok := a.Repos.Lookup("bus"); ok {
+					if b, ok := raw.(ports.Bus); ok && b != nil {
+						return b
+					}
+				}
+			}
+			return nil
+		},
 		Clock:          a.Clock,
 		Logger:         a.Logger,
 		TracerProvider: tracerProvider,
@@ -1108,6 +1319,72 @@ func WireApp(a *app.App) {
 	a.AddCloser(func(context.Context) error {
 		return h.Close()
 	})
+}
+
+func resolveHubServerName() string {
+	for _, key := range []string{"HUGO_TUNNEL_SERVER_NAME", "HUGO_API_BASE_URL", "HUGO_API_URL"} {
+		if v := normalizeServerName(os.Getenv(key)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func wireHubLazyStores(a *app.App) {
+	if a == nil || a.Repos == nil {
+		return
+	}
+	if _, hasVerifier := a.Repos.Lookup("devices.verifier"); hasVerifier {
+		return
+	}
+	if _, hasCore := a.Repos.Lookup("core.store"); hasCore {
+		return
+	}
+
+	dsn := strings.TrimSpace(a.Config.DatabaseURL)
+	if dsn == "" {
+		dsn = strings.TrimSpace(os.Getenv("HUGO_HUB_DATABASE_URL"))
+	}
+	if dsn == "" {
+		dsn = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
+	if dsn == "" || strings.HasPrefix(strings.ToLower(dsn), "gsm:") {
+		return
+	}
+
+	coreDialect, pcDialect := detectHubStoreDialects(dsn)
+	cs, err := corestore.OpenLazy(context.Background(), corestore.Config{
+		Dialect: coreDialect,
+		DSN:     dsn,
+		Logger:  a.Logger,
+		Clock:   a.Clock,
+	})
+	if err != nil {
+		if a.Logger != nil {
+			a.Logger.LogAttrs(context.Background(), slog.LevelWarn, "tun.tun_hub",
+				slog.String("account_id", ""),
+				slog.String("bot_id", ""),
+				slog.String("run_id", ""),
+				slog.String("outcome", "wire_db_skipped"),
+				slog.String("reason", "open_lazy_failed"),
+			)
+		}
+		return
+	}
+	a.AddCloser(func(context.Context) error { return cs.Close() })
+	a.Repos.Register("core.store", cs)
+	a.Repos.Register("devices.verifier", authdevices.NewVerifier(authdevices.NewGORMDeviceLookup(cs.DB()), a.Logger))
+	if pcs, err := prodcapstore.NewFromGORM(cs.DB(), pcDialect, prodcapstore.WithLogger(a.Logger), prodcapstore.WithClock(a.Clock)); err == nil {
+		a.Repos.Register(prodcapstore.RepoNameClientVersionPolicies, pcs.ClientVersionPolicies())
+	}
+}
+
+func detectHubStoreDialects(dsn string) (corestore.Dialect, prodcapstore.Dialect) {
+	lower := strings.ToLower(strings.TrimSpace(dsn))
+	if strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://") || strings.Contains(lower, "host=") {
+		return corestore.DialectPostgres, prodcapstore.DialectPostgres
+	}
+	return corestore.DialectSQLite, prodcapstore.DialectSQLite
 }
 
 // --- Helpers ---

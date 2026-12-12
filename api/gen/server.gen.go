@@ -7136,9 +7136,10 @@ type ClientInterface interface {
 	// - Live revocation (`device.revoked` bus event) immediately evicts the
 	//   active session with WebSocket close code `4401`.
 	// - When client version policy enforcement (`CAP-UPDATE-GATE`) is active,
-	//   outdated clients are rejected with HTTP `426 Upgrade Required`
-	//   (`code: HUGO_FORCE_UPDATE_REQUIRED`) before upgrade or closed with
-	//   WebSocket close code `4426` during handshake or policy update eviction.
+	//   outdated or malformed client versions are rejected fail-closed with
+	//   HTTP `426 Upgrade Required` (`code: HUGO_FORCE_UPDATE_REQUIRED`) before
+	//   upgrade or closed with WebSocket close code `4426` during handshake or
+	//   policy update eviction.
 	//
 	// Corresponds with GET /api/v1/tunnel (the `OpenTunnel` operationId).
 	OpenTunnel(ctx context.Context, params *OpenTunnelParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -11984,9 +11985,10 @@ func (c *Client) StopTeachSession(ctx context.Context, sessionId string, params 
 //   - Live revocation (`device.revoked` bus event) immediately evicts the
 //     active session with WebSocket close code `4401`.
 //   - When client version policy enforcement (`CAP-UPDATE-GATE`) is active,
-//     outdated clients are rejected with HTTP `426 Upgrade Required`
-//     (`code: HUGO_FORCE_UPDATE_REQUIRED`) before upgrade or closed with
-//     WebSocket close code `4426` during handshake or policy update eviction.
+//     outdated or malformed client versions are rejected fail-closed with
+//     HTTP `426 Upgrade Required` (`code: HUGO_FORCE_UPDATE_REQUIRED`) before
+//     upgrade or closed with WebSocket close code `4426` during handshake or
+//     policy update eviction.
 //
 // Corresponds with GET /api/v1/tunnel (the `OpenTunnel` operationId).
 func (c *Client) OpenTunnel(ctx context.Context, params *OpenTunnelParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -25004,9 +25006,10 @@ type ClientWithResponsesInterface interface {
 	// - Live revocation (`device.revoked` bus event) immediately evicts the
 	//   active session with WebSocket close code `4401`.
 	// - When client version policy enforcement (`CAP-UPDATE-GATE`) is active,
-	//   outdated clients are rejected with HTTP `426 Upgrade Required`
-	//   (`code: HUGO_FORCE_UPDATE_REQUIRED`) before upgrade or closed with
-	//   WebSocket close code `4426` during handshake or policy update eviction.
+	//   outdated or malformed client versions are rejected fail-closed with
+	//   HTTP `426 Upgrade Required` (`code: HUGO_FORCE_UPDATE_REQUIRED`) before
+	//   upgrade or closed with WebSocket close code `4426` during handshake or
+	//   policy update eviction.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -49181,9 +49184,10 @@ func (c *ClientWithResponses) StopTeachSessionWithResponse(ctx context.Context, 
 //   - Live revocation (`device.revoked` bus event) immediately evicts the
 //     active session with WebSocket close code `4401`.
 //   - When client version policy enforcement (`CAP-UPDATE-GATE`) is active,
-//     outdated clients are rejected with HTTP `426 Upgrade Required`
-//     (`code: HUGO_FORCE_UPDATE_REQUIRED`) before upgrade or closed with
-//     WebSocket close code `4426` during handshake or policy update eviction.
+//     outdated or malformed client versions are rejected fail-closed with
+//     HTTP `426 Upgrade Required` (`code: HUGO_FORCE_UPDATE_REQUIRED`) before
+//     upgrade or closed with WebSocket close code `4426` during handshake or
+//     policy update eviction.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -121697,29 +121701,29 @@ var swaggerSpec = []string{
 	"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",
-	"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",
-	"PwAA//8=",
+	"3tHhWePq7P3h5XHj4+HlsbeNqLRvrOuX80QFQNpcoAiHQy4iEsz0bJZOEC0BkAANMQ0bhYXU3QB1eHud",
+	"A2TBA866Bgt92M2B/nT18bT/4fT86LhvRtQ/P/7vq5Pz4/feNhqQIRewHCkhcXHrbukV6Rx4KEhgd/Lz",
+	"weFg2gVJYj1Ds+hm6zSOlqS805iwSwOKc/LdrCMVqJEECxBtaxb58vutBhlyKfGC+I2sk0ZKtwuuvJZ7",
+	"XSuJxH4jxkKlezpIaBhkZ4ZMcJjA/g+mQO9H541W6226ZiP9H7M16b4snI4Vt47gNZnUVT2bVrPdbDVb",
+	"zYBM1pqKnUMcYqVPKqKB5k1DSoRdeMjtEWGfa/jzbigL+A38GVKW/NB/UPMTZoHgFJrfkMGSXbLTOrOv",
+	"XLI9Vak9Zg2mbSPfladXAd5oKz9ecyfqXQ7YjSwTR374hzwM+Y3ZUsMWh/pAS7QFUCQRZcjTkgCWU+br",
+	"P8z3zUm7OcVRaBajIEgfZfx9fuz5bxnhUhZozsb1nlg0MF1WLZxtUHUKFhHI3Bi+khFXFE6xWaUVKPJu",
+	"NJYNd9kY0nUojOCGDCTMYvHLsyaV702JCwq3zb/9bcMfY4F9LQ/ovRc+BojUrZEcc6HQGMsx2uJCs8Nt",
+	"xIdA7eb0QAIXLSdQJhVmPlk0xgXkeldN6/fqSBup8RwsUZWLYuFcrgHwJC/mqLV6zcq6/Um6KzOoGxCF",
+	"aahJuIoxUIkGJOQ3yGYIgjQOUOoubVKr1yIiJR7pkZyFRJ84yzY+JR855CbiTFGWwHmKKOtnfZQG1dGD",
+	"0ifOajJ7nYN6TVFVxIdMnMjPHx7wRHUHIWbXtXrNvLlfruYIBB1yH4eKSNWMyE7Ab1jIcSDL4RQ4DE+H",
+	"C+tVpgaIM7MhcH2zfOtvbq0rUtFmi1X1W/XiVCa0hZXuM66INNOtaFVcjapbgzNGne8V1pTlp0KDx8KT",
+	"ofd9SEeJyMWKjGMXBYsK6bRZacJ5Eth7WJh7DraNkv1Ci8SWnRYNF+aLWctFqtmB8SFOBiH1G4JgAK5a",
+	"2YRgD0SqTqYmhEwDpUzSgECbXATKhJvaav71y6uvjU9Xfxqjh/RptDPp7HwUPIkXXxS/8Gn0mUplm/0u",
+	"q6Z+7Tmx4TrOqumsmk9k1fRp9CfBgogKU6ZPIxRSqdAopY0sbMan0X3CRPXjq5gxry4/NS6OTr40Pp6f",
+	"Xp2ZlFjV/hqfRqamNtDxUxakfoYuFgdGDoyeAxiZNCMGjjYBjebFjJ2fdPk9FT0Pk9t3AVBV+JWpKxbr",
+	"yG8DyM+c6c0hP8jZ54+riexM/7RpNOYkCidROEjbIEgDANlMgeJKWtpYarYwrRxZO7J2ZD1jtUgsaTwZ",
+	"VV9dHJ+vZLPQROxMFg6JHBK9VJNFYij8qaFoTr5Yw15RDVLOXOFIb7PNFRtCevXFcvxHoh6LuL47fuz4",
+	"sQOFHBRGRG0OItxmvtwwluuUCwdmDsw2znq5KboFDF9Mqi9QQDgmkgr7ELa5PF4T8MbO52eWWS9RY4jB",
+	"tJ85DfziZzvw7LPuJv+EfUjZJEvfxfSaTEtf+YLA3QIclr62d4mKXw14uTOfMz11OGOlH0TCZt6a5u8t",
+	"fGlC8Uv9jfWil1sJnijKyuOwGWwK36S3BAtDi+IE2EfFl74KS93REaOstI5+PPNxhBW5gUIV2bdxmIzo",
+	"zLzhApWYlvck4uVvBiEflB6jzFZiLbWiYWhiXPMVYxArHM2umz70qjQ0HlKflhdtzPl16Ys4kaUlGxMc",
+	"lo9bGspaWmkTFvnr+6//PwAA//8=",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

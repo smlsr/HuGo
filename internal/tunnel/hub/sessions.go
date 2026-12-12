@@ -136,6 +136,11 @@ type Session struct {
 	superseded    atomic.Bool
 	evicted       atomic.Bool
 	closeOnce     sync.Once
+
+	eventMu           sync.Mutex
+	announcedOnline   bool
+	announcedOffline  bool
+	onlinePredecessor *Session
 }
 
 type sessionParams struct {
@@ -411,6 +416,44 @@ func (s *Session) isSuperseded() bool {
 func (s *Session) markEvicted() { s.evicted.Store(true) }
 func (s *Session) isEvicted() bool {
 	return s.evicted.Load()
+}
+
+// inheritOnlinePredecessor transfers ownership of any still-online session
+// whose offline announcement was suppressed by supersession. If s itself was
+// announced online and not yet announced offline, s becomes the predecessor;
+// otherwise any predecessor carried by s is forwarded.
+func (s *Session) inheritOnlinePredecessor() *Session {
+	if s == nil {
+		return nil
+	}
+	s.eventMu.Lock()
+	defer s.eventMu.Unlock()
+	if s.announcedOnline && !s.announcedOffline {
+		return s
+	}
+	pred := s.onlinePredecessor
+	s.onlinePredecessor = nil
+	return pred
+}
+
+func (s *Session) setOnlinePredecessor(pred *Session) {
+	if s == nil || pred == nil {
+		return
+	}
+	s.eventMu.Lock()
+	s.onlinePredecessor = pred
+	s.eventMu.Unlock()
+}
+
+func (s *Session) takeOnlinePredecessor() *Session {
+	if s == nil {
+		return nil
+	}
+	s.eventMu.Lock()
+	pred := s.onlinePredecessor
+	s.onlinePredecessor = nil
+	s.eventMu.Unlock()
+	return pred
 }
 
 type trackedStream struct {
