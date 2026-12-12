@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Fail when recent HuGo logs contain unexpected WARN/ERROR records.
 
-The checker is intentionally conservative:
+The checker is intentionally conservative (fail-closed by default):
 - local/default: inspects Docker Compose logs plus `.local/otel/logs.jsonl`
   (both OTLP ProtoJSON `LogsData` envelopes and flat JSON log lines)
 - cloud envs: inspects Google Cloud Logging when `gcloud` (`GCLOUD_BIN`) and a project are available
-- allowlist patterns come from `--allow` flags and `CLEAN_LOGS_ALLOWLIST`
+- allowlist rules come only from explicit `--allow` flags, `--allowlist-file` manifests,
+  `CLEAN_LOGS_ALLOWLIST`, or `CLEAN_LOGS_ALLOWLIST_FILE` (empty by default)
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ CLOUD_CONTEXT_SCRIPT = REPO_ROOT / "scripts" / "ready" / "cloud_context.py"
 
 EXPLICIT_NON_PROBLEM_LEVELS = (
     "info",
+    "inf",
     "debug",
     "dbg",
     "trace",
@@ -60,9 +62,22 @@ EXPLICIT_NON_PROBLEM_LEVELS = (
     "finest",
 )
 
-PLAIN_TEXT_SEVERITY_RE = re.compile(r"\b(ERROR|ERR|WARN|WARNING|FATAL|PANIC|CRITICAL)\b", re.IGNORECASE)
+PLAIN_TEXT_SEVERITY_RE = re.compile(
+    r"\b(ERROR|ERR|WARN|WARNING|WRN|FATAL|FTL|PANIC|CRITICAL|CRIT|ALERT|EMERG)\b",
+    re.IGNORECASE,
+)
+LOGFMT_LEVEL_RE = re.compile(
+    r"(?:^|\s)(?:level|lvl|severity)=(\"[^\"]*\"|'[^']*'|[^\s]+)",
+    re.IGNORECASE,
+)
+ZAP_TSV_LEVEL_RE = re.compile(r"^\S+\t([A-Za-z]+)\t")
+NGINX_LEVEL_RE = re.compile(
+    r"^\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+\[([a-zA-Z]+)\]\s+\d+#\d+:"
+)
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
+_CTRL_WS_RE = re.compile(r"[\r\n\t]+")
+_CTRL_OTHER_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
 _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
 
@@ -73,6 +88,15 @@ class Record:
     severity: str
     message: str
     raw: str
+
+
+@dataclass(frozen=True)
+class AllowRule:
+    pattern: re.Pattern[str]
+    source: re.Pattern[str] | None = None
+    rule_id: str = ""
+    reason: str = ""
+    ticket: str = ""
 
 
 @dataclass(frozen=True)
@@ -209,6 +233,70 @@ def resolve_gcloud_bin(env: Mapping[str, str] | None = None) -> str:
     return value or "gcloud"
 
 
+def resolve_docker_bin(env: Mapping[str, str] | None = None) -> str:
+    environ = os.environ if env is None else env
+    value = environ.get("DOCKER_BIN", "").strip()
+    return value or "docker"
+
+
+def _read_dotenv_key(path: Path, key: str) -> str:
+    if not path.is_file():
+        return ""
+    prefix = f"{key}="
+    found = ""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].strip()
+        if not line.startswith(prefix):
+            continue
+        val = line[len(prefix) :].strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        elif " #" in val:
+            val = val.split(" #", 1)[0].strip()
+        found = val.strip()
+    return found
+
+
+def resolve_local_env_file(env: Mapping[str, str] | None = None) -> Path | None:
+    environ = os.environ if env is None else env
+    raw_env_file = environ.get("HUGO_ENV_FILE", "").strip() or environ.get("ENV_FILE", "").strip()
+    if raw_env_file:
+        candidate = Path(raw_env_file).expanduser().resolve()
+        if candidate.is_file():
+            return candidate
+    if STACK_ENV_FILE.is_file():
+        return STACK_ENV_FILE
+    return None
+
+
+def resolve_compose_project(
+    explicit: str | None = None,
+    env: Mapping[str, str] | None = None,
+    env_file: Path | None = None,
+) -> str:
+    if explicit and explicit.strip():
+        return explicit.strip()
+    environ = os.environ if env is None else env
+    for key in ("COMPOSE_PROJECT_NAME",):
+        val = environ.get(key, "").strip()
+        if val:
+            return val
+    target_env_file = env_file if env_file is not None else resolve_local_env_file(environ)
+    if target_env_file is not None:
+        from_file = _read_dotenv_key(target_env_file, "COMPOSE_PROJECT_NAME")
+        if from_file:
+            return from_file
+    return ""
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env", default=os.environ.get("ENV") or os.environ.get("HUGO_ENV") or "local")
@@ -219,26 +307,247 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Lookback window for log inspection",
     )
     parser.add_argument("--project", default=None, help="GCP project ID for cloud logging checks")
+    parser.add_argument(
+        "--compose-project",
+        default=None,
+        help="Override Docker Compose project name (defaults to COMPOSE_PROJECT_NAME or local env file)",
+    )
+    parser.add_argument(
+        "--otel-log-file",
+        default=os.environ.get("CLEAN_LOGS_OTEL_FILE", ""),
+        help="Override local OTel JSONL file path (defaults to .local/otel/logs.jsonl)",
+    )
     parser.add_argument("--allow", action="append", default=[], help="Regex for an accepted WARN/ERROR signature")
+    parser.add_argument(
+        "--allowlist-file",
+        action="append",
+        default=[],
+        help="Path to an explicit YAML, JSON, or line-delimited allowlist file (fail-closed if missing/invalid)",
+    )
     parser.add_argument("--json", action="store_true", help="Emit machine-readable summary")
     parser.add_argument("--selftest", action="store_true", help="Run parser self-tests and exit")
     parser.add_argument("--max-report", type=int, default=20, help="Maximum findings to print")
     parser.add_argument(
         "--verify-report",
         default="",
-        help="Optional verification/report.json path to patch with passed=false and a clean-logs failure on non-zero exit",
+        help="Optional verification/report.json path to record the clean-logs data check result",
     )
     return parser.parse_args(argv)
 
 
-def read_allowlist(extra: Iterable[str]) -> list[re.Pattern[str]]:
-    patterns: list[str] = [value for value in extra if value.strip()]
-    env_value = os.environ.get("CLEAN_LOGS_ALLOWLIST", "")
-    for line in env_value.splitlines():
-        line = line.strip()
-        if line and not line.startswith("#"):
-            patterns.append(line)
-    return [re.compile(pattern, re.IGNORECASE) for pattern in patterns]
+def _compile_allow_regex(raw: str, *, label: str) -> re.Pattern[str]:
+    text = raw.strip()
+    if not text:
+        raise RuntimeError(f"empty allowlist regex in {label}")
+    try:
+        return re.compile(text, re.IGNORECASE)
+    except re.error as exc:
+        raise RuntimeError(f"invalid allowlist regex in {label} ({text!r}): {exc}") from exc
+
+
+def _unquote_yaml_scalar(raw: str) -> str:
+    val = raw.strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+        inner = val[1:-1]
+        if val[0] == '"':
+            try:
+                return json.loads(val)
+            except json.JSONDecodeError:
+                return inner
+        return inner.replace("''", "'")
+    return val
+
+
+def _strip_yaml_inline_comment(line: str) -> str:
+    quote = ""
+    escaped = False
+    for idx, ch in enumerate(line):
+        if quote:
+            if quote == '"' and escaped:
+                escaped = False
+                continue
+            if quote == '"' and ch == "\\":
+                escaped = True
+                continue
+            if ch == quote:
+                quote = ""
+        elif ch in ("'", '"'):
+            quote = ch
+        elif ch == "#" and (idx == 0 or line[idx - 1] in (" ", "\t")):
+            return line[:idx]
+    return line
+
+
+def _parse_allowlist_yaml_stdlib(text: str, path: Path) -> list[object]:
+    """Minimal stdlib YAML parser for allowlist manifests when PyYAML is absent."""
+    entries: list[object] = []
+    in_entries = False
+    current: dict[str, str] | None = None
+    for lineno, raw_line in enumerate(text.splitlines(), start=1):
+        stripped = _strip_yaml_inline_comment(raw_line).rstrip()
+        body = stripped.strip()
+        if not body or body in ("---", "..."):
+            continue
+        indent = len(stripped) - len(stripped.lstrip(" "))
+        if indent == 0 and body.endswith(":") and not body.startswith("-"):
+            section = body[:-1].strip().strip("\"'")
+            if section in ("entries", "rules"):
+                in_entries = True
+                current = None
+            else:
+                in_entries = False
+                current = None
+            continue
+        if indent == 0 and ":" in body and not body.startswith("-"):
+            key, rest = body.split(":", 1)
+            key = key.strip().strip("\"'")
+            rest = rest.strip()
+            if key in ("entries", "rules") and rest == "[]":
+                in_entries = False
+                current = None
+                continue
+            if key == "version":
+                continue
+            in_entries = False
+            current = None
+            continue
+        if not in_entries and indent == 0 and body.startswith("-"):
+            in_entries = True
+        if not in_entries:
+            continue
+        if body.startswith("- "):
+            item_rest = body[2:].strip()
+            if ":" in item_rest and not item_rest.startswith(("'", '"')):
+                k, v = item_rest.split(":", 1)
+                current = {k.strip().strip("\"'"): _unquote_yaml_scalar(v)}
+                entries.append(current)
+            else:
+                current = None
+                entries.append(_unquote_yaml_scalar(item_rest))
+        elif body == "-":
+            current = {}
+            entries.append(current)
+        elif current is not None and ":" in body:
+            k, v = body.split(":", 1)
+            current[k.strip().strip("\"'")] = _unquote_yaml_scalar(v)
+        else:
+            raise RuntimeError(f"malformed allowlist YAML in {path} line {lineno}")
+    return entries
+
+
+def _entries_to_rules(entries: object, label: str) -> list[AllowRule]:
+    if entries is None:
+        return []
+    if not isinstance(entries, list):
+        raise RuntimeError(f"allowlist {label} must contain a list of entries")
+    rules: list[AllowRule] = []
+    for idx, item in enumerate(entries, start=1):
+        item_label = f"{label}[{idx}]"
+        if isinstance(item, str):
+            rules.append(AllowRule(pattern=_compile_allow_regex(item, label=item_label)))
+        elif isinstance(item, dict):
+            raw_pattern = item.get("pattern")
+            if not isinstance(raw_pattern, str) or not raw_pattern.strip():
+                raise RuntimeError(f"allowlist entry {item_label} is missing a non-empty 'pattern'")
+            raw_source = item.get("source")
+            source_pat: re.Pattern[str] | None = None
+            if raw_source is not None and str(raw_source).strip():
+                source_pat = _compile_allow_regex(str(raw_source), label=f"{item_label}.source")
+            rules.append(
+                AllowRule(
+                    pattern=_compile_allow_regex(raw_pattern, label=item_label),
+                    source=source_pat,
+                    rule_id=str(item.get("id") or "").strip(),
+                    reason=str(item.get("reason") or "").strip(),
+                    ticket=str(item.get("ticket") or "").strip(),
+                )
+            )
+        else:
+            raise RuntimeError(f"unsupported allowlist entry type in {item_label}")
+    return rules
+
+
+def parse_allowlist_file(path: Path) -> list[AllowRule]:
+    resolved = path.expanduser()
+    if not resolved.is_file():
+        raise RuntimeError(f"allowlist file not found: {resolved}")
+    try:
+        text = resolved.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise RuntimeError(f"unable to read allowlist file {resolved}: {exc}") from exc
+
+    suffix = resolved.suffix.lower()
+    if suffix == ".json":
+        try:
+            doc = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"invalid JSON allowlist file {resolved}: {exc}") from exc
+        if isinstance(doc, list):
+            return _entries_to_rules(doc, str(resolved))
+        if isinstance(doc, dict):
+            entries = doc.get("entries", doc.get("rules"))
+            return _entries_to_rules(entries, str(resolved))
+        raise RuntimeError(f"JSON allowlist file {resolved} must be a list or object with 'entries'")
+
+    if suffix in (".yaml", ".yml"):
+        try:
+            import yaml  # type: ignore
+        except ImportError:
+            raw_entries = _parse_allowlist_yaml_stdlib(text, resolved)
+            return _entries_to_rules(raw_entries, str(resolved))
+        try:
+            doc = yaml.safe_load(text)
+        except yaml.YAMLError as exc:
+            raise RuntimeError(f"invalid YAML allowlist file {resolved}: {exc}") from exc
+        if doc is None:
+            return []
+        if isinstance(doc, list):
+            return _entries_to_rules(doc, str(resolved))
+        if isinstance(doc, dict):
+            entries = doc.get("entries", doc.get("rules"))
+            return _entries_to_rules(entries, str(resolved))
+        raise RuntimeError(f"YAML allowlist file {resolved} must be a list or mapping with 'entries'")
+
+    rules: list[AllowRule] = []
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#"):
+            rules.append(AllowRule(pattern=_compile_allow_regex(stripped, label=f"{resolved}:{lineno}")))
+    return rules
+
+
+def _split_allowlist_file_env(raw: str) -> list[str]:
+    paths: list[str] = []
+    for line in raw.splitlines():
+        for part in line.split(os.pathsep):
+            item = part.strip()
+            if item:
+                paths.append(item)
+    return paths
+
+
+def read_allowlist(
+    extra: Iterable[str],
+    *,
+    files: Iterable[str | Path] = (),
+    env: Mapping[str, str] | None = None,
+) -> list[AllowRule]:
+    environ = os.environ if env is None else env
+    rules: list[AllowRule] = []
+    for idx, value in enumerate(extra, start=1):
+        if value.strip():
+            rules.append(AllowRule(pattern=_compile_allow_regex(value, label=f"--allow[{idx}]")))
+    env_value = environ.get("CLEAN_LOGS_ALLOWLIST", "")
+    for lineno, line in enumerate(env_value.splitlines(), start=1):
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#"):
+            rules.append(AllowRule(pattern=_compile_allow_regex(stripped, label=f"CLEAN_LOGS_ALLOWLIST:{lineno}")))
+    file_paths: list[Path] = [Path(p) for p in files if str(p).strip()]
+    for env_path in _split_allowlist_file_env(environ.get("CLEAN_LOGS_ALLOWLIST_FILE", "")):
+        file_paths.append(Path(env_path))
+    for path in file_paths:
+        rules.extend(parse_allowlist_file(path))
+    return rules
 
 
 def run(cmd: list[str], env: dict[str, str] | None = None, timeout: int = 30) -> subprocess.CompletedProcess[str]:
@@ -263,9 +572,9 @@ def classify_severity_text(value: object) -> tuple[str | None, bool]:
         return None, False
     if text.startswith("severity_number_"):
         text = text[len("severity_number_") :]
-    if text.startswith("warn"):
+    if text.startswith("warn") or text == "wrn":
         return "WARN", True
-    if text.startswith(("err", "fatal", "panic", "crit", "alert", "emerg")):
+    if text.startswith(("err", "fatal", "dpanic", "panic", "crit", "alert", "emerg")) or text == "ftl":
         return "ERROR", True
     if text.startswith(EXPLICIT_NON_PROBLEM_LEVELS):
         return None, True
@@ -584,8 +893,39 @@ def _parse_embedded_json_dict(line: str) -> tuple[dict[str, object] | None, str]
     return None, ""
 
 
+_DOCKER_TS_PREFIX_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}) +"
+)
+
+
+def _classify_structured_text_line(line: str) -> tuple[str | None, bool]:
+    """Detect explicit severity tokens in Zap TSV, nginx bracketed, and logfmt lines."""
+    stripped = _DOCKER_TS_PREFIX_RE.sub("", line.strip(), count=1)
+
+    zap_match = ZAP_TSV_LEVEL_RE.match(stripped)
+    if zap_match:
+        sev, explicit = classify_severity_text(zap_match.group(1))
+        if explicit:
+            return sev, True
+
+    nginx_match = NGINX_LEVEL_RE.match(stripped)
+    if nginx_match:
+        sev, explicit = classify_severity_text(nginx_match.group(1))
+        if explicit:
+            return sev, True
+
+    logfmt_match = LOGFMT_LEVEL_RE.search(stripped)
+    if logfmt_match:
+        token = logfmt_match.group(1).strip("\"'")
+        sev, explicit = classify_severity_text(token)
+        if explicit:
+            return sev, True
+
+    return None, False
+
+
 def parse_line_records(source: str, line: str, *, cutoff: dt.datetime | None = None) -> list[Record]:
-    line = line.rstrip()
+    line = _ANSI_RE.sub("", line).rstrip()
     if not line.strip():
         return []
     payload, prefix = _parse_embedded_json_dict(line)
@@ -615,6 +955,12 @@ def parse_line_records(source: str, line: str, *, cutoff: dt.datetime | None = N
                 return [Record(source=source, severity=prefix_severity, message=text_msg or prefix, raw=line.strip())]
         return []
 
+    structured_sev, structured_explicit = _classify_structured_text_line(line)
+    if structured_sev:
+        return [Record(source=source, severity=structured_sev, message=line.strip(), raw=line.strip())]
+    if structured_explicit:
+        return []
+
     severity = classify_plain_text_severity(line)
     if not severity:
         return []
@@ -626,22 +972,41 @@ def parse_line_record(source: str, line: str) -> Record | None:
     return records[0] if records else None
 
 
-def collect_docker_records(since_seconds: int) -> tuple[list[Record], int]:
-    services_index = run(["bash", str(STACK_PREFLIGHT), "render-includes", str(REPO_ROOT)])
+def collect_docker_records(
+    since_seconds: int,
+    *,
+    compose_project: str | None = None,
+    docker_bin: str | None = None,
+    env: Mapping[str, str] | None = None,
+    env_file: Path | None = None,
+) -> tuple[list[Record], int]:
+    base_env = dict(os.environ if env is None else env)
+    if "PATH" not in base_env and "PATH" in os.environ:
+        base_env["PATH"] = os.environ["PATH"]
+
+    services_index = run(["bash", str(STACK_PREFLIGHT), "render-includes", str(REPO_ROOT)], env=base_env)
     if services_index.returncode != 0:
         raise RuntimeError(f"compose include render failed: {services_index.stderr.strip() or services_index.stdout.strip()}")
-    routes_dir = run(["bash", str(STACK_PREFLIGHT), "routes-dir", str(REPO_ROOT)])
+    routes_dir = run(["bash", str(STACK_PREFLIGHT), "routes-dir", str(REPO_ROOT)], env=base_env)
     if routes_dir.returncode != 0:
         raise RuntimeError(f"compose routes-dir failed: {routes_dir.stderr.strip() or routes_dir.stdout.strip()}")
 
-    env = os.environ.copy()
-    env["HUGO_SERVICES_INDEX"] = services_index.stdout.strip()
-    env["HUGO_ROUTES_DIR"] = routes_dir.stdout.strip()
-    cmd = ["docker", "compose"]
-    if STACK_ENV_FILE.exists():
-        cmd += ["--env-file", str(STACK_ENV_FILE)]
+    active_env_file = env_file if env_file is not None else resolve_local_env_file(base_env)
+    resolved_project = resolve_compose_project(compose_project, base_env, active_env_file)
+
+    sub_env = dict(base_env)
+    sub_env["HUGO_SERVICES_INDEX"] = services_index.stdout.strip()
+    sub_env["HUGO_ROUTES_DIR"] = routes_dir.stdout.strip()
+    if resolved_project:
+        sub_env["COMPOSE_PROJECT_NAME"] = resolved_project
+
+    cmd = [docker_bin or resolve_docker_bin(sub_env), "compose"]
+    if resolved_project:
+        cmd += ["-p", resolved_project]
+    if active_env_file is not None and active_env_file.exists():
+        cmd += ["--env-file", str(active_env_file)]
     cmd += ["-f", str(STACK_COMPOSE_FILE), "logs", "--no-color", "--timestamps", "--since", f"{since_seconds}s"]
-    result = run(cmd, env=env, timeout=60)
+    result = run(cmd, env=sub_env, timeout=60)
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or result.stdout.strip() or "docker compose logs failed")
 
@@ -732,9 +1097,11 @@ def keep_cloud_entry(entry: dict[str, object]) -> bool:
     labels = resource.get("labels", {}) if isinstance(resource, dict) else {}
     container_name = ""
     namespace_name = ""
+    service_name = ""
     if isinstance(labels, dict):
         container_name = str(labels.get("container_name", ""))
         namespace_name = str(labels.get("namespace_name", ""))
+        service_name = str(labels.get("service_name", ""))
     entry_labels = entry.get("labels")
     part_of = ""
     if isinstance(entry_labels, dict):
@@ -742,15 +1109,30 @@ def keep_cloud_entry(entry: dict[str, object]) -> bool:
     log_name = str(entry.get("logName", ""))
     json_payload = entry.get("jsonPayload", {})
     service = json_payload.get("service", "") if isinstance(json_payload, dict) else ""
-    text_payload = str(entry.get("textPayload", ""))
     return (
         namespace_name in {"hugo", "hugo-system"}
         or part_of == "hugo"
         or container_name.startswith(("hugo", "bifrost", "otel"))
-        or str(service).startswith("hugo")
+        or service_name.startswith(("hugo", "bifrost", "otel"))
+        or str(service).startswith(("hugo", "bifrost", "otel"))
         or "/logs/hugo" in log_name
-        or "hugo" in text_payload.lower()
     )
+
+
+def _cloud_entry_source(entry: Mapping[str, object]) -> str:
+    json_payload = entry.get("jsonPayload")
+    if isinstance(json_payload, dict):
+        svc = str(json_payload.get("service") or "").strip()
+        if svc:
+            return f"gcp:{svc}"
+    resource = entry.get("resource")
+    labels = resource.get("labels") if isinstance(resource, dict) else None
+    if isinstance(labels, dict):
+        for key in ("container_name", "service_name", "pod_name"):
+            val = str(labels.get(key) or "").strip()
+            if val:
+                return f"gcp:{val}"
+    return "gcp:logging"
 
 
 def collect_gcp_records(
@@ -813,34 +1195,67 @@ def collect_gcp_records(
                     break
         if not message:
             message = str(entry.get("textPayload", "")).strip() or json.dumps(entry, sort_keys=True)
-        records.append(Record(source="gcp:logging", severity=severity, message=message, raw=message))
+        records.append(Record(source=_cloud_entry_source(entry), severity=severity, message=message, raw=message))
     return records, scanned
 
 
-def unexpected_findings(records: Iterable[Record], allowlist: list[re.Pattern[str]]) -> list[Record]:
-    findings: list[Record] = []
-    seen: set[tuple[str, str, str]] = set()
+def rule_matches(rule: AllowRule | re.Pattern[str], record: Record) -> bool:
+    haystack = f"{record.source} {record.severity} {record.message}"
+    if isinstance(rule, AllowRule):
+        if rule.source is not None and not rule.source.search(record.source):
+            return False
+        return bool(rule.pattern.search(haystack))
+    return bool(rule.search(haystack))
+
+
+def partition_findings(
+    records: Iterable[Record],
+    allowlist: Iterable[AllowRule | re.Pattern[str]],
+) -> tuple[list[Record], list[Record]]:
+    rules = list(allowlist)
+    unexpected: list[Record] = []
+    allowed: list[Record] = []
+    seen_unexpected: set[tuple[str, str, str]] = set()
+    seen_allowed: set[tuple[str, str, str]] = set()
     for record in records:
-        haystack = f"{record.source} {record.severity} {record.message}"
-        if any(pattern.search(haystack) for pattern in allowlist):
-            continue
         key = (record.source, record.severity, record.message)
-        if key in seen:
+        if any(rule_matches(rule, record) for rule in rules):
+            if key not in seen_allowed:
+                seen_allowed.add(key)
+                allowed.append(record)
             continue
-        seen.add(key)
-        findings.append(record)
+        if key in seen_unexpected:
+            continue
+        seen_unexpected.add(key)
+        unexpected.append(record)
+    return unexpected, allowed
+
+
+def unexpected_findings(
+    records: Iterable[Record],
+    allowlist: Iterable[AllowRule | re.Pattern[str]],
+) -> list[Record]:
+    findings, _ = partition_findings(records, allowlist)
     return findings
 
 
 def sanitize_report_error(raw: str) -> str:
     cleaned = _ANSI_RE.sub("", raw)
+    cleaned = _CTRL_WS_RE.sub(" ", cleaned)
+    cleaned = _CTRL_OTHER_RE.sub("", cleaned)
     cleaned = _BEARER_RE.sub("Bearer [REDACTED]", cleaned)
     cleaned = _JWT_RE.sub("[REDACTED_JWT]", cleaned)
     return cleaned.strip()
 
 
-def patch_verify_report(report_path: Path, error_message: str, duration_ms: int = 0) -> bool:
-    """Record a clean-logs failure in verification/report.json so passed is never true on failure."""
+def patch_verify_report(
+    report_path: Path,
+    error_message: str = "",
+    duration_ms: int = 0,
+    *,
+    passed: bool = False,
+) -> bool:
+    """Record the clean-logs data check result in verification/report.json."""
     if not report_path.is_file():
         return False
     try:
@@ -853,20 +1268,21 @@ def patch_verify_report(report_path: Path, error_message: str, duration_ms: int 
     raw_cases = doc.get("cases")
     cases = list(raw_cases) if isinstance(raw_cases, list) else []
     cases = [c for c in cases if not (isinstance(c, dict) and c.get("id") == "clean-logs")]
-    cases.append(
-        {
-            "id": "clean-logs",
-            "name": "Clean logs gate (zero unexpected WARN/ERROR)",
-            "source": "data",
-            "area": "data",
-            "project": "data",
-            "status": "fail",
-            "duration_ms": max(0, int(duration_ms)),
-            "error": sanitize_report_error(error_message),
-        }
-    )
+    case: dict[str, object] = {
+        "id": "clean-logs",
+        "name": "Clean logs gate (zero unexpected WARN/ERROR)",
+        "source": "data",
+        "area": "data",
+        "project": "data",
+        "status": "pass" if passed else "fail",
+        "duration_ms": max(0, int(duration_ms)),
+    }
+    if not passed:
+        case["error"] = sanitize_report_error(error_message)
+    cases.append(case)
     doc["cases"] = cases
-    doc["passed"] = False
+    if not passed:
+        doc["passed"] = False
 
     summary = doc.get("summary")
     if not isinstance(summary, dict):
@@ -1205,8 +1621,73 @@ def run_selftest() -> int:
         ):
             assert snippet in filter_arg, f"filter missing {snippet!r}: {filter_arg}"
         assert gcp_scanned == 1 and len(gcp_records) == 1 and gcp_records[0].message == "bifrost retry"
+        assert gcp_records[0].source == "gcp:bifrost", gcp_records[0]
 
-        # 6. Verification report patching consistency.
+        # 5b. Non-HuGo kube-system pod mentioning "hugo" in textPayload MUST NOT pass keep_cloud_entry.
+        assert not keep_cloud_entry(
+            {
+                "severity": "ERROR",
+                "resource": {"labels": {"namespace_name": "kube-system", "container_name": "coredns"}},
+                "textPayload": "NXDOMAIN looking up hugo.internal",
+            }
+        )
+
+        # 5c. Carried CR-014 fix: anchor_project propagates into sub_env["PROJECT"] so foreign backend.hcl SA is rejected.
+        override_ctx = resolve_cloud_context(
+            "hugo-override-99",
+            {"PROJECT": "hugo-ci-ctx01", "READY_SKIP_GCLOUD_CONFIG": "1"},
+            target_env="ci",
+            repo_root=fake_repo,
+        )
+        assert override_ctx.project == "hugo-override-99", override_ctx
+        assert override_ctx.impersonate_sa == "", f"foreign SA should be rejected: {override_ctx}"
+
+        # 5d. DOCKER_BIN + explicit Compose project propagation in collect_docker_records.
+        docker_args_log = tmp / "docker-args.json"
+        docker_env_log = tmp / "docker-env.json"
+        mock_docker = tmp / "mock-docker"
+        mock_docker.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, pathlib, sys\n"
+            f"pathlib.Path({str(docker_args_log)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n"
+            f"pathlib.Path({str(docker_env_log)!r}).write_text(json.dumps({{'COMPOSE_PROJECT_NAME': os.environ.get('COMPOSE_PROJECT_NAME')}}), encoding='utf-8')\n"
+            "print('hugo-cloud-api-1  | 2026-12-12T16:00:00Z {\"level\":\"info\",\"msg\":\"ready\",\"outcome\":\"error\"}')\n"
+            "print('hugo-otel-collector-1 | 2026-12-12T16:00:00Z 2026-12-12T16:00:00.000Z\\tinfo\\tservice\\tEverything is ready.')\n"
+            "print('hugo-web-1 | 2026-12-12T16:00:00Z 2026/12/12 16:00:00 [notice] 1#1: start worker process')\n"
+            "print('hugo-cloud-api-1  | 2026-12-12T16:00:01Z level=info msg=\"handled error\" route=/errors')\n"
+            "print('hugo-cloud-api-1  | 2026-12-12T16:00:02Z level=warn msg=\"custom project warn\"')\n",
+            encoding="utf-8",
+        )
+        mock_docker.chmod(mock_docker.stat().st_mode | stat.S_IXUSR)
+        dock_records, dock_scanned = collect_docker_records(
+            120,
+            compose_project="hugo-custom-proj",
+            docker_bin=str(mock_docker),
+            env={"PATH": os.environ.get("PATH", "")},
+        )
+        dock_args = json.loads(docker_args_log.read_text(encoding="utf-8"))
+        dock_env = json.loads(docker_env_log.read_text(encoding="utf-8"))
+        assert dock_args[:3] == ["compose", "-p", "hugo-custom-proj"], dock_args
+        assert dock_env["COMPOSE_PROJECT_NAME"] == "hugo-custom-proj", dock_env
+        assert dock_scanned == 5, dock_scanned
+        assert len(dock_records) == 1 and dock_records[0].severity == "WARN", dock_records
+
+        # 5e. Structured non-JSON parsers (logfmt, Zap TSV, nginx, zerolog).
+        assert parse_line_records("docker:hugo-otel", "2026-12-12T16:00:00Z\tinfo\tservice\tfailed=0 error=none") == []
+        zap_warn = parse_line_record("docker:hugo-otel", "2026-12-12T16:00:00Z\twarn\texporter\tretrying batch")
+        assert zap_warn and zap_warn.severity == "WARN"
+        assert parse_line_records("docker:caddy", "2026/12/12 16:00:00 [notice] 1#1: error_log initialized") == []
+        nginx_crit = parse_line_record("docker:caddy", "2026/12/12 16:00:00 [crit] 1#1: upstream timeout")
+        assert nginx_crit and nginx_crit.severity == "ERROR"
+        assert parse_line_records("docker:hugo-cloud-api", '{"level":"inf","msg":"handled error"}') == []
+        zero_wrn = parse_line_record("docker:hugo-cloud-api", '{"level":"wrn","msg":"pool busy"}')
+        zero_ftl = parse_line_record("docker:hugo-cloud-api", '{"level":"ftl","msg":"cannot bind"}')
+        ansi_err = parse_line_record("docker:hugo-cloud-api", '\x1b[31mERROR\x1b[0m ansi colored failure')
+        assert zero_wrn and zero_wrn.severity == "WARN"
+        assert zero_ftl and zero_ftl.severity == "ERROR"
+        assert ansi_err and ansi_err.severity == "ERROR" and "\x1b" not in ansi_err.message
+
+        # 6. Verification report patching consistency (pass + fail + preserving prior failure).
         rep_path = tmp / "report.json"
         rep_path.write_text(
             json.dumps(
@@ -1219,7 +1700,14 @@ def run_selftest() -> int:
             ),
             encoding="utf-8",
         )
-        assert patch_verify_report(rep_path, "unexpected ERROR Bearer secret_token_123", duration_ms=42)
+        assert patch_verify_report(rep_path, duration_ms=15, passed=True)
+        patched_pass = json.loads(rep_path.read_text(encoding="utf-8"))
+        assert patched_pass["passed"] is True
+        assert patched_pass["summary"]["total"] == 2 and patched_pass["summary"]["passed"] == 2 and patched_pass["summary"]["data"] == 1
+        pass_case = [c for c in patched_pass["cases"] if c["id"] == "clean-logs"][0]
+        assert pass_case["status"] == "pass" and "error" not in pass_case
+
+        assert patch_verify_report(rep_path, "unexpected ERROR Bearer secret_token_123\r\nline2", duration_ms=42)
         patched = json.loads(rep_path.read_text(encoding="utf-8"))
         assert patched["passed"] is False
         assert patched["summary"]["total"] == 2
@@ -1229,10 +1717,52 @@ def run_selftest() -> int:
         clean_case = [c for c in patched["cases"] if c["id"] == "clean-logs"][0]
         assert clean_case["status"] == "fail"
         assert "secret_token_123" not in clean_case["error"]
+        assert "\r" not in clean_case["error"] and "\n" not in clean_case["error"]
         assert "Bearer [REDACTED]" in clean_case["error"]
 
-    # 7. Allowlist filtering.
-    allowlist = read_allowlist([r"cache warming"])
+        # 7. Explicit allowlist management (empty default, YAML/JSON/text files, source scoping, fail-closed errors).
+        assert read_allowlist([], env={}) == []
+        yaml_allow = tmp / "allow.yaml"
+        yaml_allow.write_text(
+            "version: 1\n"
+            "entries:\n"
+            "  - id: known-cache-warm\n"
+            "    source: '^docker:hugo-cloud-api$'\n"
+            "    pattern: 'cache warming'\n"
+            "    reason: 'expected cold startup warmup'\n"
+            "    ticket: 'CAP-CLEAN-LOG-SWEEP'\n",
+            encoding="utf-8",
+        )
+        json_allow = tmp / "allow.json"
+        json_allow.write_text(
+            json.dumps({"entries": [{"id": "json-rule", "pattern": "expected json notice"}]}),
+            encoding="utf-8",
+        )
+        txt_allow = tmp / "allow.txt"
+        txt_allow.write_text("# comment\nknown text warn\n", encoding="utf-8")
+
+        yaml_rules = read_allowlist([], files=[yaml_allow], env={})
+        other_svc_warn = Record("docker:hugo-web", "WARN", "cache warming", "cache warming")
+        unexp, allowed = partition_findings([warn_rec, other_svc_warn, err_rec], yaml_rules)
+        assert len(allowed) == 1 and allowed[0] == warn_rec
+        assert len(unexp) == 2 and other_svc_warn in unexp and err_rec in unexp
+
+        multi_rules = read_allowlist([], files=[json_allow, txt_allow], env={})
+        assert len(multi_rules) == 2
+
+        # Missing allowlist file and invalid regex must fail closed with RuntimeError.
+        for bad_call in (
+            lambda: read_allowlist(["[unclosed"], env={}),
+            lambda: read_allowlist([], files=[tmp / "does-not-exist.yaml"], env={}),
+        ):
+            failed = False
+            try:
+                bad_call()
+            except RuntimeError:
+                failed = True
+            assert failed, "expected fail-closed RuntimeError"
+
+    allowlist = read_allowlist([r"cache warming"], env={})
     findings = unexpected_findings([warn_rec, err_rec], allowlist)
     assert len(findings) == 1 and findings[0].severity == "ERROR"
     print("selftest: ok")
@@ -1245,23 +1775,32 @@ def main(argv: list[str] | None = None) -> int:
     if args.selftest:
         return run_selftest()
 
-    allowlist = read_allowlist(args.allow)
     records: list[Record] = []
     scanned = 0
     sources: list[str] = []
     env_name = str(args.env or "local").strip().lower()
-    cloud_ctx = resolve_cloud_context(args.project, target_env=env_name)
-    project = cloud_ctx.project
     verify_report_path = Path(args.verify_report) if args.verify_report else None
 
     try:
+        allowlist = read_allowlist(args.allow, files=args.allowlist_file)
+        cloud_ctx = resolve_cloud_context(args.project, target_env=env_name)
+        project = cloud_ctx.project
+
         if env_name == "local":
-            docker_records, docker_scanned = collect_docker_records(args.since_seconds)
-            otel_records, otel_scanned = collect_otel_file_records(args.since_seconds)
+            otel_path = Path(args.otel_log_file).expanduser() if args.otel_log_file else OTEL_LOG_FILE
+            docker_records, docker_scanned = collect_docker_records(
+                args.since_seconds,
+                compose_project=args.compose_project,
+            )
+            otel_records, otel_scanned = collect_otel_file_records(
+                args.since_seconds,
+                otel_log_file=otel_path,
+            )
             records.extend(docker_records)
             records.extend(otel_records)
             scanned += docker_scanned + otel_scanned
-            sources.extend(["docker-compose", ".local/otel/logs.jsonl"])
+            otel_label = args.otel_log_file if args.otel_log_file else ".local/otel/logs.jsonl"
+            sources.extend(["docker-compose", otel_label])
         else:
             gcp_records, gcp_scanned = collect_gcp_records(
                 project,
@@ -1276,35 +1815,41 @@ def main(argv: list[str] | None = None) -> int:
         duration_ms = int((time.monotonic() - started) * 1000)
         err_text = f"clean-log check failed: {exc}"
         if verify_report_path is not None:
-            patch_verify_report(verify_report_path, err_text, duration_ms=duration_ms)
-        summary = {"ok": False, "error": str(exc), "scanned": scanned, "sources": sources}
+            patch_verify_report(verify_report_path, err_text, duration_ms=duration_ms, passed=False)
+        summary = {"ok": False, "error": sanitize_report_error(str(exc)), "scanned": scanned, "sources": sources}
         if args.json:
             print(json.dumps(summary, indent=2))
         else:
             print(err_text, file=sys.stderr)
         return 2
 
-    findings = unexpected_findings(records, allowlist)
+    findings, allowed = partition_findings(records, allowlist)
+    duration_ms = int((time.monotonic() - started) * 1000)
     summary = {
         "ok": not findings,
         "scanned": scanned,
         "sources": sources,
+        "allowlist_rules": len(allowlist),
+        "allowed_count": len(allowed),
         "unexpected": [
-            {"source": item.source, "severity": item.severity, "message": item.message}
+            {"source": item.source, "severity": item.severity, "message": sanitize_report_error(item.message)}
             for item in findings[: args.max_report]
         ],
         "truncated": max(0, len(findings) - args.max_report),
     }
-    if findings and verify_report_path is not None:
-        duration_ms = int((time.monotonic() - started) * 1000)
-        preview = "; ".join(f"[{item.source}] {item.severity}: {item.message}" for item in findings[:5])
-        if len(findings) > 5:
-            preview += f"; ... ({len(findings) - 5} more)"
-        patch_verify_report(
-            verify_report_path,
-            f"unexpected WARN/ERROR records found ({len(findings)} of {scanned} scanned): {preview}",
-            duration_ms=duration_ms,
-        )
+    if verify_report_path is not None:
+        if findings:
+            preview = "; ".join(f"[{item.source}] {item.severity}: {item.message}" for item in findings[:5])
+            if len(findings) > 5:
+                preview += f"; ... ({len(findings) - 5} more)"
+            patch_verify_report(
+                verify_report_path,
+                f"unexpected WARN/ERROR records found ({len(findings)} of {scanned} scanned): {preview}",
+                duration_ms=duration_ms,
+                passed=False,
+            )
+        else:
+            patch_verify_report(verify_report_path, duration_ms=duration_ms, passed=True)
 
     if args.json:
         print(json.dumps(summary, indent=2))
@@ -1314,11 +1859,12 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         for item in findings[: args.max_report]:
-            print(f"- [{item.source}] {item.severity}: {item.message}", file=sys.stderr)
+            print(f"- [{item.source}] {item.severity}: {sanitize_report_error(item.message)}", file=sys.stderr)
         if len(findings) > args.max_report:
             print(f"- ... {len(findings) - args.max_report} more", file=sys.stderr)
     else:
-        print(f"clean logs OK: scanned {scanned} records from {', '.join(sources)}")
+        allowed_suffix = f" ({len(allowed)} allowlisted)" if allowed else ""
+        print(f"clean logs OK: scanned {scanned} records from {', '.join(sources)}{allowed_suffix}")
     return 0 if not findings else 1
 
 

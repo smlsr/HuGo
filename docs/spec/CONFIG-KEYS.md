@@ -124,5 +124,8 @@ Non-secret and secret configuration keys reserved for the `CR-014` implementatio
 | `OTEL_GCP_PROJECT_ID` | `hugo-517401` | cloud | no | `CAP-PLAT-OTEL-SUPERVISOR`; default managed collector export project |
 | `OTEL_CONFIG_RELOAD_MODE` | `sighup_then_restart` | cloud | no | `CAP-PLAT-OTEL-SUPERVISOR`; hot reload first, supervised restart fallback |
 | `BIFROST_CONFIG_RELOAD_MODE` | `reload_or_restart` | cloud | no | `CAP-PLAT-BIFROST-VERTEX`; hot reload first, supervised restart fallback |
-| `CLEAN_LOGS_ALLOWLIST` | empty | all | no | `CAP-CLEAN-LOG-SWEEP`; newline / regex allowlist for explicitly accepted WARN / ERROR signatures |
+| `CLEAN_LOGS_ALLOWLIST` | empty | all | no | `CAP-CLEAN-LOG-SWEEP`; newline / regex allowlist for explicitly accepted WARN / ERROR signatures (empty by default, fail-closed) |
+| `CLEAN_LOGS_ALLOWLIST_FILE` | empty | all | no | `CAP-CLEAN-LOG-SWEEP`; optional path(s) to explicit YAML, JSON, or line-delimited allowlist manifests (fail-closed if missing or invalid) |
+| `CLEAN_LOGS_OTEL_FILE` | `.local/otel/logs.jsonl` | local | no | `CAP-CLEAN-LOG-SWEEP`; override path for local OTel collector JSONL log inspection |
 | `CLEAN_LOGS_SINCE_SECONDS` | `900` | all | no | `CAP-CLEAN-LOG-SWEEP`; lookback window for startup, seed, and smoke log inspection |
+| `VERIFY_CLEAN_LOGS_ALLOWLIST_FILE` | empty | all | no | `CAP-CLEAN-LOG-SWEEP`; Make variable forwarding `--allowlist-file` into `verify-clean-logs`, `verify-smoke`, and `verify` |

@@ -290,11 +290,11 @@
     },
     "clean-logs": {
       "local": {
-        "owner": "INF-COMPOSE-OTEL",
+        "owner": "CAP-CLEAN-LOG-SWEEP",
         "action": "Run python3 scripts/stack/clean_logs_check.py --env local and resolve every unexpected WARN / ERROR across docker-compose services and .local/otel/logs.jsonl before re-running make ready."
       },
       "dev": {
-        "owner": "INF-TF-OTEL",
+        "owner": "CAP-CLEAN-LOG-SWEEP",
         "action": "Run python3 scripts/stack/clean_logs_check.py --env dev and resolve every unexpected WARN / ERROR in Google Cloud Logging before re-running make ready ENV=dev."
       }
     },

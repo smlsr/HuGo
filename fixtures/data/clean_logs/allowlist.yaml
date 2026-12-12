@@ -1,0 +1,15 @@
+# Explicit allowlist manifest fixture for CAP-CLEAN-LOG-SWEEP offline tests.
+# Not loaded by default: clean_logs_check.py stays fail-closed unless passed via
+# --allowlist-file or CLEAN_LOGS_ALLOWLIST_FILE.
+version: 1
+entries:
+  - id: known-cache-warmup
+    source: "^docker:hugo-cloud-api-1$"
+    pattern: "transient cache warmup retry"
+    reason: "Fixture entry verifying source-scoped explicit allowlist behavior"
+    ticket: "CAP-CLEAN-LOG-SWEEP"
+  - id: known-otel-batch-retry
+    source: "^otel:hugo-cloud-api$"
+    pattern: "expected otlp batch retry"
+    reason: "Fixture entry verifying OTLP allowlist matching"
+    ticket: "CAP-CLEAN-LOG-SWEEP"

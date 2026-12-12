@@ -1,0 +1,2 @@
+{"resourceLogs":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"hugo-cloud-api"}}]},"scopeLogs":[{"scope":{"name":"github.com/hugo-ai/hugo/internal/telemetry"},"logRecords":[{"timeUnixNano":"1797091201000000000","severityNumber":9,"severityText":"INFO","body":{"stringValue":"seed completed for org acme route=/errors outcome=error"}}]}]}]}
+{"ts":"2026-12-12T16:00:02Z","level":"info","msg":"smoke verification ok"}

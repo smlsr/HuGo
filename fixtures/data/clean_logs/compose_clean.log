@@ -1,0 +1,11 @@
+postgres-1            | 2026-12-12T16:00:00.000000000Z 2026-12-12 16:00:00.000 UTC [1] LOG:  database system is ready to accept connections
+redis-1               | 2026-12-12T16:00:00.010000000Z 1:M 12 Dec 2026 16:00:00.010 * Ready to accept connections tcp
+caddy-1               | 2026-12-12T16:00:00.020000000Z {"level":"info","ts":1797091200.02,"logger":"http","msg":"serving initial configuration"}
+hugo-otel-collector-1 | 2026-12-12T16:00:00.030000000Z 2026-12-12T16:00:00.030Z	info	service@v0.114.0/service.go:258	Everything is ready. Begin running and processing data.
+hugo-cloud-api-1      | 2026-12-12T16:00:01.000000000Z {"time":"2026-12-12T16:00:01Z","level":"INFO","msg":"server listening","addr":":8080"}
+hugo-cloud-api-1      | 2026-12-12T16:00:01.100000000Z {"time":"2026-12-12T16:00:01Z","level":"INFO","msg":"usage.recorded","outcome":"error","route":"/errors"}
+hugo-cloud-hub-1      | 2026-12-12T16:00:01.200000000Z level=info msg="hub ready" error_budget="ok"
+hugo-web-1            | 2026-12-12T16:00:01.300000000Z 2026/12/12 16:00:01 [notice] 1#1: start worker process 12
+hugo-bifrost-1        | 2026-12-12T16:00:01.400000000Z {"level":"inf","msg":"bifrost gateway ready","virtual_key":"local-dev"}
+hugo-fakes-1          | 2026-12-12T16:00:01.500000000Z {"level":"debug","msg":"idp fixture loaded","users":11}
+hugod-1               | 2026-12-12T16:00:01.600000000Z {"level":"info","msg":"bot runtime online","bot":"atlas"}

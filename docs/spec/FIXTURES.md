@@ -126,3 +126,11 @@ Deterministic Agent Client Protocol (ACP) JSON-RPC 2.0 NDJSON fixtures driven by
   - Local BYOK and Ollama/vLLM runs under `hosted_by = byok` and `hosted_by = local` asserting `billed_cost_micros = 0` and zero `credit_balances` debit while recording `estimated_provider_cost_micros` for BYOK.
   - Fly/E2B compute runtime windows (`seconds`), Browserbase/Kernel cloud stealth vs. BYOK browser sessions, cloud routine DAG steps, GCS blob storage/egress bytes, monthly `usage_budgets` threshold + `402 budget_exceeded` hard-stop cases, and multi-kind nightly reconciliation drift (`<= 1%` pass vs. `> 1%` alert).
   - Concrete fixture files shipped by `CAP-BIL-METER`: `fixtures/data/billing/price_list.json` (15 global SKUs covering OpenAI, Anthropic, Google, xAI, `hugo/router-fast`, embeddings, multimodal audio/image, Fly/E2B compute, Browserbase/Kernel browser, routine DAG steps, GCS egress/standard storage, and MCP gateway calls) and `fixtures/data/billing/usage_vectors.json` (14 per-bucket normalization/costing vectors + 2 reconciliation drift vectors verified in `internal/billing/meter`).
+
+## Clean-log gate fixtures (`fixtures/data/clean_logs/`, `CAP-CLEAN-LOG-SWEEP`, `CR-014`)
+
+- Deterministic offline log and allowlist fixtures exercised by `tests/infra/clean_logs_test.sh` (zero live Docker or GCP calls):
+  - `compose_clean.log` / `compose_dirty.log` — Compose container log samples across JSON, zerolog, logfmt, Zap TSV, and nginx formats verifying zero false positives on benign info records and fail-closed detection of unexpected WARN/ERROR records.
+  - `otel_clean.jsonl` / `otel_dirty.jsonl` — OTLP ProtoJSON `LogsData` envelopes and flat JSONL records for `.local/otel/logs.jsonl` verification.
+  - `gcp_clean.json` / `gcp_dirty.json` — Google Cloud Logging JSON arrays proving non-HuGo `kube-system` noise (even mentioning `"hugo"` in `textPayload`) is excluded while HuGo-owned service errors fail with `gcp:<service>` attribution.
+  - `allowlist.yaml` — explicit structured allowlist fixture (`version: 1`, source-scoped `entries`) not loaded by default so the gate stays fail-closed unless opted into via `--allowlist-file` / `CLEAN_LOGS_ALLOWLIST_FILE`.

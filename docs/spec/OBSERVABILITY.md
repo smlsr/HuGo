@@ -83,7 +83,7 @@ One trace per run: spans per model call, tool call, policy decision, MCP call, p
 
 ## Logs
 
-`slog` JSON bridged to OTel logs. Required fields: `ts, level, msg, service, version, commit, trace_id, span_id`. Never log: tokens, secrets, passwords, message content, e-mail on auth refusal. `CR-014` adds `scripts/stack/clean_logs_check.py` as the turnkey hygiene gate for local container logs, collector file output, and cloud Google Logging exports so stack bring-up fails on unexpected `WARN` / `ERROR` records.
+`slog` JSON bridged to OTel logs. Required fields: `ts, level, msg, service, version, commit, trace_id, span_id`. Never log: tokens, secrets, passwords, message content, e-mail on auth refusal. `CR-014` / `CAP-CLEAN-LOG-SWEEP` enforce `scripts/stack/clean_logs_check.py` (invoked by `scripts/ready.d/65-clean-logs.sh`, `make verify-clean-logs`, `make verify-smoke`, and `make verify`, and verified offline in CI by `python3 scripts/stack/clean_logs_check.py --selftest` and `tests/infra/clean_logs_test.sh`) as the fail-closed hygiene gate across Compose container logs (JSON, zerolog, logfmt, Zap TSV, nginx, ANSI-stripped plain text), `.local/otel/logs.jsonl` (OTLP ProtoJSON `LogsData` envelopes and flat JSONL), and Google Cloud Logging (filtered strictly to HuGo-owned namespaces/labels/services/containers with service-qualified `gcp:<service>` attribution and explicit `--allowlist-file` / `CLEAN_LOGS_ALLOWLIST_FILE` management).
 
 ## Alerts and dashboards (Terraform, `deploy/terraform/modules/observability`)
 
