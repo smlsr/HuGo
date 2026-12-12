@@ -1,4 +1,5 @@
-# Slow-path full suite: runs every 3 hours on main and on workflow_dispatch.
+# Slow-path full suite: runs every 3 hours on main (when vars.HUGO_ENABLE_SLOW_CRON == 'true')
+# and on workflow_dispatch (CR-004).
 # Executes all CI segments (reusing _segment.yml), live local stack `make up && make seed && make verify`
 # (with always() teardown), and client builds (reusing slow-clients.yml).
 # On any failure, opens or updates exactly one open GitHub issue titled `slow-path red`.
@@ -26,12 +27,18 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: slow-full-${{ github.ref }}
-  cancel-in-progress: false
+  group: >-
+    ${{
+      github.event_name == 'schedule' && vars.HUGO_ENABLE_SLOW_CRON != 'true' &&
+      format('slow-full-noop-{0}', github.run_id) ||
+      format('slow-full-{0}', github.ref)
+    }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' || vars.HUGO_ENABLE_SLOW_CRON == 'true' }}
 
 jobs:
   version:
     name: Compute 5-part build version
+    if: github.event_name != 'schedule' || vars.HUGO_ENABLE_SLOW_CRON == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -63,6 +70,7 @@ jobs:
     name: Plan all segments and shards
     needs:
       - version
+    if: needs.version.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -148,6 +156,7 @@ jobs:
     needs:
       - version
       - plan-all
+    if: needs.version.result == 'success' && needs.plan-all.result == 'success'
     strategy:
       fail-fast: false
       matrix:
@@ -170,7 +179,7 @@ jobs:
     name: Full stack up, seed, and verify
     needs:
       - version
-    if: ${{ inputs.skip_stack != true }}
+    if: needs.version.result == 'success' && inputs.skip_stack != true
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -238,7 +247,7 @@ jobs:
     name: Client builds (Flutter desktop/mobile + web/extension)
     needs:
       - version
-    if: ${{ inputs.skip_clients != true }}
+    if: needs.version.result == 'success' && inputs.skip_clients != true
     uses: ./.github/workflows/slow-clients.yml
     with:
       version: ${{ needs.version.outputs.version }}

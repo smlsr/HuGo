@@ -1075,6 +1075,41 @@ try:
         sys.exit(f"expected version and images jobs, got: {list(jobs.keys())!r}")
     if jobs["images"].get("needs") != "version":
         sys.exit("images job must depend on version job")
+
+    # CR-004: gate push-to-main builds behind vars.HUGO_BUILD_IMAGES_ON_MAIN == 'true'
+    # with zero-job skip when unset and push-scoped concurrency cancellation.
+    want_ver_if = "github.event_name == 'workflow_dispatch' || vars.HUGO_BUILD_IMAGES_ON_MAIN == 'true'"
+    got_ver_if = str(jobs["version"].get("if", "")).strip()
+    if got_ver_if != want_ver_if:
+        sys.exit(f"version job if mismatch: got {got_ver_if!r}, want {want_ver_if!r}")
+    for ev, var_val, want_run in (
+        ("push", "", False),
+        ("push", "false", False),
+        ("push", "true", True),
+        ("workflow_dispatch", "", True),
+        ("workflow_dispatch", "false", True),
+    ):
+        py_expr = (
+            got_ver_if.replace("&&", " and ")
+            .replace("||", " or ")
+            .replace("github.event_name", repr(ev))
+            .replace("vars.HUGO_BUILD_IMAGES_ON_MAIN", repr(var_val))
+        )
+        got_run = bool(eval(py_expr, {"__builtins__": {}}, {}))
+        if got_run is not want_run:
+            sys.exit(f"version.if eval mismatch for event={ev} var={var_val!r}: got {got_run}, want {want_run}")
+
+    got_img_if = str(jobs["images"].get("if", "")).strip()
+    if got_img_if != "needs.version.result == 'success'":
+        sys.exit(f"images job must guard on needs.version.result == 'success', got {got_img_if!r}")
+
+    conc = doc.get("concurrency") or {}
+    want_group = "images-${{ github.event_name == 'push' && github.ref || github.sha }}"
+    want_cancel = "${{ github.event_name == 'push' }}"
+    if conc.get("group") != want_group:
+        sys.exit(f"images.yml concurrency.group mismatch: got {conc.get('group')!r}, want {want_group!r}")
+    if conc.get("cancel-in-progress") != want_cancel:
+        sys.exit(f"images.yml concurrency.cancel-in-progress mismatch: got {conc.get('cancel-in-progress')!r}, want {want_cancel!r}")
 except ImportError:
     if "\t" in txt:
         sys.exit("YAML must not contain literal tab characters")

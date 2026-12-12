@@ -61,7 +61,7 @@ bash scripts/ci/shard.sh infra 1/4 tests/infra
 - Batch size: **10** (`max_entries_to_build: 10`, `max_entries_to_merge: 10`, `grouping_strategy: ALLGREEN`).
 - Merge method: **SQUASH** (`squash_commit_message: PR_TITLE_AND_BODY`) with linear history so PR trailers (`Ticket:`, `Spec-Impact:`) survive into `main`.
 - Required status check: **`fast-required`** only, with a 10-minute check response timeout.
-- `fast.yml` subscribes to `merge_group: [checks_requested]` and never cancels in-progress `merge_group` or `main` runs.
+- `fast.yml` subscribes to `merge_group: [checks_requested]` and never cancels in-progress `merge_group` runs (`cancel-in-progress: ${{ github.event_name != 'merge_group' }}`), while allowing superseded PR and `push` to `main` runs to cancel cleanly (CR-004).
 
 ## 4. How to add a segment
 

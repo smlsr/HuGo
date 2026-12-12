@@ -564,6 +564,12 @@ fast_wf = yaml.safe_load(open(fast_path, encoding="utf-8"))
 assert (fast_wf.get("permissions") or {}).get("pull-requests") == "read", "fast.yml must grant pull-requests: read"
 assert (seg_wf.get("permissions") or {}).get("pull-requests") == "read", "_segment.yml must grant pull-requests: read"
 
+# CR-004: fast.yml cancels superseded PR and main push runs while never cancelling merge_group runs.
+fast_conc = fast_wf.get("concurrency") or {}
+assert fast_conc.get("cancel-in-progress") == "${{ github.event_name != 'merge_group' }}", (
+    f"fast.yml cancel-in-progress mismatch: got {fast_conc.get('cancel-in-progress')!r}"
+)
+
 node_step = next(s for s in seg_wf["jobs"]["run"]["steps"] if s.get("name") == "Set up Node.js 22")
 pnpm_step = next(s for s in seg_wf["jobs"]["run"]["steps"] if s.get("name") == "Set up pnpm")
 expected_pnpm_cond = "inputs.kind == 'node' || inputs.kind == 'contract' || inputs.segment == 'go-core'"
@@ -672,7 +678,7 @@ assert any("badbytehere" in (n.text or "") for n in fail_nodes), "Go failure tex
 assert any("contract check failed: openapi breaking change" in (n.text or "") for n in fail_nodes), "contract failure text not sanitized/preserved"
 
 fast_doc = open(doc_path, encoding="utf-8").read()
-for token in ("fast.yml", "_segment.yml", "shard.sh", "shard.sh infra", "timeout-minutes: 15", "CR-001", "HUGO_SKIP_CI=1", "fast-required", "merge-queue.yml", "PR_TITLE_AND_BODY"):
+for token in ("fast.yml", "_segment.yml", "shard.sh", "shard.sh infra", "timeout-minutes: 15", "CR-001", "CR-004", "HUGO_SKIP_CI=1", "fast-required", "merge-queue.yml", "PR_TITLE_AND_BODY"):
     assert token in fast_doc, f"docs/ci/FAST-PATH.md missing reference to {token}"
 PYEOF
 }
