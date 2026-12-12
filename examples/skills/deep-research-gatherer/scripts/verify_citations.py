@@ -26,17 +26,17 @@ from pathlib import Path
 
 SECTION_HEADING_RE = re.compile(r"^##\s+(.+?)\s*$", re.MULTILINE)
 INLINE_CODE_RE = re.compile(r"`[^`]*`")
-# Compiler findings bullets end with trailing `[N]` citation(s) directly before `*(confidence: ...)*`.
-# Greedy `.*` ensures bracketed literals earlier in the claim (e.g. `see [2026] [1]`) are not misread as citations.
-BULLET_CONFIDENCE_RE = re.compile(
-    r"^\s*[-*]\s+.*\s+(?P<cites>(?:\[\d+\])+)\s+\*\(confidence:\s*(?:high|medium|low)\)\*\s*$"
+MD_LINK_RE = re.compile(r"\[[^\]]+\]\([^)]+\)")
+# Strip double-quoted raw claim snippets (`"..."`) while leaving numeric inch marks (`32"`) intact.
+QUOTED_TEXT_RE = re.compile(r'(?:^|(?<=[\s(]))"[^"\n]+"(?=$|[\s.,;:!?)\[])')
+CONFIDENCE_SUFFIX_RE = re.compile(r"\s+\*\(confidence:\s*(?:high|medium|low)\)\*\s*$")
+# Matches numeric inline citations `[N]` across single (`[1]`), adjacent (`[1][2]`),
+# comma/space-separated (`[1], [2]`, `[1],[2]`, `[1] [2]`), parenthesized (`([1])`,
+# `([1], [2])`), wrapped line-start (`^[1]`), and mid-bullet positions while ignoring
+# identifier-attached array subscripts such as `arr[0]`.
+PROSE_CITE_RE = re.compile(
+    r"(?:^|(?<=[\s(\],;:\u2014\u2013/]))\[(\d+)\](?=$|[\s)\[,.;:!?/\u2014\u2013])"
 )
-BULLET_NO_CITE_CONFIDENCE_RE = re.compile(
-    r"^\s*[-*]\s+.*\*\(confidence:\s*(?:high|medium|low)\)\*\s*$"
-)
-CITE_NUM_RE = re.compile(r"\[(\d+)\]")
-# Fallback for non-bulleted synthesis prose: space-delimited `[N]` before whitespace/punctuation/EOL.
-PROSE_CITE_RE = re.compile(r"(?<=\s)\[(\d+)\](?=(?:\s|[,.;:!?]|$))")
 REF_ENTRY_RE = re.compile(
     r"^\[(\d+)\]\s+.+?\(`kind:\s*[^`,]+`,\s*`snapshot:\s*([^`,]+)`,\s*`tainted:\s*(true|false)`\)\s*$"
 )
@@ -57,9 +57,11 @@ def _split_sections(report_text: str) -> dict[str, str]:
 
 def _extract_inline_citations(report_text: str) -> list[int]:
     sections = _split_sections(report_text)
-    if "findings by sub-question" in sections:
-        prose_blocks = [sections["findings by sub-question"]]
-    else:
+    prose_blocks: list[str] = []
+    for key in ("findings by sub-question", "synthesis"):
+        if key in sections:
+            prose_blocks.append(sections[key])
+    if not prose_blocks:
         # Exclude header metadata, Contradictions table, and References when parsing custom reports.
         excluded = {"contradictions", "references"}
         prose_blocks = [
@@ -71,19 +73,18 @@ def _extract_inline_citations(report_text: str) -> list[int]:
 
     cites: set[int] = set()
     for block in prose_blocks:
+        in_fence = False
         for raw_line in block.splitlines():
             stripped = raw_line.strip()
-            if not stripped or stripped.startswith("#") or stripped.startswith("|") or stripped.startswith(">"):
+            if stripped.startswith("```"):
+                in_fence = not in_fence
                 continue
-            m_bullet = BULLET_CONFIDENCE_RE.match(raw_line)
-            if m_bullet:
-                for num in CITE_NUM_RE.findall(m_bullet.group("cites")):
-                    cites.add(int(num))
+            if in_fence or not stripped or stripped.startswith("#") or stripped.startswith("|") or stripped.startswith(">"):
                 continue
-            if BULLET_NO_CITE_CONFIDENCE_RE.match(raw_line):
-                # Compiler-formatted bullet with no trailing citation; ignore bracketed claim literals.
-                continue
-            cleaned = INLINE_CODE_RE.sub("", raw_line)
+            cleaned = CONFIDENCE_SUFFIX_RE.sub("", raw_line)
+            cleaned = INLINE_CODE_RE.sub(" ", cleaned)
+            cleaned = MD_LINK_RE.sub(" ", cleaned)
+            cleaned = QUOTED_TEXT_RE.sub(" ", cleaned)
             for num in PROSE_CITE_RE.findall(cleaned):
                 cites.add(int(num))
     return sorted(cites)

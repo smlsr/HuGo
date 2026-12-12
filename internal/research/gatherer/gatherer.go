@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -974,6 +975,70 @@ var sensitiveQueryParams = map[string]struct{}{
 	"token":        {},
 }
 
+var urlUserInfoFallbackRe = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s?#]+@`)
+
+func isSensitiveQueryParam(key string) bool {
+	lowerK := strings.ToLower(strings.TrimSpace(key))
+	if _, sensitive := sensitiveQueryParams[lowerK]; sensitive {
+		return true
+	}
+	return strings.Contains(lowerK, "token") ||
+		strings.Contains(lowerK, "secret") ||
+		strings.Contains(lowerK, "key") ||
+		strings.Contains(lowerK, "pass") ||
+		strings.Contains(lowerK, "auth")
+}
+
+func sanitizeQueryValues(q url.Values) (url.Values, bool) {
+	changed := false
+	for k, vals := range q {
+		if isSensitiveQueryParam(k) || ContainsPromptInjection(k) {
+			q.Del(k)
+			changed = true
+			continue
+		}
+		for _, v := range vals {
+			if ContainsPromptInjection(v) {
+				q.Del(k)
+				changed = true
+				break
+			}
+		}
+	}
+	return q, changed
+}
+
+func sanitizeFallbackQuery(rawQuery string) string {
+	if rawQuery == "" {
+		return ""
+	}
+	if q, err := url.ParseQuery(rawQuery); err == nil {
+		cleaned, _ := sanitizeQueryValues(q)
+		return cleaned.Encode()
+	}
+	parts := strings.Split(rawQuery, "&")
+	kept := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+		k, v, _ := strings.Cut(part, "=")
+		decK, err := url.QueryUnescape(k)
+		if err != nil {
+			decK = k
+		}
+		decV, err := url.QueryUnescape(v)
+		if err != nil {
+			decV = v
+		}
+		if isSensitiveQueryParam(decK) || ContainsPromptInjection(decK) || ContainsPromptInjection(decV) {
+			continue
+		}
+		kept = append(kept, part)
+	}
+	return strings.Join(kept, "&")
+}
+
 func sanitizeSourceURI(rawURI string, scrubber ports.SecretScrubber) string {
 	// Take only the first non-empty line so embedded newlines can never smuggle
 	// extra Markdown lines or trailing `%20` noise into URIs.
@@ -993,42 +1058,54 @@ func sanitizeSourceURI(rawURI string, scrubber ports.SecretScrubber) string {
 	if s == "" {
 		return ""
 	}
-	if scrubber != nil {
-		s = scrubber.ScrubString(s)
-	}
+	// Parse and structurally sanitize credentials/query/fragment BEFORE secret
+	// scrubbing so `[REDACTED]` replacements can never break `url.Parse` and leave
+	// userinfo or sensitive query parameters exposed.
 	if parsed, err := url.Parse(s); err == nil && parsed.Scheme != "" {
 		parsed.User = nil
 		if parsed.RawQuery != "" {
-			q := parsed.Query()
-			changed := false
-			for k, vals := range q {
-				lowerK := strings.ToLower(strings.TrimSpace(k))
-				if _, sensitive := sensitiveQueryParams[lowerK]; sensitive ||
-					strings.Contains(lowerK, "token") ||
-					strings.Contains(lowerK, "secret") ||
-					strings.Contains(lowerK, "key") ||
-					strings.Contains(lowerK, "pass") ||
-					strings.Contains(lowerK, "auth") {
-					q.Del(k)
-					changed = true
-					continue
-				}
-				for _, v := range vals {
-					if ContainsPromptInjection(v) {
-						q.Del(k)
-						changed = true
-						break
-					}
-				}
+			if cleaned, changed := sanitizeQueryValues(parsed.Query()); changed {
+				parsed.RawQuery = cleaned.Encode()
 			}
-			if changed {
-				parsed.RawQuery = q.Encode()
-			}
+		}
+		if ContainsPromptInjection(parsed.Path) {
+			parsed.Path = ""
+			parsed.RawPath = ""
 		}
 		if ContainsPromptInjection(parsed.Fragment) {
 			parsed.Fragment = ""
 		}
 		s = parsed.String()
+	} else {
+		// Unparseable fallback: strip scheme://userinfo@, sensitive query params,
+		// and injection fragments even when url.Parse rejects malformed syntax.
+		s = urlUserInfoFallbackRe.ReplaceAllString(s, "$1")
+		base := s
+		fragment := ""
+		if idx := strings.IndexByte(base, '#'); idx >= 0 {
+			fragment = base[idx+1:]
+			base = base[:idx]
+		}
+		query := ""
+		if idx := strings.IndexByte(base, '?'); idx >= 0 {
+			query = base[idx+1:]
+			base = base[:idx]
+		}
+		query = sanitizeFallbackQuery(query)
+		if decFrag, err := url.PathUnescape(fragment); (err == nil && ContainsPromptInjection(decFrag)) || ContainsPromptInjection(fragment) {
+			fragment = ""
+		}
+		var b strings.Builder
+		b.WriteString(base)
+		if query != "" {
+			b.WriteByte('?')
+			b.WriteString(query)
+		}
+		if fragment != "" {
+			b.WriteByte('#')
+			b.WriteString(fragment)
+		}
+		s = b.String()
 	}
 	if ContainsPromptInjection(s) {
 		s, _ = SanitizeUntrustedText(s)

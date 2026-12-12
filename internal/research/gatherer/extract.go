@@ -36,11 +36,12 @@ var (
 	}
 
 	// Case-insensitive HTML stripping that preserves paragraph/block boundaries as newlines.
-	htmlScriptRe    = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script>`)
-	htmlStyleRe     = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style>`)
-	htmlBlockTagRe  = regexp.MustCompile(`(?i)</?(?:p|div|li|tr|td|th|br|hr|h[1-6]|section|article|header|footer|aside|blockquote|pre|ul|ol|table|thead|tbody)\b[^>]*>`)
-	htmlTagRe       = regexp.MustCompile(`<[^>]+>`)
-	sentenceSplitRe = regexp.MustCompile(`(?m)(?:\r?\n)+|(?:\.\s+)`)
+	htmlScriptRe      = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script>`)
+	htmlStyleRe       = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style>`)
+	htmlBlockTagRe    = regexp.MustCompile(`(?i)</?(?:p|div|li|tr|td|th|br|hr|h[1-6]|section|article|header|footer|aside|blockquote|pre|ul|ol|table|thead|tbody)\b[^>]*>`)
+	htmlTagRe         = regexp.MustCompile(`<[^>]+>`)
+	htmlUnclosedTagRe = regexp.MustCompile(`(?i)<\s*/?\s*(?:[a-z][a-z0-9:-]*|[!?])[^>\r\n]*`)
+	sentenceSplitRe   = regexp.MustCompile(`(?m)(?:\r?\n)+|(?:\.\s+)`)
 
 	// numericFigureRe extracts currency, percentage, duration, or scaled numeric figures
 	// with a leading non-alphanumeric boundary so embedded digits in identifiers like
@@ -72,15 +73,33 @@ func ContainsPromptInjection(text string) bool {
 	return false
 }
 
-// SanitizeUntrustedText strips HTML tags (case-insensitively removing script/style
-// blocks while preserving block-element line breaks) and quarantines prompt-injection
-// lines so untrusted instructions never pass into structured claims or summaries.
-func SanitizeUntrustedText(raw string) (clean string, injectionDetected bool) {
-	text := htmlScriptRe.ReplaceAllString(raw, "\n")
+func stripHTMLTags(text string) string {
+	text = htmlScriptRe.ReplaceAllString(text, "\n")
 	text = htmlStyleRe.ReplaceAllString(text, "\n")
 	text = htmlBlockTagRe.ReplaceAllString(text, "\n")
 	text = htmlTagRe.ReplaceAllString(text, " ")
-	text = html.UnescapeString(text)
+	text = htmlUnclosedTagRe.ReplaceAllString(text, " ")
+	return text
+}
+
+// SanitizeUntrustedText strips HTML tags (case-insensitively removing script/style
+// blocks while preserving block-element line breaks), re-strips after bounded HTML
+// entity decoding so entity-encoded markup (e.g. `&lt;script&gt;`, `&lt;img onerror=...&gt;`)
+// can never reintroduce live HTML, escapes any residual angle brackets, and
+// quarantines prompt-injection lines so untrusted instructions never pass into
+// structured claims or summaries.
+func SanitizeUntrustedText(raw string) (clean string, injectionDetected bool) {
+	text := stripHTMLTags(raw)
+	for range 3 {
+		decoded := html.UnescapeString(text)
+		if decoded == text {
+			break
+		}
+		text = stripHTMLTags(decoded)
+	}
+	if strings.ContainsAny(text, "<>") {
+		text = strings.NewReplacer("<", "&lt;", ">", "&gt;").Replace(text)
+	}
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	kept := make([]string, 0, len(lines))
 	for _, line := range lines {
