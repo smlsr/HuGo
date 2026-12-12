@@ -21,5 +21,15 @@
       }
     },
     "textPayload": "NXDOMAIN looking up hugo.internal"
+  },
+  {
+    "severity": "ERROR",
+    "resource": {
+      "labels": {
+        "namespace_name": "kube-system",
+        "container_name": "otel-collector"
+      }
+    },
+    "textPayload": "gke autopilot managed collector noise"
   }
 ]

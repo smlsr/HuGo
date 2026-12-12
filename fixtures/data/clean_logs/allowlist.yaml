@@ -5,11 +5,11 @@ version: 1
 entries:
   - id: known-cache-warmup
     source: "^docker:hugo-cloud-api-1$"
-    pattern: "transient cache warmup retry"
-    reason: "Fixture entry verifying source-scoped explicit allowlist behavior"
+    pattern: "^transient cache warmup retry$"
+    reason: "Fixture entry verifying source-scoped anchored message allowlist behavior"
     ticket: "CAP-CLEAN-LOG-SWEEP"
   - id: known-otel-batch-retry
     source: "^otel:hugo-cloud-api$"
-    pattern: "expected otlp batch retry"
-    reason: "Fixture entry verifying OTLP allowlist matching"
+    pattern: "^expected otlp batch retry$"
+    reason: "Fixture entry verifying OTLP anchored message allowlist matching"
     ticket: "CAP-CLEAN-LOG-SWEEP"

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import html
 import json
 import os
 import re
@@ -97,6 +98,11 @@ class AllowRule:
     rule_id: str = ""
     reason: str = ""
     ticket: str = ""
+    match_message_only: bool = False
+
+
+ALLOWED_ALLOWLIST_DOC_KEYS = frozenset({"version", "entries", "rules"})
+ALLOWED_ALLOWLIST_ENTRY_KEYS = frozenset({"id", "pattern", "source", "reason", "ticket"})
 
 
 @dataclass(frozen=True)
@@ -345,13 +351,16 @@ def _compile_allow_regex(raw: str, *, label: str) -> re.Pattern[str]:
         raise RuntimeError(f"invalid allowlist regex in {label} ({text!r}): {exc}") from exc
 
 
-def _unquote_yaml_scalar(raw: str) -> str:
+def _unquote_yaml_scalar(raw: str) -> str | None:
     val = raw.strip()
+    if not val or val in ("~", "null", "Null", "NULL"):
+        return None
     if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
         inner = val[1:-1]
         if val[0] == '"':
             try:
-                return json.loads(val)
+                decoded = json.loads(val)
+                return str(decoded) if decoded is not None else ""
             except json.JSONDecodeError:
                 return inner
         return inner.replace("''", "'")
@@ -379,65 +388,157 @@ def _strip_yaml_inline_comment(line: str) -> str:
 
 
 def _parse_allowlist_yaml_stdlib(text: str, path: Path) -> list[object]:
-    """Minimal stdlib YAML parser for allowlist manifests when PyYAML is absent."""
+    """Fail-closed stdlib YAML parser for allowlist manifests when PyYAML is absent."""
     entries: list[object] = []
+    seen_list_section = False
+    seen_version = False
+    section_empty_explicit = False
+    saw_top_level_list = False
     in_entries = False
     current: dict[str, str] | None = None
+    entry_dash_indent: int | None = None
+
     for lineno, raw_line in enumerate(text.splitlines(), start=1):
         stripped = _strip_yaml_inline_comment(raw_line).rstrip()
         body = stripped.strip()
         if not body or body in ("---", "..."):
             continue
         indent = len(stripped) - len(stripped.lstrip(" "))
-        if indent == 0 and body.endswith(":") and not body.startswith("-"):
-            section = body[:-1].strip().strip("\"'")
-            if section in ("entries", "rules"):
+
+        if indent == 0:
+            if body == "[]":
+                if seen_list_section or seen_version or saw_top_level_list:
+                    raise RuntimeError(f"unexpected '[]' in allowlist YAML {path} line {lineno}")
+                saw_top_level_list = True
+                section_empty_explicit = True
+                in_entries = False
+                current = None
+                continue
+            if body.startswith("- ") or body == "-":
+                if seen_list_section or seen_version or section_empty_explicit:
+                    raise RuntimeError(f"cannot mix mapping keys and root list in {path} line {lineno}")
+                saw_top_level_list = True
                 in_entries = True
-                current = None
-            else:
-                in_entries = False
-                current = None
-            continue
-        if indent == 0 and ":" in body and not body.startswith("-"):
-            key, rest = body.split(":", 1)
-            key = key.strip().strip("\"'")
-            rest = rest.strip()
-            if key in ("entries", "rules") and rest == "[]":
-                in_entries = False
-                current = None
+                entry_dash_indent = 0
+                if body == "-":
+                    current = {}
+                    entries.append(current)
+                else:
+                    item_rest = body[2:].strip()
+                    if ":" in item_rest and not item_rest.startswith(("'", '"')):
+                        k, v = item_rest.split(":", 1)
+                        key_name = k.strip().strip("\"'")
+                        if not key_name:
+                            raise RuntimeError(f"malformed allowlist YAML in {path} line {lineno}")
+                        current = {key_name: _unquote_yaml_scalar(v)}
+                        entries.append(current)
+                    else:
+                        current = None
+                        entries.append(_unquote_yaml_scalar(item_rest))
                 continue
-            if key == "version":
-                continue
-            in_entries = False
-            current = None
-            continue
-        if not in_entries and indent == 0 and body.startswith("-"):
-            in_entries = True
+            if ":" in body:
+                if saw_top_level_list:
+                    raise RuntimeError(f"unexpected mapping key in root-list YAML {path} line {lineno}")
+                key, rest = body.split(":", 1)
+                key = key.strip().strip("\"'")
+                rest = rest.strip()
+                if key not in ALLOWED_ALLOWLIST_DOC_KEYS:
+                    raise RuntimeError(f"unrecognized top-level key {key!r} in allowlist YAML {path} line {lineno}")
+                if key == "version":
+                    if seen_version:
+                        raise RuntimeError(f"duplicate 'version' key in allowlist YAML {path} line {lineno}")
+                    ver_val = _unquote_yaml_scalar(rest)
+                    if not isinstance(ver_val, str) or not re.fullmatch(r"\d+", ver_val) or int(ver_val) < 1:
+                        raise RuntimeError(f"invalid 'version' value in allowlist YAML {path} line {lineno}")
+                    seen_version = True
+                    in_entries = False
+                    current = None
+                    entry_dash_indent = None
+                    continue
+                if seen_list_section:
+                    raise RuntimeError(f"duplicate entries/rules section in allowlist YAML {path} line {lineno}")
+                seen_list_section = True
+                current = None
+                entry_dash_indent = None
+                if rest == "[]":
+                    section_empty_explicit = True
+                    in_entries = False
+                    continue
+                if rest == "":
+                    in_entries = True
+                    continue
+                raise RuntimeError(
+                    f"invalid value for {key!r} in allowlist YAML {path} line {lineno}: expected list or []"
+                )
+            raise RuntimeError(f"malformed top-level YAML line in {path} line {lineno}: {body!r}")
+
         if not in_entries:
-            continue
-        if body.startswith("- "):
-            item_rest = body[2:].strip()
-            if ":" in item_rest and not item_rest.startswith(("'", '"')):
-                k, v = item_rest.split(":", 1)
-                current = {k.strip().strip("\"'"): _unquote_yaml_scalar(v)}
+            raise RuntimeError(f"unexpected indented YAML outside entries/rules in {path} line {lineno}")
+
+        if body.startswith("- ") or body == "-":
+            if entry_dash_indent is None:
+                entry_dash_indent = indent
+            elif indent != entry_dash_indent:
+                raise RuntimeError(f"inconsistent list indentation in allowlist YAML {path} line {lineno}")
+            if body == "-":
+                current = {}
                 entries.append(current)
             else:
-                current = None
-                entries.append(_unquote_yaml_scalar(item_rest))
-        elif body == "-":
-            current = {}
-            entries.append(current)
+                item_rest = body[2:].strip()
+                if ":" in item_rest and not item_rest.startswith(("'", '"')):
+                    k, v = item_rest.split(":", 1)
+                    key_name = k.strip().strip("\"'")
+                    if not key_name:
+                        raise RuntimeError(f"malformed allowlist YAML in {path} line {lineno}")
+                    current = {key_name: _unquote_yaml_scalar(v)}
+                    entries.append(current)
+                else:
+                    current = None
+                    entries.append(_unquote_yaml_scalar(item_rest))
         elif current is not None and ":" in body:
+            if entry_dash_indent is not None and indent <= entry_dash_indent:
+                raise RuntimeError(f"invalid entry field indentation in allowlist YAML {path} line {lineno}")
             k, v = body.split(":", 1)
-            current[k.strip().strip("\"'")] = _unquote_yaml_scalar(v)
+            key_name = k.strip().strip("\"'")
+            if not key_name:
+                raise RuntimeError(f"malformed allowlist YAML in {path} line {lineno}")
+            if key_name in current:
+                raise RuntimeError(f"duplicate key {key_name!r} in allowlist YAML {path} line {lineno}")
+            current[key_name] = _unquote_yaml_scalar(v)
         else:
             raise RuntimeError(f"malformed allowlist YAML in {path} line {lineno}")
+
+    if not saw_top_level_list and not seen_list_section:
+        raise RuntimeError(f"YAML allowlist file {path} must define 'entries' or 'rules'")
+    if seen_list_section and not section_empty_explicit and not entries:
+        raise RuntimeError(
+            f"YAML allowlist file {path} has no items under 'entries'/'rules'; use 'entries: []' for an empty allowlist"
+        )
     return entries
 
 
+def _extract_manifest_entries(doc: Mapping[object, object], label: str) -> list[object]:
+    for key in doc.keys():
+        if not isinstance(key, str) or key not in ALLOWED_ALLOWLIST_DOC_KEYS:
+            raise RuntimeError(f"unrecognized top-level key {key!r} in allowlist file {label}")
+    if "version" in doc:
+        ver = doc["version"]
+        if isinstance(ver, bool) or not isinstance(ver, int) or ver < 1:
+            raise RuntimeError(f"invalid 'version' in allowlist file {label}: expected positive integer")
+    has_entries = "entries" in doc
+    has_rules = "rules" in doc
+    if has_entries and has_rules:
+        raise RuntimeError(f"allowlist file {label} must not define both 'entries' and 'rules'")
+    if not has_entries and not has_rules:
+        raise RuntimeError(f"allowlist file {label} mapping must define 'entries' or 'rules'")
+    key = "entries" if has_entries else "rules"
+    raw = doc[key]
+    if not isinstance(raw, list):
+        raise RuntimeError(f"allowlist file {label} field {key!r} must be a list (use [] for empty)")
+    return raw
+
+
 def _entries_to_rules(entries: object, label: str) -> list[AllowRule]:
-    if entries is None:
-        return []
     if not isinstance(entries, list):
         raise RuntimeError(f"allowlist {label} must contain a list of entries")
     rules: list[AllowRule] = []
@@ -446,13 +547,23 @@ def _entries_to_rules(entries: object, label: str) -> list[AllowRule]:
         if isinstance(item, str):
             rules.append(AllowRule(pattern=_compile_allow_regex(item, label=item_label)))
         elif isinstance(item, dict):
+            unknown_keys = sorted(str(k) for k in item.keys() if not isinstance(k, str) or k not in ALLOWED_ALLOWLIST_ENTRY_KEYS)
+            if unknown_keys:
+                raise RuntimeError(
+                    f"allowlist entry {item_label} contains unrecognized key(s): {', '.join(unknown_keys)}"
+                )
             raw_pattern = item.get("pattern")
             if not isinstance(raw_pattern, str) or not raw_pattern.strip():
                 raise RuntimeError(f"allowlist entry {item_label} is missing a non-empty 'pattern'")
-            raw_source = item.get("source")
             source_pat: re.Pattern[str] | None = None
-            if raw_source is not None and str(raw_source).strip():
-                source_pat = _compile_allow_regex(str(raw_source), label=f"{item_label}.source")
+            if "source" in item:
+                raw_source = item["source"]
+                if not isinstance(raw_source, str) or not raw_source.strip():
+                    raise RuntimeError(f"allowlist entry {item_label} has an empty or invalid 'source'")
+                source_pat = _compile_allow_regex(raw_source, label=f"{item_label}.source")
+            for meta_key in ("id", "reason", "ticket"):
+                if meta_key in item and item[meta_key] is not None and not isinstance(item[meta_key], str):
+                    raise RuntimeError(f"allowlist entry {item_label} field {meta_key!r} must be a string")
             rules.append(
                 AllowRule(
                     pattern=_compile_allow_regex(raw_pattern, label=item_label),
@@ -460,6 +571,7 @@ def _entries_to_rules(entries: object, label: str) -> list[AllowRule]:
                     rule_id=str(item.get("id") or "").strip(),
                     reason=str(item.get("reason") or "").strip(),
                     ticket=str(item.get("ticket") or "").strip(),
+                    match_message_only=True,
                 )
             )
         else:
@@ -485,7 +597,7 @@ def parse_allowlist_file(path: Path) -> list[AllowRule]:
         if isinstance(doc, list):
             return _entries_to_rules(doc, str(resolved))
         if isinstance(doc, dict):
-            entries = doc.get("entries", doc.get("rules"))
+            entries = _extract_manifest_entries(doc, str(resolved))
             return _entries_to_rules(entries, str(resolved))
         raise RuntimeError(f"JSON allowlist file {resolved} must be a list or object with 'entries'")
 
@@ -500,11 +612,11 @@ def parse_allowlist_file(path: Path) -> list[AllowRule]:
         except yaml.YAMLError as exc:
             raise RuntimeError(f"invalid YAML allowlist file {resolved}: {exc}") from exc
         if doc is None:
-            return []
+            raise RuntimeError(f"YAML allowlist file {resolved} is empty; use 'entries: []' for an empty allowlist")
         if isinstance(doc, list):
             return _entries_to_rules(doc, str(resolved))
         if isinstance(doc, dict):
-            entries = doc.get("entries", doc.get("rules"))
+            entries = _extract_manifest_entries(doc, str(resolved))
             return _entries_to_rules(entries, str(resolved))
         raise RuntimeError(f"YAML allowlist file {resolved} must be a list or mapping with 'entries'")
 
@@ -1078,18 +1190,24 @@ def collect_otel_file_records(
     return records, scanned
 
 
+def _is_hugo_namespace(namespace_name: str) -> bool:
+    return namespace_name == "hugo" or namespace_name.startswith("hugo-")
+
+
 def build_gcp_logging_filter(since_iso: str) -> str:
     hugo_scope = " OR ".join(
         (
             'resource.labels.namespace_name="hugo"',
             'resource.labels.namespace_name="hugo-system"',
             'labels."k8s-pod/app.kubernetes.io/part-of"="hugo"',
-            'jsonPayload.service=~"^hugo"',
-            'resource.labels.container_name=~"^(hugo|bifrost|otel)"',
+            'jsonPayload.service=~"^(hugo|bifrost|hugo-otel)"',
+            'resource.labels.container_name=~"^(hugo|bifrost|hugo-otel)"',
+            '(resource.labels.namespace_name=~"^hugo($|-)" AND resource.labels.container_name=~"^otel-collector($|-)")',
             'logName=~"/logs/hugo"',
         )
     )
-    return f'timestamp>="{since_iso}" AND severity>=WARNING AND ({hugo_scope})'
+    non_hugo_ns_guard = '(NOT resource.labels.namespace_name:* OR resource.labels.namespace_name=~"^hugo($|-)")'
+    return f'timestamp>="{since_iso}" AND severity>=WARNING AND {non_hugo_ns_guard} AND ({hugo_scope})'
 
 
 def keep_cloud_entry(entry: dict[str, object]) -> bool:
@@ -1099,23 +1217,37 @@ def keep_cloud_entry(entry: dict[str, object]) -> bool:
     namespace_name = ""
     service_name = ""
     if isinstance(labels, dict):
-        container_name = str(labels.get("container_name", ""))
-        namespace_name = str(labels.get("namespace_name", ""))
-        service_name = str(labels.get("service_name", ""))
+        container_name = str(labels.get("container_name", "")).strip()
+        namespace_name = str(labels.get("namespace_name", "")).strip()
+        service_name = str(labels.get("service_name", "")).strip()
+
+    # Reject non-HuGo Kubernetes namespaces (e.g. kube-system, gmp-system, gke-managed-*)
+    # before evaluating container/service name matches so GKE Autopilot managed otel pods never trigger.
+    if namespace_name and not _is_hugo_namespace(namespace_name):
+        return False
+
     entry_labels = entry.get("labels")
     part_of = ""
     if isinstance(entry_labels, dict):
-        part_of = str(entry_labels.get("k8s-pod/app.kubernetes.io/part-of", ""))
-    log_name = str(entry.get("logName", ""))
+        part_of = str(entry_labels.get("k8s-pod/app.kubernetes.io/part-of", "")).strip()
+    log_name = str(entry.get("logName", "")).strip()
     json_payload = entry.get("jsonPayload", {})
-    service = json_payload.get("service", "") if isinstance(json_payload, dict) else ""
+    service = str(json_payload.get("service", "")).strip() if isinstance(json_payload, dict) else ""
+
+    if namespace_name in {"hugo", "hugo-system"} or part_of == "hugo" or "/logs/hugo" in log_name:
+        return True
+    if namespace_name and (
+        container_name == "otel-collector"
+        or container_name.startswith("otel-collector-")
+        or service_name == "otel-collector"
+        or service == "otel-collector"
+    ):
+        return True
+    hugo_prefixes = ("hugo", "bifrost", "hugo-otel")
     return (
-        namespace_name in {"hugo", "hugo-system"}
-        or part_of == "hugo"
-        or container_name.startswith(("hugo", "bifrost", "otel"))
-        or service_name.startswith(("hugo", "bifrost", "otel"))
-        or str(service).startswith(("hugo", "bifrost", "otel"))
-        or "/logs/hugo" in log_name
+        container_name.startswith(hugo_prefixes)
+        or service_name.startswith(hugo_prefixes)
+        or service.startswith(hugo_prefixes)
     )
 
 
@@ -1200,11 +1332,16 @@ def collect_gcp_records(
 
 
 def rule_matches(rule: AllowRule | re.Pattern[str], record: Record) -> bool:
-    haystack = f"{record.source} {record.severity} {record.message}"
     if isinstance(rule, AllowRule):
         if rule.source is not None and not rule.source.search(record.source):
             return False
-        return bool(rule.pattern.search(haystack))
+        target = (
+            record.message
+            if (rule.match_message_only or rule.source is not None)
+            else f"{record.source} {record.severity} {record.message}"
+        )
+        return bool(rule.pattern.search(target))
+    haystack = f"{record.source} {record.severity} {record.message}"
     return bool(rule.search(haystack))
 
 
@@ -1248,6 +1385,202 @@ def sanitize_report_error(raw: str) -> str:
     return cleaned.strip()
 
 
+def _atomic_write_text(path: Path, text: str, mode: int = 0o644) -> None:
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.chmod(tmp_name, mode)
+        os.replace(tmp_name, path)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+
+
+def render_verify_report_html(doc: Mapping[str, object]) -> str:
+    """Render verification/report.html matching tests/harness/report/report.go."""
+    esc = lambda val: html.escape(str(val or ""), quote=True)
+    passed = bool(doc.get("passed"))
+    status_label = "PASS" if passed else "FAIL"
+    version = esc(doc.get("version"))
+    commit = esc(doc.get("commit"))
+    env_name = esc(doc.get("env"))
+    base_url = esc(doc.get("base_url"))
+    area = str(doc.get("area") or "")
+    shard = str(doc.get("shard") or "")
+    generated_at = esc(doc.get("generated_at"))
+
+    raw_summary = doc.get("summary")
+    summary = raw_summary if isinstance(raw_summary, Mapping) else {}
+    raw_cases = doc.get("cases")
+    cases = [c for c in raw_cases if isinstance(c, Mapping)] if isinstance(raw_cases, list) else []
+    failures = [c for c in cases if c.get("status") == "fail"]
+
+    meta_parts = [
+        f"<span>Version: <code>{version}</code></span>",
+        f"<span>Commit: <code>{commit}</code></span>",
+        f"<span>Env: <code>{env_name}</code></span>",
+        f"<span>Base URL: <code>{base_url}</code></span>",
+    ]
+    if area:
+        meta_parts.append(f"<span>Area: <code>{esc(area)}</code></span>")
+    if shard:
+        meta_parts.append(f"<span>Shard: <code>{esc(shard)}</code></span>")
+    meta_parts.append(f"<span>Generated: <code>{generated_at}</code></span>")
+
+    def render_shot(case: Mapping[str, object], alt_prefix: str) -> str:
+        shot = str(case.get("screenshot_path") or "").strip()
+        if not shot:
+            return "—"
+        shot_esc = esc(shot)
+        if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", shot) and not shot.lower().startswith(("http://", "https://")):
+            return f"<code>{shot_esc}</code>"
+        cid_esc = esc(case.get("id"))
+        return (
+            f'<a href="{shot_esc}"><code>{shot_esc}</code></a>'
+            f'<img class="shot-thumb" src="{shot_esc}" alt="{alt_prefix} {cid_esc}">'
+        )
+
+    failure_section = ""
+    if failures:
+        fail_rows: list[str] = []
+        for c in failures:
+            src = esc(c.get("source"))
+            proj = str(c.get("project") or "")
+            src_cell = f"{src} / {esc(proj)}" if proj else src
+            persona = esc(c.get("persona") or "anonymous")
+            fail_rows.append(
+                "        <tr>\n"
+                f"          <td><strong>{esc(c.get('name'))}</strong><br><code>{esc(c.get('id'))}</code></td>\n"
+                f"          <td>{src_cell}</td>\n"
+                f"          <td><code>{persona}</code></td>\n"
+                f"          <td><code>{esc(c.get('url'))}</code></td>\n"
+                f"          <td>{render_shot(c, 'Failure screenshot for')}</td>\n"
+                f"          <td><div class=\"error-box\">{esc(c.get('error'))}</div></td>\n"
+                "        </tr>"
+            )
+        failure_section = (
+            f'\n  <div class="section" id="failures">\n'
+            f"    <h2>Failures ({len(failures)})</h2>\n"
+            "    <table>\n"
+            "      <thead>\n"
+            "        <tr>\n"
+            "          <th>Case</th>\n"
+            "          <th>Source</th>\n"
+            "          <th>Persona</th>\n"
+            "          <th>URL</th>\n"
+            "          <th>Screenshot</th>\n"
+            "          <th>Error</th>\n"
+            "        </tr>\n"
+            "      </thead>\n"
+            "      <tbody>\n"
+            + "\n".join(fail_rows)
+            + "\n      </tbody>\n"
+            "    </table>\n"
+            "  </div>\n"
+        )
+
+    case_rows: list[str] = []
+    for c in cases:
+        st = str(c.get("status") or "")
+        badge_cls = "badge-pass" if st == "pass" else ("badge-fail" if st == "fail" else "badge-skip")
+        src = esc(c.get("source"))
+        proj = str(c.get("project") or "")
+        src_cell = f"{src} / {esc(proj)}" if proj else src
+        persona = esc(c.get("persona") or "anonymous")
+        method = str(c.get("method") or "")
+        url_cell = f"<code>{esc(method)}</code> <code>{esc(c.get('url'))}</code>" if method else f"<code>{esc(c.get('url'))}</code>"
+        err_html = f'<div class="error-box">{esc(c.get("error"))}</div>' if c.get("error") else ""
+        dur = int(c.get("duration_ms") or 0) if isinstance(c.get("duration_ms"), (int, float)) else 0
+        case_rows.append(
+            "        <tr>\n"
+            f'          <td><span class="badge {badge_cls}">{esc(st.upper())}</span></td>\n'
+            f"          <td><strong>{esc(c.get('name'))}</strong><br><code>{esc(c.get('id'))}</code>{err_html}</td>\n"
+            f"          <td>{src_cell}</td>\n"
+            f"          <td><code>{persona}</code></td>\n"
+            f"          <td>{url_cell}</td>\n"
+            f"          <td>{dur} ms</td>\n"
+            f"          <td>{render_shot(c, 'Screenshot for')}</td>\n"
+            "        </tr>"
+        )
+
+    badge_top = "badge-pass" if passed else "badge-fail"
+    return (
+        "<!DOCTYPE html>\n"
+        '<html lang="en">\n'
+        "<head>\n"
+        '<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        f"<title>HUGO Verification Report — {status_label} ({version})</title>\n"
+        "<style>\n"
+        "  :root { color-scheme: dark; }\n"
+        "  body { font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; margin: 0; padding: 24px; background: #0f172a; color: #e2e8f0; }\n"
+        "  h1, h2 { margin: 0 0 12px 0; }\n"
+        "  .header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid #334155; padding-bottom: 16px; margin-bottom: 20px; }\n"
+        "  .badge { display: inline-block; padding: 4px 10px; border-radius: 6px; font-weight: 700; font-size: 0.85rem; letter-spacing: 0.04em; }\n"
+        "  .badge-pass { background: #14532d; color: #bbf7d0; border: 1px solid #22c55e; }\n"
+        "  .badge-fail { background: #7f1d1d; color: #fecaca; border: 1px solid #ef4444; }\n"
+        "  .badge-skip { background: #334155; color: #cbd5e1; border: 1px solid #64748b; }\n"
+        "  .meta { color: #94a3b8; font-size: 0.9rem; display: flex; flex-wrap: wrap; gap: 16px; }\n"
+        "  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-bottom: 24px; }\n"
+        "  .card { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 12px 16px; }\n"
+        "  .card .label { color: #94a3b8; font-size: 0.8rem; text-transform: uppercase; }\n"
+        "  .card .value { font-size: 1.5rem; font-weight: 700; margin-top: 4px; }\n"
+        "  .section { margin-bottom: 28px; }\n"
+        "  table { width: 100%; border-collapse: collapse; background: #1e293b; border: 1px solid #334155; border-radius: 8px; overflow: hidden; font-size: 0.9rem; }\n"
+        "  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #334155; vertical-align: top; }\n"
+        "  th { background: #0f172a; color: #94a3b8; font-weight: 600; }\n"
+        "  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85em; background: #0f172a; padding: 2px 5px; border-radius: 4px; }\n"
+        "  .error-box { color: #fecaca; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, monospace; font-size: 0.82rem; margin-top: 6px; }\n"
+        "  .shot-thumb { display: block; max-width: 240px; max-height: 150px; border: 1px solid #475569; border-radius: 4px; margin-top: 6px; }\n"
+        "  a { color: #38bdf8; }\n"
+        "</style>\n"
+        "</head>\n"
+        "<body>\n"
+        '  <div class="header">\n'
+        "    <div>\n"
+        "      <h1>HUGO Verification Report</h1>\n"
+        '      <div class="meta">\n'
+        + "\n".join(f"        {part}" for part in meta_parts)
+        + "\n      </div>\n"
+        "    </div>\n"
+        f'    <span class="badge {badge_top}">STATUS: {status_label}</span>\n'
+        "  </div>\n\n"
+        '  <div class="cards">\n'
+        f'    <div class="card"><div class="label">Total</div><div class="value">{esc(summary.get("total", 0))}</div></div>\n'
+        f'    <div class="card"><div class="label">Passed</div><div class="value">{esc(summary.get("passed", 0))}</div></div>\n'
+        f'    <div class="card"><div class="label">Failed</div><div class="value">{esc(summary.get("failed", 0))}</div></div>\n'
+        f'    <div class="card"><div class="label">Skipped</div><div class="value">{esc(summary.get("skipped", 0))}</div></div>\n'
+        f'    <div class="card"><div class="label">Playwright</div><div class="value">{esc(summary.get("playwright", 0))}</div></div>\n'
+        f'    <div class="card"><div class="label">API</div><div class="value">{esc(summary.get("api", 0))}</div></div>\n'
+        f'    <div class="card"><div class="label">Data</div><div class="value">{esc(summary.get("data", 0))}</div></div>\n'
+        "  </div>\n"
+        f"{failure_section}\n"
+        '  <div class="section" id="cases">\n'
+        f"    <h2>All Cases ({len(cases)})</h2>\n"
+        "    <table>\n"
+        "      <thead>\n"
+        "        <tr>\n"
+        "          <th>Status</th>\n"
+        "          <th>Case</th>\n"
+        "          <th>Source / Project</th>\n"
+        "          <th>Persona</th>\n"
+        "          <th>URL</th>\n"
+        "          <th>Duration</th>\n"
+        "          <th>Screenshot</th>\n"
+        "        </tr>\n"
+        "      </thead>\n"
+        "      <tbody>\n"
+        + "\n".join(case_rows)
+        + "\n      </tbody>\n"
+        "    </table>\n"
+        "  </div>\n"
+        "</body>\n"
+        "</html>\n"
+    )
+
+
 def patch_verify_report(
     report_path: Path,
     error_message: str = "",
@@ -1255,7 +1588,7 @@ def patch_verify_report(
     *,
     passed: bool = False,
 ) -> bool:
-    """Record the clean-logs data check result in verification/report.json."""
+    """Record the clean-logs data check result in verification/report.json and sibling report.html."""
     if not report_path.is_file():
         return False
     try:
@@ -1296,17 +1629,9 @@ def patch_verify_report(
     summary["data"] = sum(1 for c in cases if isinstance(c, dict) and c.get("source") == "data")
     doc["summary"] = summary
 
-    fd, tmp_name = tempfile.mkstemp(prefix=".report.", suffix=".tmp", dir=str(report_path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(doc, fh, indent=2)
-            fh.write("\n")
-        os.chmod(tmp_name, 0o644)
-        os.replace(tmp_name, report_path)
-    except Exception:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
-        raise
+    _atomic_write_text(report_path, json.dumps(doc, indent=2) + "\n")
+    html_path = report_path.with_suffix(".html") if report_path.suffix.lower() == ".json" else report_path.parent / "report.html"
+    _atomic_write_text(html_path, render_verify_report_html(doc))
     return True
 
 
@@ -1613,24 +1938,66 @@ def run_selftest() -> int:
         filter_arg = invoked_args[2]
         for snippet in (
             "severity>=WARNING",
+            '(NOT resource.labels.namespace_name:* OR resource.labels.namespace_name=~"^hugo($|-)")',
             'resource.labels.namespace_name="hugo"',
             'resource.labels.namespace_name="hugo-system"',
             'labels."k8s-pod/app.kubernetes.io/part-of"="hugo"',
-            'jsonPayload.service=~"^hugo"',
-            'resource.labels.container_name=~"^(hugo|bifrost|otel)"',
+            'jsonPayload.service=~"^(hugo|bifrost|hugo-otel)"',
+            'resource.labels.container_name=~"^(hugo|bifrost|hugo-otel)"',
         ):
             assert snippet in filter_arg, f"filter missing {snippet!r}: {filter_arg}"
         assert gcp_scanned == 1 and len(gcp_records) == 1 and gcp_records[0].message == "bifrost retry"
         assert gcp_records[0].source == "gcp:bifrost", gcp_records[0]
 
-        # 5b. Non-HuGo kube-system pod mentioning "hugo" in textPayload MUST NOT pass keep_cloud_entry.
-        assert not keep_cloud_entry(
+        # 5b. Non-HuGo namespaces (including GKE Autopilot kube-system/gmp-system otel pods) MUST be rejected FIRST.
+        for rejected_entry in (
             {
                 "severity": "ERROR",
                 "resource": {"labels": {"namespace_name": "kube-system", "container_name": "coredns"}},
                 "textPayload": "NXDOMAIN looking up hugo.internal",
-            }
-        )
+            },
+            {
+                "severity": "ERROR",
+                "resource": {"labels": {"namespace_name": "kube-system", "container_name": "otel-collector"}},
+                "textPayload": "gke autopilot managed collector warning",
+            },
+            {
+                "severity": "WARNING",
+                "resource": {"labels": {"namespace_name": "gmp-system", "container_name": "otel"}},
+                "jsonPayload": {"service": "otel-collector", "message": "managed gmp warning"},
+            },
+            {
+                "severity": "ERROR",
+                "resource": {"labels": {"namespace_name": "default", "container_name": "hugo-cloud-api"}},
+                "labels": {"k8s-pod/app.kubernetes.io/part-of": "hugo"},
+                "textPayload": "foreign namespace should still be excluded",
+            },
+            {
+                "severity": "WARNING",
+                "resource": {"labels": {"container_name": "otel-collector"}},
+                "textPayload": "namespace-less bare otel-collector without hugo prefix",
+            },
+        ):
+            assert not keep_cloud_entry(rejected_entry), f"should reject non-HuGo entry: {rejected_entry}"
+
+        for kept_entry in (
+            {
+                "severity": "ERROR",
+                "resource": {"labels": {"namespace_name": "hugo-system", "container_name": "otel-collector"}},
+                "textPayload": "hugo collector error",
+            },
+            {
+                "severity": "WARNING",
+                "resource": {"labels": {"namespace_name": "hugo-dev", "container_name": "otel-collector"}},
+                "textPayload": "hugo-dev collector warning",
+            },
+            {
+                "severity": "ERROR",
+                "resource": {"labels": {"container_name": "hugo-otel-collector"}},
+                "textPayload": "hugo-otel standalone error",
+            },
+        ):
+            assert keep_cloud_entry(kept_entry), f"should keep HuGo entry: {kept_entry}"
 
         # 5c. Carried CR-014 fix: anchor_project propagates into sub_env["PROJECT"] so foreign backend.hcl SA is rejected.
         override_ctx = resolve_cloud_context(
@@ -1687,12 +2054,18 @@ def run_selftest() -> int:
         assert zero_ftl and zero_ftl.severity == "ERROR"
         assert ansi_err and ansi_err.severity == "ERROR" and "\x1b" not in ansi_err.message
 
-        # 6. Verification report patching consistency (pass + fail + preserving prior failure).
+        # 6. Verification report patching consistency (JSON + sibling HTML on pass and fail).
         rep_path = tmp / "report.json"
+        html_path = tmp / "report.html"
         rep_path.write_text(
             json.dumps(
                 {
                     "schema_version": "1.0",
+                    "generated_at": "2026-12-12T16:00:00Z",
+                    "env": "local",
+                    "base_url": "https://hugo.localtest.me",
+                    "version": "0.1.0.1.abcdef123",
+                    "commit": "abcdef123",
                     "passed": True,
                     "summary": {"total": 1, "passed": 1, "failed": 0, "skipped": 0, "playwright": 0, "api": 1, "data": 0},
                     "cases": [{"id": "smoke-1", "name": "Smoke", "source": "api", "status": "pass", "duration_ms": 10}],
@@ -1706,8 +2079,10 @@ def run_selftest() -> int:
         assert patched_pass["summary"]["total"] == 2 and patched_pass["summary"]["passed"] == 2 and patched_pass["summary"]["data"] == 1
         pass_case = [c for c in patched_pass["cases"] if c["id"] == "clean-logs"][0]
         assert pass_case["status"] == "pass" and "error" not in pass_case
+        pass_html = html_path.read_text(encoding="utf-8")
+        assert "STATUS: PASS" in pass_html and "<code>clean-logs</code>" in pass_html and 'id="failures"' not in pass_html
 
-        assert patch_verify_report(rep_path, "unexpected ERROR Bearer secret_token_123\r\nline2", duration_ms=42)
+        assert patch_verify_report(rep_path, "unexpected <script>ERROR</script> Bearer secret_token_123\r\nline2", duration_ms=42)
         patched = json.loads(rep_path.read_text(encoding="utf-8"))
         assert patched["passed"] is False
         assert patched["summary"]["total"] == 2
@@ -1719,8 +2094,12 @@ def run_selftest() -> int:
         assert "secret_token_123" not in clean_case["error"]
         assert "\r" not in clean_case["error"] and "\n" not in clean_case["error"]
         assert "Bearer [REDACTED]" in clean_case["error"]
+        fail_html = html_path.read_text(encoding="utf-8")
+        assert "STATUS: FAIL" in fail_html and 'id="failures"' in fail_html and "<code>clean-logs</code>" in fail_html
+        assert "<script>" not in fail_html and "&lt;script&gt;" in fail_html
+        assert "secret_token_123" not in fail_html and "Bearer [REDACTED]" in fail_html
 
-        # 7. Explicit allowlist management (empty default, YAML/JSON/text files, source scoping, fail-closed errors).
+        # 7. Explicit allowlist management (empty default, YAML/JSON/text files, message-only structured matching, fail-closed errors).
         assert read_allowlist([], env={}) == []
         yaml_allow = tmp / "allow.yaml"
         yaml_allow.write_text(
@@ -1728,16 +2107,20 @@ def run_selftest() -> int:
             "entries:\n"
             "  - id: known-cache-warm\n"
             "    source: '^docker:hugo-cloud-api$'\n"
-            "    pattern: 'cache warming'\n"
+            "    pattern: '^cache warming$'\n"
             "    reason: 'expected cold startup warmup'\n"
             "    ticket: 'CAP-CLEAN-LOG-SWEEP'\n",
             encoding="utf-8",
         )
         json_allow = tmp / "allow.json"
         json_allow.write_text(
-            json.dumps({"entries": [{"id": "json-rule", "pattern": "expected json notice"}]}),
+            json.dumps({"entries": [{"id": "json-rule", "pattern": "^expected json notice$"}]}),
             encoding="utf-8",
         )
+        empty_yaml_allow = tmp / "empty-explicit.yaml"
+        empty_yaml_allow.write_text("version: 1\nentries: []\n", encoding="utf-8")
+        empty_json_allow = tmp / "empty-explicit.json"
+        empty_json_allow.write_text(json.dumps({"rules": []}), encoding="utf-8")
         txt_allow = tmp / "allow.txt"
         txt_allow.write_text("# comment\nknown text warn\n", encoding="utf-8")
 
@@ -1747,10 +2130,54 @@ def run_selftest() -> int:
         assert len(allowed) == 1 and allowed[0] == warn_rec
         assert len(unexp) == 2 and other_svc_warn in unexp and err_rec in unexp
 
+        # Structured manifest pattern MUST match strictly against record.message (never source or severity prefix).
+        no_prefix_allow = tmp / "no-prefix.yaml"
+        no_prefix_allow.write_text(
+            "version: 1\n"
+            "entries:\n"
+            "  - source: '^docker:hugo-cloud-api$'\n"
+            "    pattern: 'hugo-cloud-api'\n"
+            "  - pattern: 'WARN'\n",
+            encoding="utf-8",
+        )
+        no_prefix_rules = read_allowlist([], files=[no_prefix_allow], env={})
+        assert unexpected_findings([warn_rec], no_prefix_rules) == [warn_rec], "structured rule must not match source/severity"
+
+        assert read_allowlist([], files=[empty_yaml_allow, empty_json_allow], env={}) == []
+        assert _parse_allowlist_yaml_stdlib("version: 1\nentries: []\n", empty_yaml_allow) == []
         multi_rules = read_allowlist([], files=[json_allow, txt_allow], env={})
         assert len(multi_rules) == 2
 
-        # Missing allowlist file and invalid regex must fail closed with RuntimeError.
+        # Fail-closed validation: bad regex, missing file, unknown keys, blank source, missing entries/rules, bad YAML lines.
+        bad_files: list[tuple[str, str]] = [
+            ("unknown-entry-key.json", json.dumps({"entries": [{"pattern": "ok", "typo_key": "boom"}]})),
+            ("blank-source.json", json.dumps({"entries": [{"source": "   ", "pattern": "ok"}]})),
+            ("empty-source.yaml", "version: 1\nentries:\n  - source: ''\n    pattern: 'ok'\n"),
+            ("null-source.yaml", "version: 1\nentries:\n  - source: null\n    pattern: 'ok'\n"),
+            ("missing-entries.json", json.dumps({"version": 1})),
+            ("missing-entries.yaml", "version: 1\n"),
+            ("unknown-top-key.yaml", "version: 1\npatterns:\n  - 'ok'\n"),
+            ("null-entries.yaml", "version: 1\nentries:\n"),
+            ("garbage-top.yaml", "not valid yaml key\n"),
+        ]
+        for fname, content in bad_files:
+            bad_path = tmp / fname
+            bad_path.write_text(content, encoding="utf-8")
+            failed = False
+            try:
+                read_allowlist([], files=[bad_path], env={})
+            except RuntimeError:
+                failed = True
+            assert failed, f"expected fail-closed RuntimeError for {fname}"
+            if fname.endswith(".yaml"):
+                stdlib_failed = False
+                try:
+                    raw_stdlib = _parse_allowlist_yaml_stdlib(content, bad_path)
+                    _entries_to_rules(raw_stdlib, str(bad_path))
+                except RuntimeError:
+                    stdlib_failed = True
+                assert stdlib_failed, f"expected stdlib YAML fail-closed RuntimeError for {fname}"
+
         for bad_call in (
             lambda: read_allowlist(["[unclosed"], env={}),
             lambda: read_allowlist([], files=[tmp / "does-not-exist.yaml"], env={}),

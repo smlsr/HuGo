@@ -27,33 +27,27 @@ fail_test() {
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-make_mock_docker() {
-  local bin_path="$1"
-  local log_file="$2"
-  local args_out="$3"
-  local env_out="$4"
-  cat >"$bin_path" <<EOF
+MOCK_DOCKER_BIN="${TMP_DIR}/mock-docker"
+cat >"$MOCK_DOCKER_BIN" <<'PY'
 #!/usr/bin/env python3
 import json, os, pathlib, sys
-pathlib.Path(${args_out@Q}).write_text(json.dumps(sys.argv[1:]), encoding="utf-8")
-pathlib.Path(${env_out@Q}).write_text(json.dumps({"COMPOSE_PROJECT_NAME": os.environ.get("COMPOSE_PROJECT_NAME", "")}), encoding="utf-8")
-sys.stdout.write(pathlib.Path(${log_file@Q}).read_text(encoding="utf-8"))
-EOF
-  chmod +x "$bin_path"
-}
+pathlib.Path(os.environ["MOCK_DOCKER_ARGS_OUT"]).write_text(json.dumps(sys.argv[1:]), encoding="utf-8")
+pathlib.Path(os.environ["MOCK_DOCKER_ENV_OUT"]).write_text(
+    json.dumps({"COMPOSE_PROJECT_NAME": os.environ.get("COMPOSE_PROJECT_NAME", "")}),
+    encoding="utf-8",
+)
+sys.stdout.write(pathlib.Path(os.environ["MOCK_DOCKER_LOG_FILE"]).read_text(encoding="utf-8"))
+PY
+chmod +x "$MOCK_DOCKER_BIN"
 
-make_mock_gcloud() {
-  local bin_path="$1"
-  local json_file="$2"
-  local args_out="$3"
-  cat >"$bin_path" <<EOF
+MOCK_GCLOUD_BIN="${TMP_DIR}/mock-gcloud"
+cat >"$MOCK_GCLOUD_BIN" <<'PY'
 #!/usr/bin/env python3
-import json, pathlib, sys
-pathlib.Path(${args_out@Q}).write_text(json.dumps(sys.argv[1:]), encoding="utf-8")
-sys.stdout.write(pathlib.Path(${json_file@Q}).read_text(encoding="utf-8"))
-EOF
-  chmod +x "$bin_path"
-}
+import json, os, pathlib, sys
+pathlib.Path(os.environ["MOCK_GCLOUD_ARGS_OUT"]).write_text(json.dumps(sys.argv[1:]), encoding="utf-8")
+sys.stdout.write(pathlib.Path(os.environ["MOCK_GCLOUD_JSON_FILE"]).read_text(encoding="utf-8"))
+PY
+chmod +x "$MOCK_GCLOUD_BIN"
 
 # ---------------------------------------------------------------------------
 # AC1: clean_logs_check.py --selftest passes in CI; syntax and make target ok.
@@ -91,16 +85,19 @@ test_AC1_clean_logs_selftest_passes_in_ci() {
 # ---------------------------------------------------------------------------
 test_AC2_clean_local_stack_and_verify_pass() {
   local tname="test_AC2_clean_local_stack_and_verify_pass"
-  local mock_bin="${TMP_DIR}/mock-docker-clean"
   local args_out="${TMP_DIR}/docker-clean-args.json"
   local env_out="${TMP_DIR}/docker-clean-env.json"
   local report_json="${TMP_DIR}/report-clean.json"
-
-  make_mock_docker "$mock_bin" "${FIXTURES}/compose_clean.log" "$args_out" "$env_out"
+  local report_html="${TMP_DIR}/report-clean.html"
 
   cat >"$report_json" <<'JSON'
 {
   "schema_version": "1.0",
+  "generated_at": "2026-12-12T16:00:00Z",
+  "env": "local",
+  "base_url": "https://hugo.localtest.me",
+  "version": "0.1.0.1.abcdef123",
+  "commit": "abcdef123",
   "passed": true,
   "summary": {"total": 1, "passed": 1, "failed": 0, "skipped": 0, "playwright": 0, "api": 1, "data": 0},
   "cases": [{"id": "smoke-1", "name": "Smoke", "source": "api", "status": "pass", "duration_ms": 12}]
@@ -109,7 +106,10 @@ JSON
 
   local json_out=""
   if ! json_out="$(
-    DOCKER_BIN="$mock_bin" \
+    DOCKER_BIN="$MOCK_DOCKER_BIN" \
+    MOCK_DOCKER_LOG_FILE="${FIXTURES}/compose_clean.log" \
+    MOCK_DOCKER_ARGS_OUT="$args_out" \
+    MOCK_DOCKER_ENV_OUT="$env_out" \
     CLEAN_LOGS_ALLOWLIST= \
     CLEAN_LOGS_ALLOWLIST_FILE= \
       python3 "$CHECKER" \
@@ -124,12 +124,13 @@ JSON
     return
   fi
 
-  if ! python3 - "$json_out" "$args_out" "$env_out" "$report_json" <<'PY'
+  if ! python3 - "$json_out" "$args_out" "$env_out" "$report_json" "$report_html" <<'PY'
 import json, pathlib, sys
 summary = json.loads(sys.argv[1])
 args = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
 env = json.loads(pathlib.Path(sys.argv[3]).read_text(encoding="utf-8"))
 report = json.loads(pathlib.Path(sys.argv[4]).read_text(encoding="utf-8"))
+html_doc = pathlib.Path(sys.argv[5]).read_text(encoding="utf-8")
 
 assert summary["ok"] is True, summary
 assert summary["unexpected"] == [], summary
@@ -140,6 +141,7 @@ assert report["passed"] is True, report
 assert report["summary"]["total"] == 2 and report["summary"]["passed"] == 2 and report["summary"]["data"] == 1, report
 clean_case = [c for c in report["cases"] if c["id"] == "clean-logs"][0]
 assert clean_case["status"] == "pass" and "error" not in clean_case, clean_case
+assert "STATUS: PASS" in html_doc and "<code>clean-logs</code>" in html_doc and 'id="failures"' not in html_doc, html_doc
 PY
   then
     fail_test "$tname" "clean local summary/compose/report assertions failed"
@@ -149,7 +151,10 @@ PY
   local hook_out=""
   if ! hook_out="$(
     ENV=local \
-    DOCKER_BIN="$mock_bin" \
+    DOCKER_BIN="$MOCK_DOCKER_BIN" \
+    MOCK_DOCKER_LOG_FILE="${FIXTURES}/compose_clean.log" \
+    MOCK_DOCKER_ARGS_OUT="$args_out" \
+    MOCK_DOCKER_ENV_OUT="$env_out" \
     CLEAN_LOGS_SINCE_SECONDS=0 \
     CLEAN_LOGS_OTEL_FILE="${FIXTURES}/otel_clean.jsonl" \
     CLEAN_LOGS_ALLOWLIST= \
@@ -172,7 +177,10 @@ PY
     return
   fi
 
-  if ! DOCKER_BIN="$mock_bin" \
+  if ! DOCKER_BIN="$MOCK_DOCKER_BIN" \
+    MOCK_DOCKER_LOG_FILE="${FIXTURES}/compose_clean.log" \
+    MOCK_DOCKER_ARGS_OUT="$args_out" \
+    MOCK_DOCKER_ENV_OUT="$env_out" \
     CLEAN_LOGS_ALLOWLIST= \
     CLEAN_LOGS_ALLOWLIST_FILE= \
     make -s -C "$REPO_ROOT" verify-clean-logs \
@@ -192,27 +200,34 @@ PY
 # ---------------------------------------------------------------------------
 test_AC3_injected_warn_or_error_fails_naming_source_and_record() {
   local tname="test_AC3_injected_warn_or_error_fails_naming_source_and_record"
-  local mock_bin="${TMP_DIR}/mock-docker-dirty"
   local args_out="${TMP_DIR}/docker-dirty-args.json"
   local env_out="${TMP_DIR}/docker-dirty-env.json"
   local report_json="${TMP_DIR}/report-dirty.json"
-
-  make_mock_docker "$mock_bin" "${FIXTURES}/compose_dirty.log" "$args_out" "$env_out"
+  local report_html="${TMP_DIR}/report-dirty.html"
 
   cat >"$report_json" <<'JSON'
 {
   "schema_version": "1.0",
+  "generated_at": "2026-12-12T16:00:00Z",
+  "env": "local",
+  "base_url": "https://hugo.localtest.me",
+  "version": "0.1.0.1.abcdef123",
+  "commit": "abcdef123",
   "passed": true,
   "summary": {"total": 1, "passed": 1, "failed": 0, "skipped": 0, "playwright": 0, "api": 1, "data": 0},
   "cases": [{"id": "smoke-1", "name": "Smoke", "source": "api", "status": "pass", "duration_ms": 12}]
 }
 JSON
+  printf '<html><body>stale pass</body></html>\n' >"$report_html"
 
-  # 1. Fail-closed by default (no allowlist): all 4 WARN/ERROR findings reported.
+  # 1. Fail-closed by default (no allowlist): all 4 WARN/ERROR findings reported + HTML report updated.
   local rc=0
   local dirty_json=""
   dirty_json="$(
-    DOCKER_BIN="$mock_bin" \
+    DOCKER_BIN="$MOCK_DOCKER_BIN" \
+    MOCK_DOCKER_LOG_FILE="${FIXTURES}/compose_dirty.log" \
+    MOCK_DOCKER_ARGS_OUT="$args_out" \
+    MOCK_DOCKER_ENV_OUT="$env_out" \
     CLEAN_LOGS_ALLOWLIST= \
     CLEAN_LOGS_ALLOWLIST_FILE= \
       python3 "$CHECKER" \
@@ -228,10 +243,11 @@ JSON
     return
   fi
 
-  if ! python3 - "$dirty_json" "$report_json" <<'PY'
+  if ! python3 - "$dirty_json" "$report_json" "$report_html" <<'PY'
 import json, pathlib, sys
 summary = json.loads(sys.argv[1])
 report = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
+html_doc = pathlib.Path(sys.argv[3]).read_text(encoding="utf-8")
 
 assert summary["ok"] is False, summary
 assert summary["allowlist_rules"] == 0 and summary["allowed_count"] == 0, summary
@@ -247,17 +263,23 @@ assert report["passed"] is False, report
 clean_case = [c for c in report["cases"] if c["id"] == "clean-logs"][0]
 assert clean_case["status"] == "fail", clean_case
 assert "docker:hugo-cloud-hub-1" in clean_case["error"], clean_case
+assert "STATUS: FAIL" in html_doc and 'id="failures"' in html_doc, html_doc
+assert "<code>clean-logs</code>" in html_doc and "docker:hugo-cloud-hub-1" in html_doc, html_doc
+assert "stale pass" not in html_doc, html_doc
 PY
   then
-    fail_test "$tname" "dirty local findings/report assertions failed"
+    fail_test "$tname" "dirty local findings/report/HTML assertions failed"
     return
   fi
 
-  # 2. Explicit allowlist manifest allows only matching source+pattern, still fails on unallowlisted ERRORs.
+  # 2. Explicit allowlist manifest uses anchored message patterns, never matching source/severity prefix.
   rc=0
   local allow_json=""
   allow_json="$(
-    DOCKER_BIN="$mock_bin" \
+    DOCKER_BIN="$MOCK_DOCKER_BIN" \
+    MOCK_DOCKER_LOG_FILE="${FIXTURES}/compose_dirty.log" \
+    MOCK_DOCKER_ARGS_OUT="$args_out" \
+    MOCK_DOCKER_ENV_OUT="$env_out" \
     CLEAN_LOGS_ALLOWLIST= \
     CLEAN_LOGS_ALLOWLIST_FILE= \
       python3 "$CHECKER" \
@@ -289,30 +311,88 @@ PY
     return
   fi
 
-  # 3. Invalid regex and missing allowlist file both fail closed with exit 2.
+  local prefix_allow="${TMP_DIR}/prefix-allow.yaml"
+  cat >"$prefix_allow" <<'YAML'
+version: 1
+entries:
+  - source: "^docker:hugo-cloud-hub-1$"
+    pattern: "hugo-cloud-hub-1"
+  - pattern: "ERROR"
+YAML
   rc=0
-  DOCKER_BIN="$mock_bin" python3 "$CHECKER" --env local --allow "[unclosed" >/dev/null 2>&1 || rc=$?
+  local prefix_json=""
+  prefix_json="$(
+    DOCKER_BIN="$MOCK_DOCKER_BIN" \
+    MOCK_DOCKER_LOG_FILE="${FIXTURES}/compose_dirty.log" \
+    MOCK_DOCKER_ARGS_OUT="$args_out" \
+    MOCK_DOCKER_ENV_OUT="$env_out" \
+    CLEAN_LOGS_ALLOWLIST= \
+    CLEAN_LOGS_ALLOWLIST_FILE= \
+      python3 "$CHECKER" \
+        --env local \
+        --since-seconds 0 \
+        --otel-log-file "${FIXTURES}/otel_dirty.jsonl" \
+        --allowlist-file "$prefix_allow" \
+        --json
+  )" || rc=$?
+  if [ "$rc" -ne 1 ] || ! python3 - "$prefix_json" <<'PY'
+import json, sys
+summary = json.loads(sys.argv[1])
+assert summary["allowed_count"] == 0 and len(summary["unexpected"]) == 4, summary
+PY
+  then
+    fail_test "$tname" "structured allowlist pattern unexpectedly matched source/severity prefix"
+    return
+  fi
+
+  # 3. Invalid regex, missing allowlist file, and malformed manifests all fail closed with exit 2.
+  rc=0
+  DOCKER_BIN="$MOCK_DOCKER_BIN" python3 "$CHECKER" --env local --allow "[unclosed" >/dev/null 2>&1 || rc=$?
   if [ "$rc" -ne 2 ]; then
     fail_test "$tname" "invalid --allow regex expected exit 2, got rc=$rc"
     return
   fi
   rc=0
-  DOCKER_BIN="$mock_bin" python3 "$CHECKER" --env local --allowlist-file "${TMP_DIR}/missing.yaml" >/dev/null 2>&1 || rc=$?
+  DOCKER_BIN="$MOCK_DOCKER_BIN" python3 "$CHECKER" --env local --allowlist-file "${TMP_DIR}/missing.yaml" >/dev/null 2>&1 || rc=$?
   if [ "$rc" -ne 2 ]; then
     fail_test "$tname" "missing --allowlist-file expected exit 2, got rc=$rc"
     return
   fi
 
+  local bad_unknown_key="${TMP_DIR}/bad-unknown-key.json"
+  printf '{"entries":[{"pattern":"ok","typo_field":"x"}]}\n' >"$bad_unknown_key"
+  local bad_blank_source="${TMP_DIR}/bad-blank-source.yaml"
+  printf 'version: 1\nentries:\n  - source: ""\n    pattern: "ok"\n' >"$bad_blank_source"
+  local bad_no_entries="${TMP_DIR}/bad-no-entries.json"
+  printf '{"version": 1}\n' >"$bad_no_entries"
+  local bad_yaml_line="${TMP_DIR}/bad-yaml-line.yaml"
+  printf 'not a yaml mapping\n' >"$bad_yaml_line"
+
+  local bad_file=""
+  for bad_file in "$bad_unknown_key" "$bad_blank_source" "$bad_no_entries" "$bad_yaml_line"; do
+    rc=0
+    DOCKER_BIN="$MOCK_DOCKER_BIN" \
+    MOCK_DOCKER_LOG_FILE="${FIXTURES}/compose_clean.log" \
+    MOCK_DOCKER_ARGS_OUT="$args_out" \
+    MOCK_DOCKER_ENV_OUT="$env_out" \
+      python3 "$CHECKER" --env local --allowlist-file "$bad_file" >/dev/null 2>&1 || rc=$?
+    if [ "$rc" -ne 2 ]; then
+      fail_test "$tname" "malformed allowlist ${bad_file} expected exit 2, got rc=$rc"
+      return
+    fi
+  done
+
   # 4. Ready drop-in stays valid single-line JSON even when logs carry CR/ANSI/quotes.
   local nasty_log="${TMP_DIR}/nasty.log"
   printf 'hugo-cloud-api-1 | \033[31mERROR\033[0m "boom"\r\n' >"$nasty_log"
-  local mock_nasty="${TMP_DIR}/mock-docker-nasty"
-  make_mock_docker "$mock_nasty" "$nasty_log" "$args_out" "$env_out"
   rc=0
   local nasty_out=""
   nasty_out="$(
     ENV=local \
-    DOCKER_BIN="$mock_nasty" \
+    DOCKER_BIN="$MOCK_DOCKER_BIN" \
+    MOCK_DOCKER_LOG_FILE="$nasty_log" \
+    MOCK_DOCKER_ARGS_OUT="$args_out" \
+    MOCK_DOCKER_ENV_OUT="$env_out" \
     CLEAN_LOGS_SINCE_SECONDS=0 \
     CLEAN_LOGS_OTEL_FILE="${FIXTURES}/otel_clean.jsonl" \
       bash "$READY_HOOK"
@@ -394,18 +474,15 @@ PY
 # ---------------------------------------------------------------------------
 test_AC4_cloud_logging_filters_hugo_services_and_fails_on_unexpected() {
   local tname="test_AC4_cloud_logging_filters_hugo_services_and_fails_on_unexpected"
-  local mock_clean="${TMP_DIR}/mock-gcloud-clean"
-  local mock_dirty="${TMP_DIR}/mock-gcloud-dirty"
   local args_clean="${TMP_DIR}/gcloud-clean-args.json"
   local args_dirty="${TMP_DIR}/gcloud-dirty-args.json"
 
-  make_mock_gcloud "$mock_clean" "${FIXTURES}/gcp_clean.json" "$args_clean"
-  make_mock_gcloud "$mock_dirty" "${FIXTURES}/gcp_dirty.json" "$args_dirty"
-
-  # 1. Clean Cloud Logging payload (only kube-system error mentioning hugo + HuGo INFO) passes.
+  # 1. Clean Cloud Logging payload (kube-system coredns + GKE Autopilot kube-system otel-collector + HuGo INFO) passes.
   local clean_out=""
   if ! clean_out="$(
-    GCLOUD_BIN="$mock_clean" \
+    GCLOUD_BIN="$MOCK_GCLOUD_BIN" \
+    MOCK_GCLOUD_JSON_FILE="${FIXTURES}/gcp_clean.json" \
+    MOCK_GCLOUD_ARGS_OUT="$args_clean" \
     READY_SKIP_GCLOUD_CONFIG=1 \
     NO_IMPERSONATE=1 \
     CLEAN_LOGS_ALLOWLIST= \
@@ -423,17 +500,21 @@ assert summary["ok"] is True and summary["unexpected"] == [], summary
 assert summary["scanned"] == 1, summary
 assert "--project=hugo-dev-test" in args, args
 assert "severity>=WARNING" in args[2], args
+assert '(NOT resource.labels.namespace_name:* OR resource.labels.namespace_name=~"^hugo($|-)")' in args[2], args[2]
+assert 'resource.labels.container_name=~"^(hugo|bifrost|hugo-otel)"' in args[2], args[2]
 PY
   then
     fail_test "$tname" "gcp_clean assertions failed"
     return
   fi
 
-  # 2. Dirty Cloud Logging payload fails exit 1 naming gcp:hugo-cloud-api and excludes kube-system.
+  # 2. Dirty Cloud Logging payload fails exit 1 naming gcp:hugo-cloud-api and excludes kube-system coredns + otel-collector.
   local rc=0
   local dirty_out=""
   dirty_out="$(
-    GCLOUD_BIN="$mock_dirty" \
+    GCLOUD_BIN="$MOCK_GCLOUD_BIN" \
+    MOCK_GCLOUD_JSON_FILE="${FIXTURES}/gcp_dirty.json" \
+    MOCK_GCLOUD_ARGS_OUT="$args_dirty" \
     READY_SKIP_GCLOUD_CONFIG=1 \
     NO_IMPERSONATE=1 \
     CLEAN_LOGS_ALLOWLIST= \
@@ -465,7 +546,9 @@ PY
   if ! hook_pass="$(
     ENV=dev \
     PROJECT=hugo-dev-test \
-    GCLOUD_BIN="$mock_clean" \
+    GCLOUD_BIN="$MOCK_GCLOUD_BIN" \
+    MOCK_GCLOUD_JSON_FILE="${FIXTURES}/gcp_clean.json" \
+    MOCK_GCLOUD_ARGS_OUT="$args_clean" \
     READY_SKIP_GCLOUD_CONFIG=1 \
     NO_IMPERSONATE=1 \
       bash "$READY_HOOK"
@@ -490,7 +573,9 @@ PY
 bucket = "hugo-other-99-hugo-tfstate"
 impersonate_service_account = "deployer@hugo-other-99.iam.gserviceaccount.com"
 HCL
-  if ! GCLOUD_BIN="$mock_clean" \
+  if ! GCLOUD_BIN="$MOCK_GCLOUD_BIN" \
+    MOCK_GCLOUD_JSON_FILE="${FIXTURES}/gcp_clean.json" \
+    MOCK_GCLOUD_ARGS_OUT="$args_clean" \
     TF_ENVS_DIR="$fake_tf" \
     PROJECT="hugo-other-99" \
     READY_SKIP_GCLOUD_CONFIG=1 \
