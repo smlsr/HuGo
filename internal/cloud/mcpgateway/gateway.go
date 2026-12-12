@@ -2619,7 +2619,7 @@ func (c *storeFireClaimer) ClaimFire(ctx context.Context, run fire.RoutineRun) (
 
 func placementAllowsPairedComputer(placement string) bool {
 	switch strings.ToLower(strings.TrimSpace(placement)) {
-	case "companion", "cloud", "host_with_failover":
+	case "companion", "cloud", "host_with_failover", "hybrid":
 		return true
 	default:
 		// Fail closed for host-only placements ("host", "local") and any unknown/empty value.

@@ -2666,46 +2666,56 @@ func TestBugbotRound2_RoutineDispatcherDeviceResolutionAndPendingFallback(t *tes
 	})
 
 	// Case 2: Paired running computer (bots.computer_id -> computers.device_id, no lease)
-	// resolves computer's unrevoked device_id and transitions routine_runs to dispatched.
+	// resolves computer's unrevoked device_id for companion/cloud/host_with_failover/hybrid
+	// placements and transitions routine_runs to dispatched.
 	t.Run("OnlinePairedRunningComputerDispatchesToComputerDevice", func(t *testing.T) {
-		botID := mcpskills.NewULID()
-		compID := mcpskills.NewULID()
-		compDeviceID := mcpskills.NewULID()
-		insertDevice(compDeviceID, "companion-vm-1", devicesstore.DeviceKindCompanion, nil)
-		insertComputer(compID, "comp-1", string(ports.StateRunning), &compDeviceID)
-		insertBot(botID, "AtlasCompanion", &compID)
-		seedAppEventRoutine(botID, "srv-comp-online")
+		for _, tc := range []struct {
+			placement string
+			srvName   string
+			eventID   string
+		}{
+			{"cloud", "srv-comp-online", "evt_comp_online_1"},
+			{"hybrid", "srv-comp-hybrid", "evt_comp_hybrid_1"},
+		} {
+			botID := mcpskills.NewULID()
+			compID := mcpskills.NewULID()
+			compDeviceID := mcpskills.NewULID()
+			insertDevice(compDeviceID, "companion-vm-"+tc.placement, devicesstore.DeviceKindCompanion, nil)
+			insertComputer(compID, "comp-"+tc.placement, string(ports.StateRunning), &compDeviceID)
+			insertBotWithPlacement(botID, "Atlas-"+tc.placement, tc.placement, &compID)
+			seedAppEventRoutine(botID, tc.srvName)
 
-		rep, err := gw.Events().DispatchEvent(acmeCtx, mcpgateway.AppEvent{
-			ID:         "evt_comp_online_1",
-			AccountID:  acmeAccountID,
-			ServerID:   "srv_2",
-			ServerName: "srv-comp-online",
-			EventType:  "issue.updated",
-			ReceivedAt: baseNow,
-			Payload:    json.RawMessage(`{"num":2}`),
-			Untrusted:  true,
-		})
-		if err != nil {
-			t.Fatalf("DispatchEvent: %v", err)
-		}
-		if rep.Matched != 1 || rep.Fired != 1 || len(rep.FireIDs) != 1 {
-			t.Fatalf("rep = %+v, want Matched=1 Fired=1", rep)
-		}
+			rep, err := gw.Events().DispatchEvent(acmeCtx, mcpgateway.AppEvent{
+				ID:         tc.eventID,
+				AccountID:  acmeAccountID,
+				ServerID:   "srv_2",
+				ServerName: tc.srvName,
+				EventType:  "issue.updated",
+				ReceivedAt: baseNow,
+				Payload:    json.RawMessage(`{"num":2}`),
+				Untrusted:  true,
+			})
+			if err != nil {
+				t.Fatalf("placement=%s DispatchEvent: %v", tc.placement, err)
+			}
+			if rep.Matched != 1 || rep.Fired != 1 || len(rep.FireIDs) != 1 {
+				t.Fatalf("placement=%s rep = %+v, want Matched=1 Fired=1", tc.placement, rep)
+			}
 
-		cmds, err := devStore.Commands.ListPending(acmeCtx, compDeviceID, 10)
-		if err != nil {
-			t.Fatalf("ListPending(compDeviceID): %v", err)
-		}
-		if len(cmds) != 1 || cmds[0].Type != "routine.fire" {
-			t.Fatalf("expected 1 routine.fire command on compDeviceID, got %+v", cmds)
-		}
-		runRow, err := rtnStore.Runs().Get(acmeCtx, rep.FireIDs[0])
-		if err != nil {
-			t.Fatalf("rtnStore.Runs().Get: %v", err)
-		}
-		if runRow.Status != string(fire.StatusDispatched) || runRow.DeviceID == nil || *runRow.DeviceID != compDeviceID {
-			t.Fatalf("routine_runs = (status=%q, device_id=%v), want (dispatched, %q)", runRow.Status, runRow.DeviceID, compDeviceID)
+			cmds, err := devStore.Commands.ListPending(acmeCtx, compDeviceID, 10)
+			if err != nil {
+				t.Fatalf("placement=%s ListPending(compDeviceID): %v", tc.placement, err)
+			}
+			if len(cmds) != 1 || cmds[0].Type != "routine.fire" {
+				t.Fatalf("placement=%s expected 1 routine.fire command on compDeviceID, got %+v", tc.placement, cmds)
+			}
+			runRow, err := rtnStore.Runs().Get(acmeCtx, rep.FireIDs[0])
+			if err != nil {
+				t.Fatalf("placement=%s rtnStore.Runs().Get: %v", tc.placement, err)
+			}
+			if runRow.Status != string(fire.StatusDispatched) || runRow.DeviceID == nil || *runRow.DeviceID != compDeviceID {
+				t.Fatalf("placement=%s routine_runs = (status=%q, device_id=%v), want (dispatched, %q)", tc.placement, runRow.Status, runRow.DeviceID, compDeviceID)
+			}
 		}
 	})
 
