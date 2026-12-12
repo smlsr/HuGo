@@ -289,5 +289,24 @@ void main() {
       expect(jsonDecodedSet, isA<Set<Object?>>());
       expect(jsonDecodedSet, equals(<Object?>{'two', 1, null}));
     });
+
+    test('deserialize decodes ClientPlatform enum without falling through to ClientVersionPolicy', () {
+      expect(
+        deserialize<ClientPlatform, ClientPlatform>('web', 'ClientPlatform'),
+        equals(ClientPlatform.web),
+      );
+      expect(
+        deserialize<ClientPlatform, ClientPlatform>('hugod', 'ClientPlatform'),
+        equals(ClientPlatform.hugod),
+      );
+      expect(
+        deserialize<ClientPlatform, ClientPlatform>(ClientPlatform.macos, 'ClientPlatform'),
+        equals(ClientPlatform.macos),
+      );
+      expect(
+        () => deserialize<ClientPlatform, ClientPlatform>('unknown-os', 'ClientPlatform'),
+        throwsFormatException,
+      );
+    });
   });
 }

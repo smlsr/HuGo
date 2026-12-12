@@ -54,13 +54,15 @@ type PutPriceListEntryCommand struct {
 
 // ApplierConfig configures bot-side command appliers backed by local stores.
 type ApplierConfig struct {
-	Plans           ports.PlanRepo[computers.Plan]
-	VersionPolicies portprodcap.VersionPolicyStore
-	Directory       ports.Repo[prodcapstore.KnownConnectorEntry]
-	Prices          ports.PriceCatalog
-	Auditor         AuditAppender
-	Clock           ports.Clock
-	Logger          *slog.Logger
+	Plans             ports.PlanRepo[computers.Plan]
+	VersionPolicies   portprodcap.VersionPolicyStore
+	Directory         ports.Repo[prodcapstore.KnownConnectorEntry]
+	Prices            ports.PriceCatalog
+	Auditor           AuditAppender
+	Tx                ports.Tx
+	AllowLoopbackHTTP bool
+	Clock             ports.Clock
+	Logger            *slog.Logger
 }
 
 // RegisterAppliers registers all four bot-side platform command appliers onto
@@ -96,7 +98,8 @@ func RegisterAppliers(reg ports.Appliers, cfg ApplierConfig) error {
 
 // NewLocalHandler constructs a local hugod-ready Handler serving the seven
 // platform operations directly against local bot stores without tunnel
-// forwarding or cloud command queuing.
+// forwarding or cloud command queuing. Callers must still supply cfg.Enforcer
+// and cfg.Auditor so protected routes fail closed on authorization and audit.
 func NewLocalHandler(cfg Config) *Handler {
 	localCfg := cfg
 	localCfg.Forwarder = nil
@@ -104,10 +107,12 @@ func NewLocalHandler(cfg Config) *Handler {
 	return NewHandler(localCfg)
 }
 
-// MountLocalRoutes registers the seven platform API routes directly on a local
-// hugod Chi router using the generated OpenAPI ServerInterfaceWrapper so path
-// and query parameter decoding matches hugo-cloud identically.
-func MountLocalRoutes(r chi.Router, h *Handler) {
+// MountLocalRoutes registers the seven platform API routes on a local hugod Chi
+// router using the generated OpenAPI ServerInterfaceWrapper. Public
+// GET /api/v1/client/version-policy is served without authentication, while all
+// six protected routes apply any supplied authMWs and enforce Casbin
+// `platform:read` / `platform:admin` fail-closed.
+func MountLocalRoutes(r chi.Router, h *Handler, authMWs ...func(http.Handler) http.Handler) {
 	if r == nil || h == nil {
 		return
 	}
@@ -117,13 +122,25 @@ func MountLocalRoutes(r chi.Router, h *Handler) {
 			httpx.ErrorContext(w, req.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, err)
 		},
 	}
-	r.Get("/api/v1/admin/fleet", wrapper.GetFleetDetail)
-	r.Get("/api/v1/admin/plans", wrapper.ListPlans)
-	r.Put("/api/v1/admin/plans/{planId}", wrapper.PutPlan)
+
+	// Intentionally public (`security: []`, CR-009 D-051).
 	r.Get("/api/v1/client/version-policy", wrapper.GetClientVersionPolicy)
-	r.Put("/api/v1/admin/client-version-policies/{platform}", wrapper.PutClientVersionPolicy)
-	r.Put("/api/v1/admin/integrations/directory/{entryId}", wrapper.PutKnownDirectoryEntry)
-	r.Put("/api/v1/operator/price-list", wrapper.PutPriceListEntry)
+
+	// Protected platform operations: apply caller middlewares and enforce Casbin
+	// fail-closed on every route.
+	r.Group(func(pr chi.Router) {
+		for _, mw := range authMWs {
+			if mw != nil {
+				pr.Use(mw)
+			}
+		}
+		pr.With(h.requireAuthzMiddleware("platform", "read")).Get("/api/v1/admin/fleet", wrapper.GetFleetDetail)
+		pr.With(h.requireAuthzMiddleware("platform", "read")).Get("/api/v1/admin/plans", wrapper.ListPlans)
+		pr.With(h.requireAuthzMiddleware("platform", "admin")).Put("/api/v1/admin/plans/{planId}", wrapper.PutPlan)
+		pr.With(h.requireAuthzMiddleware("platform", "admin")).Put("/api/v1/admin/client-version-policies/{platform}", wrapper.PutClientVersionPolicy)
+		pr.With(h.requireAuthzMiddleware("platform", "admin")).Put("/api/v1/admin/integrations/directory/{entryId}", wrapper.PutKnownDirectoryEntry)
+		pr.With(h.requireAuthzMiddleware("platform", "admin")).Put("/api/v1/operator/price-list", wrapper.PutPriceListEntry)
+	})
 }
 
 func makePutPlanApplier(cfg ApplierConfig) ports.CommandApplier {
@@ -146,13 +163,17 @@ func makePutPlanApplier(cfg ApplierConfig) ports.CommandApplier {
 		if cfg.Plans == nil {
 			return ports.CommandResult{}, errors.New("platform: local plan store unavailable")
 		}
-		if err := cfg.Plans.Put(ctx, plan); err != nil {
+		if err := runApplierInTx(ctx, cfg.Tx, func(txCtx context.Context) error {
+			if err := recordApplierAudit(txCtx, cfg.Auditor, cfg.Clock, cmd.AccountID, "platform.plan.put", "plan:"+id); err != nil {
+				return err
+			}
+			return cfg.Plans.Put(txCtx, plan)
+		}); err != nil {
 			if errors.Is(err, ports.ErrInvalidInput) {
 				return rejectedResult(err.Error()), nil
 			}
 			return ports.CommandResult{}, err
 		}
-		recordApplierAudit(ctx, cfg, cmd.AccountID, "platform.plan.put", "plan:"+id)
 		data, err := json.Marshal(planToGen(plan))
 		if err != nil {
 			return ports.CommandResult{}, err
@@ -174,22 +195,26 @@ func makePutVersionPolicyApplier(cfg ApplierConfig) ports.CommandApplier {
 		}
 		updatedBy := strings.TrimSpace(payload.UpdatedBy)
 		if updatedBy == "" {
-			updatedBy = "cloud-sync"
+			return rejectedResult("updated_by actor is required in putClientVersionPolicy command"), nil
 		}
-		pol, err := validatePutVersionPolicyRequest(plat, payload.Request, updatedBy, cfg.Clock.Now().UTC())
+		pol, err := validatePutVersionPolicyRequest(plat, payload.Request, updatedBy, cfg.Clock.Now().UTC(), cfg.AllowLoopbackHTTP)
 		if err != nil {
 			return rejectedResult(err.Error()), nil
 		}
 		if cfg.VersionPolicies == nil {
 			return ports.CommandResult{}, errors.New("platform: local version policy store unavailable")
 		}
-		if err := cfg.VersionPolicies.UpsertPolicy(ctx, pol); err != nil {
+		if err := runApplierInTx(ctx, cfg.Tx, func(txCtx context.Context) error {
+			if err := recordApplierAudit(txCtx, cfg.Auditor, cfg.Clock, cmd.AccountID, "platform.version_policy.put", "client_version_policy:"+string(plat)); err != nil {
+				return err
+			}
+			return cfg.VersionPolicies.UpsertPolicy(txCtx, pol)
+		}); err != nil {
 			if errors.Is(err, ports.ErrInvalidInput) {
 				return rejectedResult(err.Error()), nil
 			}
 			return ports.CommandResult{}, err
 		}
-		recordApplierAudit(ctx, cfg, cmd.AccountID, "platform.version_policy.put", "client_version_policy:"+string(plat))
 		data, err := json.Marshal(versionPolicyToGen(pol))
 		if err != nil {
 			return ports.CommandResult{}, err
@@ -209,20 +234,24 @@ func makePutDirectoryEntryApplier(cfg ApplierConfig) ports.CommandApplier {
 		if id == "" || len(id) > maxDirectoryIDLen {
 			return rejectedResult("entry_id must be 1 to 128 characters"), nil
 		}
-		entry, caps, err := validatePutDirectoryEntryRequest(id, payload.Request, cfg.Clock.Now().UTC())
+		entry, caps, err := validatePutDirectoryEntryRequest(id, payload.Request, cfg.Clock.Now().UTC(), cfg.AllowLoopbackHTTP)
 		if err != nil {
 			return rejectedResult(err.Error()), nil
 		}
 		if cfg.Directory == nil {
 			return ports.CommandResult{}, errors.New("platform: local directory store unavailable")
 		}
-		if err := cfg.Directory.Put(ctx, entry); err != nil {
+		if err := runApplierInTx(ctx, cfg.Tx, func(txCtx context.Context) error {
+			if err := recordApplierAudit(txCtx, cfg.Auditor, cfg.Clock, cmd.AccountID, "platform.directory_entry.put", "directory_entry:"+id); err != nil {
+				return err
+			}
+			return cfg.Directory.Put(txCtx, entry)
+		}); err != nil {
 			if errors.Is(err, ports.ErrInvalidInput) {
 				return rejectedResult(err.Error()), nil
 			}
 			return ports.CommandResult{}, err
 		}
-		recordApplierAudit(ctx, cfg, cmd.AccountID, "platform.directory_entry.put", "directory_entry:"+id)
 		data, err := json.Marshal(directoryEntryToGen(entry, caps))
 		if err != nil {
 			return ports.CommandResult{}, err
@@ -238,21 +267,35 @@ func makePutPriceListApplier(cfg ApplierConfig) ports.CommandApplier {
 		if err := decodeStrictJSON(cmd.Payload, &payload); err != nil {
 			return rejectedResult("malformed putPriceListEntry command payload: " + err.Error()), nil
 		}
-		candidate, explicitFrom, err := validatePutPriceListRequest(payload.Request, cfg.Clock.Now().UTC())
+		now := cfg.Clock.Now().UTC()
+		candidate, explicitFrom, err := validatePutPriceListRequest(payload.Request, now)
 		if err != nil {
 			return rejectedResult(err.Error()), nil
 		}
 		if cfg.Prices == nil {
 			return ports.CommandResult{}, errors.New("platform: local price catalog unavailable")
 		}
-		resp, err := applyVersionedPriceUpdate(ctx, cfg.Prices, candidate, explicitFrom)
+
+		var resp gen.PriceListEntry
+		err = runSerializedPriceUpdate(ctx, cfg.Prices, cfg.Tx, candidate.Model, func(txCtx context.Context, txCatalog ports.PriceCatalog, txAuditor AuditAppender) error {
+			aud := txAuditor
+			if aud == nil {
+				aud = cfg.Auditor
+			}
+			var applyErr error
+			resp, applyErr = applyVersionedPriceUpdateLocked(txCtx, txCatalog, candidate, explicitFrom, now, func(resolved ports.PriceEntry) error {
+				return recordApplierAudit(txCtx, aud, cfg.Clock, cmd.AccountID, "platform.price_list.put", "price_list:"+resolved.Model+"@"+resolved.RateCardVersion)
+			})
+			return applyErr
+		})
 		if err != nil {
-			if errors.Is(err, ports.ErrInvalidInput) {
+			var fe *httpx.FieldError
+			if errors.Is(err, ports.ErrInvalidInput) || errors.As(err, &fe) {
 				return rejectedResult(err.Error()), nil
 			}
 			return ports.CommandResult{}, err
 		}
-		recordApplierAudit(ctx, cfg, cmd.AccountID, "platform.price_list.put", "price_list:"+resp.Model+"@"+resp.RateCardVersion)
+
 		data, err := json.Marshal(resp)
 		if err != nil {
 			return ports.CommandResult{}, err
@@ -262,6 +305,13 @@ func makePutPriceListApplier(cfg ApplierConfig) ports.CommandApplier {
 	}
 }
 
+func runApplierInTx(ctx context.Context, tx ports.Tx, fn func(txCtx context.Context) error) error {
+	if tx != nil {
+		return tx.InTx(ctx, fn)
+	}
+	return fn(ctx)
+}
+
 func rejectedResult(reason string) ports.CommandResult {
 	return ports.CommandResult{
 		Rejected: true,
@@ -269,29 +319,31 @@ func rejectedResult(reason string) ports.CommandResult {
 	}
 }
 
-func recordApplierAudit(ctx context.Context, cfg ApplierConfig, accountID, action, target string) {
-	if cfg.Auditor == nil {
-		return
+func recordApplierAudit(ctx context.Context, auditor AuditAppender, clk ports.Clock, accountID, action, target string) error {
+	if auditor == nil {
+		return nil
 	}
 	acctID := strings.TrimSpace(accountID)
 	if acctID == "" {
 		if a, err := ports.RequireAccount(ctx); err == nil && strings.TrimSpace(a) != "" {
 			acctID = strings.TrimSpace(a)
-		} else {
-			acctID = DefaultPlatformAccountID
 		}
+	}
+	if acctID == "" {
+		return fmt.Errorf("platform: command account_id is required for audit: %w", ports.ErrInvalidInput)
 	}
 	kind := string(ports.ActionKindAccountSetting)
 	tgt := target
-	_, _ = cfg.Auditor.Append(ports.WithAccount(ctx, acctID), approvals.AuditEvent{
+	_, err := auditor.Append(ports.WithAccount(ctx, acctID), approvals.AuditEvent{
 		AccountID: acctID,
-		At:        cfg.Clock.Now().UTC(),
+		At:        clk.Now().UTC(),
 		Actor:     "command-applier",
 		Action:    action,
 		Kind:      &kind,
 		Target:    &tgt,
 		Outcome:   "applied",
 	})
+	return err
 }
 
 func logApplierOutcome(ctx context.Context, logger *slog.Logger, accountID, outcome string) {

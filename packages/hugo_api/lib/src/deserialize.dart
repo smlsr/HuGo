@@ -5,6 +5,7 @@ import 'package:hugo_api/src/model/audit_event.dart';
 import 'package:hugo_api/src/model/blob.dart';
 import 'package:hugo_api/src/model/bot.dart';
 import 'package:hugo_api/src/model/channel.dart';
+import 'package:hugo_api/src/model/client_platform.dart';
 import 'package:hugo_api/src/model/client_version_policy.dart';
 import 'package:hugo_api/src/model/computer.dart';
 import 'package:hugo_api/src/model/conversation.dart';
@@ -104,8 +105,14 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
         case 'Channel':
           return Channel.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ClientPlatform':
-          
-          
+          if (value is ClientPlatform) {
+            return value as ReturnType;
+          }
+          final raw = '$value';
+          return ClientPlatform.values.firstWhere(
+            (e) => e.value == raw || e.name == raw,
+            orElse: () => throw FormatException('Unknown ClientPlatform value: $value'),
+          ) as ReturnType;
         case 'ClientVersionPolicy':
           return ClientVersionPolicy.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Computer':
