@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/hugo-ai/hugo/internal/store/bots"
@@ -26,12 +25,17 @@ type TargetSource string
 
 const (
 	TargetSourceLease         TargetSource = "lease"
+	TargetSourceExpiredLease  TargetSource = "expired_lease"
 	TargetSourceCompanion     TargetSource = "companion"
 	TargetSourceHostDevice    TargetSource = "host_device"
 	TargetSourceFailoverLease TargetSource = "failover_lease"
 )
 
 // Target is the resolved destination device for a bot request.
+// When Resolve returns ports.ErrBotOffline, Target may still carry a known
+// non-revoked DeviceID (for example from an expired lease, companion binding,
+// or sole offline host device) so callers can populate OfflineContext.DeviceID
+// for per-device QueueHook command queuing.
 type Target struct {
 	AccountID   string
 	BotID       string
@@ -108,7 +112,11 @@ func NewTargetResolver(cfg TargetResolverConfig) (*TargetResolver, error) {
 //   - ports.ErrMissingAccount if ctx has no tenant account.
 //   - ports.ErrInvalidInput if botID is empty or placement is unrecognized.
 //   - ports.ErrNotFound if botID does not exist in the tenant (or is deleted).
-//   - ports.ErrBotOffline if the bot exists but has no active/eligible target device.
+//   - ports.ErrBotOffline if the bot has no active online target device. When
+//     the bot has a pinned/last-known eligible device (expired lease, bound
+//     companion device, or offline sole host device), Target.DeviceID is
+//     preserved alongside ports.ErrBotOffline so queueable routes can enqueue
+//     commands to that device without ever misrouting to an unrelated device.
 func (r *TargetResolver) Resolve(ctx context.Context, botID string) (Target, error) {
 	if r == nil || r.bots == nil {
 		return Target{}, fmt.Errorf("%w: target resolver unavailable", ports.ErrBotOffline)
@@ -150,29 +158,37 @@ func (r *TargetResolver) Resolve(ctx context.Context, botID string) (Target, err
 	}
 }
 
+type leaseState struct {
+	lease    devices.BotLease
+	dev      devices.Device
+	exists   bool
+	eligible bool
+	active   bool
+}
+
 func (r *TargetResolver) resolveCompanion(ctx context.Context, accountID string, bot bots.Bot, placement string) (Target, error) {
 	compDevID, compFound, err := r.companionDeviceID(ctx, accountID, bot)
 	if err != nil {
 		return Target{}, err
 	}
 
-	lease, leaseDev, hasLease, err := r.activeLease(ctx, accountID, bot.ID)
+	ls, err := r.inspectLease(ctx, accountID, bot.ID)
 	if err != nil {
 		return Target{}, err
 	}
-	if hasLease {
+	if ls.active {
 		// Accept the active lease when it matches the bound companion device,
 		// or when no computer link is populated and the lease holder is a companion
 		// (or device metadata is not injected).
-		matchesCompanion := (compFound && lease.DeviceID == compDevID) ||
-			(!compFound && (r.devices == nil || leaseDev.Kind == devices.DeviceKindCompanion))
+		matchesCompanion := (compFound && ls.lease.DeviceID == compDevID) ||
+			(!compFound && (r.devices == nil || ls.dev.Kind == devices.DeviceKindCompanion))
 		if matchesCompanion {
 			return Target{
 				AccountID:   accountID,
 				BotID:       bot.ID,
-				DeviceID:    lease.DeviceID,
+				DeviceID:    ls.lease.DeviceID,
 				Placement:   placement,
-				Fence:       lease.Fence,
+				Fence:       ls.lease.Fence,
 				LeaseActive: true,
 				Source:      TargetSourceLease,
 			}, nil
@@ -180,96 +196,172 @@ func (r *TargetResolver) resolveCompanion(ctx context.Context, accountID string,
 	}
 
 	if compFound {
-		return Target{
+		target := Target{
 			AccountID: accountID,
 			BotID:     bot.ID,
 			DeviceID:  compDevID,
 			Placement: placement,
 			Source:    TargetSourceCompanion,
-		}, nil
+		}
+		if r.online != nil && !r.online.IsOnline(ctx, accountID, compDevID) {
+			return target, fmt.Errorf("%w: companion device %s is offline", ports.ErrBotOffline, compDevID)
+		}
+		return target, nil
+	}
+
+	// Preserve last-held companion device ID from expired lease for queuing.
+	if ls.exists && ls.eligible && (r.devices == nil || ls.dev.Kind == devices.DeviceKindCompanion) {
+		return Target{
+			AccountID:   accountID,
+			BotID:       bot.ID,
+			DeviceID:    ls.lease.DeviceID,
+			Placement:   placement,
+			Fence:       ls.lease.Fence,
+			LeaseActive: false,
+			Source:      TargetSourceExpiredLease,
+		}, fmt.Errorf("%w: companion bot %s lease expired on device %s", ports.ErrBotOffline, bot.ID, ls.lease.DeviceID)
 	}
 
 	return Target{}, fmt.Errorf("%w: companion bot %s has no active companion device", ports.ErrBotOffline, bot.ID)
 }
 
 func (r *TargetResolver) resolveHost(ctx context.Context, accountID string, bot bots.Bot, placement string) (Target, error) {
-	lease, leaseDev, hasLease, err := r.activeLease(ctx, accountID, bot.ID)
+	ls, err := r.inspectLease(ctx, accountID, bot.ID)
 	if err != nil {
 		return Target{}, err
 	}
-	if hasLease {
+	if ls.active {
 		// Host-only bots must never be routed to a companion device.
-		if r.devices == nil || leaseDev.Kind != devices.DeviceKindCompanion {
+		if r.devices == nil || ls.dev.Kind != devices.DeviceKindCompanion {
 			return Target{
 				AccountID:   accountID,
 				BotID:       bot.ID,
-				DeviceID:    lease.DeviceID,
+				DeviceID:    ls.lease.DeviceID,
 				Placement:   placement,
-				Fence:       lease.Fence,
+				Fence:       ls.lease.Fence,
 				LeaseActive: true,
 				Source:      TargetSourceLease,
 			}, nil
 		}
 	}
 
-	hostDevID, found, err := r.fallbackHostDeviceID(ctx, accountID)
+	// When a lease record already binds this bot to a device, never misroute it
+	// to an unrelated host device in a multi-device account. Preserve the last
+	// eligible non-companion DeviceID alongside ErrBotOffline so QueueHook can
+	// enqueue commands to the bot's pinned device.
+	if ls.exists {
+		if ls.eligible && (r.devices == nil || ls.dev.Kind != devices.DeviceKindCompanion) {
+			return Target{
+				AccountID:   accountID,
+				BotID:       bot.ID,
+				DeviceID:    ls.lease.DeviceID,
+				Placement:   placement,
+				Fence:       ls.lease.Fence,
+				LeaseActive: false,
+				Source:      TargetSourceExpiredLease,
+			}, fmt.Errorf("%w: host bot %s lease expired on device %s", ports.ErrBotOffline, bot.ID, ls.lease.DeviceID)
+		}
+		return Target{}, fmt.Errorf("%w: host bot %s lease device is ineligible", ports.ErrBotOffline, bot.ID)
+	}
+
+	// No lease exists yet: only fall back to sole-device account resolution when
+	// the account has exactly one non-revoked host device and the bot has no
+	// conflicting computer binding.
+	if bot.ComputerID != nil && strings.TrimSpace(*bot.ComputerID) != "" {
+		return Target{}, fmt.Errorf("%w: host bot %s has conflicting computer binding and no active lease", ports.ErrBotOffline, bot.ID)
+	}
+
+	soleDevID, found, err := r.soleHostDeviceID(ctx, accountID)
 	if err != nil {
 		return Target{}, err
 	}
 	if found {
-		return Target{
+		target := Target{
 			AccountID: accountID,
 			BotID:     bot.ID,
-			DeviceID:  hostDevID,
+			DeviceID:  soleDevID,
 			Placement: placement,
 			Source:    TargetSourceHostDevice,
-		}, nil
+		}
+		if r.online != nil && !r.online.IsOnline(ctx, accountID, soleDevID) {
+			return target, fmt.Errorf("%w: host bot %s sole host device %s is offline", ports.ErrBotOffline, bot.ID, soleDevID)
+		}
+		return target, nil
 	}
 
-	return Target{}, fmt.Errorf("%w: host bot %s has no active lease or eligible host device", ports.ErrBotOffline, bot.ID)
+	return Target{}, fmt.Errorf("%w: host bot %s has no active lease or sole host device", ports.ErrBotOffline, bot.ID)
 }
 
 func (r *TargetResolver) resolveHostWithFailover(ctx context.Context, accountID string, bot bots.Bot, placement string) (Target, error) {
 	// Per DESIGN.md §9, one active lease per bot is authoritative for
 	// host_with_failover: whichever eligible device (host or companion after
 	// failover) holds the valid unexpired lease receives traffic.
-	lease, leaseDev, hasLease, err := r.activeLease(ctx, accountID, bot.ID)
+	ls, err := r.inspectLease(ctx, accountID, bot.ID)
 	if err != nil {
 		return Target{}, err
 	}
-	if hasLease {
+	if ls.active {
 		source := TargetSourceLease
-		if r.devices != nil && leaseDev.Kind == devices.DeviceKindCompanion {
+		if r.devices != nil && ls.dev.Kind == devices.DeviceKindCompanion {
 			source = TargetSourceFailoverLease
 		}
 		return Target{
 			AccountID:   accountID,
 			BotID:       bot.ID,
-			DeviceID:    lease.DeviceID,
+			DeviceID:    ls.lease.DeviceID,
 			Placement:   placement,
-			Fence:       lease.Fence,
+			Fence:       ls.lease.Fence,
 			LeaseActive: true,
 			Source:      source,
 		}, nil
 	}
 
-	// No active lease: prefer an online host device, then an online companion
-	// device, then a linked companion computer device, then any eligible host.
-	hostDevID, hostFound, err := r.fallbackHostDeviceID(ctx, accountID)
-	if err != nil {
-		return Target{}, err
-	}
 	compDevID, compFound, err := r.companionDeviceID(ctx, accountID, bot)
 	if err != nil {
 		return Target{}, err
 	}
 
-	if r.online != nil {
-		if hostFound && r.online.IsOnline(ctx, accountID, hostDevID) {
+	// If a lease previously bound this bot and has expired, never misroute to an
+	// arbitrary unrelated host device. Preserve the last eligible DeviceID
+	// (falling back to the bot's own bound companion device if the expired lease
+	// holder was revoked) alongside ErrBotOffline so QueueHook can queue commands.
+	if ls.exists {
+		if ls.eligible {
+			return Target{
+				AccountID:   accountID,
+				BotID:       bot.ID,
+				DeviceID:    ls.lease.DeviceID,
+				Placement:   placement,
+				Fence:       ls.lease.Fence,
+				LeaseActive: false,
+				Source:      TargetSourceExpiredLease,
+			}, fmt.Errorf("%w: bot %s lease expired on device %s", ports.ErrBotOffline, bot.ID, ls.lease.DeviceID)
+		}
+		if compFound {
 			return Target{
 				AccountID: accountID,
 				BotID:     bot.ID,
-				DeviceID:  hostDevID,
+				DeviceID:  compDevID,
+				Placement: placement,
+				Source:    TargetSourceCompanion,
+			}, fmt.Errorf("%w: bot %s previous lease device ineligible; no active lease", ports.ErrBotOffline, bot.ID)
+		}
+		return Target{}, fmt.Errorf("%w: bot %s previous lease device ineligible", ports.ErrBotOffline, bot.ID)
+	}
+
+	// No lease record exists yet: consider sole non-revoked host device (never
+	// arbitrary selection among multiple hosts) and the bot's own companion device.
+	soleHostID, soleHostFound, err := r.soleHostDeviceID(ctx, accountID)
+	if err != nil {
+		return Target{}, err
+	}
+
+	if r.online != nil {
+		if soleHostFound && r.online.IsOnline(ctx, accountID, soleHostID) {
+			return Target{
+				AccountID: accountID,
+				BotID:     bot.ID,
+				DeviceID:  soleHostID,
 				Placement: placement,
 				Source:    TargetSourceHostDevice,
 			}, nil
@@ -283,13 +375,32 @@ func (r *TargetResolver) resolveHostWithFailover(ctx context.Context, accountID 
 				Source:    TargetSourceCompanion,
 			}, nil
 		}
+		if soleHostFound {
+			return Target{
+				AccountID: accountID,
+				BotID:     bot.ID,
+				DeviceID:  soleHostID,
+				Placement: placement,
+				Source:    TargetSourceHostDevice,
+			}, fmt.Errorf("%w: bot %s target devices are offline", ports.ErrBotOffline, bot.ID)
+		}
+		if compFound {
+			return Target{
+				AccountID: accountID,
+				BotID:     bot.ID,
+				DeviceID:  compDevID,
+				Placement: placement,
+				Source:    TargetSourceCompanion,
+			}, fmt.Errorf("%w: bot %s companion device %s is offline", ports.ErrBotOffline, bot.ID, compDevID)
+		}
+		return Target{}, fmt.Errorf("%w: bot %s has no active lease or eligible failover device", ports.ErrBotOffline, bot.ID)
 	}
 
-	if hostFound {
+	if soleHostFound {
 		return Target{
 			AccountID: accountID,
 			BotID:     bot.ID,
-			DeviceID:  hostDevID,
+			DeviceID:  soleHostID,
 			Placement: placement,
 			Source:    TargetSourceHostDevice,
 		}, nil
@@ -307,34 +418,39 @@ func (r *TargetResolver) resolveHostWithFailover(ctx context.Context, accountID 
 	return Target{}, fmt.Errorf("%w: bot %s has no active lease or eligible failover device", ports.ErrBotOffline, bot.ID)
 }
 
-func (r *TargetResolver) activeLease(ctx context.Context, accountID, botID string) (devices.BotLease, devices.Device, bool, error) {
+func (r *TargetResolver) inspectLease(ctx context.Context, accountID, botID string) (leaseState, error) {
 	if r.leases == nil {
-		return devices.BotLease{}, devices.Device{}, false, nil
+		return leaseState{}, nil
 	}
 	lease, err := r.leases.Get(ctx, botID)
 	if err != nil {
 		if errors.Is(err, ports.ErrNotFound) {
-			return devices.BotLease{}, devices.Device{}, false, nil
+			return leaseState{}, nil
 		}
-		return devices.BotLease{}, devices.Device{}, false, err
+		return leaseState{}, err
 	}
 	if lease.AccountID != "" && lease.AccountID != accountID {
-		return devices.BotLease{}, devices.Device{}, false, nil
+		return leaseState{}, nil
 	}
-	now := r.clock.Now().UTC()
 	devID := strings.TrimSpace(lease.DeviceID)
-	if devID == "" || lease.Fence < 1 || !lease.ExpiresAt.After(now) {
-		return devices.BotLease{}, devices.Device{}, false, nil
-	}
-	dev, ok, err := r.eligibleDevice(ctx, accountID, devID)
-	if err != nil {
-		return devices.BotLease{}, devices.Device{}, false, err
-	}
-	if !ok {
-		return devices.BotLease{}, devices.Device{}, false, nil
+	if devID == "" {
+		return leaseState{}, nil
 	}
 	lease.DeviceID = devID
-	return lease, dev, true, nil
+
+	dev, ok, err := r.eligibleDevice(ctx, accountID, devID)
+	if err != nil {
+		return leaseState{}, err
+	}
+	now := r.clock.Now().UTC()
+	active := ok && lease.Fence >= 1 && lease.ExpiresAt.After(now)
+	return leaseState{
+		lease:    lease,
+		dev:      dev,
+		exists:   true,
+		eligible: ok,
+		active:   active,
+	}, nil
 }
 
 func (r *TargetResolver) companionDeviceID(ctx context.Context, accountID string, bot bots.Bot) (string, bool, error) {
@@ -372,51 +488,51 @@ func (r *TargetResolver) companionDeviceID(ctx context.Context, accountID string
 	return devID, true, nil
 }
 
-func (r *TargetResolver) fallbackHostDeviceID(ctx context.Context, accountID string) (string, bool, error) {
+// soleHostDeviceID returns the host device ID ONLY when the account has
+// strictly one non-revoked host (non-companion) device. In multi-device
+// accounts it returns ("", false, nil) so bots without an active lease are
+// never routed to an unrelated host device.
+func (r *TargetResolver) soleHostDeviceID(ctx context.Context, accountID string) (string, bool, error) {
 	if r.devices == nil {
 		return "", false, nil
 	}
-	page, err := r.devices.List(ctx, ports.ListOpts{Limit: 100})
-	if err != nil {
-		return "", false, err
-	}
-	candidates := make([]devices.Device, 0, len(page.Items))
-	for _, dev := range page.Items {
-		if dev.AccountID != "" && dev.AccountID != accountID {
-			continue
+	var soleID string
+	var count int
+	cursor := ""
+	for {
+		page, err := r.devices.List(ctx, ports.ListOpts{Limit: 100, Cursor: cursor})
+		if err != nil {
+			return "", false, err
 		}
-		if dev.RevokedAt != nil {
-			continue
-		}
-		if dev.Kind == devices.DeviceKindCompanion {
-			continue
-		}
-		if strings.TrimSpace(dev.ID) == "" {
-			continue
-		}
-		candidates = append(candidates, dev)
-	}
-	if len(candidates) == 0 {
-		return "", false, nil
-	}
-
-	// Deterministic ordering by device ID; prefer an online host device when
-	// an OnlineChecker is available.
-	sort.Slice(candidates, func(i, j int) bool {
-		return candidates[i].ID < candidates[j].ID
-	})
-	if r.online != nil {
-		for _, dev := range candidates {
-			if r.online.IsOnline(ctx, accountID, dev.ID) {
-				return dev.ID, true, nil
+		for _, dev := range page.Items {
+			if dev.AccountID != "" && dev.AccountID != accountID {
+				continue
 			}
+			if dev.RevokedAt != nil {
+				continue
+			}
+			if dev.Kind == devices.DeviceKindCompanion {
+				continue
+			}
+			id := strings.TrimSpace(dev.ID)
+			if id == "" {
+				continue
+			}
+			count++
+			if count > 1 {
+				return "", false, nil
+			}
+			soleID = id
 		}
+		if page.NextCursor == "" || len(page.Items) == 0 {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	if count != 1 {
 		return "", false, nil
 	}
-	if len(candidates) == 1 {
-		return candidates[0].ID, true, nil
-	}
-	return candidates[0].ID, true, nil
+	return soleID, true, nil
 }
 
 func (r *TargetResolver) eligibleDevice(ctx context.Context, accountID, deviceID string) (devices.Device, bool, error) {

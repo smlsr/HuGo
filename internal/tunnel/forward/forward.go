@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -69,6 +70,13 @@ const (
 // ErrMissingActor is returned when RequireActor is enabled and no verified
 // cloud actor identity is available on the request context.
 var ErrMissingActor = errors.New("tunnel forward: verified actor identity required")
+
+// ErrUpstreamClosed indicates the bot's yamux stream closed or dropped after
+// the stream was opened and handed to the HTTP transport (so request bytes may
+// already have been sent and r.Body may be partially or fully consumed).
+// ForwardHTTP maps this to HTTP 502 Bad Gateway without falling back to a peer
+// replica or invoking QueueHook.
+var ErrUpstreamClosed = errors.New("tunnel forward: upstream stream closed after send")
 
 // Identity holds the cloud-verified caller identity stamped onto forwarded
 // bot tunnel requests.
@@ -414,9 +422,14 @@ func (f *Forwarder) forward(w http.ResponseWriter, r *http.Request, deviceID str
 			f.recordTelemetry(ctx, start, opClass, ident.AccountID, meta, "local", status, "forwarded", nil, span)
 			return nil
 		}
-		// If the local session closed before any bytes were written and we have
-		// a remote forwarder (and this isn't already a hop), fall through to
-		// remote hop in case the device reconnected to another replica.
+		if errors.Is(err, http.ErrAbortHandler) {
+			f.recordTelemetry(ctx, start, opClass, ident.AccountID, meta, "local", status, "stream_aborted", http.ErrAbortHandler, span)
+			panic(http.ErrAbortHandler)
+		}
+		// Only pre-send session-open failures return ports.ErrBotOffline (r.Body
+		// is untouched), making fallback to a peer replica safe in case the
+		// device reconnected there. Post-send EOFs return ErrUpstreamClosed and
+		// never fall through to remote hop.
 		if !errors.Is(err, ports.ErrBotOffline) || trustedHop {
 			outcome := outcomeForError(err)
 			f.recordTelemetry(ctx, start, opClass, ident.AccountID, meta, "local", status, outcome, err, span)
@@ -430,8 +443,12 @@ func (f *Forwarder) forward(w http.ResponseWriter, r *http.Request, deviceID str
 		remote := f.getRemoteForwarder()
 		if remote != nil {
 			hopReq := f.prepareHopRequest(ctx, r, ident)
-			capW := &statusCaptureWriter{ResponseWriter: w}
-			err := remote.Forward(capW, hopReq, deviceID)
+			capW := &responseTracker{ResponseWriter: w}
+			err, aborted := callForwardCatchAbort(remote, capW, hopReq, deviceID)
+			if aborted {
+				f.recordTelemetry(ctx, start, opClass, ident.AccountID, meta, "hop", capW.statusCode(), "stream_aborted", http.ErrAbortHandler, span)
+				panic(http.ErrAbortHandler)
+			}
 			if err == nil {
 				f.recordTelemetry(ctx, start, opClass, ident.AccountID, meta, "hop", capW.statusCode(), "forwarded_hop", nil, span)
 				return nil
@@ -450,7 +467,9 @@ func (f *Forwarder) forward(w http.ResponseWriter, r *http.Request, deviceID str
 
 // ForwardHTTP forwards r to deviceID and maps errors to RFC 9457 Problem JSON
 // (including 503 bot_offline), or invokes a QueueHook when opts.Queueable is
-// true and the device is offline.
+// true and the device is offline. If response headers or body chunks have
+// already been committed to w before an error is returned, ForwardHTTP avoids
+// corrupting the stream with a Problem JSON payload.
 func (f *Forwarder) ForwardHTTP(w http.ResponseWriter, r *http.Request, deviceID string, opts ...RouteOptions) {
 	var opt RouteOptions
 	if len(opts) > 0 {
@@ -465,11 +484,12 @@ func (f *Forwarder) ForwardHTTP(w http.ResponseWriter, r *http.Request, deviceID
 	meta.OpClass = inferOpClass(meta.OpClass, r)
 	r = r.WithContext(WithForwardMeta(ctx, meta))
 
-	err := f.Forward(w, r, deviceID)
-	if err == nil {
+	tw := &responseTracker{ResponseWriter: w}
+	err := f.Forward(tw, r, deviceID)
+	if err == nil || tw.isCommitted() {
 		return
 	}
-	f.writeForwardError(w, r, err, OfflineContext{
+	f.writeForwardError(tw, r, err, OfflineContext{
 		AccountID: resolveAccountForOffline(r.Context()),
 		BotID:     meta.BotID,
 		DeviceID:  strings.TrimSpace(deviceID),
@@ -500,9 +520,10 @@ func (f *Forwarder) ForwardForBot(w http.ResponseWriter, r *http.Request, botID 
 	meta.OpClass = inferOpClass(meta.OpClass, r)
 	r = r.WithContext(WithForwardMeta(ctx, meta))
 
+	tw := &responseTracker{ResponseWriter: w}
 	resolver := f.TargetResolver()
 	if resolver == nil {
-		f.writeForwardError(w, r, ports.ErrBotOffline, OfflineContext{
+		f.writeForwardError(tw, r, ports.ErrBotOffline, OfflineContext{
 			AccountID: resolveAccountForOffline(r.Context()),
 			BotID:     botID,
 			OpClass:   meta.OpClass,
@@ -512,9 +533,10 @@ func (f *Forwarder) ForwardForBot(w http.ResponseWriter, r *http.Request, botID 
 
 	target, err := resolver.Resolve(r.Context(), botID)
 	if err != nil {
-		f.writeForwardError(w, r, err, OfflineContext{
+		f.writeForwardError(tw, r, err, OfflineContext{
 			AccountID: resolveAccountForOffline(r.Context()),
 			BotID:     botID,
+			DeviceID:  strings.TrimSpace(target.DeviceID),
 			OpClass:   meta.OpClass,
 		}, opt)
 		return
@@ -553,7 +575,10 @@ func (f *Forwarder) Handler(opts RouteOptions) http.Handler {
 	return f.Middleware(opts)(nil)
 }
 
-func (f *Forwarder) writeForwardError(w http.ResponseWriter, r *http.Request, err error, info OfflineContext, opt RouteOptions) {
+func (f *Forwarder) writeForwardError(w *responseTracker, r *http.Request, err error, info OfflineContext, opt RouteOptions) {
+	if w.isCommitted() {
+		return
+	}
 	ctx := r.Context()
 	switch {
 	case errors.Is(err, ports.ErrBotOffline):
@@ -564,7 +589,9 @@ func (f *Forwarder) writeForwardError(w http.ResponseWriter, r *http.Request, er
 			}
 			if hook != nil {
 				if hookErr := hook(w, r, info); hookErr != nil {
-					httpx.FromError(w, r, hookErr)
+					if !w.isCommitted() {
+						httpx.FromError(w, r, hookErr)
+					}
 					return
 				}
 				f.logger.InfoContext(ctx, "tun.tun_forward",
@@ -578,6 +605,8 @@ func (f *Forwarder) writeForwardError(w http.ResponseWriter, r *http.Request, er
 			}
 		}
 		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
+	case errors.Is(err, ErrUpstreamClosed):
+		httpx.ErrorContext(w, ctx, http.StatusBadGateway, httpx.CodeUpstreamUnavailable, err)
 	case errors.Is(err, hub.ErrBodyTooLarge):
 		httpx.ErrorContext(w, ctx, http.StatusRequestEntityTooLarge, httpx.CodePayloadTooLarge, err)
 	case errors.Is(err, hub.ErrStreamLimitExceeded):
@@ -636,8 +665,9 @@ func (f *Forwarder) forwardLocal(
 	}
 
 	var (
-		dialMu   sync.Mutex
-		consumed bool
+		dialMu          sync.Mutex
+		consumed        bool
+		streamHandedOff atomic.Bool
 	)
 	defer func() {
 		dialMu.Lock()
@@ -657,6 +687,7 @@ func (f *Forwarder) forwardLocal(
 				return nil, hub.ErrSessionClosed
 			}
 			consumed = true
+			streamHandedOff.Store(true)
 			return stream, nil
 		},
 		DisableKeepAlives:     true,
@@ -687,11 +718,12 @@ func (f *Forwarder) forwardLocal(
 			pr.Out.URL.RawPath = pr.In.URL.RawPath
 			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
 
-			// Strip all untrusted client X-Hugo-* headers and credentials
-			// before injecting cloud-verified identity and W3C trace context.
+			// Strip all untrusted client X-Hugo-* headers, hop-by-hop Connection
+			// directives, and credentials before injecting cloud-verified identity
+			// and W3C trace context.
 			stripUntrustedHeaders(pr.Out.Header)
 			stampIdentityHeaders(pr.Out.Header, ident)
-			f.propagator.Inject(ctx, propagation.HeaderCarrier(pr.Out.Header))
+			injectTraceHeaders(ctx, f.propagator, pr.Out.Header)
 
 			if pr.Out.Body != nil && maxBody > 0 {
 				pr.Out.Body = sess.LimitBody(pr.Out.Body)
@@ -702,13 +734,16 @@ func (f *Forwarder) forwardLocal(
 			return nil
 		},
 		ErrorHandler: func(_ http.ResponseWriter, _ *http.Request, err error) {
-			proxyErr = classifyProxyError(ctx, sess, err)
+			proxyErr = classifyProxyError(ctx, sess, streamHandedOff.Load(), err)
 		},
 	}
 
 	// Ensure ReverseProxy uses our span-enriched context without mutating caller's r.
 	reqIn := r.WithContext(ctx)
-	proxy.ServeHTTP(w, reqIn)
+	aborted := serveProxyCatchAbort(proxy, w, reqIn)
+	if aborted {
+		return upstreamStatus, http.ErrAbortHandler
+	}
 	if proxyErr != nil {
 		return 0, proxyErr
 	}
@@ -722,7 +757,7 @@ func (f *Forwarder) prepareHopRequest(ctx context.Context, r *http.Request, iden
 	hopReq := r.Clone(ctx)
 	stripUntrustedHeaders(hopReq.Header)
 	stampIdentityHeaders(hopReq.Header, ident)
-	f.propagator.Inject(ctx, propagation.HeaderCarrier(hopReq.Header))
+	injectTraceHeaders(ctx, f.propagator, hopReq.Header)
 	return hopReq
 }
 
@@ -889,51 +924,140 @@ func (l *localHopForwarder) Forward(w http.ResponseWriter, r *http.Request, devi
 	return l.parent.forward(w, r, deviceID, true)
 }
 
-type statusCaptureWriter struct {
+type responseTracker struct {
 	http.ResponseWriter
-	status int
+	committed bool
+	status    int
 }
 
-func (s *statusCaptureWriter) WriteHeader(code int) {
-	if s.status == 0 {
+func (s *responseTracker) WriteHeader(code int) {
+	if !s.committed && (code >= 200 || code == http.StatusSwitchingProtocols) {
+		s.committed = true
 		s.status = code
 	}
 	s.ResponseWriter.WriteHeader(code)
 }
 
-func (s *statusCaptureWriter) Write(p []byte) (int, error) {
-	if s.status == 0 {
+func (s *responseTracker) Write(p []byte) (int, error) {
+	if !s.committed {
+		s.committed = true
 		s.status = http.StatusOK
 	}
 	return s.ResponseWriter.Write(p)
 }
 
-func (s *statusCaptureWriter) Flush() {
+func (s *responseTracker) Flush() {
 	if fl, ok := s.ResponseWriter.(http.Flusher); ok {
 		fl.Flush()
 	}
 }
 
-func (s *statusCaptureWriter) Unwrap() http.ResponseWriter {
+func (s *responseTracker) Unwrap() http.ResponseWriter {
 	return s.ResponseWriter
 }
 
-func (s *statusCaptureWriter) statusCode() int {
+func (s *responseTracker) isCommitted() bool {
+	return s.committed
+}
+
+func (s *responseTracker) statusCode() int {
 	return s.status
 }
 
+func serveProxyCatchAbort(proxy *httputil.ReverseProxy, w http.ResponseWriter, r *http.Request) (aborted bool) {
+	defer func() {
+		if p := recover(); p != nil {
+			if p == http.ErrAbortHandler {
+				aborted = true
+				return
+			}
+			panic(p)
+		}
+	}()
+	proxy.ServeHTTP(w, r)
+	return false
+}
+
+func callForwardCatchAbort(remote ports.Forwarder, w http.ResponseWriter, r *http.Request, deviceID string) (err error, aborted bool) {
+	defer func() {
+		if p := recover(); p != nil {
+			if p == http.ErrAbortHandler {
+				aborted = true
+				return
+			}
+			panic(p)
+		}
+	}()
+	return remote.Forward(w, r, deviceID), false
+}
+
+// stripUntrustedHeaders removes client-supplied hop-by-hop headers (including
+// Connection and every header nominated by Connection, except a valid
+// Upgrade: websocket handshake), all X-Hugo-* headers, Authorization,
+// Proxy-Authorization, and Cookie. It iterates the map directly with
+// case-insensitive matching and delete(h, k) so non-canonical map keys cannot
+// bypass stripping.
 func stripUntrustedHeaders(h http.Header) {
 	if h == nil {
 		return
 	}
+
+	nominated := make(map[string]struct{})
+	hasUpgradeToken := false
+	hasWebSocketUpgrade := false
+
+	for k, vals := range h {
+		if strings.EqualFold(k, "Connection") {
+			for _, v := range vals {
+				for _, tok := range strings.Split(v, ",") {
+					t := strings.ToLower(strings.TrimSpace(tok))
+					if t == "" {
+						continue
+					}
+					if t == "upgrade" {
+						hasUpgradeToken = true
+					}
+					nominated[t] = struct{}{}
+				}
+			}
+		} else if strings.EqualFold(k, "Upgrade") {
+			for _, v := range vals {
+				for _, tok := range strings.Split(v, ",") {
+					if strings.EqualFold(strings.TrimSpace(tok), "websocket") {
+						hasWebSocketUpgrade = true
+					}
+				}
+			}
+		}
+	}
+
+	keepWebSocketUpgrade := hasUpgradeToken && hasWebSocketUpgrade
+
 	for k := range h {
 		lower := strings.ToLower(k)
 		if strings.HasPrefix(lower, untrustedHugoHeaderPrefix) ||
 			lower == "authorization" ||
 			lower == "proxy-authorization" ||
-			lower == "cookie" {
-			h.Del(k)
+			lower == "cookie" ||
+			lower == "connection" ||
+			lower == "keep-alive" ||
+			lower == "proxy-authenticate" ||
+			lower == "proxy-connection" ||
+			lower == "te" ||
+			lower == "trailers" ||
+			lower == "transfer-encoding" ||
+			lower == "upgrade" {
+			delete(h, k)
+			continue
 		}
+		if _, strip := nominated[lower]; strip {
+			delete(h, k)
+		}
+	}
+
+	if keepWebSocketUpgrade {
+		h.Set("Connection", "Upgrade")
+		h.Set("Upgrade", "websocket")
 	}
 }
 
@@ -950,6 +1074,20 @@ func stampIdentityHeaders(h http.Header, ident Identity) {
 	if ident.AccountID != "" {
 		h.Set(HeaderAccount, ident.AccountID)
 	}
+}
+
+func injectTraceHeaders(ctx context.Context, prop propagation.TextMapPropagator, h http.Header) {
+	if prop == nil || h == nil {
+		return
+	}
+	if trace.SpanContextFromContext(ctx).IsValid() {
+		for k := range h {
+			if strings.EqualFold(k, "traceparent") || strings.EqualFold(k, "tracestate") {
+				delete(h, k)
+			}
+		}
+	}
+	prop.Inject(ctx, propagation.HeaderCarrier(h))
 }
 
 func sanitizeScopes(raw []string) []string {
@@ -1021,7 +1159,7 @@ func inferOpClass(explicit string, r *http.Request) string {
 	return OpClassLive
 }
 
-func classifyProxyError(ctx context.Context, sess *hub.Session, err error) error {
+func classifyProxyError(ctx context.Context, sess *hub.Session, streamHandedOff bool, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -1031,11 +1169,21 @@ func classifyProxyError(ctx context.Context, sess *hub.Session, err error) error
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if (sess != nil && sess.IsClosed()) ||
-		errors.Is(err, hub.ErrSessionClosed) ||
-		errors.Is(err, io.EOF) ||
-		errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, net.ErrClosed) {
+	// Once the yamux stream has been handed to http.Transport, request headers
+	// and body bytes may already have been transmitted (draining r.Body). Do not
+	// classify post-send stream closures or EOFs as ports.ErrBotOffline, so
+	// callers never retry via RemoteForwarder or enqueue an exhausted body.
+	if streamHandedOff {
+		if (sess != nil && sess.IsClosed()) ||
+			errors.Is(err, hub.ErrSessionClosed) ||
+			errors.Is(err, io.EOF) ||
+			errors.Is(err, io.ErrUnexpectedEOF) ||
+			errors.Is(err, net.ErrClosed) {
+			return fmt.Errorf("%w: %v", ErrUpstreamClosed, err)
+		}
+		return err
+	}
+	if (sess != nil && sess.IsClosed()) || errors.Is(err, hub.ErrSessionClosed) {
 		return ports.ErrBotOffline
 	}
 	return err
@@ -1045,6 +1193,10 @@ func outcomeForError(err error) string {
 	switch {
 	case errors.Is(err, ports.ErrBotOffline):
 		return "bot_offline"
+	case errors.Is(err, ErrUpstreamClosed):
+		return "upstream_closed"
+	case errors.Is(err, http.ErrAbortHandler):
+		return "stream_aborted"
 	case errors.Is(err, hub.ErrBodyTooLarge):
 		return "body_too_large"
 	case errors.Is(err, hub.ErrStreamLimitExceeded):

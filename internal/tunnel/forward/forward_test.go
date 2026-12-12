@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -321,6 +322,12 @@ func (r *fakeTenantRepo[T]) Delete(ctx context.Context, id string) error {
 	}
 	delete(r.rows, id)
 	return nil
+}
+
+type forwardFunc func(w http.ResponseWriter, r *http.Request, deviceID string) error
+
+func (fn forwardFunc) Forward(w http.ResponseWriter, r *http.Request, deviceID string) error {
+	return fn(w, r, deviceID)
 }
 
 // --- AC-1: Streaming response first chunk arrives < 100ms ---
@@ -887,6 +894,14 @@ func TestAC2_ClientSpoofedHeadersStrippedAndReplaced(t *testing.T) {
 		req.Header.Set("X-Hugo-Scopes", "*:*")
 		req.Header.Set("X-Hugo-Role", "owner")
 		req.Header.Set("Authorization", "Bearer leaked-secret")
+		// Finding 3 regression: client attempts to use Connection (canonical and
+		// non-canonical keys) and non-canonical x-hugo-* keys to strip hopped
+		// cloud identity/trace headers or smuggle spoofed headers.
+		req.Header.Set("Connection", "X-Hugo-Actor, X-Hugo-Scopes, X-Hugo-Account, Traceparent, Tracestate, X-Custom-Drop")
+		req.Header.Set("X-Custom-Drop", "must-be-stripped")
+		req.Header["connection"] = []string{"X-Hugo-Actor"}
+		req.Header["x-hugo-actor"] = []string{"non-canonical-attacker"}
+		req.Header["x-hugo-evil"] = []string{"non-canonical-smuggle"}
 
 		rec := httptest.NewRecorder()
 		if err := fwdB.Forward(rec, req, "dev_ac2"); err != nil {
@@ -909,11 +924,51 @@ func TestAC2_ClientSpoofedHeadersStrippedAndReplaced(t *testing.T) {
 		if got.Get(forward.HeaderAccount) != "acc_acme" {
 			t.Fatalf("hopped X-Hugo-Account = %q, want acc_acme", got.Get(forward.HeaderAccount))
 		}
-		if got.Get("X-Hugo-Role") != "" || got.Get("Authorization") != "" {
-			t.Fatalf("spoofed header leaked across hop: role=%q auth=%q", got.Get("X-Hugo-Role"), got.Get("Authorization"))
+		for _, forbidden := range []string{"X-Hugo-Role", "X-Hugo-Evil", "X-Custom-Drop", "Authorization"} {
+			if v := got.Get(forbidden); v != "" {
+				t.Fatalf("spoofed/hop-by-hop header %s leaked across hop: %q", forbidden, v)
+			}
+		}
+		if connHdr := strings.ToLower(got.Get("Connection")); connHdr != "" && connHdr != "close" {
+			t.Fatalf("unexpected Connection header reached bot: %q (want empty or transport close)", connHdr)
 		}
 		if !strings.Contains(got.Get("Traceparent"), parentSpan.SpanContext().TraceID().String()) {
 			t.Fatalf("hopped traceparent = %q, want traceID %s", got.Get("Traceparent"), parentSpan.SpanContext().TraceID().String())
+		}
+
+		// Also verify valid WebSocket upgrade preserves Upgrade: websocket while
+		// still removing attacker-nominated X-Hugo-Actor from Connection.
+		var inspectedHopHeaders http.Header
+		spyHop := forwardFunc(func(w http.ResponseWriter, r *http.Request, _ string) error {
+			inspectedHopHeaders = r.Header.Clone()
+			w.WriteHeader(http.StatusOK)
+			return nil
+		})
+		fwdWS, err := forward.New(forward.Config{
+			RemoteForwarder: spyHop,
+			Enforcer:        enf,
+			TracerProvider:  tel.TracerProvider,
+		})
+		if err != nil {
+			t.Fatalf("forward.New(ws): %v", err)
+		}
+		wsReq := httptest.NewRequest(http.MethodGet, "/api/v1/stream", nil).WithContext(parentCtx)
+		wsReq.Header.Set("Connection", "X-Hugo-Actor, Upgrade, X-Drop-Me")
+		wsReq.Header.Set("Upgrade", "websocket")
+		wsReq.Header.Set("X-Drop-Me", "gone")
+		wsRec := httptest.NewRecorder()
+		if err := fwdWS.Forward(wsRec, wsReq, "dev_ac2"); err != nil {
+			t.Fatalf("ws Forward: %v", err)
+		}
+		if inspectedHopHeaders.Get("Connection") != "Upgrade" || inspectedHopHeaders.Get("Upgrade") != "websocket" {
+			t.Fatalf("websocket upgrade headers = (Connection=%q, Upgrade=%q), want (Upgrade, websocket)",
+				inspectedHopHeaders.Get("Connection"), inspectedHopHeaders.Get("Upgrade"))
+		}
+		if inspectedHopHeaders.Get(forward.HeaderActor) != "user:01JMEMBERAC2" {
+			t.Fatalf("ws X-Hugo-Actor = %q, want user:01JMEMBERAC2", inspectedHopHeaders.Get(forward.HeaderActor))
+		}
+		if inspectedHopHeaders.Get("X-Drop-Me") != "" {
+			t.Fatalf("nominated header X-Drop-Me survived: %q", inspectedHopHeaders.Get("X-Drop-Me"))
 		}
 	})
 }
@@ -1124,6 +1179,137 @@ func TestAC3_ObservabilityForwardLatencyAndSafeLogs(t *testing.T) {
 	if !foundLog {
 		t.Fatalf("expected tun.tun_forward log event, got: %s", rawLogs)
 	}
+
+	// Finding 5 regression: mid-stream abort panics http.ErrAbortHandler AFTER
+	// recording hugo.tunnel.forward.latency, tunnel.forward span, and tun.tun_forward log.
+	t.Run("aborted_local_stream_records_telemetry_and_repanics_err_abort_handler", func(t *testing.T) {
+		abortLookup := newMemDeviceLookup()
+		abortHub, abortHubSrv := startTestHub(t, "replica-ac3-abort", abortLookup)
+
+		abortBot := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				t.Errorf("bot writer does not support Hijack")
+				return
+			}
+			conn, rw, err := hj.Hijack()
+			if err != nil {
+				t.Errorf("Hijack: %v", err)
+				return
+			}
+			// Send response headers claiming 10000 bytes, write only 5 bytes, then
+			// abruptly close the yamux stream so ReverseProxy panics http.ErrAbortHandler.
+			_, _ = rw.WriteString("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 10000\r\n\r\nhello")
+			_ = rw.Flush()
+			_ = conn.Close()
+		})
+		connectBotToHub(t, abortHubSrv.URL, abortLookup, "acc_acme", "dev_ac3_abort", []string{"bot_atlas"}, abortBot)
+		waitForSession(t, abortHub.Sessions(), "acc_acme", "dev_ac3_abort")
+
+		abortReader := sdkmetric.NewManualReader()
+		abortSpans := tracetest.NewInMemoryExporter()
+		var abortLogBuf bytes.Buffer
+		abortTel, err := telemetry.Setup(
+			context.Background(),
+			"hugo-cloud",
+			telemetry.WithEnvironment("local"),
+			telemetry.WithMetricReader(abortReader),
+			telemetry.WithSpanExporter(abortSpans),
+			telemetry.WithLogWriter(&abortLogBuf),
+			telemetry.WithDisableRetry(),
+			telemetry.WithSetGlobal(false),
+		)
+		if err != nil {
+			t.Fatalf("telemetry.Setup(abort): %v", err)
+		}
+		defer func() { _ = abortTel.Shutdown(context.Background()) }()
+
+		abortFwd, err := forward.New(forward.Config{
+			Sessions:         abortHub.Sessions(),
+			LatencyHistogram: abortTel.Instruments.TunnelForwardLatency,
+			TracerProvider:   abortTel.TracerProvider,
+			Logger:           abortTel.Logger,
+		})
+		if err != nil {
+			t.Fatalf("forward.New(abort): %v", err)
+		}
+
+		abortCtx := ports.WithAccount(context.Background(), "acc_acme")
+		// Provide http.ServerContextKey so stdlib httputil.ReverseProxy takes its
+		// production panic(http.ErrAbortHandler) path rather than test suppression.
+		abortCtx = context.WithValue(abortCtx, http.ServerContextKey, &http.Server{})
+		abortCtx = forward.WithForwardMeta(abortCtx, forward.ForwardMeta{
+			BotID:   "bot_atlas",
+			RunID:   "run_abort_1",
+			OpClass: forward.OpClassStream,
+		})
+		abortReq := httptest.NewRequest(http.MethodGet, "/api/v1/bots/bot_atlas/events", nil).WithContext(abortCtx)
+		abortRec := httptest.NewRecorder()
+
+		var recovered any
+		func() {
+			defer func() {
+				recovered = recover()
+			}()
+			_ = abortFwd.Forward(abortRec, abortReq, "dev_ac3_abort")
+		}()
+
+		if recovered != http.ErrAbortHandler {
+			t.Fatalf("expected re-panicked http.ErrAbortHandler, got %#v", recovered)
+		}
+
+		var abortRM metricdata.ResourceMetrics
+		if err := abortReader.Collect(context.Background(), &abortRM); err != nil {
+			t.Fatalf("abortReader.Collect: %v", err)
+		}
+		recorded := false
+		for _, sm := range abortRM.ScopeMetrics {
+			for _, m := range sm.Metrics {
+				if m.Name == telemetry.MetricTunnelForwardLatency {
+					if hist, ok := m.Data.(metricdata.Histogram[float64]); ok && len(hist.DataPoints) > 0 && hist.DataPoints[0].Count > 0 {
+						recorded = true
+					}
+				}
+			}
+		}
+		if !recorded {
+			t.Fatalf("expected %s to be recorded on aborted stream", telemetry.MetricTunnelForwardLatency)
+		}
+
+		foundAbortLog := false
+		for _, line := range strings.Split(strings.TrimSpace(abortLogBuf.String()), "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			var entry map[string]any
+			if err := json.Unmarshal([]byte(line), &entry); err != nil {
+				continue
+			}
+			if entry["msg"] == "tun.tun_forward" && entry["outcome"] == "stream_aborted" {
+				foundAbortLog = true
+				if entry["run_id"] != "run_abort_1" || entry["status"] != float64(http.StatusOK) {
+					t.Fatalf("unexpected aborted stream log fields: %v", entry)
+				}
+			}
+		}
+		if !foundAbortLog {
+			t.Fatalf("expected tun.tun_forward log with outcome=stream_aborted, got: %s", abortLogBuf.String())
+		}
+
+		foundAbortSpan := false
+		for _, sp := range abortSpans.GetSpans() {
+			if sp.Name == "tunnel.forward" {
+				for _, kv := range sp.Attributes {
+					if string(kv.Key) == "outcome" && kv.Value.Emit() == "stream_aborted" {
+						foundAbortSpan = true
+					}
+				}
+			}
+		}
+		if !foundAbortSpan {
+			t.Fatalf("expected tunnel.forward span with outcome=stream_aborted")
+		}
+	})
 }
 
 // --- AC-4: Target resolution, offline 503 / queue hook, limits, conformance & WireApp ---
@@ -1218,10 +1404,10 @@ func TestAC4_TargetResolutionOfflineMappingQueueHookAndWireApp(t *testing.T) {
 			t.Fatalf("bot_host target = %+v, err = %v", got, err)
 		}
 
-		// Local placement bot with no lease -> falls back to online host device.
-		got, err = resolver.Resolve(ctxAcme, "bot_local")
-		if err != nil || got.DeviceID != "dev_host_1" || got.Source != forward.TargetSourceHostDevice {
-			t.Fatalf("bot_local target = %+v, err = %v", got, err)
+		// Multi-device account (dev_host_1 + dev_host_2): an unleased host/local bot
+		// MUST NOT be misrouted to an arbitrary online device.
+		if gotUnleased, err := resolver.Resolve(ctxAcme, "bot_local"); !errors.Is(err, ports.ErrBotOffline) || gotUnleased.DeviceID != "" {
+			t.Fatalf("multi-device unleased bot_local = (%+v, %v), want (empty DeviceID, ErrBotOffline)", gotUnleased, err)
 		}
 
 		// Companion bot -> resolves bound computer device.
@@ -1241,14 +1427,20 @@ func TestAC4_TargetResolutionOfflineMappingQueueHookAndWireApp(t *testing.T) {
 			t.Fatalf("bot_ha failover target = %+v, err = %v", got, err)
 		}
 
-		// Once failover lease expires, host_with_failover falls back to online host device.
+		// Finding 2 regression: once leases expire in a multi-device account,
+		// TargetResolver MUST return ErrBotOffline while preserving the bot's
+		// last-held DeviceID (never misrouting to unrelated dev_host_1!).
 		clk.Advance(time.Minute)
+		got, err = resolver.Resolve(ctxAcme, "bot_host")
+		if !errors.Is(err, ports.ErrBotOffline) || got.DeviceID != "dev_host_2" || got.LeaseActive || got.Source != forward.TargetSourceExpiredLease {
+			t.Fatalf("bot_host expired lease = (%+v, %v), want (DeviceID=dev_host_2, TargetSourceExpiredLease, ErrBotOffline)", got, err)
+		}
 		got, err = resolver.Resolve(ctxAcme, "bot_ha")
-		if err != nil || got.DeviceID != "dev_host_1" || got.LeaseActive || got.Source != forward.TargetSourceHostDevice {
-			t.Fatalf("bot_ha expired-lease fallback = %+v, err = %v", got, err)
+		if !errors.Is(err, ports.ErrBotOffline) || got.DeviceID != compDevID || got.LeaseActive || got.Source != forward.TargetSourceExpiredLease {
+			t.Fatalf("bot_ha expired failover lease = (%+v, %v), want (DeviceID=%s, TargetSourceExpiredLease, ErrBotOffline)", got, err, compDevID)
 		}
 
-		// Revoked lease holder is never targeted.
+		// Revoked lease holder is never targeted and never misroutes in a multi-device account.
 		leaseRepo.seed(storedevices.BotLease{
 			BotID:     "bot_host",
 			AccountID: "acc_acme",
@@ -1257,8 +1449,63 @@ func TestAC4_TargetResolutionOfflineMappingQueueHookAndWireApp(t *testing.T) {
 			ExpiresAt: clk.Now().Add(time.Minute),
 		})
 		got, err = resolver.Resolve(ctxAcme, "bot_host")
-		if err != nil || got.DeviceID == "dev_revoked" || got.DeviceID != "dev_host_1" {
-			t.Fatalf("revoked device must not be selected; got %+v, err=%v", got, err)
+		if !errors.Is(err, ports.ErrBotOffline) || got.DeviceID != "" {
+			t.Fatalf("revoked lease holder must fail closed without misrouting; got (%+v, %v)", got, err)
+		}
+
+		// Single-host-device account (acc_solo): sole non-revoked host device
+		// fallback succeeds when the bot has no conflicting device binding.
+		soloRevokedAt := now.Add(-2 * time.Hour)
+		devRepo.seed(storedevices.Device{ID: "dev_solo_1", AccountID: "acc_solo", Kind: storedevices.DeviceKindDesktop})
+		devRepo.seed(storedevices.Device{ID: "dev_solo_old", AccountID: "acc_solo", Kind: storedevices.DeviceKindDesktop, RevokedAt: &soloRevokedAt})
+		devRepo.seed(storedevices.Device{ID: "dev_solo_comp", AccountID: "acc_solo", Kind: storedevices.DeviceKindCompanion})
+		soloCompID := "comp_solo"
+		botRepo.seed(bots.Bot{ID: "bot_solo", AccountID: "acc_solo", Placement: forward.PlacementLocal})
+		botRepo.seed(bots.Bot{ID: "bot_solo_conflict", AccountID: "acc_solo", Placement: forward.PlacementHost, ComputerID: &soloCompID})
+
+		ctxSolo := ports.WithAccount(context.Background(), "acc_solo")
+		// When sole host device is offline, preserve DeviceID alongside ErrBotOffline.
+		got, err = resolver.Resolve(ctxSolo, "bot_solo")
+		if !errors.Is(err, ports.ErrBotOffline) || got.DeviceID != "dev_solo_1" || got.Source != forward.TargetSourceHostDevice {
+			t.Fatalf("offline sole-device bot_solo = (%+v, %v), want (DeviceID=dev_solo_1, ErrBotOffline)", got, err)
+		}
+		// When sole host device is online, resolve cleanly.
+		onlineSet["acc_solo:dev_solo_1"] = true
+		got, err = resolver.Resolve(ctxSolo, "bot_solo")
+		if err != nil || got.DeviceID != "dev_solo_1" || got.Source != forward.TargetSourceHostDevice {
+			t.Fatalf("online sole-device bot_solo = (%+v, %v), want DeviceID=dev_solo_1", got, err)
+		}
+		// Conflicting computer binding on host-only bot prevents sole-device fallback.
+		if gotConf, err := resolver.Resolve(ctxSolo, "bot_solo_conflict"); !errors.Is(err, ports.ErrBotOffline) || gotConf.DeviceID != "" {
+			t.Fatalf("conflicting binding bot_solo_conflict = (%+v, %v), want (empty, ErrBotOffline)", gotConf, err)
+		}
+
+		// Verify ForwardForBot passes the preserved DeviceID from expired lease
+		// into OfflineContext.DeviceID for per-device QueueHook command queuing.
+		leaseRepo.seed(storedevices.BotLease{
+			BotID:     "bot_host",
+			AccountID: "acc_acme",
+			DeviceID:  "dev_host_2",
+			Fence:     10,
+			ExpiresAt: clk.Now().Add(-time.Second), // expired
+		})
+		fwdForQueue, err := forward.New(forward.Config{TargetResolver: resolver})
+		if err != nil {
+			t.Fatalf("forward.New(queue): %v", err)
+		}
+		var queuedInfo forward.OfflineContext
+		recQ := httptest.NewRecorder()
+		fwdForQueue.ForwardForBot(recQ, httptest.NewRequest(http.MethodPost, "/api/v1/bots/bot_host/messages", strings.NewReader(`{"text":"hi"}`)).WithContext(ctxAcme), "bot_host", forward.RouteOptions{
+			OpClass:   forward.OpClassMessage,
+			Queueable: true,
+			QueueHook: func(w http.ResponseWriter, _ *http.Request, info forward.OfflineContext) error {
+				queuedInfo = info
+				w.WriteHeader(http.StatusAccepted)
+				return nil
+			},
+		})
+		if recQ.Code != http.StatusAccepted || queuedInfo.DeviceID != "dev_host_2" || queuedInfo.BotID != "bot_host" {
+			t.Fatalf("ForwardForBot queue hook = (status=%d, info=%+v), want (202, DeviceID=dev_host_2)", recQ.Code, queuedInfo)
 		}
 	})
 
@@ -1367,6 +1614,126 @@ func TestAC4_TargetResolutionOfflineMappingQueueHookAndWireApp(t *testing.T) {
 		fwd.ForwardHTTP(rec413, bigReq, "dev_size_check")
 		if rec413.Code != http.StatusRequestEntityTooLarge {
 			t.Fatalf("oversized request status = %d, want 413 (body=%s)", rec413.Code, rec413.Body.String())
+		}
+	})
+
+	// Finding 1 regression: post-send upstream EOF MUST return 502 (ErrUpstreamClosed)
+	// and MUST NOT fall back to RemoteForwarder or invoke QueueHook with a drained body.
+	t.Run("post_send_eof_returns_502_without_remote_fallback_or_queue_hook", func(t *testing.T) {
+		lookup := newMemDeviceLookup()
+		hub, hubServer := startTestHub(t, "replica-eof", lookup)
+
+		var botReadBody atomic.Int64
+		dropHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n, _ := io.Copy(io.Discard, r.Body)
+			botReadBody.Add(n)
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				return
+			}
+			conn, _, err := hj.Hijack()
+			if err == nil {
+				// Abruptly close the yamux stream before writing any HTTP response headers.
+				_ = conn.Close()
+			}
+		})
+		connectBotToHub(t, hubServer.URL, lookup, "acc_acme", "dev_eof_drop", []string{"bot_atlas"}, dropHandler)
+		waitForSession(t, hub.Sessions(), "acc_acme", "dev_eof_drop")
+
+		var remoteCalls atomic.Int32
+		var queueCalls atomic.Int32
+		fwd, err := forward.New(forward.Config{
+			Sessions: hub.Sessions(),
+			RemoteForwarder: forwardFunc(func(_ http.ResponseWriter, _ *http.Request, _ string) error {
+				remoteCalls.Add(1)
+				return nil
+			}),
+		})
+		if err != nil {
+			t.Fatalf("forward.New: %v", err)
+		}
+
+		ctxAcme := ports.WithAccount(context.Background(), "acc_acme")
+		payload := `{"message":"important non-idempotent payload"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/bots/bot_atlas/messages", strings.NewReader(payload)).WithContext(ctxAcme)
+		rec := httptest.NewRecorder()
+
+		fwd.ForwardHTTP(rec, req, "dev_eof_drop", forward.RouteOptions{
+			OpClass:   forward.OpClassMessage,
+			Queueable: true,
+			QueueHook: func(w http.ResponseWriter, _ *http.Request, _ forward.OfflineContext) error {
+				queueCalls.Add(1)
+				w.WriteHeader(http.StatusAccepted)
+				return nil
+			},
+		})
+
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("post-send EOF status = %d, want 502 (body=%s)", rec.Code, rec.Body.String())
+		}
+		var prob httpx.Problem
+		if err := json.Unmarshal(rec.Body.Bytes(), &prob); err != nil {
+			t.Fatalf("unmarshal 502 Problem JSON: %v", err)
+		}
+		if prob.Code != httpx.CodeUpstreamUnavailable || prob.Status != http.StatusBadGateway {
+			t.Fatalf("unexpected 502 Problem JSON: %+v", prob)
+		}
+		if remoteCalls.Load() != 0 {
+			t.Fatalf("RemoteForwarder was called %d times after post-send EOF (want 0)", remoteCalls.Load())
+		}
+		if queueCalls.Load() != 0 {
+			t.Fatalf("QueueHook was called %d times after post-send EOF (want 0)", queueCalls.Load())
+		}
+		if botReadBody.Load() != int64(len(payload)) {
+			t.Fatalf("expected bot to have consumed request body (%d bytes), got %d", len(payload), botReadBody.Load())
+		}
+
+		// Direct Forward call must return ErrUpstreamClosed (NOT ErrBotOffline).
+		req2 := httptest.NewRequest(http.MethodPost, "/api/v1/bots/bot_atlas/messages", strings.NewReader(payload)).WithContext(ctxAcme)
+		err = fwd.Forward(httptest.NewRecorder(), req2, "dev_eof_drop")
+		if !errors.Is(err, forward.ErrUpstreamClosed) || errors.Is(err, ports.ErrBotOffline) {
+			t.Fatalf("direct Forward post-send EOF err = %v, want ErrUpstreamClosed (and not ErrBotOffline)", err)
+		}
+	})
+
+	// Finding 4 regression: if response headers/chunks were already committed to
+	// w before Forward returns an error, ForwardHTTP MUST NOT append Problem JSON
+	// or invoke QueueHook.
+	t.Run("committed_stream_error_does_not_append_problem_json", func(t *testing.T) {
+		var queueCalls atomic.Int32
+		partialRemote := forwardFunc(func(w http.ResponseWriter, _ *http.Request, _ string) error {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "data: partial-chunk\n\n")
+			return ports.ErrBotOffline
+		})
+		fwd, err := forward.New(forward.Config{
+			RemoteForwarder: partialRemote,
+		})
+		if err != nil {
+			t.Fatalf("forward.New: %v", err)
+		}
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/bots/bot_atlas/events", nil)
+		fwd.ForwardHTTP(rec, req, "dev_partial", forward.RouteOptions{
+			OpClass:   forward.OpClassStream,
+			Queueable: true,
+			QueueHook: func(w http.ResponseWriter, _ *http.Request, _ forward.OfflineContext) error {
+				queueCalls.Add(1)
+				w.WriteHeader(http.StatusAccepted)
+				return nil
+			},
+		})
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("committed stream status = %d, want 200", rec.Code)
+		}
+		if rec.Body.String() != "data: partial-chunk\n\n" {
+			t.Fatalf("committed stream corrupted: got %q, want %q", rec.Body.String(), "data: partial-chunk\n\n")
+		}
+		if queueCalls.Load() != 0 {
+			t.Fatalf("QueueHook called %d times on committed stream (want 0)", queueCalls.Load())
 		}
 	})
 
