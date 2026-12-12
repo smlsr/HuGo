@@ -42,7 +42,7 @@ Error mapping: `ErrInvalidToken`, `ErrUnknownUser`, `ErrNoActiveAccount`, `ErrBi
 
 - Model: `config/casbin/model.conf` (RBAC with domains, deny overrides, `keyMatch2`). Policy rows `p` only from `config/casbin/policy.csv` (pack baseline `HUGO/spec/casbin/`, embedded via `config/casbin/embed.go`), loaded idempotently into `casbin_rule` by `internal/authz/load` (`LoadDefault`, `LoadSQL`, `LoadGORM`, `LoadCoreStore`, `WireApp` registering `authz.policy_loader` in `cmd/hugo-cloud/wire.go`), validating every role against §2's canonical role list and replacing only `p` rows so `g` assignments remain untouched.
 - Role assignments `g, user:<id>, role:<role>, acct:<id>` are derived from `grants` in the same transaction as the grant (AUTH-GRANT-SYNC); Postgres LISTEN/NOTIFY watcher reloads every replica.
-- Every OpenAPI operation declares `x-authz: {obj, act}` or is public with `security: []` and `x-public-reason`; the `openapi-sync` gate enforces it (AUTH-XAUTHZ-LINT).
+- Every OpenAPI operation declares `x-authz: {obj, act}` or is public with `security: []` and `x-public-reason`; the `openapi-sync` gate enforces it via `scripts/openapi/authz` (`lint.go`, `gen.go`, `make openapi-authz-lint`, `make gen-authz` wired in `make/gen/authz.mk`), validating every `(obj, act)` pair against `config/casbin/policy.csv` and generating `api/gen/authz.gen.go` (`OperationAuthzTable`, `PublicOperationAuthzTable`, `LookupOperationAuthz`, `IsPublicOperation`, `LookupRouteAuthz`, `IsPublicRoute`) (AUTH-XAUTHZ-LINT).
 - The UI hides actions using `GET /api/v1/me/permissions`; the server always enforces.
 - `internal/authz/matrix` generates a test asserting every cell below for every role, allow and deny (AUTH-MATRIX-TEST).
 - Policy and grant changes are audited.
