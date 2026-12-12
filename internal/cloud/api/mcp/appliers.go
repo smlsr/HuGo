@@ -11,6 +11,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/mcp/registry"
 	"github.com/hugo-ai/hugo/internal/store/prodcap"
 	"github.com/hugo-ai/hugo/pkg/ports"
+	portprodcap "github.com/hugo-ai/hugo/pkg/ports/prodcap"
 )
 
 // PutDomainPolicyCommand is the JSON payload for CmdIntegrationDomainPolicyPut.
@@ -53,8 +54,11 @@ func RegisterAppliers(appliers ports.Appliers, deps ApplierDeps) error {
 }
 
 // WrapLocalServer composes a local-mode Handler onto base so hugod can serve
-// the exact same OpenAPI MCP and integration operations locally.
+// the exact same OpenAPI MCP and integration operations locally. Local mode
+// trusts X-Hugo-* identity headers ONLY over verified botapp.TransportTunnel
+// streams and requires Casbin authorization for non-owner loopback callers.
 func WrapLocalServer(base gen.ServerInterface, cfg Config) gen.ServerInterface {
+	cfg.LocalMode = true
 	return WrapServer(base, NewHandler(cfg))
 }
 
@@ -64,11 +68,16 @@ type domainPolicyApplier struct {
 }
 
 func (a *domainPolicyApplier) Apply(ctx context.Context, cmd ports.Command) (ports.CommandResult, error) {
-	acct := strings.TrimSpace(cmd.AccountID)
+	ctxAcct, _ := ports.AccountFromContext(ctx)
+	ctxAcct = strings.TrimSpace(ctxAcct)
+	cmdAcct := strings.TrimSpace(cmd.AccountID)
+
+	if ctxAcct != "" && cmdAcct != "" && ctxAcct != cmdAcct {
+		return ports.CommandResult{Rejected: true, Reason: "account_mismatch"}, nil
+	}
+	acct := ctxAcct
 	if acct == "" {
-		if ctxAcct, ok := ports.AccountFromContext(ctx); ok {
-			acct = strings.TrimSpace(ctxAcct)
-		}
+		acct = cmdAcct
 	}
 	if acct == "" {
 		return ports.CommandResult{Rejected: true, Reason: "missing_account"}, nil
@@ -80,10 +89,21 @@ func (a *domainPolicyApplier) Apply(ctx context.Context, cmd ports.Command) (por
 		return ports.CommandResult{Rejected: true, Reason: "invalid_payload"}, nil
 	}
 	pol := payload.Policy
+	if payloadAcct := strings.TrimSpace(pol.AccountID); payloadAcct != "" && payloadAcct != acct {
+		return ports.CommandResult{Rejected: true, Reason: "policy_account_mismatch"}, nil
+	}
 	pol.AccountID = acct
 	pol.Domain = normalizeDomain(pol.Domain)
-	if pol.Domain == "" {
+	if !isValidDomain(pol.Domain) {
 		return ports.CommandResult{Rejected: true, Reason: "invalid_domain"}, nil
+	}
+	if !portprodcap.RoutingMode(strings.TrimSpace(pol.RoutingMode)).Valid() {
+		return ports.CommandResult{Rejected: true, Reason: "invalid_routing_mode"}, nil
+	}
+	approved := stringSliceFromJSON(pol.ApprovedConnectors)
+	denied := stringSliceFromJSON(pol.DeniedConnectors)
+	if err := validateConnectorPolicyLists(pol.RoutingMode, approved, denied); err != nil {
+		return ports.CommandResult{Rejected: true, Reason: "contradictory_connector_policy"}, nil
 	}
 
 	if a.repo != nil {
@@ -102,7 +122,7 @@ func (a *domainPolicyApplier) Apply(ctx context.Context, cmd ports.Command) (por
 		a.router.SetDomainPolicy(acct, registry.DomainPolicy{
 			Domain:           pol.Domain,
 			Mode:             registry.DomainPolicyMode(pol.RoutingMode),
-			DeniedConnectors: stringSliceFromJSON(pol.DeniedConnectors),
+			DeniedConnectors: denied,
 		})
 	}
 

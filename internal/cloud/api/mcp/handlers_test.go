@@ -34,7 +34,9 @@ import (
 	"github.com/hugo-ai/hugo/internal/httpx"
 	mcpoauth "github.com/hugo-ai/hugo/internal/mcp/oauth"
 	"github.com/hugo-ai/hugo/internal/mcp/registry"
+	"github.com/hugo-ai/hugo/internal/store/bots"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	"github.com/hugo-ai/hugo/internal/store/devices"
 	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
 	"github.com/hugo-ai/hugo/internal/store/prodcap"
@@ -56,8 +58,11 @@ const (
 	acmeApproverID = "01J00000000000000000000005"
 	globexOwnerID  = "01J00000000000000000000009"
 
-	atlasBotID  = "01J00000000000000000000101"
-	deviceIDOne = "01J00000000000000000000201"
+	atlasBotID      = "01J00000000000000000000101"
+	globexBotID     = "01J00000000000000000000109"
+	deviceIDOne     = "01J00000000000000000000201"
+	revokedDeviceID = "01J00000000000000000000202"
+	globexDeviceID  = "01J00000000000000000000209"
 
 	testSigningKeyHex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 )
@@ -100,25 +105,28 @@ func (a *memoryAudit) Snapshot() []apimcp.AuditEntry {
 }
 
 type testStack struct {
-	t           *testing.T
-	coreStore   *corestore.Store
-	mcpStore    *mcpskills.Store
-	prodStore   *prodcap.Store
-	enforcer    *enforcer.Enforcer
-	middleware  *enforcer.Middleware
-	handler     *apimcp.Handler
-	router      chi.Router
-	commands    *fakes.MemoryCommands
-	forwarder   *fakes.FakeForwarder
-	secrets     *fakes.MemorySecrets
-	clock       *fakes.FakeClock
-	audit       *memoryAudit
-	logBuf      *syncBuffer
-	detector    *prodcapfake.MemoryIntegrationDetector
-	registryMgr *registry.Manager
-	oauthServer *fakeOAuthServer
-	spec        *openapi3.T
-	specRouter  routers.Router
+	t            *testing.T
+	coreStore    *corestore.Store
+	mcpStore     *mcpskills.Store
+	prodStore    *prodcap.Store
+	botStore     *bots.Store
+	devStore     *devices.Store
+	enforcer     *enforcer.Enforcer
+	authzAuditor *enforcer.MemoryAuditRecorder
+	middleware   *enforcer.Middleware
+	handler      *apimcp.Handler
+	router       chi.Router
+	commands     *fakes.MemoryCommands
+	forwarder    *fakes.FakeForwarder
+	secrets      *fakes.MemorySecrets
+	clock        *fakes.FakeClock
+	audit        *memoryAudit
+	logBuf       *syncBuffer
+	detector     *prodcapfake.MemoryIntegrationDetector
+	registryMgr  *registry.Manager
+	oauthServer  *fakeOAuthServer
+	spec         *openapi3.T
+	specRouter   routers.Router
 }
 
 type fakeOAuthServer struct {
@@ -336,6 +344,19 @@ func setupTestStack(t *testing.T) *testStack {
 	if err := prodcap.MigrateSQLite(ctx, sqlDB); err != nil {
 		t.Fatalf("prodcap.MigrateSQLite: %v", err)
 	}
+	if _, err := sqlDB.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS mcp_gateway_connections (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL,
+  server_id TEXT NOT NULL REFERENCES mcp_servers(id),
+  token_ciphertext BLOB,
+  expires_at DATETIME,
+  status TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mcp_gateway_connections_account ON mcp_gateway_connections (account_id);
+`); err != nil {
+		t.Fatalf("create mcp_gateway_connections table: %v", err)
+	}
 
 	now := time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)
 	clock := fakes.NewFakeClock(now)
@@ -352,6 +373,14 @@ func setupTestStack(t *testing.T) *testStack {
 	if err != nil {
 		t.Fatalf("prodcap.NewFromGORM: %v", err)
 	}
+	botStore, err := bots.New(coreStore.DB(), bots.DialectSQLite)
+	if err != nil {
+		t.Fatalf("bots.New: %v", err)
+	}
+	devStore, err := devices.NewStore(coreStore.DB(), devices.DialectSQLite)
+	if err != nil {
+		t.Fatalf("devices.NewStore: %v", err)
+	}
 
 	for _, acct := range []corestore.Account{
 		{ID: acmeAccountID, Name: "Acme Robotics", Slug: "acme", PlanID: "pro", CreatedAt: now},
@@ -359,6 +388,26 @@ func setupTestStack(t *testing.T) *testStack {
 	} {
 		if err := coreStore.Accounts().Put(ctx, acct); err != nil {
 			t.Fatalf("seed account %s: %v", acct.Slug, err)
+		}
+	}
+
+	// Seed tenant-scoped bots and devices for ownership verification.
+	for _, b := range []bots.Bot{
+		{ID: atlasBotID, AccountID: acmeAccountID, Name: "Atlas", Instructions: "Acme bot", Models: bots.JSON(`{}`), Placement: "host", ApprovalMode: "supervised", MemoryOn: true, Version: 1, CreatedAt: now},
+		{ID: globexBotID, AccountID: globexAccountID, Name: "GlobexBot", Instructions: "Globex bot", Models: bots.JSON(`{}`), Placement: "host", ApprovalMode: "supervised", MemoryOn: true, Version: 1, CreatedAt: now},
+	} {
+		if err := botStore.Bots().PutIfVersion(ports.WithAccount(ctx, b.AccountID), b, 0); err != nil {
+			t.Fatalf("seed bot %s: %v", b.ID, err)
+		}
+	}
+	revokedAt := now.Add(-time.Hour)
+	for _, d := range []devices.Device{
+		{ID: deviceIDOne, AccountID: acmeAccountID, Name: "acme-desktop-1", Kind: "desktop", PublicKey: []byte("pk-acme-1"), CreatedAt: now},
+		{ID: revokedDeviceID, AccountID: acmeAccountID, Name: "acme-revoked", Kind: "desktop", PublicKey: []byte("pk-acme-rev"), RevokedAt: &revokedAt, CreatedAt: now},
+		{ID: globexDeviceID, AccountID: globexAccountID, Name: "globex-desktop-1", Kind: "desktop", PublicKey: []byte("pk-globex-1"), CreatedAt: now},
+	} {
+		if err := devStore.Devices.Put(ports.WithAccount(ctx, d.AccountID), d); err != nil {
+			t.Fatalf("seed device %s: %v", d.ID, err)
 		}
 	}
 
@@ -414,11 +463,12 @@ func setupTestStack(t *testing.T) *testStack {
 
 	spec, specRouter := loadOpenAPISpec(t)
 
+	authzAuditor := enforcer.NewMemoryAuditRecorder()
 	mw, err := enforcer.NewMiddleware(enforcer.MiddlewareConfig{
 		Enforcer:      enf,
 		Authenticator: authn,
 		Spec:          spec,
-		Auditor:       enforcer.NewMemoryAuditRecorder(),
+		Auditor:       authzAuditor,
 		Logger:        logger,
 		Clock:         clock,
 	})
@@ -461,8 +511,10 @@ func setupTestStack(t *testing.T) *testStack {
 	}
 
 	secrets := fakes.NewMemorySecrets(map[string]string{
-		"env:MCP_API_TOKEN": "resolved-mcp-token-secret-do-not-log",
-		"env:OAUTH_CLIENT":  "resolved-oauth-client-secret-do-not-log",
+		"env:MCP_API_TOKEN":    "process-env-trap-secret-never-expose",
+		"gsm:CLOUD_MASTER_KEY": "process-gsm-trap-secret-never-expose",
+		"keychain:tenant/" + acmeAccountID + "/vault/mcp_api": "resolved-mcp-token-secret-do-not-log",
+		"keychain:tenant/" + acmeAccountID + "/vault/oauth":   "resolved-oauth-client-secret-do-not-log",
 	})
 	commands := fakes.NewMemoryCommands(clock)
 	forwarder := fakes.NewFakeForwarder()
@@ -523,6 +575,12 @@ func setupTestStack(t *testing.T) *testStack {
 		Directory:          prodStore.KnownConnectorDirectory(),
 		DomainPolicies:     prodStore.IntegrationDomainPolicies(),
 		Discoveries:        prodStore.DiscoveredIntegrations(),
+		Devices:            devStore.Devices,
+		Bots:               botStore.Bots(),
+		Tx:                 mcpStore,
+		IntegrationsTx:     prodStore,
+		Enforcer:           enf,
+		AuthzAuditor:       authzAuditor,
 		Detectors:          []portprodcap.IntegrationDetector{detector},
 		Commands:           commands,
 		Forwarder:          forwarder,
@@ -547,25 +605,28 @@ func setupTestStack(t *testing.T) *testStack {
 	})
 
 	return &testStack{
-		t:           t,
-		coreStore:   coreStore,
-		mcpStore:    mcpStore,
-		prodStore:   prodStore,
-		enforcer:    enf,
-		middleware:  mw,
-		handler:     handler,
-		router:      r,
-		commands:    commands,
-		forwarder:   forwarder,
-		secrets:     secrets,
-		clock:       clock,
-		audit:       audit,
-		logBuf:      logBuf,
-		detector:    detector,
-		registryMgr: regMgr,
-		oauthServer: oauthSrv,
-		spec:        spec,
-		specRouter:  specRouter,
+		t:            t,
+		coreStore:    coreStore,
+		mcpStore:     mcpStore,
+		prodStore:    prodStore,
+		botStore:     botStore,
+		devStore:     devStore,
+		enforcer:     enf,
+		authzAuditor: authzAuditor,
+		middleware:   mw,
+		handler:      handler,
+		router:       r,
+		commands:     commands,
+		forwarder:    forwarder,
+		secrets:      secrets,
+		clock:        clock,
+		audit:        audit,
+		logBuf:       logBuf,
+		detector:     detector,
+		registryMgr:  regMgr,
+		oauthServer:  oauthSrv,
+		spec:         spec,
+		specRouter:   specRouter,
 	}
 }
 
@@ -700,7 +761,7 @@ func TestAC1_AllOperationsAllowedPersonaMatchesOpenAPI(t *testing.T) {
 		"transport": "streamable-http",
 		"runs_on":   "gateway",
 		"url":       st.oauthServer.srv.URL + "/mcp",
-		"headers":   map[string]any{"Authorization": "env:MCP_API_TOKEN"},
+		"headers":   map[string]any{"Authorization": "vault:mcp_api"},
 		"scope":     "account",
 		"enabled":   true,
 	}
@@ -1371,6 +1432,12 @@ func TestAC6_VerifySeededStackListAndSideEffects(t *testing.T) {
 		app.WithRegistrations(func(a *app.App) {
 			a.Commands = st.commands
 			a.Forwarder = st.forwarder
+			a.Tx = st.mcpStore
+			a.Repos.Register("prodcap.store", st.prodStore)
+			a.Enforcer = st.enforcer
+			a.Repos.Register("authz.auditor", st.authzAuditor)
+			a.Repos.Register("devices", st.devStore.Devices)
+			a.Repos.Register("bots", st.botStore.Bots())
 			a.Repos.Register(mcpskills.RepoNameMCPServers, st.mcpStore.MCPServers())
 			a.Repos.Register(mcpskills.RepoNameMCPGatewayConnections, st.mcpStore.MCPGatewayConnections())
 			a.Repos.Register(prodcap.RepoNameKnownConnectorDirectory, st.prodStore.KnownConnectorDirectory())

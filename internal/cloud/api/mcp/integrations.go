@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hugo-ai/hugo/api/gen"
@@ -29,7 +31,7 @@ const (
 
 // ListTop20Integrations handles GET /api/v1/integrations/top20.
 func (h *Handler) ListTop20Integrations(w http.ResponseWriter, r *http.Request, params gen.ListTop20IntegrationsParams) {
-	acct, ok := h.requireAccount(w, r, "listTop20Integrations")
+	acct, _, r, ok := h.authorize(w, r, "integration_policy", "read", "listTop20Integrations")
 	if !ok {
 		return
 	}
@@ -60,7 +62,7 @@ func (h *Handler) ListTop20Integrations(w http.ResponseWriter, r *http.Request, 
 
 // ListKnownDirectory handles GET /api/v1/integrations/directory.
 func (h *Handler) ListKnownDirectory(w http.ResponseWriter, r *http.Request, params gen.ListKnownDirectoryParams) {
-	acct, ok := h.requireAccount(w, r, "listKnownDirectory")
+	acct, _, r, ok := h.authorize(w, r, "integration_policy", "read", "listKnownDirectory")
 	if !ok {
 		return
 	}
@@ -77,6 +79,10 @@ func (h *Handler) ListKnownDirectory(w http.ResponseWriter, r *http.Request, par
 	}
 
 	domainFilter := normalizeDomain(derefString(params.Domain))
+	if domainFilter != "" && !isValidDomain(domainFilter) {
+		httpx.FromError(w, r, &httpx.FieldError{Field: "/domain", Message: "domain must be a valid DNS hostname"})
+		return
+	}
 	kindFilter := strings.ToLower(strings.TrimSpace(derefString(params.ConnectorKind)))
 	tierFilter := strings.ToLower(strings.TrimSpace(derefString(params.TrustTier)))
 	vendorFilter := strings.ToLower(strings.TrimSpace(derefString(params.VendorName)))
@@ -150,13 +156,14 @@ func (h *Handler) ListKnownDirectory(w http.ResponseWriter, r *http.Request, par
 
 // DiscoverDomainIntegrations handles POST /api/v1/integrations/discover.
 // Discovery surfaces candidates and persists tenant-scoped `discovered` rows,
-// but NEVER auto-installs an integration or overrides a `force_browser` policy.
+// but NEVER auto-installs an integration, NEVER probes a `force_browser`
+// domain, and NEVER fails open on policy lookup errors.
 func (h *Handler) DiscoverDomainIntegrations(w http.ResponseWriter, r *http.Request, _ gen.DiscoverDomainIntegrationsParams) {
-	acct, ok := h.requireAccount(w, r, "discoverDomainIntegrations")
+	acct, principal, r, ok := h.authorize(w, r, "integration_policy", "write", "discoverDomainIntegrations")
 	if !ok {
 		return
 	}
-	h.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
+	h.withIdempotency(w, r, acct, principal, func(w http.ResponseWriter, r *http.Request) {
 		rawBody, err := decodeJSONObject(r)
 		if err != nil {
 			h.logOutcome(r.Context(), acct, "", "invalid_body", "discoverDomainIntegrations")
@@ -164,21 +171,33 @@ func (h *Handler) DiscoverDomainIntegrations(w http.ResponseWriter, r *http.Requ
 			return
 		}
 
-		domainRaw, _ := stringField(rawBody, "domain")
-		urlRaw, _ := stringField(rawBody, "url")
-		botID, _ := stringField(rawBody, "bot_id")
-		botID = strings.TrimSpace(botID)
-		if botID != "" && !isValidULID(botID) {
-			httpx.FromError(w, r, &httpx.FieldError{Field: "/bot_id", Message: "bot_id must be a 26-character Crockford Base32 ULID"})
+		domainRaw, err := optionalStringField(rawBody, "domain")
+		if err != nil {
+			httpx.FromError(w, r, err)
 			return
+		}
+		urlRaw, err := optionalStringField(rawBody, "url")
+		if err != nil {
+			httpx.FromError(w, r, err)
+			return
+		}
+		botID, err := optionalStringField(rawBody, "bot_id")
+		if err != nil {
+			httpx.FromError(w, r, err)
+			return
+		}
+		if botID != "" {
+			if !h.validateTargetBot(w, r, acct, principal, botID, "/bot_id", "integration_policy", "write", "discoverDomainIntegrations") {
+				return
+			}
 		}
 
 		domain := normalizeDomain(domainRaw)
-		if domain == "" && strings.TrimSpace(urlRaw) != "" {
+		if domain == "" && urlRaw != "" {
 			domain = normalizeDomainFromURL(urlRaw)
 		}
 		if domain == "" || !isValidDomain(domain) {
-			httpx.FromError(w, r, &httpx.FieldError{Field: "/domain", Message: "valid domain is required"})
+			httpx.FromError(w, r, &httpx.FieldError{Field: "/domain", Message: "valid DNS hostname is required"})
 			return
 		}
 
@@ -187,7 +206,13 @@ func (h *Handler) DiscoverDomainIntegrations(w http.ResponseWriter, r *http.Requ
 		var deniedSet map[string]struct{}
 
 		if h.domainPolicies != nil {
-			if pol, pErr := h.lookupDomainPolicy(r.Context(), botID, domain); pErr == nil {
+			pol, pErr := h.lookupDomainPolicy(r.Context(), botID, domain)
+			if pErr != nil && !errors.Is(pErr, ports.ErrNotFound) {
+				h.logOutcome(r.Context(), acct, botID, "policy_lookup_error", "discoverDomainIntegrations")
+				httpx.FromError(w, r, pErr)
+				return
+			}
+			if pErr == nil {
 				routingMode = gen.IntegrationDiscoverResponseRoutingMode(pol.RoutingMode)
 				if pol.Reason != nil {
 					policyReason = *pol.Reason
@@ -209,129 +234,140 @@ func (h *Handler) DiscoverDomainIntegrations(w http.ResponseWriter, r *http.Requ
 			discovered = append(discovered, row)
 		}
 
-		// 1. Signed global directory matches.
-		if h.directory != nil {
-			if entries, dErr := h.directory.FindByDomain(r.Context(), domain); dErr == nil {
-				for _, entry := range entries {
-					if isConnectorDenied(deniedSet, entry.ID, entry.ConnectorKind, entry.VendorName) {
-						continue
+		// Skip all directory, catalog, and live detector probes when the
+		// domain policy mandates force_browser.
+		if routingMode != gen.IntegrationDiscoverResponseRoutingModeForceBrowser {
+			// 1. Signed global directory matches.
+			if h.directory != nil {
+				if entries, dErr := h.directory.FindByDomain(r.Context(), domain); dErr == nil {
+					for _, entry := range entries {
+						if isConnectorDenied(deniedSet, entry.ID, entry.ConnectorKind, entry.VendorName) {
+							continue
+						}
+						metaJSON, _ := json.Marshal(map[string]any{
+							"vendor_name":    entry.VendorName,
+							"connector_kind": entry.ConnectorKind,
+							"directory_id":   entry.ID,
+							"auth_method":    entry.AuthMethod,
+							"transport":      entry.Transport,
+						})
+						addCandidate(prodcap.DiscoveredIntegration{
+							ID:             prodcap.NewULID(),
+							AccountID:      acct,
+							Domain:         domain,
+							Protocol:       string(portprodcap.ProtocolCloudDirectory),
+							EndpointURL:    entry.EndpointURL,
+							OriginVerified: true,
+							TrustTier:      entry.TrustTier,
+							Status:         string(portprodcap.DiscoveryStatusDiscovered),
+							Metadata:       prodcap.JSONText(metaJSON),
+							DiscoveredAt:   now,
+							ExpiresAt:      now.Add(defaultDiscoveryTTL),
+						})
 					}
-					metaJSON, _ := json.Marshal(map[string]any{
-						"vendor_name":    entry.VendorName,
-						"connector_kind": entry.ConnectorKind,
-						"directory_id":   entry.ID,
-						"auth_method":    entry.AuthMethod,
-						"transport":      entry.Transport,
-					})
-					addCandidate(prodcap.DiscoveredIntegration{
-						ID:             prodcap.NewULID(),
-						AccountID:      acct,
-						Domain:         domain,
-						Protocol:       string(portprodcap.ProtocolCloudDirectory),
-						EndpointURL:    entry.EndpointURL,
-						OriginVerified: true,
-						TrustTier:      entry.TrustTier,
-						Status:         string(portprodcap.DiscoveryStatusDiscovered),
-						Metadata:       prodcap.JSONText(metaJSON),
-						DiscoveredAt:   now,
-						ExpiresAt:      now.Add(defaultDiscoveryTTL),
-					})
 				}
 			}
-		}
 
-		// 2. Top-20 built-in catalog matches for this domain.
-		for _, tpl := range h.catalog.ListTop20() {
-			if !templateMatchesDomain(tpl, domain) {
-				continue
-			}
-			if isConnectorDenied(deniedSet, tpl.ID, "mcp", tpl.DisplayName) {
-				continue
-			}
-			metaJSON, _ := json.Marshal(map[string]any{
-				"vendor_name":    tpl.DisplayName,
-				"connector_kind": "mcp",
-				"template_id":    tpl.ID,
-				"auth_method":    tpl.AuthMode,
-				"transport":      string(tpl.Transport),
-			})
-			addCandidate(prodcap.DiscoveredIntegration{
-				ID:             prodcap.NewULID(),
-				AccountID:      acct,
-				Domain:         domain,
-				Protocol:       string(portprodcap.ProtocolCloudDirectory),
-				EndpointURL:    tpl.DefaultURL,
-				OriginVerified: true,
-				TrustTier:      "official",
-				Status:         string(portprodcap.DiscoveryStatusDiscovered),
-				Metadata:       prodcap.JSONText(metaJSON),
-				DiscoveredAt:   now,
-				ExpiresAt:      now.Add(defaultDiscoveryTTL),
-			})
-		}
-
-		// 3. Injected live/fake discovery detectors (DNS TXT/SRV, well-known, etc.).
-		for _, det := range h.detectors {
-			if det == nil {
-				continue
-			}
-			cands, dErr := det.Detect(r.Context(), domain)
-			if dErr != nil {
-				continue
-			}
-			for _, c := range cands {
-				if !c.Protocol.Valid() || strings.TrimSpace(c.EndpointURL) == "" {
+			// 2. Top-20 built-in catalog matches for this domain.
+			for _, tpl := range h.catalog.ListTop20() {
+				if !templateMatchesDomain(tpl, domain) {
 					continue
 				}
-				if isConnectorDenied(deniedSet, c.VendorName, "mcp") {
+				if isConnectorDenied(deniedSet, tpl.ID, "mcp", tpl.DisplayName) {
 					continue
 				}
-				tier := strings.TrimSpace(c.TrustTier)
-				if tier == "" {
-					tier = "unverified"
-				}
-				ttl := c.TTL
-				if ttl <= 0 {
-					ttl = defaultDiscoveryTTL
-				}
-				metaMap := map[string]any{
-					"detector":       det.Name(),
+				metaJSON, _ := json.Marshal(map[string]any{
+					"vendor_name":    tpl.DisplayName,
 					"connector_kind": "mcp",
-				}
-				if c.VendorName != "" {
-					metaMap["vendor_name"] = c.VendorName
-				}
-				for k, v := range c.Metadata {
-					metaMap[k] = v
-				}
-				metaJSON, _ := json.Marshal(metaMap)
+					"template_id":    tpl.ID,
+					"auth_method":    tpl.AuthMode,
+					"transport":      string(tpl.Transport),
+				})
 				addCandidate(prodcap.DiscoveredIntegration{
 					ID:             prodcap.NewULID(),
 					AccountID:      acct,
 					Domain:         domain,
-					Protocol:       string(c.Protocol),
-					EndpointURL:    strings.TrimSpace(c.EndpointURL),
-					OriginVerified: c.OriginVerified,
-					DNSSECValid:    c.DNSSECValid,
-					TrustTier:      tier,
+					Protocol:       string(portprodcap.ProtocolCloudDirectory),
+					EndpointURL:    tpl.DefaultURL,
+					OriginVerified: true,
+					TrustTier:      "official",
 					Status:         string(portprodcap.DiscoveryStatusDiscovered),
 					Metadata:       prodcap.JSONText(metaJSON),
 					DiscoveredAt:   now,
-					ExpiresAt:      now.Add(ttl),
+					ExpiresAt:      now.Add(defaultDiscoveryTTL),
 				})
+			}
+
+			// 3. Injected live/fake discovery detectors (DNS TXT/SRV, well-known, etc.).
+			for _, det := range h.detectors {
+				if det == nil {
+					continue
+				}
+				cands, dErr := det.Detect(r.Context(), domain)
+				if dErr != nil {
+					continue
+				}
+				for _, c := range cands {
+					if !c.Protocol.Valid() || strings.TrimSpace(c.EndpointURL) == "" {
+						continue
+					}
+					if isConnectorDenied(deniedSet, c.VendorName, "mcp") {
+						continue
+					}
+					tier := strings.TrimSpace(c.TrustTier)
+					if tier == "" {
+						tier = "unverified"
+					}
+					ttl := c.TTL
+					if ttl <= 0 {
+						ttl = defaultDiscoveryTTL
+					}
+					metaMap := map[string]any{
+						"detector":       det.Name(),
+						"connector_kind": "mcp",
+					}
+					if c.VendorName != "" {
+						metaMap["vendor_name"] = c.VendorName
+					}
+					for k, v := range c.Metadata {
+						metaMap[k] = v
+					}
+					metaJSON, _ := json.Marshal(metaMap)
+					addCandidate(prodcap.DiscoveredIntegration{
+						ID:             prodcap.NewULID(),
+						AccountID:      acct,
+						Domain:         domain,
+						Protocol:       string(c.Protocol),
+						EndpointURL:    strings.TrimSpace(c.EndpointURL),
+						OriginVerified: c.OriginVerified,
+						DNSSECValid:    c.DNSSECValid,
+						TrustTier:      tier,
+						Status:         string(portprodcap.DiscoveryStatusDiscovered),
+						Metadata:       prodcap.JSONText(metaJSON),
+						DiscoveredAt:   now,
+						ExpiresAt:      now.Add(ttl),
+					})
+				}
 			}
 		}
 
-		// Persist tenant-scoped discovery records when a repository is configured.
+		// Persist tenant-scoped discovery records and audit atomically.
 		items := make([]gen.DiscoveredIntegration, 0, len(discovered))
-		for _, row := range discovered {
-			if h.discoveries != nil {
-				if err := h.discoveries.Put(r.Context(), row); err != nil {
-					h.logOutcome(r.Context(), acct, botID, "discovery_put_error", "discoverDomainIntegrations")
-					httpx.FromError(w, r, err)
-					return
+		if err := h.runInIntegrationsTx(r.Context(), func(txCtx context.Context) error {
+			for _, row := range discovered {
+				if h.discoveries != nil {
+					if err := h.discoveries.Put(txCtx, row); err != nil {
+						return err
+					}
 				}
 			}
+			return h.appendAudit(txCtx, acct, "integration.discover", "integration_domain", domain, "allow")
+		}); err != nil {
+			h.logOutcome(r.Context(), acct, botID, "discovery_put_error", "discoverDomainIntegrations")
+			httpx.FromError(w, r, err)
+			return
+		}
+		for _, row := range discovered {
 			items = append(items, projectDiscoveredIntegration(row, botID))
 		}
 
@@ -345,19 +381,18 @@ func (h *Handler) DiscoverDomainIntegrations(w http.ResponseWriter, r *http.Requ
 			resp.PolicyReason = &policyReason
 		}
 
-		h.appendAudit(r.Context(), acct, "integration.discover", "integration_domain", domain, "allow")
 		h.logOutcome(r.Context(), acct, botID, "ok", "discoverDomainIntegrations")
 		_ = httpx.WriteJSON(w, http.StatusOK, resp)
 	})
 }
 
 // DecideDiscoveredIntegration handles POST /api/v1/integrations/discover/{id}:decide.
-func (h *Handler) DecideDiscoveredIntegration(w http.ResponseWriter, r *http.Request, id string, _ gen.DecideDiscoveredIntegrationParams) {
-	acct, ok := h.requireAccount(w, r, "decideDiscoveredIntegration")
+func (h *Handler) DecideDiscoveredIntegration(w http.ResponseWriter, r *http.Request, id string, params gen.DecideDiscoveredIntegrationParams) {
+	acct, principal, r, ok := h.authorize(w, r, "integration_policy", "write", "decideDiscoveredIntegration")
 	if !ok {
 		return
 	}
-	h.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
+	h.withIdempotency(w, r, acct, principal, func(w http.ResponseWriter, r *http.Request) {
 		if h.discoveries == nil {
 			httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("discovered integrations store unavailable"))
 			return
@@ -366,13 +401,16 @@ func (h *Handler) DecideDiscoveredIntegration(w http.ResponseWriter, r *http.Req
 		recID := strings.TrimSpace(id)
 		row, err := h.discoveries.Get(r.Context(), recID)
 		if err != nil {
-			h.logOutcome(r.Context(), acct, "", "not_found", "decideDiscoveredIntegration")
+			if errors.Is(err, ports.ErrNotFound) {
+				h.rejectCrossTenant(w, r, principal, "integration_policy", "write", "decideDiscoveredIntegration")
+				return
+			}
+			h.logOutcome(r.Context(), acct, "", "get_error", "decideDiscoveredIntegration")
 			httpx.FromError(w, r, err)
 			return
 		}
 		if row.AccountID != acct {
-			h.logOutcome(r.Context(), acct, "", "cross_tenant_denied", "decideDiscoveredIntegration")
-			httpx.ErrorContext(w, r.Context(), http.StatusNotFound, httpx.CodeNotFound, ports.ErrNotFound)
+			h.rejectCrossTenant(w, r, principal, "integration_policy", "write", "decideDiscoveredIntegration")
 			return
 		}
 
@@ -383,12 +421,16 @@ func (h *Handler) DecideDiscoveredIntegration(w http.ResponseWriter, r *http.Req
 			return
 		}
 
-		decisionRaw, hasDecision := stringField(rawBody, "decision")
-		if !hasDecision || strings.TrimSpace(decisionRaw) == "" {
+		decisionRaw, err := optionalStringField(rawBody, "decision")
+		if err != nil {
+			httpx.FromError(w, r, err)
+			return
+		}
+		if decisionRaw == "" {
 			httpx.FromError(w, r, &httpx.FieldError{Field: "/decision", Message: "decision is required (approve, deny, or deny_and_force_browser)"})
 			return
 		}
-		decision := strings.ToLower(strings.TrimSpace(decisionRaw))
+		decision := strings.ToLower(decisionRaw)
 		var nextStatus portprodcap.DiscoveryStatus
 		switch decision {
 		case "approve":
@@ -403,46 +445,104 @@ func (h *Handler) DecideDiscoveredIntegration(w http.ResponseWriter, r *http.Req
 			return
 		}
 
-		reason, _ := stringField(rawBody, "reason")
-		reason = strings.TrimSpace(reason)
-		botID, _ := stringField(rawBody, "bot_id")
-		botID = strings.TrimSpace(botID)
-		if botID != "" && !isValidULID(botID) {
-			httpx.FromError(w, r, &httpx.FieldError{Field: "/bot_id", Message: "bot_id must be a 26-character Crockford Base32 ULID"})
-			return
-		}
-
-		row.Status = string(nextStatus)
-		if err := h.discoveries.Put(r.Context(), row); err != nil {
-			h.logOutcome(r.Context(), acct, botID, "put_error", "decideDiscoveredIntegration")
+		reason, err := optionalStringField(rawBody, "reason")
+		if err != nil {
 			httpx.FromError(w, r, err)
 			return
 		}
-
-		var updatedPolicy *gen.IntegrationDomainPolicy
-		if decision == "deny_and_force_browser" && h.domainPolicies != nil {
-			connectorID := connectorKeyFromDiscovery(row)
-			polRow, pErr := h.upsertDomainPolicy(r.Context(), acct, domainPolicyInput{
-				botID:            botID,
-				domain:           row.Domain,
-				routingMode:      string(portprodcap.RoutingModeForceBrowser),
-				deniedConnectors: nonEmptySlice(connectorID),
-				reason:           reason,
-			})
-			if pErr != nil {
-				h.logOutcome(r.Context(), acct, botID, "policy_upsert_error", "decideDiscoveredIntegration")
-				httpx.FromError(w, r, pErr)
+		botID, err := optionalStringField(rawBody, "bot_id")
+		if err != nil {
+			httpx.FromError(w, r, err)
+			return
+		}
+		if botID != "" {
+			if !h.validateTargetBot(w, r, acct, principal, botID, "/bot_id", "integration_policy", "write", "decideDiscoveredIntegration") {
 				return
 			}
-			projected := projectDomainPolicy(polRow)
-			updatedPolicy = &projected
+		}
+
+		if decision == "deny_and_force_browser" && h.domainPolicies == nil {
+			httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("integration domain policy store unavailable"))
+			return
+		}
+		targetDevice := ""
+		if decision == "deny_and_force_browser" {
+			targetDevice = h.resolveDefaultDeviceForAccount(r.Context(), acct)
+		}
+
+		row.Status = string(nextStatus)
+		var updatedPolicy *gen.IntegrationDomainPolicy
+
+		var unlock func()
+		if decision == "deny_and_force_browser" {
+			unlock = h.lockDomainPolicy(acct, normalizeDomain(row.Domain))
+			defer unlock()
+		}
+
+		if err := h.runInIntegrationsTx(r.Context(), func(txCtx context.Context) error {
+			if err := h.discoveries.Put(txCtx, row); err != nil {
+				return err
+			}
+			if decision == "deny_and_force_browser" {
+				domain := normalizeDomain(row.Domain)
+				connectorID := connectorKeyFromDiscovery(row)
+				denied := nonEmptySlice(connectorID)
+				mergedReason := reason
+
+				// Merge and preserve existing denied_connectors on the same
+				// exact scope instead of clobbering prior connector denials.
+				existing, found, fErr := h.findExactPolicy(txCtx, acct, botID, domain)
+				if fErr != nil {
+					return fErr
+				}
+				var existingID string
+				if found {
+					existingID = existing.ID
+					merged := append(stringSliceFromJSON(existing.DeniedConnectors), denied...)
+					denied = normalizeStringList(merged)
+					if mergedReason == "" && existing.Reason != nil {
+						mergedReason = strings.TrimSpace(*existing.Reason)
+					}
+				}
+
+				polRow, pErr := h.upsertDomainPolicyLocked(txCtx, acct, domainPolicyInput{
+					id:                 existingID,
+					botID:              botID,
+					domain:             domain,
+					routingMode:        string(portprodcap.RoutingModeForceBrowser),
+					deniedConnectors:   denied,
+					approvedConnectors: nil,
+					reason:             mergedReason,
+				})
+				if pErr != nil {
+					return pErr
+				}
+				if targetDevice != "" && h.commands != nil {
+					payload, mErr := json.Marshal(PutDomainPolicyCommand{
+						IdempotencyKey: idemKeyString(params.IdempotencyKey),
+						Policy:         polRow,
+					})
+					if mErr != nil {
+						return mErr
+					}
+					if _, qErr := h.commands.Enqueue(txCtx, targetDevice, CmdIntegrationDomainPolicyPut, payload); qErr != nil {
+						return qErr
+					}
+				}
+				projected := projectDomainPolicy(polRow)
+				updatedPolicy = &projected
+			}
+			return h.appendAudit(txCtx, acct, "integration.discover.decide", "discovered_integration", row.ID, decision)
+		}); err != nil {
+			h.logOutcome(r.Context(), acct, botID, "put_error", "decideDiscoveredIntegration")
+			httpx.FromError(w, r, err)
+			return
 		}
 
 		resp := gen.IntegrationDecisionResponse{
 			Integration: projectDiscoveredIntegration(row, botID),
 			Policy:      updatedPolicy,
 		}
-		h.appendAudit(r.Context(), acct, "integration.discover.decide", "discovered_integration", row.ID, decision)
 		h.logOutcome(r.Context(), acct, botID, "ok", "decideDiscoveredIntegration")
 		_ = httpx.WriteJSON(w, http.StatusOK, resp)
 	})
@@ -450,7 +550,7 @@ func (h *Handler) DecideDiscoveredIntegration(w http.ResponseWriter, r *http.Req
 
 // ListDomainPolicies handles GET /api/v1/integrations/domain-policies.
 func (h *Handler) ListDomainPolicies(w http.ResponseWriter, r *http.Request, params gen.ListDomainPoliciesParams) {
-	acct, ok := h.requireAccount(w, r, "listDomainPolicies")
+	acct, principal, r, ok := h.authorize(w, r, "integration_policy", "read", "listDomainPolicies")
 	if !ok {
 		return
 	}
@@ -468,10 +568,19 @@ func (h *Handler) ListDomainPolicies(w http.ResponseWriter, r *http.Request, par
 
 	filter := make(map[string]string)
 	if params.Domain != nil && strings.TrimSpace(*params.Domain) != "" {
-		filter["domain"] = normalizeDomain(*params.Domain)
+		dom := normalizeDomain(*params.Domain)
+		if !isValidDomain(dom) {
+			httpx.FromError(w, r, &httpx.FieldError{Field: "/domain", Message: "domain must be a valid DNS hostname"})
+			return
+		}
+		filter["domain"] = dom
 	}
 	if params.BotId != nil && strings.TrimSpace(*params.BotId) != "" {
-		filter["bot_id"] = strings.TrimSpace(*params.BotId)
+		botID := strings.TrimSpace(*params.BotId)
+		if !h.validateTargetBot(w, r, acct, principal, botID, "/bot_id", "integration_policy", "read", "listDomainPolicies") {
+			return
+		}
+		filter["bot_id"] = botID
 	}
 	if params.RoutingMode != nil && strings.TrimSpace(string(*params.RoutingMode)) != "" {
 		rm := portprodcap.RoutingMode(strings.TrimSpace(string(*params.RoutingMode)))
@@ -517,11 +626,11 @@ func (h *Handler) ListDomainPolicies(w http.ResponseWriter, r *http.Request, par
 
 // PutDomainRoutingPolicy handles PUT /api/v1/integrations/domain-policies.
 func (h *Handler) PutDomainRoutingPolicy(w http.ResponseWriter, r *http.Request, params gen.PutDomainRoutingPolicyParams) {
-	acct, ok := h.requireAccount(w, r, "putDomainRoutingPolicy")
+	acct, principal, r, ok := h.authorize(w, r, "integration_policy", "admin", "putDomainRoutingPolicy")
 	if !ok {
 		return
 	}
-	h.withIdempotency(w, r, func(w http.ResponseWriter, r *http.Request) {
+	h.withIdempotency(w, r, acct, principal, func(w http.ResponseWriter, r *http.Request) {
 		if h.domainPolicies == nil {
 			httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("integration domain policy store unavailable"))
 			return
@@ -541,11 +650,39 @@ func (h *Handler) PutDomainRoutingPolicy(w http.ResponseWriter, r *http.Request,
 			return
 		}
 
-		row, err := h.upsertDomainPolicy(r.Context(), acct, in)
-		if err != nil {
-			if errors.Is(err, ports.ErrNotFound) {
-				h.logOutcome(r.Context(), acct, in.botID, "cross_tenant_denied", "putDomainRoutingPolicy")
-				httpx.ErrorContext(w, r.Context(), http.StatusNotFound, httpx.CodeNotFound, ports.ErrNotFound)
+		if in.botID != "" {
+			if !h.validateTargetBot(w, r, acct, principal, in.botID, "/bot_id", "integration_policy", "admin", "putDomainRoutingPolicy") {
+				return
+			}
+		}
+		targetDevice := h.resolveDefaultDeviceForAccount(r.Context(), acct)
+
+		unlock := h.lockDomainPolicy(acct, in.domain)
+		defer unlock()
+
+		var row prodcap.IntegrationDomainPolicy
+		if err := h.runInIntegrationsTx(r.Context(), func(txCtx context.Context) error {
+			var uErr error
+			row, uErr = h.upsertDomainPolicyLocked(txCtx, acct, in)
+			if uErr != nil {
+				return uErr
+			}
+			if targetDevice != "" && h.commands != nil {
+				payload, mErr := json.Marshal(PutDomainPolicyCommand{
+					IdempotencyKey: idemKeyString(params.IdempotencyKey),
+					Policy:         row,
+				})
+				if mErr != nil {
+					return mErr
+				}
+				if _, qErr := h.commands.Enqueue(txCtx, targetDevice, CmdIntegrationDomainPolicyPut, payload); qErr != nil {
+					return qErr
+				}
+			}
+			return h.appendAudit(txCtx, acct, "integration.domain_policy.put", "integration_domain_policy", row.ID, row.RoutingMode)
+		}); err != nil {
+			if errors.Is(err, errCrossTenantAccess) {
+				h.rejectCrossTenant(w, r, principal, "integration_policy", "admin", "putDomainRoutingPolicy")
 				return
 			}
 			h.logOutcome(r.Context(), acct, in.botID, "put_error", "putDomainRoutingPolicy")
@@ -553,16 +690,6 @@ func (h *Handler) PutDomainRoutingPolicy(w http.ResponseWriter, r *http.Request,
 			return
 		}
 
-		if h.defaultDeviceID != "" && h.commands != nil {
-			if payload, mErr := json.Marshal(PutDomainPolicyCommand{
-				IdempotencyKey: idemKeyString(params.IdempotencyKey),
-				Policy:         row,
-			}); mErr == nil {
-				_, _ = h.commands.Enqueue(r.Context(), h.defaultDeviceID, CmdIntegrationDomainPolicyPut, payload)
-			}
-		}
-
-		h.appendAudit(r.Context(), acct, "integration.domain_policy.put", "integration_domain_policy", row.ID, row.RoutingMode)
 		h.logOutcome(r.Context(), acct, in.botID, "ok", "putDomainRoutingPolicy")
 		_ = httpx.WriteJSON(w, http.StatusOK, projectDomainPolicy(row))
 	})
@@ -600,8 +727,11 @@ func parsePutDomainPolicyInput(body map[string]any) (domainPolicyInput, error) {
 		in.botID = s
 	}
 
-	domainRaw, hasDomain := stringField(body, "domain")
-	if !hasDomain || strings.TrimSpace(domainRaw) == "" {
+	domainRaw, err := optionalStringField(body, "domain")
+	if err != nil {
+		return in, err
+	}
+	if domainRaw == "" {
 		return in, &httpx.FieldError{Field: "/domain", Message: "domain is required"}
 	}
 	in.domain = normalizeDomain(domainRaw)
@@ -609,11 +739,14 @@ func parsePutDomainPolicyInput(body map[string]any) (domainPolicyInput, error) {
 		return in, &httpx.FieldError{Field: "/domain", Message: "domain must be a valid DNS hostname"}
 	}
 
-	modeRaw, hasMode := stringField(body, "routing_mode")
-	if !hasMode || strings.TrimSpace(modeRaw) == "" {
+	modeRaw, err := optionalStringField(body, "routing_mode")
+	if err != nil {
+		return in, err
+	}
+	if modeRaw == "" {
 		return in, &httpx.FieldError{Field: "/routing_mode", Message: "routing_mode is required"}
 	}
-	rm := portprodcap.RoutingMode(strings.TrimSpace(modeRaw))
+	rm := portprodcap.RoutingMode(modeRaw)
 	if !rm.Valid() {
 		return in, &httpx.FieldError{
 			Field:   "/routing_mode",
@@ -636,6 +769,9 @@ func parsePutDomainPolicyInput(body map[string]any) (domainPolicyInput, error) {
 		}
 		in.approvedConnectors = normalizeStringList(arr)
 	}
+	if err := validateConnectorPolicyLists(in.routingMode, in.approvedConnectors, in.deniedConnectors); err != nil {
+		return in, err
+	}
 	if raw, exists := body["reason"]; exists && raw != nil {
 		s, ok := raw.(string)
 		if !ok {
@@ -644,6 +780,48 @@ func parsePutDomainPolicyInput(body map[string]any) (domainPolicyInput, error) {
 		in.reason = strings.TrimSpace(s)
 	}
 	return in, nil
+}
+
+func validateConnectorPolicyLists(routingMode string, approved, denied []string) error {
+	if routingMode == string(portprodcap.RoutingModeForceBrowser) && len(approved) > 0 {
+		return &httpx.FieldError{
+			Field:   "/approved_connectors",
+			Message: "approved_connectors cannot be set when routing_mode is force_browser",
+		}
+	}
+	if len(approved) == 0 || len(denied) == 0 {
+		return nil
+	}
+	deniedSet := make(map[string]struct{}, len(denied))
+	for _, d := range denied {
+		deniedSet[strings.ToLower(strings.TrimSpace(d))] = struct{}{}
+	}
+	for _, a := range approved {
+		norm := strings.ToLower(strings.TrimSpace(a))
+		if _, overlap := deniedSet[norm]; overlap {
+			return &httpx.FieldError{
+				Field:   "/approved_connectors",
+				Message: fmt.Sprintf("connector %q cannot appear in both approved_connectors and denied_connectors", norm),
+			}
+		}
+	}
+	return nil
+}
+
+func (h *Handler) lockDomainPolicy(acct, domain string) func() {
+	key := acct + "\x00" + normalizeDomain(domain)
+	h.domainLocksMu.Lock()
+	if h.domainPolicyMu == nil {
+		h.domainPolicyMu = make(map[string]*sync.Mutex)
+	}
+	mu, ok := h.domainPolicyMu[key]
+	if !ok {
+		mu = &sync.Mutex{}
+		h.domainPolicyMu[key] = mu
+	}
+	h.domainLocksMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
 }
 
 func (h *Handler) lookupDomainPolicy(ctx context.Context, botID, domain string) (prodcap.IntegrationDomainPolicy, error) {
@@ -668,7 +846,7 @@ func (h *Handler) lookupDomainPolicy(ctx context.Context, botID, domain string) 
 	return prodcap.IntegrationDomainPolicy{}, ports.ErrNotFound
 }
 
-func (h *Handler) upsertDomainPolicy(ctx context.Context, acct string, in domainPolicyInput) (prodcap.IntegrationDomainPolicy, error) {
+func (h *Handler) upsertDomainPolicyLocked(ctx context.Context, acct string, in domainPolicyInput) (prodcap.IntegrationDomainPolicy, error) {
 	id := in.id
 	if id != "" {
 		// Explicit ID update must target a row owned by this tenant; never leak
@@ -676,18 +854,22 @@ func (h *Handler) upsertDomainPolicy(ctx context.Context, acct string, in domain
 		existing, err := h.domainPolicies.Get(ctx, id)
 		if err != nil {
 			if errors.Is(err, ports.ErrNotFound) {
-				return prodcap.IntegrationDomainPolicy{}, ports.ErrNotFound
+				return prodcap.IntegrationDomainPolicy{}, errCrossTenantAccess
 			}
 			return prodcap.IntegrationDomainPolicy{}, err
 		}
 		if existing.AccountID != acct {
-			return prodcap.IntegrationDomainPolicy{}, ports.ErrNotFound
+			return prodcap.IntegrationDomainPolicy{}, errCrossTenantAccess
 		}
 	} else {
 		// Reuse existing ID for the exact (account_id, bot_id, domain) scope so
 		// repeated PUTs upsert cleanly against uq_integration_domain_policies_scope.
-		if existingID, ok := h.findExactPolicyID(ctx, acct, in.botID, in.domain); ok {
-			id = existingID
+		existing, found, err := h.findExactPolicy(ctx, acct, in.botID, in.domain)
+		if err != nil {
+			return prodcap.IntegrationDomainPolicy{}, err
+		}
+		if found {
+			id = existing.ID
 		} else {
 			id = prodcap.NewULID()
 		}
@@ -721,37 +903,53 @@ func (h *Handler) upsertDomainPolicy(ctx context.Context, acct string, in domain
 		row.Reason = &rs
 	}
 
+	// Preserve same-tenant ports.ErrConflict (409 Conflict) — cross-tenant
+	// explicit IDs were already rejected above with errCrossTenantAccess (404).
 	if err := h.domainPolicies.Put(ctx, row); err != nil {
-		if errors.Is(err, ports.ErrConflict) && in.id != "" {
-			return prodcap.IntegrationDomainPolicy{}, ports.ErrNotFound
-		}
 		return prodcap.IntegrationDomainPolicy{}, err
 	}
 	return row, nil
 }
 
-func (h *Handler) findExactPolicyID(ctx context.Context, acct, botID, domain string) (string, bool) {
+// findExactPolicy paginates through all pages matching domain/botID so exact
+// scope lookup never silently truncates at 100 policies.
+func (h *Handler) findExactPolicy(ctx context.Context, acct, botID, domain string) (prodcap.IntegrationDomainPolicy, bool, error) {
 	filter := map[string]string{"domain": domain}
 	if botID != "" {
 		filter["bot_id"] = botID
 	}
-	page, err := h.domainPolicies.List(ctx, ports.ListOpts{Limit: 100, Filter: filter})
-	if err != nil {
-		return "", false
+	var cursor string
+	seenCursors := make(map[string]struct{})
+	for {
+		page, err := h.domainPolicies.List(ctx, ports.ListOpts{
+			Limit:  100,
+			Cursor: cursor,
+			Filter: filter,
+		})
+		if err != nil {
+			return prodcap.IntegrationDomainPolicy{}, false, err
+		}
+		for _, row := range page.Items {
+			if row.AccountID != acct || normalizeDomain(row.Domain) != domain {
+				continue
+			}
+			rowBot := ""
+			if row.BotID != nil {
+				rowBot = strings.TrimSpace(*row.BotID)
+			}
+			if rowBot == botID {
+				return row, true, nil
+			}
+		}
+		if page.NextCursor == "" {
+			return prodcap.IntegrationDomainPolicy{}, false, nil
+		}
+		if _, dup := seenCursors[page.NextCursor]; dup {
+			return prodcap.IntegrationDomainPolicy{}, false, nil
+		}
+		seenCursors[page.NextCursor] = struct{}{}
+		cursor = page.NextCursor
 	}
-	for _, row := range page.Items {
-		if row.AccountID != acct || normalizeDomain(row.Domain) != domain {
-			continue
-		}
-		rowBot := ""
-		if row.BotID != nil {
-			rowBot = strings.TrimSpace(*row.BotID)
-		}
-		if rowBot == botID {
-			return row.ID, true
-		}
-	}
-	return "", false
 }
 
 // --- Projection & domain helpers ---
@@ -902,17 +1100,21 @@ func isServerBlockedByDomainPolicy(cfg registry.ServerConfig, pol prodcap.Integr
 		}
 		return true, "connector denied by domain routing policy"
 	}
+	approved := stringSetFromJSON(pol.ApprovedConnectors)
+	if len(approved) > 0 || pol.RoutingMode == string(portprodcap.RoutingModeDigitalOnly) {
+		if !isConnectorDenied(approved, "mcp", cfg.ConnectorID, cfg.Name, string(cfg.Transport)) {
+			if pol.Reason != nil && strings.TrimSpace(*pol.Reason) != "" {
+				return true, strings.TrimSpace(*pol.Reason)
+			}
+			return true, "connector is not approved by domain routing policy"
+		}
+	}
 	return false, ""
 }
 
 func normalizeDomain(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	s = strings.TrimSuffix(s, ".")
-	if strings.Contains(s, "://") {
-		if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
-			s = strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-		}
-	}
 	return s
 }
 
@@ -921,20 +1123,57 @@ func normalizeDomainFromURL(raw string) string {
 	if err != nil {
 		return ""
 	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return ""
+	}
 	return normalizeDomain(u.Hostname())
 }
 
+// isValidDomain strictly validates canonical lowercase RFC-1123 DNS hostnames:
+//   - total length 1..253
+//   - at least two labels separated by '.'
+//   - no wildcards '*', query '?', fragment '#', ports, paths, whitespace, or raw IPv4/IPv6 literals
+//   - every label 1..63 chars matching [a-z0-9] or interior '-' (no leading/trailing '-')
+//   - TLD label must not be all-numeric
 func isValidDomain(d string) bool {
 	if d == "" || len(d) > 253 {
 		return false
 	}
-	if strings.ContainsAny(d, " \t\r\n/@:\\") {
+	if _, err := netip.ParseAddr(d); err == nil {
 		return false
 	}
-	if strings.HasPrefix(d, ".") || strings.HasSuffix(d, ".") || strings.Contains(d, "..") {
+	if strings.HasPrefix(d, ".") || strings.HasSuffix(d, ".") {
 		return false
 	}
-	return strings.Contains(d, ".")
+	labels := strings.Split(d, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, lbl := range labels {
+		if len(lbl) == 0 || len(lbl) > 63 {
+			return false
+		}
+		if lbl[0] == '-' || lbl[len(lbl)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(lbl); i++ {
+			c := lbl[i]
+			isLower := c >= 'a' && c <= 'z'
+			isDigit := c >= '0' && c <= '9'
+			if !isLower && !isDigit && c != '-' {
+				return false
+			}
+		}
+	}
+	tld := labels[len(labels)-1]
+	allDigits := true
+	for i := 0; i < len(tld); i++ {
+		if tld[i] < '0' || tld[i] > '9' {
+			allDigits = false
+			break
+		}
+	}
+	return !allDigits
 }
 
 func templateMatchesDomain(tpl registry.ConnectorTemplate, domain string) bool {
