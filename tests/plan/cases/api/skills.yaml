@@ -248,6 +248,26 @@ cases:
   - approver
   cross_tenant: '404'
 
+- id: skills-seed-script-summarize
+  name: putSkillFile writes deterministic scripts/summarize.py content before approveSkillScript
+  operationId: putSkillFile
+  area: skills
+  tags:
+  - skills
+  - API-SKILLS
+  - CR-003
+  method: PUT
+  path: /api/v1/skills/{skillId}/files/content
+  persona: owner@acme.test
+  account: acme
+  body:
+    path: scripts/summarize.py
+    content: "print('summary ok')\n"
+    encoding: utf8
+    content_type: text/x-python
+    executable: true
+  expected_status: 200
+
 - operationId: approveSkillScript
   area: skills
   tags:
@@ -266,7 +286,7 @@ cases:
   cross_tenant: '404'
   body:
     script_path: scripts/summarize.py
-    script_sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    script_sha256: d2cfa2f682adcaa26029ea7a01fc8405a6fa178228f96163cf4ae5ee722d37d6
     runtime: python3
 
 - operationId: revokeSkillScriptApproval

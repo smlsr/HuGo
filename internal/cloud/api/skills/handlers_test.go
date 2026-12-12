@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -23,6 +24,9 @@ import (
 	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/getkin/kin-openapi/routers"
 	"github.com/go-chi/chi/v5"
+	"go.yaml.in/yaml/v4"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/cmd/hugo/dev"
@@ -2065,5 +2069,168 @@ func TestAC7_WireCloudDefaultSQLDeviceResolver(t *testing.T) {
 	}
 	if glob := wireCommands.List(globexAccountID, globexDev1); len(glob) != 0 {
 		t.Fatalf("MUST NOT enqueue across tenants to %s: %+v", globexDev1, glob)
+	}
+}
+
+type sqlTraceRecorder struct {
+	mu      sync.Mutex
+	queries []string
+}
+
+func (r *sqlTraceRecorder) LogMode(logger.LogLevel) logger.Interface { return r }
+func (r *sqlTraceRecorder) Info(context.Context, string, ...any)     {}
+func (r *sqlTraceRecorder) Warn(context.Context, string, ...any)     {}
+func (r *sqlTraceRecorder) Error(context.Context, string, ...any)    {}
+func (r *sqlTraceRecorder) Trace(_ context.Context, _ time.Time, fc func() (string, int64), _ error) {
+	sql, _ := fc()
+	r.mu.Lock()
+	r.queries = append(r.queries, sql)
+	r.mu.Unlock()
+}
+
+func TestAC7_SQLDeviceResolverNullLastSeenAtSortsLast(t *testing.T) {
+	ctx := context.Background()
+	env := setupTestEnv(t, false)
+	now := env.clock.Now()
+
+	const (
+		devNull   = "01J000000000000000000000AA" // lexicographically smallest ID, never seen (NULL last_seen_at)
+		devOlder  = "01J000000000000000000000MM"
+		devNewest = "01J000000000000000000000ZZ" // lexicographically largest ID, most recently seen
+	)
+
+	db := env.core.DB()
+	for _, stmt := range []struct {
+		sql  string
+		args []any
+	}{
+		{
+			`INSERT INTO devices (id, account_id, name, kind, public_key, last_seen_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			[]any{devNull, acmeAccountID, "never-seen-box", "companion", []byte("pk-null"), nil, nil, now},
+		},
+		{
+			`INSERT INTO devices (id, account_id, name, kind, public_key, last_seen_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			[]any{devOlder, acmeAccountID, "older-seen-box", "companion", []byte("pk-older"), now.Add(-10 * time.Minute), nil, now},
+		},
+		{
+			`INSERT INTO devices (id, account_id, name, kind, public_key, last_seen_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			[]any{devNewest, acmeAccountID, "newest-seen-box", "companion", []byte("pk-newest"), now.Add(-1 * time.Minute), nil, now},
+		},
+	} {
+		if err := db.Exec(stmt.sql, stmt.args...).Error; err != nil {
+			t.Fatalf("seed SQL (%s): %v", stmt.sql, err)
+		}
+	}
+
+	recorder := &sqlTraceRecorder{}
+	tracedDB := db.Session(&gorm.Session{Logger: recorder})
+	resolver := skillsapi.NewSQLDeviceResolver(tracedDB, env.clock)
+
+	gotOne, err := resolver.ResolveDeviceID(ctx, acmeAccountID, "")
+	if err != nil {
+		t.Fatalf("ResolveDeviceID: %v", err)
+	}
+	if gotOne != devNewest {
+		t.Fatalf("ResolveDeviceID = %q, want most recently seen %q (must never prefer NULL last_seen_at %q)", gotOne, devNewest, devNull)
+	}
+
+	multi, ok := resolver.(skillsapi.MultiDeviceResolver)
+	if !ok {
+		t.Fatalf("NewSQLDeviceResolver must implement MultiDeviceResolver")
+	}
+	gotAll, err := multi.ResolveDeviceIDs(ctx, acmeAccountID, "")
+	if err != nil {
+		t.Fatalf("ResolveDeviceIDs: %v", err)
+	}
+	wantAll := []string{devNewest, devOlder, devNull}
+	if len(gotAll) != len(wantAll) {
+		t.Fatalf("ResolveDeviceIDs = %v, want %v", gotAll, wantAll)
+	}
+	for i := range wantAll {
+		if gotAll[i] != wantAll[i] {
+			t.Fatalf("ResolveDeviceIDs[%d] = %q, want %q (full=%v)", i, gotAll[i], wantAll[i], gotAll)
+		}
+	}
+
+	// Verify both queries emit the portable NULLS-LAST ORDER BY clause so PostgreSQL
+	// (which defaults to NULLS FIRST for DESC) sorts non-null devices ahead of NULLs.
+	const wantOrder = "CASE WHEN last_seen_at IS NULL THEN 1 ELSE 0 END ASC, last_seen_at DESC, id ASC"
+	matched := 0
+	for _, q := range recorder.queries {
+		if strings.Contains(q, "FROM devices") && strings.Contains(q, wantOrder) {
+			matched++
+		}
+	}
+	if matched < 2 {
+		t.Fatalf("expected both ResolveDeviceID and ResolveDeviceIDs queries to contain %q, matched=%d queries=%v", wantOrder, matched, recorder.queries)
+	}
+}
+
+func TestAC5_SkillsPlanApproveSkillScriptDigestMatchesSeedCase(t *testing.T) {
+	env := setupTestEnv(t, false)
+	ownerTok := env.token("owner@acme.test", "acme")
+	adminTok := env.token("admin@acme.test", "acme")
+	memberTok := env.token("member@acme.test", "acme")
+	globexTok := env.token("owner@globex.test", "globex")
+
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "tests", "plan", "cases", "api", "skills.yaml"))
+	if err != nil {
+		t.Fatalf("read tests/plan/cases/api/skills.yaml: %v", err)
+	}
+	var plan struct {
+		Cases []struct {
+			ID          string         `yaml:"id"`
+			OperationID string         `yaml:"operationId"`
+			Allow       []string       `yaml:"allow"`
+			Body        map[string]any `yaml:"body"`
+		} `yaml:"cases"`
+	}
+	if err := yaml.Unmarshal(raw, &plan); err != nil {
+		t.Fatalf("parse tests/plan/cases/api/skills.yaml: %v", err)
+	}
+
+	var seedBody, approveBody map[string]any
+	seedIdx, approveIdx := -1, -1
+	for i, c := range plan.Cases {
+		if c.ID == "skills-seed-script-summarize" {
+			seedBody = c.Body
+			seedIdx = i
+		}
+		if c.OperationID == "approveSkillScript" && len(c.Allow) > 0 {
+			approveBody = c.Body
+			approveIdx = i
+		}
+	}
+	if seedIdx < 0 || approveIdx < 0 || seedIdx >= approveIdx {
+		t.Fatalf("expected skills-seed-script-summarize (idx=%d) immediately before approveSkillScript allow matrix (idx=%d)", seedIdx, approveIdx)
+	}
+
+	rec := env.do(http.MethodPost, "/api/v1/skills", ownerTok, map[string]any{
+		"bot_id":   acmeAtlasBotID,
+		"source":   "authored",
+		"skill_md": sampleSkillMD,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("createSkill = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	skillID := *decodeBody[gen.Skill](t, rec).Id
+
+	rec = env.do(http.MethodPut, "/api/v1/skills/"+skillID+"/files/content", ownerTok, seedBody)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("skills-seed-script-summarize PUT = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+
+	for name, tok := range map[string]string{"owner": ownerTok, "admin": adminTok} {
+		rec = env.do(http.MethodPost, "/api/v1/skills/"+skillID+"/scripts/approvals", tok, approveBody)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("approveSkillScript allow:%s = %d, want 200; body=%s", name, rec.Code, rec.Body.String())
+		}
+		env.validateOpenAPIResponse(http.MethodPost, "/api/v1/skills/"+skillID+"/scripts/approvals", rec)
+	}
+	if rec := env.do(http.MethodPost, "/api/v1/skills/"+skillID+"/scripts/approvals", memberTok, approveBody); rec.Code != http.StatusForbidden {
+		t.Fatalf("approveSkillScript deny:member = %d, want 403", rec.Code)
+	}
+	if rec := env.do(http.MethodPost, "/api/v1/skills/"+skillID+"/scripts/approvals", globexTok, approveBody); rec.Code != http.StatusNotFound {
+		t.Fatalf("approveSkillScript cross-tenant = %d, want 404", rec.Code)
 	}
 }

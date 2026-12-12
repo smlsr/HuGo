@@ -206,7 +206,7 @@ func (r *sqlDeviceResolver) ResolveDeviceID(ctx context.Context, accountID, botI
 			   FROM devices
 			  WHERE account_id = ?
 			    AND revoked_at IS NULL
-			  ORDER BY last_seen_at DESC, id ASC
+			  ORDER BY CASE WHEN last_seen_at IS NULL THEN 1 ELSE 0 END ASC, last_seen_at DESC, id ASC
 			  LIMIT 1`,
 			acct,
 		).Scan(&acctRow).Error; err == nil {
@@ -245,7 +245,7 @@ func (r *sqlDeviceResolver) ResolveDeviceIDs(ctx context.Context, accountID, bot
 			   FROM devices
 			  WHERE account_id = ?
 			    AND revoked_at IS NULL
-			  ORDER BY last_seen_at DESC, id ASC`,
+			  ORDER BY CASE WHEN last_seen_at IS NULL THEN 1 ELSE 0 END ASC, last_seen_at DESC, id ASC`,
 			acct,
 		).Scan(&rows).Error
 		if qErr != nil {
