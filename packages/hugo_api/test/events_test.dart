@@ -17,6 +17,12 @@ String _exhaustiveEventTag(HugoEvent event) => switch (event) {
         'config.conflict:${data.localVersion}/${data.remoteVersion}',
       DeviceRevokedEvent(:final data) => 'device.revoked:${data.deviceId}',
       FleetDriftEvent(:final data) => 'fleet.drift:${data.service}',
+      KnowledgeApprovedEvent(:final data) =>
+        'knowledge.approved:${data.entryId}:${data.rev}',
+      KnowledgeProposedEvent(:final data) =>
+        'knowledge.proposed:${data.entryId}:${data.rev}',
+      KnowledgeUpdatedEvent(:final data) =>
+        'knowledge.updated:${data.entryId}:${data.rev}',
       LeaseGrantedEvent(:final data) => 'lease.granted:${data.fence}',
       McpReconnectNeededEvent(:final data) =>
         'mcp.reconnect.needed:${data.serverId}',
@@ -53,8 +59,8 @@ String _exhaustiveEventTag(HugoEvent event) => switch (event) {
 
 void main() {
   group('HugoEvent generated Dart union', () {
-    test('registers all 40 sorted AsyncAPI event types', () {
-      expect(hugoEventTypes.length, equals(40));
+    test('registers all 43 sorted AsyncAPI event types', () {
+      expect(hugoEventTypes.length, equals(43));
       final sorted = List<String>.from(hugoEventTypes)..sort();
       expect(hugoEventTypes, equals(sorted));
     });

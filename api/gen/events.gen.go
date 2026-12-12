@@ -34,6 +34,9 @@ const (
 	EventTypeConfigConflict           EventType = "config.conflict"
 	EventTypeDeviceRevoked            EventType = "device.revoked"
 	EventTypeFleetDrift               EventType = "fleet.drift"
+	EventTypeKnowledgeApproved        EventType = "knowledge.approved"
+	EventTypeKnowledgeProposed        EventType = "knowledge.proposed"
+	EventTypeKnowledgeUpdated         EventType = "knowledge.updated"
 	EventTypeLeaseGranted             EventType = "lease.granted"
 	EventTypeMcpReconnectNeeded       EventType = "mcp.reconnect.needed"
 	EventTypeMcpServerHealth          EventType = "mcp.server.health"
@@ -239,6 +242,64 @@ type FleetDriftEvent struct {
 
 // Type returns the canonical AsyncAPI event type string for FleetDriftEvent.
 func (FleetDriftEvent) Type() string { return "fleet.drift" }
+
+// KnowledgeApprovedEvent represents the "knowledge.approved" event. Emitted by cloud when an org admin or owner approves a proposed knowledge entry into active status.
+type KnowledgeApprovedEvent struct {
+	EntryID    string `json:"entry_id"`
+	Layer      string `json:"layer"`
+	ScopeID    string `json:"scope_id"`
+	Key        string `json:"key"`
+	Rev        int64  `json:"rev"`
+	Status     string `json:"status"`
+	Summary    string `json:"summary"`
+	Actor      string `json:"actor"`
+	ApprovedAt string `json:"approved_at,omitempty"`
+	ApprovedBy string `json:"approved_by,omitempty"`
+	BotID      string `json:"bot_id,omitempty"`
+	RevisionID string `json:"revision_id,omitempty"`
+	RunID      string `json:"run_id,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for KnowledgeApprovedEvent.
+func (KnowledgeApprovedEvent) Type() string { return "knowledge.approved" }
+
+// KnowledgeProposedEvent represents the "knowledge.proposed" event. Emitted by bot or cloud when a learning proposal enters proposed status awaiting admin approval.
+type KnowledgeProposedEvent struct {
+	EntryID    string `json:"entry_id"`
+	Layer      string `json:"layer"`
+	ScopeID    string `json:"scope_id"`
+	Key        string `json:"key"`
+	Rev        int64  `json:"rev"`
+	Status     string `json:"status"`
+	Summary    string `json:"summary"`
+	Actor      string `json:"actor"`
+	BotID      string `json:"bot_id,omitempty"`
+	ProposedAt string `json:"proposed_at,omitempty"`
+	RevisionID string `json:"revision_id,omitempty"`
+	RunID      string `json:"run_id,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for KnowledgeProposedEvent.
+func (KnowledgeProposedEvent) Type() string { return "knowledge.proposed" }
+
+// KnowledgeUpdatedEvent represents the "knowledge.updated" event. Emitted by bot or cloud when a layered knowledge entry is created, updated, rejected, rolled back, or deleted.
+type KnowledgeUpdatedEvent struct {
+	EntryID    string `json:"entry_id"`
+	Layer      string `json:"layer"`
+	ScopeID    string `json:"scope_id"`
+	Key        string `json:"key"`
+	Rev        int64  `json:"rev"`
+	Status     string `json:"status"`
+	Summary    string `json:"summary"`
+	Actor      string `json:"actor"`
+	BotID      string `json:"bot_id,omitempty"`
+	RevisionID string `json:"revision_id,omitempty"`
+	RunID      string `json:"run_id,omitempty"`
+	UpdatedAt  string `json:"updated_at,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for KnowledgeUpdatedEvent.
+func (KnowledgeUpdatedEvent) Type() string { return "knowledge.updated" }
 
 // LeaseGrantedEvent represents the "lease.granted" event. Emitted by cloud when a bot lease is granted or renewed with a fence epoch.
 type LeaseGrantedEvent struct {
@@ -609,6 +670,9 @@ var eventTypeOrder = []string{
 	"config.conflict",
 	"device.revoked",
 	"fleet.drift",
+	"knowledge.approved",
+	"knowledge.proposed",
+	"knowledge.updated",
 	"lease.granted",
 	"mcp.reconnect.needed",
 	"mcp.server.health",
@@ -652,6 +716,9 @@ var eventRegistry = map[string]func() HugoEvent{
 	"config.conflict":            func() HugoEvent { return &ConfigConflictEvent{} },
 	"device.revoked":             func() HugoEvent { return &DeviceRevokedEvent{} },
 	"fleet.drift":                func() HugoEvent { return &FleetDriftEvent{} },
+	"knowledge.approved":         func() HugoEvent { return &KnowledgeApprovedEvent{} },
+	"knowledge.proposed":         func() HugoEvent { return &KnowledgeProposedEvent{} },
+	"knowledge.updated":          func() HugoEvent { return &KnowledgeUpdatedEvent{} },
 	"lease.granted":              func() HugoEvent { return &LeaseGrantedEvent{} },
 	"mcp.reconnect.needed":       func() HugoEvent { return &McpReconnectNeededEvent{} },
 	"mcp.server.health":          func() HugoEvent { return &McpServerHealthEvent{} },

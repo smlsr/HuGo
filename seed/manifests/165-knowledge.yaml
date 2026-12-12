@@ -1,0 +1,176 @@
+# Seed manifest for CAP-KNOWLEDGE-API (layered self-learning entries and revisions).
+# Default project: org `acme` (01J000000000000000000ACME1), bot `atlas`
+# (01J000000000000000000B0T01), admin `admin@acme.test` (01J000000000000000000ADM01),
+# cross-tenant org `globex` (01J000000000000000000G1BX1).
+version: 1
+name: 165-knowledge
+sections:
+  - entity: knowledge_entries
+    natural_key:
+      - account_id
+      - layer
+      - scope_id
+      - key
+    tenant_scoped: true
+    records:
+      - id: "01J000000000000000000KN001"
+        account_id: "01J000000000000000000ACME1"
+        layer: global_knowledge
+        scope_id: "01J000000000000000000ACME1"
+        key: brand/reporting-rules
+        title: Acme Brand & Reporting Rules
+        content: "# Acme Reporting Standards\n\n- Quote revenue in USD with two decimals.\n- Always cite the CRM export date and owner.\n"
+        status: active
+        rev: 2
+        source_run_id: null
+        source_bot_id: null
+        updated_by: "person:01J000000000000000000ADM01"
+        approved_by: "01J000000000000000000ADM01"
+        created_at: "2026-12-01T09:00:00Z"
+        updated_at: "2026-12-02T10:30:00Z"
+      - id: "01J000000000000000000KN002"
+        account_id: "01J000000000000000000ACME1"
+        layer: agent_knowledge
+        scope_id: "01J000000000000000000B0T01"
+        key: preferences/summary-style
+        title: Atlas Executive Summary Preferences
+        content: "Lead every executive digest with three bullet takeaways before attaching tables.\n"
+        status: active
+        rev: 1
+        source_run_id: "01J000000000000000000RN001"
+        source_bot_id: "01J000000000000000000B0T01"
+        updated_by: "bot:01J000000000000000000B0T01"
+        approved_by: null
+        created_at: "2026-12-03T11:00:00Z"
+        updated_at: "2026-12-03T11:00:00Z"
+      - id: "01J000000000000000000KN003"
+        account_id: "01J000000000000000000ACME1"
+        layer: task_knowledge
+        scope_id: routine:morning-brief
+        key: lessons/csv-pagination
+        title: Morning Brief CSV Pagination Lesson
+        content: "CRM exports paginate at 250 rows; iterate next_cursor until empty before computing totals.\n"
+        status: active
+        rev: 1
+        source_run_id: "01J000000000000000000RN002"
+        source_bot_id: "01J000000000000000000B0T01"
+        updated_by: "bot:01J000000000000000000B0T01"
+        approved_by: null
+        created_at: "2026-12-04T08:15:00Z"
+        updated_at: "2026-12-04T08:15:00Z"
+      - id: "01J000000000000000000KN004"
+        account_id: "01J000000000000000000ACME1"
+        layer: global_knowledge
+        scope_id: "01J000000000000000000ACME1"
+        key: ops/escalation-window
+        title: Proposed Escalation Window Policy
+        content: "Escalate P1 production alerts to on-call within 10 minutes when build-watch fails twice consecutively.\n"
+        status: proposed
+        rev: 1
+        source_run_id: "01J000000000000000000RN003"
+        source_bot_id: "01J000000000000000000B0T01"
+        updated_by: "bot:01J000000000000000000B0T01"
+        approved_by: null
+        created_at: "2026-12-05T14:20:00Z"
+        updated_at: "2026-12-05T14:20:00Z"
+      - id: "01J000000000000000000KN005"
+        account_id: "01J000000000000000000G1BX1"
+        layer: global_knowledge
+        scope_id: "01J000000000000000000G1BX1"
+        key: brand/style
+        title: Globex Style Guide
+        content: "Use ISO-8601 dates across all Globex internal summaries.\n"
+        status: active
+        rev: 1
+        source_run_id: null
+        source_bot_id: null
+        updated_by: "person:01J000000000000000000G0W01"
+        approved_by: "01J000000000000000000G0W01"
+        created_at: "2026-12-01T12:00:00Z"
+        updated_at: "2026-12-01T12:00:00Z"
+
+  - entity: knowledge_revisions
+    natural_key:
+      - account_id
+      - entry_id
+      - rev
+    tenant_scoped: true
+    records:
+      - id: "01J000000000000000000KR001"
+        account_id: "01J000000000000000000ACME1"
+        entry_id: "01J000000000000000000KN001"
+        layer: global_knowledge
+        scope_id: "01J000000000000000000ACME1"
+        key: brand/reporting-rules
+        rev: 1
+        before: null
+        after: "# Acme Reporting Standards\n\n- Quote revenue in USD with two decimals.\n"
+        summary: initial brand reporting rules
+        run_id: null
+        actor: "person:01J000000000000000000ADM01"
+        created_at: "2026-12-01T09:00:00Z"
+      - id: "01J000000000000000000KR002"
+        account_id: "01J000000000000000000ACME1"
+        entry_id: "01J000000000000000000KN001"
+        layer: global_knowledge
+        scope_id: "01J000000000000000000ACME1"
+        key: brand/reporting-rules
+        rev: 2
+        before: "# Acme Reporting Standards\n\n- Quote revenue in USD with two decimals.\n"
+        after: "# Acme Reporting Standards\n\n- Quote revenue in USD with two decimals.\n- Always cite the CRM export date and owner.\n"
+        summary: require CRM export date and owner citation
+        run_id: null
+        actor: "person:01J000000000000000000ADM01"
+        created_at: "2026-12-02T10:30:00Z"
+      - id: "01J000000000000000000KR003"
+        account_id: "01J000000000000000000ACME1"
+        entry_id: "01J000000000000000000KN002"
+        layer: agent_knowledge
+        scope_id: "01J000000000000000000B0T01"
+        key: preferences/summary-style
+        rev: 1
+        before: null
+        after: "Lead every executive digest with three bullet takeaways before attaching tables.\n"
+        summary: captured executive digest style preference
+        run_id: "01J000000000000000000RN001"
+        actor: "bot:01J000000000000000000B0T01"
+        created_at: "2026-12-03T11:00:00Z"
+      - id: "01J000000000000000000KR004"
+        account_id: "01J000000000000000000ACME1"
+        entry_id: "01J000000000000000000KN003"
+        layer: task_knowledge
+        scope_id: routine:morning-brief
+        key: lessons/csv-pagination
+        rev: 1
+        before: null
+        after: "CRM exports paginate at 250 rows; iterate next_cursor until empty before computing totals.\n"
+        summary: documented CRM pagination lesson
+        run_id: "01J000000000000000000RN002"
+        actor: "bot:01J000000000000000000B0T01"
+        created_at: "2026-12-04T08:15:00Z"
+      - id: "01J000000000000000000KR005"
+        account_id: "01J000000000000000000ACME1"
+        entry_id: "01J000000000000000000KN004"
+        layer: global_knowledge
+        scope_id: "01J000000000000000000ACME1"
+        key: ops/escalation-window
+        rev: 1
+        before: null
+        after: "Escalate P1 production alerts to on-call within 10 minutes when build-watch fails twice consecutively.\n"
+        summary: "proposal: standardize P1 escalation window across bots"
+        run_id: "01J000000000000000000RN003"
+        actor: "bot:01J000000000000000000B0T01"
+        created_at: "2026-12-05T14:20:00Z"
+      - id: "01J000000000000000000KR006"
+        account_id: "01J000000000000000000G1BX1"
+        entry_id: "01J000000000000000000KN005"
+        layer: global_knowledge
+        scope_id: "01J000000000000000000G1BX1"
+        key: brand/style
+        rev: 1
+        before: null
+        after: "Use ISO-8601 dates across all Globex internal summaries.\n"
+        summary: initial Globex style guide
+        run_id: null
+        actor: "person:01J000000000000000000G0W01"
+        created_at: "2026-12-01T12:00:00Z"

@@ -836,6 +836,9 @@ class RunStreamState {
       case ConfigConflictEvent():
       case DeviceRevokedEvent():
       case FleetDriftEvent():
+      case KnowledgeApprovedEvent():
+      case KnowledgeProposedEvent():
+      case KnowledgeUpdatedEvent():
       case LeaseGrantedEvent():
       case McpReconnectNeededEvent():
       case McpServerHealthEvent():

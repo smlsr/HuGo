@@ -32,6 +32,7 @@ tags:
 - name: plugins
 - name: registry
 - name: memory
+- name: knowledge
 - name: blobs
 - name: inference
 - name: billing
@@ -248,6 +249,20 @@ paths:
     $ref: paths/memory.yaml#/~1api~1v1~1bots~1{botId}~1memory~1journal
   /api/v1/memory/shared:
     $ref: paths/memory.yaml#/~1api~1v1~1memory~1shared
+  /api/v1/knowledge:
+    $ref: paths/knowledge.yaml#/~1api~1v1~1knowledge
+  /api/v1/knowledge/{entryId}:
+    $ref: paths/knowledge.yaml#/~1api~1v1~1knowledge~1{entryId}
+  /api/v1/knowledge/{entryId}/revisions:
+    $ref: paths/knowledge.yaml#/~1api~1v1~1knowledge~1{entryId}~1revisions
+  /api/v1/knowledge/{entryId}/undo:
+    $ref: paths/knowledge.yaml#/~1api~1v1~1knowledge~1{entryId}~1undo
+  /api/v1/knowledge/{entryId}/approve:
+    $ref: paths/knowledge.yaml#/~1api~1v1~1knowledge~1{entryId}~1approve
+  /api/v1/knowledge/{entryId}/reject:
+    $ref: paths/knowledge.yaml#/~1api~1v1~1knowledge~1{entryId}~1reject
+  /api/v1/knowledge/{entryId}/promote:
+    $ref: paths/knowledge.yaml#/~1api~1v1~1knowledge~1{entryId}~1promote
   /api/v1/blobs/uploads:
     $ref: paths/blobs.yaml#/~1api~1v1~1blobs~1uploads
   /api/v1/blobs/{sha}:
@@ -1190,6 +1205,250 @@ components:
           type: string
           format: date-time
           description: UTC RFC 3339 timestamp when this revision was recorded.
+    KnowledgeLayer:
+      type: string
+      description: Explicit knowledge partition layer (`agent_knowledge`, `task_knowledge`, or `global_knowledge`).
+      enum:
+        - agent_knowledge
+        - task_knowledge
+        - global_knowledge
+    KnowledgeStatus:
+      type: string
+      description: Lifecycle and proposal approval status of a knowledge entry.
+      enum:
+        - active
+        - proposed
+        - rejected
+        - archived
+    KnowledgeEntry:
+      type: object
+      description: Projection of table `knowledge_entries` (secret and tenant columns never returned).
+      required:
+        - id
+        - layer
+        - scope_id
+        - key
+        - title
+        - content
+        - status
+        - rev
+        - updated_by
+        - updated_at
+        - created_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical ULID identifying this knowledge entry.
+        layer:
+          $ref: '#/components/schemas/KnowledgeLayer'
+        scope_id:
+          type: string
+          description: Layer scope identifier (bot ULID, task/routine/skill key, or account ULID).
+        key:
+          type: string
+          description: Logical slash-separated knowledge entry key unique within `(account, layer, scope_id)`.
+        title:
+          type: string
+          description: Human-readable secret-scrubbed title.
+        content:
+          type: string
+          description: Secret-scrubbed Markdown or text body of the knowledge entry.
+        status:
+          $ref: '#/components/schemas/KnowledgeStatus'
+        rev:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Monotonic optimistic-concurrency revision counter.
+        source_run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Optional originating run ULID.
+        source_bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Optional originating bot ULID.
+        updated_by:
+          type: string
+          description: Canonical actor label that produced the latest revision.
+        approved_by:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Optional ULID of the org admin/owner who approved the entry.
+        updated_at:
+          type: string
+          format: date-time
+          description: UTC RFC 3339 timestamp of the latest revision.
+        created_at:
+          type: string
+          format: date-time
+          description: UTC RFC 3339 timestamp when the entry was created.
+    KnowledgeEntryList:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/KnowledgeEntry'
+        next_cursor:
+          type: string
+    KnowledgeRevision:
+      type: object
+      description: Projection of table `knowledge_revisions` (secret and tenant columns never returned).
+      required:
+        - id
+        - entry_id
+        - layer
+        - scope_id
+        - key
+        - rev
+        - after
+        - summary
+        - actor
+        - created_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical ULID identifying this append-only revision row.
+        entry_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Parent knowledge entry ULID.
+        layer:
+          $ref: '#/components/schemas/KnowledgeLayer'
+        scope_id:
+          type: string
+        key:
+          type: string
+        rev:
+          type: integer
+          format: int64
+          minimum: 1
+        before:
+          type: string
+          description: Secret-scrubbed content before the revision (omitted on initial creation).
+        after:
+          type: string
+          description: Secret-scrubbed content after the revision.
+        summary:
+          type: string
+          description: Secret-scrubbed change summary or rationale.
+        run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        actor:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    KnowledgeRevisionList:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/KnowledgeRevision'
+        next_cursor:
+          type: string
+    PutKnowledgeEntryRequest:
+      type: object
+      description: "Request body to create (`base_rev: 0`) or update (`base_rev: N`) a layered knowledge entry."
+      required:
+        - layer
+        - key
+        - content
+        - base_rev
+      properties:
+        entry_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Optional existing entry ULID to update (or explicit ULID on creation).
+        layer:
+          $ref: '#/components/schemas/KnowledgeLayer'
+        scope_id:
+          type: string
+          maxLength: 128
+          description: Layer scope identifier (optional for `global_knowledge`, which defaults to the caller's account ULID).
+        key:
+          type: string
+          minLength: 1
+          maxLength: 256
+        title:
+          type: string
+          maxLength: 256
+        content:
+          type: string
+          maxLength: 1048576
+        summary:
+          type: string
+          maxLength: 1024
+        base_rev:
+          type: integer
+          format: int64
+          minimum: 0
+        status:
+          $ref: '#/components/schemas/KnowledgeStatus'
+        run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    UndoKnowledgeEntryRequest:
+      type: object
+      description: Request body to roll back a knowledge entry to `target_rev` or undo a specific `revision_id`.
+      properties:
+        target_rev:
+          type: integer
+          format: int64
+          minimum: 0
+        revision_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        expected_rev:
+          type: integer
+          format: int64
+          minimum: 1
+        archive_on_rev1:
+          type: boolean
+    ApproveKnowledgeProposalRequest:
+      type: object
+      description: Request body to approve a proposed knowledge entry under optimistic concurrency.
+      required:
+        - expected_rev
+      properties:
+        expected_rev:
+          type: integer
+          format: int64
+          minimum: 1
+    RejectKnowledgeProposalRequest:
+      type: object
+      description: Request body to reject a proposed knowledge entry under optimistic concurrency.
+      required:
+        - expected_rev
+      properties:
+        expected_rev:
+          type: integer
+          format: int64
+          minimum: 1
+        reason:
+          type: string
+          maxLength: 1024
+    PromoteKnowledgeEntryRequest:
+      type: object
+      description: Request body to promote a knowledge entry into a higher layer (defaults to `global_knowledge`).
+      properties:
+        target_layer:
+          $ref: '#/components/schemas/KnowledgeLayer'
+        target_scope_id:
+          type: string
+          maxLength: 128
     Blob:
       type: object
       description: Projection of table `blobs` (secret and tenant columns never returned).

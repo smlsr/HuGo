@@ -12,6 +12,9 @@ export const EVENT_TYPES = [
   'config.conflict',
   'device.revoked',
   'fleet.drift',
+  'knowledge.approved',
+  'knowledge.proposed',
+  'knowledge.updated',
   'lease.granted',
   'mcp.reconnect.needed',
   'mcp.server.health',
@@ -233,6 +236,67 @@ export interface FleetDriftData {
 export interface FleetDriftEvent extends EventEnvelopeBase {
   readonly type: 'fleet.drift';
   data: FleetDriftData;
+}
+
+export interface KnowledgeApprovedData {
+  entry_id: string;
+  layer: 'agent_knowledge' | 'task_knowledge' | 'global_knowledge';
+  scope_id: string;
+  key: string;
+  rev: number;
+  status: 'active' | 'proposed' | 'rejected' | 'archived';
+  summary: string;
+  actor: string;
+  approved_at?: string;
+  approved_by?: string;
+  bot_id?: string;
+  revision_id?: string;
+  run_id?: string;
+}
+
+export interface KnowledgeApprovedEvent extends EventEnvelopeBase {
+  readonly type: 'knowledge.approved';
+  data: KnowledgeApprovedData;
+}
+
+export interface KnowledgeProposedData {
+  entry_id: string;
+  layer: 'agent_knowledge' | 'task_knowledge' | 'global_knowledge';
+  scope_id: string;
+  key: string;
+  rev: number;
+  status: 'active' | 'proposed' | 'rejected' | 'archived';
+  summary: string;
+  actor: string;
+  bot_id?: string;
+  proposed_at?: string;
+  revision_id?: string;
+  run_id?: string;
+}
+
+export interface KnowledgeProposedEvent extends EventEnvelopeBase {
+  readonly type: 'knowledge.proposed';
+  data: KnowledgeProposedData;
+}
+
+export interface KnowledgeUpdatedData {
+  entry_id: string;
+  layer: 'agent_knowledge' | 'task_knowledge' | 'global_knowledge';
+  scope_id: string;
+  key: string;
+  rev: number;
+  status: 'active' | 'proposed' | 'rejected' | 'archived';
+  summary: string;
+  actor: string;
+  bot_id?: string;
+  revision_id?: string;
+  run_id?: string;
+  updated_at?: string;
+}
+
+export interface KnowledgeUpdatedEvent extends EventEnvelopeBase {
+  readonly type: 'knowledge.updated';
+  data: KnowledgeUpdatedData;
 }
 
 export interface LeaseGrantedData {
@@ -633,6 +697,9 @@ export type HugoEvent =
   | ConfigConflictEvent
   | DeviceRevokedEvent
   | FleetDriftEvent
+  | KnowledgeApprovedEvent
+  | KnowledgeProposedEvent
+  | KnowledgeUpdatedEvent
   | LeaseGrantedEvent
   | McpReconnectNeededEvent
   | McpServerHealthEvent
@@ -675,6 +742,9 @@ export interface EventDataByType {
   'config.conflict': ConfigConflictData;
   'device.revoked': DeviceRevokedData;
   'fleet.drift': FleetDriftData;
+  'knowledge.approved': KnowledgeApprovedData;
+  'knowledge.proposed': KnowledgeProposedData;
+  'knowledge.updated': KnowledgeUpdatedData;
   'lease.granted': LeaseGrantedData;
   'mcp.reconnect.needed': McpReconnectNeededData;
   'mcp.server.health': McpServerHealthData;
@@ -738,6 +808,12 @@ export function matchHugoEvent<R>(event: HugoEvent, handlers: HugoEventHandlers<
       return handlers['device.revoked'](event);
     case 'fleet.drift':
       return handlers['fleet.drift'](event);
+    case 'knowledge.approved':
+      return handlers['knowledge.approved'](event);
+    case 'knowledge.proposed':
+      return handlers['knowledge.proposed'](event);
+    case 'knowledge.updated':
+      return handlers['knowledge.updated'](event);
     case 'lease.granted':
       return handlers['lease.granted'](event);
     case 'mcp.reconnect.needed':

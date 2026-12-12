@@ -1,6 +1,7 @@
 import 'package:hugo_api/src/model/account.dart';
 import 'package:hugo_api/src/model/api_key.dart';
 import 'package:hugo_api/src/model/approval.dart';
+import 'package:hugo_api/src/model/approve_knowledge_proposal_request.dart';
 import 'package:hugo_api/src/model/audit_event.dart';
 import 'package:hugo_api/src/model/blob.dart';
 import 'package:hugo_api/src/model/bot.dart';
@@ -11,6 +12,10 @@ import 'package:hugo_api/src/model/device.dart';
 import 'package:hugo_api/src/model/fleet_report.dart';
 import 'package:hugo_api/src/model/fleet_service_row.dart';
 import 'package:hugo_api/src/model/health_info.dart';
+import 'package:hugo_api/src/model/knowledge_entry.dart';
+import 'package:hugo_api/src/model/knowledge_entry_list.dart';
+import 'package:hugo_api/src/model/knowledge_revision.dart';
+import 'package:hugo_api/src/model/knowledge_revision_list.dart';
 import 'package:hugo_api/src/model/list_api_keys200_response.dart';
 import 'package:hugo_api/src/model/list_approvals200_response.dart';
 import 'package:hugo_api/src/model/list_audit_events200_response.dart';
@@ -44,14 +49,18 @@ import 'package:hugo_api/src/model/plan.dart';
 import 'package:hugo_api/src/model/plugin_install.dart';
 import 'package:hugo_api/src/model/policy_rule.dart';
 import 'package:hugo_api/src/model/problem.dart';
+import 'package:hugo_api/src/model/promote_knowledge_entry_request.dart';
 import 'package:hugo_api/src/model/push_token.dart';
+import 'package:hugo_api/src/model/put_knowledge_entry_request.dart';
 import 'package:hugo_api/src/model/registry_plugin.dart';
+import 'package:hugo_api/src/model/reject_knowledge_proposal_request.dart';
 import 'package:hugo_api/src/model/routine.dart';
 import 'package:hugo_api/src/model/run.dart';
 import 'package:hugo_api/src/model/search_registry200_response.dart';
 import 'package:hugo_api/src/model/sign_in_request.dart';
 import 'package:hugo_api/src/model/skill.dart';
 import 'package:hugo_api/src/model/teach_session.dart';
+import 'package:hugo_api/src/model/undo_knowledge_entry_request.dart';
 import 'package:hugo_api/src/model/webhook_endpoint.dart';
 
 final _regList = RegExp(r'^List<(.*)>$');
@@ -90,6 +99,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return ApiKey.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Approval':
           return Approval.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ApproveKnowledgeProposalRequest':
+          return ApproveKnowledgeProposalRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'AuditEvent':
           return AuditEvent.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Blob':
@@ -110,6 +121,20 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return FleetServiceRow.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'HealthInfo':
           return HealthInfo.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'KnowledgeEntry':
+          return KnowledgeEntry.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'KnowledgeEntryList':
+          return KnowledgeEntryList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'KnowledgeLayer':
+          
+          
+        case 'KnowledgeRevision':
+          return KnowledgeRevision.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'KnowledgeRevisionList':
+          return KnowledgeRevisionList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'KnowledgeStatus':
+          
+          
         case 'ListApiKeys200Response':
           return ListApiKeys200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListApprovals200Response':
@@ -176,10 +201,16 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PolicyRule.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Problem':
           return Problem.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PromoteKnowledgeEntryRequest':
+          return PromoteKnowledgeEntryRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PushToken':
           return PushToken.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PutKnowledgeEntryRequest':
+          return PutKnowledgeEntryRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'RegistryPlugin':
           return RegistryPlugin.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'RejectKnowledgeProposalRequest':
+          return RejectKnowledgeProposalRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Routine':
           return Routine.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Run':
@@ -192,6 +223,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Skill.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'TeachSession':
           return TeachSession.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'UndoKnowledgeEntryRequest':
+          return UndoKnowledgeEntryRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'WebhookEndpoint':
           return WebhookEndpoint.fromJson(value as Map<String, dynamic>) as ReturnType;
         default:
