@@ -2578,6 +2578,7 @@ type extractMockCDPState struct {
 	axNodes          []map[string]any
 	boxModels        map[cdp.BackendNodeID]*dom.BoxModel
 	boxErr           map[cdp.BackendNodeID]string
+	layoutViewport   *page.LayoutViewport
 	screenshotBytes  []byte
 	screenshotParams []page.CaptureScreenshotParams
 	onScreenshot     func()
@@ -2736,6 +2737,15 @@ func openExtractMockCDPSession(t *testing.T, state *extractMockCDPState) *sessio
 				} else {
 					valRaw, _ := json.Marshal(u)
 					reply(map[string]any{"result": map[string]any{"type": "string", "value": json.RawMessage(valRaw)}})
+				}
+			case "Page.getLayoutMetrics":
+				state.mu.Lock()
+				lv := state.layoutViewport
+				state.mu.Unlock()
+				if lv != nil {
+					reply(page.GetLayoutMetricsResult{CSSLayoutViewport: lv})
+				} else {
+					reply(page.GetLayoutMetricsResult{})
 				}
 			case "Page.captureScreenshot":
 				var params page.CaptureScreenshotParams
@@ -3741,6 +3751,551 @@ func TestBRWExtractBugbotExtractGoRegressions(t *testing.T) {
 		row := res.Rows[0]
 		if row["lead"] != "Acme Corp" || row["stage"] != "Qualified" || row["seats"] != int64(42) || row["approved"] != true || row["archived"] != false {
 			t.Fatalf("row = %#v, want lead=Acme Corp stage=Qualified seats=42 approved=true archived=false", row)
+		}
+	})
+}
+
+type customIDCDPRunner struct {
+	snapshot.CDPRunner
+	id    string
+	botID string
+}
+
+func (c *customIDCDPRunner) ID() string { return c.id }
+func (c *customIDCDPRunner) BotID() string {
+	if c.botID != "" {
+		return c.botID
+	}
+	return c.CDPRunner.BotID()
+}
+
+// TestBRWExtractBugbotRound2Regressions covers all 4 Round 2 incremental Bugbot
+// findings on internal/browser/extract/extract.go.
+func TestBRWExtractBugbotRound2Regressions(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), "acct_acme")
+
+	// Finding 1: Empty / about:blank routeURL must not break BrowserRouter.Resolve
+	// on pre-attached or cached sessions, while real live active-tab URLs ARE routed
+	// and brand-new sessions without any URL fail without passing empty URL to router.
+	t.Run("1_EmptyOrAboutBlankRouteURLWithRealFakeRouter", func(t *testing.T) {
+		base := openFixtureSession(t, "https://crm.acme.test/leads", crmLeadsPageFixture(), nil)
+		realFakeRouter := browserfake.NewRouter(nil, nil)
+		aud := actions.NewMemoryAuditRecorder()
+		snaps := snapshot.NewService(snapshot.Config{})
+
+		svc := extract.NewService(extract.Config{
+			Snapshots: snaps,
+			Policy:    &stubPolicy{outcome: ports.PolicyOutcomeAllow},
+			Audit:     aud,
+			Router:    realFakeRouter,
+		})
+
+		// 1a. Pre-attached BrowserSession on about:blank with empty or about:blank CurrentURL
+		// must NOT fail with ErrInvalidInput from fake.Router.Resolve(URL: "").
+		blankSess := &customIDSession{
+			BrowserSession: base,
+			id:             "sess-blank-r2",
+			tabsFn: func(context.Context) ([]ports.BrowserTab, error) {
+				return []ports.BrowserTab{{ID: "t1", URL: "about:blank", Title: "Blank", Active: true}}, nil
+			},
+			shotFn: func(context.Context, ports.BrowserScreenshotOpts) (ports.BrowserScreenshot, error) {
+				return ports.BrowserScreenshot{MIMEType: "image/png", Data: testPNGBytes, Tainted: true}, nil
+			},
+		}
+		_, err := snaps.CaptureFromBackendSession(ctx, blankSess, snapshot.Options{AccountID: "acct_acme", BotID: "bot_atlas", RunID: "run_r2_1a"})
+		if err != nil {
+			t.Fatalf("CaptureFromBackendSession(blankSess): %v", err)
+		}
+		for _, curURL := range []string{"", "about:blank"} {
+			tgt := extract.Target{
+				AccountID:      "acct_acme",
+				BotID:          "bot_atlas",
+				RunID:          "run_r2_1a",
+				CurrentURL:     curURL,
+				BrowserSession: blankSess,
+			}
+			if _, err := svc.Extract(ctx, tgt, extract.ExtractRequest{
+				Schema: json.RawMessage(`{"lead":"string","status":"string","value":"number"}`),
+			}); err != nil {
+				t.Fatalf("Extract(pre-attached about:blank, CurrentURL=%q) err = %v", curURL, err)
+			}
+			if shot, err := svc.Screenshot(ctx, tgt, extract.ScreenshotRequest{}); err != nil || len(shot.Data) == 0 {
+				t.Fatalf("Screenshot(pre-attached about:blank, CurrentURL=%q) = (%d bytes, %v)", curURL, len(shot.Data), err)
+			}
+			if tabs, err := svc.Tabs(ctx, tgt, extract.TabsRequest{Action: "list"}); err != nil || len(tabs.Tabs) != 1 {
+				t.Fatalf("Tabs(list, pre-attached about:blank, CurrentURL=%q) = (%d tabs, %v)", curURL, len(tabs.Tabs), err)
+			}
+		}
+
+		// 1b. Pre-attached BrowserSession whose active tab has a real HTTP(S) URL while
+		// target.CurrentURL is empty discovers the live URL and passes it to s.router.Resolve.
+		var seenURLs []string
+		svcSpy := extract.NewService(extract.Config{
+			Snapshots: snaps,
+			Policy:    &stubPolicy{outcome: ports.PolicyOutcomeAllow},
+			Audit:     aud,
+			Router: stubRouterFunc(func(c context.Context, req ports.RouteRequest) (ports.RouteDecision, error) {
+				seenURLs = append(seenURLs, req.URL)
+				return realFakeRouter.Resolve(c, req)
+			}),
+		})
+		if _, err := svcSpy.Extract(ctx, extract.Target{
+			AccountID:      "acct_acme",
+			BotID:          "bot_atlas",
+			RunID:          "run_r2_1b",
+			CurrentURL:     "",
+			BrowserSession: base,
+		}, extract.ExtractRequest{
+			Schema: json.RawMessage(`{"lead":"string","status":"string","value":"number"}`),
+		}); err != nil {
+			t.Fatalf("Extract(empty CurrentURL with live HTTP tab) err = %v", err)
+		}
+		if len(seenURLs) != 1 || seenURLs[0] != "https://crm.acme.test/leads" {
+			t.Fatalf("router.Resolve URLs = %v, want [https://crm.acme.test/leads]", seenURLs)
+		}
+
+		// 1c. Cached session sitting on about:blank skips router.Resolve(URL:"") on subsequent calls.
+		var activeTabURL atomic.Value
+		activeTabURL.Store("https://crm.acme.test/leads")
+		cachedSess := &customIDSession{
+			BrowserSession: base,
+			id:             "sess-cached-blank-r2",
+			tabsFn: func(context.Context) ([]ports.BrowserTab, error) {
+				return []ports.BrowserTab{{ID: "t1", URL: activeTabURL.Load().(string), Active: true}}, nil
+			},
+			shotFn: func(context.Context, ports.BrowserScreenshotOpts) (ports.BrowserScreenshot, error) {
+				return ports.BrowserScreenshot{MIMEType: "image/png", Data: testPNGBytes, Tainted: true}, nil
+			},
+		}
+		var routerCalls atomic.Int32
+		svcCached := extract.NewService(extract.Config{
+			Snapshots: snaps,
+			Policy:    &stubPolicy{outcome: ports.PolicyOutcomeAllow},
+			Audit:     aud,
+			Router: stubRouterFunc(func(c context.Context, req ports.RouteRequest) (ports.RouteDecision, error) {
+				routerCalls.Add(1)
+				return realFakeRouter.Resolve(c, req)
+			}),
+			SessionOpener: func(context.Context, ports.RouteDecision, actions.Target) (ports.BrowserSession, error) {
+				return cachedSess, nil
+			},
+		})
+		// Warm cache with real HTTP URL.
+		if _, err := svcCached.Extract(ctx, extract.Target{
+			AccountID:  "acct_acme",
+			BotID:      "bot_atlas",
+			RunID:      "run_r2_1c",
+			BrowserID:  "br-cached-blank",
+			CurrentURL: "https://crm.acme.test/leads",
+		}, extract.ExtractRequest{
+			Schema: json.RawMessage(`{"lead":"string","status":"string","value":"number"}`),
+		}); err != nil {
+			t.Fatalf("warm Extract err = %v", err)
+		}
+		beforeCalls := routerCalls.Load()
+		activeTabURL.Store("about:blank")
+		if shot, err := svcCached.Screenshot(ctx, extract.Target{
+			AccountID:  "acct_acme",
+			BotID:      "bot_atlas",
+			RunID:      "run_r2_1c",
+			BrowserID:  "br-cached-blank",
+			CurrentURL: "about:blank",
+		}, extract.ScreenshotRequest{}); err != nil || len(shot.Data) == 0 {
+			t.Fatalf("Screenshot(cached session on about:blank) = (%d bytes, %v)", len(shot.Data), err)
+		}
+		if routerCalls.Load() != beforeCalls {
+			t.Fatalf("router.Resolve should not be invoked with empty URL on cached about:blank session (calls %d -> %d)", beforeCalls, routerCalls.Load())
+		}
+
+		// 1d. Opening a brand-new session with empty/about:blank URL fails with ErrInvalidInput
+		// without passing an empty URL to router.Resolve.
+		var emptyNewCalls atomic.Int32
+		svcNew := extract.NewService(extract.Config{
+			Policy: &stubPolicy{outcome: ports.PolicyOutcomeAllow},
+			Audit:  aud,
+			Router: stubRouterFunc(func(c context.Context, req ports.RouteRequest) (ports.RouteDecision, error) {
+				emptyNewCalls.Add(1)
+				return realFakeRouter.Resolve(c, req)
+			}),
+		})
+		if _, err := svcNew.Extract(ctx, extract.Target{
+			AccountID:  "acct_acme",
+			BotID:      "bot_atlas",
+			RunID:      "run_r2_1d",
+			BrowserID:  "br-brand-new",
+			CurrentURL: "about:blank",
+		}, extract.ExtractRequest{Schema: json.RawMessage(`{"lead":"string"}`)}); !errors.Is(err, ports.ErrInvalidInput) {
+			t.Fatalf("Extract(brand-new session on about:blank) err = %v, want ErrInvalidInput", err)
+		}
+		if emptyNewCalls.Load() != 0 {
+			t.Fatalf("router.Resolve invoked %d times with empty URL, want 0", emptyNewCalls.Load())
+		}
+	})
+
+	// Finding 2: Pre-attached non-stateless BrowserSession must not be rejected
+	// under auto routing when no explicit domain rule or PreferredBackend forbids it,
+	// and RouteRequest.PreferredBackend defaults to target.BrowserSession.BackendKind().
+	t.Run("2_PreAttachedNonStatelessSessionPreservedUnderAuto", func(t *testing.T) {
+		base := openFixtureSession(t, "https://crm.acme.test/leads", crmLeadsPageFixture(), nil)
+		aud := actions.NewMemoryAuditRecorder()
+
+		// 2a. With real fake.Router (auto default -> stateless), all 5 non-stateless
+		// pre-attached BrowserSession kinds succeed on Extract and Screenshot.
+		nonStatelessKinds := []ports.BrowserBackendKind{
+			ports.BrowserBackendPlaywrightPersistentMCP,
+			ports.BrowserBackendChromeDevToolsMCP,
+			ports.BrowserBackendBrowserbaseMCP,
+			ports.BrowserBackendKernelMCP,
+			ports.BrowserBackendCustomMCP,
+		}
+		realFakeRouter := browserfake.NewRouter(nil, nil)
+		for _, kind := range nonStatelessKinds {
+			snaps := snapshot.NewService(snapshot.Config{})
+			svc := extract.NewService(extract.Config{
+				Snapshots: snaps,
+				Policy:    &stubPolicy{outcome: ports.PolicyOutcomeAllow},
+				Audit:     aud,
+				Router:    realFakeRouter,
+			})
+			sess := &customIDSession{
+				BrowserSession: base,
+				id:             "sess-" + string(kind),
+				kind:           kind,
+				shotFn: func(context.Context, ports.BrowserScreenshotOpts) (ports.BrowserScreenshot, error) {
+					return ports.BrowserScreenshot{MIMEType: "image/png", Data: testPNGBytes, Tainted: true}, nil
+				},
+			}
+			tgt := extract.Target{
+				AccountID:      "acct_acme",
+				BotID:          "bot_atlas",
+				RunID:          "run_r2_2a_" + string(kind),
+				CurrentURL:     "https://crm.acme.test/leads",
+				BrowserSession: sess,
+			}
+			res, err := svc.Extract(ctx, tgt, extract.ExtractRequest{
+				Schema: json.RawMessage(`{"lead":"string","status":"string","value":"number"}`),
+			})
+			if err != nil {
+				t.Fatalf("Extract(pre-attached %s under fake.Router auto) err = %v", kind, err)
+			}
+			if res.BackendKind != kind {
+				t.Fatalf("Extract(pre-attached %s) BackendKind = %s, want %s", kind, res.BackendKind, kind)
+			}
+			shot, err := svc.Screenshot(ctx, tgt, extract.ScreenshotRequest{})
+			if err != nil {
+				t.Fatalf("Screenshot(pre-attached %s under fake.Router auto) err = %v", kind, err)
+			}
+			if shot.BackendKind != kind {
+				t.Fatalf("Screenshot(pre-attached %s) BackendKind = %s, want %s", kind, shot.BackendKind, kind)
+			}
+		}
+
+		// 2b. Verify RouteRequest.PreferredBackend defaults to target.BrowserSession.BackendKind()
+		// when target.PreferredBackend is empty, and honors explicit target.PreferredBackend.
+		var seenPreferred []ports.BrowserBackendKind
+		svcPref := extract.NewService(extract.Config{
+			Policy: &stubPolicy{outcome: ports.PolicyOutcomeAllow},
+			Audit:  aud,
+			Router: stubRouterFunc(func(_ context.Context, req ports.RouteRequest) (ports.RouteDecision, error) {
+				seenPreferred = append(seenPreferred, req.PreferredBackend)
+				kind := req.PreferredBackend
+				if kind == "" {
+					kind = ports.BrowserBackendPlaywrightMCP
+				}
+				return ports.RouteDecision{
+					BackendKind: kind,
+					Tier:        kind.DefaultTier(),
+					Mode:        ports.BrowserRoutingModeAuto,
+				}, nil
+			}),
+		})
+		persistSess := &customIDSession{
+			BrowserSession: base,
+			id:             "sess-persist-pref",
+			kind:           ports.BrowserBackendPlaywrightPersistentMCP,
+		}
+		res, err := svcPref.Extract(ctx, extract.Target{
+			AccountID:      "acct_acme",
+			BotID:          "bot_atlas",
+			RunID:          "run_r2_2b",
+			CurrentURL:     "https://crm.acme.test/leads",
+			BrowserSession: persistSess,
+		}, extract.ExtractRequest{Schema: json.RawMessage(`{"lead":"string","status":"string","value":"number"}`)})
+		if err != nil {
+			t.Fatalf("Extract(PreferredBackend defaulted) err = %v", err)
+		}
+		if res.BackendKind != ports.BrowserBackendPlaywrightPersistentMCP {
+			t.Fatalf("BackendKind = %s, want playwright-persistent-mcp", res.BackendKind)
+		}
+		if len(seenPreferred) != 1 || seenPreferred[0] != ports.BrowserBackendPlaywrightPersistentMCP {
+			t.Fatalf("RouteRequest.PreferredBackend = %v, want [playwright-persistent-mcp]", seenPreferred)
+		}
+
+		// 2c. Explicit domain rule (MatchedRuleID != "") still rejects mismatched pre-attached session.
+		fallbackBackend := &stubBackend{
+			kind: ports.BrowserBackendPlaywrightMCP,
+			openFn: func(context.Context, ports.BrowserOpenRequest) (ports.BrowserSession, error) {
+				return &customIDSession{BrowserSession: base, id: "pw-rule-1", kind: ports.BrowserBackendPlaywrightMCP}, nil
+			},
+		}
+		svcRule := extract.NewService(extract.Config{
+			Policy: &stubPolicy{outcome: ports.PolicyOutcomeAllow},
+			Audit:  aud,
+			Router: stubRouterFunc(func(context.Context, ports.RouteRequest) (ports.RouteDecision, error) {
+				return ports.RouteDecision{
+					BackendKind:   ports.BrowserBackendPlaywrightMCP,
+					Tier:          ports.BrowserTierStateless,
+					Mode:          ports.BrowserRoutingModeAuto,
+					MatchedRuleID: "rule-crm-stateless",
+					MatchedScope:  "org_rule",
+				}, nil
+			}),
+			Backends: map[ports.BrowserBackendKind]ports.BrowserBackend{
+				ports.BrowserBackendPlaywrightMCP: fallbackBackend,
+			},
+		})
+		resRule, err := svcRule.Extract(ctx, extract.Target{
+			AccountID:      "acct_acme",
+			BotID:          "bot_atlas",
+			RunID:          "run_r2_2c",
+			BrowserID:      "br-rule-mismatch",
+			CurrentURL:     "https://crm.acme.test/leads",
+			BrowserSession: persistSess, // persistent, forbidden by explicit domain rule
+		}, extract.ExtractRequest{Schema: json.RawMessage(`{"lead":"string","status":"string","value":"number"}`)})
+		if err != nil {
+			t.Fatalf("Extract(explicit domain rule mismatch) err = %v", err)
+		}
+		if resRule.BackendKind != ports.BrowserBackendPlaywrightMCP || fallbackBackend.openCalls.Load() != 1 {
+			t.Fatalf("expected domain rule to open playwright-mcp (open=1), got kind=%s open=%d", resRule.BackendKind, fallbackBackend.openCalls.Load())
+		}
+	})
+
+	// Finding 3: CDP snapshot key uses BotID fallback when runner.ID() normalizes to
+	// "default" (matching snapshot.Service.CaptureCDP) across Extract, Screenshot,
+	// ref resolution, snapshot_first, and screenshot budget caps.
+	t.Run("3_CDPSnapshotKeyAlignsWithCaptureCDPBotIDFallback", func(t *testing.T) {
+		const btnBackendID cdp.BackendNodeID = 888
+		cdpState := &extractMockCDPState{
+			url:   "https://crm.acme.test/leads",
+			title: "Leads",
+			axNodes: []map[string]any{
+				{
+					"nodeId":   "ax-root",
+					"role":     map[string]any{"type": "role", "value": "RootWebArea"},
+					"name":     map[string]any{"type": "computedString", "value": "Leads"},
+					"childIds": []string{"ax-tbl", "ax-btn"},
+				},
+				{
+					"nodeId":   "ax-tbl",
+					"parentId": "ax-root",
+					"role":     map[string]any{"type": "role", "value": "table"},
+					"name":     map[string]any{"type": "computedString", "value": "Leads Table"},
+					"childIds": []string{"ax-hdr", "ax-r1"},
+				},
+				{
+					"nodeId":   "ax-hdr",
+					"parentId": "ax-tbl",
+					"role":     map[string]any{"type": "role", "value": "row"},
+					"childIds": []string{"ax-h1", "ax-h2"},
+				},
+				{
+					"nodeId":   "ax-h1",
+					"parentId": "ax-hdr",
+					"role":     map[string]any{"type": "role", "value": "columnheader"},
+					"name":     map[string]any{"type": "computedString", "value": "Lead"},
+				},
+				{
+					"nodeId":   "ax-h2",
+					"parentId": "ax-hdr",
+					"role":     map[string]any{"type": "role", "value": "columnheader"},
+					"name":     map[string]any{"type": "computedString", "value": "Status"},
+				},
+				{
+					"nodeId":   "ax-r1",
+					"parentId": "ax-tbl",
+					"role":     map[string]any{"type": "role", "value": "row"},
+					"childIds": []string{"ax-c1", "ax-c2"},
+				},
+				{
+					"nodeId":   "ax-c1",
+					"parentId": "ax-r1",
+					"role":     map[string]any{"type": "role", "value": "cell"},
+					"name":     map[string]any{"type": "computedString", "value": "Acme Corp"},
+				},
+				{
+					"nodeId":   "ax-c2",
+					"parentId": "ax-r1",
+					"role":     map[string]any{"type": "role", "value": "cell"},
+					"name":     map[string]any{"type": "computedString", "value": "Open"},
+				},
+				{
+					"nodeId":           "ax-btn",
+					"parentId":         "ax-root",
+					"backendDOMNodeId": int64(btnBackendID),
+					"role":             map[string]any{"type": "role", "value": "button"},
+					"name":             map[string]any{"type": "computedString", "value": "Export CSV"},
+				},
+			},
+			boxModels: map[cdp.BackendNodeID]*dom.BoxModel{
+				btnBackendID: {
+					Border: dom.Quad{5, 10, 105, 10, 105, 50, 5, 50},
+					Width:  100,
+					Height: 40,
+				},
+			},
+			boxErr:          map[cdp.BackendNodeID]string{},
+			screenshotBytes: testPNGBytes,
+		}
+		rawCDPSess := openExtractMockCDPSession(t, cdpState)
+		// Force runner.ID() == "" so snapshot.Service.CaptureCDP keys by BotID ("bot_atlas").
+		wrappedCDP := &customIDCDPRunner{
+			CDPRunner: rawCDPSess,
+			id:        "",
+			botID:     "bot_atlas",
+		}
+
+		snaps := snapshot.NewService(snapshot.Config{})
+		svc := extract.NewService(extract.Config{
+			Snapshots: snaps,
+			Policy:    &stubPolicy{outcome: ports.PolicyOutcomeAllow},
+			Audit:     actions.NewMemoryAuditRecorder(),
+		})
+
+		snap, err := snaps.CaptureCDP(ctx, wrappedCDP, snapshot.Options{
+			AccountID: "acct_acme",
+			BotID:     "bot_atlas",
+			RunID:     "run_r2_3",
+		})
+		if err != nil {
+			t.Fatalf("CaptureCDP(empty ID, BotID=bot_atlas): %v", err)
+		}
+		tbl, ok := snap.FindByRoleAndName("table", "Leads Table")
+		if !ok {
+			t.Fatalf("Leads Table not found in snapshot")
+		}
+		btn, ok := snap.FindByRoleAndName("button", "Export CSV")
+		if !ok {
+			t.Fatalf("Export CSV button not found in snapshot")
+		}
+
+		tgt := extract.Target{
+			AccountID:  "acct_acme",
+			BotID:      "bot_atlas",
+			RunID:      "run_r2_3",
+			CDPSession: wrappedCDP,
+		}
+
+		// Extract with Ref resolves under BotID key ("bot_atlas"), not "default".
+		extRes, err := svc.Extract(ctx, tgt, extract.ExtractRequest{
+			Ref:    tbl.Ref,
+			Schema: json.RawMessage(`{"lead":"string","status":"string"}`),
+		})
+		if err != nil {
+			t.Fatalf("Extract(CDP empty ID + BotID fallback ref) err = %v", err)
+		}
+		if extRes.RowCount != 1 || extRes.Rows[0]["lead"] != "Acme Corp" {
+			t.Fatalf("Extract unexpected rows: %+v", extRes.Rows)
+		}
+
+		// Screenshot with Ref + snapshot_first + 3-screenshot cap all key by "bot_atlas".
+		for i := 1; i <= 3; i++ {
+			shot, err := svc.Screenshot(ctx, tgt, extract.ScreenshotRequest{Ref: btn.Ref})
+			if err != nil {
+				t.Fatalf("Screenshot #%d (CDP BotID fallback) err = %v", i, err)
+			}
+			if shot.ContextCount != i {
+				t.Fatalf("Screenshot #%d ContextCount = %d, want %d", i, shot.ContextCount, i)
+			}
+		}
+		if cnt := snaps.ScreenshotCount("bot_atlas"); cnt != 3 {
+			t.Fatalf("ScreenshotCount(bot_atlas) = %d, want 3", cnt)
+		}
+		if _, err := svc.Screenshot(ctx, tgt, extract.ScreenshotRequest{Ref: btn.Ref}); !errors.Is(err, extract.ErrScreenshotBudgetExceeded) {
+			t.Fatalf("Screenshot #4 (CDP BotID fallback) err = %v, want ErrScreenshotBudgetExceeded", err)
+		}
+	})
+
+	// Finding 4: CDP element screenshot adds Page.getLayoutMetrics CSSLayoutViewport
+	// PageX / PageY scroll offset to DOM.getBoxModel viewport-relative coordinates.
+	t.Run("4_CDPElementScreenshotAddsLayoutViewportScrollOffset", func(t *testing.T) {
+		const scrolledNodeID cdp.BackendNodeID = 909
+		cdpState := &extractMockCDPState{
+			url:   "https://crm.acme.test/long-page",
+			title: "Long Page",
+			axNodes: []map[string]any{
+				{
+					"nodeId":   "ax-root",
+					"role":     map[string]any{"type": "role", "value": "RootWebArea"},
+					"name":     map[string]any{"type": "computedString", "value": "Long Page"},
+					"childIds": []string{"ax-el"},
+				},
+				{
+					"nodeId":           "ax-el",
+					"parentId":         "ax-root",
+					"backendDOMNodeId": int64(scrolledNodeID),
+					"role":             map[string]any{"type": "role", "value": "button"},
+					"name":             map[string]any{"type": "computedString", "value": "Bottom Submit"},
+				},
+			},
+			boxModels: map[cdp.BackendNodeID]*dom.BoxModel{
+				scrolledNodeID: {
+					// Viewport-relative quad: X=10..310 (W=300), Y=20..140 (H=120).
+					Border: dom.Quad{10, 20, 310, 20, 310, 140, 10, 140},
+					Width:  300,
+					Height: 120,
+				},
+			},
+			layoutViewport: &page.LayoutViewport{
+				PageX:        125,
+				PageY:        640,
+				ClientWidth:  1280,
+				ClientHeight: 720,
+			},
+			boxErr:          map[cdp.BackendNodeID]string{},
+			screenshotBytes: testPNGBytes,
+		}
+		cdpSess := openExtractMockCDPSession(t, cdpState)
+		snaps := snapshot.NewService(snapshot.Config{})
+		svc := extract.NewService(extract.Config{
+			Snapshots: snaps,
+			Policy:    &stubPolicy{outcome: ports.PolicyOutcomeAllow},
+			Audit:     actions.NewMemoryAuditRecorder(),
+		})
+
+		snap, err := snaps.CaptureCDP(ctx, cdpSess, snapshot.Options{
+			AccountID: "acct_acme",
+			BotID:     "bot_atlas",
+			RunID:     "run_r2_4",
+		})
+		if err != nil {
+			t.Fatalf("CaptureCDP: %v", err)
+		}
+		btn, ok := snap.FindByRoleAndName("button", "Bottom Submit")
+		if !ok {
+			t.Fatalf("Bottom Submit button not found in snapshot")
+		}
+
+		if _, err := svc.Screenshot(ctx, extract.Target{
+			AccountID:  "acct_acme",
+			BotID:      "bot_atlas",
+			RunID:      "run_r2_4",
+			CDPSession: cdpSess,
+		}, extract.ScreenshotRequest{Ref: btn.Ref, Format: "png"}); err != nil {
+			t.Fatalf("Screenshot(scrolled CDP ref) err = %v", err)
+		}
+
+		cdpState.mu.Lock()
+		defer cdpState.mu.Unlock()
+		if len(cdpState.screenshotParams) != 1 {
+			t.Fatalf("Page.captureScreenshot calls = %d, want 1", len(cdpState.screenshotParams))
+		}
+		clip := cdpState.screenshotParams[0].Clip
+		if clip == nil {
+			t.Fatalf("expected non-nil Clip on scrolled element screenshot")
+		}
+		// Document coordinates = viewport quad (10, 20) + scroll offset (125, 640) = (135, 660).
+		if clip.X != 135 || clip.Y != 660 || clip.Width != 300 || clip.Height != 120 || clip.Scale != 1 {
+			t.Fatalf("Clip = %+v, want {X:135 Y:660 Width:300 Height:120 Scale:1}", clip)
 		}
 	})
 }

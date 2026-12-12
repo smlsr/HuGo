@@ -43,6 +43,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/dom"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
@@ -971,7 +972,7 @@ func (s *Service) Extract(ctx context.Context, target Target, req ExtractRequest
 		case sess != nil:
 			snapBrowserID = snapshotBrowserKey(sess.ID())
 		case cdpRunner != nil:
-			snapBrowserID = snapshotBrowserKey(cdpRunner.ID())
+			snapBrowserID = cdpSnapshotBrowserKey(cdpRunner, target.BotID)
 		}
 
 		// When plan.needsOpen opened a session, resolve normRef against the exact
@@ -1901,7 +1902,7 @@ func (s *Service) Screenshot(ctx context.Context, target Target, req ScreenshotR
 	case sess != nil:
 		snapBrowserID = snapshotBrowserKey(sess.ID())
 	case cdpRunner != nil:
-		snapBrowserID = snapshotBrowserKey(cdpRunner.ID())
+		snapBrowserID = cdpSnapshotBrowserKey(cdpRunner, target.BotID)
 	}
 
 	callCtx, cancel := s.deriveTimeout(ctx)
@@ -1975,6 +1976,7 @@ func (s *Service) Screenshot(ctx context.Context, target Target, req ScreenshotR
 	case cdpRunner != nil:
 		adapter := &cdpScreenshotSession{
 			runner:    cdpRunner,
+			botID:     target.BotID,
 			refTarget: refPtr,
 		}
 		shot, shotErr = s.snapshots.CaptureScreenshotBackend(callCtx, adapter, shotOpts, snapCallOpts)
@@ -2648,6 +2650,22 @@ func snapshotBrowserKey(id string) string {
 	return trimmed
 }
 
+// cdpSnapshotBrowserKey matches snapshot.Service.CaptureCDP's browser-key
+// derivation: normalize runner.ID(), and when it resolves to "default" while a
+// non-empty BotID is available (from target.BotID or runner.BotID()), key by
+// that BotID so refs, snapshot_first, and screenshot budgets never drift.
+func cdpSnapshotBrowserKey(runner snapshot.CDPRunner, targetBotID string) string {
+	if runner == nil {
+		return "default"
+	}
+	browserID := snapshotBrowserKey(runner.ID())
+	botID := firstNonEmpty(targetBotID, runner.BotID())
+	if botID != "" && browserID == "default" {
+		return botID
+	}
+	return browserID
+}
+
 func decisionAllowsBackend(dec ports.RouteDecision, kind ports.BrowserBackendKind) bool {
 	if dec.BackendKind == "" && len(dec.FallbackOrder) == 0 {
 		return true
@@ -2658,12 +2676,31 @@ func decisionAllowsBackend(dec ports.RouteDecision, kind ports.BrowserBackendKin
 	return slices.Contains(dec.FallbackOrder, kind)
 }
 
+func preAttachedSessionAllowed(dec ports.RouteDecision, kind ports.BrowserBackendKind, callerPreferred ports.BrowserBackendKind) bool {
+	if decisionAllowsBackend(dec, kind) {
+		return true
+	}
+	if callerPreferred != "" {
+		return false
+	}
+	if dec.Mode != ports.BrowserRoutingModeAuto || dec.Locked || strings.TrimSpace(dec.MatchedRuleID) != "" {
+		return false
+	}
+	scope := strings.ToLower(strings.TrimSpace(dec.MatchedScope))
+	if (scope == "default" || scope == "org_policy" || scope == "bot_policy") &&
+		(dec.Tier == "" || dec.Tier == ports.BrowserTierStateless) &&
+		(dec.BackendKind == ports.BrowserBackendPlaywrightMCP || dec.BackendKind == ports.BrowserBackendBoxChromeDP) {
+		return true
+	}
+	return false
+}
+
 func (s *Service) resolveSnapshotBrowserID(target Target) string {
 	switch {
 	case target.BrowserSession != nil:
 		return snapshotBrowserKey(target.BrowserSession.ID())
 	case target.CDPSession != nil:
-		return snapshotBrowserKey(target.CDPSession.ID())
+		return cdpSnapshotBrowserKey(target.CDPSession, target.BotID)
 	}
 	logicalID := target.browserID()
 	s.mu.RLock()
@@ -2676,39 +2713,63 @@ func (s *Service) resolveSnapshotBrowserID(target Target) string {
 }
 
 func (s *Service) planExecutionTarget(ctx context.Context, target Target, actionURL string) (executionPlan, error) {
-	// Always resolve routing policy when target.RouteDecision or s.router is
-	// configured, even when a session handle is pre-attached, so router policies
-	// (ErrHostOfflineLocalOnly, ErrSiteBlocked, ScreenshotMode, SnapshotFirst)
-	// are always enforced.
+	cachedSess, cachedKind := s.findAnyCachedSessionWithKind(target.browserID())
+	hasExisting := target.BrowserSession != nil || target.CDPSession != nil || cachedSess != nil
+
+	// Resolve routing policy whenever target.RouteDecision is given or s.router
+	// is configured with a real non-blank route URL (or when opening a new
+	// session). Never call s.router.Resolve with an empty URL when a pre-attached
+	// or cached session is sitting on an empty / about:blank page.
 	var resolvedDec *ports.RouteDecision
 	if target.RouteDecision != nil {
 		cp := *target.RouteDecision
 		resolvedDec = &cp
 	} else if s.router != nil {
-		hostOnline := true
-		if target.HostOnline != nil {
-			hostOnline = *target.HostOnline
+		routeURL := strings.TrimSpace(actionURL)
+		if routeURL == "" || isAboutBlank(routeURL) {
+			if live := s.resolveLiveBrowserURL(ctx, target, nil, nil); live != "" && !isAboutBlank(live) {
+				routeURL = live
+			} else {
+				routeURL = ""
+			}
 		}
-		routeURL := actionURL
-		if isAboutBlank(routeURL) {
-			routeURL = ""
-		}
-		dec, err := s.router.Resolve(ctx, ports.RouteRequest{
-			AccountID:        resolveAccountID(ctx, target.AccountID),
-			BotID:            strings.TrimSpace(target.BotID),
-			URL:              routeURL,
-			RunOrigin:        strings.TrimSpace(target.Origin),
-			Placement:        strings.TrimSpace(target.Placement),
-			HostOnline:       hostOnline,
-			PreferredBackend: target.PreferredBackend,
-		})
-		if err != nil {
+
+		if routeURL != "" {
+			hostOnline := true
+			if target.HostOnline != nil {
+				hostOnline = *target.HostOnline
+			}
+			preferredBackend := target.PreferredBackend
+			if preferredBackend == "" {
+				switch {
+				case target.BrowserSession != nil:
+					preferredBackend = target.BrowserSession.BackendKind()
+				case target.CDPSession != nil:
+					preferredBackend = ports.BrowserBackendBoxChromeDP
+				}
+			}
+			dec, err := s.router.Resolve(ctx, ports.RouteRequest{
+				AccountID:        resolveAccountID(ctx, target.AccountID),
+				BotID:            strings.TrimSpace(target.BotID),
+				URL:              routeURL,
+				RunOrigin:        strings.TrimSpace(target.Origin),
+				Placement:        strings.TrimSpace(target.Placement),
+				HostOnline:       hostOnline,
+				PreferredBackend: preferredBackend,
+			})
+			if err != nil {
+				return executionPlan{
+					routeMeta:    fallbackRouteMeta(target),
+					refBrowserID: s.resolveSnapshotBrowserID(target),
+				}, err
+			}
+			resolvedDec = &dec
+		} else if !hasExisting {
 			return executionPlan{
 				routeMeta:    fallbackRouteMeta(target),
 				refBrowserID: s.resolveSnapshotBrowserID(target),
-			}, err
+			}, fmt.Errorf("%w: browser routing requires a non-empty target URL when opening a new session", ports.ErrInvalidInput)
 		}
-		resolvedDec = &dec
 	}
 
 	if target.BrowserSession != nil {
@@ -2716,7 +2777,7 @@ func (s *Service) planExecutionTarget(ctx context.Context, target Target, action
 		if kind == "" {
 			kind = ports.BrowserBackendPlaywrightMCP
 		}
-		if resolvedDec == nil || decisionAllowsBackend(*resolvedDec, kind) {
+		if resolvedDec == nil || preAttachedSessionAllowed(*resolvedDec, kind, target.PreferredBackend) {
 			rm := routeContext{
 				backendKind: kind,
 				tier:        kind.DefaultTier(),
@@ -2744,7 +2805,7 @@ func (s *Service) planExecutionTarget(ctx context.Context, target Target, action
 
 	if target.CDPSession != nil {
 		kind := ports.BrowserBackendBoxChromeDP
-		if resolvedDec == nil || decisionAllowsBackend(*resolvedDec, kind) {
+		if resolvedDec == nil || preAttachedSessionAllowed(*resolvedDec, kind, target.PreferredBackend) {
 			rm := routeContext{
 				backendKind: kind,
 				tier:        ports.BrowserTierStateless,
@@ -2765,7 +2826,7 @@ func (s *Service) planExecutionTarget(ctx context.Context, target Target, action
 			return executionPlan{
 				cdpRunner:    target.CDPSession,
 				routeMeta:    rm,
-				refBrowserID: snapshotBrowserKey(target.CDPSession.ID()),
+				refBrowserID: cdpSnapshotBrowserKey(target.CDPSession, target.BotID),
 			}, nil
 		}
 	}
@@ -2781,11 +2842,11 @@ func (s *Service) planExecutionTarget(ctx context.Context, target Target, action
 		if rm.tier == "" {
 			rm.tier = rm.backendKind.DefaultTier()
 		}
-		if sess, cachedKind := s.findCachedSession(target.browserID(), dec); sess != nil {
-			if cachedKind != "" {
-				rm.backendKind = cachedKind
-				if cachedKind != dec.BackendKind || rm.tier == "" {
-					rm.tier = cachedKind.DefaultTier()
+		if sess, hitKind := s.findCachedSession(target.browserID(), dec); sess != nil {
+			if hitKind != "" {
+				rm.backendKind = hitKind
+				if hitKind != dec.BackendKind || rm.tier == "" {
+					rm.tier = hitKind.DefaultTier()
 				}
 			}
 			return executionPlan{
@@ -2798,6 +2859,29 @@ func (s *Service) planExecutionTarget(ctx context.Context, target Target, action
 			routeMeta:    rm,
 			refBrowserID: s.resolveSnapshotBrowserID(target),
 			needsOpen:    true,
+		}, nil
+	}
+
+	if cachedSess != nil {
+		kind := cachedKind
+		if kind == "" {
+			kind = cachedSess.BackendKind()
+		}
+		if kind == "" {
+			kind = ports.BrowserBackendPlaywrightMCP
+		}
+		rm := routeContext{
+			backendKind: kind,
+			tier:        kind.DefaultTier(),
+			routingMode: target.RoutingMode,
+		}
+		if rm.routingMode == "" {
+			rm.routingMode = ports.BrowserRoutingModeAuto
+		}
+		return executionPlan{
+			sess:         cachedSess,
+			routeMeta:    rm,
+			refBrowserID: snapshotBrowserKey(cachedSess.ID()),
 		}, nil
 	}
 
@@ -2926,15 +3010,24 @@ func (s *Service) findCachedSession(browserID string, dec ports.RouteDecision) (
 }
 
 func (s *Service) findAnyCachedSession(browserID string) ports.BrowserSession {
+	sess, _ := s.findAnyCachedSessionWithKind(browserID)
+	return sess
+}
+
+func (s *Service) findAnyCachedSessionWithKind(browserID string) (ports.BrowserSession, ports.BrowserBackendKind) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	prefix := browserID + "::"
 	for k, sess := range s.sessions {
 		if strings.HasPrefix(k, prefix) && sess != nil {
-			return sess
+			kind := ports.BrowserBackendKind(strings.TrimPrefix(k, prefix))
+			if kind == "" {
+				kind = sess.BackendKind()
+			}
+			return sess, kind
 		}
 	}
-	return nil
+	return nil, ""
 }
 
 func (s *Service) cacheSession(browserID string, kind ports.BrowserBackendKind, sess ports.BrowserSession) {
@@ -3012,7 +3105,7 @@ func (s *Service) resolveLiveBrowserURL(
 			aliasSeed = append(aliasSeed, snapshotBrowserKey(candidateSess.ID()))
 		}
 		if candidateCDP != nil {
-			aliasSeed = append(aliasSeed, snapshotBrowserKey(candidateCDP.ID()))
+			aliasSeed = append(aliasSeed, cdpSnapshotBrowserKey(candidateCDP, target.BotID), snapshotBrowserKey(candidateCDP.ID()))
 		}
 		for _, id := range collectBrowserAliasIDs(aliasSeed...) {
 			if u := s.actions.CachedURL(id); u != "" {
@@ -3112,14 +3205,12 @@ func readCDPLiveURL(ctx context.Context, runner snapshot.CDPRunner) string {
 // CDP element clipping (opts.Ref) and requested image format (png/jpeg/webp).
 type cdpScreenshotSession struct {
 	runner    snapshot.CDPRunner
+	botID     string
 	refTarget *snapshot.RefTarget
 }
 
 func (a *cdpScreenshotSession) ID() string {
-	if a.runner == nil {
-		return ""
-	}
-	return a.runner.ID()
+	return cdpSnapshotBrowserKey(a.runner, a.botID)
 }
 
 func (a *cdpScreenshotSession) BackendKind() ports.BrowserBackendKind {
@@ -3229,6 +3320,16 @@ func (a *cdpScreenshotSession) Screenshot(ctx context.Context, opts ports.Browse
 					Reason:  "empty_box",
 					Message: fmt.Sprintf("%s: element [%s] has no visible layout box; call browser_snapshot to refresh element refs", snapshot.StaleRefCode, a.refTarget.Ref),
 				}
+			}
+			// DOM.getBoxModel quads are layout-viewport-relative, while
+			// Page.captureScreenshot clip coordinates are document/CSS-page-relative.
+			metrics, metricsErr := chromedp.Call(tCtx, page.GetLayoutMetrics, cdp.Empty{})
+			if metricsErr != nil && tCtx.Err() != nil {
+				return metricsErr
+			}
+			if metricsErr == nil && metrics.CSSLayoutViewport != nil {
+				clip.X += float64(metrics.CSSLayoutViewport.PageX)
+				clip.Y += float64(metrics.CSSLayoutViewport.PageY)
 			}
 			params.Clip = &clip
 			beyond := true
