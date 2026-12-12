@@ -87,6 +87,13 @@ const (
 	// ("*") whose principal carries no tenant account_id. Unauthenticated
 	// callers are always rejected with 401 before this scope is ever consulted.
 	platformAuditAccountID = "00000000000000000000000000"
+
+	// stagedDisabledSuffix marks a future-scheduled model@version staging row
+	// whose operator-requested enabled state is false (scheduled SKU retirement).
+	// sanitizeVersionTag never emits '!', so this suffix cannot collide with any
+	// user-supplied rate_card_version while allowing staged rows to stay
+	// Enabled=false in ListPrices until promotion.
+	stagedDisabledSuffix = "!disabled"
 )
 
 var (
@@ -149,37 +156,41 @@ type directoryUpdateTxRepo interface {
 
 // Config configures a platform API Handler.
 type Config struct {
-	Enforcer          app.Enforcer
-	Prober            FleetProber
-	Plans             ports.PlanRepo[computers.Plan]
-	VersionPolicies   portprodcap.VersionPolicyStore
-	Directory         ports.Repo[prodcapstore.KnownConnectorEntry]
-	Prices            ports.PriceCatalog
-	Auditor           AuditAppender
-	Tx                ports.Tx
-	Commands          ports.Commands
-	Forwarder         ports.Forwarder
-	IdempotencyRepo   ports.Repo[httpx.IdempotencyRecord]
-	AllowLoopbackHTTP bool
-	Clock             ports.Clock
-	Logger            *slog.Logger
+	Enforcer            app.Enforcer
+	Prober              FleetProber
+	Plans               ports.PlanRepo[computers.Plan]
+	VersionPolicies     portprodcap.VersionPolicyStore
+	Directory           ports.Repo[prodcapstore.KnownConnectorEntry]
+	Prices              ports.PriceCatalog
+	Auditor             AuditAppender
+	Tx                  ports.Tx
+	Commands            ports.Commands
+	Forwarder           ports.Forwarder
+	IdempotencyRepo     ports.Repo[httpx.IdempotencyRecord]
+	DeviceAccountLookup func(ctx context.Context, deviceID string) (string, error)
+	AccountLookup       func(ctx context.Context, idOrSlug string) (string, error)
+	AllowLoopbackHTTP   bool
+	Clock               ports.Clock
+	Logger              *slog.Logger
 }
 
 // Handler implements the seven Cloud API platform operations on gen.ServerInterface.
 type Handler struct {
-	enforcer          app.Enforcer
-	prober            FleetProber
-	plans             ports.PlanRepo[computers.Plan]
-	versionPolicies   portprodcap.VersionPolicyStore
-	directory         ports.Repo[prodcapstore.KnownConnectorEntry]
-	prices            ports.PriceCatalog
-	auditor           AuditAppender
-	commands          ports.Commands
-	forwarder         ports.Forwarder
-	idempotency       *httpx.IdempotencyMiddleware
-	allowLoopbackHTTP bool
-	clock             ports.Clock
-	logger            *slog.Logger
+	enforcer            app.Enforcer
+	prober              FleetProber
+	plans               ports.PlanRepo[computers.Plan]
+	versionPolicies     portprodcap.VersionPolicyStore
+	directory           ports.Repo[prodcapstore.KnownConnectorEntry]
+	prices              ports.PriceCatalog
+	auditor             AuditAppender
+	commands            ports.Commands
+	forwarder           ports.Forwarder
+	deviceAccountLookup func(ctx context.Context, deviceID string) (string, error)
+	accountLookup       func(ctx context.Context, idOrSlug string) (string, error)
+	idempotency         *httpx.IdempotencyMiddleware
+	allowLoopbackHTTP   bool
+	clock               ports.Clock
+	logger              *slog.Logger
 }
 
 // NewHandler constructs a Handler from cfg.
@@ -200,15 +211,17 @@ func NewHandler(cfg Config) *Handler {
 		)
 	}
 	return &Handler{
-		enforcer:        cfg.Enforcer,
-		prober:          cfg.Prober,
-		plans:           cfg.Plans,
-		versionPolicies: cfg.VersionPolicies,
-		directory:       cfg.Directory,
-		prices:          cfg.Prices,
-		auditor:         cfg.Auditor,
-		commands:        cfg.Commands,
-		forwarder:       cfg.Forwarder,
+		enforcer:            cfg.Enforcer,
+		prober:              cfg.Prober,
+		plans:               cfg.Plans,
+		versionPolicies:     cfg.VersionPolicies,
+		directory:           cfg.Directory,
+		prices:              cfg.Prices,
+		auditor:             cfg.Auditor,
+		commands:            cfg.Commands,
+		forwarder:           cfg.Forwarder,
+		deviceAccountLookup: cfg.DeviceAccountLookup,
+		accountLookup:       cfg.AccountLookup,
 		idempotency: httpx.NewIdempotencyMiddleware(httpx.IdempotencyConfig{
 			Repo:  idemRepo,
 			Clock: clk,
@@ -383,7 +396,7 @@ func (h *Handler) PutPlan(w http.ResponseWriter, r *http.Request, planId string,
 		}
 
 		if deviceID := targetDeviceID(r); deviceID != "" {
-			h.enqueueDeviceSync(r.Context(), principal, deviceID, CommandPutPlan, PutPlanCommand{
+			h.enqueueDeviceSync(r, principal, deviceID, CommandPutPlan, PutPlanCommand{
 				PlanID:  id,
 				Request: req,
 			})
@@ -507,7 +520,7 @@ func (h *Handler) PutClientVersionPolicy(w http.ResponseWriter, r *http.Request,
 		}
 
 		if deviceID := targetDeviceID(r); deviceID != "" {
-			h.enqueueDeviceSync(r.Context(), principal, deviceID, CommandPutVersionPolicy, PutVersionPolicyCommand{
+			h.enqueueDeviceSync(r, principal, deviceID, CommandPutVersionPolicy, PutVersionPolicyCommand{
 				Platform:  gen.ClientPlatform(plat),
 				UpdatedBy: actor,
 				Request:   req,
@@ -594,7 +607,7 @@ func (h *Handler) PutKnownDirectoryEntry(w http.ResponseWriter, r *http.Request,
 		}
 
 		if deviceID := targetDeviceID(r); deviceID != "" {
-			h.enqueueDeviceSync(r.Context(), principal, deviceID, CommandPutDirectoryEntry, PutDirectoryEntryCommand{
+			h.enqueueDeviceSync(r, principal, deviceID, CommandPutDirectoryEntry, PutDirectoryEntryCommand{
 				EntryID: id,
 				Request: req,
 			})
@@ -685,7 +698,7 @@ func (h *Handler) PutPriceListEntry(w http.ResponseWriter, r *http.Request, _ ge
 			resolvedFrom := resp.EffectiveFrom.UTC()
 			syncReq.RateCardVersion = &resolvedVer
 			syncReq.EffectiveFrom = &resolvedFrom
-			h.enqueueDeviceSync(r.Context(), principal, deviceID, CommandPutPriceListEntry, PutPriceListEntryCommand{
+			h.enqueueDeviceSync(r, principal, deviceID, CommandPutPriceListEntry, PutPriceListEntryCommand{
 				Request: syncReq,
 			})
 		}
@@ -732,6 +745,21 @@ func lockPriceModel(model string) func() {
 	}
 }
 
+func rawPriceCatalog(catalog ports.PriceCatalog) ports.PriceCatalog {
+	switch c := catalog.(type) {
+	case *dbPriceCatalog:
+		return c.PriceCatalog
+	case *promotingPriceCatalog:
+		return c.PriceCatalog
+	default:
+		return catalog
+	}
+}
+
+func isStagedDisabledKey(modelKey string) bool {
+	return strings.HasSuffix(modelKey, stagedDisabledSuffix)
+}
+
 func runSerializedPriceUpdate(
 	ctx context.Context,
 	catalog ports.PriceCatalog,
@@ -744,7 +772,7 @@ func runSerializedPriceUpdate(
 	if txCat, ok := catalog.(priceUpdateTxCatalog); ok {
 		return txCat.RunPriceUpdateTx(ctx, model, fn)
 	}
-	return fn(ctx, catalog, nil, nil)
+	return fn(ctx, rawPriceCatalog(catalog), nil, nil)
 }
 
 // PromoteDuePrices promotes any future-scheduled SKU price windows whose
@@ -759,13 +787,13 @@ func (h *Handler) PromoteDuePrices(ctx context.Context) (int, error) {
 
 // PromoteDuePriceWindows scans catalog for staged future `model@version` rows
 // whose effective_from <= now, archives the superseded canonical window with
-// Enabled=false, and activates the due window on the canonical model key.
+// Enabled=false, and activates the latest reached window on the canonical model key.
 func PromoteDuePriceWindows(ctx context.Context, catalog ports.PriceCatalog, now time.Time) (int, error) {
 	if catalog == nil {
 		return 0, nil
 	}
 	now = now.UTC()
-	entries, err := catalog.ListPrices(ctx)
+	entries, err := rawPriceCatalog(catalog).ListPrices(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -778,7 +806,9 @@ func PromoteDuePriceWindows(ctx context.Context, catalog ports.PriceCatalog, now
 	}
 	models := make([]string, 0, len(canonicalModels))
 	for m := range canonicalModels {
-		models = append(models, m)
+		if hasDueStagedWindow(entries, m, now) {
+			models = append(models, m)
+		}
 	}
 	sort.Strings(models)
 
@@ -800,10 +830,11 @@ func PromoteDuePriceWindows(ctx context.Context, catalog ports.PriceCatalog, now
 	return promoted, nil
 }
 
-// promoteDueForModelLocked promotes the latest due staged window for canonical
-// model (if any has effective_from > prior.EffectiveFrom and <= now and is not
-// already expired), archiving the superseded prior canonical window with
-// Enabled=false. Caller must hold lockPriceModel(model).
+// promoteDueForModelLocked promotes the latest reached staged window for
+// canonical model (any staged row with prior.EffectiveFrom < EffectiveFrom <= now,
+// including bounded windows whose EffectiveTo already passed or scheduled
+// disabled retirement windows), archiving the superseded prior canonical window
+// with Enabled=false. Caller must hold lockPriceModel(model).
 func promoteDueForModelLocked(
 	ctx context.Context,
 	catalog ports.PriceCatalog,
@@ -847,19 +878,11 @@ func promoteDueForModelLocked(
 		return stagedDue[i].EffectiveFrom.UTC().Before(stagedDue[j].EffectiveFrom.UTC())
 	})
 
-	// Pick the latest due staged window that is active at now.
-	winnerIdx := -1
-	for i := len(stagedDue) - 1; i >= 0; i-- {
-		w := stagedDue[i]
-		if w.EffectiveTo == nil || now.Before(w.EffectiveTo.UTC()) {
-			winnerIdx = i
-			break
-		}
-	}
-	if winnerIdx < 0 {
-		return false, nil
-	}
-
+	// Pick the latest reached staged window (EffectiveFrom <= now). Keeping its
+	// EffectiveTo and intended Enabled state intact guarantees bounded expired
+	// windows close prior instead of leaving stale prior active, and scheduled
+	// retirements (Enabled=false) promote as disabled.
+	winnerIdx := len(stagedDue) - 1
 	winner := stagedDue[winnerIdx]
 	earliestDueFrom := stagedDue[0].EffectiveFrom.UTC()
 
@@ -881,7 +904,7 @@ func promoteDueForModelLocked(
 
 	promoted := winner
 	promoted.Model = model
-	promoted.Enabled = true
+	promoted.Enabled = !isStagedDisabledKey(winner.Model)
 
 	if err := catalog.UpsertPrice(ctx, archived); err != nil {
 		return false, err
@@ -916,9 +939,11 @@ func promoteDueForModelLocked(
 // that exact same model@version key avoids duplicate archive entries.
 func archiveKeyForPrior(prior ports.PriceEntry, priorVer string, closedAt time.Time, existing map[string]ports.PriceEntry) string {
 	base := fmt.Sprintf("%s@%s", prior.Model, sanitizeVersionTag(priorVer))
-	if row, exists := existing[base]; exists {
-		if strings.TrimSpace(row.RateCardVersion) == priorVer && row.EffectiveFrom.UTC().Equal(prior.EffectiveFrom.UTC()) {
-			return base
+	for _, key := range []string{base, base + stagedDisabledSuffix} {
+		if row, exists := existing[key]; exists {
+			if strings.TrimSpace(row.RateCardVersion) == priorVer && row.EffectiveFrom.UTC().Equal(prior.EffectiveFrom.UTC()) {
+				return key
+			}
 		}
 	}
 	return uniqueVersionedKey(prior.Model, priorVer, closedAt, existing)
@@ -977,7 +1002,7 @@ func applyVersionedPriceUpdateLocked(
 		usedVersions[ver] = struct{}{}
 		usedTags[sanitizeVersionTag(ver)] = struct{}{}
 		if strings.HasPrefix(row.Model, versionedPrefix) {
-			suffix := strings.TrimPrefix(row.Model, versionedPrefix)
+			suffix := strings.TrimSuffix(strings.TrimPrefix(row.Model, versionedPrefix), stagedDisabledSuffix)
 			if suffix != "" {
 				usedVersions[suffix] = struct{}{}
 				usedTags[sanitizeVersionTag(suffix)] = struct{}{}
@@ -1055,7 +1080,7 @@ func applyVersionedPriceUpdateLocked(
 	// the future window under a disabled model@version key so ListPrices never
 	// exposes it as an active SKU until promoted.
 	if candidate.EffectiveFrom.After(now) {
-		stagedKey := uniqueVersionedKey(candidate.Model, candidate.RateCardVersion, candidate.EffectiveFrom, existingByModel)
+		stagedKey := uniqueStagedKey(candidate.Model, candidate.RateCardVersion, candidate.EffectiveFrom, !candidate.Enabled, existingByModel)
 		staged := candidate
 		staged.Model = stagedKey
 		staged.Enabled = false
@@ -1187,6 +1212,9 @@ func resolveNextRateCardVersion(
 		if _, ok := existingByModel[fmt.Sprintf("%s@%s", canonicalModel, tag)]; ok {
 			return true
 		}
+		if _, ok := existingByModel[fmt.Sprintf("%s@%s%s", canonicalModel, tag, stagedDisabledSuffix)]; ok {
+			return true
+		}
 		return false
 	}
 
@@ -1236,10 +1264,28 @@ func highestExistingVersion(rows []ports.PriceEntry, versionedPrefix string) str
 		}
 		consider(ver)
 		if versionedPrefix != "" && strings.HasPrefix(r.Model, versionedPrefix) {
-			consider(strings.TrimPrefix(r.Model, versionedPrefix))
+			consider(strings.TrimSuffix(strings.TrimPrefix(r.Model, versionedPrefix), stagedDisabledSuffix))
 		}
 	}
 	return best
+}
+
+func uniqueStagedKey(canonicalModel, version string, ts time.Time, disabled bool, existing map[string]ports.PriceEntry) string {
+	if !disabled {
+		return uniqueVersionedKey(canonicalModel, version, ts, existing)
+	}
+	base := fmt.Sprintf("%s@%s%s", canonicalModel, sanitizeVersionTag(version), stagedDisabledSuffix)
+	if _, exists := existing[base]; !exists {
+		return base
+	}
+	baseNoSuffix := fmt.Sprintf("%s@%s", canonicalModel, sanitizeVersionTag(version))
+	key := fmt.Sprintf("%s@%d%s", baseNoSuffix, ts.UTC().UnixNano(), stagedDisabledSuffix)
+	for suffix := 1; ; suffix++ {
+		if _, exists := existing[key]; !exists {
+			return key
+		}
+		key = fmt.Sprintf("%s@%d-%d%s", baseNoSuffix, ts.UTC().UnixNano(), suffix, stagedDisabledSuffix)
+	}
 }
 
 func uniqueVersionedKey(canonicalModel, version string, ts time.Time, existing map[string]ports.PriceEntry) string {
@@ -1544,11 +1590,53 @@ func (h *Handler) maybeForwardRead(w http.ResponseWriter, r *http.Request) bool 
 	return true
 }
 
+// resolveDeviceSyncAccount resolves the owning tenant account ID for a
+// cloud-to-bot sync command. Precedence:
+//  1. Explicit target account from request header/query (X-Hugo-Account /
+//     account_id / account), resolving account slugs via AccountLookup when wired.
+//  2. Owning account_id of deviceID looked up via DeviceAccountLookup (`devices`).
+//  3. Authenticated principal.AccountID or account already bound to ctx.
+//
+// Never falls back to platformAuditAccountID so bot commands are never queued
+// under the non-existent sentinel account.
+func (h *Handler) resolveDeviceSyncAccount(r *http.Request, principal authzenforcer.Principal, deviceID string) string {
+	ctx := context.Background()
+	if r != nil {
+		ctx = r.Context()
+	}
+
+	if target := targetAccountFromRequest(r); target != "" {
+		normalized := strings.TrimSpace(strings.TrimPrefix(target, authzenforcer.AccountDomainPrefix))
+		if normalized != "" {
+			if h != nil && h.accountLookup != nil {
+				if resolved, err := h.accountLookup(ctx, normalized); err == nil && strings.TrimSpace(resolved) != "" {
+					return strings.TrimSpace(resolved)
+				}
+			}
+			return normalized
+		}
+	}
+
+	if h != nil && h.deviceAccountLookup != nil {
+		if ownerAcct, err := h.deviceAccountLookup(ctx, strings.TrimSpace(deviceID)); err == nil && strings.TrimSpace(ownerAcct) != "" {
+			return strings.TrimSpace(ownerAcct)
+		}
+	}
+
+	if acct := strings.TrimSpace(principal.AccountID); acct != "" {
+		return acct
+	}
+	if acct, err := ports.RequireAccount(ctx); err == nil && strings.TrimSpace(acct) != "" {
+		return strings.TrimSpace(acct)
+	}
+	return ""
+}
+
 // enqueueDeviceSync enqueues an asynchronous cloud-to-bot sync command for
 // deviceID after the canonical cloud PostgreSQL mutation and audit row have
 // succeeded. Callers always return the OpenAPI-documented 200 typed schema.
 func (h *Handler) enqueueDeviceSync(
-	ctx context.Context,
+	r *http.Request,
 	principal authzenforcer.Principal,
 	deviceID string,
 	cmdType string,
@@ -1560,7 +1648,15 @@ func (h *Handler) enqueueDeviceSync(
 	if strings.TrimSpace(principal.Subject) == "" {
 		return
 	}
-	acctID := effectiveAccountID(ctx, principal)
+	ctx := context.Background()
+	if r != nil {
+		ctx = r.Context()
+	}
+	acctID := h.resolveDeviceSyncAccount(r, principal, deviceID)
+	if acctID == "" {
+		h.logOutcome(ctx, "sync_command_missing_account")
+		return
+	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		h.logOutcome(ctx, "sync_command_marshal_error")
@@ -2532,11 +2628,80 @@ func hasDueStagedWindow(entries []ports.PriceEntry, model string, now time.Time)
 		if !rf.After(priorFrom) || rf.After(now) {
 			continue
 		}
-		if e.EffectiveTo == nil || now.Before(e.EffectiveTo.UTC()) {
-			return true
-		}
+		// Any staged window whose effective_from <= now is due — including bounded
+		// windows whose effective_to already elapsed and scheduled retirements — so
+		// prior is archived and never left open indefinitely.
+		return true
 	}
 	return false
+}
+
+func lookupPriceWithPromotion(
+	ctx context.Context,
+	outer ports.PriceCatalog,
+	raw ports.PriceCatalog,
+	now time.Time,
+	skuOrModel string,
+	at time.Time,
+) (ports.PriceEntry, error) {
+	key := strings.TrimSpace(skuOrModel)
+	if key != "" && !strings.Contains(key, "@") {
+		if entries, err := raw.ListPrices(ctx); err == nil {
+			if hasDueStagedWindow(entries, key, now) {
+				_ = runSerializedPriceUpdate(ctx, outer, key, func(txCtx context.Context, txCatalog ports.PriceCatalog, _ AuditAppender, deleteModel func(string) error) error {
+					_, pErr := promoteDueForModelLocked(txCtx, txCatalog, key, now, deleteModel)
+					return pErr
+				})
+				entries, err = raw.ListPrices(ctx)
+			}
+			if err == nil && !at.IsZero() && at.UTC().After(now) {
+				if matched, covered, active := resolveStagedWindowAt(entries, key, at.UTC()); covered {
+					if !active {
+						return ports.PriceEntry{}, ports.ErrPriceNotFound
+					}
+					return matched, nil
+				}
+			}
+		}
+	}
+	return raw.LookupPrice(ctx, skuOrModel, at)
+}
+
+func listPricesWithPromotion(
+	ctx context.Context,
+	outer ports.PriceCatalog,
+	raw ports.PriceCatalog,
+	now time.Time,
+) ([]ports.PriceEntry, error) {
+	entries, err := raw.ListPrices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	canonicalModels := make(map[string]struct{})
+	for _, e := range entries {
+		if idx := strings.IndexByte(e.Model, '@'); idx > 0 {
+			canonicalModels[e.Model[:idx]] = struct{}{}
+		}
+	}
+	promoted := false
+	for model := range canonicalModels {
+		if !hasDueStagedWindow(entries, model, now) {
+			continue
+		}
+		var did bool
+		_ = runSerializedPriceUpdate(ctx, outer, model, func(txCtx context.Context, txCatalog ports.PriceCatalog, _ AuditAppender, deleteModel func(string) error) error {
+			var pErr error
+			did, pErr = promoteDueForModelLocked(txCtx, txCatalog, model, now, deleteModel)
+			return pErr
+		})
+		if did {
+			promoted = true
+		}
+	}
+	if promoted {
+		return raw.ListPrices(ctx)
+	}
+	return entries, nil
 }
 
 type promotingPriceCatalog struct {
@@ -2552,112 +2717,28 @@ func (c *promotingPriceCatalog) nowUTC() time.Time {
 }
 
 func (c *promotingPriceCatalog) LookupPrice(ctx context.Context, skuOrModel string, at time.Time) (ports.PriceEntry, error) {
-	key := strings.TrimSpace(skuOrModel)
-	if key != "" && !strings.Contains(key, "@") {
-		now := c.nowUTC()
-		if entries, err := c.PriceCatalog.ListPrices(ctx); err == nil {
-			if hasDueStagedWindow(entries, key, now) {
-				_ = runSerializedPriceUpdate(ctx, c.PriceCatalog, key, func(txCtx context.Context, txCatalog ports.PriceCatalog, _ AuditAppender, deleteModel func(string) error) error {
-					_, pErr := promoteDueForModelLocked(txCtx, txCatalog, key, now, deleteModel)
-					return pErr
-				})
-			} else if !at.IsZero() && at.UTC().After(now) {
-				if matched, ok := resolveStagedWindowAt(entries, key, at.UTC()); ok {
-					return matched, nil
-				}
-			}
-		}
-	}
-	return c.PriceCatalog.LookupPrice(ctx, skuOrModel, at)
+	return lookupPriceWithPromotion(ctx, c, c.PriceCatalog, c.nowUTC(), skuOrModel, at)
 }
 
 func (c *promotingPriceCatalog) ListPrices(ctx context.Context) ([]ports.PriceEntry, error) {
-	entries, err := c.PriceCatalog.ListPrices(ctx)
-	if err != nil {
-		return nil, err
-	}
-	now := c.nowUTC()
-	canonicalModels := make(map[string]struct{})
-	for _, e := range entries {
-		if idx := strings.IndexByte(e.Model, '@'); idx > 0 {
-			canonicalModels[e.Model[:idx]] = struct{}{}
-		}
-	}
-	promoted := false
-	for model := range canonicalModels {
-		if !hasDueStagedWindow(entries, model, now) {
-			continue
-		}
-		var did bool
-		_ = runSerializedPriceUpdate(ctx, c.PriceCatalog, model, func(txCtx context.Context, txCatalog ports.PriceCatalog, _ AuditAppender, deleteModel func(string) error) error {
-			var pErr error
-			did, pErr = promoteDueForModelLocked(txCtx, txCatalog, model, now, deleteModel)
-			return pErr
-		})
-		if did {
-			promoted = true
-		}
-	}
-	if promoted {
-		return c.PriceCatalog.ListPrices(ctx)
-	}
-	return entries, nil
+	return listPricesWithPromotion(ctx, c, c.PriceCatalog, c.nowUTC())
 }
 
 func (c *dbPriceCatalog) LookupPrice(ctx context.Context, skuOrModel string, at time.Time) (ports.PriceEntry, error) {
-	key := strings.TrimSpace(skuOrModel)
-	if key != "" && !strings.Contains(key, "@") {
-		now := c.nowUTC()
-		if entries, err := c.PriceCatalog.ListPrices(ctx); err == nil {
-			if hasDueStagedWindow(entries, key, now) {
-				_ = runSerializedPriceUpdate(ctx, c, key, func(txCtx context.Context, txCatalog ports.PriceCatalog, _ AuditAppender, deleteModel func(string) error) error {
-					_, pErr := promoteDueForModelLocked(txCtx, txCatalog, key, now, deleteModel)
-					return pErr
-				})
-			} else if !at.IsZero() && at.UTC().After(now) {
-				if matched, ok := resolveStagedWindowAt(entries, key, at.UTC()); ok {
-					return matched, nil
-				}
-			}
-		}
-	}
-	return c.PriceCatalog.LookupPrice(ctx, skuOrModel, at)
+	return lookupPriceWithPromotion(ctx, c, c.PriceCatalog, c.nowUTC(), skuOrModel, at)
 }
 
 func (c *dbPriceCatalog) ListPrices(ctx context.Context) ([]ports.PriceEntry, error) {
-	entries, err := c.PriceCatalog.ListPrices(ctx)
-	if err != nil {
-		return nil, err
-	}
-	now := c.nowUTC()
-	canonicalModels := make(map[string]struct{})
-	for _, e := range entries {
-		if idx := strings.IndexByte(e.Model, '@'); idx > 0 {
-			canonicalModels[e.Model[:idx]] = struct{}{}
-		}
-	}
-	promoted := false
-	for model := range canonicalModels {
-		if !hasDueStagedWindow(entries, model, now) {
-			continue
-		}
-		var did bool
-		_ = runSerializedPriceUpdate(ctx, c, model, func(txCtx context.Context, txCatalog ports.PriceCatalog, _ AuditAppender, deleteModel func(string) error) error {
-			var pErr error
-			did, pErr = promoteDueForModelLocked(txCtx, txCatalog, model, now, deleteModel)
-			return pErr
-		})
-		if did {
-			promoted = true
-		}
-	}
-	if promoted {
-		return c.PriceCatalog.ListPrices(ctx)
-	}
-	return entries, nil
+	return listPricesWithPromotion(ctx, c, c.PriceCatalog, c.nowUTC())
 }
 
-func resolveStagedWindowAt(entries []ports.PriceEntry, canonicalModel string, at time.Time) (ports.PriceEntry, bool) {
+// resolveStagedWindowAt checks whether a staged future window for canonicalModel
+// covers timestamp at (prior.EffectiveFrom < staged.EffectiveFrom <= at).
+// When covered==true: active==true returns the resolved active PriceEntry,
+// while active==false indicates the latest covering staged window is either
+// scheduled disabled (retirement) or already expired at timestamp at, so
+// callers must return ports.ErrPriceNotFound rather than falling back to prior.
+func resolveStagedWindowAt(entries []ports.PriceEntry, canonicalModel string, at time.Time) (entry ports.PriceEntry, covered bool, active bool) {
 	prefix := canonicalModel + "@"
 	var priorFrom time.Time
 	for _, e := range entries {
@@ -2667,7 +2748,6 @@ func resolveStagedWindowAt(entries []ports.PriceEntry, canonicalModel string, at
 		}
 	}
 	var best ports.PriceEntry
-	found := false
 	for _, e := range entries {
 		if !strings.HasPrefix(e.Model, prefix) {
 			continue
@@ -2676,17 +2756,23 @@ func resolveStagedWindowAt(entries []ports.PriceEntry, canonicalModel string, at
 		if !rf.After(priorFrom) || at.Before(rf) {
 			continue
 		}
-		if e.EffectiveTo != nil && !at.Before(e.EffectiveTo.UTC()) {
-			continue
-		}
-		if !found || rf.After(best.EffectiveFrom.UTC()) {
+		if !covered || rf.After(best.EffectiveFrom.UTC()) {
 			best = e
-			best.Model = canonicalModel
-			best.Enabled = true
-			found = true
+			covered = true
 		}
 	}
-	return best, found
+	if !covered {
+		return ports.PriceEntry{}, false, false
+	}
+	if isStagedDisabledKey(best.Model) {
+		return ports.PriceEntry{}, true, false
+	}
+	if best.EffectiveTo != nil && !at.Before(best.EffectiveTo.UTC()) {
+		return ports.PriceEntry{}, true, false
+	}
+	best.Model = canonicalModel
+	best.Enabled = true
+	return best, true, true
 }
 
 func (c *dbPriceCatalog) RunPriceUpdateTx(
@@ -2907,6 +2993,44 @@ func WireApp(a *app.App) {
 				}
 			}
 			shareDBAudit := !customAuditor && cfg.Auditor != nil
+
+			if cfg.DeviceAccountLookup == nil {
+				db := cs.DB()
+				cfg.DeviceAccountLookup = func(ctx context.Context, deviceID string) (string, error) {
+					var row struct {
+						AccountID string `gorm:"column:account_id"`
+					}
+					err := db.WithContext(ctx).
+						Table("devices").
+						Select("account_id").
+						Where("id = ?", strings.TrimSpace(deviceID)).
+						Limit(1).
+						Take(&row).Error
+					if err != nil {
+						if errors.Is(err, gorm.ErrRecordNotFound) {
+							return "", ports.ErrNotFound
+						}
+						return "", err
+					}
+					return strings.TrimSpace(row.AccountID), nil
+				}
+			}
+			if cfg.AccountLookup == nil {
+				accounts := cs.Accounts()
+				cfg.AccountLookup = func(ctx context.Context, idOrSlug string) (string, error) {
+					key := strings.TrimSpace(idOrSlug)
+					if key == "" {
+						return "", ports.ErrNotFound
+					}
+					if acct, err := accounts.Get(ctx, key); err == nil {
+						return strings.TrimSpace(acct.ID), nil
+					}
+					if acct, err := accounts.GetBySlug(ctx, key); err == nil {
+						return strings.TrimSpace(acct.ID), nil
+					}
+					return "", ports.ErrNotFound
+				}
+			}
 
 			prodcapDialect := prodcapstore.DialectPostgres
 			if cs.Dialect() == corestore.DialectSQLite {

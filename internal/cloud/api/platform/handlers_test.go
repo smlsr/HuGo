@@ -3073,3 +3073,439 @@ func TestBugbotRound2_WildcardOperatorPricePromotionSQLiteTxAndDeviceSync(t *tes
 		}
 	})
 }
+
+func TestBugbotRound3_StagedPromotionRetirementLookupAndWildcardSync(t *testing.T) {
+	setupWiredSQLite := func(t *testing.T, customAuditor bool) (*platformTestEnv, *app.App, ports.PriceCatalog, func(method, path string, principal enforcer.Principal, headers map[string]string, body any) *httptest.ResponseRecorder) {
+		t.Helper()
+		ctx := context.Background()
+		env := setupPlatformTestEnv(t)
+		if err := env.store.DB().WithContext(ctx).Exec(`
+			CREATE TABLE IF NOT EXISTS plans (
+				id TEXT PRIMARY KEY,
+				name TEXT NOT NULL,
+				entitlements TEXT NOT NULL
+			)
+		`).Error; err != nil {
+			t.Fatalf("create plans table: %v", err)
+		}
+		if err := meter.ApplySQLiteSchema(ctx, env.store.DB()); err != nil {
+			t.Fatalf("meter.ApplySQLiteSchema: %v", err)
+		}
+
+		a, err := app.New(ctx, app.Config{
+			Role:        app.RoleAPI,
+			Env:         "local",
+			ServiceName: "hugo-cloud-api-r3-test",
+		}, app.WithClock(env.clock), app.WithRegistrations(func(a *app.App) {
+			a.Enforcer = env.enforcer
+			a.Commands = env.commands
+			a.Repos.Register("core.store", env.store)
+			a.Repos.Register(platformapi.RepoKeyFleetProber, env.prober)
+			if customAuditor {
+				a.Repos.Register(platformapi.RepoKeyAuditChain, env.auditChain)
+			}
+		}, platformapi.WireApp))
+		if err != nil {
+			t.Fatalf("app.New: %v", err)
+		}
+		t.Cleanup(func() { _ = a.Close(ctx) })
+
+		rawPrices, ok := a.Repos.Lookup(platformapi.RepoKeyPriceCatalog)
+		if !ok {
+			t.Fatalf("expected WireApp to register %q", platformapi.RepoKeyPriceCatalog)
+		}
+		prices, ok := rawPrices.(ports.PriceCatalog)
+		if !ok {
+			t.Fatalf("registered price catalog has unexpected type %T", rawPrices)
+		}
+
+		doReq := func(method, path string, principal enforcer.Principal, headers map[string]string, body any) *httptest.ResponseRecorder {
+			var bodyReader io.Reader
+			if body != nil {
+				raw, _ := json.Marshal(body)
+				bodyReader = bytes.NewReader(raw)
+			}
+			req := httptest.NewRequest(method, "https://hugo.localtest.me"+path, bodyReader)
+			if body != nil {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			for k, v := range headers {
+				req.Header.Set(k, v)
+			}
+			req = req.WithContext(enforcer.WithPrincipal(req.Context(), principal))
+			rec := httptest.NewRecorder()
+			a.Router.ServeHTTP(rec, req)
+			return rec
+		}
+
+		return env, a, prices, doReq
+	}
+
+	opPrincipal := enforcer.Principal{
+		Subject:     enforcer.SubjectForUser(operatorUserID),
+		UserID:      operatorUserID,
+		AccountID:   acmeAccountID,
+		AccountSlug: "acme",
+	}
+
+	t.Run("r3_1_expired_bounded_staged_window_closes_prior_and_returns_not_found", func(t *testing.T) {
+		ctx := context.Background()
+		env, _, dbPrices, doReq := setupWiredSQLite(t, false)
+
+		t1 := env.clock.Now().UTC()
+		t2 := t1.Add(1 * time.Hour)
+		t2End := t1.Add(2 * time.Hour)
+
+		// Seed open-ended v1 at t1.
+		if rec := doReq(http.MethodPut, "/api/v1/operator/price-list", opPrincipal, nil, map[string]any{
+			"model":                 "openai/bounded-promo-sku",
+			"input_per_mtok_micros": 1000000,
+			"effective_from":        t1.Format(time.RFC3339),
+			"enabled":               true,
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("seed v1 status = %d (body=%s)", rec.Code, rec.Body.String())
+		}
+
+		// Schedule bounded future v2 [t2, t2End).
+		if rec := doReq(http.MethodPut, "/api/v1/operator/price-list", opPrincipal, nil, map[string]any{
+			"model":                 "openai/bounded-promo-sku",
+			"input_per_mtok_micros": 2000000,
+			"effective_from":        t2.Format(time.RFC3339),
+			"effective_to":          t2End.Format(time.RFC3339),
+			"enabled":               true,
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("schedule bounded v2 status = %d (body=%s)", rec.Code, rec.Body.String())
+		}
+
+		// Jump clock directly past t2End without any intermediate read/write.
+		env.clock.Advance(3 * time.Hour)
+		t3 := env.clock.Now().UTC()
+
+		// LookupPrice at t3 MUST promote bounded v2 (closing prior v1) and return
+		// ErrPriceNotFound rather than serving stale v1 rates!
+		if got, err := dbPrices.LookupPrice(ctx, "openai/bounded-promo-sku", t3); !errors.Is(err, ports.ErrPriceNotFound) {
+			t.Fatalf("LookupPrice after bounded staged window expired: got=%+v err=%v, want ErrPriceNotFound", got, err)
+		}
+
+		// Verify prior v1 was archived with EffectiveTo=t2 and canonical holds v2 [t2, t2End).
+		entries, err := dbPrices.ListPrices(ctx)
+		if err != nil {
+			t.Fatalf("ListPrices: %v", err)
+		}
+		foundArchivedV1, foundCanonicalV2 := false, false
+		for _, e := range entries {
+			if e.Model == "openai/bounded-promo-sku@v2" {
+				t.Fatalf("stale staged row %q not removed after promotion", e.Model)
+			}
+			if e.Model == "openai/bounded-promo-sku@v1" {
+				foundArchivedV1 = true
+				if e.Enabled {
+					t.Fatalf("archived v1 must have Enabled=false")
+				}
+				if e.EffectiveTo == nil || !e.EffectiveTo.Equal(t2) {
+					t.Fatalf("archived v1 EffectiveTo = %v, want %s", e.EffectiveTo, t2)
+				}
+			}
+			if e.Model == "openai/bounded-promo-sku" {
+				foundCanonicalV2 = true
+				if e.RateCardVersion != "v2" || e.EffectiveTo == nil || !e.EffectiveTo.Equal(t2End) {
+					t.Fatalf("canonical row = %+v, want v2 with EffectiveTo=%s", e, t2End)
+				}
+			}
+		}
+		if !foundArchivedV1 || !foundCanonicalV2 {
+			t.Fatalf("expected archived v1 and canonical v2 (v1=%v, v2=%v)", foundArchivedV1, foundCanonicalV2)
+		}
+
+		// Historical lookup within v2's bounded window [t2, t2End) still resolves v2.
+		inWindow, err := dbPrices.LookupPrice(ctx, "openai/bounded-promo-sku", t2.Add(30*time.Minute))
+		if err != nil {
+			t.Fatalf("LookupPrice within bounded v2 window: %v", err)
+		}
+		if inWindow.RateCardVersion != "v2" || inWindow.InputPerMTokMicros != 2000000 {
+			t.Fatalf("within bounded v2 window got %+v", inWindow)
+		}
+	})
+
+	t.Run("r3_2_future_disabled_retirement_window_promotes_disabled_and_resolves_not_found", func(t *testing.T) {
+		ctx := context.Background()
+		env, _, dbPrices, doReq := setupWiredSQLite(t, false)
+
+		t1 := env.clock.Now().UTC()
+		t2 := t1.Add(2 * time.Hour)
+		t3 := t1.Add(3 * time.Hour)
+
+		// Seed active v1.
+		if rec := doReq(http.MethodPut, "/api/v1/operator/price-list", opPrincipal, nil, map[string]any{
+			"model":                 "anthropic/retire-sku",
+			"input_per_mtok_micros": 3000000,
+			"effective_from":        t1.Format(time.RFC3339),
+			"enabled":               true,
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("seed v1 status = %d (body=%s)", rec.Code, rec.Body.String())
+		}
+
+		// Schedule future SKU retirement (enabled: false) at t2.
+		recRetire := doReq(http.MethodPut, "/api/v1/operator/price-list", opPrincipal, nil, map[string]any{
+			"model":                 "anthropic/retire-sku",
+			"input_per_mtok_micros": 3000000,
+			"effective_from":        t2.Format(time.RFC3339),
+			"enabled":               false,
+		})
+		if recRetire.Code != http.StatusOK {
+			t.Fatalf("schedule retirement v2 status = %d (body=%s)", recRetire.Code, recRetire.Body.String())
+		}
+		var retireResp gen.PriceListEntry
+		if err := json.Unmarshal(recRetire.Body.Bytes(), &retireResp); err != nil {
+			t.Fatalf("decode retirement response: %v", err)
+		}
+		if retireResp.Enabled || retireResp.RateCardVersion != "v2" {
+			t.Fatalf("retirement response = %+v, want v2 enabled=false", retireResp)
+		}
+
+		// Before t2: live lookup at t1+30m resolves v1, future lookup at t2+10m MUST return ErrPriceNotFound!
+		liveV1, err := dbPrices.LookupPrice(ctx, "anthropic/retire-sku", t1.Add(30*time.Minute))
+		if err != nil || liveV1.RateCardVersion != "v1" {
+			t.Fatalf("before t2 expected v1, got=%+v err=%v", liveV1, err)
+		}
+		if got, err := dbPrices.LookupPrice(ctx, "anthropic/retire-sku", t2.Add(10*time.Minute)); !errors.Is(err, ports.ErrPriceNotFound) {
+			t.Fatalf("future lookup at scheduled retirement t2+10m: got=%+v err=%v, want ErrPriceNotFound", got, err)
+		}
+
+		// Advance clock past t2: retirement promotes as Enabled=false -> LookupPrice returns ErrPriceNotFound!
+		env.clock.Advance(2*time.Hour + 10*time.Minute)
+		if got, err := dbPrices.LookupPrice(ctx, "anthropic/retire-sku", t2.Add(10*time.Minute)); !errors.Is(err, ports.ErrPriceNotFound) {
+			t.Fatalf("LookupPrice after retirement promoted: got=%+v err=%v, want ErrPriceNotFound", got, err)
+		}
+
+		entries, err := dbPrices.ListPrices(ctx)
+		if err != nil {
+			t.Fatalf("ListPrices after retirement: %v", err)
+		}
+		foundDisabledCanonical := false
+		for _, e := range entries {
+			if strings.Contains(e.Model, "@") && e.Enabled {
+				t.Fatalf("staged/archived row %q leaked Enabled=true", e.Model)
+			}
+			if e.Model == "anthropic/retire-sku" {
+				foundDisabledCanonical = true
+				if e.RateCardVersion != "v2" || e.Enabled {
+					t.Fatalf("promoted retired canonical row = %+v, want v2 Enabled=false", e)
+				}
+			}
+		}
+		if !foundDisabledCanonical {
+			t.Fatalf("expected canonical anthropic/retire-sku row after retirement promotion")
+		}
+
+		// Schedule a subsequent re-enable v3 at t3 and verify it promotes cleanly as Enabled=true.
+		if rec := doReq(http.MethodPut, "/api/v1/operator/price-list", opPrincipal, nil, map[string]any{
+			"model":                 "anthropic/retire-sku",
+			"input_per_mtok_micros": 3500000,
+			"effective_from":        t3.Format(time.RFC3339),
+			"enabled":               true,
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("schedule re-enable v3 status = %d (body=%s)", rec.Code, rec.Body.String())
+		}
+		env.clock.Advance(1 * time.Hour)
+		reEnabled, err := dbPrices.LookupPrice(ctx, "anthropic/retire-sku", t3.Add(5*time.Minute))
+		if err != nil {
+			t.Fatalf("LookupPrice after re-enable v3: %v", err)
+		}
+		if reEnabled.RateCardVersion != "v3" || !reEnabled.Enabled || reEnabled.InputPerMTokMicros != 3500000 {
+			t.Fatalf("unexpected re-enabled v3: %+v", reEnabled)
+		}
+	})
+
+	t.Run("r3_3_promote_due_prices_on_wrapped_catalogs_uses_caller_now_and_returns_true_count", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			customAuditor bool
+		}{
+			{name: "dbPriceCatalog", customAuditor: false},
+			{name: "promotingPriceCatalog", customAuditor: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx := context.Background()
+				env, _, prices, doReq := setupWiredSQLite(t, tc.customAuditor)
+
+				t1 := env.clock.Now().UTC()
+				tA := t1.Add(1 * time.Hour)
+				tB := t1.Add(2 * time.Hour)
+
+				// Seed sku-a (future v2 at tA) and sku-b (future v2 at tB).
+				for _, sku := range []struct {
+					model  string
+					future time.Time
+				}{
+					{"openai/promo-a", tA},
+					{"openai/promo-b", tB},
+				} {
+					if rec := doReq(http.MethodPut, "/api/v1/operator/price-list", opPrincipal, nil, map[string]any{
+						"model":                 sku.model,
+						"input_per_mtok_micros": 1000000,
+						"effective_from":        t1.Format(time.RFC3339),
+						"enabled":               true,
+					}); rec.Code != http.StatusOK {
+						t.Fatalf("seed %s v1 status=%d", sku.model, rec.Code)
+					}
+					if rec := doReq(http.MethodPut, "/api/v1/operator/price-list", opPrincipal, nil, map[string]any{
+						"model":                 sku.model,
+						"input_per_mtok_micros": 2000000,
+						"effective_from":        sku.future.Format(time.RFC3339),
+						"enabled":               true,
+					}); rec.Code != http.StatusOK {
+						t.Fatalf("stage %s v2 status=%d", sku.model, rec.Code)
+					}
+				}
+
+				// Caller supplies explicit now = t1+90m while catalog clock is still t1:
+				// MUST promote ONLY sku-a (count=1), ignoring catalog clock!
+				n1, err := platformapi.PromoteDuePriceWindows(ctx, prices, t1.Add(90*time.Minute))
+				if err != nil {
+					t.Fatalf("PromoteDuePriceWindows(t1+90m): %v", err)
+				}
+				if n1 != 1 {
+					t.Fatalf("PromoteDuePriceWindows(t1+90m) promoted = %d, want 1", n1)
+				}
+
+				// Advance catalog clock to t1+3h and call PromoteDuePriceWindows directly:
+				// MUST NOT pre-promote inside ListPrices and return 0 — MUST report 1!
+				env.clock.Advance(3 * time.Hour)
+				n2, err := platformapi.PromoteDuePriceWindows(ctx, prices, env.clock.Now().UTC())
+				if err != nil {
+					t.Fatalf("PromoteDuePriceWindows(t1+3h): %v", err)
+				}
+				if n2 != 1 {
+					t.Fatalf("PromoteDuePriceWindows(t1+3h) promoted = %d, want 1", n2)
+				}
+
+				// Subsequent call with nothing left due returns 0.
+				n3, err := platformapi.PromoteDuePriceWindows(ctx, prices, env.clock.Now().UTC())
+				if err != nil || n3 != 0 {
+					t.Fatalf("PromoteDuePriceWindows idempotent repeat: n=%d err=%v, want 0/nil", n3, err)
+				}
+			})
+		}
+	})
+
+	t.Run("r3_4_lookup_price_promotes_due_window_and_still_resolves_second_future_window_on_first_call", func(t *testing.T) {
+		ctx := context.Background()
+		env, _, dbPrices, doReq := setupWiredSQLite(t, false)
+
+		t1 := env.clock.Now().UTC()
+		t2 := t1.Add(1 * time.Hour)
+		t3 := t1.Add(2 * time.Hour)
+
+		for _, step := range []struct {
+			rate int64
+			from time.Time
+		}{
+			{1000000, t1},
+			{2000000, t2},
+			{3000000, t3},
+		} {
+			if rec := doReq(http.MethodPut, "/api/v1/operator/price-list", opPrincipal, nil, map[string]any{
+				"model":                 "anthropic/chained-future-sku",
+				"input_per_mtok_micros": step.rate,
+				"effective_from":        step.from.Format(time.RFC3339),
+				"enabled":               true,
+			}); rec.Code != http.StatusOK {
+				t.Fatalf("put rate=%d status=%d (body=%s)", step.rate, rec.Code, rec.Body.String())
+			}
+		}
+
+		// Advance clock past t2 (v2 due) while t3 is still in the future.
+		env.clock.Advance(70 * time.Minute)
+
+		// VERY FIRST LookupPrice call targets t3+10m (> now): MUST promote v2 AND
+		// still resolve future v3 on that same first call!
+		gotV3, err := dbPrices.LookupPrice(ctx, "anthropic/chained-future-sku", t3.Add(10*time.Minute))
+		if err != nil {
+			t.Fatalf("first LookupPrice(t3+10m) while v2 due: %v", err)
+		}
+		if gotV3.RateCardVersion != "v3" || gotV3.InputPerMTokMicros != 3000000 {
+			t.Fatalf("first LookupPrice(t3+10m) got %+v, want v3/3000000", gotV3)
+		}
+
+		// Confirm v2 was promoted onto the canonical row at now (t2+10m).
+		gotV2, err := dbPrices.LookupPrice(ctx, "anthropic/chained-future-sku", t2.Add(10*time.Minute))
+		if err != nil {
+			t.Fatalf("LookupPrice(t2+10m): %v", err)
+		}
+		if gotV2.RateCardVersion != "v2" || gotV2.InputPerMTokMicros != 2000000 {
+			t.Fatalf("LookupPrice(t2+10m) got %+v, want v2/2000000", gotV2)
+		}
+	})
+
+	t.Run("r3_5_wildcard_operator_device_sync_resolves_target_account_or_device_owner", func(t *testing.T) {
+		ctx := context.Background()
+		env, _, _, doReq := setupWiredSQLite(t, false)
+
+		// Wildcard platform operator (`g, user:op1, role:operator, *`) with empty AccountID.
+		if _, err := env.enforcer.AddGroupingPolicy(ctx, "user:op1", "role:operator", enforcer.PlatformDomain); err != nil {
+			t.Fatalf("AddGroupingPolicy: %v", err)
+		}
+		wildcardOp := enforcer.Principal{
+			Subject: "user:op1",
+			UserID:  "op1",
+		}
+
+		// Register a real device belonging to globexAccountID in the SQLite devices table.
+		if err := env.store.DB().WithContext(ctx).Exec(
+			`INSERT INTO devices (id, account_id, name, kind, public_key, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			"dev-globex-owner", globexAccountID, "Globex Bot", "bot", []byte("pk"), env.clock.Now().UTC(),
+		).Error; err != nil {
+			t.Fatalf("insert globex device: %v", err)
+		}
+
+		const sentinelAcct = "00000000000000000000000000"
+
+		// Case A: Explicit X-Hugo-Account slug ("globex") resolves to globexAccountID.
+		if rec := doReq(http.MethodPut, "/api/v1/admin/plans/wc-sync-hdr", wildcardOp, map[string]string{
+			platformapi.HeaderTargetDevice: "dev-globex-hdr",
+			enforcer.HeaderTargetAccount:   "globex",
+		}, map[string]any{
+			"name":         "Wildcard Sync Header Plan",
+			"entitlements": map[string]any{"max_bots": 5},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("Case A status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+		}
+		if cmds := env.commands.List(globexAccountID, "dev-globex-hdr"); len(cmds) != 1 || cmds[0].Type != platformapi.CommandPutPlan {
+			t.Fatalf("Case A expected 1 put_plan command under globexAccountID, got %+v", cmds)
+		}
+		if cmds := env.commands.List(sentinelAcct, "dev-globex-hdr"); len(cmds) != 0 {
+			t.Fatalf("Case A leaked command under sentinel account: %+v", cmds)
+		}
+
+		// Case B: No X-Hugo-Account header -> looks up owning account_id from devices table!
+		if rec := doReq(http.MethodPut, "/api/v1/operator/price-list", wildcardOp, map[string]string{
+			platformapi.HeaderTargetDevice: "dev-globex-owner",
+		}, map[string]any{
+			"model":                 "openai/wc-sync-price",
+			"input_per_mtok_micros": 1500000,
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("Case B status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+		}
+		if cmds := env.commands.List(globexAccountID, "dev-globex-owner"); len(cmds) != 1 || cmds[0].Type != platformapi.CommandPutPriceListEntry {
+			t.Fatalf("Case B expected 1 put_price_list_entry command under globexAccountID, got %+v", cmds)
+		}
+		if cmds := env.commands.List(sentinelAcct, "dev-globex-owner"); len(cmds) != 0 {
+			t.Fatalf("Case B leaked command under sentinel account: %+v", cmds)
+		}
+
+		// Case C: Wildcard operator with unregistered device and no target account NEVER
+		// queues a dead command under sentinel platformAuditAccountID.
+		if rec := doReq(http.MethodPut, "/api/v1/admin/plans/wc-sync-unknown", wildcardOp, map[string]string{
+			platformapi.HeaderTargetDevice: "dev-unregistered",
+		}, map[string]any{
+			"name":         "Wildcard Unknown Device Plan",
+			"entitlements": map[string]any{"max_bots": 1},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("Case C status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+		}
+		if cmds := env.commands.List(sentinelAcct, "dev-unregistered"); len(cmds) != 0 {
+			t.Fatalf("Case C must not enqueue under sentinel account, got %+v", cmds)
+		}
+	})
+}
