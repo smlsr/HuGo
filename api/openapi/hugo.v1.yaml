@@ -33,6 +33,7 @@ tags:
 - name: registry
 - name: memory
 - name: blobs
+- name: storage
 - name: inference
 - name: billing
 - name: entitlements
@@ -250,6 +251,18 @@ paths:
     $ref: paths/blobs.yaml#/~1api~1v1~1blobs~1uploads
   /api/v1/blobs/{sha}:
     $ref: paths/blobs.yaml#/~1api~1v1~1blobs~1{sha}
+  /api/v1/storage/summary:
+    $ref: paths/storage.yaml#/~1api~1v1~1storage~1summary
+  /api/v1/storage/objects:
+    $ref: paths/storage.yaml#/~1api~1v1~1storage~1objects
+  /api/v1/storage/policy:
+    $ref: paths/storage.yaml#/~1api~1v1~1storage~1policy
+  /api/v1/storage/objects/{sha}/pin:
+    $ref: paths/storage.yaml#/~1api~1v1~1storage~1objects~1{sha}~1pin
+  /api/v1/storage/objects/{sha}/unpin:
+    $ref: paths/storage.yaml#/~1api~1v1~1storage~1objects~1{sha}~1unpin
+  /api/v1/storage/cache/clear:
+    $ref: paths/storage.yaml#/~1api~1v1~1storage~1cache~1clear
   /api/v1/inference/models:
     $ref: paths/inference.yaml#/~1api~1v1~1inference~1models
   /api/v1/inference/chat/completions:
@@ -1156,6 +1169,245 @@ components:
         - offline_db
         - logs_temp
       description: CR-009 storage object category used for quota accounting and local cache LRU eviction.
+    StorageCategoryUsage:
+      type: object
+      description: Aggregated storage and cache usage for one managed cache category.
+      required:
+        - category
+        - object_count
+        - total_bytes
+        - pinned_bytes
+        - evictable_bytes
+      properties:
+        category:
+          $ref: '#/components/schemas/StorageCategory'
+        object_count:
+          type: integer
+          format: int64
+          minimum: 0
+        total_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        pinned_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        evictable_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+    StoragePolicy:
+      type: object
+      description: Per-device storage tiering and local cache quota policy (tenant columns never returned).
+      required:
+        - id
+        - device_id
+        - default_tier
+        - cache_cap_bytes
+        - eviction_policy
+        - protect_auth_profiles
+        - updated_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        default_tier:
+          $ref: '#/components/schemas/StorageTier'
+        cache_cap_bytes:
+          type: integer
+          format: int64
+          minimum: 1
+        eviction_policy:
+          type: string
+          enum:
+            - lru_unpinned
+        protect_auth_profiles:
+          type: boolean
+        updated_at:
+          type: string
+          format: date-time
+    StorageSummary:
+      type: object
+      description: Tenant-scoped storage quota summary and per-category breakdown for a device.
+      required:
+        - device_id
+        - default_tier
+        - cache_cap_bytes
+        - total_bytes
+        - local_cache_bytes
+        - pinned_bytes
+        - evictable_bytes
+        - protect_auth_profiles
+        - categories
+        - updated_at
+      properties:
+        device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        default_tier:
+          $ref: '#/components/schemas/StorageTier'
+        cache_cap_bytes:
+          type: integer
+          format: int64
+          minimum: 1
+        total_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        local_cache_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        pinned_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        evictable_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        protect_auth_profiles:
+          type: boolean
+        categories:
+          type: array
+          items:
+            $ref: '#/components/schemas/StorageCategoryUsage'
+        updated_at:
+          type: string
+          format: date-time
+    StorageObject:
+      type: object
+      description: Tiered storage object tracked in `storage_object_tiers` (tenant columns never returned).
+      required:
+        - id
+        - device_id
+        - blob_sha
+        - category
+        - tier
+        - size_bytes
+        - pinned
+        - cloud_synced
+        - last_accessed_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        blob_sha:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        category:
+          $ref: '#/components/schemas/StorageCategory'
+        tier:
+          $ref: '#/components/schemas/StorageTier'
+        size_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        pinned:
+          type: boolean
+        cloud_synced:
+          type: boolean
+        last_accessed_at:
+          type: string
+          format: date-time
+    StorageObjectList:
+      type: object
+      description: Paginated list of tenant-scoped storage objects.
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/StorageObject'
+        next_cursor:
+          type: string
+    PutStoragePolicyRequest:
+      type: object
+      description: Request payload to create or update a device's storage tiering and local cache quota policy.
+      required:
+        - device_id
+        - cache_cap_bytes
+      properties:
+        device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        default_tier:
+          $ref: '#/components/schemas/StorageTier'
+        cache_cap_bytes:
+          type: integer
+          format: int64
+          minimum: 1
+        eviction_policy:
+          type: string
+          enum:
+            - lru_unpinned
+        protect_auth_profiles:
+          type: boolean
+          description: Must remain true (`browser_auth_profiles` is strictly protected from cache eviction and Clear Cache).
+    PinStorageObjectRequest:
+      type: object
+      description: Optional device selector when pinning or unpinning a storage object by digest.
+      properties:
+        device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    ClearLocalCacheRequest:
+      type: object
+      description: Optional device and managed cache category subset to clear; `browser_auth_profiles` is always rejected with 422.
+      properties:
+        device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        categories:
+          type: array
+          description: Subset of managed cache categories (`artifacts`, `recordings`, `browser_cache`, `skill_venvs`, `offline_db`, `logs_temp`). Omit to clear all six safe categories. Passing `browser_auth_profiles` returns `422 validation_failed`.
+          items:
+            type: string
+    ClearLocalCacheResult:
+      type: object
+      description: Summary of local cache eviction or clear operation.
+      required:
+        - device_id
+        - evicted_count
+        - freed_bytes
+        - remaining_bytes
+        - skipped_pinned
+        - skipped_unsynced
+        - protected_auth_profiles_kept
+      properties:
+        device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        evicted_count:
+          type: integer
+          format: int64
+          minimum: 0
+        freed_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        remaining_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        skipped_pinned:
+          type: integer
+          format: int64
+          minimum: 0
+        skipped_unsynced:
+          type: integer
+          format: int64
+          minimum: 0
+        protected_auth_profiles_kept:
+          type: boolean
     Blob:
       type: object
       description: Projection of table `blobs` with pre-signed upload/download URLs and CR-009 storage tier metadata (secret and tenant columns never returned).

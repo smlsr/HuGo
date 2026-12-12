@@ -79,6 +79,7 @@ Non-secret configuration and public verification keys introduced in Wave 11..13 
 | `HUGO_RESEARCH_MAX_SOURCES` | Max parallel sources gathered per Research Mode bundle | `40` | `CAP-RESEARCH-GATHERER` |
 | `HUGO_ROUTINE_DAG_MAX_PARALLEL` | Max concurrent DAG steps dispatched per routine fire | `8` | `CAP-RTN-ORCHESTRATOR` |
 | `HUGO_MFA_OTP_MAX_WINDOW_SEC` | Upper bound for opt-in scoped Mail/SMS OTP matcher lookback window | `120` | `CAP-MFA-BROKER` |
+| `HUGO_STORAGE_DEFAULT_TIER` | Default write storage tier override (`cloud` or `host`; defaults to `cloud` on companions and `host` on primary Desktop hosts) | `cloud` (companion) / `host` (desktop) | `CAP-STORAGE-CORE` |
 | `HUGO_STORAGE_COMPANION_CAP_BYTES` | Default local cache cap for companion devices | `2147483648` (2 GiB) | `CAP-STORAGE-CORE` |
 | `HUGO_STORAGE_HOST_CAP_BYTES` | Default local cache cap for primary Desktop hosts | `10737418240` (10 GiB) | `CAP-STORAGE-CORE` |
 

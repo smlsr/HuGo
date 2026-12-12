@@ -225,6 +225,12 @@ Class | Method | HTTP request | Description
 [*SkillsApi*](doc/SkillsApi.md) | [**putSkill**](doc/SkillsApi.md#putskill) | **PUT** /api/v1/skills/{skillId} | Put skill
 [*SkillsApi*](doc/SkillsApi.md) | [**rollbackSkill**](doc/SkillsApi.md#rollbackskill) | **POST** /api/v1/skills/{skillId}/rollback | Rollback skill
 [*SkillsApi*](doc/SkillsApi.md) | [**testSkill**](doc/SkillsApi.md#testskill) | **POST** /api/v1/skills/{skillId}/test | Test skill
+[*StorageApi*](doc/StorageApi.md) | [**clearLocalCache**](doc/StorageApi.md#clearlocalcache) | **POST** /api/v1/storage/cache/clear | Clear local cache
+[*StorageApi*](doc/StorageApi.md) | [**getStorageSummary**](doc/StorageApi.md#getstoragesummary) | **GET** /api/v1/storage/summary | Get storage summary
+[*StorageApi*](doc/StorageApi.md) | [**listStorageObjects**](doc/StorageApi.md#liststorageobjects) | **GET** /api/v1/storage/objects | List storage objects
+[*StorageApi*](doc/StorageApi.md) | [**pinStorageObject**](doc/StorageApi.md#pinstorageobject) | **POST** /api/v1/storage/objects/{sha}/pin | Pin storage object
+[*StorageApi*](doc/StorageApi.md) | [**putStoragePolicy**](doc/StorageApi.md#putstoragepolicy) | **PUT** /api/v1/storage/policy | Update storage policy
+[*StorageApi*](doc/StorageApi.md) | [**unpinStorageObject**](doc/StorageApi.md#unpinstorageobject) | **POST** /api/v1/storage/objects/{sha}/unpin | Unpin storage object
 [*TeachApi*](doc/TeachApi.md) | [**getTeachDraft**](doc/TeachApi.md#getteachdraft) | **GET** /api/v1/teach/sessions/{sessionId}/draft | Get teach draft
 [*TeachApi*](doc/TeachApi.md) | [**saveTeachDraft**](doc/TeachApi.md#saveteachdraft) | **POST** /api/v1/teach/sessions/{sessionId}/save | Save teach draft
 [*TeachApi*](doc/TeachApi.md) | [**startTeachSession**](doc/TeachApi.md#startteachsession) | **POST** /api/v1/bots/{botId}/teach/sessions | Start teach session
@@ -241,6 +247,8 @@ Class | Method | HTTP request | Description
  - [Blob](doc/Blob.md)
  - [Bot](doc/Bot.md)
  - [Channel](doc/Channel.md)
+ - [ClearLocalCacheRequest](doc/ClearLocalCacheRequest.md)
+ - [ClearLocalCacheResult](doc/ClearLocalCacheResult.md)
  - [Computer](doc/Computer.md)
  - [Conversation](doc/Conversation.md)
  - [Device](doc/Device.md)
@@ -274,11 +282,13 @@ Class | Method | HTTP request | Description
  - [MyPermissions](doc/MyPermissions.md)
  - [OidcProvider](doc/OidcProvider.md)
  - [PermissionPair](doc/PermissionPair.md)
+ - [PinStorageObjectRequest](doc/PinStorageObjectRequest.md)
  - [Plan](doc/Plan.md)
  - [PluginInstall](doc/PluginInstall.md)
  - [PolicyRule](doc/PolicyRule.md)
  - [Problem](doc/Problem.md)
  - [PushToken](doc/PushToken.md)
+ - [PutStoragePolicyRequest](doc/PutStoragePolicyRequest.md)
  - [RegistryPlugin](doc/RegistryPlugin.md)
  - [Routine](doc/Routine.md)
  - [Run](doc/Run.md)
@@ -286,6 +296,11 @@ Class | Method | HTTP request | Description
  - [SignInRequest](doc/SignInRequest.md)
  - [Skill](doc/Skill.md)
  - [StorageCategory](doc/StorageCategory.md)
+ - [StorageCategoryUsage](doc/StorageCategoryUsage.md)
+ - [StorageObject](doc/StorageObject.md)
+ - [StorageObjectList](doc/StorageObjectList.md)
+ - [StoragePolicy](doc/StoragePolicy.md)
+ - [StorageSummary](doc/StorageSummary.md)
  - [StorageTier](doc/StorageTier.md)
  - [TeachSession](doc/TeachSession.md)
  - [WebhookEndpoint](doc/WebhookEndpoint.md)

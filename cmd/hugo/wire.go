@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	cachecmd "github.com/hugo-ai/hugo/cmd/hugo/cache"
 	"github.com/hugo-ai/hugo/cmd/hugo/core"
 	"github.com/hugo-ai/hugo/internal/bot/service"
 	"github.com/hugo-ai/hugo/internal/boxproto"
@@ -34,6 +35,7 @@ func registeredCommands() []CommandRegistrar {
 func init() {
 	registerCommand(service.NewCommand)
 	registerCommand(newComputersCommand)
+	registerCommand(cachecmd.NewCommand)
 }
 
 func newComputersCommand(deps *core.Deps) *cobra.Command {

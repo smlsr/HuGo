@@ -114,7 +114,7 @@ Implemented in `pkg/ports/prodcap/` with thread-safe in-memory test fakes in `pk
 | `ResearchGatherer` | StartBundle, Status, Cancel, CompileDeliverable | `CAP-RESEARCH-GATHERER` | `MemoryResearchGatherer` / `RunResearchGathererSuite` |
 | `RoutineOrchestrator` | ValidateDAG, ExecuteDAG, StepRuns | `CAP-RTN-ORCHESTRATOR` | `MemoryRoutineOrchestrator` / `RunRoutineOrchestratorSuite` |
 | `MFABroker` | ResolveStrategy, GenerateTOTP, MatchScopedOTP, SubmitHITLCode | `CAP-MFA-BROKER` | `MemoryMFABroker` / `RunMFABrokerSuite` |
-| `CacheManager` | Summary, ListObjects, Pin, Unpin, SetCap, ClearCache, RunEviction | `CAP-STORAGE-CORE` | `MemoryCacheManager` / `RunCacheManagerSuite` |
+| `CacheManager` | Summary, ListObjects, Pin, Unpin, SetCap, ClearCache, RunEviction | `CAP-STORAGE-CORE` (`internal/cache/manager`, `internal/cloud/api/storage`, `cmd/hugo/cache`) | `MemoryCacheManager` / `RunCacheManagerSuite` |
 
 ## Box transport (`internal/boxproto`, `BOX-TRANSPORT`)
 

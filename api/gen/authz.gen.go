@@ -69,6 +69,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "registry",
 		Act:         "admin",
 	},
+	"clearLocalCache": {
+		OperationID: "clearLocalCache",
+		Method:      "POST",
+		Path:        "/api/v1/storage/cache/clear",
+		Obj:         "storage",
+		Act:         "write",
+	},
 	"createApiKey": {
 		OperationID: "createApiKey",
 		Method:      "POST",
@@ -391,6 +398,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "skill",
 		Act:         "read",
 	},
+	"getStorageSummary": {
+		OperationID: "getStorageSummary",
+		Method:      "GET",
+		Path:        "/api/v1/storage/summary",
+		Obj:         "storage",
+		Act:         "read",
+	},
 	"getTeachDraft": {
 		OperationID: "getTeachDraft",
 		Method:      "GET",
@@ -622,6 +636,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "skill",
 		Act:         "read",
 	},
+	"listStorageObjects": {
+		OperationID: "listStorageObjects",
+		Method:      "GET",
+		Path:        "/api/v1/storage/objects",
+		Obj:         "storage",
+		Act:         "read",
+	},
 	"listUsage": {
 		OperationID: "listUsage",
 		Method:      "GET",
@@ -669,6 +690,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Method:      "POST",
 		Path:        "/api/v1/mcp/parse",
 		Obj:         "mcp_server",
+		Act:         "write",
+	},
+	"pinStorageObject": {
+		OperationID: "pinStorageObject",
+		Method:      "POST",
+		Path:        "/api/v1/storage/objects/{sha}/pin",
+		Obj:         "storage",
 		Act:         "write",
 	},
 	"publishPlugin": {
@@ -740,6 +768,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Path:        "/api/v1/skills/{skillId}",
 		Obj:         "skill",
 		Act:         "write",
+	},
+	"putStoragePolicy": {
+		OperationID: "putStoragePolicy",
+		Method:      "PUT",
+		Path:        "/api/v1/storage/policy",
+		Obj:         "storage",
+		Act:         "admin",
 	},
 	"readComputerFile": {
 		OperationID: "readComputerFile",
@@ -999,6 +1034,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Path:        "/api/v1/plugins/{name}",
 		Obj:         "plugin",
 		Act:         "admin",
+	},
+	"unpinStorageObject": {
+		OperationID: "unpinStorageObject",
+		Method:      "POST",
+		Path:        "/api/v1/storage/objects/{sha}/unpin",
+		Obj:         "storage",
+		Act:         "write",
 	},
 	"updateAccount": {
 		OperationID: "updateAccount",
@@ -1314,6 +1356,12 @@ var operationAuthzByRoute = map[routeAuthzKey]OperationAuthz{
 	{method: "GET", path: "/api/v1/skills/{skillId}/revisions"}:                         OperationAuthzTable["listSkillRevisions"],
 	{method: "POST", path: "/api/v1/skills/{skillId}/rollback"}:                         OperationAuthzTable["rollbackSkill"],
 	{method: "POST", path: "/api/v1/skills/{skillId}/test"}:                             OperationAuthzTable["testSkill"],
+	{method: "POST", path: "/api/v1/storage/cache/clear"}:                               OperationAuthzTable["clearLocalCache"],
+	{method: "GET", path: "/api/v1/storage/objects"}:                                    OperationAuthzTable["listStorageObjects"],
+	{method: "POST", path: "/api/v1/storage/objects/{sha}/pin"}:                         OperationAuthzTable["pinStorageObject"],
+	{method: "POST", path: "/api/v1/storage/objects/{sha}/unpin"}:                       OperationAuthzTable["unpinStorageObject"],
+	{method: "PUT", path: "/api/v1/storage/policy"}:                                     OperationAuthzTable["putStoragePolicy"],
+	{method: "GET", path: "/api/v1/storage/summary"}:                                    OperationAuthzTable["getStorageSummary"],
 	{method: "GET", path: "/api/v1/teach/sessions/{sessionId}/draft"}:                   OperationAuthzTable["getTeachDraft"],
 	{method: "POST", path: "/api/v1/teach/sessions/{sessionId}/save"}:                   OperationAuthzTable["saveTeachDraft"],
 	{method: "POST", path: "/api/v1/teach/sessions/{sessionId}/stop"}:                   OperationAuthzTable["stopTeachSession"],

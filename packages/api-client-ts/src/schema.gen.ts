@@ -1839,6 +1839,160 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/storage/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get storage summary
+         * @description Returns the tenant-scoped storage tier summary and local cache quota
+         *     accounting across all six managed cache categories (`artifacts`,
+         *     `recordings`, `browser_cache`, `skill_venvs`, `offline_db`, `logs_temp`).
+         *
+         *     `browser_auth_profiles` is strictly isolated from local cache eviction and
+         *     `Clear Cache`; `protect_auth_profiles` is always reported as `true`.
+         *     Enforced by Casbin (`x-authz: {obj: storage, act: read}`). Requesting a
+         *     `device_id` belonging to another tenant always returns `404 not_found`.
+         */
+        get: operations["getStorageSummary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/storage/objects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List storage objects
+         * @description Lists tenant-scoped tiered storage objects tracked in
+         *     `storage_object_tiers`, optionally filtered by `device_id`, `category`,
+         *     `tier`, and `pinned` status.
+         *
+         *     Enforced by Casbin (`x-authz: {obj: storage, act: read}`). Requesting a
+         *     `device_id` belonging to another tenant returns `404 not_found`.
+         */
+        get: operations["listStorageObjects"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/storage/policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update storage policy
+         * @description Creates or updates the per-device storage tiering policy and local cache
+         *     quota cap (`cache_cap_bytes`, `default_tier`, `eviction_policy`,
+         *     `protect_auth_profiles`).
+         *
+         *     Enforced by Casbin (`x-authz: {obj: storage, act: admin}`). Only `owner`
+         *     and `admin` roles may modify storage policies; `member`, `approver`, and
+         *     `viewer` roles receive `403 forbidden`. Targeting another tenant's device
+         *     returns `404 not_found`.
+         */
+        put: operations["putStoragePolicy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/storage/objects/{sha}/pin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pin storage object
+         * @description Pins a tenant-scoped storage object by SHA-256 digest so automatic LRU
+         *     eviction and `Clear Cache` skip it.
+         *
+         *     Enforced by Casbin (`x-authz: {obj: storage, act: write}`). Missing or
+         *     cross-tenant objects always return `404 not_found`.
+         */
+        post: operations["pinStorageObject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/storage/objects/{sha}/unpin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Unpin storage object
+         * @description Unpins a tenant-scoped storage object by SHA-256 digest so it becomes
+         *     eligible for automatic LRU eviction and `Clear Cache` once synced to cloud.
+         *
+         *     Enforced by Casbin (`x-authz: {obj: storage, act: write}`). Missing or
+         *     cross-tenant objects always return `404 not_found`.
+         */
+        post: operations["unpinStorageObject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/storage/cache/clear": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clear local cache
+         * @description Evicts unpinned, `cloud_synced=true` `local_cache` objects for the
+         *     requested categories (or all six managed cache categories when
+         *     `categories` is omitted).
+         *
+         *     Pinned items, unsynced local items, and the protected
+         *     `browser_auth_profiles` store are never deleted. Explicitly passing
+         *     `browser_auth_profiles` in `categories` is rejected with `422
+         *     validation_failed`. Enforced by Casbin (`x-authz: {obj: storage, act: write}`).
+         */
+        post: operations["clearLocalCache"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/inference/models": {
         parameters: {
             query?: never;
@@ -2682,6 +2836,105 @@ export interface components {
          * @enum {string}
          */
         StorageCategory: "artifacts" | "recordings" | "browser_cache" | "skill_venvs" | "offline_db" | "logs_temp";
+        /** @description Aggregated storage and cache usage for one managed cache category. */
+        StorageCategoryUsage: {
+            category: components["schemas"]["StorageCategory"];
+            /** Format: int64 */
+            object_count: number;
+            /** Format: int64 */
+            total_bytes: number;
+            /** Format: int64 */
+            pinned_bytes: number;
+            /** Format: int64 */
+            evictable_bytes: number;
+        };
+        /** @description Per-device storage tiering and local cache quota policy (tenant columns never returned). */
+        StoragePolicy: {
+            id: string;
+            device_id: string;
+            default_tier: components["schemas"]["StorageTier"];
+            /** Format: int64 */
+            cache_cap_bytes: number;
+            /** @enum {string} */
+            eviction_policy: "lru_unpinned";
+            protect_auth_profiles: boolean;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Tenant-scoped storage quota summary and per-category breakdown for a device. */
+        StorageSummary: {
+            device_id: string;
+            default_tier: components["schemas"]["StorageTier"];
+            /** Format: int64 */
+            cache_cap_bytes: number;
+            /** Format: int64 */
+            total_bytes: number;
+            /** Format: int64 */
+            local_cache_bytes: number;
+            /** Format: int64 */
+            pinned_bytes: number;
+            /** Format: int64 */
+            evictable_bytes: number;
+            protect_auth_profiles: boolean;
+            categories: components["schemas"]["StorageCategoryUsage"][];
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Tiered storage object tracked in `storage_object_tiers` (tenant columns never returned). */
+        StorageObject: {
+            id: string;
+            device_id: string;
+            blob_sha: string;
+            category: components["schemas"]["StorageCategory"];
+            tier: components["schemas"]["StorageTier"];
+            /** Format: int64 */
+            size_bytes: number;
+            pinned: boolean;
+            cloud_synced: boolean;
+            /** Format: date-time */
+            last_accessed_at: string;
+        };
+        /** @description Paginated list of tenant-scoped storage objects. */
+        StorageObjectList: {
+            items: components["schemas"]["StorageObject"][];
+            next_cursor?: string;
+        };
+        /** @description Request payload to create or update a device's storage tiering and local cache quota policy. */
+        PutStoragePolicyRequest: {
+            device_id: string;
+            default_tier?: components["schemas"]["StorageTier"];
+            /** Format: int64 */
+            cache_cap_bytes: number;
+            /** @enum {string} */
+            eviction_policy?: "lru_unpinned";
+            /** @description Must remain true (`browser_auth_profiles` is strictly protected from cache eviction and Clear Cache). */
+            protect_auth_profiles?: boolean;
+        };
+        /** @description Optional device selector when pinning or unpinning a storage object by digest. */
+        PinStorageObjectRequest: {
+            device_id?: string;
+        };
+        /** @description Optional device and managed cache category subset to clear; `browser_auth_profiles` is always rejected with 422. */
+        ClearLocalCacheRequest: {
+            device_id?: string;
+            /** @description Subset of managed cache categories (`artifacts`, `recordings`, `browser_cache`, `skill_venvs`, `offline_db`, `logs_temp`). Omit to clear all six safe categories. Passing `browser_auth_profiles` returns `422 validation_failed`. */
+            categories?: string[];
+        };
+        /** @description Summary of local cache eviction or clear operation. */
+        ClearLocalCacheResult: {
+            device_id: string;
+            /** Format: int64 */
+            evicted_count: number;
+            /** Format: int64 */
+            freed_bytes: number;
+            /** Format: int64 */
+            remaining_bytes: number;
+            /** Format: int64 */
+            skipped_pinned: number;
+            /** Format: int64 */
+            skipped_unsynced: number;
+            protected_auth_profiles_kept: boolean;
+        };
         /** @description Projection of table `blobs` with pre-signed upload/download URLs and CR-009 storage tier metadata (secret and tenant columns never returned). */
         Blob: {
             /** @description Lowercase 64-character hex SHA-256 content digest. */
@@ -8236,6 +8489,262 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getStorageSummary: {
+        parameters: {
+            query?: {
+                /** @description Optional ULID of a tenant-owned device to inspect. Omit to summarize the tenant's primary storage device. */
+                device_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Storage summary for the requested device. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` for tenant storage quota state. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageSummary"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listStorageObjects: {
+        parameters: {
+            query?: {
+                /** @description Optional ULID of a tenant-owned device to filter objects by. */
+                device_id?: string;
+                /** @description Optional storage category filter. */
+                category?: components["schemas"]["StorageCategory"];
+                /** @description Optional storage tier filter (`cloud`, `host`, or `local_cache`). */
+                tier?: components["schemas"]["StorageTier"];
+                /** @description Optional boolean filter for pinned (`true`) or unpinned (`false`) objects. */
+                pinned?: boolean;
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Paginated list of tenant-scoped storage objects. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageObjectList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putStoragePolicy: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Device storage policy and local cache cap update. */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutStoragePolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated storage policy for the device. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StoragePolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    pinStorageObject: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description Lowercase 64-character hex SHA-256 digest of the blob to pin. */
+                sha: string;
+            };
+            cookie?: never;
+        };
+        /** @description Optional device scope for pinning the object. */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PinStorageObjectRequest"];
+            };
+        };
+        responses: {
+            /** @description Storage object pinned. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageObject"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    unpinStorageObject: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description Lowercase 64-character hex SHA-256 digest of the blob to unpin. */
+                sha: string;
+            };
+            cookie?: never;
+        };
+        /** @description Optional device scope for unpinning the object. */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PinStorageObjectRequest"];
+            };
+        };
+        responses: {
+            /** @description Storage object unpinned. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageObject"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    clearLocalCache: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Optional device ID and subset of managed cache categories to clear. */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ClearLocalCacheRequest"];
+            };
+        };
+        responses: {
+            /** @description Local cache clear summary confirming `browser_auth_profiles` remained intact. */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClearLocalCacheResult"];
+                };
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];

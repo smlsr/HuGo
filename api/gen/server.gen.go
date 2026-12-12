@@ -23,6 +23,21 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for PutStoragePolicyRequestEvictionPolicy.
+const (
+	PutStoragePolicyRequestEvictionPolicyLruUnpinned PutStoragePolicyRequestEvictionPolicy = "lru_unpinned"
+)
+
+// Valid indicates whether the value is a known member of the PutStoragePolicyRequestEvictionPolicy enum.
+func (e PutStoragePolicyRequestEvictionPolicy) Valid() bool {
+	switch e {
+	case PutStoragePolicyRequestEvictionPolicyLruUnpinned:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for StorageCategory.
 const (
 	Artifacts    StorageCategory = "artifacts"
@@ -47,6 +62,21 @@ func (e StorageCategory) Valid() bool {
 	case Recordings:
 		return true
 	case SkillVenvs:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for StoragePolicyEvictionPolicy.
+const (
+	StoragePolicyEvictionPolicyLruUnpinned StoragePolicyEvictionPolicy = "lru_unpinned"
+)
+
+// Valid indicates whether the value is a known member of the StoragePolicyEvictionPolicy enum.
+func (e StoragePolicyEvictionPolicy) Valid() bool {
+	switch e {
+	case StoragePolicyEvictionPolicyLruUnpinned:
 		return true
 	default:
 		return false
@@ -205,6 +235,24 @@ type Channel struct {
 	Name         *string `json:"name,omitempty"`
 	Routing      *string `json:"routing,omitempty"`
 	Version      *int64  `json:"version,omitempty"`
+}
+
+// ClearLocalCacheRequest Optional device and managed cache category subset to clear; `browser_auth_profiles` is always rejected with 422.
+type ClearLocalCacheRequest struct {
+	// Categories Subset of managed cache categories (`artifacts`, `recordings`, `browser_cache`, `skill_venvs`, `offline_db`, `logs_temp`). Omit to clear all six safe categories. Passing `browser_auth_profiles` returns `422 validation_failed`.
+	Categories *[]string `json:"categories,omitempty"`
+	DeviceId   *string   `json:"device_id,omitempty"`
+}
+
+// ClearLocalCacheResult Summary of local cache eviction or clear operation.
+type ClearLocalCacheResult struct {
+	DeviceId                  string `json:"device_id"`
+	EvictedCount              int64  `json:"evicted_count"`
+	FreedBytes                int64  `json:"freed_bytes"`
+	ProtectedAuthProfilesKept bool   `json:"protected_auth_profiles_kept"`
+	RemainingBytes            int64  `json:"remaining_bytes"`
+	SkippedPinned             int64  `json:"skipped_pinned"`
+	SkippedUnsynced           int64  `json:"skipped_unsynced"`
 }
 
 // Computer Projection of table `computers` (secret and tenant columns never returned).
@@ -401,6 +449,11 @@ type PermissionPair struct {
 	Obj string `json:"obj"`
 }
 
+// PinStorageObjectRequest Optional device selector when pinning or unpinning a storage object by digest.
+type PinStorageObjectRequest struct {
+	DeviceId *string `json:"device_id,omitempty"`
+}
+
 // Plan Projection of table `plans` (secret and tenant columns never returned).
 type Plan struct {
 	Entitlements any     `json:"entitlements,omitempty"`
@@ -449,6 +502,22 @@ type PushToken struct {
 	Platform  *string    `json:"platform,omitempty"`
 	UserId    *string    `json:"user_id,omitempty"`
 }
+
+// PutStoragePolicyRequest Request payload to create or update a device's storage tiering and local cache quota policy.
+type PutStoragePolicyRequest struct {
+	CacheCapBytes int64 `json:"cache_cap_bytes"`
+
+	// DefaultTier CR-009 storage tier (`cloud` default for companion writes, `host`, or `local_cache`).
+	DefaultTier    *StorageTier                           `json:"default_tier,omitempty"`
+	DeviceId       string                                 `json:"device_id"`
+	EvictionPolicy *PutStoragePolicyRequestEvictionPolicy `json:"eviction_policy,omitempty"`
+
+	// ProtectAuthProfiles Must remain true (`browser_auth_profiles` is strictly protected from cache eviction and Clear Cache).
+	ProtectAuthProfiles *bool `json:"protect_auth_profiles,omitempty"`
+}
+
+// PutStoragePolicyRequestEvictionPolicy defines model for PutStoragePolicyRequest.EvictionPolicy.
+type PutStoragePolicyRequestEvictionPolicy string
 
 // RegistryPlugin Projection of table `registry_plugins` (secret and tenant columns never returned).
 type RegistryPlugin struct {
@@ -518,6 +587,71 @@ type Skill struct {
 
 // StorageCategory CR-009 storage object category used for quota accounting and local cache LRU eviction.
 type StorageCategory string
+
+// StorageCategoryUsage Aggregated storage and cache usage for one managed cache category.
+type StorageCategoryUsage struct {
+	// Category CR-009 storage object category used for quota accounting and local cache LRU eviction.
+	Category       StorageCategory `json:"category"`
+	EvictableBytes int64           `json:"evictable_bytes"`
+	ObjectCount    int64           `json:"object_count"`
+	PinnedBytes    int64           `json:"pinned_bytes"`
+	TotalBytes     int64           `json:"total_bytes"`
+}
+
+// StorageObject Tiered storage object tracked in `storage_object_tiers` (tenant columns never returned).
+type StorageObject struct {
+	BlobSha string `json:"blob_sha"`
+
+	// Category CR-009 storage object category used for quota accounting and local cache LRU eviction.
+	Category       StorageCategory `json:"category"`
+	CloudSynced    bool            `json:"cloud_synced"`
+	DeviceId       string          `json:"device_id"`
+	Id             string          `json:"id"`
+	LastAccessedAt time.Time       `json:"last_accessed_at"`
+	Pinned         bool            `json:"pinned"`
+	SizeBytes      int64           `json:"size_bytes"`
+
+	// Tier CR-009 storage tier (`cloud` default for companion writes, `host`, or `local_cache`).
+	Tier StorageTier `json:"tier"`
+}
+
+// StorageObjectList Paginated list of tenant-scoped storage objects.
+type StorageObjectList struct {
+	Items      []StorageObject `json:"items"`
+	NextCursor *string         `json:"next_cursor,omitempty"`
+}
+
+// StoragePolicy Per-device storage tiering and local cache quota policy (tenant columns never returned).
+type StoragePolicy struct {
+	CacheCapBytes int64 `json:"cache_cap_bytes"`
+
+	// DefaultTier CR-009 storage tier (`cloud` default for companion writes, `host`, or `local_cache`).
+	DefaultTier         StorageTier                 `json:"default_tier"`
+	DeviceId            string                      `json:"device_id"`
+	EvictionPolicy      StoragePolicyEvictionPolicy `json:"eviction_policy"`
+	Id                  string                      `json:"id"`
+	ProtectAuthProfiles bool                        `json:"protect_auth_profiles"`
+	UpdatedAt           time.Time                   `json:"updated_at"`
+}
+
+// StoragePolicyEvictionPolicy defines model for StoragePolicy.EvictionPolicy.
+type StoragePolicyEvictionPolicy string
+
+// StorageSummary Tenant-scoped storage quota summary and per-category breakdown for a device.
+type StorageSummary struct {
+	CacheCapBytes int64                  `json:"cache_cap_bytes"`
+	Categories    []StorageCategoryUsage `json:"categories"`
+
+	// DefaultTier CR-009 storage tier (`cloud` default for companion writes, `host`, or `local_cache`).
+	DefaultTier         StorageTier `json:"default_tier"`
+	DeviceId            string      `json:"device_id"`
+	EvictableBytes      int64       `json:"evictable_bytes"`
+	LocalCacheBytes     int64       `json:"local_cache_bytes"`
+	PinnedBytes         int64       `json:"pinned_bytes"`
+	ProtectAuthProfiles bool        `json:"protect_auth_profiles"`
+	TotalBytes          int64       `json:"total_bytes"`
+	UpdatedAt           time.Time   `json:"updated_at"`
+}
 
 // StorageTier CR-009 storage tier (`cloud` default for companion writes, `host`, or `local_cache`).
 type StorageTier string
@@ -1455,6 +1589,49 @@ type TestSkillParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
 
+// ClearLocalCacheParams defines parameters for ClearLocalCache.
+type ClearLocalCacheParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// ListStorageObjectsParams defines parameters for ListStorageObjects.
+type ListStorageObjectsParams struct {
+	// DeviceId Optional ULID of a tenant-owned device to filter objects by.
+	DeviceId *string `form:"device_id,omitempty" json:"device_id,omitempty"`
+
+	// Category Optional storage category filter.
+	Category *StorageCategory `form:"category,omitempty" json:"category,omitempty"`
+
+	// Tier Optional storage tier filter (`cloud`, `host`, or `local_cache`).
+	Tier *StorageTier `form:"tier,omitempty" json:"tier,omitempty"`
+
+	// Pinned Optional boolean filter for pinned (`true`) or unpinned (`false`) objects.
+	Pinned *bool   `form:"pinned,omitempty" json:"pinned,omitempty"`
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// PinStorageObjectParams defines parameters for PinStorageObject.
+type PinStorageObjectParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// UnpinStorageObjectParams defines parameters for UnpinStorageObject.
+type UnpinStorageObjectParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// PutStoragePolicyParams defines parameters for PutStoragePolicy.
+type PutStoragePolicyParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// GetStorageSummaryParams defines parameters for GetStorageSummary.
+type GetStorageSummaryParams struct {
+	// DeviceId Optional ULID of a tenant-owned device to inspect. Omit to summarize the tenant's primary storage device.
+	DeviceId *string `form:"device_id,omitempty" json:"device_id,omitempty"`
+}
+
 // SaveTeachDraftJSONBody defines body for SaveTeachDraft for application/json ContentType.
 type SaveTeachDraftJSONBody map[string]any
 
@@ -1749,6 +1926,18 @@ type RollbackSkillJSONRequestBody RollbackSkillJSONBody
 
 // TestSkillJSONRequestBody defines body for TestSkill for application/json ContentType.
 type TestSkillJSONRequestBody TestSkillJSONBody
+
+// ClearLocalCacheJSONRequestBody defines body for ClearLocalCache for application/json ContentType.
+type ClearLocalCacheJSONRequestBody = ClearLocalCacheRequest
+
+// PinStorageObjectJSONRequestBody defines body for PinStorageObject for application/json ContentType.
+type PinStorageObjectJSONRequestBody = PinStorageObjectRequest
+
+// UnpinStorageObjectJSONRequestBody defines body for UnpinStorageObject for application/json ContentType.
+type UnpinStorageObjectJSONRequestBody = PinStorageObjectRequest
+
+// PutStoragePolicyJSONRequestBody defines body for PutStoragePolicy for application/json ContentType.
+type PutStoragePolicyJSONRequestBody = PutStoragePolicyRequest
 
 // SaveTeachDraftJSONRequestBody defines body for SaveTeachDraft for application/json ContentType.
 type SaveTeachDraftJSONRequestBody SaveTeachDraftJSONBody
@@ -3393,6 +3582,148 @@ type ClientInterface interface {
 	//
 	// Corresponds with POST /api/v1/skills/{skillId}/test (the `TestSkill` operationId).
 	TestSkill(ctx context.Context, skillId string, params *TestSkillParams, body TestSkillJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ClearLocalCacheWithBody Clear local cache
+	//
+	// Evicts unpinned, `cloud_synced=true` `local_cache` objects for the
+	// requested categories (or all six managed cache categories when
+	// `categories` is omitted).
+	//
+	// Pinned items, unsynced local items, and the protected
+	// `browser_auth_profiles` store are never deleted. Explicitly passing
+	// `browser_auth_profiles` in `categories` is rejected with `422
+	// validation_failed`. Enforced by Casbin (`x-authz: {obj: storage, act: write}`).
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/storage/cache/clear (the `ClearLocalCache` operationId).
+	ClearLocalCacheWithBody(ctx context.Context, params *ClearLocalCacheParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ClearLocalCache Clear local cache
+	//
+	// Evicts unpinned, `cloud_synced=true` `local_cache` objects for the
+	// requested categories (or all six managed cache categories when
+	// `categories` is omitted).
+	//
+	// Pinned items, unsynced local items, and the protected
+	// `browser_auth_profiles` store are never deleted. Explicitly passing
+	// `browser_auth_profiles` in `categories` is rejected with `422
+	// validation_failed`. Enforced by Casbin (`x-authz: {obj: storage, act: write}`).
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/storage/cache/clear (the `ClearLocalCache` operationId).
+	ClearLocalCache(ctx context.Context, params *ClearLocalCacheParams, body ClearLocalCacheJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListStorageObjects List storage objects
+	//
+	// Lists tenant-scoped tiered storage objects tracked in
+	// `storage_object_tiers`, optionally filtered by `device_id`, `category`,
+	// `tier`, and `pinned` status.
+	//
+	// Enforced by Casbin (`x-authz: {obj: storage, act: read}`). Requesting a
+	// `device_id` belonging to another tenant returns `404 not_found`.
+	//
+	// Corresponds with GET /api/v1/storage/objects (the `ListStorageObjects` operationId).
+	ListStorageObjects(ctx context.Context, params *ListStorageObjectsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PinStorageObjectWithBody Pin storage object
+	//
+	// Pins a tenant-scoped storage object by SHA-256 digest so automatic LRU
+	// eviction and `Clear Cache` skip it.
+	//
+	// Enforced by Casbin (`x-authz: {obj: storage, act: write}`). Missing or
+	// cross-tenant objects always return `404 not_found`.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/storage/objects/{sha}/pin (the `PinStorageObject` operationId).
+	PinStorageObjectWithBody(ctx context.Context, sha string, params *PinStorageObjectParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PinStorageObject Pin storage object
+	//
+	// Pins a tenant-scoped storage object by SHA-256 digest so automatic LRU
+	// eviction and `Clear Cache` skip it.
+	//
+	// Enforced by Casbin (`x-authz: {obj: storage, act: write}`). Missing or
+	// cross-tenant objects always return `404 not_found`.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/storage/objects/{sha}/pin (the `PinStorageObject` operationId).
+	PinStorageObject(ctx context.Context, sha string, params *PinStorageObjectParams, body PinStorageObjectJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UnpinStorageObjectWithBody Unpin storage object
+	//
+	// Unpins a tenant-scoped storage object by SHA-256 digest so it becomes
+	// eligible for automatic LRU eviction and `Clear Cache` once synced to cloud.
+	//
+	// Enforced by Casbin (`x-authz: {obj: storage, act: write}`). Missing or
+	// cross-tenant objects always return `404 not_found`.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/storage/objects/{sha}/unpin (the `UnpinStorageObject` operationId).
+	UnpinStorageObjectWithBody(ctx context.Context, sha string, params *UnpinStorageObjectParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UnpinStorageObject Unpin storage object
+	//
+	// Unpins a tenant-scoped storage object by SHA-256 digest so it becomes
+	// eligible for automatic LRU eviction and `Clear Cache` once synced to cloud.
+	//
+	// Enforced by Casbin (`x-authz: {obj: storage, act: write}`). Missing or
+	// cross-tenant objects always return `404 not_found`.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/storage/objects/{sha}/unpin (the `UnpinStorageObject` operationId).
+	UnpinStorageObject(ctx context.Context, sha string, params *UnpinStorageObjectParams, body UnpinStorageObjectJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutStoragePolicyWithBody Update storage policy
+	//
+	// Creates or updates the per-device storage tiering policy and local cache
+	// quota cap (`cache_cap_bytes`, `default_tier`, `eviction_policy`,
+	// `protect_auth_profiles`).
+	//
+	// Enforced by Casbin (`x-authz: {obj: storage, act: admin}`). Only `owner`
+	// and `admin` roles may modify storage policies; `member`, `approver`, and
+	// `viewer` roles receive `403 forbidden`. Targeting another tenant's device
+	// returns `404 not_found`.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /api/v1/storage/policy (the `PutStoragePolicy` operationId).
+	PutStoragePolicyWithBody(ctx context.Context, params *PutStoragePolicyParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutStoragePolicy Update storage policy
+	//
+	// Creates or updates the per-device storage tiering policy and local cache
+	// quota cap (`cache_cap_bytes`, `default_tier`, `eviction_policy`,
+	// `protect_auth_profiles`).
+	//
+	// Enforced by Casbin (`x-authz: {obj: storage, act: admin}`). Only `owner`
+	// and `admin` roles may modify storage policies; `member`, `approver`, and
+	// `viewer` roles receive `403 forbidden`. Targeting another tenant's device
+	// returns `404 not_found`.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /api/v1/storage/policy (the `PutStoragePolicy` operationId).
+	PutStoragePolicy(ctx context.Context, params *PutStoragePolicyParams, body PutStoragePolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetStorageSummary Get storage summary
+	//
+	// Returns the tenant-scoped storage tier summary and local cache quota
+	// accounting across all six managed cache categories (`artifacts`,
+	// `recordings`, `browser_cache`, `skill_venvs`, `offline_db`, `logs_temp`).
+	//
+	// `browser_auth_profiles` is strictly isolated from local cache eviction and
+	// `Clear Cache`; `protect_auth_profiles` is always reported as `true`.
+	// Enforced by Casbin (`x-authz: {obj: storage, act: read}`). Requesting a
+	// `device_id` belonging to another tenant always returns `404 not_found`.
+	//
+	// Corresponds with GET /api/v1/storage/summary (the `GetStorageSummary` operationId).
+	GetStorageSummary(ctx context.Context, params *GetStorageSummaryParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetTeachDraft Get teach draft
 	//
@@ -7356,6 +7687,248 @@ func (c *Client) TestSkillWithBody(ctx context.Context, skillId string, params *
 // Corresponds with POST /api/v1/skills/{skillId}/test (the `TestSkill` operationId).
 func (c *Client) TestSkill(ctx context.Context, skillId string, params *TestSkillParams, body TestSkillJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewTestSkillRequest(c.Server, skillId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ClearLocalCacheWithBody Clear local cache
+//
+// Evicts unpinned, `cloud_synced=true` `local_cache` objects for the
+// requested categories (or all six managed cache categories when
+// `categories` is omitted).
+//
+// Pinned items, unsynced local items, and the protected
+// `browser_auth_profiles` store are never deleted. Explicitly passing
+// `browser_auth_profiles` in `categories` is rejected with `422
+// validation_failed`. Enforced by Casbin (`x-authz: {obj: storage, act: write}`).
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/storage/cache/clear (the `ClearLocalCache` operationId).
+func (c *Client) ClearLocalCacheWithBody(ctx context.Context, params *ClearLocalCacheParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewClearLocalCacheRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ClearLocalCache Clear local cache
+//
+// Evicts unpinned, `cloud_synced=true` `local_cache` objects for the
+// requested categories (or all six managed cache categories when
+// `categories` is omitted).
+//
+// Pinned items, unsynced local items, and the protected
+// `browser_auth_profiles` store are never deleted. Explicitly passing
+// `browser_auth_profiles` in `categories` is rejected with `422
+// validation_failed`. Enforced by Casbin (`x-authz: {obj: storage, act: write}`).
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/storage/cache/clear (the `ClearLocalCache` operationId).
+func (c *Client) ClearLocalCache(ctx context.Context, params *ClearLocalCacheParams, body ClearLocalCacheJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewClearLocalCacheRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListStorageObjects List storage objects
+//
+// Lists tenant-scoped tiered storage objects tracked in
+// `storage_object_tiers`, optionally filtered by `device_id`, `category`,
+// `tier`, and `pinned` status.
+//
+// Enforced by Casbin (`x-authz: {obj: storage, act: read}`). Requesting a
+// `device_id` belonging to another tenant returns `404 not_found`.
+//
+// Corresponds with GET /api/v1/storage/objects (the `ListStorageObjects` operationId).
+func (c *Client) ListStorageObjects(ctx context.Context, params *ListStorageObjectsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListStorageObjectsRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PinStorageObjectWithBody Pin storage object
+//
+// Pins a tenant-scoped storage object by SHA-256 digest so automatic LRU
+// eviction and `Clear Cache` skip it.
+//
+// Enforced by Casbin (`x-authz: {obj: storage, act: write}`). Missing or
+// cross-tenant objects always return `404 not_found`.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/storage/objects/{sha}/pin (the `PinStorageObject` operationId).
+func (c *Client) PinStorageObjectWithBody(ctx context.Context, sha string, params *PinStorageObjectParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPinStorageObjectRequestWithBody(c.Server, sha, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PinStorageObject Pin storage object
+//
+// Pins a tenant-scoped storage object by SHA-256 digest so automatic LRU
+// eviction and `Clear Cache` skip it.
+//
+// Enforced by Casbin (`x-authz: {obj: storage, act: write}`). Missing or
+// cross-tenant objects always return `404 not_found`.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/storage/objects/{sha}/pin (the `PinStorageObject` operationId).
+func (c *Client) PinStorageObject(ctx context.Context, sha string, params *PinStorageObjectParams, body PinStorageObjectJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPinStorageObjectRequest(c.Server, sha, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UnpinStorageObjectWithBody Unpin storage object
+//
+// Unpins a tenant-scoped storage object by SHA-256 digest so it becomes
+// eligible for automatic LRU eviction and `Clear Cache` once synced to cloud.
+//
+// Enforced by Casbin (`x-authz: {obj: storage, act: write}`). Missing or
+// cross-tenant objects always return `404 not_found`.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/storage/objects/{sha}/unpin (the `UnpinStorageObject` operationId).
+func (c *Client) UnpinStorageObjectWithBody(ctx context.Context, sha string, params *UnpinStorageObjectParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUnpinStorageObjectRequestWithBody(c.Server, sha, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UnpinStorageObject Unpin storage object
+//
+// Unpins a tenant-scoped storage object by SHA-256 digest so it becomes
+// eligible for automatic LRU eviction and `Clear Cache` once synced to cloud.
+//
+// Enforced by Casbin (`x-authz: {obj: storage, act: write}`). Missing or
+// cross-tenant objects always return `404 not_found`.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/storage/objects/{sha}/unpin (the `UnpinStorageObject` operationId).
+func (c *Client) UnpinStorageObject(ctx context.Context, sha string, params *UnpinStorageObjectParams, body UnpinStorageObjectJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUnpinStorageObjectRequest(c.Server, sha, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutStoragePolicyWithBody Update storage policy
+//
+// Creates or updates the per-device storage tiering policy and local cache
+// quota cap (`cache_cap_bytes`, `default_tier`, `eviction_policy`,
+// `protect_auth_profiles`).
+//
+// Enforced by Casbin (`x-authz: {obj: storage, act: admin}`). Only `owner`
+// and `admin` roles may modify storage policies; `member`, `approver`, and
+// `viewer` roles receive `403 forbidden`. Targeting another tenant's device
+// returns `404 not_found`.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /api/v1/storage/policy (the `PutStoragePolicy` operationId).
+func (c *Client) PutStoragePolicyWithBody(ctx context.Context, params *PutStoragePolicyParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutStoragePolicyRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutStoragePolicy Update storage policy
+//
+// Creates or updates the per-device storage tiering policy and local cache
+// quota cap (`cache_cap_bytes`, `default_tier`, `eviction_policy`,
+// `protect_auth_profiles`).
+//
+// Enforced by Casbin (`x-authz: {obj: storage, act: admin}`). Only `owner`
+// and `admin` roles may modify storage policies; `member`, `approver`, and
+// `viewer` roles receive `403 forbidden`. Targeting another tenant's device
+// returns `404 not_found`.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /api/v1/storage/policy (the `PutStoragePolicy` operationId).
+func (c *Client) PutStoragePolicy(ctx context.Context, params *PutStoragePolicyParams, body PutStoragePolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutStoragePolicyRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetStorageSummary Get storage summary
+//
+// Returns the tenant-scoped storage tier summary and local cache quota
+// accounting across all six managed cache categories (`artifacts`,
+// `recordings`, `browser_cache`, `skill_venvs`, `offline_db`, `logs_temp`).
+//
+// `browser_auth_profiles` is strictly isolated from local cache eviction and
+// `Clear Cache`; `protect_auth_profiles` is always reported as `true`.
+// Enforced by Casbin (`x-authz: {obj: storage, act: read}`). Requesting a
+// `device_id` belonging to another tenant always returns `404 not_found`.
+//
+// Corresponds with GET /api/v1/storage/summary (the `GetStorageSummary` operationId).
+func (c *Client) GetStorageSummary(ctx context.Context, params *GetStorageSummaryParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetStorageSummaryRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -16025,6 +16598,408 @@ func NewTestSkillRequestWithBody(server string, skillId string, params *TestSkil
 	return req, nil
 }
 
+// NewClearLocalCacheRequest calls the generic ClearLocalCache builder with application/json body
+func NewClearLocalCacheRequest(server string, params *ClearLocalCacheParams, body ClearLocalCacheJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewClearLocalCacheRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewClearLocalCacheRequestWithBody constructs an http.Request for the ClearLocalCache method, with any body, and a specified content type
+func NewClearLocalCacheRequestWithBody(server string, params *ClearLocalCacheParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/storage/cache/clear"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewListStorageObjectsRequest constructs an http.Request for the ListStorageObjects method
+func NewListStorageObjectsRequest(server string, params *ListStorageObjectsParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/storage/objects"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.DeviceId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "device_id", *params.DeviceId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Category != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "category", *params.Category, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Tier != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "tier", *params.Tier, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Pinned != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "pinned", *params.Pinned, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewPinStorageObjectRequest calls the generic PinStorageObject builder with application/json body
+func NewPinStorageObjectRequest(server string, sha string, params *PinStorageObjectParams, body PinStorageObjectJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPinStorageObjectRequestWithBody(server, sha, params, "application/json", bodyReader)
+}
+
+// NewPinStorageObjectRequestWithBody constructs an http.Request for the PinStorageObject method, with any body, and a specified content type
+func NewPinStorageObjectRequestWithBody(server string, sha string, params *PinStorageObjectParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "sha", sha, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/storage/objects/" + pathParam0 + "/pin"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewUnpinStorageObjectRequest calls the generic UnpinStorageObject builder with application/json body
+func NewUnpinStorageObjectRequest(server string, sha string, params *UnpinStorageObjectParams, body UnpinStorageObjectJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUnpinStorageObjectRequestWithBody(server, sha, params, "application/json", bodyReader)
+}
+
+// NewUnpinStorageObjectRequestWithBody constructs an http.Request for the UnpinStorageObject method, with any body, and a specified content type
+func NewUnpinStorageObjectRequestWithBody(server string, sha string, params *UnpinStorageObjectParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "sha", sha, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/storage/objects/" + pathParam0 + "/unpin"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewPutStoragePolicyRequest calls the generic PutStoragePolicy builder with application/json body
+func NewPutStoragePolicyRequest(server string, params *PutStoragePolicyParams, body PutStoragePolicyJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPutStoragePolicyRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewPutStoragePolicyRequestWithBody constructs an http.Request for the PutStoragePolicy method, with any body, and a specified content type
+func NewPutStoragePolicyRequestWithBody(server string, params *PutStoragePolicyParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/storage/policy"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewGetStorageSummaryRequest constructs an http.Request for the GetStorageSummary method
+func NewGetStorageSummaryRequest(server string, params *GetStorageSummaryParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/storage/summary"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.DeviceId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "device_id", *params.DeviceId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewGetTeachDraftRequest constructs an http.Request for the GetTeachDraft method
 func NewGetTeachDraftRequest(server string, sessionId string) (*http.Request, error) {
 	var err error
@@ -18369,6 +19344,152 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with POST /api/v1/skills/{skillId}/test (the `TestSkill` operationId).
 	TestSkillWithResponse(ctx context.Context, skillId string, params *TestSkillParams, body TestSkillJSONRequestBody, reqEditors ...RequestEditorFn) (*TestSkillResponse, error)
+
+	// ClearLocalCacheWithBodyWithResponse Clear local cache
+	//
+	// Evicts unpinned, `cloud_synced=true` `local_cache` objects for the
+	// requested categories (or all six managed cache categories when
+	// `categories` is omitted).
+	//
+	// Pinned items, unsynced local items, and the protected
+	// `browser_auth_profiles` store are never deleted. Explicitly passing
+	// `browser_auth_profiles` in `categories` is rejected with `422
+	// validation_failed`. Enforced by Casbin (`x-authz: {obj: storage, act: write}`).
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/storage/cache/clear (the `ClearLocalCache` operationId).
+	ClearLocalCacheWithBodyWithResponse(ctx context.Context, params *ClearLocalCacheParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ClearLocalCacheResponse, error)
+
+	// ClearLocalCacheWithResponse Clear local cache
+	//
+	// Evicts unpinned, `cloud_synced=true` `local_cache` objects for the
+	// requested categories (or all six managed cache categories when
+	// `categories` is omitted).
+	//
+	// Pinned items, unsynced local items, and the protected
+	// `browser_auth_profiles` store are never deleted. Explicitly passing
+	// `browser_auth_profiles` in `categories` is rejected with `422
+	// validation_failed`. Enforced by Casbin (`x-authz: {obj: storage, act: write}`).
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/storage/cache/clear (the `ClearLocalCache` operationId).
+	ClearLocalCacheWithResponse(ctx context.Context, params *ClearLocalCacheParams, body ClearLocalCacheJSONRequestBody, reqEditors ...RequestEditorFn) (*ClearLocalCacheResponse, error)
+
+	// ListStorageObjectsWithResponse List storage objects
+	//
+	// Lists tenant-scoped tiered storage objects tracked in
+	// `storage_object_tiers`, optionally filtered by `device_id`, `category`,
+	// `tier`, and `pinned` status.
+	//
+	// Enforced by Casbin (`x-authz: {obj: storage, act: read}`). Requesting a
+	// `device_id` belonging to another tenant returns `404 not_found`.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/storage/objects (the `ListStorageObjects` operationId).
+	ListStorageObjectsWithResponse(ctx context.Context, params *ListStorageObjectsParams, reqEditors ...RequestEditorFn) (*ListStorageObjectsResponse, error)
+
+	// PinStorageObjectWithBodyWithResponse Pin storage object
+	//
+	// Pins a tenant-scoped storage object by SHA-256 digest so automatic LRU
+	// eviction and `Clear Cache` skip it.
+	//
+	// Enforced by Casbin (`x-authz: {obj: storage, act: write}`). Missing or
+	// cross-tenant objects always return `404 not_found`.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/storage/objects/{sha}/pin (the `PinStorageObject` operationId).
+	PinStorageObjectWithBodyWithResponse(ctx context.Context, sha string, params *PinStorageObjectParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PinStorageObjectResponse, error)
+
+	// PinStorageObjectWithResponse Pin storage object
+	//
+	// Pins a tenant-scoped storage object by SHA-256 digest so automatic LRU
+	// eviction and `Clear Cache` skip it.
+	//
+	// Enforced by Casbin (`x-authz: {obj: storage, act: write}`). Missing or
+	// cross-tenant objects always return `404 not_found`.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/storage/objects/{sha}/pin (the `PinStorageObject` operationId).
+	PinStorageObjectWithResponse(ctx context.Context, sha string, params *PinStorageObjectParams, body PinStorageObjectJSONRequestBody, reqEditors ...RequestEditorFn) (*PinStorageObjectResponse, error)
+
+	// UnpinStorageObjectWithBodyWithResponse Unpin storage object
+	//
+	// Unpins a tenant-scoped storage object by SHA-256 digest so it becomes
+	// eligible for automatic LRU eviction and `Clear Cache` once synced to cloud.
+	//
+	// Enforced by Casbin (`x-authz: {obj: storage, act: write}`). Missing or
+	// cross-tenant objects always return `404 not_found`.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/storage/objects/{sha}/unpin (the `UnpinStorageObject` operationId).
+	UnpinStorageObjectWithBodyWithResponse(ctx context.Context, sha string, params *UnpinStorageObjectParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UnpinStorageObjectResponse, error)
+
+	// UnpinStorageObjectWithResponse Unpin storage object
+	//
+	// Unpins a tenant-scoped storage object by SHA-256 digest so it becomes
+	// eligible for automatic LRU eviction and `Clear Cache` once synced to cloud.
+	//
+	// Enforced by Casbin (`x-authz: {obj: storage, act: write}`). Missing or
+	// cross-tenant objects always return `404 not_found`.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/storage/objects/{sha}/unpin (the `UnpinStorageObject` operationId).
+	UnpinStorageObjectWithResponse(ctx context.Context, sha string, params *UnpinStorageObjectParams, body UnpinStorageObjectJSONRequestBody, reqEditors ...RequestEditorFn) (*UnpinStorageObjectResponse, error)
+
+	// PutStoragePolicyWithBodyWithResponse Update storage policy
+	//
+	// Creates or updates the per-device storage tiering policy and local cache
+	// quota cap (`cache_cap_bytes`, `default_tier`, `eviction_policy`,
+	// `protect_auth_profiles`).
+	//
+	// Enforced by Casbin (`x-authz: {obj: storage, act: admin}`). Only `owner`
+	// and `admin` roles may modify storage policies; `member`, `approver`, and
+	// `viewer` roles receive `403 forbidden`. Targeting another tenant's device
+	// returns `404 not_found`.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/storage/policy (the `PutStoragePolicy` operationId).
+	PutStoragePolicyWithBodyWithResponse(ctx context.Context, params *PutStoragePolicyParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutStoragePolicyResponse, error)
+
+	// PutStoragePolicyWithResponse Update storage policy
+	//
+	// Creates or updates the per-device storage tiering policy and local cache
+	// quota cap (`cache_cap_bytes`, `default_tier`, `eviction_policy`,
+	// `protect_auth_profiles`).
+	//
+	// Enforced by Casbin (`x-authz: {obj: storage, act: admin}`). Only `owner`
+	// and `admin` roles may modify storage policies; `member`, `approver`, and
+	// `viewer` roles receive `403 forbidden`. Targeting another tenant's device
+	// returns `404 not_found`.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/storage/policy (the `PutStoragePolicy` operationId).
+	PutStoragePolicyWithResponse(ctx context.Context, params *PutStoragePolicyParams, body PutStoragePolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*PutStoragePolicyResponse, error)
+
+	// GetStorageSummaryWithResponse Get storage summary
+	//
+	// Returns the tenant-scoped storage tier summary and local cache quota
+	// accounting across all six managed cache categories (`artifacts`,
+	// `recordings`, `browser_cache`, `skill_venvs`, `offline_db`, `logs_temp`).
+	//
+	// `browser_auth_profiles` is strictly isolated from local cache eviction and
+	// `Clear Cache`; `protect_auth_profiles` is always reported as `true`.
+	// Enforced by Casbin (`x-authz: {obj: storage, act: read}`). Requesting a
+	// `device_id` belonging to another tenant always returns `404 not_found`.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/storage/summary (the `GetStorageSummary` operationId).
+	GetStorageSummaryWithResponse(ctx context.Context, params *GetStorageSummaryParams, reqEditors ...RequestEditorFn) (*GetStorageSummaryResponse, error)
 
 	// GetTeachDraftWithResponse Get teach draft
 	//
@@ -35371,6 +36492,676 @@ func (r TestSkillResponse) ContentType() string {
 	return ""
 }
 
+// ClearLocalCacheResponse200Headers the declared response headers of an HTTP 200 response for ClearLocalCache
+type ClearLocalCacheResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ClearLocalCacheResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *ClearLocalCacheResult
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *ClearLocalCacheResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ClearLocalCacheResponse) GetJSON200() *ClearLocalCacheResult {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ClearLocalCacheResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ClearLocalCacheResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ClearLocalCacheResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ClearLocalCacheResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r ClearLocalCacheResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ClearLocalCacheResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ClearLocalCacheResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ClearLocalCacheResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ClearLocalCacheResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ClearLocalCacheResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ClearLocalCacheResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ClearLocalCacheResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ClearLocalCacheResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ListStorageObjectsResponse200Headers the declared response headers of an HTTP 200 response for ListStorageObjects
+type ListStorageObjectsResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ListStorageObjectsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *StorageObjectList
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *ListStorageObjectsResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListStorageObjectsResponse) GetJSON200() *StorageObjectList {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ListStorageObjectsResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListStorageObjectsResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListStorageObjectsResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ListStorageObjectsResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ListStorageObjectsResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ListStorageObjectsResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ListStorageObjectsResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ListStorageObjectsResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ListStorageObjectsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListStorageObjectsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListStorageObjectsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListStorageObjectsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// PinStorageObjectResponse200Headers the declared response headers of an HTTP 200 response for PinStorageObject
+type PinStorageObjectResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PinStorageObjectResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *StorageObject
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *PinStorageObjectResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r PinStorageObjectResponse) GetJSON200() *StorageObject {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r PinStorageObjectResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r PinStorageObjectResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r PinStorageObjectResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r PinStorageObjectResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r PinStorageObjectResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r PinStorageObjectResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r PinStorageObjectResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r PinStorageObjectResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r PinStorageObjectResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r PinStorageObjectResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PinStorageObjectResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PinStorageObjectResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PinStorageObjectResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// UnpinStorageObjectResponse200Headers the declared response headers of an HTTP 200 response for UnpinStorageObject
+type UnpinStorageObjectResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type UnpinStorageObjectResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *StorageObject
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *UnpinStorageObjectResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r UnpinStorageObjectResponse) GetJSON200() *StorageObject {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r UnpinStorageObjectResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r UnpinStorageObjectResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r UnpinStorageObjectResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r UnpinStorageObjectResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r UnpinStorageObjectResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r UnpinStorageObjectResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r UnpinStorageObjectResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r UnpinStorageObjectResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r UnpinStorageObjectResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r UnpinStorageObjectResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r UnpinStorageObjectResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UnpinStorageObjectResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r UnpinStorageObjectResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// PutStoragePolicyResponse200Headers the declared response headers of an HTTP 200 response for PutStoragePolicy
+type PutStoragePolicyResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PutStoragePolicyResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *StoragePolicy
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *PutStoragePolicyResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r PutStoragePolicyResponse) GetJSON200() *StoragePolicy {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r PutStoragePolicyResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r PutStoragePolicyResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r PutStoragePolicyResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r PutStoragePolicyResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r PutStoragePolicyResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r PutStoragePolicyResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r PutStoragePolicyResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r PutStoragePolicyResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r PutStoragePolicyResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r PutStoragePolicyResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PutStoragePolicyResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PutStoragePolicyResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PutStoragePolicyResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// GetStorageSummaryResponse200Headers the declared response headers of an HTTP 200 response for GetStorageSummary
+type GetStorageSummaryResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type GetStorageSummaryResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *StorageSummary
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *GetStorageSummaryResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetStorageSummaryResponse) GetJSON200() *StorageSummary {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r GetStorageSummaryResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetStorageSummaryResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetStorageSummaryResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r GetStorageSummaryResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r GetStorageSummaryResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r GetStorageSummaryResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r GetStorageSummaryResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r GetStorageSummaryResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r GetStorageSummaryResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetStorageSummaryResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetStorageSummaryResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetStorageSummaryResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // GetTeachDraftResponse200Headers the declared response headers of an HTTP 200 response for GetTeachDraft
 type GetTeachDraftResponse200Headers struct {
 	XHugoVersion        *string
@@ -39849,6 +41640,212 @@ func (c *ClientWithResponses) TestSkillWithResponse(ctx context.Context, skillId
 		return nil, err
 	}
 	return ParseTestSkillResponse(rsp)
+}
+
+// ClearLocalCacheWithBodyWithResponse Clear local cache
+//
+// Evicts unpinned, `cloud_synced=true` `local_cache` objects for the
+// requested categories (or all six managed cache categories when
+// `categories` is omitted).
+//
+// Pinned items, unsynced local items, and the protected
+// `browser_auth_profiles` store are never deleted. Explicitly passing
+// `browser_auth_profiles` in `categories` is rejected with `422
+// validation_failed`. Enforced by Casbin (`x-authz: {obj: storage, act: write}`).
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/storage/cache/clear (the `ClearLocalCache` operationId).
+func (c *ClientWithResponses) ClearLocalCacheWithBodyWithResponse(ctx context.Context, params *ClearLocalCacheParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ClearLocalCacheResponse, error) {
+	rsp, err := c.ClearLocalCacheWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseClearLocalCacheResponse(rsp)
+}
+
+// ClearLocalCacheWithResponse Clear local cache
+//
+// Evicts unpinned, `cloud_synced=true` `local_cache` objects for the
+// requested categories (or all six managed cache categories when
+// `categories` is omitted).
+//
+// Pinned items, unsynced local items, and the protected
+// `browser_auth_profiles` store are never deleted. Explicitly passing
+// `browser_auth_profiles` in `categories` is rejected with `422
+// validation_failed`. Enforced by Casbin (`x-authz: {obj: storage, act: write}`).
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/storage/cache/clear (the `ClearLocalCache` operationId).
+func (c *ClientWithResponses) ClearLocalCacheWithResponse(ctx context.Context, params *ClearLocalCacheParams, body ClearLocalCacheJSONRequestBody, reqEditors ...RequestEditorFn) (*ClearLocalCacheResponse, error) {
+	rsp, err := c.ClearLocalCache(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseClearLocalCacheResponse(rsp)
+}
+
+// ListStorageObjectsWithResponse List storage objects
+//
+// Lists tenant-scoped tiered storage objects tracked in
+// `storage_object_tiers`, optionally filtered by `device_id`, `category`,
+// `tier`, and `pinned` status.
+//
+// Enforced by Casbin (`x-authz: {obj: storage, act: read}`). Requesting a
+// `device_id` belonging to another tenant returns `404 not_found`.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/storage/objects (the `ListStorageObjects` operationId).
+func (c *ClientWithResponses) ListStorageObjectsWithResponse(ctx context.Context, params *ListStorageObjectsParams, reqEditors ...RequestEditorFn) (*ListStorageObjectsResponse, error) {
+	rsp, err := c.ListStorageObjects(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListStorageObjectsResponse(rsp)
+}
+
+// PinStorageObjectWithBodyWithResponse Pin storage object
+//
+// Pins a tenant-scoped storage object by SHA-256 digest so automatic LRU
+// eviction and `Clear Cache` skip it.
+//
+// Enforced by Casbin (`x-authz: {obj: storage, act: write}`). Missing or
+// cross-tenant objects always return `404 not_found`.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/storage/objects/{sha}/pin (the `PinStorageObject` operationId).
+func (c *ClientWithResponses) PinStorageObjectWithBodyWithResponse(ctx context.Context, sha string, params *PinStorageObjectParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PinStorageObjectResponse, error) {
+	rsp, err := c.PinStorageObjectWithBody(ctx, sha, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePinStorageObjectResponse(rsp)
+}
+
+// PinStorageObjectWithResponse Pin storage object
+//
+// Pins a tenant-scoped storage object by SHA-256 digest so automatic LRU
+// eviction and `Clear Cache` skip it.
+//
+// Enforced by Casbin (`x-authz: {obj: storage, act: write}`). Missing or
+// cross-tenant objects always return `404 not_found`.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/storage/objects/{sha}/pin (the `PinStorageObject` operationId).
+func (c *ClientWithResponses) PinStorageObjectWithResponse(ctx context.Context, sha string, params *PinStorageObjectParams, body PinStorageObjectJSONRequestBody, reqEditors ...RequestEditorFn) (*PinStorageObjectResponse, error) {
+	rsp, err := c.PinStorageObject(ctx, sha, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePinStorageObjectResponse(rsp)
+}
+
+// UnpinStorageObjectWithBodyWithResponse Unpin storage object
+//
+// Unpins a tenant-scoped storage object by SHA-256 digest so it becomes
+// eligible for automatic LRU eviction and `Clear Cache` once synced to cloud.
+//
+// Enforced by Casbin (`x-authz: {obj: storage, act: write}`). Missing or
+// cross-tenant objects always return `404 not_found`.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/storage/objects/{sha}/unpin (the `UnpinStorageObject` operationId).
+func (c *ClientWithResponses) UnpinStorageObjectWithBodyWithResponse(ctx context.Context, sha string, params *UnpinStorageObjectParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UnpinStorageObjectResponse, error) {
+	rsp, err := c.UnpinStorageObjectWithBody(ctx, sha, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUnpinStorageObjectResponse(rsp)
+}
+
+// UnpinStorageObjectWithResponse Unpin storage object
+//
+// Unpins a tenant-scoped storage object by SHA-256 digest so it becomes
+// eligible for automatic LRU eviction and `Clear Cache` once synced to cloud.
+//
+// Enforced by Casbin (`x-authz: {obj: storage, act: write}`). Missing or
+// cross-tenant objects always return `404 not_found`.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/storage/objects/{sha}/unpin (the `UnpinStorageObject` operationId).
+func (c *ClientWithResponses) UnpinStorageObjectWithResponse(ctx context.Context, sha string, params *UnpinStorageObjectParams, body UnpinStorageObjectJSONRequestBody, reqEditors ...RequestEditorFn) (*UnpinStorageObjectResponse, error) {
+	rsp, err := c.UnpinStorageObject(ctx, sha, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUnpinStorageObjectResponse(rsp)
+}
+
+// PutStoragePolicyWithBodyWithResponse Update storage policy
+//
+// Creates or updates the per-device storage tiering policy and local cache
+// quota cap (`cache_cap_bytes`, `default_tier`, `eviction_policy`,
+// `protect_auth_profiles`).
+//
+// Enforced by Casbin (`x-authz: {obj: storage, act: admin}`). Only `owner`
+// and `admin` roles may modify storage policies; `member`, `approver`, and
+// `viewer` roles receive `403 forbidden`. Targeting another tenant's device
+// returns `404 not_found`.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/storage/policy (the `PutStoragePolicy` operationId).
+func (c *ClientWithResponses) PutStoragePolicyWithBodyWithResponse(ctx context.Context, params *PutStoragePolicyParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutStoragePolicyResponse, error) {
+	rsp, err := c.PutStoragePolicyWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutStoragePolicyResponse(rsp)
+}
+
+// PutStoragePolicyWithResponse Update storage policy
+//
+// Creates or updates the per-device storage tiering policy and local cache
+// quota cap (`cache_cap_bytes`, `default_tier`, `eviction_policy`,
+// `protect_auth_profiles`).
+//
+// Enforced by Casbin (`x-authz: {obj: storage, act: admin}`). Only `owner`
+// and `admin` roles may modify storage policies; `member`, `approver`, and
+// `viewer` roles receive `403 forbidden`. Targeting another tenant's device
+// returns `404 not_found`.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/storage/policy (the `PutStoragePolicy` operationId).
+func (c *ClientWithResponses) PutStoragePolicyWithResponse(ctx context.Context, params *PutStoragePolicyParams, body PutStoragePolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*PutStoragePolicyResponse, error) {
+	rsp, err := c.PutStoragePolicy(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutStoragePolicyResponse(rsp)
+}
+
+// GetStorageSummaryWithResponse Get storage summary
+//
+// Returns the tenant-scoped storage tier summary and local cache quota
+// accounting across all six managed cache categories (`artifacts`,
+// `recordings`, `browser_cache`, `skill_venvs`, `offline_db`, `logs_temp`).
+//
+// `browser_auth_profiles` is strictly isolated from local cache eviction and
+// `Clear Cache`; `protect_auth_profiles` is always reported as `true`.
+// Enforced by Casbin (`x-authz: {obj: storage, act: read}`). Requesting a
+// `device_id` belonging to another tenant always returns `404 not_found`.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/storage/summary (the `GetStorageSummary` operationId).
+func (c *ClientWithResponses) GetStorageSummaryWithResponse(ctx context.Context, params *GetStorageSummaryParams, reqEditors ...RequestEditorFn) (*GetStorageSummaryResponse, error) {
+	rsp, err := c.GetStorageSummary(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetStorageSummaryResponse(rsp)
 }
 
 // GetTeachDraftWithResponse Get teach draft
@@ -56473,6 +58470,730 @@ func ParseTestSkillResponse(rsp *http.Response) (*TestSkillResponse, error) {
 	return response, nil
 }
 
+// ParseClearLocalCacheResponse parses an HTTP response from a ClearLocalCacheWithResponse call
+func ParseClearLocalCacheResponse(rsp *http.Response) (*ClearLocalCacheResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ClearLocalCacheResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ClearLocalCacheResult
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers ClearLocalCacheResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseListStorageObjectsResponse parses an HTTP response from a ListStorageObjectsWithResponse call
+func ParseListStorageObjectsResponse(rsp *http.Response) (*ListStorageObjectsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListStorageObjectsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest StorageObjectList
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers ListStorageObjectsResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParsePinStorageObjectResponse parses an HTTP response from a PinStorageObjectWithResponse call
+func ParsePinStorageObjectResponse(rsp *http.Response) (*PinStorageObjectResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PinStorageObjectResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest StorageObject
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers PinStorageObjectResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseUnpinStorageObjectResponse parses an HTTP response from a UnpinStorageObjectWithResponse call
+func ParseUnpinStorageObjectResponse(rsp *http.Response) (*UnpinStorageObjectResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UnpinStorageObjectResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest StorageObject
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers UnpinStorageObjectResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParsePutStoragePolicyResponse parses an HTTP response from a PutStoragePolicyWithResponse call
+func ParsePutStoragePolicyResponse(rsp *http.Response) (*PutStoragePolicyResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PutStoragePolicyResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest StoragePolicy
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers PutStoragePolicyResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseGetStorageSummaryResponse parses an HTTP response from a GetStorageSummaryWithResponse call
+func ParseGetStorageSummaryResponse(rsp *http.Response) (*GetStorageSummaryResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetStorageSummaryResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest StorageSummary
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers GetStorageSummaryResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
 // ParseGetTeachDraftResponse parses an HTTP response from a GetTeachDraftWithResponse call
 func ParseGetTeachDraftResponse(rsp *http.Response) (*GetTeachDraftResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -58266,6 +60987,24 @@ type ServerInterface interface {
 	// TestSkill Test skill
 	// (POST /api/v1/skills/{skillId}/test)
 	TestSkill(w http.ResponseWriter, r *http.Request, skillId string, params TestSkillParams)
+	// ClearLocalCache Clear local cache
+	// (POST /api/v1/storage/cache/clear)
+	ClearLocalCache(w http.ResponseWriter, r *http.Request, params ClearLocalCacheParams)
+	// ListStorageObjects List storage objects
+	// (GET /api/v1/storage/objects)
+	ListStorageObjects(w http.ResponseWriter, r *http.Request, params ListStorageObjectsParams)
+	// PinStorageObject Pin storage object
+	// (POST /api/v1/storage/objects/{sha}/pin)
+	PinStorageObject(w http.ResponseWriter, r *http.Request, sha string, params PinStorageObjectParams)
+	// UnpinStorageObject Unpin storage object
+	// (POST /api/v1/storage/objects/{sha}/unpin)
+	UnpinStorageObject(w http.ResponseWriter, r *http.Request, sha string, params UnpinStorageObjectParams)
+	// PutStoragePolicy Update storage policy
+	// (PUT /api/v1/storage/policy)
+	PutStoragePolicy(w http.ResponseWriter, r *http.Request, params PutStoragePolicyParams)
+	// GetStorageSummary Get storage summary
+	// (GET /api/v1/storage/summary)
+	GetStorageSummary(w http.ResponseWriter, r *http.Request, params GetStorageSummaryParams)
 	// GetTeachDraft Get teach draft
 	// (GET /api/v1/teach/sessions/{sessionId}/draft)
 	GetTeachDraft(w http.ResponseWriter, r *http.Request, sessionId string)
@@ -59213,6 +61952,42 @@ func (_ Unimplemented) RollbackSkill(w http.ResponseWriter, r *http.Request, ski
 // TestSkill Test skill
 // (POST /api/v1/skills/{skillId}/test)
 func (_ Unimplemented) TestSkill(w http.ResponseWriter, r *http.Request, skillId string, params TestSkillParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ClearLocalCache Clear local cache
+// (POST /api/v1/storage/cache/clear)
+func (_ Unimplemented) ClearLocalCache(w http.ResponseWriter, r *http.Request, params ClearLocalCacheParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListStorageObjects List storage objects
+// (GET /api/v1/storage/objects)
+func (_ Unimplemented) ListStorageObjects(w http.ResponseWriter, r *http.Request, params ListStorageObjectsParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// PinStorageObject Pin storage object
+// (POST /api/v1/storage/objects/{sha}/pin)
+func (_ Unimplemented) PinStorageObject(w http.ResponseWriter, r *http.Request, sha string, params PinStorageObjectParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// UnpinStorageObject Unpin storage object
+// (POST /api/v1/storage/objects/{sha}/unpin)
+func (_ Unimplemented) UnpinStorageObject(w http.ResponseWriter, r *http.Request, sha string, params UnpinStorageObjectParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// PutStoragePolicy Update storage policy
+// (PUT /api/v1/storage/policy)
+func (_ Unimplemented) PutStoragePolicy(w http.ResponseWriter, r *http.Request, params PutStoragePolicyParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetStorageSummary Get storage summary
+// (GET /api/v1/storage/summary)
+func (_ Unimplemented) GetStorageSummary(w http.ResponseWriter, r *http.Request, params GetStorageSummaryParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -65730,6 +68505,319 @@ func (siw *ServerInterfaceWrapper) TestSkill(w http.ResponseWriter, r *http.Requ
 	handler.ServeHTTP(w, r)
 }
 
+// ClearLocalCache operation middleware
+func (siw *ServerInterfaceWrapper) ClearLocalCache(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ClearLocalCacheParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ClearLocalCache(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListStorageObjects operation middleware
+func (siw *ServerInterfaceWrapper) ListStorageObjects(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListStorageObjectsParams
+
+	// ------------- Optional query parameter "device_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "device_id", r.URL.Query(), &params.DeviceId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "device_id"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "device_id", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "category" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "category", r.URL.Query(), &params.Category, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "category"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "category", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "tier" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "tier", r.URL.Query(), &params.Tier, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "tier"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "tier", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "pinned" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "pinned", r.URL.Query(), &params.Pinned, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "pinned"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pinned", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListStorageObjects(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PinStorageObject operation middleware
+func (siw *ServerInterfaceWrapper) PinStorageObject(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "sha" -------------
+	var sha string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "sha", chi.URLParam(r, "sha"), &sha, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "sha", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PinStorageObjectParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PinStorageObject(w, r, sha, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// UnpinStorageObject operation middleware
+func (siw *ServerInterfaceWrapper) UnpinStorageObject(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "sha" -------------
+	var sha string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "sha", chi.URLParam(r, "sha"), &sha, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "sha", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params UnpinStorageObjectParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UnpinStorageObject(w, r, sha, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutStoragePolicy operation middleware
+func (siw *ServerInterfaceWrapper) PutStoragePolicy(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PutStoragePolicyParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutStoragePolicy(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetStorageSummary operation middleware
+func (siw *ServerInterfaceWrapper) GetStorageSummary(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetStorageSummaryParams
+
+	// ------------- Optional query parameter "device_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "device_id", r.URL.Query(), &params.DeviceId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "device_id"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "device_id", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetStorageSummary(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetTeachDraft operation middleware
 func (siw *ServerInterfaceWrapper) GetTeachDraft(w http.ResponseWriter, r *http.Request) {
 
@@ -66715,6 +69803,24 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/v1/blobs/{sha}", wrapper.GetBlob)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/storage/summary", wrapper.GetStorageSummary)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/storage/objects", wrapper.ListStorageObjects)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/api/v1/storage/policy", wrapper.PutStoragePolicy)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/storage/objects/{sha}/pin", wrapper.PinStorageObject)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/storage/objects/{sha}/unpin", wrapper.UnpinStorageObject)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/storage/cache/clear", wrapper.ClearLocalCache)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/v1/inference/models", wrapper.ListInferenceModels)
@@ -95767,6 +98873,1252 @@ func (response TestSkill503ApplicationProblemPlusJSONResponse) VisitTestSkillRes
 	return err
 }
 
+type ClearLocalCacheRequestObject struct {
+	Params ClearLocalCacheParams
+	Body   *ClearLocalCacheJSONRequestBody
+}
+
+type ClearLocalCacheResponseObject interface {
+	VisitClearLocalCacheResponse(w http.ResponseWriter) error
+}
+
+type ClearLocalCache200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ClearLocalCache200JSONResponse struct {
+	Body    ClearLocalCacheResult
+	Headers ClearLocalCache200ResponseHeaders
+}
+
+func (response ClearLocalCache200JSONResponse) VisitClearLocalCacheResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ClearLocalCache400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response ClearLocalCache400ApplicationProblemPlusJSONResponse) VisitClearLocalCacheResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ClearLocalCache401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ClearLocalCache401ApplicationProblemPlusJSONResponse) VisitClearLocalCacheResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ClearLocalCache403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ClearLocalCache403ApplicationProblemPlusJSONResponse) VisitClearLocalCacheResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ClearLocalCache404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response ClearLocalCache404ApplicationProblemPlusJSONResponse) VisitClearLocalCacheResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ClearLocalCache409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response ClearLocalCache409ApplicationProblemPlusJSONResponse) VisitClearLocalCacheResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ClearLocalCache422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response ClearLocalCache422ApplicationProblemPlusJSONResponse) VisitClearLocalCacheResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ClearLocalCache429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response ClearLocalCache429ApplicationProblemPlusJSONResponse) VisitClearLocalCacheResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ClearLocalCache500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response ClearLocalCache500ApplicationProblemPlusJSONResponse) VisitClearLocalCacheResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ClearLocalCache503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response ClearLocalCache503ApplicationProblemPlusJSONResponse) VisitClearLocalCacheResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListStorageObjectsRequestObject struct {
+	Params ListStorageObjectsParams
+}
+
+type ListStorageObjectsResponseObject interface {
+	VisitListStorageObjectsResponse(w http.ResponseWriter) error
+}
+
+type ListStorageObjects200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ListStorageObjects200JSONResponse struct {
+	Body    StorageObjectList
+	Headers ListStorageObjects200ResponseHeaders
+}
+
+func (response ListStorageObjects200JSONResponse) VisitListStorageObjectsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListStorageObjects400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response ListStorageObjects400ApplicationProblemPlusJSONResponse) VisitListStorageObjectsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListStorageObjects401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ListStorageObjects401ApplicationProblemPlusJSONResponse) VisitListStorageObjectsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListStorageObjects403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ListStorageObjects403ApplicationProblemPlusJSONResponse) VisitListStorageObjectsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListStorageObjects404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response ListStorageObjects404ApplicationProblemPlusJSONResponse) VisitListStorageObjectsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListStorageObjects422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response ListStorageObjects422ApplicationProblemPlusJSONResponse) VisitListStorageObjectsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListStorageObjects429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response ListStorageObjects429ApplicationProblemPlusJSONResponse) VisitListStorageObjectsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListStorageObjects500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response ListStorageObjects500ApplicationProblemPlusJSONResponse) VisitListStorageObjectsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListStorageObjects503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response ListStorageObjects503ApplicationProblemPlusJSONResponse) VisitListStorageObjectsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PinStorageObjectRequestObject struct {
+	Sha    string `json:"sha"`
+	Params PinStorageObjectParams
+	Body   *PinStorageObjectJSONRequestBody
+}
+
+type PinStorageObjectResponseObject interface {
+	VisitPinStorageObjectResponse(w http.ResponseWriter) error
+}
+
+type PinStorageObject200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PinStorageObject200JSONResponse struct {
+	Body    StorageObject
+	Headers PinStorageObject200ResponseHeaders
+}
+
+func (response PinStorageObject200JSONResponse) VisitPinStorageObjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PinStorageObject400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response PinStorageObject400ApplicationProblemPlusJSONResponse) VisitPinStorageObjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PinStorageObject401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response PinStorageObject401ApplicationProblemPlusJSONResponse) VisitPinStorageObjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PinStorageObject403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response PinStorageObject403ApplicationProblemPlusJSONResponse) VisitPinStorageObjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PinStorageObject404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response PinStorageObject404ApplicationProblemPlusJSONResponse) VisitPinStorageObjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PinStorageObject409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response PinStorageObject409ApplicationProblemPlusJSONResponse) VisitPinStorageObjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PinStorageObject422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response PinStorageObject422ApplicationProblemPlusJSONResponse) VisitPinStorageObjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PinStorageObject429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response PinStorageObject429ApplicationProblemPlusJSONResponse) VisitPinStorageObjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PinStorageObject500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response PinStorageObject500ApplicationProblemPlusJSONResponse) VisitPinStorageObjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PinStorageObject503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response PinStorageObject503ApplicationProblemPlusJSONResponse) VisitPinStorageObjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UnpinStorageObjectRequestObject struct {
+	Sha    string `json:"sha"`
+	Params UnpinStorageObjectParams
+	Body   *UnpinStorageObjectJSONRequestBody
+}
+
+type UnpinStorageObjectResponseObject interface {
+	VisitUnpinStorageObjectResponse(w http.ResponseWriter) error
+}
+
+type UnpinStorageObject200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type UnpinStorageObject200JSONResponse struct {
+	Body    StorageObject
+	Headers UnpinStorageObject200ResponseHeaders
+}
+
+func (response UnpinStorageObject200JSONResponse) VisitUnpinStorageObjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UnpinStorageObject400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response UnpinStorageObject400ApplicationProblemPlusJSONResponse) VisitUnpinStorageObjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UnpinStorageObject401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response UnpinStorageObject401ApplicationProblemPlusJSONResponse) VisitUnpinStorageObjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UnpinStorageObject403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response UnpinStorageObject403ApplicationProblemPlusJSONResponse) VisitUnpinStorageObjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UnpinStorageObject404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response UnpinStorageObject404ApplicationProblemPlusJSONResponse) VisitUnpinStorageObjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UnpinStorageObject409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response UnpinStorageObject409ApplicationProblemPlusJSONResponse) VisitUnpinStorageObjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UnpinStorageObject422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response UnpinStorageObject422ApplicationProblemPlusJSONResponse) VisitUnpinStorageObjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UnpinStorageObject429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response UnpinStorageObject429ApplicationProblemPlusJSONResponse) VisitUnpinStorageObjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UnpinStorageObject500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response UnpinStorageObject500ApplicationProblemPlusJSONResponse) VisitUnpinStorageObjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UnpinStorageObject503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response UnpinStorageObject503ApplicationProblemPlusJSONResponse) VisitUnpinStorageObjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutStoragePolicyRequestObject struct {
+	Params PutStoragePolicyParams
+	Body   *PutStoragePolicyJSONRequestBody
+}
+
+type PutStoragePolicyResponseObject interface {
+	VisitPutStoragePolicyResponse(w http.ResponseWriter) error
+}
+
+type PutStoragePolicy200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PutStoragePolicy200JSONResponse struct {
+	Body    StoragePolicy
+	Headers PutStoragePolicy200ResponseHeaders
+}
+
+func (response PutStoragePolicy200JSONResponse) VisitPutStoragePolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutStoragePolicy400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response PutStoragePolicy400ApplicationProblemPlusJSONResponse) VisitPutStoragePolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutStoragePolicy401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response PutStoragePolicy401ApplicationProblemPlusJSONResponse) VisitPutStoragePolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutStoragePolicy403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response PutStoragePolicy403ApplicationProblemPlusJSONResponse) VisitPutStoragePolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutStoragePolicy404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response PutStoragePolicy404ApplicationProblemPlusJSONResponse) VisitPutStoragePolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutStoragePolicy409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response PutStoragePolicy409ApplicationProblemPlusJSONResponse) VisitPutStoragePolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutStoragePolicy422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response PutStoragePolicy422ApplicationProblemPlusJSONResponse) VisitPutStoragePolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutStoragePolicy429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response PutStoragePolicy429ApplicationProblemPlusJSONResponse) VisitPutStoragePolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutStoragePolicy500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response PutStoragePolicy500ApplicationProblemPlusJSONResponse) VisitPutStoragePolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutStoragePolicy503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response PutStoragePolicy503ApplicationProblemPlusJSONResponse) VisitPutStoragePolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetStorageSummaryRequestObject struct {
+	Params GetStorageSummaryParams
+}
+
+type GetStorageSummaryResponseObject interface {
+	VisitGetStorageSummaryResponse(w http.ResponseWriter) error
+}
+
+type GetStorageSummary200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type GetStorageSummary200JSONResponse struct {
+	Body    StorageSummary
+	Headers GetStorageSummary200ResponseHeaders
+}
+
+func (response GetStorageSummary200JSONResponse) VisitGetStorageSummaryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetStorageSummary400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response GetStorageSummary400ApplicationProblemPlusJSONResponse) VisitGetStorageSummaryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetStorageSummary401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetStorageSummary401ApplicationProblemPlusJSONResponse) VisitGetStorageSummaryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetStorageSummary403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response GetStorageSummary403ApplicationProblemPlusJSONResponse) VisitGetStorageSummaryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetStorageSummary404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response GetStorageSummary404ApplicationProblemPlusJSONResponse) VisitGetStorageSummaryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetStorageSummary422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response GetStorageSummary422ApplicationProblemPlusJSONResponse) VisitGetStorageSummaryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetStorageSummary429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response GetStorageSummary429ApplicationProblemPlusJSONResponse) VisitGetStorageSummaryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetStorageSummary500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response GetStorageSummary500ApplicationProblemPlusJSONResponse) VisitGetStorageSummaryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetStorageSummary503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response GetStorageSummary503ApplicationProblemPlusJSONResponse) VisitGetStorageSummaryResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetTeachDraftRequestObject struct {
 	SessionId string `json:"sessionId"`
 }
@@ -98615,6 +102967,24 @@ type StrictServerInterface interface {
 	// TestSkill Test skill
 	// (POST /api/v1/skills/{skillId}/test)
 	TestSkill(ctx context.Context, request TestSkillRequestObject) (TestSkillResponseObject, error)
+	// ClearLocalCache Clear local cache
+	// (POST /api/v1/storage/cache/clear)
+	ClearLocalCache(ctx context.Context, request ClearLocalCacheRequestObject) (ClearLocalCacheResponseObject, error)
+	// ListStorageObjects List storage objects
+	// (GET /api/v1/storage/objects)
+	ListStorageObjects(ctx context.Context, request ListStorageObjectsRequestObject) (ListStorageObjectsResponseObject, error)
+	// PinStorageObject Pin storage object
+	// (POST /api/v1/storage/objects/{sha}/pin)
+	PinStorageObject(ctx context.Context, request PinStorageObjectRequestObject) (PinStorageObjectResponseObject, error)
+	// UnpinStorageObject Unpin storage object
+	// (POST /api/v1/storage/objects/{sha}/unpin)
+	UnpinStorageObject(ctx context.Context, request UnpinStorageObjectRequestObject) (UnpinStorageObjectResponseObject, error)
+	// PutStoragePolicy Update storage policy
+	// (PUT /api/v1/storage/policy)
+	PutStoragePolicy(ctx context.Context, request PutStoragePolicyRequestObject) (PutStoragePolicyResponseObject, error)
+	// GetStorageSummary Get storage summary
+	// (GET /api/v1/storage/summary)
+	GetStorageSummary(ctx context.Context, request GetStorageSummaryRequestObject) (GetStorageSummaryResponseObject, error)
 	// GetTeachDraft Get teach draft
 	// (GET /api/v1/teach/sessions/{sessionId}/draft)
 	GetTeachDraft(ctx context.Context, request GetTeachDraftRequestObject) (GetTeachDraftResponseObject, error)
@@ -103229,6 +107599,201 @@ func (sh *strictHandler) TestSkill(w http.ResponseWriter, r *http.Request, skill
 	}
 }
 
+// ClearLocalCache operation middleware
+func (sh *strictHandler) ClearLocalCache(w http.ResponseWriter, r *http.Request, params ClearLocalCacheParams) {
+	var request ClearLocalCacheRequestObject
+
+	request.Params = params
+
+	var body ClearLocalCacheJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		if !errors.Is(err, io.EOF) {
+			sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+			return
+		}
+	} else {
+		request.Body = &body
+	}
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ClearLocalCache(ctx, request.(ClearLocalCacheRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ClearLocalCache")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ClearLocalCacheResponseObject); ok {
+		if err := validResponse.VisitClearLocalCacheResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListStorageObjects operation middleware
+func (sh *strictHandler) ListStorageObjects(w http.ResponseWriter, r *http.Request, params ListStorageObjectsParams) {
+	var request ListStorageObjectsRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListStorageObjects(ctx, request.(ListStorageObjectsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListStorageObjects")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListStorageObjectsResponseObject); ok {
+		if err := validResponse.VisitListStorageObjectsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PinStorageObject operation middleware
+func (sh *strictHandler) PinStorageObject(w http.ResponseWriter, r *http.Request, sha string, params PinStorageObjectParams) {
+	var request PinStorageObjectRequestObject
+
+	request.Sha = sha
+	request.Params = params
+
+	var body PinStorageObjectJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		if !errors.Is(err, io.EOF) {
+			sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+			return
+		}
+	} else {
+		request.Body = &body
+	}
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PinStorageObject(ctx, request.(PinStorageObjectRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PinStorageObject")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PinStorageObjectResponseObject); ok {
+		if err := validResponse.VisitPinStorageObjectResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UnpinStorageObject operation middleware
+func (sh *strictHandler) UnpinStorageObject(w http.ResponseWriter, r *http.Request, sha string, params UnpinStorageObjectParams) {
+	var request UnpinStorageObjectRequestObject
+
+	request.Sha = sha
+	request.Params = params
+
+	var body UnpinStorageObjectJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		if !errors.Is(err, io.EOF) {
+			sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+			return
+		}
+	} else {
+		request.Body = &body
+	}
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.UnpinStorageObject(ctx, request.(UnpinStorageObjectRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UnpinStorageObject")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(UnpinStorageObjectResponseObject); ok {
+		if err := validResponse.VisitUnpinStorageObjectResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutStoragePolicy operation middleware
+func (sh *strictHandler) PutStoragePolicy(w http.ResponseWriter, r *http.Request, params PutStoragePolicyParams) {
+	var request PutStoragePolicyRequestObject
+
+	request.Params = params
+
+	var body PutStoragePolicyJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PutStoragePolicy(ctx, request.(PutStoragePolicyRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutStoragePolicy")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutStoragePolicyResponseObject); ok {
+		if err := validResponse.VisitPutStoragePolicyResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetStorageSummary operation middleware
+func (sh *strictHandler) GetStorageSummary(w http.ResponseWriter, r *http.Request, params GetStorageSummaryParams) {
+	var request GetStorageSummaryRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetStorageSummary(ctx, request.(GetStorageSummaryRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetStorageSummary")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetStorageSummaryResponseObject); ok {
+		if err := validResponse.VisitGetStorageSummaryResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // GetTeachDraft operation middleware
 func (sh *strictHandler) GetTeachDraft(w http.ResponseWriter, r *http.Request, sessionId string) {
 	var request GetTeachDraftRequestObject
@@ -103614,268 +108179,322 @@ func (sh *strictHandler) ScimPatchUser(w http.ResponseWriter, r *http.Request, i
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"IldlI8BBvl9FAZYDxnN9ya59/Pnt5/8fAAD//w==",
+	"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",
+	"/w==",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,
