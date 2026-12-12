@@ -120,7 +120,7 @@ One Go module holds every backend binary; one pnpm workspace holds every UI. Pin
 | --- | --- | --- |
 | HTTP router | `github.com/go-chi/chi/v5` | Same as Proofline |
 | API codegen | `github.com/oapi-codegen/oapi-codegen/v2` (strict server + types) | OpenAPI is the source of truth |
-| ORM | `gorm.io/gorm` with `gorm.io/driver/postgres` (cloud) and `github.com/glebarez/sqlite` (bot, pure Go, no CGO) | One model package, two dialects |
+| ORM | `gorm.io/gorm` with `gorm.io/driver/postgres` (cloud) and pure-Go `modernc.org/sqlite` GORM dialector (bot, pure Go, no CGO) | One model package, two dialects |
 | Migrations | `github.com/pressly/goose/v3` | Embedded SQL, separate sets for cloud and bot |
 | WebSocket | `github.com/coder/websocket` | Tunnel and event stream |
 | Stream multiplexing | `github.com/hashicorp/yamux` | Same framing OpenMausBot's relay uses |
