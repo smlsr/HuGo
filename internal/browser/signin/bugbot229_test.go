@@ -2777,11 +2777,13 @@ func TestBRWSignin_Bugbot229_R2_2_VaultCredentialTypingAfterGatedAskApproval(t *
 	logger, _ := newCaptureLogger()
 
 	t.Run("TypeSecret_vault_ref_after_gated_Ask_with_real_policyengine", func(t *testing.T) {
-		// Real policyengine.New() with ZERO rules: PolicyModeAsk returns Ask,
-		// PolicyModeFull allows ActionKindChange ("browser_type") while still
-		// enforcing hard blocks and CEL Deny rules.
+		// Real policyengine.New() with ZERO rules wired through signin.WrapVaultPolicy:
+		// browser_type secret_ref always classifies as ActionKindCredentialChange
+		// (AlwaysAsks) regardless of URL path, so unapproved calls fail closed and
+		// human-approved Gated=true calls succeed while still enforcing hard blocks
+		// and CEL Deny rules.
 		pol := policyengine.New()
-		vaultSvc := newTestVaultService(t, pol, nil, vault.NewScrubber(), clk, logger,
+		vaultSvc := newTestVaultService(t, signin.WrapVaultPolicy(pol), nil, vault.NewScrubber(), clk, logger,
 			struct{ id, acct, name string }{"bot-atlas", "acct-acme", "atlas"},
 		)
 		createGrantedVaultCred(t, ctx, vaultSvc, "crm_secret", ports.CredentialKindLogin,
@@ -2848,7 +2850,7 @@ func TestBRWSignin_Bugbot229_R2_2_VaultCredentialTypingAfterGatedAskApproval(t *
 		}
 		// Outer typer policy allows via Ask+Gated, while vault's policy has a CEL Deny rule.
 		vaultPol := policyengine.New(policyengine.WithRuleSet(denyRules))
-		vaultSvc := newTestVaultService(t, vaultPol, nil, vault.NewScrubber(), clk, logger,
+		vaultSvc := newTestVaultService(t, signin.WrapVaultPolicy(vaultPol), nil, vault.NewScrubber(), clk, logger,
 			struct{ id, acct, name string }{"bot-atlas", "acct-acme", "atlas"},
 		)
 		createGrantedVaultCred(t, ctx, vaultSvc, "denied_secret", ports.CredentialKindLogin,
@@ -4223,4 +4225,243 @@ func (v *ctxCaptureVault) ResolveForAction(ctx context.Context, req ports.Resolv
 		v.onResolve(ctx)
 	}
 	return v.CredentialVault.ResolveForAction(ctx, req)
+}
+
+// ---------------------------------------------------------------------------
+// R4: Preserve ActionKindCredentialChange (and secret_ref Call.Arguments) on
+//     non-credential URL paths (e.g. https://portal.acme.test/dashboard) across
+//     buildVaultPolicyContext and WrapVaultPolicy.Decide
+// ---------------------------------------------------------------------------
+
+func TestBRWSignin_Bugbot229_R4_PreserveCredentialKindOnNonCredentialURLPath(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), "acct-acme")
+	clk := fakes.NewFakeClock(time.Date(2026, 7, 1, 14, 0, 0, 0, time.UTC))
+	logger, _ := newCaptureLogger()
+
+	const dashURL = "https://portal.acme.test/dashboard"
+
+	t.Run("1_PolicyModeFull_replay_rejected_on_non_credential_path_including_tainted_runs", func(t *testing.T) {
+		tracker := taint.New()
+		taintedRunID := "run-r4-tainted-replay"
+		if tainted, err := tracker.RecordToolResult(ctx, taint.ToolObservation{
+			AccountID: "acct-acme",
+			BotID:     "bot-atlas",
+			RunID:     taintedRunID,
+			ToolName:  "browser_snapshot",
+			Source:    taint.SourceBrowser,
+		}); err != nil || !tainted {
+			t.Fatalf("RecordToolResult: tainted=%v err=%v", tainted, err)
+		}
+
+		grantRS, err := cel.Compile([]cel.RuleSpec{
+			{
+				ID:                "allow-always-cred-change",
+				Scope:             cel.ScopeOrg,
+				When:              `action.kind == "credential_change"`,
+				Then:              ports.PolicyOutcomeAllow,
+				GrantedOnKindCard: true,
+			},
+		})
+		if err != nil {
+			t.Fatalf("cel.Compile grantRS: %v", err)
+		}
+
+		cases := []struct {
+			name   string
+			runID  string
+			policy ports.Policy
+		}{
+			{
+				name:   "plain_engine_PolicyModeFull",
+				runID:  "run-r4-clean-replay",
+				policy: policyengine.New(),
+			},
+			{
+				name:  "WithTaintChecker_with_GrantedOnKindCard_PolicyModeFull",
+				runID: taintedRunID,
+				policy: policyengine.New(
+					policyengine.WithRuleSet(grantRS),
+					policyengine.WithTaintChecker(tracker),
+				),
+			},
+			{
+				name:  "taint_Guard_with_GrantedOnKindCard_PolicyModeFull",
+				runID: taintedRunID,
+				policy: taint.NewGuard(
+					policyengine.New(policyengine.WithRuleSet(grantRS)),
+					tracker,
+				),
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				vaultSvc := newTestVaultService(t, signin.WrapVaultPolicy(tc.policy), nil, vault.NewScrubber(), clk, logger,
+					struct{ id, acct, name string }{"bot-atlas", "acct-acme", "atlas"},
+				)
+				createGrantedVaultCred(t, ctx, vaultSvc, "dash_secret", ports.CredentialKindLogin,
+					[]string{"https://portal.acme.test"}, []string{signin.ToolBrowserType},
+					map[string]string{"password": "Dash-SingleUse-R4!"},
+				)
+
+				var capturedCtx context.Context
+				spyVault := &ctxCaptureVault{
+					CredentialVault: vaultSvc,
+					onResolve: func(c context.Context) {
+						capturedCtx = c
+					},
+				}
+				typer := signin.NewSecretTyper(signin.SecretTyperConfig{
+					Policy: tc.policy,
+					Audit:  signin.NewMemoryAuditRecorder(),
+					Vault:  spyVault,
+					Clock:  clk,
+				})
+				sess := newFixtureSession("sess-r4-1-"+tc.name, dashURL)
+
+				res, err := typer.TypeSecret(ctx, signin.Target{
+					AccountID: "acct-acme",
+					BotID:     "bot-atlas",
+					RunID:     tc.runID,
+					Session:   sess,
+					Mode:      ports.PolicyModeFull,
+					Gated:     true,
+				}, signin.TypeSecretRequest{
+					Ref:       "f-secret",
+					SecretRef: "vault:dash_secret",
+				})
+				if err != nil || !res.OK {
+					t.Fatalf("initial gated TypeSecret on %s failed: res=%+v err=%v", dashURL, res, err)
+				}
+				if capturedCtx == nil {
+					t.Fatalf("expected spyVault to capture vaultCtx")
+				}
+
+				// Replaying the consumed vaultCtx on /dashboard under PolicyModeFull
+				// MUST fail closed because ActionKindCredentialChange (AlwaysAsks) and
+				// secret_ref classification are preserved (never downgraded to ActionKindChange).
+				if _, err := vaultSvc.ResolveForAction(capturedCtx, ports.ResolveCredentialRequest{
+					CredentialName: "dash_secret",
+					BotID:          "bot-atlas",
+					Tool:           signin.ToolBrowserType,
+					Origin:         dashURL,
+				}); !errors.Is(err, vault.ErrPolicyDenied) {
+					t.Fatalf("expected replayed vaultCtx on %s to fail closed with vault.ErrPolicyDenied, got %v", dashURL, err)
+				}
+			})
+		}
+	})
+
+	t.Run("2_Vault_CEL_Deny_on_credential_change_enforced_on_non_credential_path", func(t *testing.T) {
+		// Vault-only CEL Deny matching action.kind == "credential_change" MUST fire
+		// even on /dashboard (no credential path keyword) and even when SecretTyper's
+		// policy returned Ask with Target.Gated == true.
+		denyRS, err := cel.Compile([]cel.RuleSpec{
+			{
+				ID:    "deny-cred-change-portal",
+				Scope: cel.ScopeOrg,
+				When:  `action.kind == "credential_change" && action.site == "portal.acme.test"`,
+				Then:  ports.PolicyOutcomeDeny,
+			},
+		})
+		if err != nil {
+			t.Fatalf("cel.Compile denyRS: %v", err)
+		}
+		vaultPol := policyengine.New(policyengine.WithRuleSet(denyRS))
+		vaultSvc := newTestVaultService(t, signin.WrapVaultPolicy(vaultPol), nil, vault.NewScrubber(), clk, logger,
+			struct{ id, acct, name string }{"bot-atlas", "acct-acme", "atlas"},
+		)
+		createGrantedVaultCred(t, ctx, vaultSvc, "dash_denied", ports.CredentialKindLogin,
+			[]string{"https://portal.acme.test"}, []string{signin.ToolBrowserType},
+			map[string]string{"password": "Never-Decrypt-R4!"},
+		)
+
+		typer := signin.NewSecretTyper(signin.SecretTyperConfig{
+			Policy: policyengine.New(), // asks -> Target.Gated=true -> forwards to vault
+			Audit:  signin.NewMemoryAuditRecorder(),
+			Vault:  vaultSvc,
+			Clock:  clk,
+		})
+		sess := newFixtureSession("sess-r4-2", dashURL)
+
+		if _, err := typer.TypeSecret(ctx, signin.Target{
+			AccountID: "acct-acme",
+			BotID:     "bot-atlas",
+			RunID:     "run-r4-2",
+			Session:   sess,
+			Mode:      ports.PolicyModeAsk,
+			Gated:     true,
+		}, signin.TypeSecretRequest{
+			Ref:       "f-secret",
+			SecretRef: "vault:dash_denied",
+		}); !errors.Is(err, vault.ErrPolicyDenied) {
+			t.Fatalf("expected vault.ErrPolicyDenied for vault CEL Deny on action.kind==credential_change on %s, got %v", dashURL, err)
+		}
+		if len(sess.TypedCalls()) != 0 {
+			t.Fatalf("expected 0 typed calls on CEL credential_change Deny, got %d", len(sess.TypedCalls()))
+		}
+	})
+
+	t.Run("3_GrantedOnKindCard_AllowAlways_under_PolicyModeAsk_succeeds_on_non_credential_path", func(t *testing.T) {
+		// GrantedOnKindCard / ApprovalAllowAlways on credential_change allows in
+		// authorizeAndAudit (askApproved == false, no vaultApprovedAskGrant) and
+		// MUST also match credential_change inside vault.Service under PolicyModeAsk
+		// on /dashboard (both wrapped with WrapVaultPolicy and unwrapped).
+		allowRS, err := cel.Compile([]cel.RuleSpec{
+			{
+				ID:                "allow-always-credential-change",
+				Scope:             cel.ScopeOrg,
+				When:              `action.kind == "credential_change"`,
+				Then:              ports.PolicyOutcomeAllow,
+				GrantedOnKindCard: true,
+			},
+		})
+		if err != nil {
+			t.Fatalf("cel.Compile allowRS: %v", err)
+		}
+		pol := policyengine.New(policyengine.WithRuleSet(allowRS))
+
+		for _, tc := range []struct {
+			name     string
+			vaultPol ports.Policy
+		}{
+			{name: "wrapped_with_WrapVaultPolicy", vaultPol: signin.WrapVaultPolicy(pol)},
+			{name: "unwrapped_policyengine", vaultPol: pol},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				vaultSvc := newTestVaultService(t, tc.vaultPol, nil, vault.NewScrubber(), clk, logger,
+					struct{ id, acct, name string }{"bot-atlas", "acct-acme", "atlas"},
+				)
+				createGrantedVaultCred(t, ctx, vaultSvc, "dash_allowed", ports.CredentialKindLogin,
+					[]string{"https://portal.acme.test"}, []string{signin.ToolBrowserType},
+					map[string]string{"password": "Dash-GrantedCard-R4!"},
+				)
+				typer := signin.NewSecretTyper(signin.SecretTyperConfig{
+					Policy: pol,
+					Audit:  signin.NewMemoryAuditRecorder(),
+					Vault:  vaultSvc,
+					Clock:  clk,
+				})
+				sess := newFixtureSession("sess-r4-3-"+tc.name, dashURL)
+
+				res, err := typer.TypeSecret(ctx, signin.Target{
+					AccountID: "acct-acme",
+					BotID:     "bot-atlas",
+					RunID:     "run-r4-3",
+					Session:   sess,
+					Mode:      ports.PolicyModeAsk,
+					Gated:     false,
+				}, signin.TypeSecretRequest{
+					Ref:       "f-secret",
+					SecretRef: "vault:dash_allowed",
+				})
+				if err != nil || !res.OK {
+					t.Fatalf("expected GrantedOnKindCard TypeSecret under PolicyModeAsk on %s to succeed, got res=%+v err=%v", dashURL, res, err)
+				}
+				if len(sess.TypedCalls()) != 1 || !sess.TypedCalls()[0].Secret || sess.TypedCalls()[0].Text != "Dash-GrantedCard-R4!" {
+					t.Fatalf("unexpected typed calls: %+v", sess.TypedCalls())
+				}
+			})
+		}
+	})
 }
