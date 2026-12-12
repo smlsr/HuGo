@@ -592,11 +592,16 @@
     summary: Start web-login app auth handoff
     description: |
       Initiates a web-login-first PKCE S256 authentication handoff (`F30`) for a
-      desktop, CLI, mobile, or browser extension client. Returns a `login_url`
-      that the app opens in the system browser; upon completion, the web landing
-      page delivers a single-use `exchange_code` and `state_key` via
-      `POST http://127.0.0.1:<port>/auth/callback` (or mobile deep link / manual
-      one-time code fallback). Raw tokens never appear in URLs or browser history.
+      desktop, CLI, mobile, or browser extension client. The client generates
+      `(code_verifier, code_challenge)`, a non-secret correlation `state`, and a
+      256-bit secret `handoff_key`, transmitting only `sha256(handoff_key)` as
+      `handoff_key_hash`. Returns an `authorize_url` to open in the system
+      browser (with `#handoff_key=<handoff_key>` appended strictly as a
+      client-side URL fragment never sent to the server); upon completion, the
+      web landing page delivers a single-use `exchange_code` and `state` via
+      `POST http://127.0.0.1:<port>/auth/callback` with `X-Hugo-Handoff-Key`
+      (or mobile deep link / manual one-time code fallback). Raw tokens never
+      appear in URLs or browser history.
     x-audience: external
     x-status: planned
     x-ticket: CAP-AUTH-WEB-LOOPBACK
@@ -616,10 +621,12 @@
               value:
                 client_kind: desktop
                 callback_mode: loopback_post
+                loopback_port: 49215
                 callback_url: http://127.0.0.1:49215/auth/callback
                 code_challenge: E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM
                 code_challenge_method: S256
-                state_key: st_01J00000000000000000000401
+                state: st_01J00000000000000000000401
+                handoff_key_hash: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
                 token_class: interactive_app
                 device_name: Shawn MacBook Pro
                 endpoint_kind: macos
@@ -641,7 +648,7 @@
                 summary: Pending web-login handoff handle
                 value:
                   handoff_id: 01J00000000000000000000401
-                  login_url: https://hugo.localtest.me/login?handoff=01J00000000000000000000401
+                  authorize_url: https://hugo.localtest.me/login?handoff=01J00000000000000000000401
                   callback_mode: loopback_post
                   expires_in: 600
                   expires_at: '2026-12-12T12:10:00Z'
@@ -664,9 +671,12 @@
     description: |
       Called by the signed-in browser completion page (`/auth/app-complete`) to
       bind a pending app handoff to the caller's active account and mint a
-      single-use, 120-second `exchange_code` and `manual_code`. The web page then
-      posts `{exchange_code, state_key, handoff_id}` to `callback_url`
-      (`http://127.0.0.1:<port>/auth/callback`) or displays the manual fallback code.
+      single-use, 120-second `exchange_code` and `manual_code` (stored strictly
+      as SHA-256 digests). Echoes the non-secret correlation `state` stored on
+      `auth_handoffs`; the browser page pairs it with its client-side
+      `handoff_key` from `sessionStorage` to post `{handoff_id, exchange_code,
+      state}` with header `X-Hugo-Handoff-Key` to `callback_url`
+      (`http://127.0.0.1:<port>/auth/callback`), or displays the manual fallback code.
     x-audience: external
     x-status: planned
     x-ticket: CAP-AUTH-WEB-LOOPBACK
@@ -714,10 +724,11 @@
                 value:
                   handoff_id: 01J00000000000000000000401
                   callback_mode: loopback_post
+                  loopback_port: 49215
                   callback_url: http://127.0.0.1:49215/auth/callback
                   exchange_code: hxc_01J00000000000000000000401_secret
                   manual_code: HUGO-9K2M-4P7Q
-                  state_key: st_01J00000000000000000000401
+                  state: st_01J00000000000000000000401
                   expires_at: '2026-12-12T12:02:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
@@ -747,15 +758,16 @@
     summary: Exchange app auth handoff code for session
     description: |
       Atomically consumes a completed single-use `exchange_code` (or manual
-      fallback code) after verifying the PKCE S256 `code_verifier` and
-      `state_key`, issuing a class-scoped `Session` respecting the active
-      tenant and platform `TokenPolicy`. Any refusal returns the single uniform
+      fallback code) after verifying the PKCE S256 `code_verifier`, `state`, and
+      `sha256(handoff_key) == handoff_key_hash` in constant time, issuing a
+      class-scoped `Session` respecting the active tenant and platform
+      `TokenPolicy`. Any refusal returns the single uniform
       `401 invalid_credentials` response.
     x-audience: external
     x-status: planned
     x-ticket: CAP-AUTH-WEB-LOOPBACK
     security: []
-    x-public-reason: app exchanges single-use handoff code with PKCE code_verifier and state_key
+    x-public-reason: app exchanges single-use handoff code with PKCE code_verifier, state, and handoff_key
     parameters:
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
@@ -766,12 +778,13 @@
             $ref: '../hugo.v1.yaml#/components/schemas/AppAuthHandoffExchangeRequest'
           examples:
             exchangeWithPkce:
-              summary: App exchanging loopback POST code with PKCE verifier
+              summary: App exchanging loopback POST code with PKCE verifier and handoff_key
               value:
                 handoff_id: 01J00000000000000000000401
                 exchange_code: hxc_01J00000000000000000000401_secret
                 code_verifier: dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk
-                state_key: st_01J00000000000000000000401
+                state: st_01J00000000000000000000401
+                handoff_key: hkf_01J00000000000000000000401_client_secret_key
     responses:
       '200':
         description: Handoff consumed; returns class-scoped Session.

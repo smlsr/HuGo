@@ -26,7 +26,9 @@ class AppAuthHandoffExchangeRequest {
 
     required  this.codeVerifier,
 
-    required  this.stateKey,
+    required  this.state,
+
+    required  this.handoffKey,
   });
 
   @JsonKey(
@@ -67,16 +69,29 @@ class AppAuthHandoffExchangeRequest {
 
 
 
-      /// Original client-generated `state_key` matching the handoff.
+      /// Original client-generated correlation `state` verified in constant time against `auth_handoffs.state`.
   @JsonKey(
     
-    name: r'state_key',
+    name: r'state',
     required: true,
     includeIfNull: false,
   )
 
 
-  final String stateKey;
+  final String state;
+
+
+
+      /// Original 256-bit client `handoff_key` verified in constant time via `sha256(handoff_key) == auth_handoffs.handoff_key_hash`.
+  @JsonKey(
+    
+    name: r'handoff_key',
+    required: true,
+    includeIfNull: false,
+  )
+
+
+  final String handoffKey;
 
 
 
@@ -87,14 +102,16 @@ class AppAuthHandoffExchangeRequest {
       other.handoffId == handoffId &&
       other.exchangeCode == exchangeCode &&
       other.codeVerifier == codeVerifier &&
-      other.stateKey == stateKey;
+      other.state == state &&
+      other.handoffKey == handoffKey;
 
     @override
     int get hashCode =>
         handoffId.hashCode +
         exchangeCode.hashCode +
         codeVerifier.hashCode +
-        stateKey.hashCode;
+        state.hashCode +
+        handoffKey.hashCode;
 
   factory AppAuthHandoffExchangeRequest.fromJson(Map<String, dynamic> json) => _$AppAuthHandoffExchangeRequestFromJson(json);
 

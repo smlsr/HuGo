@@ -39,7 +39,7 @@ class OidcProviderUpdateRequest {
 
      this.jitDefaultPlanId,
 
-     this.allowedEmailDomains,
+     this.allowedDomains,
   });
 
       /// Short lowercase provider slug (`^[a-z][a-z0-9-]{0,31}$`).
@@ -161,13 +161,13 @@ class OidcProviderUpdateRequest {
       /// Optional allowlist of verified email domains.
   @JsonKey(
     
-    name: r'allowed_email_domains',
+    name: r'allowed_domains',
     required: false,
     includeIfNull: false,
   )
 
 
-  final List<String>? allowedEmailDomains;
+  final List<String>? allowedDomains;
 
 
 
@@ -184,7 +184,7 @@ class OidcProviderUpdateRequest {
       other.providerPreset == providerPreset &&
       other.jitProvision == jitProvision &&
       other.jitDefaultPlanId == jitDefaultPlanId &&
-      other.allowedEmailDomains == allowedEmailDomains;
+      other.allowedDomains == allowedDomains;
 
     @override
     int get hashCode =>
@@ -197,7 +197,7 @@ class OidcProviderUpdateRequest {
         providerPreset.hashCode +
         jitProvision.hashCode +
         jitDefaultPlanId.hashCode +
-        allowedEmailDomains.hashCode;
+        allowedDomains.hashCode;
 
   factory OidcProviderUpdateRequest.fromJson(Map<String, dynamic> json) => _$OidcProviderUpdateRequestFromJson(json);
 

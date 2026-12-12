@@ -28,13 +28,17 @@ class AppAuthHandoffStartRequest {
 
     required  this.callbackMode,
 
+     this.loopbackPort,
+
      this.callbackUrl,
 
     required  this.codeChallenge,
 
     required  this.codeChallengeMethod,
 
-    required  this.stateKey,
+    required  this.state,
+
+    required  this.handoffKeyHash,
 
      this.tokenClass,
 
@@ -66,6 +70,21 @@ class AppAuthHandoffStartRequest {
 
 
   final AppAuthCallbackMode callbackMode;
+
+
+
+      /// Ephemeral local loopback TCP port bound on `127.0.0.1` when `callback_mode` is `loopback_post`.
+          // minimum: 1024
+          // maximum: 65535
+  @JsonKey(
+    
+    name: r'loopback_port',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final int? loopbackPort;
 
 
 
@@ -108,16 +127,29 @@ class AppAuthHandoffStartRequest {
 
 
 
-      /// One-time CSRF/handoff nonce verified on the loopback callback and exchange step.
+      /// Non-secret client correlation/CSRF nonce stored on `auth_handoffs.state` and echoed on completion for loopback/deep-link correlation.
   @JsonKey(
     
-    name: r'state_key',
+    name: r'state',
     required: true,
     includeIfNull: false,
   )
 
 
-  final String stateKey;
+  final String state;
+
+
+
+      /// Lowercase hex SHA-256 digest of the client's 256-bit `handoff_key` secret. Plaintext `handoff_key` is never sent on start or persisted in DB; the app passes it only via client-side URL fragment `#handoff_key=<key>` into browser `sessionStorage` and proves it on exchange.
+  @JsonKey(
+    
+    name: r'handoff_key_hash',
+    required: true,
+    includeIfNull: false,
+  )
+
+
+  final String handoffKeyHash;
 
 
 
@@ -177,10 +209,12 @@ class AppAuthHandoffStartRequest {
     bool operator ==(Object other) => identical(this, other) || other is AppAuthHandoffStartRequest &&
       other.clientKind == clientKind &&
       other.callbackMode == callbackMode &&
+      other.loopbackPort == loopbackPort &&
       other.callbackUrl == callbackUrl &&
       other.codeChallenge == codeChallenge &&
       other.codeChallengeMethod == codeChallengeMethod &&
-      other.stateKey == stateKey &&
+      other.state == state &&
+      other.handoffKeyHash == handoffKeyHash &&
       other.tokenClass == tokenClass &&
       other.deviceName == deviceName &&
       other.endpointKind == endpointKind &&
@@ -190,10 +224,12 @@ class AppAuthHandoffStartRequest {
     int get hashCode =>
         clientKind.hashCode +
         callbackMode.hashCode +
+        loopbackPort.hashCode +
         callbackUrl.hashCode +
         codeChallenge.hashCode +
         codeChallengeMethod.hashCode +
-        stateKey.hashCode +
+        state.hashCode +
+        handoffKeyHash.hashCode +
         tokenClass.hashCode +
         deviceName.hashCode +
         endpointKind.hashCode +

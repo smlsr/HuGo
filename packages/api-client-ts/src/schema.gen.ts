@@ -178,11 +178,16 @@ export interface paths {
         /**
          * Start web-login app auth handoff
          * @description Initiates a web-login-first PKCE S256 authentication handoff (`F30`) for a
-         *     desktop, CLI, mobile, or browser extension client. Returns a `login_url`
-         *     that the app opens in the system browser; upon completion, the web landing
-         *     page delivers a single-use `exchange_code` and `state_key` via
-         *     `POST http://127.0.0.1:<port>/auth/callback` (or mobile deep link / manual
-         *     one-time code fallback). Raw tokens never appear in URLs or browser history.
+         *     desktop, CLI, mobile, or browser extension client. The client generates
+         *     `(code_verifier, code_challenge)`, a non-secret correlation `state`, and a
+         *     256-bit secret `handoff_key`, transmitting only `sha256(handoff_key)` as
+         *     `handoff_key_hash`. Returns an `authorize_url` to open in the system
+         *     browser (with `#handoff_key=<handoff_key>` appended strictly as a
+         *     client-side URL fragment never sent to the server); upon completion, the
+         *     web landing page delivers a single-use `exchange_code` and `state` via
+         *     `POST http://127.0.0.1:<port>/auth/callback` with `X-Hugo-Handoff-Key`
+         *     (or mobile deep link / manual one-time code fallback). Raw tokens never
+         *     appear in URLs or browser history.
          */
         post: operations["startAppAuthHandoff"];
         delete?: never;
@@ -204,9 +209,12 @@ export interface paths {
          * Complete web-login app auth handoff
          * @description Called by the signed-in browser completion page (`/auth/app-complete`) to
          *     bind a pending app handoff to the caller's active account and mint a
-         *     single-use, 120-second `exchange_code` and `manual_code`. The web page then
-         *     posts `{exchange_code, state_key, handoff_id}` to `callback_url`
-         *     (`http://127.0.0.1:<port>/auth/callback`) or displays the manual fallback code.
+         *     single-use, 120-second `exchange_code` and `manual_code` (stored strictly
+         *     as SHA-256 digests). Echoes the non-secret correlation `state` stored on
+         *     `auth_handoffs`; the browser page pairs it with its client-side
+         *     `handoff_key` from `sessionStorage` to post `{handoff_id, exchange_code,
+         *     state}` with header `X-Hugo-Handoff-Key` to `callback_url`
+         *     (`http://127.0.0.1:<port>/auth/callback`), or displays the manual fallback code.
          */
         post: operations["completeAppAuthHandoff"];
         delete?: never;
@@ -227,9 +235,10 @@ export interface paths {
         /**
          * Exchange app auth handoff code for session
          * @description Atomically consumes a completed single-use `exchange_code` (or manual
-         *     fallback code) after verifying the PKCE S256 `code_verifier` and
-         *     `state_key`, issuing a class-scoped `Session` respecting the active
-         *     tenant and platform `TokenPolicy`. Any refusal returns the single uniform
+         *     fallback code) after verifying the PKCE S256 `code_verifier`, `state`, and
+         *     `sha256(handoff_key) == handoff_key_hash` in constant time, issuing a
+         *     class-scoped `Session` respecting the active tenant and platform
+         *     `TokenPolicy`. Any refusal returns the single uniform
          *     `401 invalid_credentials` response.
          */
         post: operations["exchangeAppAuthHandoff"];
@@ -4131,6 +4140,8 @@ export interface components {
             idle_expires_at?: string;
             /** @description True when the caller must trigger owner re-authorization (F31) before continuing privileged operations. */
             reauth_required?: boolean;
+            /** @description Machine-readable reason why re-authorization is required (e.g. `token_expired`, `max_lifetime_reached`, `idle_expired`, `revoked`). */
+            reauth_reason?: string;
             /** @description True when a verified Google / Gmail OIDC login JIT-provisioned a net-new user and default workspace (F32). */
             provisioned?: boolean;
             /** @description Optional bound device ULID for app, CLI, companion, or subagent sessions. */
@@ -4197,7 +4208,7 @@ export interface components {
             /** @description Default plan slug assigned to JIT-provisioned personal accounts (defaults to `free`). */
             jit_default_plan_id?: string;
             /** @description Optional allowlist of verified email domains eligible for sign-in or JIT provisioning. */
-            allowed_email_domains?: string[];
+            allowed_domains?: string[];
         };
         /** @description Paginated list of OIDC identity providers for the authenticated caller's tenant (`secret_ref` and tenant columns never returned). */
         OidcProviderList: {
@@ -4225,7 +4236,7 @@ export interface components {
             /** @description Default plan slug assigned to JIT-provisioned accounts (defaults to `free`). */
             jit_default_plan_id?: string;
             /** @description Optional allowlist of verified email domains. */
-            allowed_email_domains?: string[];
+            allowed_domains?: string[];
         } & {
             [key: string]: unknown;
         };
@@ -4249,7 +4260,7 @@ export interface components {
             /** @description Default plan slug assigned to JIT-provisioned accounts. */
             jit_default_plan_id?: string;
             /** @description Optional allowlist of verified email domains. */
-            allowed_email_domains?: string[];
+            allowed_domains?: string[];
         } & {
             [key: string]: unknown;
         };
@@ -6080,7 +6091,7 @@ export interface components {
          * @description Native or CLI client surface initiating a web-login app auth handoff (CR-017, F30).
          * @enum {string}
          */
-        AppAuthClientKind: "desktop" | "mobile_ios" | "mobile_android" | "cli" | "extension";
+        AppAuthClientKind: "desktop" | "cli" | "ios" | "android" | "extension";
         /**
          * @description Mechanism used by the web completion page to deliver a single-use exchange code to the client (CR-017, F30).
          * @enum {string}
@@ -6090,7 +6101,7 @@ export interface components {
          * @description Provider preset for ssokit OIDC sign-in configuration (CR-017, F32).
          * @enum {string}
          */
-        OidcProviderPreset: "generic" | "google" | "okta" | "entra" | "fake";
+        OidcProviderPreset: "custom" | "google" | "okta" | "entra" | "fake";
         /**
          * @description Lifecycle status of a headless companion or subagent re-authorization request (CR-017, F31).
          * @enum {string}
@@ -6117,10 +6128,10 @@ export interface components {
          */
         NotificationPriority: "low" | "normal" | "high" | "urgent";
         /**
-         * @description Per-endpoint delivery outcome for a universal notification.
+         * @description Per-endpoint delivery outcome for a universal notification (matches `notification_deliveries.status` CHECK constraint 1-to-1).
          * @enum {string}
          */
-        NotificationDeliveryStatus: "queued" | "delivered" | "failed" | "skipped_companion" | "read";
+        NotificationDeliveryStatus: "queued" | "sent" | "delivered" | "failed" | "skipped_companion" | "read";
         /** @description Sanitized public login provider metadata returned before authentication (never includes secrets or secret_ref). */
         PublicAuthProvider: {
             /** @description Configured provider slug (e.g. `google`, `fake`, `okta`). */
@@ -6141,6 +6152,11 @@ export interface components {
         AppAuthHandoffStartRequest: {
             client_kind: components["schemas"]["AppAuthClientKind"];
             callback_mode: components["schemas"]["AppAuthCallbackMode"];
+            /**
+             * Format: int32
+             * @description Ephemeral local loopback TCP port bound on `127.0.0.1` when `callback_mode` is `loopback_post`.
+             */
+            loopback_port?: number;
             /** @description Strictly validated loopback callback URL (`http://127.0.0.1:<port>/auth/callback` or `http://[::1]:<port>/auth/callback`) or mobile deep link (`hugo://auth/callback`). */
             callback_url?: string;
             /** @description Base64url PKCE S256 code challenge generated by the client. */
@@ -6150,8 +6166,10 @@ export interface components {
              * @enum {string}
              */
             code_challenge_method: "S256";
-            /** @description One-time CSRF/handoff nonce verified on the loopback callback and exchange step. */
-            state_key: string;
+            /** @description Non-secret client correlation/CSRF nonce stored on `auth_handoffs.state` and echoed on completion for loopback/deep-link correlation. */
+            state: string;
+            /** @description Lowercase hex SHA-256 digest of the client's 256-bit `handoff_key` secret. Plaintext `handoff_key` is never sent on start or persisted in DB; the app passes it only via client-side URL fragment `#handoff_key=<key>` into browser `sessionStorage` and proves it on exchange. */
+            handoff_key_hash: string;
             token_class?: components["schemas"]["TokenClass"];
             /** @description Human-readable client device name displayed in Profile sessions and endpoints. */
             device_name?: string;
@@ -6165,9 +6183,9 @@ export interface components {
             handoff_id: string;
             /**
              * Format: uri
-             * @description Cloud web login URL the client opens in the system browser.
+             * @description Cloud web login URL the client opens in the system browser (client appends `#handoff_key=<key>` locally as a URL fragment that is never sent to the server).
              */
-            login_url: string;
+            authorize_url: string;
             callback_mode: components["schemas"]["AppAuthCallbackMode"];
             /**
              * Format: int64
@@ -6185,32 +6203,39 @@ export interface components {
             /** @description Optional explicit tenant account ULID when completing for a chosen workspace. */
             account_id?: string;
         };
-        /** @description Single-use exchange payload posted by the web completion page to `127.0.0.1` loopback or shown as a manual fallback code. Never contains raw bearer access or refresh tokens. */
+        /** @description Single-use exchange payload posted by the web completion page to `127.0.0.1` loopback (paired with client-side `handoff_key` from `sessionStorage` in `X-Hugo-Handoff-Key`) or shown as a manual fallback code. Never contains raw bearer access or refresh tokens or plaintext `handoff_key`. */
         AppAuthHandoffCompleteResponse: {
             handoff_id: string;
             callback_mode: components["schemas"]["AppAuthCallbackMode"];
+            /**
+             * Format: int32
+             * @description Validated ephemeral loopback port on `127.0.0.1` when `callback_mode` is `loopback_post`.
+             */
+            loopback_port?: number;
             /** @description Validated client loopback POST or deep-link callback URL. */
             callback_url?: string;
-            /** @description Single-use opaque exchange code (120s TTL) delivered to the client for PKCE exchange. */
+            /** @description Single-use opaque exchange code (120s TTL, stored SHA-256 hashed in `auth_handoffs.exchange_code_hash`) delivered to the client for PKCE exchange. */
             exchange_code: string;
-            /** @description Human-copyable single-use fallback code when loopback POST is blocked. */
+            /** @description Human-copyable single-use fallback code (stored SHA-256 hashed in `auth_handoffs.manual_code_hash`) when loopback POST is blocked. */
             manual_code: string;
-            /** @description Client-supplied CSRF/handoff key echoed back for local validation. */
-            state_key: string;
+            /** @description Non-secret client-supplied correlation `state` echoed from `auth_handoffs.state` for local validation. */
+            state: string;
             /** Format: date-time */
             expires_at: string;
         };
-        /** @description Client payload exchanging a single-use handoff code plus PKCE S256 verifier for a class-scoped Session. */
+        /** @description Client payload exchanging a single-use handoff code plus PKCE S256 verifier, `state`, and `handoff_key` for a class-scoped Session. */
         AppAuthHandoffExchangeRequest: {
             handoff_id: string;
             /** @description Single-use `exchange_code` from loopback POST/deep-link or `manual_code` from fallback UI. */
             exchange_code: string;
             /** @description Original PKCE S256 verifier matching the handoff's stored `code_challenge`. */
             code_verifier: string;
-            /** @description Original client-generated `state_key` matching the handoff. */
-            state_key: string;
+            /** @description Original client-generated correlation `state` verified in constant time against `auth_handoffs.state`. */
+            state: string;
+            /** @description Original 256-bit client `handoff_key` verified in constant time via `sha256(handoff_key) == auth_handoffs.handoff_key_hash`. */
+            handoff_key: string;
         };
-        /** @description Effective tenant token lifetime policy for one `TokenClass`, including platform min/max bounds (F31). */
+        /** @description Effective tenant token lifetime policy for one `TokenClass`, including inherited platform min/max bounds and re-auth grace window (F31). */
         TokenPolicy: {
             token_class: components["schemas"]["TokenClass"];
             /** Format: int64 */
@@ -6221,10 +6246,35 @@ export interface components {
             idle_expiry_seconds: number;
             /** Format: int64 */
             reauth_notify_before_seconds: number;
+            /**
+             * Format: int64
+             * @description Re-auth grace window in seconds allowing parked companion/subagent sessions to request owner re-auth before hard cutoff.
+             */
+            reauth_grace_sec: number;
             /** Format: int64 */
             platform_min_access_ttl_seconds?: number;
             /** Format: int64 */
+            platform_max_access_ttl_seconds?: number;
+            /**
+             * Format: int64
+             * @description Inherited platform lower bound for `max_lifetime_seconds`.
+             */
+            min_max_lifetime_sec?: number;
+            /**
+             * Format: int64
+             * @description Inherited platform upper bound for `max_lifetime_seconds`.
+             */
             platform_max_lifetime_seconds?: number;
+            /**
+             * Format: int64
+             * @description Inherited platform lower bound for `idle_expiry_seconds`.
+             */
+            min_idle_expiry_sec?: number;
+            /**
+             * Format: int64
+             * @description Inherited platform upper bound for `idle_expiry_seconds`.
+             */
+            max_idle_expiry_sec?: number;
             /** Format: date-time */
             updated_at: string;
         };
@@ -6232,7 +6282,7 @@ export interface components {
         TokenPolicyList: {
             items: components["schemas"]["TokenPolicy"][];
         };
-        /** @description Tenant admin payload updating TTL, max lifetime, idle expiry, and re-auth lead-time for one `TokenClass`. */
+        /** @description Tenant admin payload updating TTL, max lifetime, idle expiry, and re-auth lead-time/grace for one `TokenClass`. */
         TokenPolicyPutRequest: {
             /** Format: int64 */
             access_ttl_seconds: number;
@@ -6242,6 +6292,11 @@ export interface components {
             idle_expiry_seconds: number;
             /** Format: int64 */
             reauth_notify_before_seconds?: number;
+            /**
+             * Format: int64
+             * @description Optional tenant re-auth grace window in seconds (clamped to platform bounds).
+             */
+            reauth_grace_sec?: number;
         };
         /** @description Platform-wide default token lifetimes and hard min/max bounds for one `TokenClass`. */
         PlatformTokenPolicy: {
@@ -6256,8 +6311,28 @@ export interface components {
             min_access_ttl_seconds: number;
             /** Format: int64 */
             max_access_ttl_seconds: number;
+            /**
+             * Format: int64
+             * @description Hard platform lower bound on tenant `max_lifetime_seconds`.
+             */
+            min_max_lifetime_sec: number;
             /** Format: int64 */
             max_lifetime_ceiling_seconds: number;
+            /**
+             * Format: int64
+             * @description Hard platform lower bound on tenant `idle_expiry_seconds`.
+             */
+            min_idle_expiry_sec: number;
+            /**
+             * Format: int64
+             * @description Hard platform upper bound on tenant `idle_expiry_seconds`.
+             */
+            max_idle_expiry_sec: number;
+            /**
+             * Format: int64
+             * @description Default platform re-auth grace window in seconds.
+             */
+            reauth_grace_sec: number;
             /** Format: date-time */
             updated_at: string;
         };
@@ -6277,8 +6352,28 @@ export interface components {
             min_access_ttl_seconds: number;
             /** Format: int64 */
             max_access_ttl_seconds: number;
+            /**
+             * Format: int64
+             * @description Hard platform lower bound on tenant `max_lifetime_seconds`.
+             */
+            min_max_lifetime_sec: number;
             /** Format: int64 */
             max_lifetime_ceiling_seconds: number;
+            /**
+             * Format: int64
+             * @description Hard platform lower bound on tenant `idle_expiry_seconds`.
+             */
+            min_idle_expiry_sec: number;
+            /**
+             * Format: int64
+             * @description Hard platform upper bound on tenant `idle_expiry_seconds`.
+             */
+            max_idle_expiry_sec: number;
+            /**
+             * Format: int64
+             * @description Default platform re-auth grace window in seconds.
+             */
+            reauth_grace_sec: number;
         };
         /** @description Headless companion or subagent payload requesting owner re-authorization when a credential expires or is revoked (F31). */
         ReauthRequestCreateRequest: {
@@ -6426,6 +6521,8 @@ export interface components {
             endpoint_kind?: components["schemas"]["NotificationEndpointKind"];
             current: boolean;
             reauth_required: boolean;
+            /** @description Machine-readable reason why re-authorization is required when `reauth_required` is true. */
+            reauth_reason?: string;
             /** Format: date-time */
             expires_at: string;
             /** Format: date-time */
@@ -6505,6 +6602,11 @@ export interface components {
             };
             /** Format: int64 */
             delivered_count: number;
+            /**
+             * Format: int64
+             * @description Number of eligible human-endpoint delivery attempts that failed.
+             */
+            failed_count: number;
             /**
              * Format: int64
              * @description Number of headless `companion` devices intentionally skipped during account-wide fanout.

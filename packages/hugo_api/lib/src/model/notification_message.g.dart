@@ -33,6 +33,8 @@ abstract class _$NotificationMessageCWProxy {
 
   NotificationMessage deliveredCount(int deliveredCount);
 
+  NotificationMessage failedCount(int failedCount);
+
   NotificationMessage skippedCompanionCount(int skippedCompanionCount);
 
   NotificationMessage deliveries(List<NotificationDelivery>? deliveries);
@@ -61,6 +63,7 @@ abstract class _$NotificationMessageCWProxy {
     String? category,
     Map<String, Object?>? metadata,
     int deliveredCount,
+    int failedCount,
     int skippedCompanionCount,
     List<NotificationDelivery>? deliveries,
     DateTime? readAt,
@@ -118,6 +121,10 @@ class _$NotificationMessageCWProxyImpl implements _$NotificationMessageCWProxy {
       this(deliveredCount: deliveredCount);
 
   @override
+  NotificationMessage failedCount(int failedCount) =>
+      this(failedCount: failedCount);
+
+  @override
   NotificationMessage skippedCompanionCount(int skippedCompanionCount) =>
       this(skippedCompanionCount: skippedCompanionCount);
 
@@ -153,6 +160,7 @@ class _$NotificationMessageCWProxyImpl implements _$NotificationMessageCWProxy {
     Object? category = const $CopyWithPlaceholder(),
     Object? metadata = const $CopyWithPlaceholder(),
     Object? deliveredCount = const $CopyWithPlaceholder(),
+    Object? failedCount = const $CopyWithPlaceholder(),
     Object? skippedCompanionCount = const $CopyWithPlaceholder(),
     Object? deliveries = const $CopyWithPlaceholder(),
     Object? readAt = const $CopyWithPlaceholder(),
@@ -211,6 +219,10 @@ class _$NotificationMessageCWProxyImpl implements _$NotificationMessageCWProxy {
           ? _value.deliveredCount
           // ignore: cast_nullable_to_non_nullable
           : deliveredCount as int,
+      failedCount: failedCount == const $CopyWithPlaceholder()
+          ? _value.failedCount
+          // ignore: cast_nullable_to_non_nullable
+          : failedCount as int,
       skippedCompanionCount:
           skippedCompanionCount == const $CopyWithPlaceholder()
           ? _value.skippedCompanionCount
@@ -243,86 +255,86 @@ extension $NotificationMessageCopyWith on NotificationMessage {
 // JsonSerializableGenerator
 // **************************************************************************
 
-NotificationMessage _$NotificationMessageFromJson(Map<String, dynamic> json) =>
-    $checkedCreate(
-      'NotificationMessage',
+NotificationMessage _$NotificationMessageFromJson(
+  Map<String, dynamic> json,
+) => $checkedCreate(
+  'NotificationMessage',
+  json,
+  ($checkedConvert) {
+    $checkKeys(
       json,
-      ($checkedConvert) {
-        $checkKeys(
-          json,
-          requiredKeys: const [
-            'id',
-            'scope',
-            'title',
-            'body',
-            'priority',
-            'delivered_count',
-            'skipped_companion_count',
-            'created_at',
-          ],
-        );
-        final val = NotificationMessage(
-          id: $checkedConvert('id', (v) => v as String),
-          scope: $checkedConvert(
-            'scope',
-            (v) => $enumDecode(_$NotificationScopeEnumMap, v),
-          ),
-          userId: $checkedConvert('user_id', (v) => v as String?),
-          deviceId: $checkedConvert('device_id', (v) => v as String?),
-          title: $checkedConvert('title', (v) => v as String),
-          body: $checkedConvert('body', (v) => v as String),
-          iconUrl: $checkedConvert('icon_url', (v) => v as String?),
-          imageUrl: $checkedConvert('image_url', (v) => v as String?),
-          actionUrl: $checkedConvert('action_url', (v) => v as String?),
-          priority: $checkedConvert(
-            'priority',
-            (v) => $enumDecode(_$NotificationPriorityEnumMap, v),
-          ),
-          category: $checkedConvert('category', (v) => v as String?),
-          metadata: $checkedConvert(
-            'metadata',
-            (v) => v as Map<String, dynamic>?,
-          ),
-          deliveredCount: $checkedConvert(
-            'delivered_count',
-            (v) => (v as num).toInt(),
-          ),
-          skippedCompanionCount: $checkedConvert(
-            'skipped_companion_count',
-            (v) => (v as num).toInt(),
-          ),
-          deliveries: $checkedConvert(
-            'deliveries',
-            (v) => (v as List<dynamic>?)
-                ?.map(
-                  (e) =>
-                      NotificationDelivery.fromJson(e as Map<String, dynamic>),
-                )
-                .toList(),
-          ),
-          readAt: $checkedConvert(
-            'read_at',
-            (v) => v == null ? null : DateTime.parse(v as String),
-          ),
-          createdAt: $checkedConvert(
-            'created_at',
-            (v) => DateTime.parse(v as String),
-          ),
-        );
-        return val;
-      },
-      fieldKeyMap: const {
-        'userId': 'user_id',
-        'deviceId': 'device_id',
-        'iconUrl': 'icon_url',
-        'imageUrl': 'image_url',
-        'actionUrl': 'action_url',
-        'deliveredCount': 'delivered_count',
-        'skippedCompanionCount': 'skipped_companion_count',
-        'readAt': 'read_at',
-        'createdAt': 'created_at',
-      },
+      requiredKeys: const [
+        'id',
+        'scope',
+        'title',
+        'body',
+        'priority',
+        'delivered_count',
+        'failed_count',
+        'skipped_companion_count',
+        'created_at',
+      ],
     );
+    final val = NotificationMessage(
+      id: $checkedConvert('id', (v) => v as String),
+      scope: $checkedConvert(
+        'scope',
+        (v) => $enumDecode(_$NotificationScopeEnumMap, v),
+      ),
+      userId: $checkedConvert('user_id', (v) => v as String?),
+      deviceId: $checkedConvert('device_id', (v) => v as String?),
+      title: $checkedConvert('title', (v) => v as String),
+      body: $checkedConvert('body', (v) => v as String),
+      iconUrl: $checkedConvert('icon_url', (v) => v as String?),
+      imageUrl: $checkedConvert('image_url', (v) => v as String?),
+      actionUrl: $checkedConvert('action_url', (v) => v as String?),
+      priority: $checkedConvert(
+        'priority',
+        (v) => $enumDecode(_$NotificationPriorityEnumMap, v),
+      ),
+      category: $checkedConvert('category', (v) => v as String?),
+      metadata: $checkedConvert('metadata', (v) => v as Map<String, dynamic>?),
+      deliveredCount: $checkedConvert(
+        'delivered_count',
+        (v) => (v as num).toInt(),
+      ),
+      failedCount: $checkedConvert('failed_count', (v) => (v as num).toInt()),
+      skippedCompanionCount: $checkedConvert(
+        'skipped_companion_count',
+        (v) => (v as num).toInt(),
+      ),
+      deliveries: $checkedConvert(
+        'deliveries',
+        (v) => (v as List<dynamic>?)
+            ?.map(
+              (e) => NotificationDelivery.fromJson(e as Map<String, dynamic>),
+            )
+            .toList(),
+      ),
+      readAt: $checkedConvert(
+        'read_at',
+        (v) => v == null ? null : DateTime.parse(v as String),
+      ),
+      createdAt: $checkedConvert(
+        'created_at',
+        (v) => DateTime.parse(v as String),
+      ),
+    );
+    return val;
+  },
+  fieldKeyMap: const {
+    'userId': 'user_id',
+    'deviceId': 'device_id',
+    'iconUrl': 'icon_url',
+    'imageUrl': 'image_url',
+    'actionUrl': 'action_url',
+    'deliveredCount': 'delivered_count',
+    'failedCount': 'failed_count',
+    'skippedCompanionCount': 'skipped_companion_count',
+    'readAt': 'read_at',
+    'createdAt': 'created_at',
+  },
+);
 
 Map<String, dynamic> _$NotificationMessageToJson(
   NotificationMessage instance,
@@ -340,6 +352,7 @@ Map<String, dynamic> _$NotificationMessageToJson(
   'category': ?instance.category,
   'metadata': ?instance.metadata,
   'delivered_count': instance.deliveredCount,
+  'failed_count': instance.failedCount,
   'skipped_companion_count': instance.skippedCompanionCount,
   'deliveries': ?instance.deliveries?.map((e) => e.toJson()).toList(),
   'read_at': ?instance.readAt?.toIso8601String(),

@@ -13,7 +13,9 @@ abstract class _$AppAuthHandoffExchangeRequestCWProxy {
 
   AppAuthHandoffExchangeRequest codeVerifier(String codeVerifier);
 
-  AppAuthHandoffExchangeRequest stateKey(String stateKey);
+  AppAuthHandoffExchangeRequest state(String state);
+
+  AppAuthHandoffExchangeRequest handoffKey(String handoffKey);
 
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `AppAuthHandoffExchangeRequest(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
@@ -25,7 +27,8 @@ abstract class _$AppAuthHandoffExchangeRequestCWProxy {
     String handoffId,
     String exchangeCode,
     String codeVerifier,
-    String stateKey,
+    String state,
+    String handoffKey,
   });
 }
 
@@ -49,8 +52,11 @@ class _$AppAuthHandoffExchangeRequestCWProxyImpl
       this(codeVerifier: codeVerifier);
 
   @override
-  AppAuthHandoffExchangeRequest stateKey(String stateKey) =>
-      this(stateKey: stateKey);
+  AppAuthHandoffExchangeRequest state(String state) => this(state: state);
+
+  @override
+  AppAuthHandoffExchangeRequest handoffKey(String handoffKey) =>
+      this(handoffKey: handoffKey);
 
   @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `AppAuthHandoffExchangeRequest(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
@@ -63,7 +69,8 @@ class _$AppAuthHandoffExchangeRequestCWProxyImpl
     Object? handoffId = const $CopyWithPlaceholder(),
     Object? exchangeCode = const $CopyWithPlaceholder(),
     Object? codeVerifier = const $CopyWithPlaceholder(),
-    Object? stateKey = const $CopyWithPlaceholder(),
+    Object? state = const $CopyWithPlaceholder(),
+    Object? handoffKey = const $CopyWithPlaceholder(),
   }) {
     return AppAuthHandoffExchangeRequest(
       handoffId: handoffId == const $CopyWithPlaceholder()
@@ -78,10 +85,14 @@ class _$AppAuthHandoffExchangeRequestCWProxyImpl
           ? _value.codeVerifier
           // ignore: cast_nullable_to_non_nullable
           : codeVerifier as String,
-      stateKey: stateKey == const $CopyWithPlaceholder()
-          ? _value.stateKey
+      state: state == const $CopyWithPlaceholder()
+          ? _value.state
           // ignore: cast_nullable_to_non_nullable
-          : stateKey as String,
+          : state as String,
+      handoffKey: handoffKey == const $CopyWithPlaceholder()
+          ? _value.handoffKey
+          // ignore: cast_nullable_to_non_nullable
+          : handoffKey as String,
     );
   }
 }
@@ -110,14 +121,16 @@ AppAuthHandoffExchangeRequest _$AppAuthHandoffExchangeRequestFromJson(
         'handoff_id',
         'exchange_code',
         'code_verifier',
-        'state_key',
+        'state',
+        'handoff_key',
       ],
     );
     final val = AppAuthHandoffExchangeRequest(
       handoffId: $checkedConvert('handoff_id', (v) => v as String),
       exchangeCode: $checkedConvert('exchange_code', (v) => v as String),
       codeVerifier: $checkedConvert('code_verifier', (v) => v as String),
-      stateKey: $checkedConvert('state_key', (v) => v as String),
+      state: $checkedConvert('state', (v) => v as String),
+      handoffKey: $checkedConvert('handoff_key', (v) => v as String),
     );
     return val;
   },
@@ -125,7 +138,7 @@ AppAuthHandoffExchangeRequest _$AppAuthHandoffExchangeRequestFromJson(
     'handoffId': 'handoff_id',
     'exchangeCode': 'exchange_code',
     'codeVerifier': 'code_verifier',
-    'stateKey': 'state_key',
+    'handoffKey': 'handoff_key',
   },
 );
 
@@ -135,5 +148,6 @@ Map<String, dynamic> _$AppAuthHandoffExchangeRequestToJson(
   'handoff_id': instance.handoffId,
   'exchange_code': instance.exchangeCode,
   'code_verifier': instance.codeVerifier,
-  'state_key': instance.stateKey,
+  'state': instance.state,
+  'handoff_key': instance.handoffKey,
 };

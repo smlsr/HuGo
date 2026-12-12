@@ -30,7 +30,15 @@ class PlatformTokenPolicyPutRequest {
 
     required  this.maxAccessTtlSeconds,
 
+    required  this.minMaxLifetimeSec,
+
     required  this.maxLifetimeCeilingSeconds,
+
+    required  this.minIdleExpirySec,
+
+    required  this.maxIdleExpirySec,
+
+    required  this.reauthGraceSec,
   });
 
           // minimum: 60
@@ -98,6 +106,20 @@ class PlatformTokenPolicyPutRequest {
 
 
 
+      /// Hard platform lower bound on tenant `max_lifetime_seconds`.
+          // minimum: 300
+  @JsonKey(
+    
+    name: r'min_max_lifetime_sec',
+    required: true,
+    includeIfNull: false,
+  )
+
+
+  final int minMaxLifetimeSec;
+
+
+
           // minimum: 300
   @JsonKey(
     
@@ -111,6 +133,48 @@ class PlatformTokenPolicyPutRequest {
 
 
 
+      /// Hard platform lower bound on tenant `idle_expiry_seconds`.
+          // minimum: 60
+  @JsonKey(
+    
+    name: r'min_idle_expiry_sec',
+    required: true,
+    includeIfNull: false,
+  )
+
+
+  final int minIdleExpirySec;
+
+
+
+      /// Hard platform upper bound on tenant `idle_expiry_seconds`.
+          // minimum: 60
+  @JsonKey(
+    
+    name: r'max_idle_expiry_sec',
+    required: true,
+    includeIfNull: false,
+  )
+
+
+  final int maxIdleExpirySec;
+
+
+
+      /// Default platform re-auth grace window in seconds.
+          // minimum: 0
+  @JsonKey(
+    
+    name: r'reauth_grace_sec',
+    required: true,
+    includeIfNull: false,
+  )
+
+
+  final int reauthGraceSec;
+
+
+
 
 
     @override
@@ -120,7 +184,11 @@ class PlatformTokenPolicyPutRequest {
       other.defaultIdleExpirySeconds == defaultIdleExpirySeconds &&
       other.minAccessTtlSeconds == minAccessTtlSeconds &&
       other.maxAccessTtlSeconds == maxAccessTtlSeconds &&
-      other.maxLifetimeCeilingSeconds == maxLifetimeCeilingSeconds;
+      other.minMaxLifetimeSec == minMaxLifetimeSec &&
+      other.maxLifetimeCeilingSeconds == maxLifetimeCeilingSeconds &&
+      other.minIdleExpirySec == minIdleExpirySec &&
+      other.maxIdleExpirySec == maxIdleExpirySec &&
+      other.reauthGraceSec == reauthGraceSec;
 
     @override
     int get hashCode =>
@@ -129,7 +197,11 @@ class PlatformTokenPolicyPutRequest {
         defaultIdleExpirySeconds.hashCode +
         minAccessTtlSeconds.hashCode +
         maxAccessTtlSeconds.hashCode +
-        maxLifetimeCeilingSeconds.hashCode;
+        minMaxLifetimeSec.hashCode +
+        maxLifetimeCeilingSeconds.hashCode +
+        minIdleExpirySec.hashCode +
+        maxIdleExpirySec.hashCode +
+        reauthGraceSec.hashCode;
 
   factory PlatformTokenPolicyPutRequest.fromJson(Map<String, dynamic> json) => _$PlatformTokenPolicyPutRequestFromJson(json);
 

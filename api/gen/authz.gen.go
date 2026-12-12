@@ -759,7 +759,7 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		OperationID: "listNotificationEndpoints",
 		Method:      "GET",
 		Path:        "/api/v1/notifications/endpoints",
-		Obj:         "notification",
+		Obj:         "self",
 		Act:         "read",
 	},
 	"listNotifications": {
@@ -899,8 +899,8 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		OperationID: "markNotificationRead",
 		Method:      "POST",
 		Path:        "/api/v1/notifications/{notificationId}/read",
-		Obj:         "notification",
-		Act:         "read",
+		Obj:         "self",
+		Act:         "write",
 	},
 	"mcpGateway": {
 		OperationID: "mcpGateway",
@@ -1567,7 +1567,7 @@ var PublicOperationAuthzTable = map[string]PublicOperationAuthz{
 		OperationID: "exchangeAppAuthHandoff",
 		Method:      "POST",
 		Path:        "/api/v1/auth/app/handoffs/exchange",
-		Reason:      "app exchanges single-use handoff code with PKCE code_verifier and state_key",
+		Reason:      "app exchanges single-use handoff code with PKCE code_verifier, state, and handoff_key",
 	},
 	"getFleetHealth": {
 		OperationID: "getFleetHealth",

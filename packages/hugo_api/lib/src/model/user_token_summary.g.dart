@@ -21,6 +21,8 @@ abstract class _$UserTokenSummaryCWProxy {
 
   UserTokenSummary reauthRequired(bool reauthRequired);
 
+  UserTokenSummary reauthReason(String? reauthReason);
+
   UserTokenSummary expiresAt(DateTime expiresAt);
 
   UserTokenSummary maxExpiresAt(DateTime? maxExpiresAt);
@@ -45,6 +47,7 @@ abstract class _$UserTokenSummaryCWProxy {
     NotificationEndpointKind? endpointKind,
     bool current,
     bool reauthRequired,
+    String? reauthReason,
     DateTime expiresAt,
     DateTime? maxExpiresAt,
     DateTime? idleExpiresAt,
@@ -84,6 +87,10 @@ class _$UserTokenSummaryCWProxyImpl implements _$UserTokenSummaryCWProxy {
       this(reauthRequired: reauthRequired);
 
   @override
+  UserTokenSummary reauthReason(String? reauthReason) =>
+      this(reauthReason: reauthReason);
+
+  @override
   UserTokenSummary expiresAt(DateTime expiresAt) => this(expiresAt: expiresAt);
 
   @override
@@ -116,6 +123,7 @@ class _$UserTokenSummaryCWProxyImpl implements _$UserTokenSummaryCWProxy {
     Object? endpointKind = const $CopyWithPlaceholder(),
     Object? current = const $CopyWithPlaceholder(),
     Object? reauthRequired = const $CopyWithPlaceholder(),
+    Object? reauthReason = const $CopyWithPlaceholder(),
     Object? expiresAt = const $CopyWithPlaceholder(),
     Object? maxExpiresAt = const $CopyWithPlaceholder(),
     Object? idleExpiresAt = const $CopyWithPlaceholder(),
@@ -151,6 +159,10 @@ class _$UserTokenSummaryCWProxyImpl implements _$UserTokenSummaryCWProxy {
           ? _value.reauthRequired
           // ignore: cast_nullable_to_non_nullable
           : reauthRequired as bool,
+      reauthReason: reauthReason == const $CopyWithPlaceholder()
+          ? _value.reauthReason
+          // ignore: cast_nullable_to_non_nullable
+          : reauthReason as String?,
       expiresAt: expiresAt == const $CopyWithPlaceholder()
           ? _value.expiresAt
           // ignore: cast_nullable_to_non_nullable
@@ -216,6 +228,7 @@ UserTokenSummary _$UserTokenSummaryFromJson(Map<String, dynamic> json) =>
           ),
           current: $checkedConvert('current', (v) => v as bool),
           reauthRequired: $checkedConvert('reauth_required', (v) => v as bool),
+          reauthReason: $checkedConvert('reauth_reason', (v) => v as String?),
           expiresAt: $checkedConvert(
             'expires_at',
             (v) => DateTime.parse(v as String),
@@ -244,6 +257,7 @@ UserTokenSummary _$UserTokenSummaryFromJson(Map<String, dynamic> json) =>
         'deviceId': 'device_id',
         'endpointKind': 'endpoint_kind',
         'reauthRequired': 'reauth_required',
+        'reauthReason': 'reauth_reason',
         'expiresAt': 'expires_at',
         'maxExpiresAt': 'max_expires_at',
         'idleExpiresAt': 'idle_expires_at',
@@ -262,6 +276,7 @@ Map<String, dynamic> _$UserTokenSummaryToJson(
   'endpoint_kind': ?_$NotificationEndpointKindEnumMap[instance.endpointKind],
   'current': instance.current,
   'reauth_required': instance.reauthRequired,
+  'reauth_reason': ?instance.reauthReason,
   'expires_at': instance.expiresAt.toIso8601String(),
   'max_expires_at': ?instance.maxExpiresAt?.toIso8601String(),
   'idle_expires_at': ?instance.idleExpiresAt?.toIso8601String(),

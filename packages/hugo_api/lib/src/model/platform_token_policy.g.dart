@@ -19,7 +19,15 @@ abstract class _$PlatformTokenPolicyCWProxy {
 
   PlatformTokenPolicy maxAccessTtlSeconds(int maxAccessTtlSeconds);
 
+  PlatformTokenPolicy minMaxLifetimeSec(int minMaxLifetimeSec);
+
   PlatformTokenPolicy maxLifetimeCeilingSeconds(int maxLifetimeCeilingSeconds);
+
+  PlatformTokenPolicy minIdleExpirySec(int minIdleExpirySec);
+
+  PlatformTokenPolicy maxIdleExpirySec(int maxIdleExpirySec);
+
+  PlatformTokenPolicy reauthGraceSec(int reauthGraceSec);
 
   PlatformTokenPolicy updatedAt(DateTime updatedAt);
 
@@ -36,7 +44,11 @@ abstract class _$PlatformTokenPolicyCWProxy {
     int defaultIdleExpirySeconds,
     int minAccessTtlSeconds,
     int maxAccessTtlSeconds,
+    int minMaxLifetimeSec,
     int maxLifetimeCeilingSeconds,
+    int minIdleExpirySec,
+    int maxIdleExpirySec,
+    int reauthGraceSec,
     DateTime updatedAt,
   });
 }
@@ -73,9 +85,25 @@ class _$PlatformTokenPolicyCWProxyImpl implements _$PlatformTokenPolicyCWProxy {
       this(maxAccessTtlSeconds: maxAccessTtlSeconds);
 
   @override
+  PlatformTokenPolicy minMaxLifetimeSec(int minMaxLifetimeSec) =>
+      this(minMaxLifetimeSec: minMaxLifetimeSec);
+
+  @override
   PlatformTokenPolicy maxLifetimeCeilingSeconds(
     int maxLifetimeCeilingSeconds,
   ) => this(maxLifetimeCeilingSeconds: maxLifetimeCeilingSeconds);
+
+  @override
+  PlatformTokenPolicy minIdleExpirySec(int minIdleExpirySec) =>
+      this(minIdleExpirySec: minIdleExpirySec);
+
+  @override
+  PlatformTokenPolicy maxIdleExpirySec(int maxIdleExpirySec) =>
+      this(maxIdleExpirySec: maxIdleExpirySec);
+
+  @override
+  PlatformTokenPolicy reauthGraceSec(int reauthGraceSec) =>
+      this(reauthGraceSec: reauthGraceSec);
 
   @override
   PlatformTokenPolicy updatedAt(DateTime updatedAt) =>
@@ -95,7 +123,11 @@ class _$PlatformTokenPolicyCWProxyImpl implements _$PlatformTokenPolicyCWProxy {
     Object? defaultIdleExpirySeconds = const $CopyWithPlaceholder(),
     Object? minAccessTtlSeconds = const $CopyWithPlaceholder(),
     Object? maxAccessTtlSeconds = const $CopyWithPlaceholder(),
+    Object? minMaxLifetimeSec = const $CopyWithPlaceholder(),
     Object? maxLifetimeCeilingSeconds = const $CopyWithPlaceholder(),
+    Object? minIdleExpirySec = const $CopyWithPlaceholder(),
+    Object? maxIdleExpirySec = const $CopyWithPlaceholder(),
+    Object? reauthGraceSec = const $CopyWithPlaceholder(),
     Object? updatedAt = const $CopyWithPlaceholder(),
   }) {
     return PlatformTokenPolicy(
@@ -126,11 +158,27 @@ class _$PlatformTokenPolicyCWProxyImpl implements _$PlatformTokenPolicyCWProxy {
           ? _value.maxAccessTtlSeconds
           // ignore: cast_nullable_to_non_nullable
           : maxAccessTtlSeconds as int,
+      minMaxLifetimeSec: minMaxLifetimeSec == const $CopyWithPlaceholder()
+          ? _value.minMaxLifetimeSec
+          // ignore: cast_nullable_to_non_nullable
+          : minMaxLifetimeSec as int,
       maxLifetimeCeilingSeconds:
           maxLifetimeCeilingSeconds == const $CopyWithPlaceholder()
           ? _value.maxLifetimeCeilingSeconds
           // ignore: cast_nullable_to_non_nullable
           : maxLifetimeCeilingSeconds as int,
+      minIdleExpirySec: minIdleExpirySec == const $CopyWithPlaceholder()
+          ? _value.minIdleExpirySec
+          // ignore: cast_nullable_to_non_nullable
+          : minIdleExpirySec as int,
+      maxIdleExpirySec: maxIdleExpirySec == const $CopyWithPlaceholder()
+          ? _value.maxIdleExpirySec
+          // ignore: cast_nullable_to_non_nullable
+          : maxIdleExpirySec as int,
+      reauthGraceSec: reauthGraceSec == const $CopyWithPlaceholder()
+          ? _value.reauthGraceSec
+          // ignore: cast_nullable_to_non_nullable
+          : reauthGraceSec as int,
       updatedAt: updatedAt == const $CopyWithPlaceholder()
           ? _value.updatedAt
           // ignore: cast_nullable_to_non_nullable
@@ -164,7 +212,11 @@ PlatformTokenPolicy _$PlatformTokenPolicyFromJson(Map<String, dynamic> json) =>
             'default_idle_expiry_seconds',
             'min_access_ttl_seconds',
             'max_access_ttl_seconds',
+            'min_max_lifetime_sec',
             'max_lifetime_ceiling_seconds',
+            'min_idle_expiry_sec',
+            'max_idle_expiry_sec',
+            'reauth_grace_sec',
             'updated_at',
           ],
         );
@@ -193,8 +245,24 @@ PlatformTokenPolicy _$PlatformTokenPolicyFromJson(Map<String, dynamic> json) =>
             'max_access_ttl_seconds',
             (v) => (v as num).toInt(),
           ),
+          minMaxLifetimeSec: $checkedConvert(
+            'min_max_lifetime_sec',
+            (v) => (v as num).toInt(),
+          ),
           maxLifetimeCeilingSeconds: $checkedConvert(
             'max_lifetime_ceiling_seconds',
+            (v) => (v as num).toInt(),
+          ),
+          minIdleExpirySec: $checkedConvert(
+            'min_idle_expiry_sec',
+            (v) => (v as num).toInt(),
+          ),
+          maxIdleExpirySec: $checkedConvert(
+            'max_idle_expiry_sec',
+            (v) => (v as num).toInt(),
+          ),
+          reauthGraceSec: $checkedConvert(
+            'reauth_grace_sec',
             (v) => (v as num).toInt(),
           ),
           updatedAt: $checkedConvert(
@@ -211,7 +279,11 @@ PlatformTokenPolicy _$PlatformTokenPolicyFromJson(Map<String, dynamic> json) =>
         'defaultIdleExpirySeconds': 'default_idle_expiry_seconds',
         'minAccessTtlSeconds': 'min_access_ttl_seconds',
         'maxAccessTtlSeconds': 'max_access_ttl_seconds',
+        'minMaxLifetimeSec': 'min_max_lifetime_sec',
         'maxLifetimeCeilingSeconds': 'max_lifetime_ceiling_seconds',
+        'minIdleExpirySec': 'min_idle_expiry_sec',
+        'maxIdleExpirySec': 'max_idle_expiry_sec',
+        'reauthGraceSec': 'reauth_grace_sec',
         'updatedAt': 'updated_at',
       },
     );
@@ -225,7 +297,11 @@ Map<String, dynamic> _$PlatformTokenPolicyToJson(
   'default_idle_expiry_seconds': instance.defaultIdleExpirySeconds,
   'min_access_ttl_seconds': instance.minAccessTtlSeconds,
   'max_access_ttl_seconds': instance.maxAccessTtlSeconds,
+  'min_max_lifetime_sec': instance.minMaxLifetimeSec,
   'max_lifetime_ceiling_seconds': instance.maxLifetimeCeilingSeconds,
+  'min_idle_expiry_sec': instance.minIdleExpirySec,
+  'max_idle_expiry_sec': instance.maxIdleExpirySec,
+  'reauth_grace_sec': instance.reauthGraceSec,
   'updated_at': instance.updatedAt.toIso8601String(),
 };
 

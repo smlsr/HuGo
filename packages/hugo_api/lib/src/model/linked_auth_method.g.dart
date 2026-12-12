@@ -181,7 +181,7 @@ Map<String, dynamic> _$LinkedAuthMethodToJson(LinkedAuthMethod instance) =>
     };
 
 const _$OidcProviderPresetEnumMap = {
-  OidcProviderPreset.OidcProviderPresetGeneric: 'generic',
+  OidcProviderPreset.OidcProviderPresetCustom: 'custom',
   OidcProviderPreset.OidcProviderPresetGoogle: 'google',
   OidcProviderPreset.OidcProviderPresetOkta: 'okta',
   OidcProviderPreset.OidcProviderPresetEntra: 'entra',

@@ -17,6 +17,8 @@ abstract class _$TokenPolicyPutRequestCWProxy {
     int? reauthNotifyBeforeSeconds,
   );
 
+  TokenPolicyPutRequest reauthGraceSec(int? reauthGraceSec);
+
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `TokenPolicyPutRequest(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -28,6 +30,7 @@ abstract class _$TokenPolicyPutRequestCWProxy {
     int maxLifetimeSeconds,
     int idleExpirySeconds,
     int? reauthNotifyBeforeSeconds,
+    int? reauthGraceSec,
   });
 }
 
@@ -56,6 +59,10 @@ class _$TokenPolicyPutRequestCWProxyImpl
   ) => this(reauthNotifyBeforeSeconds: reauthNotifyBeforeSeconds);
 
   @override
+  TokenPolicyPutRequest reauthGraceSec(int? reauthGraceSec) =>
+      this(reauthGraceSec: reauthGraceSec);
+
+  @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `TokenPolicyPutRequest(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
   /// Usage
@@ -67,6 +74,7 @@ class _$TokenPolicyPutRequestCWProxyImpl
     Object? maxLifetimeSeconds = const $CopyWithPlaceholder(),
     Object? idleExpirySeconds = const $CopyWithPlaceholder(),
     Object? reauthNotifyBeforeSeconds = const $CopyWithPlaceholder(),
+    Object? reauthGraceSec = const $CopyWithPlaceholder(),
   }) {
     return TokenPolicyPutRequest(
       accessTtlSeconds: accessTtlSeconds == const $CopyWithPlaceholder()
@@ -86,6 +94,10 @@ class _$TokenPolicyPutRequestCWProxyImpl
           ? _value.reauthNotifyBeforeSeconds
           // ignore: cast_nullable_to_non_nullable
           : reauthNotifyBeforeSeconds as int?,
+      reauthGraceSec: reauthGraceSec == const $CopyWithPlaceholder()
+          ? _value.reauthGraceSec
+          // ignore: cast_nullable_to_non_nullable
+          : reauthGraceSec as int?,
     );
   }
 }
@@ -132,6 +144,10 @@ TokenPolicyPutRequest _$TokenPolicyPutRequestFromJson(
         'reauth_notify_before_seconds',
         (v) => (v as num?)?.toInt(),
       ),
+      reauthGraceSec: $checkedConvert(
+        'reauth_grace_sec',
+        (v) => (v as num?)?.toInt(),
+      ),
     );
     return val;
   },
@@ -140,6 +156,7 @@ TokenPolicyPutRequest _$TokenPolicyPutRequestFromJson(
     'maxLifetimeSeconds': 'max_lifetime_seconds',
     'idleExpirySeconds': 'idle_expiry_seconds',
     'reauthNotifyBeforeSeconds': 'reauth_notify_before_seconds',
+    'reauthGraceSec': 'reauth_grace_sec',
   },
 );
 
@@ -150,4 +167,5 @@ Map<String, dynamic> _$TokenPolicyPutRequestToJson(
   'max_lifetime_seconds': instance.maxLifetimeSeconds,
   'idle_expiry_seconds': instance.idleExpirySeconds,
   'reauth_notify_before_seconds': ?instance.reauthNotifyBeforeSeconds,
+  'reauth_grace_sec': ?instance.reauthGraceSec,
 };

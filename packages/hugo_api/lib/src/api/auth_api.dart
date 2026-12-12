@@ -234,7 +234,7 @@ _responseData = rawData == null ? null : deserialize<Session, Session>(rawData, 
   }
 
   /// Complete web-login app auth handoff
-  /// Called by the signed-in browser completion page (&#x60;/auth/app-complete&#x60;) to bind a pending app handoff to the caller&#39;s active account and mint a single-use, 120-second &#x60;exchange_code&#x60; and &#x60;manual_code&#x60;. The web page then posts &#x60;{exchange_code, state_key, handoff_id}&#x60; to &#x60;callback_url&#x60; (&#x60;http://127.0.0.1:&lt;port&gt;/auth/callback&#x60;) or displays the manual fallback code. 
+  /// Called by the signed-in browser completion page (&#x60;/auth/app-complete&#x60;) to bind a pending app handoff to the caller&#39;s active account and mint a single-use, 120-second &#x60;exchange_code&#x60; and &#x60;manual_code&#x60; (stored strictly as SHA-256 digests). Echoes the non-secret correlation &#x60;state&#x60; stored on &#x60;auth_handoffs&#x60;; the browser page pairs it with its client-side &#x60;handoff_key&#x60; from &#x60;sessionStorage&#x60; to post &#x60;{handoff_id, exchange_code, state}&#x60; with header &#x60;X-Hugo-Handoff-Key&#x60; to &#x60;callback_url&#x60; (&#x60;http://127.0.0.1:&lt;port&gt;/auth/callback&#x60;), or displays the manual fallback code. 
   ///
   /// Parameters:
   /// * [handoffId] - Pending app auth handoff ULID.
@@ -434,7 +434,7 @@ _responseData = rawData == null ? null : deserialize<ReauthRequestCreateResponse
   }
 
   /// Exchange app auth handoff code for session
-  /// Atomically consumes a completed single-use &#x60;exchange_code&#x60; (or manual fallback code) after verifying the PKCE S256 &#x60;code_verifier&#x60; and &#x60;state_key&#x60;, issuing a class-scoped &#x60;Session&#x60; respecting the active tenant and platform &#x60;TokenPolicy&#x60;. Any refusal returns the single uniform &#x60;401 invalid_credentials&#x60; response. 
+  /// Atomically consumes a completed single-use &#x60;exchange_code&#x60; (or manual fallback code) after verifying the PKCE S256 &#x60;code_verifier&#x60;, &#x60;state&#x60;, and &#x60;sha256(handoff_key) &#x3D;&#x3D; handoff_key_hash&#x60; in constant time, issuing a class-scoped &#x60;Session&#x60; respecting the active tenant and platform &#x60;TokenPolicy&#x60;. Any refusal returns the single uniform &#x60;401 invalid_credentials&#x60; response. 
   ///
   /// Parameters:
   /// * [appAuthHandoffExchangeRequest] 
@@ -1252,7 +1252,7 @@ _responseData = rawData == null ? null : deserialize<Session, Session>(rawData, 
   }
 
   /// Start web-login app auth handoff
-  /// Initiates a web-login-first PKCE S256 authentication handoff (&#x60;F30&#x60;) for a desktop, CLI, mobile, or browser extension client. Returns a &#x60;login_url&#x60; that the app opens in the system browser; upon completion, the web landing page delivers a single-use &#x60;exchange_code&#x60; and &#x60;state_key&#x60; via &#x60;POST http://127.0.0.1:&lt;port&gt;/auth/callback&#x60; (or mobile deep link / manual one-time code fallback). Raw tokens never appear in URLs or browser history. 
+  /// Initiates a web-login-first PKCE S256 authentication handoff (&#x60;F30&#x60;) for a desktop, CLI, mobile, or browser extension client. The client generates &#x60;(code_verifier, code_challenge)&#x60;, a non-secret correlation &#x60;state&#x60;, and a 256-bit secret &#x60;handoff_key&#x60;, transmitting only &#x60;sha256(handoff_key)&#x60; as &#x60;handoff_key_hash&#x60;. Returns an &#x60;authorize_url&#x60; to open in the system browser (with &#x60;#handoff_key&#x3D;&lt;handoff_key&gt;&#x60; appended strictly as a client-side URL fragment never sent to the server); upon completion, the web landing page delivers a single-use &#x60;exchange_code&#x60; and &#x60;state&#x60; via &#x60;POST http://127.0.0.1:&lt;port&gt;/auth/callback&#x60; with &#x60;X-Hugo-Handoff-Key&#x60; (or mobile deep link / manual one-time code fallback). Raw tokens never appear in URLs or browser history. 
   ///
   /// Parameters:
   /// * [appAuthHandoffStartRequest] 

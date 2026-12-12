@@ -37,6 +37,8 @@ abstract class _$SessionCWProxy {
 
   Session reauthRequired(bool? reauthRequired);
 
+  Session reauthReason(String? reauthReason);
+
   Session provisioned(bool? provisioned);
 
   Session deviceId(String? deviceId);
@@ -63,6 +65,7 @@ abstract class _$SessionCWProxy {
     DateTime? maxExpiresAt,
     DateTime? idleExpiresAt,
     bool? reauthRequired,
+    String? reauthReason,
     bool? provisioned,
     String? deviceId,
   });
@@ -124,6 +127,10 @@ class _$SessionCWProxyImpl implements _$SessionCWProxy {
       this(reauthRequired: reauthRequired);
 
   @override
+  Session reauthReason(String? reauthReason) =>
+      this(reauthReason: reauthReason);
+
+  @override
   Session provisioned(bool? provisioned) => this(provisioned: provisioned);
 
   @override
@@ -152,6 +159,7 @@ class _$SessionCWProxyImpl implements _$SessionCWProxy {
     Object? maxExpiresAt = const $CopyWithPlaceholder(),
     Object? idleExpiresAt = const $CopyWithPlaceholder(),
     Object? reauthRequired = const $CopyWithPlaceholder(),
+    Object? reauthReason = const $CopyWithPlaceholder(),
     Object? provisioned = const $CopyWithPlaceholder(),
     Object? deviceId = const $CopyWithPlaceholder(),
   }) {
@@ -216,6 +224,10 @@ class _$SessionCWProxyImpl implements _$SessionCWProxy {
           ? _value.reauthRequired
           // ignore: cast_nullable_to_non_nullable
           : reauthRequired as bool?,
+      reauthReason: reauthReason == const $CopyWithPlaceholder()
+          ? _value.reauthReason
+          // ignore: cast_nullable_to_non_nullable
+          : reauthReason as String?,
       provisioned: provisioned == const $CopyWithPlaceholder()
           ? _value.provisioned
           // ignore: cast_nullable_to_non_nullable
@@ -270,6 +282,7 @@ Session _$SessionFromJson(Map<String, dynamic> json) => $checkedCreate(
         (v) => v == null ? null : DateTime.parse(v as String),
       ),
       reauthRequired: $checkedConvert('reauth_required', (v) => v as bool?),
+      reauthReason: $checkedConvert('reauth_reason', (v) => v as String?),
       provisioned: $checkedConvert('provisioned', (v) => v as bool?),
       deviceId: $checkedConvert('device_id', (v) => v as String?),
     );
@@ -290,6 +303,7 @@ Session _$SessionFromJson(Map<String, dynamic> json) => $checkedCreate(
     'maxExpiresAt': 'max_expires_at',
     'idleExpiresAt': 'idle_expires_at',
     'reauthRequired': 'reauth_required',
+    'reauthReason': 'reauth_reason',
     'deviceId': 'device_id',
   },
 );
@@ -310,6 +324,7 @@ Map<String, dynamic> _$SessionToJson(Session instance) => <String, dynamic>{
   'max_expires_at': ?instance.maxExpiresAt?.toIso8601String(),
   'idle_expires_at': ?instance.idleExpiresAt?.toIso8601String(),
   'reauth_required': ?instance.reauthRequired,
+  'reauth_reason': ?instance.reauthReason,
   'provisioned': ?instance.provisioned,
   'device_id': ?instance.deviceId,
 };

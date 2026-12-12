@@ -36,6 +36,8 @@ class UserTokenSummary {
 
     required  this.reauthRequired,
 
+     this.reauthReason,
+
     required  this.expiresAt,
 
      this.maxExpiresAt,
@@ -131,6 +133,19 @@ class UserTokenSummary {
 
 
 
+      /// Machine-readable reason why re-authorization is required when `reauth_required` is true.
+  @JsonKey(
+    
+    name: r'reauth_reason',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? reauthReason;
+
+
+
   @JsonKey(
     
     name: r'expires_at',
@@ -202,6 +217,7 @@ class UserTokenSummary {
       other.endpointKind == endpointKind &&
       other.current == current &&
       other.reauthRequired == reauthRequired &&
+      other.reauthReason == reauthReason &&
       other.expiresAt == expiresAt &&
       other.maxExpiresAt == maxExpiresAt &&
       other.idleExpiresAt == idleExpiresAt &&
@@ -217,6 +233,7 @@ class UserTokenSummary {
         endpointKind.hashCode +
         current.hashCode +
         reauthRequired.hashCode +
+        reauthReason.hashCode +
         expiresAt.hashCode +
         maxExpiresAt.hashCode +
         idleExpiresAt.hashCode +

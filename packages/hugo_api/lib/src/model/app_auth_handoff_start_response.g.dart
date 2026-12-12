@@ -9,7 +9,7 @@ part of 'app_auth_handoff_start_response.dart';
 abstract class _$AppAuthHandoffStartResponseCWProxy {
   AppAuthHandoffStartResponse handoffId(String handoffId);
 
-  AppAuthHandoffStartResponse loginUrl(String loginUrl);
+  AppAuthHandoffStartResponse authorizeUrl(String authorizeUrl);
 
   AppAuthHandoffStartResponse callbackMode(AppAuthCallbackMode callbackMode);
 
@@ -25,7 +25,7 @@ abstract class _$AppAuthHandoffStartResponseCWProxy {
   /// ````
   AppAuthHandoffStartResponse call({
     String handoffId,
-    String loginUrl,
+    String authorizeUrl,
     AppAuthCallbackMode callbackMode,
     int expiresIn,
     DateTime expiresAt,
@@ -44,8 +44,8 @@ class _$AppAuthHandoffStartResponseCWProxyImpl
       this(handoffId: handoffId);
 
   @override
-  AppAuthHandoffStartResponse loginUrl(String loginUrl) =>
-      this(loginUrl: loginUrl);
+  AppAuthHandoffStartResponse authorizeUrl(String authorizeUrl) =>
+      this(authorizeUrl: authorizeUrl);
 
   @override
   AppAuthHandoffStartResponse callbackMode(AppAuthCallbackMode callbackMode) =>
@@ -68,7 +68,7 @@ class _$AppAuthHandoffStartResponseCWProxyImpl
   /// ````
   AppAuthHandoffStartResponse call({
     Object? handoffId = const $CopyWithPlaceholder(),
-    Object? loginUrl = const $CopyWithPlaceholder(),
+    Object? authorizeUrl = const $CopyWithPlaceholder(),
     Object? callbackMode = const $CopyWithPlaceholder(),
     Object? expiresIn = const $CopyWithPlaceholder(),
     Object? expiresAt = const $CopyWithPlaceholder(),
@@ -78,10 +78,10 @@ class _$AppAuthHandoffStartResponseCWProxyImpl
           ? _value.handoffId
           // ignore: cast_nullable_to_non_nullable
           : handoffId as String,
-      loginUrl: loginUrl == const $CopyWithPlaceholder()
-          ? _value.loginUrl
+      authorizeUrl: authorizeUrl == const $CopyWithPlaceholder()
+          ? _value.authorizeUrl
           // ignore: cast_nullable_to_non_nullable
-          : loginUrl as String,
+          : authorizeUrl as String,
       callbackMode: callbackMode == const $CopyWithPlaceholder()
           ? _value.callbackMode
           // ignore: cast_nullable_to_non_nullable
@@ -119,7 +119,7 @@ AppAuthHandoffStartResponse _$AppAuthHandoffStartResponseFromJson(
       json,
       requiredKeys: const [
         'handoff_id',
-        'login_url',
+        'authorize_url',
         'callback_mode',
         'expires_in',
         'expires_at',
@@ -127,7 +127,7 @@ AppAuthHandoffStartResponse _$AppAuthHandoffStartResponseFromJson(
     );
     final val = AppAuthHandoffStartResponse(
       handoffId: $checkedConvert('handoff_id', (v) => v as String),
-      loginUrl: $checkedConvert('login_url', (v) => v as String),
+      authorizeUrl: $checkedConvert('authorize_url', (v) => v as String),
       callbackMode: $checkedConvert(
         'callback_mode',
         (v) => $enumDecode(_$AppAuthCallbackModeEnumMap, v),
@@ -142,7 +142,7 @@ AppAuthHandoffStartResponse _$AppAuthHandoffStartResponseFromJson(
   },
   fieldKeyMap: const {
     'handoffId': 'handoff_id',
-    'loginUrl': 'login_url',
+    'authorizeUrl': 'authorize_url',
     'callbackMode': 'callback_mode',
     'expiresIn': 'expires_in',
     'expiresAt': 'expires_at',
@@ -153,7 +153,7 @@ Map<String, dynamic> _$AppAuthHandoffStartResponseToJson(
   AppAuthHandoffStartResponse instance,
 ) => <String, dynamic>{
   'handoff_id': instance.handoffId,
-  'login_url': instance.loginUrl,
+  'authorize_url': instance.authorizeUrl,
   'callback_mode': _$AppAuthCallbackModeEnumMap[instance.callbackMode]!,
   'expires_in': instance.expiresIn,
   'expires_at': instance.expiresAt.toIso8601String(),

@@ -7,8 +7,8 @@ import 'package:json_annotation/json_annotation.dart';
 
 /// Provider preset for ssokit OIDC sign-in configuration (CR-017, F32).
 enum OidcProviderPreset {
-  @JsonValue(r'generic')
-  OidcProviderPresetGeneric(r'generic'),
+  @JsonValue(r'custom')
+  OidcProviderPresetCustom(r'custom'),
   @JsonValue(r'google')
   OidcProviderPresetGoogle(r'google'),
   @JsonValue(r'okta')

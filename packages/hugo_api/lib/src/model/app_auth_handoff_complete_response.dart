@@ -25,13 +25,15 @@ class AppAuthHandoffCompleteResponse {
 
     required  this.callbackMode,
 
+     this.loopbackPort,
+
      this.callbackUrl,
 
     required  this.exchangeCode,
 
     required  this.manualCode,
 
-    required  this.stateKey,
+    required  this.state,
 
     required  this.expiresAt,
   });
@@ -60,6 +62,21 @@ class AppAuthHandoffCompleteResponse {
 
 
 
+      /// Validated ephemeral loopback port on `127.0.0.1` when `callback_mode` is `loopback_post`.
+          // minimum: 1024
+          // maximum: 65535
+  @JsonKey(
+    
+    name: r'loopback_port',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final int? loopbackPort;
+
+
+
       /// Validated client loopback POST or deep-link callback URL.
   @JsonKey(
     
@@ -73,7 +90,7 @@ class AppAuthHandoffCompleteResponse {
 
 
 
-      /// Single-use opaque exchange code (120s TTL) delivered to the client for PKCE exchange.
+      /// Single-use opaque exchange code (120s TTL, stored SHA-256 hashed in `auth_handoffs.exchange_code_hash`) delivered to the client for PKCE exchange.
   @JsonKey(
     
     name: r'exchange_code',
@@ -86,7 +103,7 @@ class AppAuthHandoffCompleteResponse {
 
 
 
-      /// Human-copyable single-use fallback code when loopback POST is blocked.
+      /// Human-copyable single-use fallback code (stored SHA-256 hashed in `auth_handoffs.manual_code_hash`) when loopback POST is blocked.
   @JsonKey(
     
     name: r'manual_code',
@@ -99,16 +116,16 @@ class AppAuthHandoffCompleteResponse {
 
 
 
-      /// Client-supplied CSRF/handoff key echoed back for local validation.
+      /// Non-secret client-supplied correlation `state` echoed from `auth_handoffs.state` for local validation.
   @JsonKey(
     
-    name: r'state_key',
+    name: r'state',
     required: true,
     includeIfNull: false,
   )
 
 
-  final String stateKey;
+  final String state;
 
 
 
@@ -130,20 +147,22 @@ class AppAuthHandoffCompleteResponse {
     bool operator ==(Object other) => identical(this, other) || other is AppAuthHandoffCompleteResponse &&
       other.handoffId == handoffId &&
       other.callbackMode == callbackMode &&
+      other.loopbackPort == loopbackPort &&
       other.callbackUrl == callbackUrl &&
       other.exchangeCode == exchangeCode &&
       other.manualCode == manualCode &&
-      other.stateKey == stateKey &&
+      other.state == state &&
       other.expiresAt == expiresAt;
 
     @override
     int get hashCode =>
         handoffId.hashCode +
         callbackMode.hashCode +
+        loopbackPort.hashCode +
         callbackUrl.hashCode +
         exchangeCode.hashCode +
         manualCode.hashCode +
-        stateKey.hashCode +
+        state.hashCode +
         expiresAt.hashCode;
 
   factory AppAuthHandoffCompleteResponse.fromJson(Map<String, dynamic> json) => _$AppAuthHandoffCompleteResponseFromJson(json);

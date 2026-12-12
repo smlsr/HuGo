@@ -207,6 +207,7 @@ const _$NotificationEndpointKindEnumMap = {
 
 const _$NotificationDeliveryStatusEnumMap = {
   NotificationDeliveryStatus.NotificationDeliveryStatusQueued: 'queued',
+  NotificationDeliveryStatus.NotificationDeliveryStatusSent: 'sent',
   NotificationDeliveryStatus.NotificationDeliveryStatusDelivered: 'delivered',
   NotificationDeliveryStatus.NotificationDeliveryStatusFailed: 'failed',
   NotificationDeliveryStatus.NotificationDeliveryStatusSkippedCompanion:

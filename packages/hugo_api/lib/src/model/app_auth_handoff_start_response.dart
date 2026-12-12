@@ -23,7 +23,7 @@ class AppAuthHandoffStartResponse {
 
     required  this.handoffId,
 
-    required  this.loginUrl,
+    required  this.authorizeUrl,
 
     required  this.callbackMode,
 
@@ -45,16 +45,16 @@ class AppAuthHandoffStartResponse {
 
 
 
-      /// Cloud web login URL the client opens in the system browser.
+      /// Cloud web login URL the client opens in the system browser (client appends `#handoff_key=<key>` locally as a URL fragment that is never sent to the server).
   @JsonKey(
     
-    name: r'login_url',
+    name: r'authorize_url',
     required: true,
     includeIfNull: false,
   )
 
 
-  final String loginUrl;
+  final String authorizeUrl;
 
 
 
@@ -101,7 +101,7 @@ class AppAuthHandoffStartResponse {
     @override
     bool operator ==(Object other) => identical(this, other) || other is AppAuthHandoffStartResponse &&
       other.handoffId == handoffId &&
-      other.loginUrl == loginUrl &&
+      other.authorizeUrl == authorizeUrl &&
       other.callbackMode == callbackMode &&
       other.expiresIn == expiresIn &&
       other.expiresAt == expiresAt;
@@ -109,7 +109,7 @@ class AppAuthHandoffStartResponse {
     @override
     int get hashCode =>
         handoffId.hashCode +
-        loginUrl.hashCode +
+        authorizeUrl.hashCode +
         callbackMode.hashCode +
         expiresIn.hashCode +
         expiresAt.hashCode;

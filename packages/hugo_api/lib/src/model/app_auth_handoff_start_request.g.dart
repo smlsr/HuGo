@@ -11,6 +11,8 @@ abstract class _$AppAuthHandoffStartRequestCWProxy {
 
   AppAuthHandoffStartRequest callbackMode(AppAuthCallbackMode callbackMode);
 
+  AppAuthHandoffStartRequest loopbackPort(int? loopbackPort);
+
   AppAuthHandoffStartRequest callbackUrl(String? callbackUrl);
 
   AppAuthHandoffStartRequest codeChallenge(String codeChallenge);
@@ -19,7 +21,9 @@ abstract class _$AppAuthHandoffStartRequestCWProxy {
     AppAuthHandoffStartRequestCodeChallengeMethodEnum codeChallengeMethod,
   );
 
-  AppAuthHandoffStartRequest stateKey(String stateKey);
+  AppAuthHandoffStartRequest state(String state);
+
+  AppAuthHandoffStartRequest handoffKeyHash(String handoffKeyHash);
 
   AppAuthHandoffStartRequest tokenClass(TokenClass? tokenClass);
 
@@ -40,10 +44,12 @@ abstract class _$AppAuthHandoffStartRequestCWProxy {
   AppAuthHandoffStartRequest call({
     AppAuthClientKind clientKind,
     AppAuthCallbackMode callbackMode,
+    int? loopbackPort,
     String? callbackUrl,
     String codeChallenge,
     AppAuthHandoffStartRequestCodeChallengeMethodEnum codeChallengeMethod,
-    String stateKey,
+    String state,
+    String handoffKeyHash,
     TokenClass? tokenClass,
     String? deviceName,
     NotificationEndpointKind? endpointKind,
@@ -67,6 +73,10 @@ class _$AppAuthHandoffStartRequestCWProxyImpl
       this(callbackMode: callbackMode);
 
   @override
+  AppAuthHandoffStartRequest loopbackPort(int? loopbackPort) =>
+      this(loopbackPort: loopbackPort);
+
+  @override
   AppAuthHandoffStartRequest callbackUrl(String? callbackUrl) =>
       this(callbackUrl: callbackUrl);
 
@@ -80,8 +90,11 @@ class _$AppAuthHandoffStartRequestCWProxyImpl
   ) => this(codeChallengeMethod: codeChallengeMethod);
 
   @override
-  AppAuthHandoffStartRequest stateKey(String stateKey) =>
-      this(stateKey: stateKey);
+  AppAuthHandoffStartRequest state(String state) => this(state: state);
+
+  @override
+  AppAuthHandoffStartRequest handoffKeyHash(String handoffKeyHash) =>
+      this(handoffKeyHash: handoffKeyHash);
 
   @override
   AppAuthHandoffStartRequest tokenClass(TokenClass? tokenClass) =>
@@ -110,10 +123,12 @@ class _$AppAuthHandoffStartRequestCWProxyImpl
   AppAuthHandoffStartRequest call({
     Object? clientKind = const $CopyWithPlaceholder(),
     Object? callbackMode = const $CopyWithPlaceholder(),
+    Object? loopbackPort = const $CopyWithPlaceholder(),
     Object? callbackUrl = const $CopyWithPlaceholder(),
     Object? codeChallenge = const $CopyWithPlaceholder(),
     Object? codeChallengeMethod = const $CopyWithPlaceholder(),
-    Object? stateKey = const $CopyWithPlaceholder(),
+    Object? state = const $CopyWithPlaceholder(),
+    Object? handoffKeyHash = const $CopyWithPlaceholder(),
     Object? tokenClass = const $CopyWithPlaceholder(),
     Object? deviceName = const $CopyWithPlaceholder(),
     Object? endpointKind = const $CopyWithPlaceholder(),
@@ -128,6 +143,10 @@ class _$AppAuthHandoffStartRequestCWProxyImpl
           ? _value.callbackMode
           // ignore: cast_nullable_to_non_nullable
           : callbackMode as AppAuthCallbackMode,
+      loopbackPort: loopbackPort == const $CopyWithPlaceholder()
+          ? _value.loopbackPort
+          // ignore: cast_nullable_to_non_nullable
+          : loopbackPort as int?,
       callbackUrl: callbackUrl == const $CopyWithPlaceholder()
           ? _value.callbackUrl
           // ignore: cast_nullable_to_non_nullable
@@ -141,10 +160,14 @@ class _$AppAuthHandoffStartRequestCWProxyImpl
           // ignore: cast_nullable_to_non_nullable
           : codeChallengeMethod
                 as AppAuthHandoffStartRequestCodeChallengeMethodEnum,
-      stateKey: stateKey == const $CopyWithPlaceholder()
-          ? _value.stateKey
+      state: state == const $CopyWithPlaceholder()
+          ? _value.state
           // ignore: cast_nullable_to_non_nullable
-          : stateKey as String,
+          : state as String,
+      handoffKeyHash: handoffKeyHash == const $CopyWithPlaceholder()
+          ? _value.handoffKeyHash
+          // ignore: cast_nullable_to_non_nullable
+          : handoffKeyHash as String,
       tokenClass: tokenClass == const $CopyWithPlaceholder()
           ? _value.tokenClass
           // ignore: cast_nullable_to_non_nullable
@@ -189,7 +212,8 @@ AppAuthHandoffStartRequest _$AppAuthHandoffStartRequestFromJson(
         'callback_mode',
         'code_challenge',
         'code_challenge_method',
-        'state_key',
+        'state',
+        'handoff_key_hash',
       ],
     );
     final val = AppAuthHandoffStartRequest(
@@ -201,6 +225,10 @@ AppAuthHandoffStartRequest _$AppAuthHandoffStartRequestFromJson(
         'callback_mode',
         (v) => $enumDecode(_$AppAuthCallbackModeEnumMap, v),
       ),
+      loopbackPort: $checkedConvert(
+        'loopback_port',
+        (v) => (v as num?)?.toInt(),
+      ),
       callbackUrl: $checkedConvert('callback_url', (v) => v as String?),
       codeChallenge: $checkedConvert('code_challenge', (v) => v as String),
       codeChallengeMethod: $checkedConvert(
@@ -210,7 +238,8 @@ AppAuthHandoffStartRequest _$AppAuthHandoffStartRequestFromJson(
           v,
         ),
       ),
-      stateKey: $checkedConvert('state_key', (v) => v as String),
+      state: $checkedConvert('state', (v) => v as String),
+      handoffKeyHash: $checkedConvert('handoff_key_hash', (v) => v as String),
       tokenClass: $checkedConvert(
         'token_class',
         (v) => $enumDecodeNullable(_$TokenClassEnumMap, v),
@@ -227,10 +256,11 @@ AppAuthHandoffStartRequest _$AppAuthHandoffStartRequestFromJson(
   fieldKeyMap: const {
     'clientKind': 'client_kind',
     'callbackMode': 'callback_mode',
+    'loopbackPort': 'loopback_port',
     'callbackUrl': 'callback_url',
     'codeChallenge': 'code_challenge',
     'codeChallengeMethod': 'code_challenge_method',
-    'stateKey': 'state_key',
+    'handoffKeyHash': 'handoff_key_hash',
     'tokenClass': 'token_class',
     'deviceName': 'device_name',
     'endpointKind': 'endpoint_kind',
@@ -243,12 +273,14 @@ Map<String, dynamic> _$AppAuthHandoffStartRequestToJson(
 ) => <String, dynamic>{
   'client_kind': _$AppAuthClientKindEnumMap[instance.clientKind]!,
   'callback_mode': _$AppAuthCallbackModeEnumMap[instance.callbackMode]!,
+  'loopback_port': ?instance.loopbackPort,
   'callback_url': ?instance.callbackUrl,
   'code_challenge': instance.codeChallenge,
   'code_challenge_method':
       _$AppAuthHandoffStartRequestCodeChallengeMethodEnumEnumMap[instance
           .codeChallengeMethod]!,
-  'state_key': instance.stateKey,
+  'state': instance.state,
+  'handoff_key_hash': instance.handoffKeyHash,
   'token_class': ?_$TokenClassEnumMap[instance.tokenClass],
   'device_name': ?instance.deviceName,
   'endpoint_kind': ?_$NotificationEndpointKindEnumMap[instance.endpointKind],
@@ -257,9 +289,9 @@ Map<String, dynamic> _$AppAuthHandoffStartRequestToJson(
 
 const _$AppAuthClientKindEnumMap = {
   AppAuthClientKind.AppAuthClientKindDesktop: 'desktop',
-  AppAuthClientKind.AppAuthClientKindMobileIos: 'mobile_ios',
-  AppAuthClientKind.AppAuthClientKindMobileAndroid: 'mobile_android',
   AppAuthClientKind.AppAuthClientKindCli: 'cli',
+  AppAuthClientKind.AppAuthClientKindIos: 'ios',
+  AppAuthClientKind.AppAuthClientKindAndroid: 'android',
   AppAuthClientKind.AppAuthClientKindExtension: 'extension',
 };
 

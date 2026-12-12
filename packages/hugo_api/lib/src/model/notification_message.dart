@@ -49,6 +49,8 @@ class NotificationMessage {
 
     required  this.deliveredCount,
 
+    required  this.failedCount,
+
     required  this.skippedCompanionCount,
 
      this.deliveries,
@@ -214,6 +216,19 @@ class NotificationMessage {
 
 
 
+      /// Number of eligible human-endpoint delivery attempts that failed.
+  @JsonKey(
+    
+    name: r'failed_count',
+    required: true,
+    includeIfNull: false,
+  )
+
+
+  final int failedCount;
+
+
+
       /// Number of headless `companion` devices intentionally skipped during account-wide fanout.
   @JsonKey(
     
@@ -280,6 +295,7 @@ class NotificationMessage {
       other.category == category &&
       other.metadata == metadata &&
       other.deliveredCount == deliveredCount &&
+      other.failedCount == failedCount &&
       other.skippedCompanionCount == skippedCompanionCount &&
       other.deliveries == deliveries &&
       other.readAt == readAt &&
@@ -300,6 +316,7 @@ class NotificationMessage {
         category.hashCode +
         metadata.hashCode +
         deliveredCount.hashCode +
+        failedCount.hashCode +
         skippedCompanionCount.hashCode +
         deliveries.hashCode +
         readAt.hashCode +

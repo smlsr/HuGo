@@ -51,6 +51,8 @@ class Session {
 
      this.reauthRequired,
 
+     this.reauthReason,
+
      this.provisioned,
 
      this.deviceId,
@@ -250,6 +252,19 @@ class Session {
 
 
 
+      /// Machine-readable reason why re-authorization is required (e.g. `token_expired`, `max_lifetime_reached`, `idle_expired`, `revoked`).
+  @JsonKey(
+    
+    name: r'reauth_reason',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? reauthReason;
+
+
+
       /// True when a verified Google / Gmail OIDC login JIT-provisioned a net-new user and default workspace (F32).
   @JsonKey(
     
@@ -295,6 +310,7 @@ class Session {
       other.maxExpiresAt == maxExpiresAt &&
       other.idleExpiresAt == idleExpiresAt &&
       other.reauthRequired == reauthRequired &&
+      other.reauthReason == reauthReason &&
       other.provisioned == provisioned &&
       other.deviceId == deviceId;
 
@@ -315,6 +331,7 @@ class Session {
         maxExpiresAt.hashCode +
         idleExpiresAt.hashCode +
         reauthRequired.hashCode +
+        reauthReason.hashCode +
         provisioned.hashCode +
         deviceId.hashCode;
 

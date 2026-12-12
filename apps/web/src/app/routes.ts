@@ -30,7 +30,9 @@ export type ScreenId =
   | 'S27'
   | 'S28'
   | 'S29'
-  | 'S30';
+  | 'S30'
+  | 'S44'
+  | 'S45';
 
 export type ShellTheme = 'dark' | 'light' | 'high-contrast';
 
@@ -473,5 +475,21 @@ export const WEB_SCREEN_ROUTES: readonly ScreenRouteDefinition[] = [
     description: 'Approve a device or extension by entering its code or scanning a QR.',
     testId: 'screen-link',
     requiredPermissions: [{ obj: 'device', act: 'write' }],
+  },
+  {
+    id: 'S44',
+    path: '/settings/profile',
+    title: 'User Profile, Linked Auth & Active Tokens',
+    description: 'Manage personal profile metadata, linked OIDC/Google auth methods, active tokens, and companion re-auth requests.',
+    testId: 'screen-profile',
+    requiredPermissions: [{ obj: 'self', act: 'read' }],
+  },
+  {
+    id: 'S45',
+    path: '/portal/token-policies',
+    title: 'Token Lifetime Policies & Re-Auth Governance',
+    description: 'Configure per-token-class access TTL, max lifetime, idle expiry, and re-auth grace windows within platform bounds.',
+    testId: 'screen-token-policies',
+    requiredPermissions: [{ obj: 'token_policy', act: 'read' }],
   },
 ] as const;

@@ -23,9 +23,17 @@ abstract class _$PlatformTokenPolicyPutRequestCWProxy {
 
   PlatformTokenPolicyPutRequest maxAccessTtlSeconds(int maxAccessTtlSeconds);
 
+  PlatformTokenPolicyPutRequest minMaxLifetimeSec(int minMaxLifetimeSec);
+
   PlatformTokenPolicyPutRequest maxLifetimeCeilingSeconds(
     int maxLifetimeCeilingSeconds,
   );
+
+  PlatformTokenPolicyPutRequest minIdleExpirySec(int minIdleExpirySec);
+
+  PlatformTokenPolicyPutRequest maxIdleExpirySec(int maxIdleExpirySec);
+
+  PlatformTokenPolicyPutRequest reauthGraceSec(int reauthGraceSec);
 
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `PlatformTokenPolicyPutRequest(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
@@ -39,7 +47,11 @@ abstract class _$PlatformTokenPolicyPutRequestCWProxy {
     int defaultIdleExpirySeconds,
     int minAccessTtlSeconds,
     int maxAccessTtlSeconds,
+    int minMaxLifetimeSec,
     int maxLifetimeCeilingSeconds,
+    int minIdleExpirySec,
+    int maxIdleExpirySec,
+    int reauthGraceSec,
   });
 }
 
@@ -74,9 +86,25 @@ class _$PlatformTokenPolicyPutRequestCWProxyImpl
       this(maxAccessTtlSeconds: maxAccessTtlSeconds);
 
   @override
+  PlatformTokenPolicyPutRequest minMaxLifetimeSec(int minMaxLifetimeSec) =>
+      this(minMaxLifetimeSec: minMaxLifetimeSec);
+
+  @override
   PlatformTokenPolicyPutRequest maxLifetimeCeilingSeconds(
     int maxLifetimeCeilingSeconds,
   ) => this(maxLifetimeCeilingSeconds: maxLifetimeCeilingSeconds);
+
+  @override
+  PlatformTokenPolicyPutRequest minIdleExpirySec(int minIdleExpirySec) =>
+      this(minIdleExpirySec: minIdleExpirySec);
+
+  @override
+  PlatformTokenPolicyPutRequest maxIdleExpirySec(int maxIdleExpirySec) =>
+      this(maxIdleExpirySec: maxIdleExpirySec);
+
+  @override
+  PlatformTokenPolicyPutRequest reauthGraceSec(int reauthGraceSec) =>
+      this(reauthGraceSec: reauthGraceSec);
 
   @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `PlatformTokenPolicyPutRequest(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
@@ -91,7 +119,11 @@ class _$PlatformTokenPolicyPutRequestCWProxyImpl
     Object? defaultIdleExpirySeconds = const $CopyWithPlaceholder(),
     Object? minAccessTtlSeconds = const $CopyWithPlaceholder(),
     Object? maxAccessTtlSeconds = const $CopyWithPlaceholder(),
+    Object? minMaxLifetimeSec = const $CopyWithPlaceholder(),
     Object? maxLifetimeCeilingSeconds = const $CopyWithPlaceholder(),
+    Object? minIdleExpirySec = const $CopyWithPlaceholder(),
+    Object? maxIdleExpirySec = const $CopyWithPlaceholder(),
+    Object? reauthGraceSec = const $CopyWithPlaceholder(),
   }) {
     return PlatformTokenPolicyPutRequest(
       defaultAccessTtlSeconds:
@@ -117,11 +149,27 @@ class _$PlatformTokenPolicyPutRequestCWProxyImpl
           ? _value.maxAccessTtlSeconds
           // ignore: cast_nullable_to_non_nullable
           : maxAccessTtlSeconds as int,
+      minMaxLifetimeSec: minMaxLifetimeSec == const $CopyWithPlaceholder()
+          ? _value.minMaxLifetimeSec
+          // ignore: cast_nullable_to_non_nullable
+          : minMaxLifetimeSec as int,
       maxLifetimeCeilingSeconds:
           maxLifetimeCeilingSeconds == const $CopyWithPlaceholder()
           ? _value.maxLifetimeCeilingSeconds
           // ignore: cast_nullable_to_non_nullable
           : maxLifetimeCeilingSeconds as int,
+      minIdleExpirySec: minIdleExpirySec == const $CopyWithPlaceholder()
+          ? _value.minIdleExpirySec
+          // ignore: cast_nullable_to_non_nullable
+          : minIdleExpirySec as int,
+      maxIdleExpirySec: maxIdleExpirySec == const $CopyWithPlaceholder()
+          ? _value.maxIdleExpirySec
+          // ignore: cast_nullable_to_non_nullable
+          : maxIdleExpirySec as int,
+      reauthGraceSec: reauthGraceSec == const $CopyWithPlaceholder()
+          ? _value.reauthGraceSec
+          // ignore: cast_nullable_to_non_nullable
+          : reauthGraceSec as int,
     );
   }
 }
@@ -152,7 +200,11 @@ PlatformTokenPolicyPutRequest _$PlatformTokenPolicyPutRequestFromJson(
         'default_idle_expiry_seconds',
         'min_access_ttl_seconds',
         'max_access_ttl_seconds',
+        'min_max_lifetime_sec',
         'max_lifetime_ceiling_seconds',
+        'min_idle_expiry_sec',
+        'max_idle_expiry_sec',
+        'reauth_grace_sec',
       ],
     );
     final val = PlatformTokenPolicyPutRequest(
@@ -176,8 +228,24 @@ PlatformTokenPolicyPutRequest _$PlatformTokenPolicyPutRequestFromJson(
         'max_access_ttl_seconds',
         (v) => (v as num).toInt(),
       ),
+      minMaxLifetimeSec: $checkedConvert(
+        'min_max_lifetime_sec',
+        (v) => (v as num).toInt(),
+      ),
       maxLifetimeCeilingSeconds: $checkedConvert(
         'max_lifetime_ceiling_seconds',
+        (v) => (v as num).toInt(),
+      ),
+      minIdleExpirySec: $checkedConvert(
+        'min_idle_expiry_sec',
+        (v) => (v as num).toInt(),
+      ),
+      maxIdleExpirySec: $checkedConvert(
+        'max_idle_expiry_sec',
+        (v) => (v as num).toInt(),
+      ),
+      reauthGraceSec: $checkedConvert(
+        'reauth_grace_sec',
         (v) => (v as num).toInt(),
       ),
     );
@@ -189,7 +257,11 @@ PlatformTokenPolicyPutRequest _$PlatformTokenPolicyPutRequestFromJson(
     'defaultIdleExpirySeconds': 'default_idle_expiry_seconds',
     'minAccessTtlSeconds': 'min_access_ttl_seconds',
     'maxAccessTtlSeconds': 'max_access_ttl_seconds',
+    'minMaxLifetimeSec': 'min_max_lifetime_sec',
     'maxLifetimeCeilingSeconds': 'max_lifetime_ceiling_seconds',
+    'minIdleExpirySec': 'min_idle_expiry_sec',
+    'maxIdleExpirySec': 'max_idle_expiry_sec',
+    'reauthGraceSec': 'reauth_grace_sec',
   },
 );
 
@@ -201,5 +273,9 @@ Map<String, dynamic> _$PlatformTokenPolicyPutRequestToJson(
   'default_idle_expiry_seconds': instance.defaultIdleExpirySeconds,
   'min_access_ttl_seconds': instance.minAccessTtlSeconds,
   'max_access_ttl_seconds': instance.maxAccessTtlSeconds,
+  'min_max_lifetime_sec': instance.minMaxLifetimeSec,
   'max_lifetime_ceiling_seconds': instance.maxLifetimeCeilingSeconds,
+  'min_idle_expiry_sec': instance.minIdleExpirySec,
+  'max_idle_expiry_sec': instance.maxIdleExpirySec,
+  'reauth_grace_sec': instance.reauthGraceSec,
 };

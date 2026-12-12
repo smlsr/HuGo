@@ -31,9 +31,19 @@ class TokenPolicy {
 
     required  this.reauthNotifyBeforeSeconds,
 
+    required  this.reauthGraceSec,
+
      this.platformMinAccessTtlSeconds,
 
+     this.platformMaxAccessTtlSeconds,
+
+     this.minMaxLifetimeSec,
+
      this.platformMaxLifetimeSeconds,
+
+     this.minIdleExpirySec,
+
+     this.maxIdleExpirySec,
 
     required  this.updatedAt,
   });
@@ -102,6 +112,20 @@ class TokenPolicy {
 
 
 
+      /// Re-auth grace window in seconds allowing parked companion/subagent sessions to request owner re-auth before hard cutoff.
+          // minimum: 0
+  @JsonKey(
+    
+    name: r'reauth_grace_sec',
+    required: true,
+    includeIfNull: false,
+  )
+
+
+  final int reauthGraceSec;
+
+
+
   @JsonKey(
     
     name: r'platform_min_access_ttl_seconds',
@@ -116,6 +140,33 @@ class TokenPolicy {
 
   @JsonKey(
     
+    name: r'platform_max_access_ttl_seconds',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final int? platformMaxAccessTtlSeconds;
+
+
+
+      /// Inherited platform lower bound for `max_lifetime_seconds`.
+          // minimum: 300
+  @JsonKey(
+    
+    name: r'min_max_lifetime_sec',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final int? minMaxLifetimeSec;
+
+
+
+      /// Inherited platform upper bound for `max_lifetime_seconds`.
+  @JsonKey(
+    
     name: r'platform_max_lifetime_seconds',
     required: false,
     includeIfNull: false,
@@ -123,6 +174,34 @@ class TokenPolicy {
 
 
   final int? platformMaxLifetimeSeconds;
+
+
+
+      /// Inherited platform lower bound for `idle_expiry_seconds`.
+          // minimum: 60
+  @JsonKey(
+    
+    name: r'min_idle_expiry_sec',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final int? minIdleExpirySec;
+
+
+
+      /// Inherited platform upper bound for `idle_expiry_seconds`.
+          // minimum: 60
+  @JsonKey(
+    
+    name: r'max_idle_expiry_sec',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final int? maxIdleExpirySec;
 
 
 
@@ -147,8 +226,13 @@ class TokenPolicy {
       other.maxLifetimeSeconds == maxLifetimeSeconds &&
       other.idleExpirySeconds == idleExpirySeconds &&
       other.reauthNotifyBeforeSeconds == reauthNotifyBeforeSeconds &&
+      other.reauthGraceSec == reauthGraceSec &&
       other.platformMinAccessTtlSeconds == platformMinAccessTtlSeconds &&
+      other.platformMaxAccessTtlSeconds == platformMaxAccessTtlSeconds &&
+      other.minMaxLifetimeSec == minMaxLifetimeSec &&
       other.platformMaxLifetimeSeconds == platformMaxLifetimeSeconds &&
+      other.minIdleExpirySec == minIdleExpirySec &&
+      other.maxIdleExpirySec == maxIdleExpirySec &&
       other.updatedAt == updatedAt;
 
     @override
@@ -158,8 +242,13 @@ class TokenPolicy {
         maxLifetimeSeconds.hashCode +
         idleExpirySeconds.hashCode +
         reauthNotifyBeforeSeconds.hashCode +
+        reauthGraceSec.hashCode +
         platformMinAccessTtlSeconds.hashCode +
+        platformMaxAccessTtlSeconds.hashCode +
+        minMaxLifetimeSec.hashCode +
         platformMaxLifetimeSeconds.hashCode +
+        minIdleExpirySec.hashCode +
+        maxIdleExpirySec.hashCode +
         updatedAt.hashCode;
 
   factory TokenPolicy.fromJson(Map<String, dynamic> json) => _$TokenPolicyFromJson(json);

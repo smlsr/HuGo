@@ -151,7 +151,7 @@ Map<String, dynamic> _$PublicAuthProviderToJson(PublicAuthProvider instance) =>
     };
 
 const _$OidcProviderPresetEnumMap = {
-  OidcProviderPreset.OidcProviderPresetGeneric: 'generic',
+  OidcProviderPreset.OidcProviderPresetCustom: 'custom',
   OidcProviderPreset.OidcProviderPresetGoogle: 'google',
   OidcProviderPreset.OidcProviderPresetOkta: 'okta',
   OidcProviderPreset.OidcProviderPresetEntra: 'entra',

@@ -27,6 +27,8 @@ class TokenPolicyPutRequest {
     required  this.idleExpirySeconds,
 
      this.reauthNotifyBeforeSeconds,
+
+     this.reauthGraceSec,
   });
 
           // minimum: 60
@@ -81,6 +83,20 @@ class TokenPolicyPutRequest {
 
 
 
+      /// Optional tenant re-auth grace window in seconds (clamped to platform bounds).
+          // minimum: 0
+  @JsonKey(
+    
+    name: r'reauth_grace_sec',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final int? reauthGraceSec;
+
+
+
 
 
     @override
@@ -88,14 +104,16 @@ class TokenPolicyPutRequest {
       other.accessTtlSeconds == accessTtlSeconds &&
       other.maxLifetimeSeconds == maxLifetimeSeconds &&
       other.idleExpirySeconds == idleExpirySeconds &&
-      other.reauthNotifyBeforeSeconds == reauthNotifyBeforeSeconds;
+      other.reauthNotifyBeforeSeconds == reauthNotifyBeforeSeconds &&
+      other.reauthGraceSec == reauthGraceSec;
 
     @override
     int get hashCode =>
         accessTtlSeconds.hashCode +
         maxLifetimeSeconds.hashCode +
         idleExpirySeconds.hashCode +
-        reauthNotifyBeforeSeconds.hashCode;
+        reauthNotifyBeforeSeconds.hashCode +
+        reauthGraceSec.hashCode;
 
   factory TokenPolicyPutRequest.fromJson(Map<String, dynamic> json) => _$TokenPolicyPutRequestFromJson(json);
 

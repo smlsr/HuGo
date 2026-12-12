@@ -820,6 +820,9 @@ components:
         reauth_required:
           type: boolean
           description: True when the caller must trigger owner re-authorization (F31) before continuing privileged operations.
+        reauth_reason:
+          type: string
+          description: Machine-readable reason why re-authorization is required (e.g. `token_expired`, `max_lifetime_reached`, `idle_expired`, `revoked`).
         provisioned:
           type: boolean
           description: True when a verified Google / Gmail OIDC login JIT-provisioned a net-new user and default workspace (F32).
@@ -911,7 +914,7 @@ components:
         jit_default_plan_id:
           type: string
           description: Default plan slug assigned to JIT-provisioned personal accounts (defaults to `free`).
-        allowed_email_domains:
+        allowed_domains:
           type: array
           description: Optional allowlist of verified email domains eligible for sign-in or JIT provisioning.
           items:
@@ -963,7 +966,7 @@ components:
         jit_default_plan_id:
           type: string
           description: Default plan slug assigned to JIT-provisioned accounts (defaults to `free`).
-        allowed_email_domains:
+        allowed_domains:
           type: array
           description: Optional allowlist of verified email domains.
           items:
@@ -1002,7 +1005,7 @@ components:
         jit_default_plan_id:
           type: string
           description: Default plan slug assigned to JIT-provisioned accounts.
-        allowed_email_domains:
+        allowed_domains:
           type: array
           description: Optional allowlist of verified email domains.
           items:
@@ -4248,15 +4251,15 @@ components:
       description: Native or CLI client surface initiating a web-login app auth handoff (CR-017, F30).
       enum:
         - desktop
-        - mobile_ios
-        - mobile_android
         - cli
+        - ios
+        - android
         - extension
       x-enum-varnames:
         - AppAuthClientKindDesktop
-        - AppAuthClientKindMobileIos
-        - AppAuthClientKindMobileAndroid
         - AppAuthClientKindCli
+        - AppAuthClientKindIos
+        - AppAuthClientKindAndroid
         - AppAuthClientKindExtension
     AppAuthCallbackMode:
       type: string
@@ -4273,13 +4276,13 @@ components:
       type: string
       description: Provider preset for ssokit OIDC sign-in configuration (CR-017, F32).
       enum:
-        - generic
+        - custom
         - google
         - okta
         - entra
         - fake
       x-enum-varnames:
-        - OidcProviderPresetGeneric
+        - OidcProviderPresetCustom
         - OidcProviderPresetGoogle
         - OidcProviderPresetOkta
         - OidcProviderPresetEntra
@@ -4349,15 +4352,17 @@ components:
         - NotificationPriorityUrgent
     NotificationDeliveryStatus:
       type: string
-      description: Per-endpoint delivery outcome for a universal notification.
+      description: Per-endpoint delivery outcome for a universal notification (matches `notification_deliveries.status` CHECK constraint 1-to-1).
       enum:
         - queued
+        - sent
         - delivered
         - failed
         - skipped_companion
         - read
       x-enum-varnames:
         - NotificationDeliveryStatusQueued
+        - NotificationDeliveryStatusSent
         - NotificationDeliveryStatusDelivered
         - NotificationDeliveryStatusFailed
         - NotificationDeliveryStatusSkippedCompanion
@@ -4404,12 +4409,19 @@ components:
         - callback_mode
         - code_challenge
         - code_challenge_method
-        - state_key
+        - state
+        - handoff_key_hash
       properties:
         client_kind:
           $ref: '#/components/schemas/AppAuthClientKind'
         callback_mode:
           $ref: '#/components/schemas/AppAuthCallbackMode'
+        loopback_port:
+          type: integer
+          format: int32
+          minimum: 1024
+          maximum: 65535
+          description: Ephemeral local loopback TCP port bound on `127.0.0.1` when `callback_mode` is `loopback_post`.
         callback_url:
           type: string
           description: Strictly validated loopback callback URL (`http://127.0.0.1:<port>/auth/callback` or `http://[::1]:<port>/auth/callback`) or mobile deep link (`hugo://auth/callback`).
@@ -4423,11 +4435,15 @@ components:
           enum:
             - S256
           description: PKCE challenge method (only `S256` is accepted).
-        state_key:
+        state:
           type: string
           minLength: 16
           maxLength: 128
-          description: One-time CSRF/handoff nonce verified on the loopback callback and exchange step.
+          description: Non-secret client correlation/CSRF nonce stored on `auth_handoffs.state` and echoed on completion for loopback/deep-link correlation.
+        handoff_key_hash:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          description: Lowercase hex SHA-256 digest of the client's 256-bit `handoff_key` secret. Plaintext `handoff_key` is never sent on start or persisted in DB; the app passes it only via client-side URL fragment `#handoff_key=<key>` into browser `sessionStorage` and proves it on exchange.
         token_class:
           $ref: '#/components/schemas/TokenClass'
         device_name:
@@ -4445,7 +4461,7 @@ components:
       description: Pending web-login app auth handoff returned to the calling client.
       required:
         - handoff_id
-        - login_url
+        - authorize_url
         - callback_mode
         - expires_in
         - expires_at
@@ -4453,10 +4469,10 @@ components:
         handoff_id:
           type: string
           description: Canonical handoff ULID.
-        login_url:
+        authorize_url:
           type: string
           format: uri
-          description: Cloud web login URL the client opens in the system browser.
+          description: Cloud web login URL the client opens in the system browser (client appends `#handoff_key=<key>` locally as a URL fragment that is never sent to the server).
         callback_mode:
           $ref: '#/components/schemas/AppAuthCallbackMode'
         expires_in:
@@ -4476,42 +4492,49 @@ components:
           description: Optional explicit tenant account ULID when completing for a chosen workspace.
     AppAuthHandoffCompleteResponse:
       type: object
-      description: Single-use exchange payload posted by the web completion page to `127.0.0.1` loopback or shown as a manual fallback code. Never contains raw bearer access or refresh tokens.
+      description: Single-use exchange payload posted by the web completion page to `127.0.0.1` loopback (paired with client-side `handoff_key` from `sessionStorage` in `X-Hugo-Handoff-Key`) or shown as a manual fallback code. Never contains raw bearer access or refresh tokens or plaintext `handoff_key`.
       required:
         - handoff_id
         - callback_mode
         - exchange_code
         - manual_code
-        - state_key
+        - state
         - expires_at
       properties:
         handoff_id:
           type: string
         callback_mode:
           $ref: '#/components/schemas/AppAuthCallbackMode'
+        loopback_port:
+          type: integer
+          format: int32
+          minimum: 1024
+          maximum: 65535
+          description: Validated ephemeral loopback port on `127.0.0.1` when `callback_mode` is `loopback_post`.
         callback_url:
           type: string
           description: Validated client loopback POST or deep-link callback URL.
         exchange_code:
           type: string
-          description: Single-use opaque exchange code (120s TTL) delivered to the client for PKCE exchange.
+          description: Single-use opaque exchange code (120s TTL, stored SHA-256 hashed in `auth_handoffs.exchange_code_hash`) delivered to the client for PKCE exchange.
         manual_code:
           type: string
-          description: Human-copyable single-use fallback code when loopback POST is blocked.
-        state_key:
+          description: Human-copyable single-use fallback code (stored SHA-256 hashed in `auth_handoffs.manual_code_hash`) when loopback POST is blocked.
+        state:
           type: string
-          description: Client-supplied CSRF/handoff key echoed back for local validation.
+          description: Non-secret client-supplied correlation `state` echoed from `auth_handoffs.state` for local validation.
         expires_at:
           type: string
           format: date-time
     AppAuthHandoffExchangeRequest:
       type: object
-      description: Client payload exchanging a single-use handoff code plus PKCE S256 verifier for a class-scoped Session.
+      description: Client payload exchanging a single-use handoff code plus PKCE S256 verifier, `state`, and `handoff_key` for a class-scoped Session.
       required:
         - handoff_id
         - exchange_code
         - code_verifier
-        - state_key
+        - state
+        - handoff_key
       properties:
         handoff_id:
           type: string
@@ -4523,18 +4546,26 @@ components:
           minLength: 43
           maxLength: 128
           description: Original PKCE S256 verifier matching the handoff's stored `code_challenge`.
-        state_key:
+        state:
           type: string
-          description: Original client-generated `state_key` matching the handoff.
+          minLength: 16
+          maxLength: 128
+          description: Original client-generated correlation `state` verified in constant time against `auth_handoffs.state`.
+        handoff_key:
+          type: string
+          minLength: 32
+          maxLength: 128
+          description: Original 256-bit client `handoff_key` verified in constant time via `sha256(handoff_key) == auth_handoffs.handoff_key_hash`.
     TokenPolicy:
       type: object
-      description: Effective tenant token lifetime policy for one `TokenClass`, including platform min/max bounds (F31).
+      description: Effective tenant token lifetime policy for one `TokenClass`, including inherited platform min/max bounds and re-auth grace window (F31).
       required:
         - token_class
         - access_ttl_seconds
         - max_lifetime_seconds
         - idle_expiry_seconds
         - reauth_notify_before_seconds
+        - reauth_grace_sec
         - updated_at
       properties:
         token_class:
@@ -4555,12 +4586,36 @@ components:
           type: integer
           format: int64
           minimum: 0
+        reauth_grace_sec:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Re-auth grace window in seconds allowing parked companion/subagent sessions to request owner re-auth before hard cutoff.
         platform_min_access_ttl_seconds:
           type: integer
           format: int64
+        platform_max_access_ttl_seconds:
+          type: integer
+          format: int64
+        min_max_lifetime_sec:
+          type: integer
+          format: int64
+          minimum: 300
+          description: Inherited platform lower bound for `max_lifetime_seconds`.
         platform_max_lifetime_seconds:
           type: integer
           format: int64
+          description: Inherited platform upper bound for `max_lifetime_seconds`.
+        min_idle_expiry_sec:
+          type: integer
+          format: int64
+          minimum: 60
+          description: Inherited platform lower bound for `idle_expiry_seconds`.
+        max_idle_expiry_sec:
+          type: integer
+          format: int64
+          minimum: 60
+          description: Inherited platform upper bound for `idle_expiry_seconds`.
         updated_at:
           type: string
           format: date-time
@@ -4576,7 +4631,7 @@ components:
             $ref: '#/components/schemas/TokenPolicy'
     TokenPolicyPutRequest:
       type: object
-      description: Tenant admin payload updating TTL, max lifetime, idle expiry, and re-auth lead-time for one `TokenClass`.
+      description: Tenant admin payload updating TTL, max lifetime, idle expiry, and re-auth lead-time/grace for one `TokenClass`.
       required:
         - access_ttl_seconds
         - max_lifetime_seconds
@@ -4598,6 +4653,11 @@ components:
           type: integer
           format: int64
           minimum: 0
+        reauth_grace_sec:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Optional tenant re-auth grace window in seconds (clamped to platform bounds).
     PlatformTokenPolicy:
       type: object
       description: Platform-wide default token lifetimes and hard min/max bounds for one `TokenClass`.
@@ -4608,7 +4668,11 @@ components:
         - default_idle_expiry_seconds
         - min_access_ttl_seconds
         - max_access_ttl_seconds
+        - min_max_lifetime_sec
         - max_lifetime_ceiling_seconds
+        - min_idle_expiry_sec
+        - max_idle_expiry_sec
+        - reauth_grace_sec
         - updated_at
       properties:
         token_class:
@@ -4633,10 +4697,30 @@ components:
           type: integer
           format: int64
           minimum: 60
+        min_max_lifetime_sec:
+          type: integer
+          format: int64
+          minimum: 300
+          description: Hard platform lower bound on tenant `max_lifetime_seconds`.
         max_lifetime_ceiling_seconds:
           type: integer
           format: int64
           minimum: 300
+        min_idle_expiry_sec:
+          type: integer
+          format: int64
+          minimum: 60
+          description: Hard platform lower bound on tenant `idle_expiry_seconds`.
+        max_idle_expiry_sec:
+          type: integer
+          format: int64
+          minimum: 60
+          description: Hard platform upper bound on tenant `idle_expiry_seconds`.
+        reauth_grace_sec:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Default platform re-auth grace window in seconds.
         updated_at:
           type: string
           format: date-time
@@ -4659,7 +4743,11 @@ components:
         - default_idle_expiry_seconds
         - min_access_ttl_seconds
         - max_access_ttl_seconds
+        - min_max_lifetime_sec
         - max_lifetime_ceiling_seconds
+        - min_idle_expiry_sec
+        - max_idle_expiry_sec
+        - reauth_grace_sec
       properties:
         default_access_ttl_seconds:
           type: integer
@@ -4681,10 +4769,30 @@ components:
           type: integer
           format: int64
           minimum: 60
+        min_max_lifetime_sec:
+          type: integer
+          format: int64
+          minimum: 300
+          description: Hard platform lower bound on tenant `max_lifetime_seconds`.
         max_lifetime_ceiling_seconds:
           type: integer
           format: int64
           minimum: 300
+        min_idle_expiry_sec:
+          type: integer
+          format: int64
+          minimum: 60
+          description: Hard platform lower bound on tenant `idle_expiry_seconds`.
+        max_idle_expiry_sec:
+          type: integer
+          format: int64
+          minimum: 60
+          description: Hard platform upper bound on tenant `idle_expiry_seconds`.
+        reauth_grace_sec:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Default platform re-auth grace window in seconds.
     ReauthRequestCreateRequest:
       type: object
       description: Headless companion or subagent payload requesting owner re-authorization when a credential expires or is revoked (F31).
@@ -4986,6 +5094,9 @@ components:
           type: boolean
         reauth_required:
           type: boolean
+        reauth_reason:
+          type: string
+          description: Machine-readable reason why re-authorization is required when `reauth_required` is true.
         expires_at:
           type: string
           format: date-time
@@ -5098,6 +5209,7 @@ components:
         - body
         - priority
         - delivered_count
+        - failed_count
         - skipped_companion_count
         - created_at
       properties:
@@ -5129,6 +5241,10 @@ components:
         delivered_count:
           type: integer
           format: int64
+        failed_count:
+          type: integer
+          format: int64
+          description: Number of eligible human-endpoint delivery attempts that failed.
         skipped_companion_count:
           type: integer
           format: int64

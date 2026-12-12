@@ -17,9 +17,19 @@ abstract class _$TokenPolicyCWProxy {
 
   TokenPolicy reauthNotifyBeforeSeconds(int reauthNotifyBeforeSeconds);
 
+  TokenPolicy reauthGraceSec(int reauthGraceSec);
+
   TokenPolicy platformMinAccessTtlSeconds(int? platformMinAccessTtlSeconds);
 
+  TokenPolicy platformMaxAccessTtlSeconds(int? platformMaxAccessTtlSeconds);
+
+  TokenPolicy minMaxLifetimeSec(int? minMaxLifetimeSec);
+
   TokenPolicy platformMaxLifetimeSeconds(int? platformMaxLifetimeSeconds);
+
+  TokenPolicy minIdleExpirySec(int? minIdleExpirySec);
+
+  TokenPolicy maxIdleExpirySec(int? maxIdleExpirySec);
 
   TokenPolicy updatedAt(DateTime updatedAt);
 
@@ -35,8 +45,13 @@ abstract class _$TokenPolicyCWProxy {
     int maxLifetimeSeconds,
     int idleExpirySeconds,
     int reauthNotifyBeforeSeconds,
+    int reauthGraceSec,
     int? platformMinAccessTtlSeconds,
+    int? platformMaxAccessTtlSeconds,
+    int? minMaxLifetimeSec,
     int? platformMaxLifetimeSeconds,
+    int? minIdleExpirySec,
+    int? maxIdleExpirySec,
     DateTime updatedAt,
   });
 }
@@ -67,12 +82,32 @@ class _$TokenPolicyCWProxyImpl implements _$TokenPolicyCWProxy {
       this(reauthNotifyBeforeSeconds: reauthNotifyBeforeSeconds);
 
   @override
+  TokenPolicy reauthGraceSec(int reauthGraceSec) =>
+      this(reauthGraceSec: reauthGraceSec);
+
+  @override
   TokenPolicy platformMinAccessTtlSeconds(int? platformMinAccessTtlSeconds) =>
       this(platformMinAccessTtlSeconds: platformMinAccessTtlSeconds);
 
   @override
+  TokenPolicy platformMaxAccessTtlSeconds(int? platformMaxAccessTtlSeconds) =>
+      this(platformMaxAccessTtlSeconds: platformMaxAccessTtlSeconds);
+
+  @override
+  TokenPolicy minMaxLifetimeSec(int? minMaxLifetimeSec) =>
+      this(minMaxLifetimeSec: minMaxLifetimeSec);
+
+  @override
   TokenPolicy platformMaxLifetimeSeconds(int? platformMaxLifetimeSeconds) =>
       this(platformMaxLifetimeSeconds: platformMaxLifetimeSeconds);
+
+  @override
+  TokenPolicy minIdleExpirySec(int? minIdleExpirySec) =>
+      this(minIdleExpirySec: minIdleExpirySec);
+
+  @override
+  TokenPolicy maxIdleExpirySec(int? maxIdleExpirySec) =>
+      this(maxIdleExpirySec: maxIdleExpirySec);
 
   @override
   TokenPolicy updatedAt(DateTime updatedAt) => this(updatedAt: updatedAt);
@@ -90,8 +125,13 @@ class _$TokenPolicyCWProxyImpl implements _$TokenPolicyCWProxy {
     Object? maxLifetimeSeconds = const $CopyWithPlaceholder(),
     Object? idleExpirySeconds = const $CopyWithPlaceholder(),
     Object? reauthNotifyBeforeSeconds = const $CopyWithPlaceholder(),
+    Object? reauthGraceSec = const $CopyWithPlaceholder(),
     Object? platformMinAccessTtlSeconds = const $CopyWithPlaceholder(),
+    Object? platformMaxAccessTtlSeconds = const $CopyWithPlaceholder(),
+    Object? minMaxLifetimeSec = const $CopyWithPlaceholder(),
     Object? platformMaxLifetimeSeconds = const $CopyWithPlaceholder(),
+    Object? minIdleExpirySec = const $CopyWithPlaceholder(),
+    Object? maxIdleExpirySec = const $CopyWithPlaceholder(),
     Object? updatedAt = const $CopyWithPlaceholder(),
   }) {
     return TokenPolicy(
@@ -116,16 +156,37 @@ class _$TokenPolicyCWProxyImpl implements _$TokenPolicyCWProxy {
           ? _value.reauthNotifyBeforeSeconds
           // ignore: cast_nullable_to_non_nullable
           : reauthNotifyBeforeSeconds as int,
+      reauthGraceSec: reauthGraceSec == const $CopyWithPlaceholder()
+          ? _value.reauthGraceSec
+          // ignore: cast_nullable_to_non_nullable
+          : reauthGraceSec as int,
       platformMinAccessTtlSeconds:
           platformMinAccessTtlSeconds == const $CopyWithPlaceholder()
           ? _value.platformMinAccessTtlSeconds
           // ignore: cast_nullable_to_non_nullable
           : platformMinAccessTtlSeconds as int?,
+      platformMaxAccessTtlSeconds:
+          platformMaxAccessTtlSeconds == const $CopyWithPlaceholder()
+          ? _value.platformMaxAccessTtlSeconds
+          // ignore: cast_nullable_to_non_nullable
+          : platformMaxAccessTtlSeconds as int?,
+      minMaxLifetimeSec: minMaxLifetimeSec == const $CopyWithPlaceholder()
+          ? _value.minMaxLifetimeSec
+          // ignore: cast_nullable_to_non_nullable
+          : minMaxLifetimeSec as int?,
       platformMaxLifetimeSeconds:
           platformMaxLifetimeSeconds == const $CopyWithPlaceholder()
           ? _value.platformMaxLifetimeSeconds
           // ignore: cast_nullable_to_non_nullable
           : platformMaxLifetimeSeconds as int?,
+      minIdleExpirySec: minIdleExpirySec == const $CopyWithPlaceholder()
+          ? _value.minIdleExpirySec
+          // ignore: cast_nullable_to_non_nullable
+          : minIdleExpirySec as int?,
+      maxIdleExpirySec: maxIdleExpirySec == const $CopyWithPlaceholder()
+          ? _value.maxIdleExpirySec
+          // ignore: cast_nullable_to_non_nullable
+          : maxIdleExpirySec as int?,
       updatedAt: updatedAt == const $CopyWithPlaceholder()
           ? _value.updatedAt
           // ignore: cast_nullable_to_non_nullable
@@ -156,6 +217,7 @@ TokenPolicy _$TokenPolicyFromJson(Map<String, dynamic> json) => $checkedCreate(
         'max_lifetime_seconds',
         'idle_expiry_seconds',
         'reauth_notify_before_seconds',
+        'reauth_grace_sec',
         'updated_at',
       ],
     );
@@ -180,12 +242,32 @@ TokenPolicy _$TokenPolicyFromJson(Map<String, dynamic> json) => $checkedCreate(
         'reauth_notify_before_seconds',
         (v) => (v as num).toInt(),
       ),
+      reauthGraceSec: $checkedConvert(
+        'reauth_grace_sec',
+        (v) => (v as num).toInt(),
+      ),
       platformMinAccessTtlSeconds: $checkedConvert(
         'platform_min_access_ttl_seconds',
         (v) => (v as num?)?.toInt(),
       ),
+      platformMaxAccessTtlSeconds: $checkedConvert(
+        'platform_max_access_ttl_seconds',
+        (v) => (v as num?)?.toInt(),
+      ),
+      minMaxLifetimeSec: $checkedConvert(
+        'min_max_lifetime_sec',
+        (v) => (v as num?)?.toInt(),
+      ),
       platformMaxLifetimeSeconds: $checkedConvert(
         'platform_max_lifetime_seconds',
+        (v) => (v as num?)?.toInt(),
+      ),
+      minIdleExpirySec: $checkedConvert(
+        'min_idle_expiry_sec',
+        (v) => (v as num?)?.toInt(),
+      ),
+      maxIdleExpirySec: $checkedConvert(
+        'max_idle_expiry_sec',
         (v) => (v as num?)?.toInt(),
       ),
       updatedAt: $checkedConvert(
@@ -201,8 +283,13 @@ TokenPolicy _$TokenPolicyFromJson(Map<String, dynamic> json) => $checkedCreate(
     'maxLifetimeSeconds': 'max_lifetime_seconds',
     'idleExpirySeconds': 'idle_expiry_seconds',
     'reauthNotifyBeforeSeconds': 'reauth_notify_before_seconds',
+    'reauthGraceSec': 'reauth_grace_sec',
     'platformMinAccessTtlSeconds': 'platform_min_access_ttl_seconds',
+    'platformMaxAccessTtlSeconds': 'platform_max_access_ttl_seconds',
+    'minMaxLifetimeSec': 'min_max_lifetime_sec',
     'platformMaxLifetimeSeconds': 'platform_max_lifetime_seconds',
+    'minIdleExpirySec': 'min_idle_expiry_sec',
+    'maxIdleExpirySec': 'max_idle_expiry_sec',
     'updatedAt': 'updated_at',
   },
 );
@@ -214,8 +301,13 @@ Map<String, dynamic> _$TokenPolicyToJson(TokenPolicy instance) =>
       'max_lifetime_seconds': instance.maxLifetimeSeconds,
       'idle_expiry_seconds': instance.idleExpirySeconds,
       'reauth_notify_before_seconds': instance.reauthNotifyBeforeSeconds,
+      'reauth_grace_sec': instance.reauthGraceSec,
       'platform_min_access_ttl_seconds': ?instance.platformMinAccessTtlSeconds,
+      'platform_max_access_ttl_seconds': ?instance.platformMaxAccessTtlSeconds,
+      'min_max_lifetime_sec': ?instance.minMaxLifetimeSec,
       'platform_max_lifetime_seconds': ?instance.platformMaxLifetimeSeconds,
+      'min_idle_expiry_sec': ?instance.minIdleExpirySec,
+      'max_idle_expiry_sec': ?instance.maxIdleExpirySec,
       'updated_at': instance.updatedAt.toIso8601String(),
     };
 

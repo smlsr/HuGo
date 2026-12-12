@@ -25,9 +25,7 @@ abstract class _$OidcProviderCreateRequestCWProxy {
 
   OidcProviderCreateRequest jitDefaultPlanId(String? jitDefaultPlanId);
 
-  OidcProviderCreateRequest allowedEmailDomains(
-    List<String>? allowedEmailDomains,
-  );
+  OidcProviderCreateRequest allowedDomains(List<String>? allowedDomains);
 
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `OidcProviderCreateRequest(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
@@ -45,7 +43,7 @@ abstract class _$OidcProviderCreateRequestCWProxy {
     OidcProviderPreset? providerPreset,
     bool? jitProvision,
     String? jitDefaultPlanId,
-    List<String>? allowedEmailDomains,
+    List<String>? allowedDomains,
   });
 }
 
@@ -91,9 +89,8 @@ class _$OidcProviderCreateRequestCWProxyImpl
       this(jitDefaultPlanId: jitDefaultPlanId);
 
   @override
-  OidcProviderCreateRequest allowedEmailDomains(
-    List<String>? allowedEmailDomains,
-  ) => this(allowedEmailDomains: allowedEmailDomains);
+  OidcProviderCreateRequest allowedDomains(List<String>? allowedDomains) =>
+      this(allowedDomains: allowedDomains);
 
   @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `OidcProviderCreateRequest(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
@@ -112,7 +109,7 @@ class _$OidcProviderCreateRequestCWProxyImpl
     Object? providerPreset = const $CopyWithPlaceholder(),
     Object? jitProvision = const $CopyWithPlaceholder(),
     Object? jitDefaultPlanId = const $CopyWithPlaceholder(),
-    Object? allowedEmailDomains = const $CopyWithPlaceholder(),
+    Object? allowedDomains = const $CopyWithPlaceholder(),
   }) {
     return OidcProviderCreateRequest(
       idp: idp == const $CopyWithPlaceholder()
@@ -151,10 +148,10 @@ class _$OidcProviderCreateRequestCWProxyImpl
           ? _value.jitDefaultPlanId
           // ignore: cast_nullable_to_non_nullable
           : jitDefaultPlanId as String?,
-      allowedEmailDomains: allowedEmailDomains == const $CopyWithPlaceholder()
-          ? _value.allowedEmailDomains
+      allowedDomains: allowedDomains == const $CopyWithPlaceholder()
+          ? _value.allowedDomains
           // ignore: cast_nullable_to_non_nullable
-          : allowedEmailDomains as List<String>?,
+          : allowedDomains as List<String>?,
     );
   }
 }
@@ -195,8 +192,8 @@ OidcProviderCreateRequest _$OidcProviderCreateRequestFromJson(
         'jit_default_plan_id',
         (v) => v as String?,
       ),
-      allowedEmailDomains: $checkedConvert(
-        'allowed_email_domains',
+      allowedDomains: $checkedConvert(
+        'allowed_domains',
         (v) => (v as List<dynamic>?)?.map((e) => e as String).toList(),
       ),
     );
@@ -209,7 +206,7 @@ OidcProviderCreateRequest _$OidcProviderCreateRequestFromJson(
     'providerPreset': 'provider_preset',
     'jitProvision': 'jit_provision',
     'jitDefaultPlanId': 'jit_default_plan_id',
-    'allowedEmailDomains': 'allowed_email_domains',
+    'allowedDomains': 'allowed_domains',
   },
 );
 
@@ -225,11 +222,11 @@ Map<String, dynamic> _$OidcProviderCreateRequestToJson(
   'provider_preset': ?_$OidcProviderPresetEnumMap[instance.providerPreset],
   'jit_provision': ?instance.jitProvision,
   'jit_default_plan_id': ?instance.jitDefaultPlanId,
-  'allowed_email_domains': ?instance.allowedEmailDomains,
+  'allowed_domains': ?instance.allowedDomains,
 };
 
 const _$OidcProviderPresetEnumMap = {
-  OidcProviderPreset.OidcProviderPresetGeneric: 'generic',
+  OidcProviderPreset.OidcProviderPresetCustom: 'custom',
   OidcProviderPreset.OidcProviderPresetGoogle: 'google',
   OidcProviderPreset.OidcProviderPresetOkta: 'okta',
   OidcProviderPreset.OidcProviderPresetEntra: 'entra',

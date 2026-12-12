@@ -11,13 +11,15 @@ abstract class _$AppAuthHandoffCompleteResponseCWProxy {
 
   AppAuthHandoffCompleteResponse callbackMode(AppAuthCallbackMode callbackMode);
 
+  AppAuthHandoffCompleteResponse loopbackPort(int? loopbackPort);
+
   AppAuthHandoffCompleteResponse callbackUrl(String? callbackUrl);
 
   AppAuthHandoffCompleteResponse exchangeCode(String exchangeCode);
 
   AppAuthHandoffCompleteResponse manualCode(String manualCode);
 
-  AppAuthHandoffCompleteResponse stateKey(String stateKey);
+  AppAuthHandoffCompleteResponse state(String state);
 
   AppAuthHandoffCompleteResponse expiresAt(DateTime expiresAt);
 
@@ -30,10 +32,11 @@ abstract class _$AppAuthHandoffCompleteResponseCWProxy {
   AppAuthHandoffCompleteResponse call({
     String handoffId,
     AppAuthCallbackMode callbackMode,
+    int? loopbackPort,
     String? callbackUrl,
     String exchangeCode,
     String manualCode,
-    String stateKey,
+    String state,
     DateTime expiresAt,
   });
 }
@@ -55,6 +58,10 @@ class _$AppAuthHandoffCompleteResponseCWProxyImpl
   ) => this(callbackMode: callbackMode);
 
   @override
+  AppAuthHandoffCompleteResponse loopbackPort(int? loopbackPort) =>
+      this(loopbackPort: loopbackPort);
+
+  @override
   AppAuthHandoffCompleteResponse callbackUrl(String? callbackUrl) =>
       this(callbackUrl: callbackUrl);
 
@@ -67,8 +74,7 @@ class _$AppAuthHandoffCompleteResponseCWProxyImpl
       this(manualCode: manualCode);
 
   @override
-  AppAuthHandoffCompleteResponse stateKey(String stateKey) =>
-      this(stateKey: stateKey);
+  AppAuthHandoffCompleteResponse state(String state) => this(state: state);
 
   @override
   AppAuthHandoffCompleteResponse expiresAt(DateTime expiresAt) =>
@@ -84,10 +90,11 @@ class _$AppAuthHandoffCompleteResponseCWProxyImpl
   AppAuthHandoffCompleteResponse call({
     Object? handoffId = const $CopyWithPlaceholder(),
     Object? callbackMode = const $CopyWithPlaceholder(),
+    Object? loopbackPort = const $CopyWithPlaceholder(),
     Object? callbackUrl = const $CopyWithPlaceholder(),
     Object? exchangeCode = const $CopyWithPlaceholder(),
     Object? manualCode = const $CopyWithPlaceholder(),
-    Object? stateKey = const $CopyWithPlaceholder(),
+    Object? state = const $CopyWithPlaceholder(),
     Object? expiresAt = const $CopyWithPlaceholder(),
   }) {
     return AppAuthHandoffCompleteResponse(
@@ -99,6 +106,10 @@ class _$AppAuthHandoffCompleteResponseCWProxyImpl
           ? _value.callbackMode
           // ignore: cast_nullable_to_non_nullable
           : callbackMode as AppAuthCallbackMode,
+      loopbackPort: loopbackPort == const $CopyWithPlaceholder()
+          ? _value.loopbackPort
+          // ignore: cast_nullable_to_non_nullable
+          : loopbackPort as int?,
       callbackUrl: callbackUrl == const $CopyWithPlaceholder()
           ? _value.callbackUrl
           // ignore: cast_nullable_to_non_nullable
@@ -111,10 +122,10 @@ class _$AppAuthHandoffCompleteResponseCWProxyImpl
           ? _value.manualCode
           // ignore: cast_nullable_to_non_nullable
           : manualCode as String,
-      stateKey: stateKey == const $CopyWithPlaceholder()
-          ? _value.stateKey
+      state: state == const $CopyWithPlaceholder()
+          ? _value.state
           // ignore: cast_nullable_to_non_nullable
-          : stateKey as String,
+          : state as String,
       expiresAt: expiresAt == const $CopyWithPlaceholder()
           ? _value.expiresAt
           // ignore: cast_nullable_to_non_nullable
@@ -148,7 +159,7 @@ AppAuthHandoffCompleteResponse _$AppAuthHandoffCompleteResponseFromJson(
         'callback_mode',
         'exchange_code',
         'manual_code',
-        'state_key',
+        'state',
         'expires_at',
       ],
     );
@@ -158,10 +169,14 @@ AppAuthHandoffCompleteResponse _$AppAuthHandoffCompleteResponseFromJson(
         'callback_mode',
         (v) => $enumDecode(_$AppAuthCallbackModeEnumMap, v),
       ),
+      loopbackPort: $checkedConvert(
+        'loopback_port',
+        (v) => (v as num?)?.toInt(),
+      ),
       callbackUrl: $checkedConvert('callback_url', (v) => v as String?),
       exchangeCode: $checkedConvert('exchange_code', (v) => v as String),
       manualCode: $checkedConvert('manual_code', (v) => v as String),
-      stateKey: $checkedConvert('state_key', (v) => v as String),
+      state: $checkedConvert('state', (v) => v as String),
       expiresAt: $checkedConvert(
         'expires_at',
         (v) => DateTime.parse(v as String),
@@ -172,10 +187,10 @@ AppAuthHandoffCompleteResponse _$AppAuthHandoffCompleteResponseFromJson(
   fieldKeyMap: const {
     'handoffId': 'handoff_id',
     'callbackMode': 'callback_mode',
+    'loopbackPort': 'loopback_port',
     'callbackUrl': 'callback_url',
     'exchangeCode': 'exchange_code',
     'manualCode': 'manual_code',
-    'stateKey': 'state_key',
     'expiresAt': 'expires_at',
   },
 );
@@ -185,10 +200,11 @@ Map<String, dynamic> _$AppAuthHandoffCompleteResponseToJson(
 ) => <String, dynamic>{
   'handoff_id': instance.handoffId,
   'callback_mode': _$AppAuthCallbackModeEnumMap[instance.callbackMode]!,
+  'loopback_port': ?instance.loopbackPort,
   'callback_url': ?instance.callbackUrl,
   'exchange_code': instance.exchangeCode,
   'manual_code': instance.manualCode,
-  'state_key': instance.stateKey,
+  'state': instance.state,
   'expires_at': instance.expiresAt.toIso8601String(),
 };
 

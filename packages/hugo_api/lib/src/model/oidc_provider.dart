@@ -39,7 +39,7 @@ class OidcProvider {
 
      this.jitDefaultPlanId,
 
-     this.allowedEmailDomains,
+     this.allowedDomains,
   });
 
       /// Canonical OIDC provider ULID.
@@ -160,13 +160,13 @@ class OidcProvider {
       /// Optional allowlist of verified email domains eligible for sign-in or JIT provisioning.
   @JsonKey(
     
-    name: r'allowed_email_domains',
+    name: r'allowed_domains',
     required: false,
     includeIfNull: false,
   )
 
 
-  final List<String>? allowedEmailDomains;
+  final List<String>? allowedDomains;
 
 
 
@@ -183,7 +183,7 @@ class OidcProvider {
       other.providerPreset == providerPreset &&
       other.jitProvision == jitProvision &&
       other.jitDefaultPlanId == jitDefaultPlanId &&
-      other.allowedEmailDomains == allowedEmailDomains;
+      other.allowedDomains == allowedDomains;
 
     @override
     int get hashCode =>
@@ -196,7 +196,7 @@ class OidcProvider {
         providerPreset.hashCode +
         jitProvision.hashCode +
         jitDefaultPlanId.hashCode +
-        allowedEmailDomains.hashCode;
+        allowedDomains.hashCode;
 
   factory OidcProvider.fromJson(Map<String, dynamic> json) => _$OidcProviderFromJson(json);
 

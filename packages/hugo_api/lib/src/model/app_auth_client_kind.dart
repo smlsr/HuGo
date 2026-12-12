@@ -9,12 +9,12 @@ import 'package:json_annotation/json_annotation.dart';
 enum AppAuthClientKind {
   @JsonValue(r'desktop')
   AppAuthClientKindDesktop(r'desktop'),
-  @JsonValue(r'mobile_ios')
-  AppAuthClientKindMobileIos(r'mobile_ios'),
-  @JsonValue(r'mobile_android')
-  AppAuthClientKindMobileAndroid(r'mobile_android'),
   @JsonValue(r'cli')
   AppAuthClientKindCli(r'cli'),
+  @JsonValue(r'ios')
+  AppAuthClientKindIos(r'ios'),
+  @JsonValue(r'android')
+  AppAuthClientKindAndroid(r'android'),
   @JsonValue(r'extension')
   AppAuthClientKindExtension(r'extension');
 
