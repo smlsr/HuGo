@@ -4,8 +4,16 @@
     tags:
     - devices
     summary: List devices
+    description: |
+      Returns one cursor-paginated page of linked and revoked devices belonging
+      to the authenticated caller's active tenant account, ordered ascending by
+      device ULID.
+
+      - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: read}`)
+        in domain `acct:<account_id>`.
+      - Emits RFC 8288 `Link: <...>; rel="next"` when `next_cursor` is non-empty.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: AUTH-DEVICE-CRED
     security:
     - session: []
@@ -22,8 +30,16 @@
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` so intermediaries never cache tenant device inventory.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -37,8 +53,16 @@
                     $ref: '../hugo.v1.yaml#/components/schemas/Device'
                 next_cursor:
                   type: string
-            example:
-              items: []
+            examples:
+              acmeDevices:
+                summary: Linked desktop host in Acme Robotics
+                value:
+                  items:
+                  - id: 01J00000000000000000000101
+                    name: Acme Mac Studio
+                    kind: desktop
+                    version: 0.1.0.1.abcdef123
+                    created_at: '2026-12-10T00:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -63,8 +87,15 @@
     tags:
     - devices
     summary: Start device link
+    description: |
+      Initiates a 10-minute device-link flow by storing the device's 32-byte
+      Ed25519 public key and returning a high-entropy `device_code`, a human
+      `user_code` (`XXXX-XXXX`), and a `verification_url` (`<HUGO_BASE_URL>/link?code=<user_code>`).
+
+      - Public endpoint (`security: []`) rate-limited per client IP because the
+        device holds no credential yet.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: AUTH-DEVICE-CRED
     security: []
     x-public-reason: device has no credential yet; rate limited per IP
@@ -72,25 +103,50 @@
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: JSON object conforming to `DeviceLinkStartRequest` (`public_key`, optional `name`, `kind`, `version`).
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          examples:
+            desktopStart:
+              summary: Desktop host starting a device link with an Ed25519 public key
+              value:
+                public_key: 11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=
+                name: Acme Mac Studio
+                kind: desktop
+                version: 0.1.0.1.abcdef123
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` so intermediaries never cache device codes.
+            schema:
+              type: string
         content:
           application/json:
             schema:
-              $ref: '../hugo.v1.yaml#/components/schemas/Device'
-            example: {}
+              $ref: '../hugo.v1.yaml#/components/schemas/DeviceLinkStartResponse'
+            examples:
+              started:
+                summary: Pending device link handle
+                value:
+                  device_code: dlink_0123456789abcdef0123456789abcdef
+                  user_code: ABCD-EFGH
+                  verification_url: https://hugo.localtest.me/link?code=ABCD-EFGH
+                  expires_at: '2026-12-10T00:10:00Z'
+                  expires_in: 600
+                  interval_seconds: 5
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -113,8 +169,20 @@
     tags:
     - devices
     summary: Poll device link
+    description: |
+      Polls an in-flight device link using the secret `device_code` and an
+      Ed25519 signature over `hugo-device-link-v1:<device_code>`.
+
+      - Every link refusal (unknown/consumed `device_code`, missing/malformed
+        signature, or signature from a different key) returns the single
+        canonical `401 invalid_credentials` problem+json body (`AUTH-TENANCY.md §4`)
+        and leaves any pending link untouched.
+      - Once a signed-in user approves the link and the Ed25519 proof verifies,
+        the link is consumed atomically, the `devices` record is created bound
+        to the approving account, and the signed EdDSA device credential is
+        returned once.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: AUTH-DEVICE-CRED
     security: []
     x-public-reason: authenticated by the device code and Ed25519 proof in the body
@@ -122,25 +190,64 @@
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: JSON object conforming to `DeviceLinkPollRequest` (`device_code`, `signature` or `proof`, optional `name`, `kind`, `version`).
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          examples:
+            pollWithProof:
+              summary: Device polling with an Ed25519 signature proof
+              value:
+                device_code: dlink_0123456789abcdef0123456789abcdef
+                signature: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==
+                name: Acme Mac Studio
+                kind: desktop
+                version: 0.1.0.1.abcdef123
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` so intermediaries never cache device credentials.
+            schema:
+              type: string
         content:
           application/json:
             schema:
-              $ref: '../hugo.v1.yaml#/components/schemas/Device'
-            example: {}
+              $ref: '../hugo.v1.yaml#/components/schemas/DeviceLinkPollResponse'
+            examples:
+              pending:
+                summary: Awaiting user approval
+                value:
+                  status: pending
+                  interval_seconds: 5
+                  expires_at: '2026-12-10T00:10:00Z'
+              linked:
+                summary: Approved link completed with signed device credential
+                value:
+                  status: linked
+                  device_id: 01J00000000000000000000101
+                  account_id: 01J00000000000000000000010
+                  account_slug: acme
+                  credential: eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJkZXZpY2U6MDFKMDAwMDAwMDAwMDAwMDAwMDAwMDAxMDEifQ.sig
+                  token_type: Bearer
+                  expires_at: '2027-12-10T00:00:00Z'
+                  device:
+                    id: 01J00000000000000000000101
+                    name: Acme Mac Studio
+                    kind: desktop
+                    version: 0.1.0.1.abcdef123
+                    created_at: '2026-12-10T00:01:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -149,6 +256,8 @@
         $ref: '../hugo.v1.yaml#/components/responses/NotFound'
       '409':
         $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '410':
+        $ref: '../hugo.v1.yaml#/components/responses/Gone'
       '422':
         $ref: '../hugo.v1.yaml#/components/responses/Validation'
       '429':
@@ -163,8 +272,15 @@
     tags:
     - devices
     summary: Approve device link
+    description: |
+      Approves a pending device link identified by `user_code` and binds it to
+      the authenticated caller's active tenant account.
+
+      - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: write}`).
+      - Returns `410 link_expired` if the user code is older than 10 minutes.
+      - Returns `409 conflict` if the link has already been approved.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: AUTH-DEVICE-CRED
     security:
     - session: []
@@ -179,22 +295,42 @@
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
-          example: {}
+            $ref: '../hugo.v1.yaml#/components/schemas/DeviceLinkApproveRequest'
+          examples:
+            approveCode:
+              summary: Approving a pending device link code
+              value:
+                user_code: ABCD-EFGH
+                name: Acme Mac Studio
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
-              $ref: '../hugo.v1.yaml#/components/schemas/Device'
-            example: {}
+              $ref: '../hugo.v1.yaml#/components/schemas/DeviceLinkApproveResponse'
+            examples:
+              approved:
+                summary: Pending link bound to Acme Robotics
+                value:
+                  status: approved
+                  user_code: ABCD-EFGH
+                  account_id: 01J00000000000000000000010
+                  approved_by: 01J00000000000000000000001
+                  expires_at: '2026-12-10T00:10:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -205,6 +341,8 @@
         $ref: '../hugo.v1.yaml#/components/responses/NotFound'
       '409':
         $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '410':
+        $ref: '../hugo.v1.yaml#/components/responses/Gone'
       '422':
         $ref: '../hugo.v1.yaml#/components/responses/Validation'
       '429':
@@ -219,8 +357,14 @@
     tags:
     - devices
     summary: Get device
+    description: |
+      Returns one device belonging to the authenticated caller's active tenant
+      account. Addressing a device owned by another tenant always returns `404`
+      (`not_found`) with a cross-tenant refusal audit row omitting target names.
+
+      - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: read}`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: AUTH-DEVICE-CRED
     security:
     - session: []
@@ -240,13 +384,29 @@
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Device'
-            example: {}
+            examples:
+              activeDevice:
+                summary: Linked desktop host
+                value:
+                  id: 01J00000000000000000000101
+                  name: Acme Mac Studio
+                  kind: desktop
+                  version: 0.1.0.1.abcdef123
+                  created_at: '2026-12-10T00:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -271,8 +431,19 @@
     tags:
     - devices
     summary: Revoke device
+    description: |
+      Idempotently revokes a linked device owned by the caller's active tenant
+      account, stamps `revoked_at`, and publishes a `device.revoked` event on
+      the cloud event bus so active tunnel sessions disconnect and future
+      tunnel handshakes are rejected with `device_revoked`.
+
+      - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: admin}`).
+      - Addressing another tenant's device returns `404 not_found` with a
+        cross-tenant refusal audit row omitting target names.
+      - Optional JSON body field `reason` (string, max 256 chars) is recorded in
+        the emitted `device.revoked` event.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: AUTH-DEVICE-CRED
     security:
     - session: []
@@ -294,20 +465,41 @@
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          examples:
+            revokeWithReason:
+              summary: Revoke a lost laptop with reason
+              value:
+                reason: lost_laptop
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Device'
-            example: {}
+            examples:
+              revokedDevice:
+                summary: Revoked desktop host
+                value:
+                  id: 01J00000000000000000000101
+                  name: Acme Mac Studio
+                  kind: desktop
+                  version: 0.1.0.1.abcdef123
+                  revoked_at: '2026-12-10T01:00:00Z'
+                  created_at: '2026-12-10T00:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':

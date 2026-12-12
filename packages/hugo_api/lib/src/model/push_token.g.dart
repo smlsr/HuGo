@@ -7,13 +7,13 @@ part of 'push_token.dart';
 // **************************************************************************
 
 abstract class _$PushTokenCWProxy {
-  PushToken id(String? id);
+  PushToken id(String id);
 
-  PushToken userId(String? userId);
+  PushToken userId(String userId);
 
-  PushToken platform(String? platform);
+  PushToken platform(PushTokenPlatformEnum platform);
 
-  PushToken createdAt(DateTime? createdAt);
+  PushToken createdAt(DateTime createdAt);
 
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `PushToken(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
   ///
@@ -22,10 +22,10 @@ abstract class _$PushTokenCWProxy {
   /// PushToken(...).copyWith(id: 12, name: "My name")
   /// ````
   PushToken call({
-    String? id,
-    String? userId,
-    String? platform,
-    DateTime? createdAt,
+    String id,
+    String userId,
+    PushTokenPlatformEnum platform,
+    DateTime createdAt,
   });
 }
 
@@ -36,16 +36,17 @@ class _$PushTokenCWProxyImpl implements _$PushTokenCWProxy {
   final PushToken _value;
 
   @override
-  PushToken id(String? id) => this(id: id);
+  PushToken id(String id) => this(id: id);
 
   @override
-  PushToken userId(String? userId) => this(userId: userId);
+  PushToken userId(String userId) => this(userId: userId);
 
   @override
-  PushToken platform(String? platform) => this(platform: platform);
+  PushToken platform(PushTokenPlatformEnum platform) =>
+      this(platform: platform);
 
   @override
-  PushToken createdAt(DateTime? createdAt) => this(createdAt: createdAt);
+  PushToken createdAt(DateTime createdAt) => this(createdAt: createdAt);
 
   @override
   /// This function **does support** nullification of nullable fields. All `null` values passed to `non-nullable` fields will be ignored. You can also use `PushToken(...).copyWith.fieldName(...)` to override fields one at a time with nullification support.
@@ -64,19 +65,19 @@ class _$PushTokenCWProxyImpl implements _$PushTokenCWProxy {
       id: id == const $CopyWithPlaceholder()
           ? _value.id
           // ignore: cast_nullable_to_non_nullable
-          : id as String?,
+          : id as String,
       userId: userId == const $CopyWithPlaceholder()
           ? _value.userId
           // ignore: cast_nullable_to_non_nullable
-          : userId as String?,
+          : userId as String,
       platform: platform == const $CopyWithPlaceholder()
           ? _value.platform
           // ignore: cast_nullable_to_non_nullable
-          : platform as String?,
+          : platform as PushTokenPlatformEnum,
       createdAt: createdAt == const $CopyWithPlaceholder()
           ? _value.createdAt
           // ignore: cast_nullable_to_non_nullable
-          : createdAt as DateTime?,
+          : createdAt as DateTime,
     );
   }
 }
@@ -93,21 +94,34 @@ extension $PushTokenCopyWith on PushToken {
 
 PushToken _$PushTokenFromJson(Map<String, dynamic> json) =>
     $checkedCreate('PushToken', json, ($checkedConvert) {
+      $checkKeys(
+        json,
+        requiredKeys: const ['id', 'user_id', 'platform', 'created_at'],
+      );
       final val = PushToken(
-        id: $checkedConvert('id', (v) => v as String?),
-        userId: $checkedConvert('user_id', (v) => v as String?),
-        platform: $checkedConvert('platform', (v) => v as String?),
+        id: $checkedConvert('id', (v) => v as String),
+        userId: $checkedConvert('user_id', (v) => v as String),
+        platform: $checkedConvert(
+          'platform',
+          (v) => $enumDecode(_$PushTokenPlatformEnumEnumMap, v),
+        ),
         createdAt: $checkedConvert(
           'created_at',
-          (v) => v == null ? null : DateTime.parse(v as String),
+          (v) => DateTime.parse(v as String),
         ),
       );
       return val;
     }, fieldKeyMap: const {'userId': 'user_id', 'createdAt': 'created_at'});
 
 Map<String, dynamic> _$PushTokenToJson(PushToken instance) => <String, dynamic>{
-  'id': ?instance.id,
-  'user_id': ?instance.userId,
-  'platform': ?instance.platform,
-  'created_at': ?instance.createdAt?.toIso8601String(),
+  'id': instance.id,
+  'user_id': instance.userId,
+  'platform': _$PushTokenPlatformEnumEnumMap[instance.platform]!,
+  'created_at': instance.createdAt.toIso8601String(),
+};
+
+const _$PushTokenPlatformEnumEnumMap = {
+  PushTokenPlatformEnum.apns: 'apns',
+  PushTokenPlatformEnum.fcm: 'fcm',
+  PushTokenPlatformEnum.web: 'web',
 };

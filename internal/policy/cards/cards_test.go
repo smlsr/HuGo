@@ -842,7 +842,7 @@ func TestPOL_CARDS_AC4_LifecycleGrantsSafetyExpiryAndLocalAPI(t *testing.T) {
 	})
 
 	t.Run("await_parks_emits_event_and_resumes_on_answer", func(t *testing.T) {
-		var parkedCheckpoint *park.Checkpoint
+		parkedCh := make(chan *park.Checkpoint, 1)
 		env := newSQLiteTestEnv(t,
 			cards.WithCheckpointBuilder(func(_ context.Context, req ports.ApprovalRequest, card cards.Card) (*park.Checkpoint, error) {
 				cp := &park.Checkpoint{
@@ -856,7 +856,7 @@ func TestPOL_CARDS_AC4_LifecycleGrantsSafetyExpiryAndLocalAPI(t *testing.T) {
 					PendingCall:    req.Call,
 					PendingSummary: card.Approval.Summary,
 				}
-				parkedCheckpoint = cp
+				parkedCh <- cp
 				return cp, nil
 			}),
 		)
@@ -896,6 +896,12 @@ func TestPOL_CARDS_AC4_LifecycleGrantsSafetyExpiryAndLocalAPI(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 
+		var parkedCheckpoint *park.Checkpoint
+		select {
+		case parkedCheckpoint = <-parkedCh:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for park checkpoint to be created")
+		}
 		if parkedCheckpoint == nil || parkedCheckpoint.WaitID != "01J00000000000000000AWAIT1" {
 			t.Fatalf("expected park checkpoint to be created, got %+v", parkedCheckpoint)
 		}

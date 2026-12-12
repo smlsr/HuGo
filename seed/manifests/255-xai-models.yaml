@@ -1,0 +1,43 @@
+# Curated xAI Grok model pricing catalog seeded into price_list (CAP-ENG-GROK / D-050).
+# Natural key: [model]. Micro-dollars per 1M tokens ($1.00 = 1_000_000 micros).
+version: 1
+name: xai-models
+entity: price_list
+natural_key:
+  - model
+records:
+  - model: xai/grok-4
+    input_per_mtok_micros: 3000000
+    output_per_mtok_micros: 15000000
+    upstream_model: xai/grok-4
+    enabled: true
+  - model: xai/grok-4-fast-reasoning
+    input_per_mtok_micros: 200000
+    output_per_mtok_micros: 500000
+    upstream_model: xai/grok-4-fast-reasoning
+    enabled: true
+  - model: xai/grok-4-fast-non-reasoning
+    input_per_mtok_micros: 200000
+    output_per_mtok_micros: 500000
+    upstream_model: xai/grok-4-fast-non-reasoning
+    enabled: true
+  - model: xai/grok-code-fast-1
+    input_per_mtok_micros: 200000
+    output_per_mtok_micros: 1500000
+    upstream_model: xai/grok-code-fast-1
+    enabled: true
+  - model: xai/grok-3
+    input_per_mtok_micros: 3000000
+    output_per_mtok_micros: 15000000
+    upstream_model: xai/grok-3
+    enabled: true
+  - model: xai/grok-3-mini
+    input_per_mtok_micros: 300000
+    output_per_mtok_micros: 500000
+    upstream_model: xai/grok-3-mini
+    enabled: true
+  - model: xai/grok-2-vision-1212
+    input_per_mtok_micros: 2000000
+    output_per_mtok_micros: 10000000
+    upstream_model: xai/grok-2-vision-1212
+    enabled: true

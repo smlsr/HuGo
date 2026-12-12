@@ -1,0 +1,87 @@
+schema_version: 1
+rank: 2
+id: web
+slug: web
+vendor_name: HuGo Web
+display_name: Web Search & Multi-Backend Browser
+category: research
+description: Structured web search, read-only page fetching, and seamless handoff to HuGo's CR-007 multi-backend browser stack.
+providers:
+  - HuGo Web Search
+  - Playwright MCP
+  - Browserbase MCP
+  - Kernel MCP
+domain_patterns:
+  - search.hugo.internal
+  - search.brave.com
+  - api.tavily.com
+connector_kind: top20
+endpoint_url: https://mcp.hugo.internal/connectors/web
+fake_endpoint_path: /fake/integrations/web
+transport: streamable_http
+default_runs_on: gateway
+auth_method: api_key
+trust_tier: verified_first_party
+official_docs_url: https://docs.hugo.ai/integrations/web
+default_scopes:
+  - web.search
+  - web.fetch
+capabilities:
+  - web_search
+  - fetch_page
+  - browser_snapshot
+required_secrets:
+  - name: WEB_SEARCH_API_KEY
+    label: Web Search API Key
+    help: Optional search provider API key reference (built-in search and CR-007 browser work without an external key).
+    recommended_scheme: keychain
+    required: false
+    header: X-Api-Key
+    header_prefix: ""
+tools:
+  - name: web_search
+    title: Web Search
+    description: Run structured read-only web search queries and return ranked citations.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: fetch_page
+    title: Fetch Web Page
+    description: Retrieve clean text and metadata from a public HTTPS URL (tainted untrusted content).
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: browser_snapshot
+    title: Capture Accessibility Snapshot
+    description: Capture a read-only accessibility tree snapshot via HuGo's multi-backend browser router.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+policy_defaults:
+  web_search: allow
+  fetch_page: allow
+  browser_snapshot: allow
+setup_card:
+  cta_label: Enable Web & Browser
+  test_id: integration-top20-connect-web
+  hint: Ready out of the box with HuGo's CR-007 browser stack. Optionally attach a search provider API key reference for high-volume search.
+  auth_flow: api_key
+  fields:
+    - key: WEB_SEARCH_API_KEY
+      label: Search Provider API Key Reference (Optional)
+      input_kind: secret_ref
+      placeholder: keychain:web/search_api_key
+      required: false
+      help: Optional secret reference for an external web search engine.

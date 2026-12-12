@@ -9,7 +9,7 @@ import 'dart:convert';
 import 'package:hugo_api/src/deserialize.dart';
 import 'package:dio/dio.dart';
 
-import 'package:hugo_api/src/model/audit_event.dart';
+import 'package:hugo_api/src/model/audit_event_export.dart';
 import 'package:hugo_api/src/model/list_audit_events200_response.dart';
 import 'package:hugo_api/src/model/problem.dart';
 
@@ -20,11 +20,22 @@ class AuditApi {
   const AuditApi(this._dio);
 
   /// Export audit events
-  /// 
+  /// Exports tenant-scoped hash-chained audit events for the caller&#39;s active account (&#x60;acct:&lt;account_id&gt;&#x60;) with the same filter set as &#x60;listAuditEvents&#x60;.  - Enforced by the shared Casbin enforcer (&#x60;x-authz: {obj: audit, act: read}&#x60;). - Supports RFC 4180 CSV (&#x60;format&#x3D;csv&#x60; or default / &#x60;Accept: text/csv&#x60;),   newline-delimited JSON (&#x60;format&#x3D;ndjson&#x60; or &#x60;Accept: application/x-ndjson&#x60;),   and structured JSON (&#x60;format&#x3D;json&#x60; or &#x60;Accept: application/json&#x60;). - Unsupported &#x60;format&#x60; or invalid filter values return &#x60;422 validation_failed&#x60;   with an RFC 9457 &#x60;pointer&#x60;. 
   ///
   /// Parameters:
   /// * [cursor] 
   /// * [limit] 
+  /// * [format] - Export serialization format (`csv`, `json`, or `ndjson`). Defaults to `csv` unless `Accept: application/json` or `Accept: application/x-ndjson` is requested.
+  /// * [actor] - Filter events by exact actor identifier.
+  /// * [botId] - Filter events by 26-character Crockford ULID of the acting bot.
+  /// * [runId] - Filter events by 26-character Crockford ULID of the agent run.
+  /// * [action] - Filter events by exact action verb or tool name.
+  /// * [kind] - Filter events by capability or event kind.
+  /// * [target] - Filter events by target resource or path.
+  /// * [ruleId] - Filter events by policy rule identifier.
+  /// * [outcome] - Filter events by decision outcome.
+  /// * [since] - Inclusive RFC 3339 lower bound on event timestamp (`at >= since`).
+  /// * [until] - Inclusive RFC 3339 upper bound on event timestamp (`at <= until`).
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -32,11 +43,22 @@ class AuditApi {
   /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
   /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
   ///
-  /// Returns a [Future] containing a [Response] with a [AuditEvent] as data
+  /// Returns a [Future] containing a [Response] with a [String] as data
   /// Throws [DioException] if API call or serialization fails
-  Future<Response<AuditEvent>> exportAuditEvents({ 
+  Future<Response<String>> exportAuditEvents({ 
     String? cursor,
     int? limit = 50,
+    String? format,
+    String? actor,
+    String? botId,
+    String? runId,
+    String? action,
+    String? kind,
+    String? target,
+    String? ruleId,
+    String? outcome,
+    String? since,
+    String? until,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -70,6 +92,17 @@ class AuditApi {
     final _queryParameters = <String, dynamic>{
       if (cursor != null) r'cursor': cursor,
       if (limit != null) r'limit': limit,
+      if (format != null) r'format': format,
+      if (actor != null) r'actor': actor,
+      if (botId != null) r'bot_id': botId,
+      if (runId != null) r'run_id': runId,
+      if (action != null) r'action': action,
+      if (kind != null) r'kind': kind,
+      if (target != null) r'target': target,
+      if (ruleId != null) r'rule_id': ruleId,
+      if (outcome != null) r'outcome': outcome,
+      if (since != null) r'since': since,
+      if (until != null) r'until': until,
     };
 
     final _response = await _dio.request<Object>(
@@ -81,11 +114,11 @@ class AuditApi {
       onReceiveProgress: onReceiveProgress,
     );
 
-    AuditEvent? _responseData;
+    String? _responseData;
 
     try {
 final rawData = _response.data;
-_responseData = rawData == null ? null : deserialize<AuditEvent, AuditEvent>(rawData, 'AuditEvent', growable: true);
+_responseData = rawData == null ? null : deserialize<String, String>(rawData, 'String', growable: true);
 
     } catch (error, stackTrace) {
       throw DioException(
@@ -97,7 +130,7 @@ _responseData = rawData == null ? null : deserialize<AuditEvent, AuditEvent>(raw
       );
     }
 
-    return Response<AuditEvent>(
+    return Response<String>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -110,11 +143,21 @@ _responseData = rawData == null ? null : deserialize<AuditEvent, AuditEvent>(raw
   }
 
   /// List audit events
-  /// 
+  /// Returns a tenant-scoped, cursor-paginated list of hash-chained audit events from &#x60;audit_events&#x60; for the caller&#39;s active account (&#x60;acct:&lt;account_id&gt;&#x60;).  - Enforced by the shared Casbin enforcer (&#x60;x-authz: {obj: audit, act: read}&#x60;). - Only &#x60;owner&#x60; and &#x60;admin&#x60; roles are permitted; &#x60;member&#x60;, &#x60;viewer&#x60;, and   &#x60;approver&#x60; receive &#x60;403 forbidden&#x60;. - Addressing another tenant&#39;s account returns &#x60;404 not_found&#x60; with a   refusal audit row omitting the target name. - Supports optional filtering by &#x60;actor&#x60;, &#x60;bot_id&#x60;, &#x60;run_id&#x60;, &#x60;action&#x60;,   &#x60;kind&#x60;, &#x60;target&#x60;, &#x60;rule_id&#x60;, &#x60;outcome&#x60;, &#x60;since&#x60;, and &#x60;until&#x60;. - Secret and internal tenant columns are never returned in &#x60;AuditEvent&#x60;. 
   ///
   /// Parameters:
   /// * [cursor] 
   /// * [limit] 
+  /// * [actor] - Filter events by exact actor identifier (e.g. `user:<ulid>`, `bot:<ulid>`, `system`).
+  /// * [botId] - Filter events by 26-character Crockford ULID of the acting bot.
+  /// * [runId] - Filter events by 26-character Crockford ULID of the agent run.
+  /// * [action] - Filter events by exact action verb or tool name.
+  /// * [kind] - Filter events by capability or event kind.
+  /// * [target] - Filter events by target resource or path.
+  /// * [ruleId] - Filter events by policy rule identifier.
+  /// * [outcome] - Filter events by decision outcome (e.g. `allow`, `deny`, `ask`, `ok`, `error`).
+  /// * [since] - Inclusive RFC 3339 lower bound on event timestamp (`at >= since`).
+  /// * [until] - Inclusive RFC 3339 upper bound on event timestamp (`at <= until`).
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -127,6 +170,16 @@ _responseData = rawData == null ? null : deserialize<AuditEvent, AuditEvent>(raw
   Future<Response<ListAuditEvents200Response>> listAuditEvents({ 
     String? cursor,
     int? limit = 50,
+    String? actor,
+    String? botId,
+    String? runId,
+    String? action,
+    String? kind,
+    String? target,
+    String? ruleId,
+    String? outcome,
+    String? since,
+    String? until,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -160,6 +213,16 @@ _responseData = rawData == null ? null : deserialize<AuditEvent, AuditEvent>(raw
     final _queryParameters = <String, dynamic>{
       if (cursor != null) r'cursor': cursor,
       if (limit != null) r'limit': limit,
+      if (actor != null) r'actor': actor,
+      if (botId != null) r'bot_id': botId,
+      if (runId != null) r'run_id': runId,
+      if (action != null) r'action': action,
+      if (kind != null) r'kind': kind,
+      if (target != null) r'target': target,
+      if (ruleId != null) r'rule_id': ruleId,
+      if (outcome != null) r'outcome': outcome,
+      if (since != null) r'since': since,
+      if (until != null) r'until': until,
     };
 
     final _response = await _dio.request<Object>(

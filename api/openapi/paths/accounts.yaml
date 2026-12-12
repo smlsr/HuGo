@@ -4,8 +4,9 @@
     tags:
     - accounts
     summary: Get account
+    description: Returns the caller's tenant account metadata from the cloud store (works while bot devices are offline).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-ACCOUNTS
     security:
     - session: []
@@ -17,8 +18,10 @@
     - name: accountId
       in: path
       required: true
+      description: Target tenant account ULID (or slug resolved to the caller's account).
       schema:
         type: string
+      example: 01J00000000000000000000001
     responses:
       '200':
         description: OK
@@ -31,7 +34,12 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Account'
-            example: {}
+            example:
+              id: 01J00000000000000000000001
+              name: Acme Robotics
+              slug: acme
+              plan_id: pro
+              created_at: '2026-01-01T00:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -55,8 +63,9 @@
     tags:
     - accounts
     summary: Update account
+    description: Updates mutable account metadata (`name`, `slug`) in the cloud store and enqueues `account.updated` commands to paired devices.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-ACCOUNTS
     security:
     - session: []
@@ -68,17 +77,22 @@
     - name: accountId
       in: path
       required: true
+      description: Target tenant account ULID.
       schema:
         type: string
+      example: 01J00000000000000000000001
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: Partial account update payload supporting `name` (1-128 chars) and `slug` (lowercase DNS slug, 2-64 chars).
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            name: Acme Robotics Inc.
+            slug: acme
     responses:
       '200':
         description: OK
@@ -91,7 +105,12 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Account'
-            example: {}
+            example:
+              id: 01J00000000000000000000001
+              name: Acme Robotics Inc.
+              slug: acme
+              plan_id: pro
+              created_at: '2026-01-01T00:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -116,8 +135,9 @@
     tags:
     - accounts
     summary: List members
+    description: Lists members of the caller's tenant account with opaque cursor pagination and RFC 8288 Link headers.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-ACCOUNTS
     security:
     - session: []
@@ -129,8 +149,10 @@
     - name: accountId
       in: path
       required: true
+      description: Target tenant account ULID.
       schema:
         type: string
+      example: 01J00000000000000000000001
     - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
     - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
     responses:
@@ -155,7 +177,19 @@
                 next_cursor:
                   type: string
             example:
-              items: []
+              items:
+              - id: 01J00000000000000000000010
+                user_id: 01J00000000000000000000010
+                membership_id: 01J00000000000000000000100
+                name: Owner Acme
+                display_name: Owner Acme
+                email: owner@acme.test
+                role: owner
+                roles:
+                - owner
+                status: active
+                auth_type: oidc
+                created_at: '2026-01-01T00:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -179,8 +213,9 @@
     tags:
     - accounts
     summary: Invite member
+    description: Invites an existing or new user by email into the caller's tenant account with a canonical role (`owner`, `admin`, `member`, `viewer`, `approver`), creates the membership and grant, syncs Casbin `g` policy, and enqueues a `member.invited` command.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-ACCOUNTS
     security:
     - session: []
@@ -192,17 +227,23 @@
     - name: accountId
       in: path
       required: true
+      description: Target tenant account ULID.
       schema:
         type: string
+      example: 01J00000000000000000000001
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: Member invitation payload (`email` required, `role` required from `owner|admin|member|viewer|approver`, optional `display_name` and `auth_type`).
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            email: new.member@acme.test
+            display_name: New Member
+            role: member
     responses:
       '200':
         description: OK
@@ -215,7 +256,19 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Account'
-            example: {}
+            example:
+              id: 01J00000000000000000000020
+              user_id: 01J00000000000000000000020
+              membership_id: 01J00000000000000000000200
+              name: New Member
+              display_name: New Member
+              email: new.member@acme.test
+              role: member
+              roles:
+              - member
+              status: invited
+              auth_type: oidc
+              created_at: '2026-01-01T00:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -240,8 +293,9 @@
     tags:
     - accounts
     summary: Update member role
+    description: Updates an existing tenant member's account-scoped role grant, atomically syncs Casbin `g` policy, and enqueues a `member.role_updated` command.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-ACCOUNTS
     security:
     - session: []
@@ -253,22 +307,28 @@
     - name: accountId
       in: path
       required: true
+      description: Target tenant account ULID.
       schema:
         type: string
+      example: 01J00000000000000000000001
     - name: userId
       in: path
       required: true
+      description: Target member user ULID.
       schema:
         type: string
+      example: 01J00000000000000000000020
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
+      description: Member role update payload (`role` required from `owner|admin|member|viewer|approver`).
       content:
         application/json:
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            role: admin
     responses:
       '200':
         description: OK
@@ -281,7 +341,19 @@
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Account'
-            example: {}
+            example:
+              id: 01J00000000000000000000020
+              user_id: 01J00000000000000000000020
+              membership_id: 01J00000000000000000000200
+              name: New Member
+              display_name: New Member
+              email: new.member@acme.test
+              role: admin
+              roles:
+              - admin
+              status: active
+              auth_type: oidc
+              created_at: '2026-01-01T00:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -305,8 +377,9 @@
     tags:
     - accounts
     summary: Remove member
+    description: Removes a member and their account-scoped grants from the caller's tenant account, removes Casbin `g` assignments, and enqueues a `member.removed` command. Refuses removing the last owner with 409 conflict.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-ACCOUNTS
     security:
     - session: []
@@ -318,17 +391,26 @@
     - name: accountId
       in: path
       required: true
+      description: Target tenant account ULID.
       schema:
         type: string
+      example: 01J00000000000000000000001
     - name: userId
       in: path
       required: true
+      description: Target member user ULID.
       schema:
         type: string
+      example: 01J00000000000000000000020
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     responses:
       '204':
         description: Deleted
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':

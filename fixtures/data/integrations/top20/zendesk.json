@@ -1,0 +1,67 @@
+{
+  "id": "zendesk",
+  "rank": 14,
+  "display_name": "Support & Helpdesk (Zendesk / Intercom)",
+  "vendor_name": "Zendesk",
+  "category": "support",
+  "auth_method": "oauth21",
+  "protocol_version": "2025-03-26",
+  "status": "ok",
+  "sample_data": {
+    "subdomain": "acme.zendesk.test",
+    "tickets": [
+      { "id": 5001, "subject": "SSO callback redirect question", "status": "open", "priority": "normal" },
+      { "id": 5002, "subject": "Webhook retry schedule clarification", "status": "pending", "priority": "low" }
+    ]
+  },
+  "tools": [
+    {
+      "name": "list_tickets",
+      "title": "List Support Tickets",
+      "description": "Filter open, pending, and escalated customer support tickets.",
+      "inputSchema": { "type": "object", "properties": { "status": { "type": "string" } } },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "ticket_ids": [5001, 5002] }
+    },
+    {
+      "name": "get_ticket",
+      "title": "Get Support Ticket",
+      "description": "Retrieve full conversation history, tags, and requester metadata for a ticket.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["ticket_id"],
+        "properties": { "ticket_id": { "type": "integer" } }
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "id": 5001, "subject": "SSO callback redirect question", "status": "open" }
+    },
+    {
+      "name": "reply_ticket",
+      "title": "Reply to Support Ticket",
+      "description": "Send a public customer reply or internal note on a support ticket (always asks).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["ticket_id", "body"],
+        "properties": { "ticket_id": { "type": "integer" }, "body": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "ticket_id": 5001, "reply_id": "zd-rep-001", "status": "sent_offline" }
+    },
+    {
+      "name": "close_ticket",
+      "title": "Close Support Ticket",
+      "description": "Mark a customer ticket solved or closed (always asks).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["ticket_id"],
+        "properties": { "ticket_id": { "type": "integer" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "ticket_id": 5002, "status": "closed_offline" }
+    }
+  ]
+}

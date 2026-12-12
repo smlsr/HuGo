@@ -35,6 +35,7 @@ class PluginInstall {
      this.installedAt,
   });
 
+      /// Canonical plugin package name (1-64 lowercase letters, digits, dots, or hyphens).
   @JsonKey(
     
     name: r'name',
@@ -47,6 +48,7 @@ class PluginInstall {
 
 
 
+      /// Installed SemVer 2.0.0 version string.
   @JsonKey(
     
     name: r'version',
@@ -59,6 +61,7 @@ class PluginInstall {
 
 
 
+      /// Canonical SHA-256 bundle digest (`sha256:<64-hex>`).
   @JsonKey(
     
     name: r'digest',
@@ -71,6 +74,7 @@ class PluginInstall {
 
 
 
+      /// Verified publisher handle or identifier when known.
   @JsonKey(
     
     name: r'publisher',
@@ -83,6 +87,7 @@ class PluginInstall {
 
 
 
+      /// True when the bundle's Ed25519 signature verified against a trusted publisher key.
   @JsonKey(
     
     name: r'signature_ok',
@@ -95,6 +100,7 @@ class PluginInstall {
 
 
 
+      /// Human consent record captured at install or update time (bound to `digest` and approved permissions/scripts).
   @JsonKey(
     
     name: r'consent',
@@ -107,6 +113,7 @@ class PluginInstall {
 
 
 
+      /// UTC timestamp when this plugin version was installed or updated.
   @JsonKey(
     
     name: r'installed_at',

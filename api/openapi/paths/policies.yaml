@@ -4,8 +4,16 @@
     tags:
     - policies
     summary: List policy rules
+    description: |
+      Returns cursor-paginated policy rules scoped to the authenticated caller's
+      active tenant account from the cloud database copy (works offline while
+      paired bots are disconnected).
+
+      - Enforced by the shared Casbin enforcer (`x-authz: {obj: policy, act: read}`).
+      - Supports optional filtering by `scope`, `rule_id`, `then`, and
+        `granted_on_kind_card`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-POLICIES
     security:
     - session: []
@@ -16,12 +24,40 @@
     parameters:
     - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
     - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    - name: scope
+      in: query
+      required: false
+      description: Filter policy rules by canonical scope (`org`, `user`, `conversation`, `plugin`, or `default`).
+      schema:
+        type: string
+    - name: rule_id
+      in: query
+      required: false
+      description: Filter policy rules by exact `rule_id`.
+      schema:
+        type: string
+    - name: then
+      in: query
+      required: false
+      description: Filter policy rules by decision outcome (`allow`, `ask`, `block`, or `deny`).
+      schema:
+        type: string
+    - name: granted_on_kind_card
+      in: query
+      required: false
+      description: Filter policy rules by whether they were granted on an always-ask action-kind card.
+      schema:
+        type: boolean
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
         content:
@@ -37,8 +73,19 @@
                     $ref: '../hugo.v1.yaml#/components/schemas/PolicyRule'
                 next_cursor:
                   type: string
-            example:
-              items: []
+            examples:
+              acmeRules:
+                summary: Policy rules for Acme Robotics
+                value:
+                  items:
+                  - id: 01J00000000000000000001001
+                    scope: org
+                    rule_id: allow-internal-docs-read
+                    when_cel: action.kind == "read" && action.site == "docs.acme.test"
+                    then: allow
+                    reason: Allow read-only access to internal Acme docs
+                    granted_on_kind_card: false
+                    version: 1
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -62,8 +109,18 @@
     tags:
     - policies
     summary: Put policy rules
+    description: |
+      Validates CEL expressions, persists one or more policy rules in the cloud
+      database copy with optimistic version checks, records a hash-chained
+      audit entry, and enqueues ordered `policy.put` commands to paired bot
+      devices (queued when devices are offline, per `DOMAIN-FLOWS.md` F4).
+
+      - Enforced by the shared Casbin enforcer (`x-authz: {obj: policy, act: admin}`).
+      - Supports `Idempotency-Key` for safe retries.
+      - Invalid scopes, outcomes, ULIDs, or CEL syntax return `422 application/problem+json`
+        with an RFC 6901 JSON `pointer` to the offending field.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-POLICIES
     security:
     - session: []
@@ -78,22 +135,68 @@
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
-          example: {}
+            $ref: '../hugo.v1.yaml#/components/schemas/PolicyRulesPutInput'
+          examples:
+            singleRule:
+              summary: Upsert one organization policy rule
+              value:
+                scope: org
+                rule_id: allow-internal-docs-read
+                when_cel: action.kind == "read" && action.site == "docs.acme.test"
+                then: allow
+                reason: Allow read-only access to internal Acme docs
+                granted_on_kind_card: false
+                base_version: 0
+            batchRules:
+              summary: Upsert multiple policy rules atomically
+              value:
+                rules:
+                - scope: org
+                  rule_id: block-external-pay
+                  when_cel: action.kind == "pay" && action.amount_usd > 500.0
+                  then: block
+                  reason: Block payments over 500 USD
+                  base_version: 0
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
         content:
           application/json:
             schema:
-              $ref: '../hugo.v1.yaml#/components/schemas/PolicyRule'
-            example: {}
+              $ref: '../hugo.v1.yaml#/components/schemas/PolicyRulesPutResult'
+            examples:
+              savedRule:
+                summary: Saved organization policy rule
+                value:
+                  id: 01J00000000000000000001001
+                  scope: org
+                  rule_id: allow-internal-docs-read
+                  when_cel: action.kind == "read" && action.site == "docs.acme.test"
+                  then: allow
+                  reason: Allow read-only access to internal Acme docs
+                  granted_on_kind_card: false
+                  version: 1
+                  items:
+                  - id: 01J00000000000000000001001
+                    scope: org
+                    rule_id: allow-internal-docs-read
+                    when_cel: action.kind == "read" && action.site == "docs.acme.test"
+                    then: allow
+                    reason: Allow read-only access to internal Acme docs
+                    granted_on_kind_card: false
+                    version: 1
+                  command_ids:
+                  - 01J00000000000000000002001
+                  queued: true
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -118,8 +221,18 @@
     tags:
     - policies
     summary: Test policy rules
+    description: |
+      Evaluates a sample action against the account's persisted policy rules
+      and/or candidate draft rules through the five-step policy engine without
+      mutating persisted rules. Optionally forwards live evaluation through the
+      device tunnel when `forward: true` and `device_id` are supplied (returning
+      `503 bot_offline` if the device is disconnected).
+
+      - Enforced by the shared Casbin enforcer (`x-authz: {obj: policy, act: admin}`).
+      - Invalid CEL expressions, scopes, outcomes, or action fields return
+        `422 application/problem+json` with a JSON `pointer` to the field.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-POLICIES
     security:
     - session: []
@@ -134,22 +247,64 @@
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
-          example: {}
+            $ref: '../hugo.v1.yaml#/components/schemas/PolicyTestInput'
+          examples:
+            dryRunAction:
+              summary: Test a sample payment action against candidate rules
+              value:
+                action:
+                  kind: pay
+                  tool: stripe_charge
+                  site: api.stripe.com
+                  amount_usd: 750.0
+                  bot: atlas
+                  origin: person
+                  tainted: false
+                mode: ask
+                rules:
+                - scope: org
+                  rule_id: block-external-pay
+                  when_cel: action.kind == "pay" && action.amount_usd > 500.0
+                  then: block
+                  reason: Block payments over 500 USD
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
         content:
           application/json:
             schema:
-              $ref: '../hugo.v1.yaml#/components/schemas/PolicyRule'
-            example: {}
+              $ref: '../hugo.v1.yaml#/components/schemas/PolicyTestResult'
+            examples:
+              blockedPayment:
+                summary: Payment blocked by organization rule
+                value:
+                  scope: org
+                  rule_id: block-external-pay
+                  when_cel: action.kind == "pay" && action.amount_usd > 500.0
+                  then: block
+                  reason: Block payments over 500 USD
+                  granted_on_kind_card: false
+                  outcome: deny
+                  step: rule
+                  matched_rule_id: block-external-pay
+                  matched_rule:
+                    scope: org
+                    rule_id: block-external-pay
+                    when_cel: action.kind == "pay" && action.amount_usd > 500.0
+                    then: block
+                    reason: Block payments over 500 USD
+                    granted_on_kind_card: false
+                  evaluated_rules: 1
+                  tainted: false
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':

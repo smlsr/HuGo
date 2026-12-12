@@ -4,8 +4,20 @@
     tags:
     - audit
     summary: List audit events
+    description: |
+      Returns a tenant-scoped, cursor-paginated list of hash-chained audit events
+      from `audit_events` for the caller's active account (`acct:<account_id>`).
+
+      - Enforced by the shared Casbin enforcer (`x-authz: {obj: audit, act: read}`).
+      - Only `owner` and `admin` roles are permitted; `member`, `viewer`, and
+        `approver` receive `403 forbidden`.
+      - Addressing another tenant's account returns `404 not_found` with a
+        refusal audit row omitting the target name.
+      - Supports optional filtering by `actor`, `bot_id`, `run_id`, `action`,
+        `kind`, `target`, `rule_id`, `outcome`, `since`, and `until`.
+      - Secret and internal tenant columns are never returned in `AuditEvent`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-AUDIT
     security:
     - session: []
@@ -16,14 +28,76 @@
     parameters:
     - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
     - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    - name: actor
+      in: query
+      description: Filter events by exact actor identifier (e.g. `user:<ulid>`, `bot:<ulid>`, `system`).
+      schema:
+        type: string
+    - name: bot_id
+      in: query
+      description: Filter events by 26-character Crockford ULID of the acting bot.
+      schema:
+        type: string
+    - name: run_id
+      in: query
+      description: Filter events by 26-character Crockford ULID of the agent run.
+      schema:
+        type: string
+    - name: action
+      in: query
+      description: Filter events by exact action verb or tool name.
+      schema:
+        type: string
+    - name: kind
+      in: query
+      description: Filter events by capability or event kind.
+      schema:
+        type: string
+    - name: target
+      in: query
+      description: Filter events by target resource or path.
+      schema:
+        type: string
+    - name: rule_id
+      in: query
+      description: Filter events by policy rule identifier.
+      schema:
+        type: string
+    - name: outcome
+      in: query
+      description: Filter events by decision outcome (e.g. `allow`, `deny`, `ask`, `ok`, `error`).
+      schema:
+        type: string
+    - name: since
+      in: query
+      description: Inclusive RFC 3339 lower bound on event timestamp (`at >= since`).
+      schema:
+        type: string
+    - name: until
+      in: query
+      description: Inclusive RFC 3339 upper bound on event timestamp (`at <= until`).
+      schema:
+        type: string
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` so intermediaries never cache audit records.
+            schema:
+              type: string
+          Link:
+            description: RFC 8288 pagination link (`<...>; rel="next"`) when more pages exist.
+            schema:
+              type: string
         content:
           application/json:
             schema:
@@ -37,8 +111,23 @@
                     $ref: '../hugo.v1.yaml#/components/schemas/AuditEvent'
                 next_cursor:
                   type: string
-            example:
-              items: []
+            examples:
+              listAcmeAudit:
+                summary: Tenant-scoped audit events page
+                value:
+                  items:
+                  - id: 01J00000000000000000000100
+                    at: '2026-12-12T10:00:00Z'
+                    actor: user:01J00000000000000000000001
+                    bot_id: 01J00000000000000000000020
+                    run_id: 01J00000000000000000000030
+                    action: tool.exec
+                    kind: shell
+                    target: /workspace/report.txt
+                    rule_id: pol-allow-workspace
+                    outcome: allow
+                    hash_prev: '0000000000000000000000000000000000000000000000000000000000000000'
+                    hash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -63,8 +152,18 @@
     tags:
     - audit
     summary: Export audit events
+    description: |
+      Exports tenant-scoped hash-chained audit events for the caller's active
+      account (`acct:<account_id>`) with the same filter set as `listAuditEvents`.
+
+      - Enforced by the shared Casbin enforcer (`x-authz: {obj: audit, act: read}`).
+      - Supports RFC 4180 CSV (`format=csv` or default / `Accept: text/csv`),
+        newline-delimited JSON (`format=ndjson` or `Accept: application/x-ndjson`),
+        and structured JSON (`format=json` or `Accept: application/json`).
+      - Unsupported `format` or invalid filter values return `422 validation_failed`
+        with an RFC 9457 `pointer`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-AUDIT
     security:
     - session: []
@@ -75,19 +174,130 @@
     parameters:
     - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
     - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    - name: format
+      in: query
+      description: 'Export serialization format (`csv`, `json`, or `ndjson`). Defaults to `csv` unless `Accept: application/json` or `Accept: application/x-ndjson` is requested.'
+      schema:
+        type: string
+        enum:
+        - csv
+        - json
+        - ndjson
+    - name: actor
+      in: query
+      description: Filter events by exact actor identifier.
+      schema:
+        type: string
+    - name: bot_id
+      in: query
+      description: Filter events by 26-character Crockford ULID of the acting bot.
+      schema:
+        type: string
+    - name: run_id
+      in: query
+      description: Filter events by 26-character Crockford ULID of the agent run.
+      schema:
+        type: string
+    - name: action
+      in: query
+      description: Filter events by exact action verb or tool name.
+      schema:
+        type: string
+    - name: kind
+      in: query
+      description: Filter events by capability or event kind.
+      schema:
+        type: string
+    - name: target
+      in: query
+      description: Filter events by target resource or path.
+      schema:
+        type: string
+    - name: rule_id
+      in: query
+      description: Filter events by policy rule identifier.
+      schema:
+        type: string
+    - name: outcome
+      in: query
+      description: Filter events by decision outcome.
+      schema:
+        type: string
+    - name: since
+      in: query
+      description: Inclusive RFC 3339 lower bound on event timestamp (`at >= since`).
+      schema:
+        type: string
+    - name: until
+      in: query
+      description: Inclusive RFC 3339 upper bound on event timestamp (`at <= until`).
+      schema:
+        type: string
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` so intermediaries never cache exported audit data.
+            schema:
+              type: string
+          Content-Disposition:
+            description: Attachment filename hint for downloadable CSV/NDJSON/JSON exports.
+            schema:
+              type: string
+          Link:
+            description: RFC 8288 pagination link (`<...>; rel="next"`) when more pages exist.
+            schema:
+              type: string
         content:
+          text/csv:
+            schema:
+              type: string
+            examples:
+              csvExport:
+                summary: RFC 4180 audit CSV export
+                value: |
+                  id,at,actor,bot_id,run_id,action,kind,target,rule_id,outcome,hash_prev,hash
+                  01J00000000000000000000100,2026-12-12T10:00:00Z,user:01J00000000000000000000001,01J00000000000000000000020,01J00000000000000000000030,tool.exec,shell,/workspace/report.txt,pol-allow-workspace,allow,0000000000000000000000000000000000000000000000000000000000000000,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          application/x-ndjson:
+            schema:
+              type: string
+            examples:
+              ndjsonExport:
+                summary: Newline-delimited JSON audit export
+                value: |
+                  {"id":"01J00000000000000000000100","at":"2026-12-12T10:00:00Z","actor":"user:01J00000000000000000000001","action":"tool.exec","outcome":"allow","hash_prev":"0000000000000000000000000000000000000000000000000000000000000000","hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
           application/json:
             schema:
-              $ref: '../hugo.v1.yaml#/components/schemas/AuditEvent'
-            example: {}
+              $ref: '../hugo.v1.yaml#/components/schemas/AuditEventExport'
+            examples:
+              jsonExport:
+                summary: Structured JSON audit export
+                value:
+                  items:
+                  - id: 01J00000000000000000000100
+                    at: '2026-12-12T10:00:00Z'
+                    actor: user:01J00000000000000000000001
+                    bot_id: 01J00000000000000000000020
+                    run_id: 01J00000000000000000000030
+                    action: tool.exec
+                    kind: shell
+                    target: /workspace/report.txt
+                    rule_id: pol-allow-workspace
+                    outcome: allow
+                    hash_prev: '0000000000000000000000000000000000000000000000000000000000000000'
+                    hash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+                  count: 1
+                  exported_at: '2026-12-12T10:05:00Z'
+                  chain_valid: true
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':

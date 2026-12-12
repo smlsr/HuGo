@@ -37,6 +37,7 @@ class PolicyRule {
      this.version,
   });
 
+      /// Canonical 26-character Crockford Base32 ULID for the policy rule row.
   @JsonKey(
     
     name: r'id',
@@ -49,6 +50,7 @@ class PolicyRule {
 
 
 
+      /// Rule precedence scope (`org`, `user`, `conversation`, `plugin`, or `default`).
   @JsonKey(
     
     name: r'scope',
@@ -61,6 +63,7 @@ class PolicyRule {
 
 
 
+      /// Human-readable rule identifier unique within `(account_id, scope)`.
   @JsonKey(
     
     name: r'rule_id',
@@ -73,6 +76,7 @@ class PolicyRule {
 
 
 
+      /// Boolean CEL expression compiled against the typed `action` variable.
   @JsonKey(
     
     name: r'when_cel',
@@ -85,6 +89,7 @@ class PolicyRule {
 
 
 
+      /// Rule decision outcome (`allow`, `ask`, or `block`/`deny`).
   @JsonKey(
     
     name: r'then',
@@ -97,6 +102,7 @@ class PolicyRule {
 
 
 
+      /// Optional human-readable explanation returned when the rule matches.
   @JsonKey(
     
     name: r'reason',
@@ -109,6 +115,7 @@ class PolicyRule {
 
 
 
+      /// True when explicitly granted on an always-ask action-kind approval card.
   @JsonKey(
     
     name: r'granted_on_kind_card',
@@ -121,6 +128,7 @@ class PolicyRule {
 
 
 
+      /// Optimistic concurrency version incremented monotonically on every write.
   @JsonKey(
     
     name: r'version',

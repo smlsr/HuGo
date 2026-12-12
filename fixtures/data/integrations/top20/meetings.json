@@ -1,0 +1,64 @@
+{
+  "id": "meetings",
+  "rank": 16,
+  "display_name": "Meetings & Transcripts (Zoom / Google Meet)",
+  "vendor_name": "HuGo Meetings",
+  "category": "productivity",
+  "auth_method": "oauth21",
+  "protocol_version": "2025-03-26",
+  "status": "ok",
+  "sample_data": {
+    "meetings": [
+      { "id": "mtg-acme-001", "topic": "Atlas Architecture Sync", "provider": "zoom", "duration_minutes": 30 }
+    ],
+    "recordings": [
+      { "id": "rec-acme-001", "meeting_id": "mtg-acme-001", "has_transcript": true }
+    ]
+  },
+  "tools": [
+    {
+      "name": "list_meetings",
+      "title": "List Scheduled Meetings",
+      "description": "List upcoming and recently completed Zoom or Google Meet sessions.",
+      "inputSchema": { "type": "object", "properties": {} },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "meeting_ids": ["mtg-acme-001"] }
+    },
+    {
+      "name": "list_recordings",
+      "title": "List Meeting Recordings",
+      "description": "Enumerate available cloud recording metadata for past meetings.",
+      "inputSchema": { "type": "object", "properties": { "meeting_id": { "type": "string" } } },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "recording_ids": ["rec-acme-001"] }
+    },
+    {
+      "name": "get_transcript",
+      "title": "Get Meeting Transcript",
+      "description": "Retrieve speaker-diarized transcript text for a recorded meeting.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["recording_id"],
+        "properties": { "recording_id": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "recording_id": "rec-acme-001", "speakers": ["owner@acme.test", "ops@acme.test"], "segments": 12 }
+    },
+    {
+      "name": "join_meeting",
+      "title": "Join Live Meeting",
+      "description": "Have the bot join an active Zoom or Google Meet call (always asks).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["meeting_id"],
+        "properties": { "meeting_id": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "meeting_id": "mtg-acme-001", "status": "joined_offline" }
+    }
+  ]
+}

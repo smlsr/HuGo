@@ -15,3 +15,9 @@
 #   210-260  SEED-OPS   (210-devices, 220-computers, 230-approvals, 240-audit, 250-billing, 260-registry)
 version: 1
 manifests:
+  - file: 010-plans.yaml
+    owner: API-ENTITLEMENTS
+    description: Subscription plans (free, pro, team) with canonical entitlement defaults.
+  - file: 255-xai-models.yaml
+    owner: CAP-ENG-GROK
+    description: Curated xAI Grok model pricing catalog in price_list (D-050).

@@ -1,0 +1,67 @@
+{
+  "id": "cloud-storage",
+  "rank": 18,
+  "display_name": "Cloud Storage (S3 / GCS / Dropbox / Box)",
+  "vendor_name": "HuGo Cloud Storage",
+  "category": "storage",
+  "auth_method": "oauth21",
+  "protocol_version": "2025-03-26",
+  "status": "ok",
+  "sample_data": {
+    "bucket": "acme-atlas-artifacts",
+    "objects": [
+      { "key": "reports/2026-12/summary.json", "size_bytes": 2048, "etag": "\"acme-etag-001\"" },
+      { "key": "exports/inventory.csv", "size_bytes": 8192, "etag": "\"acme-etag-002\"" }
+    ]
+  },
+  "tools": [
+    {
+      "name": "list_objects",
+      "title": "List Storage Objects",
+      "description": "List bucket prefixes, folders, and object metadata.",
+      "inputSchema": { "type": "object", "properties": { "prefix": { "type": "string" } } },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "keys": ["reports/2026-12/summary.json", "exports/inventory.csv"] }
+    },
+    {
+      "name": "get_object",
+      "title": "Read Storage Object",
+      "description": "Fetch an object's metadata and text/structured content within size bounds.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["key"],
+        "properties": { "key": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "key": "reports/2026-12/summary.json", "size_bytes": 2048 }
+    },
+    {
+      "name": "put_object",
+      "title": "Upload Storage Object",
+      "description": "Write or overwrite an object in a configured bucket or folder.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["key", "content"],
+        "properties": { "key": { "type": "string" }, "content": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "key": "reports/2026-12/new.json", "status": "uploaded_offline" }
+    },
+    {
+      "name": "delete_object",
+      "title": "Delete Storage Object",
+      "description": "Permanently delete an object from cloud storage (always asks).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["key"],
+        "properties": { "key": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "key": "exports/inventory.csv", "status": "deleted_offline" }
+    }
+  ]
+}

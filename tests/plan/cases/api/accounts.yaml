@@ -1,0 +1,181 @@
+# Contract cases for API-ACCOUNTS (6 operations across allow, deny, cross-tenant 404, and 422 validation).
+cases:
+  - id: accounts:getAccount
+    name: getAccount persona matrix (allow, deny, cross-tenant 404)
+    operationId: getAccount
+    area: accounts
+    tags:
+      - accounts
+      - API-ACCOUNTS
+    method: GET
+    path: /api/v1/accounts/{accountId}
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+      - anonymous
+    cross_tenant: '404'
+
+  - id: accounts:updateAccount
+    name: updateAccount persona matrix (allow, deny, cross-tenant 404)
+    operationId: updateAccount
+    area: accounts
+    tags:
+      - accounts
+      - API-ACCOUNTS
+    method: PATCH
+    path: /api/v1/accounts/{accountId}
+    body:
+      name: Acme Robotics
+    allow:
+      - owner
+      - admin
+    deny:
+      - member
+      - viewer
+      - approver
+      - anonymous
+    cross_tenant: '404'
+
+  - id: accounts:updateAccount:invalidBody
+    name: updateAccount rejects invalid slug with 422 JSON pointer
+    operationId: updateAccount
+    area: accounts
+    tags:
+      - accounts
+      - API-ACCOUNTS
+      - negative
+    method: PATCH
+    path: /api/v1/accounts/{accountId}
+    persona: owner@acme.test
+    account: acme
+    body:
+      slug: INVALID SLUG!
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /slug
+
+  - id: accounts:listMembers
+    name: listMembers persona matrix (allow, deny, cross-tenant 404)
+    operationId: listMembers
+    area: accounts
+    tags:
+      - accounts
+      - API-ACCOUNTS
+    method: GET
+    path: /api/v1/accounts/{accountId}/members
+    allow:
+      - owner
+      - admin
+      - member
+      - viewer
+    deny:
+      - approver
+      - anonymous
+    cross_tenant: '404'
+
+  - id: accounts:inviteMember
+    name: inviteMember persona matrix (allow, deny, cross-tenant 404)
+    operationId: inviteMember
+    area: accounts
+    tags:
+      - accounts
+      - API-ACCOUNTS
+    method: POST
+    path: /api/v1/accounts/{accountId}/members
+    body:
+      email: contract-invite@acme.test
+      display_name: Contract Invite
+      role: viewer
+    allow:
+      - owner
+      - admin
+    deny:
+      - member
+      - viewer
+      - approver
+      - anonymous
+    cross_tenant: '404'
+
+  - id: accounts:inviteMember:invalidRole
+    name: inviteMember rejects non-canonical role with 422 JSON pointer
+    operationId: inviteMember
+    area: accounts
+    tags:
+      - accounts
+      - API-ACCOUNTS
+      - negative
+    method: POST
+    path: /api/v1/accounts/{accountId}/members
+    persona: owner@acme.test
+    account: acme
+    body:
+      email: bad-role@acme.test
+      role: operator
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /role
+
+  - id: accounts:updateMemberRole
+    name: updateMemberRole persona matrix (allow, deny, cross-tenant 404)
+    operationId: updateMemberRole
+    area: accounts
+    tags:
+      - accounts
+      - API-ACCOUNTS
+    method: PATCH
+    path: /api/v1/accounts/{accountId}/members/{userId}
+    body:
+      role: viewer
+    allow:
+      - owner
+      - admin
+    deny:
+      - member
+      - viewer
+      - approver
+      - anonymous
+    cross_tenant: '404'
+
+  - id: accounts:updateMemberRole:invalidRole
+    name: updateMemberRole rejects invalid role with 422 JSON pointer
+    operationId: updateMemberRole
+    area: accounts
+    tags:
+      - accounts
+      - API-ACCOUNTS
+      - negative
+    method: PATCH
+    path: /api/v1/accounts/{accountId}/members/{userId}
+    persona: owner@acme.test
+    account: acme
+    body:
+      role: superuser
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /role
+
+  - id: accounts:removeMember
+    name: removeMember persona matrix (allow, deny, cross-tenant 404)
+    operationId: removeMember
+    area: accounts
+    tags:
+      - accounts
+      - API-ACCOUNTS
+    method: DELETE
+    path: /api/v1/accounts/{accountId}/members/{userId}
+    allow:
+      - owner
+      - admin
+    deny:
+      - member
+      - viewer
+      - approver
+      - anonymous
+    cross_tenant: '404'

@@ -4,16 +4,35 @@ import (
 	"context"
 	"io"
 
+	"github.com/hugo-ai/hugo/internal/auth/apikeys"
+	authdevices "github.com/hugo-ai/hugo/internal/auth/devices"
+	authproviders "github.com/hugo-ai/hugo/internal/auth/providers"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
+	browserrouter "github.com/hugo-ai/hugo/internal/browser/router"
+	accountsapi "github.com/hugo-ai/hugo/internal/cloud/api/accounts"
+	approvalsapi "github.com/hugo-ai/hugo/internal/cloud/api/approvals"
+	cloudaudit "github.com/hugo-ai/hugo/internal/cloud/api/audit"
+	"github.com/hugo-ai/hugo/internal/cloud/api/credentials"
 	platformapi "github.com/hugo-ai/hugo/internal/cloud/api/platform"
+	pluginsapi "github.com/hugo-ai/hugo/internal/cloud/api/plugins"
+	policiesapi "github.com/hugo-ai/hugo/internal/cloud/api/policies"
+	apipush "github.com/hugo-ai/hugo/internal/cloud/api/push"
+	runsapi "github.com/hugo-ai/hugo/internal/cloud/api/runs"
+	skillsapi "github.com/hugo-ai/hugo/internal/cloud/api/skills"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
+	"github.com/hugo-ai/hugo/internal/cloud/entitlements"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
+	"github.com/hugo-ai/hugo/internal/inference/stage"
+	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
+	"github.com/hugo-ai/hugo/internal/mfa"
 	"github.com/hugo-ai/hugo/internal/seed"
 	"github.com/hugo-ai/hugo/internal/store/capabilities"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
+	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
 	prodcapstore "github.com/hugo-ai/hugo/internal/store/prodcap"
+	tunnelhub "github.com/hugo-ai/hugo/internal/tunnel/hub"
 	"github.com/hugo-ai/hugo/internal/vault"
 )
 
@@ -51,11 +70,30 @@ func init() {
 	})
 	register(fleet.WireApp)
 	register(mcpskills.WireCloud)
+	register(modelprofiles.WireCloud)
 	register(corestore.WireApp)
+	register(authproviders.WireApp)
 	register(authzload.WireApp)
 	register(capabilities.WireCloud)
 	register(vault.WireCloud)
+	register(browserrouter.WireCloud)
 	register(prodcapstore.WireCloud)
 	register(authzenforcer.WireApp)
 	register(platformapi.WireApp)
+	register(mfa.WireCloud)
+	register(integrationcatalog.WireCloud)
+	register(stage.WireApp)
+	register(apipush.WireApp)
+	register(pluginsapi.WireApp)
+	register(apikeys.WireApp)
+	register(policiesapi.WireApp)
+	register(runsapi.WireApp)
+	register(cloudaudit.WireApp)
+	register(approvalsapi.WireApp)
+	register(accountsapi.WireApp)
+	register(credentials.WireApp)
+	register(entitlements.WireApp)
+	register(authdevices.WireApp)
+	register(skillsapi.WireCloud)
+	register(tunnelhub.WireApp)
 }

@@ -1,0 +1,64 @@
+{
+  "id": "crm",
+  "rank": 13,
+  "display_name": "CRM (Salesforce / HubSpot)",
+  "vendor_name": "HuGo CRM Connectors",
+  "category": "sales",
+  "auth_method": "oauth21",
+  "protocol_version": "2025-03-26",
+  "status": "ok",
+  "sample_data": {
+    "contacts": [
+      { "id": "cnt-acme-001", "name": "Dana Reyes", "company": "Northstar Corp", "email": "dana@northstar.example" }
+    ],
+    "deals": [
+      { "id": "dl-acme-001", "name": "Northstar Annual Expansion", "stage": "Proposal", "amount_usd": 48000 }
+    ]
+  },
+  "tools": [
+    {
+      "name": "search_contacts",
+      "title": "Search CRM Contacts",
+      "description": "Search accounts and contacts by name, domain, or owner.",
+      "inputSchema": { "type": "object", "properties": { "query": { "type": "string" } } },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "contact_ids": ["cnt-acme-001"] }
+    },
+    {
+      "name": "list_deals",
+      "title": "List Pipeline Deals",
+      "description": "Read active deals, forecast stages, and close dates.",
+      "inputSchema": { "type": "object", "properties": { "stage": { "type": "string" } } },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "deal_ids": ["dl-acme-001"], "total_usd": 48000 }
+    },
+    {
+      "name": "log_note",
+      "title": "Log CRM Activity Note",
+      "description": "Attach a call or meeting summary note to a CRM contact or deal record.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["record_id", "note"],
+        "properties": { "record_id": { "type": "string" }, "note": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "note_id": "note-acme-001", "status": "logged_offline" }
+    },
+    {
+      "name": "update_deal",
+      "title": "Update CRM Deal",
+      "description": "Change deal stage, amount, or close date in Salesforce or HubSpot.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["deal_id"],
+        "properties": { "deal_id": { "type": "string" }, "stage": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "deal_id": "dl-acme-001", "status": "updated_offline" }
+    }
+  ]
+}
