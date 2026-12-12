@@ -629,7 +629,8 @@ func (s *Service) Upload(ctx context.Context, target Target, req UploadRequest) 
 	plan, err := s.planExecutionTarget(ctx, target, initialURL)
 	if err != nil {
 		if errors.Is(err, ports.ErrSiteBlocked) {
-			blockedInfo := actions.BuildPageInfo(initialURL, nil, "", nil, false)
+			blockedURL := firstNonEmpty(plan.resolvedURL, initialURL)
+			blockedInfo := actions.BuildPageInfo(blockedURL, nil, "", nil, false)
 			callArgs, _ := json.Marshal(map[string]any{
 				"ref":             snapshot.NormalizeRef(req.Ref),
 				"workspace_paths": confinedRel,
@@ -647,6 +648,9 @@ func (s *Service) Upload(ctx context.Context, target Target, req UploadRequest) 
 	}
 	routeMeta := plan.routeMeta
 	browserID := plan.refBrowserID
+	if plan.resolvedURL != "" && (initialURL == "" || isAboutBlank(initialURL)) {
+		initialURL = plan.resolvedURL
+	}
 
 	refTarget, err := s.snapshots.ResolveRef(browserID, req.Ref)
 	if err != nil {
@@ -870,10 +874,11 @@ func (s *Service) Download(ctx context.Context, target Target, req DownloadReque
 		return DownloadResult{}, ErrSiteBlocked
 	}
 
-	plan, err := s.planExecutionTarget(ctx, target, initialURL)
+	plan, err := s.planExecutionTargetWithOptions(ctx, target, initialURL, true)
 	if err != nil {
 		if errors.Is(err, ports.ErrSiteBlocked) {
-			blockedInfo := actions.BuildPageInfo(initialURL, nil, "", nil, false)
+			blockedURL := firstNonEmpty(plan.resolvedURL, initialURL)
+			blockedInfo := actions.BuildPageInfo(blockedURL, nil, "", nil, false)
 			callArgs, _ := json.Marshal(map[string]any{
 				"ref":            snapshot.NormalizeRef(req.Ref),
 				"workspace_path": destRel,
@@ -891,6 +896,9 @@ func (s *Service) Download(ctx context.Context, target Target, req DownloadReque
 	}
 	routeMeta := plan.routeMeta
 	browserID := plan.refBrowserID
+	if plan.resolvedURL != "" && (initialURL == "" || isAboutBlank(initialURL)) {
+		initialURL = plan.resolvedURL
+	}
 
 	// Fail before policy/audit or directory creation when no ports.BrowserSession
 	// is available or planned (e.g. a CDP-only target without BrowserSession).
@@ -1333,10 +1341,11 @@ func (s *Service) Tabs(ctx context.Context, target Target, req TabsRequest) (Tab
 		browserID = firstNonEmpty(tabCtrl.ID(), target.browserID())
 	} else {
 		var planErr error
-		plan, planErr = s.planExecutionTarget(ctx, target, policyURL)
+		plan, planErr = s.planExecutionTargetWithOptions(ctx, target, policyURL, true)
 		if planErr != nil {
 			if errors.Is(planErr, ports.ErrSiteBlocked) {
-				blockedInfo := actions.BuildPageInfo(policyURL, nil, "", nil, false)
+				blockedURL := firstNonEmpty(plan.resolvedURL, policyURL)
+				blockedInfo := actions.BuildPageInfo(blockedURL, nil, "", nil, false)
 				callArgs, _ := json.Marshal(map[string]any{"action": op, "tab_id": tabID})
 				call := ports.ToolCall{ID: target.CallID, Name: ToolBrowserTabs, Arguments: callArgs}
 				ann := &ports.ToolAnnotations{ReadOnlyHint: readOnly, OpenWorldHint: boolPtr(!readOnly)}
@@ -1351,6 +1360,9 @@ func (s *Service) Tabs(ctx context.Context, target Target, req TabsRequest) (Tab
 		}
 		routeMeta = plan.routeMeta
 		browserID = plan.refBrowserID
+		if plan.resolvedURL != "" && (policyURL == "" || isAboutBlank(policyURL)) {
+			policyURL = plan.resolvedURL
+		}
 	}
 
 	pageInfo := actions.BuildPageInfo(policyURL, nil, "", nil, false)

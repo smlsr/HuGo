@@ -231,6 +231,7 @@ type executionPlan struct {
 	cdpRunner    snapshot.CDPRunner
 	routeMeta    routeContext
 	refBrowserID string
+	resolvedURL  string
 	needsOpen    bool
 }
 
@@ -899,7 +900,8 @@ func (s *Service) Extract(ctx context.Context, target Target, req ExtractRequest
 		plan, planErr = s.planExecutionTarget(ctx, target, initialURL)
 		if planErr != nil {
 			if errors.Is(planErr, ports.ErrSiteBlocked) {
-				blockedInfo := actions.BuildPageInfo(initialURL, nil, "", nil, false)
+				blockedURL := firstNonEmpty(plan.resolvedURL, initialURL)
+				blockedInfo := actions.BuildPageInfo(blockedURL, nil, "", nil, false)
 				callArgs, _ := json.Marshal(map[string]any{
 					"ref":         snapshot.NormalizeRef(req.Ref),
 					"field_count": len(schema.Fields),
@@ -917,6 +919,9 @@ func (s *Service) Extract(ctx context.Context, target Target, req ExtractRequest
 		}
 		routeMeta = plan.routeMeta
 		browserID = plan.refBrowserID
+		if plan.resolvedURL != "" && (initialURL == "" || isAboutBlank(initialURL)) {
+			initialURL = plan.resolvedURL
+		}
 	}
 
 	normRef := snapshot.NormalizeRef(req.Ref)
@@ -1816,7 +1821,8 @@ func (s *Service) Screenshot(ctx context.Context, target Target, req ScreenshotR
 	plan, err := s.planExecutionTarget(ctx, target, liveURL)
 	if err != nil {
 		if errors.Is(err, ports.ErrSiteBlocked) {
-			blockedInfo := actions.BuildPageInfo(liveURL, nil, "", nil, false)
+			blockedURL := firstNonEmpty(plan.resolvedURL, liveURL)
+			blockedInfo := actions.BuildPageInfo(blockedURL, nil, "", nil, false)
 			_, _, _ = s.recordBlockedSite(ctx, target, plan.routeMeta, blockedInfo, call, ann)
 			s.emitLog(ctx, target, ToolBrowserScreenshot, plan.routeMeta, ports.ActionKindRead, "blocked")
 			s.recordToolMetric(ctx, "blocked")
@@ -1828,6 +1834,9 @@ func (s *Service) Screenshot(ctx context.Context, target Target, req ScreenshotR
 	}
 	routeMeta := plan.routeMeta
 	browserID := plan.refBrowserID
+	if plan.resolvedURL != "" && (liveURL == "" || isAboutBlank(liveURL)) {
+		liveURL = plan.resolvedURL
+	}
 
 	// If planning matched a cached/routed session not directly on target, inspect its
 	// live URL too before policy evaluation so PolicyRequest.Site/Target reflect it.
@@ -2683,12 +2692,17 @@ func preAttachedSessionAllowed(dec ports.RouteDecision, kind ports.BrowserBacken
 	if callerPreferred != "" {
 		return false
 	}
-	if dec.Mode != ports.BrowserRoutingModeAuto || dec.Locked || strings.TrimSpace(dec.MatchedRuleID) != "" {
+	if dec.Locked || strings.TrimSpace(dec.MatchedRuleID) != "" {
+		return false
+	}
+	if dec.Mode != "" && dec.Mode != ports.BrowserRoutingModeAuto {
 		return false
 	}
 	scope := strings.ToLower(strings.TrimSpace(dec.MatchedScope))
-	if (scope == "default" || scope == "org_policy" || scope == "bot_policy") &&
-		(dec.Tier == "" || dec.Tier == ports.BrowserTierStateless) &&
+	if scope != "" && scope != "default" {
+		return false
+	}
+	if (dec.Tier == "" || dec.Tier == ports.BrowserTierStateless) &&
 		(dec.BackendKind == ports.BrowserBackendPlaywrightMCP || dec.BackendKind == ports.BrowserBackendBoxChromeDP) {
 		return true
 	}
@@ -2713,40 +2727,50 @@ func (s *Service) resolveSnapshotBrowserID(target Target) string {
 }
 
 func (s *Service) planExecutionTarget(ctx context.Context, target Target, actionURL string) (executionPlan, error) {
+	return s.planExecutionTargetWithOptions(ctx, target, actionURL, false)
+}
+
+func (s *Service) planExecutionTargetWithOptions(
+	ctx context.Context,
+	target Target,
+	actionURL string,
+	requireBrowserSession bool,
+) (executionPlan, error) {
 	cachedSess, cachedKind := s.findAnyCachedSessionWithKind(target.browserID())
-	hasExisting := target.BrowserSession != nil || target.CDPSession != nil || cachedSess != nil
+	hasExisting := target.BrowserSession != nil || (!requireBrowserSession && target.CDPSession != nil) || cachedSess != nil
+
+	// Resolve effective live routeURL when actionURL is empty or about:blank, and
+	// validate it against the sensitive-site blocklist and disallowed schemes
+	// BEFORE calling s.router.Resolve or touching any session handle.
+	routeURL := strings.TrimSpace(actionURL)
+	if routeURL == "" || isAboutBlank(routeURL) {
+		if live := s.resolveLiveBrowserURL(ctx, target, nil, nil); live != "" && !isAboutBlank(live) {
+			routeURL = live
+		} else {
+			routeURL = ""
+		}
+	}
+	if routeURL != "" && (isBlockedBrowserURL(routeURL) || isDisallowedRedirectScheme(routeURL)) {
+		return executionPlan{
+			routeMeta:    fallbackRouteMeta(target),
+			refBrowserID: s.resolveSnapshotBrowserID(target),
+			resolvedURL:  routeURL,
+		}, ports.ErrSiteBlocked
+	}
 
 	// Resolve routing policy whenever target.RouteDecision is given or s.router
 	// is configured with a real non-blank route URL (or when opening a new
-	// session). Never call s.router.Resolve with an empty URL when a pre-attached
-	// or cached session is sitting on an empty / about:blank page.
+	// session). Never synthesize RouteRequest.PreferredBackend from a pre-attached
+	// handle and never call s.router.Resolve with an empty URL on blank sessions.
 	var resolvedDec *ports.RouteDecision
 	if target.RouteDecision != nil {
 		cp := *target.RouteDecision
 		resolvedDec = &cp
 	} else if s.router != nil {
-		routeURL := strings.TrimSpace(actionURL)
-		if routeURL == "" || isAboutBlank(routeURL) {
-			if live := s.resolveLiveBrowserURL(ctx, target, nil, nil); live != "" && !isAboutBlank(live) {
-				routeURL = live
-			} else {
-				routeURL = ""
-			}
-		}
-
 		if routeURL != "" {
 			hostOnline := true
 			if target.HostOnline != nil {
 				hostOnline = *target.HostOnline
-			}
-			preferredBackend := target.PreferredBackend
-			if preferredBackend == "" {
-				switch {
-				case target.BrowserSession != nil:
-					preferredBackend = target.BrowserSession.BackendKind()
-				case target.CDPSession != nil:
-					preferredBackend = ports.BrowserBackendBoxChromeDP
-				}
 			}
 			dec, err := s.router.Resolve(ctx, ports.RouteRequest{
 				AccountID:        resolveAccountID(ctx, target.AccountID),
@@ -2755,12 +2779,13 @@ func (s *Service) planExecutionTarget(ctx context.Context, target Target, action
 				RunOrigin:        strings.TrimSpace(target.Origin),
 				Placement:        strings.TrimSpace(target.Placement),
 				HostOnline:       hostOnline,
-				PreferredBackend: preferredBackend,
+				PreferredBackend: target.PreferredBackend,
 			})
 			if err != nil {
 				return executionPlan{
 					routeMeta:    fallbackRouteMeta(target),
 					refBrowserID: s.resolveSnapshotBrowserID(target),
+					resolvedURL:  routeURL,
 				}, err
 			}
 			resolvedDec = &dec
@@ -2768,6 +2793,7 @@ func (s *Service) planExecutionTarget(ctx context.Context, target Target, action
 			return executionPlan{
 				routeMeta:    fallbackRouteMeta(target),
 				refBrowserID: s.resolveSnapshotBrowserID(target),
+				resolvedURL:  routeURL,
 			}, fmt.Errorf("%w: browser routing requires a non-empty target URL when opening a new session", ports.ErrInvalidInput)
 		}
 	}
@@ -2799,11 +2825,12 @@ func (s *Service) planExecutionTarget(ctx context.Context, target Target, action
 				sess:         target.BrowserSession,
 				routeMeta:    rm,
 				refBrowserID: snapshotBrowserKey(target.BrowserSession.ID()),
+				resolvedURL:  routeURL,
 			}, nil
 		}
 	}
 
-	if target.CDPSession != nil {
+	if target.CDPSession != nil && !requireBrowserSession {
 		kind := ports.BrowserBackendBoxChromeDP
 		if resolvedDec == nil || preAttachedSessionAllowed(*resolvedDec, kind, target.PreferredBackend) {
 			rm := routeContext{
@@ -2827,6 +2854,7 @@ func (s *Service) planExecutionTarget(ctx context.Context, target Target, action
 				cdpRunner:    target.CDPSession,
 				routeMeta:    rm,
 				refBrowserID: cdpSnapshotBrowserKey(target.CDPSession, target.BotID),
+				resolvedURL:  routeURL,
 			}, nil
 		}
 	}
@@ -2853,11 +2881,13 @@ func (s *Service) planExecutionTarget(ctx context.Context, target Target, action
 				sess:         sess,
 				routeMeta:    rm,
 				refBrowserID: snapshotBrowserKey(sess.ID()),
+				resolvedURL:  routeURL,
 			}, nil
 		}
 		return executionPlan{
 			routeMeta:    rm,
 			refBrowserID: s.resolveSnapshotBrowserID(target),
+			resolvedURL:  routeURL,
 			needsOpen:    true,
 		}, nil
 	}
@@ -2882,12 +2912,23 @@ func (s *Service) planExecutionTarget(ctx context.Context, target Target, action
 			sess:         cachedSess,
 			routeMeta:    rm,
 			refBrowserID: snapshotBrowserKey(cachedSess.ID()),
+			resolvedURL:  routeURL,
+		}, nil
+	}
+
+	if target.CDPSession != nil {
+		return executionPlan{
+			cdpRunner:    target.CDPSession,
+			routeMeta:    fallbackRouteMeta(target),
+			refBrowserID: cdpSnapshotBrowserKey(target.CDPSession, target.BotID),
+			resolvedURL:  routeURL,
 		}, nil
 	}
 
 	return executionPlan{
 		routeMeta:    fallbackRouteMeta(target),
 		refBrowserID: s.resolveSnapshotBrowserID(target),
+		resolvedURL:  routeURL,
 	}, ErrNoBrowserTarget
 }
 

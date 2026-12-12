@@ -2799,6 +2799,7 @@ type customIDSession struct {
 	tabsFn     func(ctx context.Context) ([]ports.BrowserTab, error)
 	shotFn     func(ctx context.Context, opts ports.BrowserScreenshotOpts) (ports.BrowserScreenshot, error)
 	snapFn     func(ctx context.Context, opts ports.BrowserSnapshotOpts) (ports.BrowserSnapshot, error)
+	downloadFn func(ctx context.Context, req ports.BrowserDownloadRequest) (ports.BrowserDownloadResult, error)
 	closeCalls atomic.Int32
 	shotCalls  atomic.Int32
 }
@@ -2828,6 +2829,12 @@ func (c *customIDSession) Snapshot(ctx context.Context, opts ports.BrowserSnapsh
 		return c.snapFn(ctx, opts)
 	}
 	return c.BrowserSession.Snapshot(ctx, opts)
+}
+func (c *customIDSession) Download(ctx context.Context, req ports.BrowserDownloadRequest) (ports.BrowserDownloadResult, error) {
+	if c.downloadFn != nil {
+		return c.downloadFn(ctx, req)
+	}
+	return c.BrowserSession.Download(ctx, req)
 }
 func (c *customIDSession) Close() error {
 	c.closeCalls.Add(1)
@@ -3990,8 +3997,9 @@ func TestBRWExtractBugbotRound2Regressions(t *testing.T) {
 			}
 		}
 
-		// 2b. Verify RouteRequest.PreferredBackend defaults to target.BrowserSession.BackendKind()
-		// when target.PreferredBackend is empty, and honors explicit target.PreferredBackend.
+		// 2b. Verify RouteRequest.PreferredBackend is NOT synthesized when caller leaves
+		// target.PreferredBackend empty, while unconstrained auto default still preserves
+		// the pre-attached non-stateless session.
 		var seenPreferred []ports.BrowserBackendKind
 		svcPref := extract.NewService(extract.Config{
 			Policy: &stubPolicy{outcome: ports.PolicyOutcomeAllow},
@@ -4003,9 +4011,10 @@ func TestBRWExtractBugbotRound2Regressions(t *testing.T) {
 					kind = ports.BrowserBackendPlaywrightMCP
 				}
 				return ports.RouteDecision{
-					BackendKind: kind,
-					Tier:        kind.DefaultTier(),
-					Mode:        ports.BrowserRoutingModeAuto,
+					BackendKind:  kind,
+					Tier:         kind.DefaultTier(),
+					Mode:         ports.BrowserRoutingModeAuto,
+					MatchedScope: "default",
 				}, nil
 			}),
 		})
@@ -4022,13 +4031,13 @@ func TestBRWExtractBugbotRound2Regressions(t *testing.T) {
 			BrowserSession: persistSess,
 		}, extract.ExtractRequest{Schema: json.RawMessage(`{"lead":"string","status":"string","value":"number"}`)})
 		if err != nil {
-			t.Fatalf("Extract(PreferredBackend defaulted) err = %v", err)
+			t.Fatalf("Extract(unconstrained auto with empty PreferredBackend) err = %v", err)
 		}
 		if res.BackendKind != ports.BrowserBackendPlaywrightPersistentMCP {
 			t.Fatalf("BackendKind = %s, want playwright-persistent-mcp", res.BackendKind)
 		}
-		if len(seenPreferred) != 1 || seenPreferred[0] != ports.BrowserBackendPlaywrightPersistentMCP {
-			t.Fatalf("RouteRequest.PreferredBackend = %v, want [playwright-persistent-mcp]", seenPreferred)
+		if len(seenPreferred) != 1 || seenPreferred[0] != "" {
+			t.Fatalf("RouteRequest.PreferredBackend = %v, want [\"\"] (must not synthesize PreferredBackend)", seenPreferred)
 		}
 
 		// 2c. Explicit domain rule (MatchedRuleID != "") still rejects mismatched pre-attached session.
@@ -4296,6 +4305,277 @@ func TestBRWExtractBugbotRound2Regressions(t *testing.T) {
 		// Document coordinates = viewport quad (10, 20) + scroll offset (125, 640) = (135, 660).
 		if clip.X != 135 || clip.Y != 660 || clip.Width != 300 || clip.Height != 120 || clip.Scale != 1 {
 			t.Fatalf("Clip = %+v, want {X:135 Y:660 Width:300 Height:120 Scale:1}", clip)
+		}
+	})
+}
+
+// TestBRWExtractBugbotRound3Regressions covers both Round 3 incremental Bugbot
+// findings on internal/browser/extract/extract.go and files.go.
+func TestBRWExtractBugbotRound3Regressions(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), "acct_acme")
+
+	// Finding 1: Never synthesize RouteRequest.PreferredBackend when caller left it
+	// empty; never override org_policy/bot_policy/MatchedRuleID; and do not let an
+	// unsupported pre-attached CDPSession block Download from using/opening a
+	// ports.BrowserSession.
+	t.Run("1_NoSynthesizedPreferredBackendRespectsPolicyScopeAndDownloadBrowserSession", func(t *testing.T) {
+		base := openFixtureSession(t, "https://crm.acme.test/leads", crmLeadsPageFixture(), nil)
+		aud := actions.NewMemoryAuditRecorder()
+
+		// 1a. org_policy and bot_policy with BackendOrder excluding pre-attached persistent
+		// session MUST NOT be overridden, and RouteRequest.PreferredBackend stays empty.
+		for _, scope := range []string{"org_policy", "bot_policy"} {
+			t.Run(scope, func(t *testing.T) {
+				var seenPreferred []ports.BrowserBackendKind
+				statelessBackend := &stubBackend{
+					kind: ports.BrowserBackendPlaywrightMCP,
+					openFn: func(context.Context, ports.BrowserOpenRequest) (ports.BrowserSession, error) {
+						return &customIDSession{
+							BrowserSession: base,
+							id:             "pw-" + scope,
+							kind:           ports.BrowserBackendPlaywrightMCP,
+						}, nil
+					},
+				}
+				svc := extract.NewService(extract.Config{
+					Policy: &stubPolicy{outcome: ports.PolicyOutcomeAllow},
+					Audit:  aud,
+					Router: stubRouterFunc(func(_ context.Context, req ports.RouteRequest) (ports.RouteDecision, error) {
+						seenPreferred = append(seenPreferred, req.PreferredBackend)
+						return ports.RouteDecision{
+							BackendKind:   ports.BrowserBackendPlaywrightMCP,
+							FallbackOrder: []ports.BrowserBackendKind{ports.BrowserBackendPlaywrightMCP},
+							Tier:          ports.BrowserTierStateless,
+							Mode:          ports.BrowserRoutingModeAuto,
+							MatchedScope:  scope,
+						}, nil
+					}),
+					Backends: map[ports.BrowserBackendKind]ports.BrowserBackend{
+						ports.BrowserBackendPlaywrightMCP: statelessBackend,
+					},
+				})
+				persistSess := &customIDSession{
+					BrowserSession: base,
+					id:             "persist-" + scope,
+					kind:           ports.BrowserBackendPlaywrightPersistentMCP,
+				}
+				res, err := svc.Extract(ctx, extract.Target{
+					AccountID:      "acct_acme",
+					BotID:          "bot_atlas",
+					RunID:          "run_r3_" + scope,
+					BrowserID:      "br-" + scope,
+					CurrentURL:     "https://crm.acme.test/leads",
+					BrowserSession: persistSess,
+				}, extract.ExtractRequest{
+					Schema: json.RawMessage(`{"lead":"string","status":"string","value":"number"}`),
+				})
+				if err != nil {
+					t.Fatalf("Extract(%s) err = %v", scope, err)
+				}
+				if len(seenPreferred) != 1 || seenPreferred[0] != "" {
+					t.Fatalf("%s: RouteRequest.PreferredBackend = %v, want [\"\"]", scope, seenPreferred)
+				}
+				if res.BackendKind != ports.BrowserBackendPlaywrightMCP || statelessBackend.openCalls.Load() != 1 {
+					t.Fatalf("%s must not be overridden by pre-attached persistent session: got kind=%s open=%d", scope, res.BackendKind, statelessBackend.openCalls.Load())
+				}
+			})
+		}
+
+		// 1b. Explicit caller PreferredBackend IS passed through to router.Resolve.
+		var explicitSeen ports.BrowserBackendKind
+		svcExplicit := extract.NewService(extract.Config{
+			Policy: &stubPolicy{outcome: ports.PolicyOutcomeAllow},
+			Audit:  aud,
+			Router: stubRouterFunc(func(_ context.Context, req ports.RouteRequest) (ports.RouteDecision, error) {
+				explicitSeen = req.PreferredBackend
+				return ports.RouteDecision{
+					BackendKind:  req.PreferredBackend,
+					Tier:         req.PreferredBackend.DefaultTier(),
+					Mode:         ports.BrowserRoutingModeAuto,
+					MatchedScope: "default",
+				}, nil
+			}),
+		})
+		persistSess := &customIDSession{
+			BrowserSession: base,
+			id:             "persist-explicit",
+			kind:           ports.BrowserBackendPlaywrightPersistentMCP,
+		}
+		if _, err := svcExplicit.Extract(ctx, extract.Target{
+			AccountID:        "acct_acme",
+			BotID:            "bot_atlas",
+			RunID:            "run_r3_explicit",
+			CurrentURL:       "https://crm.acme.test/leads",
+			PreferredBackend: ports.BrowserBackendPlaywrightPersistentMCP,
+			BrowserSession:   persistSess,
+		}, extract.ExtractRequest{
+			Schema: json.RawMessage(`{"lead":"string","status":"string","value":"number"}`),
+		}); err != nil {
+			t.Fatalf("Extract(explicit PreferredBackend) err = %v", err)
+		}
+		if explicitSeen != ports.BrowserBackendPlaywrightPersistentMCP {
+			t.Fatalf("explicit PreferredBackend = %q, want playwright-persistent-mcp", explicitSeen)
+		}
+
+		// 1c. Download with pre-attached CDPSession MUST NOT be blocked by CDPSession
+		// when a router/backend (or cached BrowserSession) can serve ports.BrowserSession.
+		wsDir := t.TempDir()
+		dlBackend := &stubBackend{
+			kind: ports.BrowserBackendPlaywrightMCP,
+			openFn: func(context.Context, ports.BrowserOpenRequest) (ports.BrowserSession, error) {
+				return &customIDSession{
+					BrowserSession: base,
+					id:             "pw-dl-from-cdp-target",
+					kind:           ports.BrowserBackendPlaywrightMCP,
+					downloadFn: func(_ context.Context, req ports.BrowserDownloadRequest) (ports.BrowserDownloadResult, error) {
+						data := []byte("lead,status\nAcme,Open\n")
+						if err := os.WriteFile(req.DestPath, data, 0o600); err != nil {
+							return ports.BrowserDownloadResult{}, err
+						}
+						return ports.BrowserDownloadResult{
+							Path:     req.DestPath,
+							Filename: filepath.Base(req.DestPath),
+							Size:     int64(len(data)),
+							MIMEType: "text/csv",
+						}, nil
+					},
+				}, nil
+			},
+		}
+		svcDL := extract.NewService(extract.Config{
+			Policy:        &stubPolicy{outcome: ports.PolicyOutcomeAllow},
+			Audit:         aud,
+			WorkspaceRoot: wsDir,
+			Router: stubRouterFunc(func(_ context.Context, req ports.RouteRequest) (ports.RouteDecision, error) {
+				if req.PreferredBackend != "" {
+					t.Errorf("Download with CDPSession must not synthesize PreferredBackend, got %q", req.PreferredBackend)
+				}
+				return ports.RouteDecision{
+					BackendKind:   ports.BrowserBackendPlaywrightMCP,
+					FallbackOrder: []ports.BrowserBackendKind{ports.BrowserBackendPlaywrightMCP, ports.BrowserBackendBoxChromeDP},
+					Tier:          ports.BrowserTierStateless,
+					Mode:          ports.BrowserRoutingModeAuto,
+					MatchedScope:  "default",
+				}, nil
+			}),
+			Backends: map[ports.BrowserBackendKind]ports.BrowserBackend{
+				ports.BrowserBackendPlaywrightMCP: dlBackend,
+			},
+		})
+		dlRes, err := svcDL.Download(ctx, extract.Target{
+			AccountID:  "acct_acme",
+			BotID:      "bot_atlas",
+			RunID:      "run_r3_dl_cdp",
+			BrowserID:  "br-r3-dl",
+			CurrentURL: "https://crm.acme.test/leads",
+			CDPSession: &stubCDPRunner{id: "cdp-unsupported-for-dl"},
+		}, extract.DownloadRequest{DestPath: "reports/leads.csv"})
+		if err != nil {
+			t.Fatalf("Download(CDPSession + router/backend available) err = %v", err)
+		}
+		if dlRes.WorkspacePath != "reports/leads.csv" || dlBackend.openCalls.Load() != 1 {
+			t.Fatalf("unexpected Download result=%+v openCalls=%d", dlRes, dlBackend.openCalls.Load())
+		}
+	})
+
+	// Finding 2: When actionURL is empty/about:blank and planExecutionTarget resolves
+	// a blocked/disallowed live routeURL, validate BEFORE calling router.Resolve AND
+	// record the actual blocked live URL in audit (both for blocklist and router blocks).
+	t.Run("2_LiveRouteURLBlockedBeforeRouterAndAuditsActualBlockedURL", func(t *testing.T) {
+		base := openFixtureSession(t, "https://crm.acme.test/leads", crmLeadsPageFixture(), nil)
+
+		// 2a. Sensitive / disallowed live URL with empty or about:blank CurrentURL
+		// is blocked BEFORE router.Resolve is invoked and audits the live URL.
+		for _, tc := range []struct {
+			name       string
+			currentURL string
+			liveURL    string
+			wantTarget string
+		}{
+			{
+				name:       "sensitive_bank_empty_current",
+				currentURL: "",
+				liveURL:    "https://bank.chase.com/accounts",
+				wantTarget: "https://bank.chase.com/accounts",
+			},
+			{
+				name:       "disallowed_file_about_blank_current",
+				currentURL: "about:blank",
+				liveURL:    "file:///etc/passwd",
+				wantTarget: "/etc/passwd",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				aud := actions.NewMemoryAuditRecorder()
+				var routerCalls atomic.Int32
+				svc := extract.NewService(extract.Config{
+					Policy: &stubPolicy{outcome: ports.PolicyOutcomeAllow},
+					Audit:  aud,
+					Router: stubRouterFunc(func(context.Context, ports.RouteRequest) (ports.RouteDecision, error) {
+						routerCalls.Add(1)
+						return ports.RouteDecision{BackendKind: ports.BrowserBackendPlaywrightMCP}, nil
+					}),
+				})
+				liveSess := &customIDSession{
+					BrowserSession: base,
+					id:             "sess-" + tc.name,
+					tabsFn: func(context.Context) ([]ports.BrowserTab, error) {
+						return []ports.BrowserTab{{ID: "t1", URL: tc.liveURL, Active: true}}, nil
+					},
+				}
+				_, err := svc.Extract(ctx, extract.Target{
+					AccountID:      "acct_acme",
+					BotID:          "bot_atlas",
+					RunID:          "run_r3_2a_" + tc.name,
+					CurrentURL:     tc.currentURL,
+					BrowserSession: liveSess,
+				}, extract.ExtractRequest{Schema: json.RawMessage(`{"lead":"string"}`)})
+				if !errors.Is(err, extract.ErrSiteBlocked) {
+					t.Fatalf("Extract(%s) err = %v, want ErrSiteBlocked", tc.name, err)
+				}
+				if routerCalls.Load() != 0 {
+					t.Fatalf("%s: router.Resolve called %d times, want 0 (blocked before router)", tc.name, routerCalls.Load())
+				}
+				entries := aud.Entries()
+				if len(entries) == 0 || entries[len(entries)-1].Outcome != "blocked" || !strings.Contains(entries[len(entries)-1].Target, tc.wantTarget) {
+					t.Fatalf("%s: expected blocked audit target containing %q, got entries=%+v", tc.name, tc.wantTarget, entries)
+				}
+			})
+		}
+
+		// 2b. Router-blocked live URL (not in built-in sensitive list) with blank CurrentURL
+		// records the actual live URL (not empty/about:blank) in the blocked audit entry.
+		audRouter := actions.NewMemoryAuditRecorder()
+		const routerBlockedURL = "https://router-blocked.acme.test/admin"
+		svcRouterBlock := extract.NewService(extract.Config{
+			Policy: &stubPolicy{outcome: ports.PolicyOutcomeAllow},
+			Audit:  audRouter,
+			Router: stubRouterFunc(func(_ context.Context, req ports.RouteRequest) (ports.RouteDecision, error) {
+				if req.URL == routerBlockedURL {
+					return ports.RouteDecision{}, ports.ErrSiteBlocked
+				}
+				return ports.RouteDecision{BackendKind: ports.BrowserBackendPlaywrightMCP}, nil
+			}),
+		})
+		routerBlockedSess := &customIDSession{
+			BrowserSession: base,
+			id:             "sess-router-blocked-live",
+			tabsFn: func(context.Context) ([]ports.BrowserTab, error) {
+				return []ports.BrowserTab{{ID: "t1", URL: routerBlockedURL, Active: true}}, nil
+			},
+		}
+		if _, err := svcRouterBlock.Extract(ctx, extract.Target{
+			AccountID:      "acct_acme",
+			BotID:          "bot_atlas",
+			RunID:          "run_r3_2b",
+			CurrentURL:     "about:blank",
+			BrowserSession: routerBlockedSess,
+		}, extract.ExtractRequest{Schema: json.RawMessage(`{"lead":"string"}`)}); !errors.Is(err, extract.ErrSiteBlocked) {
+			t.Fatalf("Extract(router-blocked live URL) err = %v, want ErrSiteBlocked", err)
+		}
+		entries := audRouter.Entries()
+		if len(entries) == 0 || entries[len(entries)-1].Outcome != "blocked" || entries[len(entries)-1].Target != routerBlockedURL {
+			t.Fatalf("expected blocked audit target %q, got entries=%+v", routerBlockedURL, entries)
 		}
 	})
 }
