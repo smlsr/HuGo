@@ -20,7 +20,7 @@ pnpm-workspace.yaml          JS/TS workspaces (`apps/web`, `apps/extension`, `pa
 turbo.json                   Turborepo task pipelines (`build`, `test`, `lint`)
 .github/CODEOWNERS           owners per top-level folder (`@smlsr` on `smlsr/HuGo`); `/HUGO/**` marked read-only
 cmd/README.md                one-line binary index and append-only `wire.go` rule
-cmd/{hugod,hugo-cloud,hugo-boxd,hugo,hugo-fakes,hugo-healthshim}/   binaries; wire.go is append-only
+cmd/{hugod,hugo-cloud,hugo-boxd,hugo,hugo-fakes,hugo-healthshim}/   binaries; wire.go and optional wire_<domain>.go registrars are append-only
 internal/                    agent, bot, engine, tools, mcp, skills, teach, browser, computer, box, boxproto, routines, policy,
                              plugins, memory, roster, store, sync, tunnel, cloud, auth, authz, secrets, seed, telemetry, buildinfo, httpx
 pkg/ports/                   every port interface, fakes and conformance suites
@@ -46,7 +46,7 @@ plugins/                     first-party plugins
 docs/{spec,technical,user,runbooks,adr,ci,gates}/
 ```
 
-Append-only shared files: `cmd/*/wire.go`, `seed/manifests/000-index.yaml`, `config/casbin/policy.csv`, `scripts/specsync/map.yaml`, `scripts/ci/segments.yaml`, `scripts/secrets/manifest.yaml`, `docs/spec/**`. Conflicts in these are resolved by keeping both additions.
+Append-only shared files: `cmd/*/wire.go`, optional `cmd/*/wire_*.go`, `seed/manifests/000-index.yaml`, `config/casbin/policy.csv`, `scripts/specsync/map.yaml`, `scripts/ci/segments.yaml`, `scripts/secrets/manifest.yaml`, `docs/spec/**`. Conflicts in these are resolved by keeping both additions.
 
 ## Processes
 

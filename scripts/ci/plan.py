@@ -98,6 +98,12 @@ def compute_timeout(entries: list[dict[str, Any]]) -> int:
     kinds = {str(e["kind"]) for e in entries}
     non_spec = [e for e in entries if e["segment"] != "spec"]
 
+    if "go" in kinds and len(non_spec) >= 3:
+        return 45
+
+    if "go" in kinds and len(non_spec) == 2:
+        return 35
+
     infra_entries = [e for e in entries if e["kind"] == "infra"]
     if infra_entries:
         if all(int(e["total_shards"]) >= 2 for e in infra_entries):
@@ -141,6 +147,7 @@ def plan_lanes(
     *,
     max_lanes: int = 4,
     exclude_spec: bool = False,
+    allow_infra_shards: bool = True,
 ) -> list[dict[str, Any]]:
     if max_lanes < 1:
         raise ValueError(f"max_lanes must be >= 1, got {max_lanes}")
@@ -186,7 +193,10 @@ def plan_lanes(
         fam, entries = raw_lanes[0]
         if len(entries) == 1:
             e = entries[0]
-            if e["kind"] in ("go", "infra") or e["segment"] == "web":
+            should_split_single = e["kind"] == "go" or e["segment"] == "web"
+            if allow_infra_shards and e["kind"] == "infra":
+                should_split_single = True
+            if should_split_single:
                 raw_lanes = [
                     (fam, [{**e, "shard": 1, "total_shards": 2}]),
                     (fam, [{**e, "shard": 2, "total_shards": 2}]),
@@ -217,6 +227,8 @@ def plan_lanes(
             expanded = []
             for fam, entries in raw_lanes:
                 if (
+                    allow_infra_shards
+                    and
                     fam == "infra"
                     and len(entries) == 1
                     and entries[0]["segment"] == "infra"
@@ -280,6 +292,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Exclude `spec` from planned lanes (used when plan job runs spec inline)",
     )
+    parser.add_argument(
+        "--allow-infra-shards",
+        action="store_true",
+        help="Allow infra to split into 2 shards when spare lanes exist",
+    )
     args = parser.parse_args(argv)
 
     segments = json.loads(args.segments_json)
@@ -292,6 +309,7 @@ def main(argv: list[str] | None = None) -> int:
         kinds,
         max_lanes=args.max_lanes,
         exclude_spec=args.exclude_spec,
+        allow_infra_shards=args.allow_infra_shards,
     )
     print(json.dumps(lanes, separators=(",", ":")))
     return 0
