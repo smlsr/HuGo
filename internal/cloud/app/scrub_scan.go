@@ -174,17 +174,18 @@ func enclosingSpan(s string, lineStart, at, from, limit int, skip textSpan) (ope
 //     JSON inside the string, and as an unclosed value whose string closes
 //     before later fields. The value is then whole up to the string's next
 //     closer after the balance, which covers what either reading holds
-//     (msg="token={"k":"v w"} end").
+//     (msg="token={"k":"v w"} end"), but ends before a secret field after
+//     the balance whose value runs past that closer (nextSecretField).
 //   - The string's closer is the quote at v: either it closes the string and
 //     the value is empty (url="x?secret=" next="v"), or it opens a value
 //     after an unmatched quote (err: "detail api_key="v") or nested in that
-//     string ("postgres://h?api_key="v w""). When the quote at v has its own
-//     closer on the line, the quotes pair up in every reading, so none can
-//     be ruled out: the quote at v opens a value up to that closer, which
-//     ends before any secret field inside it that the scrubbers redact past
-//     that closer (nextSecretField), so that field is scrubbed on its own in
-//     every reading. Without a closer, only the first reading pairs every
-//     quote, and the value is empty.
+//     string ("postgres://h?api_key="v w""). None can be ruled out, so the
+//     quote at v opens a value up to its own closer, or when it has none, up
+//     to where the string it opens would end (closeQuote). The value ends
+//     before any secret field inside it that the scrubbers redact past that
+//     end (nextSecretField), so that field is scrubbed on its own in every
+//     reading, and it is empty when such a field or the end follows the
+//     quote at once.
 func valueBound(s string, at, v int, skip textSpan) (bound int, whole bool) {
 	lineEnd := len(s)
 	if i := strings.IndexByte(s[v:], '\n'); i >= 0 {
@@ -197,51 +198,78 @@ func valueBound(s string, at, v int, skip textSpan) (bound int, whole bool) {
 		return lineEnd, false
 	case closeAt == v:
 		tok, _ := quoteTokenAt(s, v, lineEnd)
-		closeTok, _, closed := closeQuote(s, tok.end, lineEnd, tok)
-		if !closed {
-			return v, false
+		closeTok, stop, closed := closeQuote(s, tok.end, lineEnd, tok)
+		if closed {
+			stop = closeTok.end
 		}
-		return nextSecretField(s, tok.end, closeTok.end), false
+		if bound := nextSecretField(s, tok.end, stop); bound > tok.end {
+			return bound, false
+		}
+		return v, false
 	}
 	if _, closed := balancedClose(s, v, closeAt); !closed {
 		if end, closed := balancedClose(s, v, lineEnd); closed {
-			return enclosingClose(s, end, depth, lineEnd), true
+			closer := enclosingClose(s, end, depth, lineEnd)
+			if bound := nextSecretField(s, end, closer); bound < closer {
+				return end + len(strings.TrimRight(s[end:bound], scrubSpace)), true
+			}
+			return closer, true
 		}
 	}
 	return closeAt, false
 }
 
-// nextSecretField returns the start of the first secret key or secret flag
-// in s[from:limit] whose value its scrubber redacts (assignmentValue,
-// flagValue) and runs past limit, or limit. A field the scrubbers leave
-// alone (an errorLabel, a flag before a flagNonValues word) or whose value
-// ends by limit lies inside a value that ends at limit.
+// nextSecretField returns the start of the first secret key, secret flag or
+// fs.PathError operation in s[from:limit] whose value its scrubber redacts
+// (assignmentValue, flagValue, fsOperand) and runs past limit, or limit. The
+// scan goes left to right past each value that ends by limit, so a field
+// the scrubbers leave alone (an errorLabel, a flag before a flagNonValues
+// word), a field whose value ends by limit and the text inside that value
+// all lie inside a value that ends at limit.
 func nextSecretField(s string, from, limit int) int {
-	end := limit
-	for i := from; i < end; {
-		loc := scrubAssignKeyRe.FindStringSubmatchIndex(s[i:])
-		if loc == nil || i+loc[0] >= end {
-			break
+	none := []int{len(s), len(s)}
+	// Flags and operations are rare, so each one's next match (or none) is
+	// kept until the scan passes it rather than searched for at every step.
+	// An operation prefix is at most len("lstat ") long, so its search stops
+	// that far past limit.
+	find := func(re *regexp.Regexp, m []int, i, end int) []int {
+		if m != nil && m[0] >= i {
+			return m
 		}
-		shiftIndexes(loc, i)
-		if _, valueEnd, _, _, ok := assignmentValue(s, loc, textSpan{}); ok && valueEnd > limit {
-			end = loc[0]
-			break
+		if m = re.FindStringIndex(s[i:end]); m == nil {
+			return none
 		}
-		i = loc[1]
+		return []int{i + m[0], i + m[1]}
 	}
-	for i := from; i < end; {
-		loc := scrubFlagNameRe.FindStringIndex(s[i:])
-		if loc == nil || i+loc[0] >= end {
-			break
+	var flag, op []int
+	for i := from; i < limit; {
+		key := scrubAssignKeyRe.FindStringSubmatchIndex(s[i:])
+		if key == nil {
+			key = none
+		} else {
+			shiftIndexes(key, i)
 		}
-		if valueEnd, _, ok := flagValue(s, i+loc[0], i+loc[1]); ok && valueEnd > limit {
-			end = i + loc[0]
-			break
+		flag, op = find(scrubFlagNameRe, flag, i, len(s)), find(scrubFSOpPrefixRe, op, i, min(len(s), limit+len("lstat ")))
+		at, next, valueEnd, ok := min(key[0], flag[0], op[0]), 0, 0, false
+		switch {
+		case at >= limit:
+			return limit
+		case at == key[0]:
+			next = key[1]
+			_, valueEnd, _, _, ok = assignmentValue(s, key, textSpan{})
+		case at == flag[0]:
+			next = flag[1]
+			valueEnd, _, ok = flagValue(s, at, next, textSpan{})
+		default:
+			next = op[1]
+			_, valueEnd, ok = fsOperand(s, at, next)
 		}
-		i += loc[1]
+		if ok && valueEnd > limit {
+			return at
+		}
+		i = max(next, valueEnd)
 	}
-	return end
+	return limit
 }
 
 // balancedEnd returns the index after the {...} or [...] value at v,
@@ -433,9 +461,10 @@ var flagNonValues = map[string]bool{
 // flagValue decides the value at v after the secret flag name at at:
 // whether scrubFlags redacts it, its end and its replacement. A following
 // flag, a <placeholder>, [option] or (note), and the words in flagNonValues
-// are not values.
-func flagValue(s string, at, v int) (end int, repl string, ok bool) {
-	bound, whole := valueBound(s, at, v, textSpan{})
+// are not values. opaque is URL text that scrubURLs replaces first
+// (assignmentValue).
+func flagValue(s string, at, v int, opaque textSpan) (end int, repl string, ok bool) {
+	bound, whole := valueBound(s, at, v, opaque)
 	if v >= bound || strings.IndexByte("-<(", s[v]) >= 0 || s[v] == '[' && !looksLikeJSONArray(s, v, bound) {
 		return v, "", false
 	}
@@ -459,7 +488,7 @@ func scrubFlags(s string) string {
 		}
 		at, v := from+loc[0], from+loc[1]
 		from = v
-		end, repl, ok := flagValue(s, at, v)
+		end, repl, ok := flagValue(s, at, v, textSpan{})
 		if !ok {
 			continue
 		}
@@ -472,16 +501,19 @@ func scrubFlags(s string) string {
 }
 
 // closesEnclosing reports whether the quote tok after the text at at closes
-// the double-quoted string enclosing at. scrubGSM replaces a reference
-// without keeping its quotes, so it never takes such a quote: the rest of
-// the line would pair differently.
+// the double-quoted string enclosing at. scrubGSM replaces a quoted
+// reference with its quotes, so for such a quote it keeps the quote and
+// redacts only the reference body after it: the rest of the line pairs as
+// before.
 func closesEnclosing(s string, at int, tok quoteToken) bool {
 	depth, open := enclosingString(s, strings.LastIndexByte(s[:at], '\n')+1, at, textSpan{})
 	return open && tok.q == '"' && tok.depth <= depth
 }
 
 // scrubGSM replaces every gsm: reference, quoted (at any escape depth),
-// parenthesized, angle-bracketed or bare, with gsm:REDACTED.
+// parenthesized, angle-bracketed or bare, with gsm:REDACTED. A quote that
+// closes the enclosing string (closesEnclosing) stays, with only a body
+// glued to it redacted (gsm:"REDACTED" when it has its own closer).
 func scrubGSM(s string) string {
 	var b strings.Builder
 	prev := 0
@@ -495,14 +527,16 @@ func scrubGSM(s string) string {
 		for w < len(s) && (s[w] == ' ' || s[w] == '\t') {
 			w++
 		}
-		end := me
-		if bound, _ := valueBound(s, at, w, textSpan{}); w < bound {
-			tok, quoted := quoteTokenAt(s, w, bound)
+		end, repl := me, "gsm:"+redacted
+		if tok, quoted := quoteTokenAt(s, w, len(s)); quoted && closesEnclosing(s, at, tok) {
+			if e := nextSecretField(s, tok.end, plainEnd(s, tok.end, len(s), gsmPlainStops)); e > tok.end {
+				end, repl = e, "gsm:"+s[me:tok.end]+redacted
+			}
+		} else if bound, _ := valueBound(s, at, w, textSpan{}); w < bound {
+			_, quoted := quoteTokenAt(s, w, bound)
 			switch {
 			case quoted:
-				if !closesEnclosing(s, at, tok) {
-					end, _, _ = redactValue(s, w, bound, false, gsmPlainStops)
-				}
+				end, _, _ = redactValue(s, w, bound, false, gsmPlainStops)
 			case s[w] == '(' || s[w] == '<':
 				closer := byte(')')
 				if s[w] == '<' {
@@ -519,7 +553,7 @@ func scrubGSM(s string) string {
 			}
 		}
 		b.WriteString(s[prev:at])
-		b.WriteString("gsm:" + redacted)
+		b.WriteString(repl)
 		prev, from = end, end
 	}
 	b.WriteString(s[prev:])
@@ -542,22 +576,8 @@ func scrubFSOps(s string) string {
 		}
 		at, v := from+loc[0], from+loc[1]
 		from = v
-		bound, _ := valueBound(s, at, v, textSpan{})
-		if v >= bound {
-			continue
-		}
-		opStart, opEnd := v, -1
-		if tok, ok := quoteTokenAt(s, v, bound); ok && tok.q == '"' {
-			closeTok, _, closed := closeQuote(s, tok.end, bound, tok)
-			if !closed || closeTok.end >= bound || s[closeTok.end] != ':' ||
-				closeTok.end+1 < bound && s[closeTok.end+1] == '/' {
-				continue
-			}
-			opStart, opEnd = tok.end, closeTok.start
-		} else {
-			opEnd = fsOperandEnd(s, v, bound)
-		}
-		if opEnd <= opStart || isSafePath(s[opStart:opEnd]) {
+		opStart, opEnd, ok := fsOperand(s, at, v)
+		if !ok {
 			continue
 		}
 		b.WriteString(s[prev:opStart])
@@ -566,6 +586,29 @@ func scrubFSOps(s string) string {
 	}
 	b.WriteString(s[prev:])
 	return b.String()
+}
+
+// fsOperand returns the operand at v of the operation at at that scrubFSOps
+// redacts, and whether it does. The ':' after a quoted operand may lie past
+// the value's bound, which ends at that operand's closing quote when the
+// quote at v closes the enclosing string (valueBound).
+func fsOperand(s string, at, v int) (opStart, opEnd int, ok bool) {
+	bound, _ := valueBound(s, at, v, textSpan{})
+	if v >= bound {
+		return 0, 0, false
+	}
+	opStart, opEnd = v, -1
+	if tok, ok := quoteTokenAt(s, v, bound); ok && tok.q == '"' {
+		closeTok, _, closed := closeQuote(s, tok.end, bound, tok)
+		if !closed || closeTok.end >= len(s) || s[closeTok.end] != ':' ||
+			closeTok.end+1 < len(s) && s[closeTok.end+1] == '/' {
+			return 0, 0, false
+		}
+		opStart, opEnd = tok.end, closeTok.start
+	} else {
+		opEnd = fsOperandEnd(s, v, bound)
+	}
+	return opStart, opEnd, opEnd > opStart && !isSafePath(s[opStart:opEnd])
 }
 
 func fsOperandEnd(s string, v, bound int) int {

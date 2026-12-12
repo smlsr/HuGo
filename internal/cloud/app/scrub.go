@@ -607,7 +607,8 @@ func urlTokenEnd(s string, limit, start, schemeEnd, depth int) (end int, ambiguo
 // it closes a bracket opened in the URL) and '}' are part of it. Before that
 // '@', a stop or separator followed by a field whose value holds the '@'
 // (neighbourField) ends the URL, and cut reports it. A field may start at
-// an escape's own backslashes, so the field is read from there. Any other
+// an escape's own backslashes, so the field is read from there, and for an
+// escaped quote also past the quote. Any other
 // stop there runs the URL on toward the '@', and every later stop before it
 // is checked the same way: as plain userinfo when the text before the stop
 // is unfinished "user:pass" userinfo and the text up to the '@' holds no
@@ -644,7 +645,12 @@ func scanURLToken(s string, limit, start, schemeEnd, depth int) (end, ambiguousA
 		if w[i] != '\\' {
 			from += max(n, 1)
 		}
-		if valueEnd, ok := neighbourField(s, replacedSpan(s, start, schemeEnd, schemeEnd+i), from, bound); ok && valueEnd > schemeEnd+lastAt {
+		opaque := replacedSpan(s, start, schemeEnd, schemeEnd+i)
+		valueEnd, ok := neighbourField(s, opaque, from, bound)
+		if !ok && w[i] == '\\' && w[i+n-1] == '"' {
+			valueEnd, ok = neighbourField(s, opaque, from+n, bound)
+		}
+		if ok && valueEnd > schemeEnd+lastAt {
 			return schemeEnd + i, ambiguousAt, true
 		}
 		if n > 0 && ambiguousAt < 0 && !unfinishedUserinfo(w[:i], w[i:lastAt]) {
@@ -741,9 +747,10 @@ func fieldValueAt(s string, opaque textSpan, at, bound int) (valueEnd int, ok bo
 // swallowedField returns where the URL token s[from:end] must end instead:
 // before the first secret field that starts in it and whose value lies
 // outside it, with the backslashes and separators before that field left to
-// it. That is a secret flag whose dashes start a word (not "my--token")
-// and whose value scrubFlags redacts (flagValue), which always follows
-// whitespace, or a secret key (assignmentValue) whose value starts at or
+// it. That is a secret flag whose dashes start a word (not "my--token") or
+// follow an escape's letter ("\\n--api-key"; scrubFlags matches flags
+// anywhere) and whose value scrubFlags redacts (flagValue), which always
+// follows whitespace, or a secret key (assignmentValue) whose value starts at or
 // past end, or is quoted or JSON and runs past end. The key's whitespace
 // and ':' or '=' may lie past end too, and so may its closing quote when
 // the key opened with the same quote: an unquoted key never pairs with the
@@ -757,9 +764,10 @@ func swallowedField(s string, urlStart, from, end int) (int, bool) {
 		key := scrubAssignKeyRe.FindStringIndex(s[i:window])
 		if flag := scrubFlagNameRe.FindStringIndex(s[i:window]); flag != nil && i+flag[0] < end && (key == nil || flag[0] <= key[0]) {
 			f := i + flag[0]
-			if f == from || !isWordByte(s[f-1]) {
-				if _, _, ok := flagValue(s, f, i+flag[1]); ok {
-					return fieldCut(s, from, f), true
+			if f == from || !isWordByte(s[f-1]) || f >= from+2 && s[f-2] == '\\' && strings.IndexByte("nrt", s[f-1]) >= 0 {
+				cut := fieldCut(s, from, f)
+				if _, _, ok := flagValue(s, f, i+flag[1], replacedSpan(s, urlStart, from, cut)); ok {
+					return cut, true
 				}
 			}
 			i += flag[1]
