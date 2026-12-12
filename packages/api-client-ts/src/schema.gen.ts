@@ -1161,7 +1161,17 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Restart computer browser */
+        /**
+         * Restart computer browser
+         * @description Restarts the managed Chrome process inside a companion computer while
+         *     preserving its persistent user profile and logged-in sessions. Reaches
+         *     the companion over its own tunnel even when the bot's local host is
+         *     offline.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+         *     - Supports `Idempotency-Key` replay/conflict protection.
+         *     - Records a hash-chained `audit_events` entry and emits `computer.browser_restarted`.
+         */
         post: operations["restartComputerBrowser"];
         delete?: never;
         options?: never;
@@ -1176,7 +1186,23 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Open computer screen */
+        /**
+         * Open computer screen
+         * @description Upgrades to a WebSocket bridging a companion computer's live screen stream
+         *     with separate revocable `view` and `control` capabilities over the
+         *     companion's tunnel (reachable even when the local host is offline).
+         *
+         *     - HTTP upgrade requires Casbin `computer:read` (`owner`, `admin`, `member`,
+         *       and `viewer` may open the screen).
+         *     - Interactive control (`input` and `takeover`) additionally requires
+         *       Casbin `computer:control` AND an authenticated human session principal
+         *       (bot, API-key, device, and untrusted callers are refused takeover).
+         *     - Callers lacking `computer:control` (such as `viewer`) receive a
+         *       view-only session; any input frame sent on the socket is dropped with
+         *       `{"type":"error","code":"forbidden"}` and audited.
+         *     - Control and takeover sessions record hash-chained start and end audit
+         *       rows attributed strictly to the authenticated human principal.
+         */
         get: operations["openComputerScreen"];
         put?: never;
         post?: never;
@@ -1193,7 +1219,17 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Open computer terminal */
+        /**
+         * Open computer terminal
+         * @description Upgrades to a WebSocket interactive PTY session on the companion computer
+         *     over the companion's own tunnel (reachable even when the local host is
+         *     offline).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+         *     - Derives session actor strictly from the authenticated caller principal
+         *       and writes hash-chained `pty.session.start` and `pty.session.end` audit
+         *       rows without ever logging raw terminal input or output.
+         */
         get: operations["openComputerTerminal"];
         put?: never;
         post?: never;
@@ -1210,7 +1246,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List computer files */
+        /**
+         * List computer files
+         * @description Lists files and directories inside a companion computer's confined home
+         *     directory (`/home/hugo`) with cursor pagination. Reaches the companion
+         *     over its own tunnel even when the local host is offline.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+         *     - Rejects path traversal outside `/home/hugo` with `400 path_escape`.
+         */
         get: operations["listComputerFiles"];
         put?: never;
         post?: never;
@@ -1227,9 +1271,26 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Read computer file */
+        /**
+         * Read computer file
+         * @description Reads a file from a companion computer's confined home directory
+         *     (`/home/hugo`), supporting optional byte `offset`, `limit`, and `encoding`
+         *     (`utf8` or `base64`). File content is never logged.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+         *     - Rejects path traversal outside `/home/hugo` with `400 path_escape`.
+         */
         get: operations["readComputerFile"];
-        /** Write computer file */
+        /**
+         * Write computer file
+         * @description Writes a file into a companion computer's confined home directory
+         *     (`/home/hugo`), enforcing the 100 MB cap, rejecting path/symlink escapes,
+         *     and recording a hash-chained `audit_events` entry without logging file
+         *     contents.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+         *     - Supports `Idempotency-Key` replay/conflict protection.
+         */
         put: operations["writeComputerFile"];
         post?: never;
         delete?: never;
@@ -1245,7 +1306,14 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List computer processes */
+        /**
+         * List computer processes
+         * @description Lists active OS processes inside a companion computer with cursor
+         *     pagination, reaching the companion over its own tunnel even when the
+         *     local host is offline.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+         */
         get: operations["listComputerProcesses"];
         put?: never;
         post?: never;
@@ -1264,7 +1332,16 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Kill computer process */
+        /**
+         * Kill computer process
+         * @description Sends a POSIX signal (`TERM`, `KILL`, `INT`, or `HUP`; default `TERM`) to
+         *     a process running inside a companion computer and writes a hash-chained
+         *     `audit_events` entry.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+         *     - Rejects PID 1 (container init) and invalid PIDs with `400`/`422`.
+         *     - Supports `Idempotency-Key` replay/conflict protection.
+         */
         post: operations["killComputerProcess"];
         delete?: never;
         options?: never;
@@ -2572,9 +2649,191 @@ export interface components {
             /** Format: date-time */
             created_at?: string;
         };
-        /** @description ComputerControl: fields are completed by the owning ticket before code (rule 18). */
+        /** @description Base envelope for companion computer control operations (`API-COMPUTER-CTRL`). */
         ComputerControl: {
+            /** @description Target companion computer identifier. */
+            computer_id?: string;
+            /** @description Machine-readable outcome label for the control action. */
+            outcome?: string;
+        } & {
             [key: string]: unknown;
+        };
+        /** @description Optional parameters for restarting a companion computer's managed Chrome browser while keeping its persistent user profile intact. */
+        RestartComputerBrowserRequest: {
+            /** @description Optional bot identifier owning the Chrome profile when multiple bots share a computer. */
+            bot_id?: string;
+            /** @description Optional human-supplied reason recorded alongside the browser restart event (never secret values). */
+            reason?: string;
+            /** @description Reserved flag for explicit manual restart requests; server-side restart throttling still applies. */
+            force?: boolean;
+        };
+        /** @description Result of restarting a companion computer's managed browser (`POST /api/v1/computers/{computerId}/restart-browser`). */
+        ComputerBrowserRestartResponse: {
+            /** @description Target companion computer identifier. */
+            computer_id: string;
+            /** @description Associated bot identifier when bound. */
+            bot_id?: string;
+            /** @description True when Chrome was restarted; false when skipped due to restart throttling. */
+            restarted: boolean;
+            /** @description True when the 10-minute restart throttle prevented an immediate restart. */
+            throttled: boolean;
+            /** @description Outcome reason (e.g. `restarted`, `throttled`). */
+            reason?: string;
+            /** @description Loopback CDP endpoint exposed inside the companion box after restart. */
+            cdp_endpoint?: string;
+            /**
+             * Format: date-time
+             * @description Timestamp when Chrome restarted.
+             */
+            restarted_at?: string;
+            /**
+             * Format: date-time
+             * @description Earliest timestamp another browser restart is allowed when throttled.
+             */
+            next_allowed_at?: string;
+            /** @description Identifier of the hash-chained audit event recorded for this control action. */
+            audit_event_id?: string;
+        };
+        /** @description One directory or file entry inside a companion computer's home directory (`/home/hugo`). */
+        ComputerFileEntry: {
+            /** @description Path relative to `/home/hugo` (POSIX forward-slash form). */
+            path: string;
+            /** @description Base entry name. */
+            name: string;
+            /** @description True when the entry is a directory. */
+            is_dir: boolean;
+            /**
+             * Format: int64
+             * @description File size in bytes.
+             */
+            size: number;
+            /** @description POSIX permission bits formatted in octal (e.g. `0644`, `0755`). */
+            mode: string;
+            /**
+             * Format: date-time
+             * @description Last modification timestamp in RFC 3339 UTC format.
+             */
+            mod_time: string;
+        };
+        /** @description File contents read from a companion computer's confined home directory (`GET /api/v1/computers/{computerId}/files/content`). */
+        ComputerFileContent: {
+            /** @description Target companion computer identifier. */
+            computer_id: string;
+            /** @description Normalized file path relative to `/home/hugo`. */
+            path: string;
+            /**
+             * @description Content wire encoding (`utf8` for text files, `base64` for binary or requested base64 reads).
+             * @enum {string}
+             */
+            encoding: "utf8" | "base64";
+            /** @description File payload encoded per `encoding`. */
+            content: string;
+            /**
+             * Format: int64
+             * @description Total file size in bytes.
+             */
+            size: number;
+            /**
+             * Format: int64
+             * @description Byte offset where reading began.
+             */
+            offset?: number;
+            /** @description True when the read stopped at `limit` before reaching EOF. */
+            truncated?: boolean;
+            /** @description True when the returned slice reaches the end of the file. */
+            eof: boolean;
+        };
+        /** @description Request payload for writing a file under a companion computer's confined home directory (`PUT /api/v1/computers/{computerId}/files/content`). */
+        WriteComputerFileRequest: {
+            /** @description Destination path relative to `/home/hugo` (path traversal and symlink escapes are rejected). */
+            path?: string;
+            /** @description File contents encoded according to `encoding`. */
+            content?: string;
+            /**
+             * @description Encoding of `content` (`utf8` by default, or `base64`).
+             * @enum {string}
+             */
+            encoding?: "utf8" | "base64";
+            /** @description Optional POSIX permission mode in octal (e.g. `0644`); defaults to `0644`. */
+            mode?: string;
+            /** @description When true, creates missing parent directories under `/home/hugo`. */
+            create_parents?: boolean;
+        };
+        /** @description Result of writing a file into a companion computer's confined home directory (`PUT /api/v1/computers/{computerId}/files/content`). */
+        ComputerFileWriteResponse: {
+            /** @description Target companion computer identifier. */
+            computer_id: string;
+            /** @description Normalized written path relative to `/home/hugo`. */
+            path: string;
+            /**
+             * Format: int64
+             * @description Number of raw bytes persisted to disk.
+             */
+            bytes_written: number;
+            /** @description Resulting POSIX permission mode in octal. */
+            mode?: string;
+            /** @description Identifier of the hash-chained audit event recorded for this file write. */
+            audit_event_id?: string;
+        };
+        /** @description One running process inside a companion computer (`GET /api/v1/computers/{computerId}/processes`). */
+        ComputerProcess: {
+            /**
+             * Format: int32
+             * @description OS process identifier inside the companion container.
+             */
+            pid: number;
+            /**
+             * Format: int32
+             * @description Parent OS process identifier.
+             */
+            ppid?: number;
+            /** @description OS username running the process (e.g. `hugo`). */
+            user: string;
+            /** @description Short process state code (e.g. `R`, `S`, `Z`). */
+            state?: string;
+            /**
+             * Format: double
+             * @description Instantaneous CPU utilization percentage.
+             */
+            cpu_percent?: number;
+            /**
+             * Format: int64
+             * @description Resident set size in bytes.
+             */
+            rss_bytes?: number;
+            /** @description Process command line with secret values scrubbed. */
+            command: string;
+            /**
+             * Format: date-time
+             * @description Process start timestamp when available.
+             */
+            started_at?: string;
+        };
+        /** @description Optional signal specification for terminating a process inside a companion computer (`POST /api/v1/computers/{computerId}/processes/{pid}/kill`). */
+        KillComputerProcessRequest: {
+            /**
+             * @description POSIX signal to send (`TERM` by default).
+             * @enum {string}
+             */
+            signal?: "TERM" | "KILL" | "INT" | "HUP";
+            /** @description Optional reason recorded in the audit log. */
+            reason?: string;
+        };
+        /** @description Result of signaling a process inside a companion computer (`POST /api/v1/computers/{computerId}/processes/{pid}/kill`). */
+        ComputerProcessKillResponse: {
+            /** @description Target companion computer identifier. */
+            computer_id: string;
+            /**
+             * Format: int32
+             * @description Signaled OS process identifier.
+             */
+            pid: number;
+            /** @description Delivered POSIX signal name (e.g. `TERM`, `KILL`). */
+            signal: string;
+            /** @description True when the signal was delivered to the target process. */
+            killed: boolean;
+            /** @description Identifier of the hash-chained audit event recorded for this process kill. */
+            audit_event_id?: string;
         };
         /** @description Projection of table `sign_in_requests` (secret and tenant columns never returned). */
         SignInRequest: {
@@ -6347,10 +6606,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["RestartComputerBrowserRequest"];
             };
         };
         responses: {
@@ -6362,8 +6618,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["ComputerControl"];
+                    "application/json": components["schemas"]["ComputerBrowserRestartResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -6379,7 +6634,18 @@ export interface operations {
     };
     openComputerScreen: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Requested screen capability (`view` or `control`). Downgraded to `view` unless Casbin allows `computer:control` and the caller is a human session. */
+                capability?: "view" | "control";
+                /** @description Optional bot identifier for single-controller takeover lease fencing. */
+                bot_id?: string;
+                /** @description Screen source mode (`desktop` or `browser`). */
+                mode?: "desktop" | "browser";
+                /** @description Target frames per second (1-30). */
+                fps?: number;
+                /** @description Target JPEG/WebP quality (10-100). */
+                quality?: number;
+            };
             header?: never;
             path: {
                 computerId: string;
@@ -6408,7 +6674,16 @@ export interface operations {
     };
     openComputerTerminal: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional starting working directory inside `/home/hugo`. */
+                cwd?: string;
+                /** @description Initial terminal width in columns (1-1000, default 80). */
+                cols?: number;
+                /** @description Initial terminal height in rows (1-1000, default 24). */
+                rows?: number;
+                /** @description Optional bot identifier for audit correlation. */
+                bot_id?: string;
+            };
             header?: never;
             path: {
                 computerId: string;
@@ -6438,6 +6713,10 @@ export interface operations {
     listComputerFiles: {
         parameters: {
             query?: {
+                /** @description Directory path relative to `/home/hugo` (defaults to `.`). */
+                path?: string;
+                /** @description When true, recursively traverses subdirectories under `path`. */
+                recursive?: boolean;
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
             };
@@ -6457,13 +6736,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "items": []
-                     *     }
-                     */
                     "application/json": {
-                        items: components["schemas"]["ComputerControl"][];
+                        items: components["schemas"]["ComputerFileEntry"][];
+                        /** @description Normalized directory path relative to `/home/hugo`. */
+                        path?: string;
                         next_cursor?: string;
                     };
                 };
@@ -6481,7 +6757,16 @@ export interface operations {
     };
     readComputerFile: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description File path relative to `/home/hugo`. */
+                path?: string;
+                /** @description Non-negative byte offset to start reading from. */
+                offset?: number;
+                /** @description Maximum bytes to read (capped by the box 100 MB limit). */
+                limit?: number;
+                /** @description Requested response content encoding (`utf8` or `base64`). */
+                encoding?: "utf8" | "base64";
+            };
             header?: never;
             path: {
                 computerId: string;
@@ -6498,8 +6783,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["ComputerControl"];
+                    "application/json": components["schemas"]["ComputerFileContent"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -6526,10 +6810,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["WriteComputerFileRequest"];
             };
         };
         responses: {
@@ -6541,8 +6822,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["ComputerControl"];
+                    "application/json": components["schemas"]["ComputerFileWriteResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -6578,13 +6858,8 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "items": []
-                     *     }
-                     */
                     "application/json": {
-                        items: components["schemas"]["ComputerControl"][];
+                        items: components["schemas"]["ComputerProcess"][];
                         next_cursor?: string;
                     };
                 };
@@ -6614,10 +6889,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["KillComputerProcessRequest"];
             };
         };
         responses: {
@@ -6629,8 +6901,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["ComputerControl"];
+                    "application/json": components["schemas"]["ComputerProcessKillResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];

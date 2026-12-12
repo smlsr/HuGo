@@ -23,6 +23,120 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for ComputerFileContentEncoding.
+const (
+	ComputerFileContentEncodingBase64 ComputerFileContentEncoding = "base64"
+	ComputerFileContentEncodingUtf8   ComputerFileContentEncoding = "utf8"
+)
+
+// Valid indicates whether the value is a known member of the ComputerFileContentEncoding enum.
+func (e ComputerFileContentEncoding) Valid() bool {
+	switch e {
+	case ComputerFileContentEncodingBase64:
+		return true
+	case ComputerFileContentEncodingUtf8:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for KillComputerProcessRequestSignal.
+const (
+	HUP  KillComputerProcessRequestSignal = "HUP"
+	INT  KillComputerProcessRequestSignal = "INT"
+	KILL KillComputerProcessRequestSignal = "KILL"
+	TERM KillComputerProcessRequestSignal = "TERM"
+)
+
+// Valid indicates whether the value is a known member of the KillComputerProcessRequestSignal enum.
+func (e KillComputerProcessRequestSignal) Valid() bool {
+	switch e {
+	case HUP:
+		return true
+	case INT:
+		return true
+	case KILL:
+		return true
+	case TERM:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WriteComputerFileRequestEncoding.
+const (
+	WriteComputerFileRequestEncodingBase64 WriteComputerFileRequestEncoding = "base64"
+	WriteComputerFileRequestEncodingUtf8   WriteComputerFileRequestEncoding = "utf8"
+)
+
+// Valid indicates whether the value is a known member of the WriteComputerFileRequestEncoding enum.
+func (e WriteComputerFileRequestEncoding) Valid() bool {
+	switch e {
+	case WriteComputerFileRequestEncodingBase64:
+		return true
+	case WriteComputerFileRequestEncodingUtf8:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ReadComputerFileParamsEncoding.
+const (
+	ReadComputerFileParamsEncodingBase64 ReadComputerFileParamsEncoding = "base64"
+	ReadComputerFileParamsEncodingUtf8   ReadComputerFileParamsEncoding = "utf8"
+)
+
+// Valid indicates whether the value is a known member of the ReadComputerFileParamsEncoding enum.
+func (e ReadComputerFileParamsEncoding) Valid() bool {
+	switch e {
+	case ReadComputerFileParamsEncodingBase64:
+		return true
+	case ReadComputerFileParamsEncodingUtf8:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for OpenComputerScreenParamsCapability.
+const (
+	Control OpenComputerScreenParamsCapability = "control"
+	View    OpenComputerScreenParamsCapability = "view"
+)
+
+// Valid indicates whether the value is a known member of the OpenComputerScreenParamsCapability enum.
+func (e OpenComputerScreenParamsCapability) Valid() bool {
+	switch e {
+	case Control:
+		return true
+	case View:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for OpenComputerScreenParamsMode.
+const (
+	Browser OpenComputerScreenParamsMode = "browser"
+	Desktop OpenComputerScreenParamsMode = "desktop"
+)
+
+// Valid indicates whether the value is a known member of the OpenComputerScreenParamsMode enum.
+func (e OpenComputerScreenParamsMode) Valid() bool {
+	switch e {
+	case Browser:
+		return true
+	case Desktop:
+		return true
+	default:
+		return false
+	}
+}
+
 // Account Projection of table `accounts` (secret and tenant columns never returned).
 type Account struct {
 	CreatedAt *time.Time `json:"created_at,omitempty"`
@@ -126,8 +240,149 @@ type Computer struct {
 	State        *string    `json:"state,omitempty"`
 }
 
-// ComputerControl ComputerControl: fields are completed by the owning ticket before code (rule 18).
-type ComputerControl map[string]any
+// ComputerBrowserRestartResponse Result of restarting a companion computer's managed browser (`POST /api/v1/computers/{computerId}/restart-browser`).
+type ComputerBrowserRestartResponse struct {
+	// AuditEventId Identifier of the hash-chained audit event recorded for this control action.
+	AuditEventId *string `json:"audit_event_id,omitempty"`
+
+	// BotId Associated bot identifier when bound.
+	BotId *string `json:"bot_id,omitempty"`
+
+	// CdpEndpoint Loopback CDP endpoint exposed inside the companion box after restart.
+	CdpEndpoint *string `json:"cdp_endpoint,omitempty"`
+
+	// ComputerId Target companion computer identifier.
+	ComputerId string `json:"computer_id"`
+
+	// NextAllowedAt Earliest timestamp another browser restart is allowed when throttled.
+	NextAllowedAt *time.Time `json:"next_allowed_at,omitempty"`
+
+	// Reason Outcome reason (e.g. `restarted`, `throttled`).
+	Reason *string `json:"reason,omitempty"`
+
+	// Restarted True when Chrome was restarted; false when skipped due to restart throttling.
+	Restarted bool `json:"restarted"`
+
+	// RestartedAt Timestamp when Chrome restarted.
+	RestartedAt *time.Time `json:"restarted_at,omitempty"`
+
+	// Throttled True when the 10-minute restart throttle prevented an immediate restart.
+	Throttled bool `json:"throttled"`
+}
+
+// ComputerFileContent File contents read from a companion computer's confined home directory (`GET /api/v1/computers/{computerId}/files/content`).
+type ComputerFileContent struct {
+	// ComputerId Target companion computer identifier.
+	ComputerId string `json:"computer_id"`
+
+	// Content File payload encoded per `encoding`.
+	Content string `json:"content"`
+
+	// Encoding Content wire encoding (`utf8` for text files, `base64` for binary or requested base64 reads).
+	Encoding ComputerFileContentEncoding `json:"encoding"`
+
+	// Eof True when the returned slice reaches the end of the file.
+	Eof bool `json:"eof"`
+
+	// Offset Byte offset where reading began.
+	Offset *int64 `json:"offset,omitempty"`
+
+	// Path Normalized file path relative to `/home/hugo`.
+	Path string `json:"path"`
+
+	// Size Total file size in bytes.
+	Size int64 `json:"size"`
+
+	// Truncated True when the read stopped at `limit` before reaching EOF.
+	Truncated *bool `json:"truncated,omitempty"`
+}
+
+// ComputerFileContentEncoding Content wire encoding (`utf8` for text files, `base64` for binary or requested base64 reads).
+type ComputerFileContentEncoding string
+
+// ComputerFileEntry One directory or file entry inside a companion computer's home directory (`/home/hugo`).
+type ComputerFileEntry struct {
+	// IsDir True when the entry is a directory.
+	IsDir bool `json:"is_dir"`
+
+	// ModTime Last modification timestamp in RFC 3339 UTC format.
+	ModTime time.Time `json:"mod_time"`
+
+	// Mode POSIX permission bits formatted in octal (e.g. `0644`, `0755`).
+	Mode string `json:"mode"`
+
+	// Name Base entry name.
+	Name string `json:"name"`
+
+	// Path Path relative to `/home/hugo` (POSIX forward-slash form).
+	Path string `json:"path"`
+
+	// Size File size in bytes.
+	Size int64 `json:"size"`
+}
+
+// ComputerFileWriteResponse Result of writing a file into a companion computer's confined home directory (`PUT /api/v1/computers/{computerId}/files/content`).
+type ComputerFileWriteResponse struct {
+	// AuditEventId Identifier of the hash-chained audit event recorded for this file write.
+	AuditEventId *string `json:"audit_event_id,omitempty"`
+
+	// BytesWritten Number of raw bytes persisted to disk.
+	BytesWritten int64 `json:"bytes_written"`
+
+	// ComputerId Target companion computer identifier.
+	ComputerId string `json:"computer_id"`
+
+	// Mode Resulting POSIX permission mode in octal.
+	Mode *string `json:"mode,omitempty"`
+
+	// Path Normalized written path relative to `/home/hugo`.
+	Path string `json:"path"`
+}
+
+// ComputerProcess One running process inside a companion computer (`GET /api/v1/computers/{computerId}/processes`).
+type ComputerProcess struct {
+	// Command Process command line with secret values scrubbed.
+	Command string `json:"command"`
+
+	// CpuPercent Instantaneous CPU utilization percentage.
+	CpuPercent *float64 `json:"cpu_percent,omitempty"`
+
+	// Pid OS process identifier inside the companion container.
+	Pid int32 `json:"pid"`
+
+	// Ppid Parent OS process identifier.
+	Ppid *int32 `json:"ppid,omitempty"`
+
+	// RssBytes Resident set size in bytes.
+	RssBytes *int64 `json:"rss_bytes,omitempty"`
+
+	// StartedAt Process start timestamp when available.
+	StartedAt *time.Time `json:"started_at,omitempty"`
+
+	// State Short process state code (e.g. `R`, `S`, `Z`).
+	State *string `json:"state,omitempty"`
+
+	// User OS username running the process (e.g. `hugo`).
+	User string `json:"user"`
+}
+
+// ComputerProcessKillResponse Result of signaling a process inside a companion computer (`POST /api/v1/computers/{computerId}/processes/{pid}/kill`).
+type ComputerProcessKillResponse struct {
+	// AuditEventId Identifier of the hash-chained audit event recorded for this process kill.
+	AuditEventId *string `json:"audit_event_id,omitempty"`
+
+	// ComputerId Target companion computer identifier.
+	ComputerId string `json:"computer_id"`
+
+	// Killed True when the signal was delivered to the target process.
+	Killed bool `json:"killed"`
+
+	// Pid Signaled OS process identifier.
+	Pid int32 `json:"pid"`
+
+	// Signal Delivered POSIX signal name (e.g. `TERM`, `KILL`).
+	Signal string `json:"signal"`
+}
 
 // Conversation Projection of table `conversations` (secret and tenant columns never returned).
 type Conversation struct {
@@ -203,6 +458,18 @@ type FleetServiceRow struct {
 
 // InferenceModel InferenceModel: fields are completed by the owning ticket before code (rule 18).
 type InferenceModel map[string]any
+
+// KillComputerProcessRequest Optional signal specification for terminating a process inside a companion computer (`POST /api/v1/computers/{computerId}/processes/{pid}/kill`).
+type KillComputerProcessRequest struct {
+	// Reason Optional reason recorded in the audit log.
+	Reason *string `json:"reason,omitempty"`
+
+	// Signal POSIX signal to send (`TERM` by default).
+	Signal *KillComputerProcessRequestSignal `json:"signal,omitempty"`
+}
+
+// KillComputerProcessRequestSignal POSIX signal to send (`TERM` by default).
+type KillComputerProcessRequestSignal string
 
 // McpGateway McpGateway: fields are completed by the owning ticket before code (rule 18).
 type McpGateway map[string]any
@@ -362,6 +629,18 @@ type RegistryPlugin struct {
 	PublisherId *string `json:"publisher_id,omitempty"`
 }
 
+// RestartComputerBrowserRequest Optional parameters for restarting a companion computer's managed Chrome browser while keeping its persistent user profile intact.
+type RestartComputerBrowserRequest struct {
+	// BotId Optional bot identifier owning the Chrome profile when multiple bots share a computer.
+	BotId *string `json:"bot_id,omitempty"`
+
+	// Force Reserved flag for explicit manual restart requests; server-side restart throttling still applies.
+	Force *bool `json:"force,omitempty"`
+
+	// Reason Optional human-supplied reason recorded alongside the browser restart event (never secret values).
+	Reason *string `json:"reason,omitempty"`
+}
+
 // Routine Projection of table `routines` (secret and tenant columns never returned).
 type Routine struct {
 	BotId         *string `json:"bot_id,omitempty"`
@@ -437,6 +716,27 @@ type WebhookEndpoint struct {
 	Id        *string    `json:"id,omitempty"`
 	RoutineId *string    `json:"routine_id,omitempty"`
 }
+
+// WriteComputerFileRequest Request payload for writing a file under a companion computer's confined home directory (`PUT /api/v1/computers/{computerId}/files/content`).
+type WriteComputerFileRequest struct {
+	// Content File contents encoded according to `encoding`.
+	Content *string `json:"content,omitempty"`
+
+	// CreateParents When true, creates missing parent directories under `/home/hugo`.
+	CreateParents *bool `json:"create_parents,omitempty"`
+
+	// Encoding Encoding of `content` (`utf8` by default, or `base64`).
+	Encoding *WriteComputerFileRequestEncoding `json:"encoding,omitempty"`
+
+	// Mode Optional POSIX permission mode in octal (e.g. `0644`); defaults to `0644`.
+	Mode *string `json:"mode,omitempty"`
+
+	// Path Destination path relative to `/home/hugo` (path traversal and symlink escapes are rejected).
+	Path *string `json:"path,omitempty"`
+}
+
+// WriteComputerFileRequestEncoding Encoding of `content` (`utf8` by default, or `base64`).
+type WriteComputerFileRequestEncoding string
 
 // Cursor defines model for Cursor.
 type Cursor = string
@@ -836,12 +1136,32 @@ type UpdateComputerParams struct {
 
 // ListComputerFilesParams defines parameters for ListComputerFiles.
 type ListComputerFilesParams struct {
-	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
-	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+	// Path Directory path relative to `/home/hugo` (defaults to `.`).
+	Path *string `form:"path,omitempty" json:"path,omitempty"`
+
+	// Recursive When true, recursively traverses subdirectories under `path`.
+	Recursive *bool   `form:"recursive,omitempty" json:"recursive,omitempty"`
+	Cursor    *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit     *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
-// WriteComputerFileJSONBody defines body for WriteComputerFile for application/json ContentType.
-type WriteComputerFileJSONBody map[string]any
+// ReadComputerFileParams defines parameters for ReadComputerFile.
+type ReadComputerFileParams struct {
+	// Path File path relative to `/home/hugo`.
+	Path *string `form:"path,omitempty" json:"path,omitempty"`
+
+	// Offset Non-negative byte offset to start reading from.
+	Offset *int64 `form:"offset,omitempty" json:"offset,omitempty"`
+
+	// Limit Maximum bytes to read (capped by the box 100 MB limit).
+	Limit *int64 `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Encoding Requested response content encoding (`utf8` or `base64`).
+	Encoding *ReadComputerFileParamsEncoding `form:"encoding,omitempty" json:"encoding,omitempty"`
+}
+
+// ReadComputerFileParamsEncoding defines parameters for ReadComputerFile.
+type ReadComputerFileParamsEncoding string
 
 // WriteComputerFileParams defines parameters for WriteComputerFile.
 type WriteComputerFileParams struct {
@@ -854,21 +1174,39 @@ type ListComputerProcessesParams struct {
 	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
-// KillComputerProcessJSONBody defines body for KillComputerProcess for application/json ContentType.
-type KillComputerProcessJSONBody map[string]any
-
 // KillComputerProcessParams defines parameters for KillComputerProcess.
 type KillComputerProcessParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
 
-// RestartComputerBrowserJSONBody defines body for RestartComputerBrowser for application/json ContentType.
-type RestartComputerBrowserJSONBody map[string]any
-
 // RestartComputerBrowserParams defines parameters for RestartComputerBrowser.
 type RestartComputerBrowserParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
+
+// OpenComputerScreenParams defines parameters for OpenComputerScreen.
+type OpenComputerScreenParams struct {
+	// Capability Requested screen capability (`view` or `control`). Downgraded to `view` unless Casbin allows `computer:control` and the caller is a human session.
+	Capability *OpenComputerScreenParamsCapability `form:"capability,omitempty" json:"capability,omitempty"`
+
+	// BotId Optional bot identifier for single-controller takeover lease fencing.
+	BotId *string `form:"bot_id,omitempty" json:"bot_id,omitempty"`
+
+	// Mode Screen source mode (`desktop` or `browser`).
+	Mode *OpenComputerScreenParamsMode `form:"mode,omitempty" json:"mode,omitempty"`
+
+	// Fps Target frames per second (1-30).
+	Fps *int `form:"fps,omitempty" json:"fps,omitempty"`
+
+	// Quality Target JPEG/WebP quality (10-100).
+	Quality *int `form:"quality,omitempty" json:"quality,omitempty"`
+}
+
+// OpenComputerScreenParamsCapability defines parameters for OpenComputerScreen.
+type OpenComputerScreenParamsCapability string
+
+// OpenComputerScreenParamsMode defines parameters for OpenComputerScreen.
+type OpenComputerScreenParamsMode string
 
 // SleepComputerJSONBody defines body for SleepComputer for application/json ContentType.
 type SleepComputerJSONBody map[string]any
@@ -876,6 +1214,21 @@ type SleepComputerJSONBody map[string]any
 // SleepComputerParams defines parameters for SleepComputer.
 type SleepComputerParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
+// OpenComputerTerminalParams defines parameters for OpenComputerTerminal.
+type OpenComputerTerminalParams struct {
+	// Cwd Optional starting working directory inside `/home/hugo`.
+	Cwd *string `form:"cwd,omitempty" json:"cwd,omitempty"`
+
+	// Cols Initial terminal width in columns (1-1000, default 80).
+	Cols *int `form:"cols,omitempty" json:"cols,omitempty"`
+
+	// Rows Initial terminal height in rows (1-1000, default 24).
+	Rows *int `form:"rows,omitempty" json:"rows,omitempty"`
+
+	// BotId Optional bot identifier for audit correlation.
+	BotId *string `form:"bot_id,omitempty" json:"bot_id,omitempty"`
 }
 
 // WakeComputerJSONBody defines body for WakeComputer for application/json ContentType.
@@ -1498,13 +1851,13 @@ type CreateComputerJSONRequestBody CreateComputerJSONBody
 type UpdateComputerJSONRequestBody UpdateComputerJSONBody
 
 // WriteComputerFileJSONRequestBody defines body for WriteComputerFile for application/json ContentType.
-type WriteComputerFileJSONRequestBody WriteComputerFileJSONBody
+type WriteComputerFileJSONRequestBody = WriteComputerFileRequest
 
 // KillComputerProcessJSONRequestBody defines body for KillComputerProcess for application/json ContentType.
-type KillComputerProcessJSONRequestBody KillComputerProcessJSONBody
+type KillComputerProcessJSONRequestBody = KillComputerProcessRequest
 
 // RestartComputerBrowserJSONRequestBody defines body for RestartComputerBrowser for application/json ContentType.
-type RestartComputerBrowserJSONRequestBody RestartComputerBrowserJSONBody
+type RestartComputerBrowserJSONRequestBody = RestartComputerBrowserRequest
 
 // SleepComputerJSONRequestBody defines body for SleepComputer for application/json ContentType.
 type SleepComputerJSONRequestBody SleepComputerJSONBody
@@ -2330,15 +2683,37 @@ type ClientInterface interface {
 
 	// ListComputerFiles List computer files
 	//
+	// Lists files and directories inside a companion computer's confined home
+	// directory (`/home/hugo`) with cursor pagination. Reaches the companion
+	// over its own tunnel even when the local host is offline.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+	// - Rejects path traversal outside `/home/hugo` with `400 path_escape`.
+	//
 	// Corresponds with GET /api/v1/computers/{computerId}/files (the `ListComputerFiles` operationId).
 	ListComputerFiles(ctx context.Context, computerId string, params *ListComputerFilesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ReadComputerFile Read computer file
 	//
+	// Reads a file from a companion computer's confined home directory
+	// (`/home/hugo`), supporting optional byte `offset`, `limit`, and `encoding`
+	// (`utf8` or `base64`). File content is never logged.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+	// - Rejects path traversal outside `/home/hugo` with `400 path_escape`.
+	//
 	// Corresponds with GET /api/v1/computers/{computerId}/files/content (the `ReadComputerFile` operationId).
-	ReadComputerFile(ctx context.Context, computerId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+	ReadComputerFile(ctx context.Context, computerId string, params *ReadComputerFileParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// WriteComputerFileWithBody Write computer file
+	//
+	// Writes a file into a companion computer's confined home directory
+	// (`/home/hugo`), enforcing the 100 MB cap, rejecting path/symlink escapes,
+	// and recording a hash-chained `audit_events` entry without logging file
+	// contents.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+	// - Supports `Idempotency-Key` replay/conflict protection.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2347,6 +2722,14 @@ type ClientInterface interface {
 
 	// WriteComputerFile Write computer file
 	//
+	// Writes a file into a companion computer's confined home directory
+	// (`/home/hugo`), enforcing the 100 MB cap, rejecting path/symlink escapes,
+	// and recording a hash-chained `audit_events` entry without logging file
+	// contents.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+	// - Supports `Idempotency-Key` replay/conflict protection.
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with PUT /api/v1/computers/{computerId}/files/content (the `WriteComputerFile` operationId).
@@ -2354,10 +2737,24 @@ type ClientInterface interface {
 
 	// ListComputerProcesses List computer processes
 	//
+	// Lists active OS processes inside a companion computer with cursor
+	// pagination, reaching the companion over its own tunnel even when the
+	// local host is offline.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+	//
 	// Corresponds with GET /api/v1/computers/{computerId}/processes (the `ListComputerProcesses` operationId).
 	ListComputerProcesses(ctx context.Context, computerId string, params *ListComputerProcessesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// KillComputerProcessWithBody Kill computer process
+	//
+	// Sends a POSIX signal (`TERM`, `KILL`, `INT`, or `HUP`; default `TERM`) to
+	// a process running inside a companion computer and writes a hash-chained
+	// `audit_events` entry.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+	// - Rejects PID 1 (container init) and invalid PIDs with `400`/`422`.
+	// - Supports `Idempotency-Key` replay/conflict protection.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2366,12 +2763,29 @@ type ClientInterface interface {
 
 	// KillComputerProcess Kill computer process
 	//
+	// Sends a POSIX signal (`TERM`, `KILL`, `INT`, or `HUP`; default `TERM`) to
+	// a process running inside a companion computer and writes a hash-chained
+	// `audit_events` entry.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+	// - Rejects PID 1 (container init) and invalid PIDs with `400`/`422`.
+	// - Supports `Idempotency-Key` replay/conflict protection.
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /api/v1/computers/{computerId}/processes/{pid}/kill (the `KillComputerProcess` operationId).
 	KillComputerProcess(ctx context.Context, computerId string, pid string, params *KillComputerProcessParams, body KillComputerProcessJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// RestartComputerBrowserWithBody Restart computer browser
+	//
+	// Restarts the managed Chrome process inside a companion computer while
+	// preserving its persistent user profile and logged-in sessions. Reaches
+	// the companion over its own tunnel even when the bot's local host is
+	// offline.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+	// - Supports `Idempotency-Key` replay/conflict protection.
+	// - Records a hash-chained `audit_events` entry and emits `computer.browser_restarted`.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2380,6 +2794,15 @@ type ClientInterface interface {
 
 	// RestartComputerBrowser Restart computer browser
 	//
+	// Restarts the managed Chrome process inside a companion computer while
+	// preserving its persistent user profile and logged-in sessions. Reaches
+	// the companion over its own tunnel even when the bot's local host is
+	// offline.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+	// - Supports `Idempotency-Key` replay/conflict protection.
+	// - Records a hash-chained `audit_events` entry and emits `computer.browser_restarted`.
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /api/v1/computers/{computerId}/restart-browser (the `RestartComputerBrowser` operationId).
@@ -2387,8 +2810,23 @@ type ClientInterface interface {
 
 	// OpenComputerScreen Open computer screen
 	//
+	// Upgrades to a WebSocket bridging a companion computer's live screen stream
+	// with separate revocable `view` and `control` capabilities over the
+	// companion's tunnel (reachable even when the local host is offline).
+	//
+	// - HTTP upgrade requires Casbin `computer:read` (`owner`, `admin`, `member`,
+	//   and `viewer` may open the screen).
+	// - Interactive control (`input` and `takeover`) additionally requires
+	//   Casbin `computer:control` AND an authenticated human session principal
+	//   (bot, API-key, device, and untrusted callers are refused takeover).
+	// - Callers lacking `computer:control` (such as `viewer`) receive a
+	//   view-only session; any input frame sent on the socket is dropped with
+	//   `{"type":"error","code":"forbidden"}` and audited.
+	// - Control and takeover sessions record hash-chained start and end audit
+	//   rows attributed strictly to the authenticated human principal.
+	//
 	// Corresponds with GET /api/v1/computers/{computerId}/screen (the `OpenComputerScreen` operationId).
-	OpenComputerScreen(ctx context.Context, computerId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+	OpenComputerScreen(ctx context.Context, computerId string, params *OpenComputerScreenParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// SleepComputerWithBody Sleep computer
 	//
@@ -2406,8 +2844,17 @@ type ClientInterface interface {
 
 	// OpenComputerTerminal Open computer terminal
 	//
+	// Upgrades to a WebSocket interactive PTY session on the companion computer
+	// over the companion's own tunnel (reachable even when the local host is
+	// offline).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+	// - Derives session actor strictly from the authenticated caller principal
+	//   and writes hash-chained `pty.session.start` and `pty.session.end` audit
+	//   rows without ever logging raw terminal input or output.
+	//
 	// Corresponds with GET /api/v1/computers/{computerId}/terminal (the `OpenComputerTerminal` operationId).
-	OpenComputerTerminal(ctx context.Context, computerId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+	OpenComputerTerminal(ctx context.Context, computerId string, params *OpenComputerTerminalParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// WakeComputerWithBody Wake computer
 	//
@@ -4894,6 +5341,13 @@ func (c *Client) UpdateComputer(ctx context.Context, computerId string, params *
 
 // ListComputerFiles List computer files
 //
+// Lists files and directories inside a companion computer's confined home
+// directory (`/home/hugo`) with cursor pagination. Reaches the companion
+// over its own tunnel even when the local host is offline.
+//
+// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+// - Rejects path traversal outside `/home/hugo` with `400 path_escape`.
+//
 // Corresponds with GET /api/v1/computers/{computerId}/files (the `ListComputerFiles` operationId).
 func (c *Client) ListComputerFiles(ctx context.Context, computerId string, params *ListComputerFilesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListComputerFilesRequest(c.Server, computerId, params)
@@ -4909,9 +5363,16 @@ func (c *Client) ListComputerFiles(ctx context.Context, computerId string, param
 
 // ReadComputerFile Read computer file
 //
+// Reads a file from a companion computer's confined home directory
+// (`/home/hugo`), supporting optional byte `offset`, `limit`, and `encoding`
+// (`utf8` or `base64`). File content is never logged.
+//
+// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+// - Rejects path traversal outside `/home/hugo` with `400 path_escape`.
+//
 // Corresponds with GET /api/v1/computers/{computerId}/files/content (the `ReadComputerFile` operationId).
-func (c *Client) ReadComputerFile(ctx context.Context, computerId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewReadComputerFileRequest(c.Server, computerId)
+func (c *Client) ReadComputerFile(ctx context.Context, computerId string, params *ReadComputerFileParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReadComputerFileRequest(c.Server, computerId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -4923,6 +5384,14 @@ func (c *Client) ReadComputerFile(ctx context.Context, computerId string, reqEdi
 }
 
 // WriteComputerFileWithBody Write computer file
+//
+// Writes a file into a companion computer's confined home directory
+// (`/home/hugo`), enforcing the 100 MB cap, rejecting path/symlink escapes,
+// and recording a hash-chained `audit_events` entry without logging file
+// contents.
+//
+// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+// - Supports `Idempotency-Key` replay/conflict protection.
 //
 // Takes any type of body and a specified content type.
 //
@@ -4941,6 +5410,14 @@ func (c *Client) WriteComputerFileWithBody(ctx context.Context, computerId strin
 
 // WriteComputerFile Write computer file
 //
+// Writes a file into a companion computer's confined home directory
+// (`/home/hugo`), enforcing the 100 MB cap, rejecting path/symlink escapes,
+// and recording a hash-chained `audit_events` entry without logging file
+// contents.
+//
+// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+// - Supports `Idempotency-Key` replay/conflict protection.
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with PUT /api/v1/computers/{computerId}/files/content (the `WriteComputerFile` operationId).
@@ -4958,6 +5435,12 @@ func (c *Client) WriteComputerFile(ctx context.Context, computerId string, param
 
 // ListComputerProcesses List computer processes
 //
+// Lists active OS processes inside a companion computer with cursor
+// pagination, reaching the companion over its own tunnel even when the
+// local host is offline.
+//
+// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+//
 // Corresponds with GET /api/v1/computers/{computerId}/processes (the `ListComputerProcesses` operationId).
 func (c *Client) ListComputerProcesses(ctx context.Context, computerId string, params *ListComputerProcessesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListComputerProcessesRequest(c.Server, computerId, params)
@@ -4972,6 +5455,14 @@ func (c *Client) ListComputerProcesses(ctx context.Context, computerId string, p
 }
 
 // KillComputerProcessWithBody Kill computer process
+//
+// Sends a POSIX signal (`TERM`, `KILL`, `INT`, or `HUP`; default `TERM`) to
+// a process running inside a companion computer and writes a hash-chained
+// `audit_events` entry.
+//
+// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+// - Rejects PID 1 (container init) and invalid PIDs with `400`/`422`.
+// - Supports `Idempotency-Key` replay/conflict protection.
 //
 // Takes any type of body and a specified content type.
 //
@@ -4990,6 +5481,14 @@ func (c *Client) KillComputerProcessWithBody(ctx context.Context, computerId str
 
 // KillComputerProcess Kill computer process
 //
+// Sends a POSIX signal (`TERM`, `KILL`, `INT`, or `HUP`; default `TERM`) to
+// a process running inside a companion computer and writes a hash-chained
+// `audit_events` entry.
+//
+// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+// - Rejects PID 1 (container init) and invalid PIDs with `400`/`422`.
+// - Supports `Idempotency-Key` replay/conflict protection.
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /api/v1/computers/{computerId}/processes/{pid}/kill (the `KillComputerProcess` operationId).
@@ -5006,6 +5505,15 @@ func (c *Client) KillComputerProcess(ctx context.Context, computerId string, pid
 }
 
 // RestartComputerBrowserWithBody Restart computer browser
+//
+// Restarts the managed Chrome process inside a companion computer while
+// preserving its persistent user profile and logged-in sessions. Reaches
+// the companion over its own tunnel even when the bot's local host is
+// offline.
+//
+// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+// - Supports `Idempotency-Key` replay/conflict protection.
+// - Records a hash-chained `audit_events` entry and emits `computer.browser_restarted`.
 //
 // Takes any type of body and a specified content type.
 //
@@ -5024,6 +5532,15 @@ func (c *Client) RestartComputerBrowserWithBody(ctx context.Context, computerId 
 
 // RestartComputerBrowser Restart computer browser
 //
+// Restarts the managed Chrome process inside a companion computer while
+// preserving its persistent user profile and logged-in sessions. Reaches
+// the companion over its own tunnel even when the bot's local host is
+// offline.
+//
+// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+// - Supports `Idempotency-Key` replay/conflict protection.
+// - Records a hash-chained `audit_events` entry and emits `computer.browser_restarted`.
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /api/v1/computers/{computerId}/restart-browser (the `RestartComputerBrowser` operationId).
@@ -5041,9 +5558,24 @@ func (c *Client) RestartComputerBrowser(ctx context.Context, computerId string, 
 
 // OpenComputerScreen Open computer screen
 //
+// Upgrades to a WebSocket bridging a companion computer's live screen stream
+// with separate revocable `view` and `control` capabilities over the
+// companion's tunnel (reachable even when the local host is offline).
+//
+//   - HTTP upgrade requires Casbin `computer:read` (`owner`, `admin`, `member`,
+//     and `viewer` may open the screen).
+//   - Interactive control (`input` and `takeover`) additionally requires
+//     Casbin `computer:control` AND an authenticated human session principal
+//     (bot, API-key, device, and untrusted callers are refused takeover).
+//   - Callers lacking `computer:control` (such as `viewer`) receive a
+//     view-only session; any input frame sent on the socket is dropped with
+//     `{"type":"error","code":"forbidden"}` and audited.
+//   - Control and takeover sessions record hash-chained start and end audit
+//     rows attributed strictly to the authenticated human principal.
+//
 // Corresponds with GET /api/v1/computers/{computerId}/screen (the `OpenComputerScreen` operationId).
-func (c *Client) OpenComputerScreen(ctx context.Context, computerId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewOpenComputerScreenRequest(c.Server, computerId)
+func (c *Client) OpenComputerScreen(ctx context.Context, computerId string, params *OpenComputerScreenParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewOpenComputerScreenRequest(c.Server, computerId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -5090,9 +5622,18 @@ func (c *Client) SleepComputer(ctx context.Context, computerId string, params *S
 
 // OpenComputerTerminal Open computer terminal
 //
+// Upgrades to a WebSocket interactive PTY session on the companion computer
+// over the companion's own tunnel (reachable even when the local host is
+// offline).
+//
+//   - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+//   - Derives session actor strictly from the authenticated caller principal
+//     and writes hash-chained `pty.session.start` and `pty.session.end` audit
+//     rows without ever logging raw terminal input or output.
+//
 // Corresponds with GET /api/v1/computers/{computerId}/terminal (the `OpenComputerTerminal` operationId).
-func (c *Client) OpenComputerTerminal(ctx context.Context, computerId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewOpenComputerTerminalRequest(c.Server, computerId)
+func (c *Client) OpenComputerTerminal(ctx context.Context, computerId string, params *OpenComputerTerminalParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewOpenComputerTerminalRequest(c.Server, computerId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -10944,6 +11485,30 @@ func NewListComputerFilesRequest(server string, computerId string, params *ListC
 		// per the OpenAPI spec (e.g. "color=blue,black,brown").
 		var rawQueryFragments []string
 
+		if params.Path != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "path", *params.Path, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Recursive != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "recursive", *params.Recursive, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
 		if params.Cursor != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
@@ -10983,7 +11548,7 @@ func NewListComputerFilesRequest(server string, computerId string, params *ListC
 }
 
 // NewReadComputerFileRequest constructs an http.Request for the ReadComputerFile method
-func NewReadComputerFileRequest(server string, computerId string) (*http.Request, error) {
+func NewReadComputerFileRequest(server string, computerId string, params *ReadComputerFileParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -11006,6 +11571,69 @@ func NewReadComputerFileRequest(server string, computerId string) (*http.Request
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Path != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "path", *params.Path, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Offset != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "offset", *params.Offset, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Encoding != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "encoding", *params.Encoding, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
@@ -11283,7 +11911,7 @@ func NewRestartComputerBrowserRequestWithBody(server string, computerId string, 
 }
 
 // NewOpenComputerScreenRequest constructs an http.Request for the OpenComputerScreen method
-func NewOpenComputerScreenRequest(server string, computerId string) (*http.Request, error) {
+func NewOpenComputerScreenRequest(server string, computerId string, params *OpenComputerScreenParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -11306,6 +11934,81 @@ func NewOpenComputerScreenRequest(server string, computerId string) (*http.Reque
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Capability != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "capability", *params.Capability, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.BotId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "bot_id", *params.BotId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Mode != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "mode", *params.Mode, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Fps != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "fps", *params.Fps, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Quality != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "quality", *params.Quality, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
@@ -11379,7 +12082,7 @@ func NewSleepComputerRequestWithBody(server string, computerId string, params *S
 }
 
 // NewOpenComputerTerminalRequest constructs an http.Request for the OpenComputerTerminal method
-func NewOpenComputerTerminalRequest(server string, computerId string) (*http.Request, error) {
+func NewOpenComputerTerminalRequest(server string, computerId string, params *OpenComputerTerminalParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -11402,6 +12105,69 @@ func NewOpenComputerTerminalRequest(server string, computerId string) (*http.Req
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Cwd != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cwd", *params.Cwd, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Cols != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cols", *params.Cols, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Rows != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "rows", *params.Rows, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.BotId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "bot_id", *params.BotId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
@@ -17087,6 +17853,13 @@ type ClientWithResponsesInterface interface {
 
 	// ListComputerFilesWithResponse List computer files
 	//
+	// Lists files and directories inside a companion computer's confined home
+	// directory (`/home/hugo`) with cursor pagination. Reaches the companion
+	// over its own tunnel even when the local host is offline.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+	// - Rejects path traversal outside `/home/hugo` with `400 path_escape`.
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/computers/{computerId}/files (the `ListComputerFiles` operationId).
@@ -17094,12 +17867,27 @@ type ClientWithResponsesInterface interface {
 
 	// ReadComputerFileWithResponse Read computer file
 	//
+	// Reads a file from a companion computer's confined home directory
+	// (`/home/hugo`), supporting optional byte `offset`, `limit`, and `encoding`
+	// (`utf8` or `base64`). File content is never logged.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+	// - Rejects path traversal outside `/home/hugo` with `400 path_escape`.
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/computers/{computerId}/files/content (the `ReadComputerFile` operationId).
-	ReadComputerFileWithResponse(ctx context.Context, computerId string, reqEditors ...RequestEditorFn) (*ReadComputerFileResponse, error)
+	ReadComputerFileWithResponse(ctx context.Context, computerId string, params *ReadComputerFileParams, reqEditors ...RequestEditorFn) (*ReadComputerFileResponse, error)
 
 	// WriteComputerFileWithBodyWithResponse Write computer file
+	//
+	// Writes a file into a companion computer's confined home directory
+	// (`/home/hugo`), enforcing the 100 MB cap, rejecting path/symlink escapes,
+	// and recording a hash-chained `audit_events` entry without logging file
+	// contents.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+	// - Supports `Idempotency-Key` replay/conflict protection.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -17108,12 +17896,26 @@ type ClientWithResponsesInterface interface {
 
 	// WriteComputerFileWithResponse Write computer file
 	//
+	// Writes a file into a companion computer's confined home directory
+	// (`/home/hugo`), enforcing the 100 MB cap, rejecting path/symlink escapes,
+	// and recording a hash-chained `audit_events` entry without logging file
+	// contents.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+	// - Supports `Idempotency-Key` replay/conflict protection.
+	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PUT /api/v1/computers/{computerId}/files/content (the `WriteComputerFile` operationId).
 	WriteComputerFileWithResponse(ctx context.Context, computerId string, params *WriteComputerFileParams, body WriteComputerFileJSONRequestBody, reqEditors ...RequestEditorFn) (*WriteComputerFileResponse, error)
 
 	// ListComputerProcessesWithResponse List computer processes
+	//
+	// Lists active OS processes inside a companion computer with cursor
+	// pagination, reaching the companion over its own tunnel even when the
+	// local host is offline.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -17122,12 +17924,28 @@ type ClientWithResponsesInterface interface {
 
 	// KillComputerProcessWithBodyWithResponse Kill computer process
 	//
+	// Sends a POSIX signal (`TERM`, `KILL`, `INT`, or `HUP`; default `TERM`) to
+	// a process running inside a companion computer and writes a hash-chained
+	// `audit_events` entry.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+	// - Rejects PID 1 (container init) and invalid PIDs with `400`/`422`.
+	// - Supports `Idempotency-Key` replay/conflict protection.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/computers/{computerId}/processes/{pid}/kill (the `KillComputerProcess` operationId).
 	KillComputerProcessWithBodyWithResponse(ctx context.Context, computerId string, pid string, params *KillComputerProcessParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*KillComputerProcessResponse, error)
 
 	// KillComputerProcessWithResponse Kill computer process
+	//
+	// Sends a POSIX signal (`TERM`, `KILL`, `INT`, or `HUP`; default `TERM`) to
+	// a process running inside a companion computer and writes a hash-chained
+	// `audit_events` entry.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+	// - Rejects PID 1 (container init) and invalid PIDs with `400`/`422`.
+	// - Supports `Idempotency-Key` replay/conflict protection.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -17136,12 +17954,30 @@ type ClientWithResponsesInterface interface {
 
 	// RestartComputerBrowserWithBodyWithResponse Restart computer browser
 	//
+	// Restarts the managed Chrome process inside a companion computer while
+	// preserving its persistent user profile and logged-in sessions. Reaches
+	// the companion over its own tunnel even when the bot's local host is
+	// offline.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+	// - Supports `Idempotency-Key` replay/conflict protection.
+	// - Records a hash-chained `audit_events` entry and emits `computer.browser_restarted`.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/computers/{computerId}/restart-browser (the `RestartComputerBrowser` operationId).
 	RestartComputerBrowserWithBodyWithResponse(ctx context.Context, computerId string, params *RestartComputerBrowserParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RestartComputerBrowserResponse, error)
 
 	// RestartComputerBrowserWithResponse Restart computer browser
+	//
+	// Restarts the managed Chrome process inside a companion computer while
+	// preserving its persistent user profile and logged-in sessions. Reaches
+	// the companion over its own tunnel even when the bot's local host is
+	// offline.
+	//
+	// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+	// - Supports `Idempotency-Key` replay/conflict protection.
+	// - Records a hash-chained `audit_events` entry and emits `computer.browser_restarted`.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -17150,10 +17986,25 @@ type ClientWithResponsesInterface interface {
 
 	// OpenComputerScreenWithResponse Open computer screen
 	//
+	// Upgrades to a WebSocket bridging a companion computer's live screen stream
+	// with separate revocable `view` and `control` capabilities over the
+	// companion's tunnel (reachable even when the local host is offline).
+	//
+	// - HTTP upgrade requires Casbin `computer:read` (`owner`, `admin`, `member`,
+	//   and `viewer` may open the screen).
+	// - Interactive control (`input` and `takeover`) additionally requires
+	//   Casbin `computer:control` AND an authenticated human session principal
+	//   (bot, API-key, device, and untrusted callers are refused takeover).
+	// - Callers lacking `computer:control` (such as `viewer`) receive a
+	//   view-only session; any input frame sent on the socket is dropped with
+	//   `{"type":"error","code":"forbidden"}` and audited.
+	// - Control and takeover sessions record hash-chained start and end audit
+	//   rows attributed strictly to the authenticated human principal.
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/computers/{computerId}/screen (the `OpenComputerScreen` operationId).
-	OpenComputerScreenWithResponse(ctx context.Context, computerId string, reqEditors ...RequestEditorFn) (*OpenComputerScreenResponse, error)
+	OpenComputerScreenWithResponse(ctx context.Context, computerId string, params *OpenComputerScreenParams, reqEditors ...RequestEditorFn) (*OpenComputerScreenResponse, error)
 
 	// SleepComputerWithBodyWithResponse Sleep computer
 	//
@@ -17171,10 +18022,19 @@ type ClientWithResponsesInterface interface {
 
 	// OpenComputerTerminalWithResponse Open computer terminal
 	//
+	// Upgrades to a WebSocket interactive PTY session on the companion computer
+	// over the companion's own tunnel (reachable even when the local host is
+	// offline).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+	// - Derives session actor strictly from the authenticated caller principal
+	//   and writes hash-chained `pty.session.start` and `pty.session.end` audit
+	//   rows without ever logging raw terminal input or output.
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/computers/{computerId}/terminal (the `OpenComputerTerminal` operationId).
-	OpenComputerTerminalWithResponse(ctx context.Context, computerId string, reqEditors ...RequestEditorFn) (*OpenComputerTerminalResponse, error)
+	OpenComputerTerminalWithResponse(ctx context.Context, computerId string, params *OpenComputerTerminalParams, reqEditors ...RequestEditorFn) (*OpenComputerTerminalResponse, error)
 
 	// WakeComputerWithBodyWithResponse Wake computer
 	//
@@ -25140,8 +26000,11 @@ type ListComputerFilesResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *struct {
-		Items      []ComputerControl `json:"items"`
-		NextCursor *string           `json:"next_cursor,omitempty"`
+		Items      []ComputerFileEntry `json:"items"`
+		NextCursor *string             `json:"next_cursor,omitempty"`
+
+		// Path Normalized directory path relative to `/home/hugo`.
+		Path *string `json:"path,omitempty"`
 	}
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
@@ -25167,8 +26030,11 @@ type ListComputerFilesResponse struct {
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r ListComputerFilesResponse) GetJSON200() *struct {
-	Items      []ComputerControl `json:"items"`
-	NextCursor *string           `json:"next_cursor,omitempty"`
+	Items      []ComputerFileEntry `json:"items"`
+	NextCursor *string             `json:"next_cursor,omitempty"`
+
+	// Path Normalized directory path relative to `/home/hugo`.
+	Path *string `json:"path,omitempty"`
 } {
 	return r.JSON200
 }
@@ -25257,7 +26123,7 @@ type ReadComputerFileResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *ComputerControl
+	JSON200 *ComputerFileContent
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -25281,7 +26147,7 @@ type ReadComputerFileResponse struct {
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r ReadComputerFileResponse) GetJSON200() *ComputerControl {
+func (r ReadComputerFileResponse) GetJSON200() *ComputerFileContent {
 	return r.JSON200
 }
 
@@ -25369,7 +26235,7 @@ type WriteComputerFileResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *ComputerControl
+	JSON200 *ComputerFileWriteResponse
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -25393,7 +26259,7 @@ type WriteComputerFileResponse struct {
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r WriteComputerFileResponse) GetJSON200() *ComputerControl {
+func (r WriteComputerFileResponse) GetJSON200() *ComputerFileWriteResponse {
 	return r.JSON200
 }
 
@@ -25482,7 +26348,7 @@ type ListComputerProcessesResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *struct {
-		Items      []ComputerControl `json:"items"`
+		Items      []ComputerProcess `json:"items"`
 		NextCursor *string           `json:"next_cursor,omitempty"`
 	}
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
@@ -25509,7 +26375,7 @@ type ListComputerProcessesResponse struct {
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r ListComputerProcessesResponse) GetJSON200() *struct {
-	Items      []ComputerControl `json:"items"`
+	Items      []ComputerProcess `json:"items"`
 	NextCursor *string           `json:"next_cursor,omitempty"`
 } {
 	return r.JSON200
@@ -25599,7 +26465,7 @@ type KillComputerProcessResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *ComputerControl
+	JSON200 *ComputerProcessKillResponse
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -25623,7 +26489,7 @@ type KillComputerProcessResponse struct {
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r KillComputerProcessResponse) GetJSON200() *ComputerControl {
+func (r KillComputerProcessResponse) GetJSON200() *ComputerProcessKillResponse {
 	return r.JSON200
 }
 
@@ -25711,7 +26577,7 @@ type RestartComputerBrowserResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *ComputerControl
+	JSON200 *ComputerBrowserRestartResponse
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -25735,7 +26601,7 @@ type RestartComputerBrowserResponse struct {
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r RestartComputerBrowserResponse) GetJSON200() *ComputerControl {
+func (r RestartComputerBrowserResponse) GetJSON200() *ComputerBrowserRestartResponse {
 	return r.JSON200
 }
 
@@ -37685,6 +38551,13 @@ func (c *ClientWithResponses) UpdateComputerWithResponse(ctx context.Context, co
 
 // ListComputerFilesWithResponse List computer files
 //
+// Lists files and directories inside a companion computer's confined home
+// directory (`/home/hugo`) with cursor pagination. Reaches the companion
+// over its own tunnel even when the local host is offline.
+//
+// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+// - Rejects path traversal outside `/home/hugo` with `400 path_escape`.
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/computers/{computerId}/files (the `ListComputerFiles` operationId).
@@ -37698,11 +38571,18 @@ func (c *ClientWithResponses) ListComputerFilesWithResponse(ctx context.Context,
 
 // ReadComputerFileWithResponse Read computer file
 //
+// Reads a file from a companion computer's confined home directory
+// (`/home/hugo`), supporting optional byte `offset`, `limit`, and `encoding`
+// (`utf8` or `base64`). File content is never logged.
+//
+// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+// - Rejects path traversal outside `/home/hugo` with `400 path_escape`.
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/computers/{computerId}/files/content (the `ReadComputerFile` operationId).
-func (c *ClientWithResponses) ReadComputerFileWithResponse(ctx context.Context, computerId string, reqEditors ...RequestEditorFn) (*ReadComputerFileResponse, error) {
-	rsp, err := c.ReadComputerFile(ctx, computerId, reqEditors...)
+func (c *ClientWithResponses) ReadComputerFileWithResponse(ctx context.Context, computerId string, params *ReadComputerFileParams, reqEditors ...RequestEditorFn) (*ReadComputerFileResponse, error) {
+	rsp, err := c.ReadComputerFile(ctx, computerId, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -37710,6 +38590,14 @@ func (c *ClientWithResponses) ReadComputerFileWithResponse(ctx context.Context, 
 }
 
 // WriteComputerFileWithBodyWithResponse Write computer file
+//
+// Writes a file into a companion computer's confined home directory
+// (`/home/hugo`), enforcing the 100 MB cap, rejecting path/symlink escapes,
+// and recording a hash-chained `audit_events` entry without logging file
+// contents.
+//
+// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+// - Supports `Idempotency-Key` replay/conflict protection.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -37724,6 +38612,14 @@ func (c *ClientWithResponses) WriteComputerFileWithBodyWithResponse(ctx context.
 
 // WriteComputerFileWithResponse Write computer file
 //
+// Writes a file into a companion computer's confined home directory
+// (`/home/hugo`), enforcing the 100 MB cap, rejecting path/symlink escapes,
+// and recording a hash-chained `audit_events` entry without logging file
+// contents.
+//
+// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+// - Supports `Idempotency-Key` replay/conflict protection.
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with PUT /api/v1/computers/{computerId}/files/content (the `WriteComputerFile` operationId).
@@ -37736,6 +38632,12 @@ func (c *ClientWithResponses) WriteComputerFileWithResponse(ctx context.Context,
 }
 
 // ListComputerProcessesWithResponse List computer processes
+//
+// Lists active OS processes inside a companion computer with cursor
+// pagination, reaching the companion over its own tunnel even when the
+// local host is offline.
+//
+// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -37750,6 +38652,14 @@ func (c *ClientWithResponses) ListComputerProcessesWithResponse(ctx context.Cont
 
 // KillComputerProcessWithBodyWithResponse Kill computer process
 //
+// Sends a POSIX signal (`TERM`, `KILL`, `INT`, or `HUP`; default `TERM`) to
+// a process running inside a companion computer and writes a hash-chained
+// `audit_events` entry.
+//
+// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+// - Rejects PID 1 (container init) and invalid PIDs with `400`/`422`.
+// - Supports `Idempotency-Key` replay/conflict protection.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/computers/{computerId}/processes/{pid}/kill (the `KillComputerProcess` operationId).
@@ -37762,6 +38672,14 @@ func (c *ClientWithResponses) KillComputerProcessWithBodyWithResponse(ctx contex
 }
 
 // KillComputerProcessWithResponse Kill computer process
+//
+// Sends a POSIX signal (`TERM`, `KILL`, `INT`, or `HUP`; default `TERM`) to
+// a process running inside a companion computer and writes a hash-chained
+// `audit_events` entry.
+//
+// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+// - Rejects PID 1 (container init) and invalid PIDs with `400`/`422`.
+// - Supports `Idempotency-Key` replay/conflict protection.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -37776,6 +38694,15 @@ func (c *ClientWithResponses) KillComputerProcessWithResponse(ctx context.Contex
 
 // RestartComputerBrowserWithBodyWithResponse Restart computer browser
 //
+// Restarts the managed Chrome process inside a companion computer while
+// preserving its persistent user profile and logged-in sessions. Reaches
+// the companion over its own tunnel even when the bot's local host is
+// offline.
+//
+// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+// - Supports `Idempotency-Key` replay/conflict protection.
+// - Records a hash-chained `audit_events` entry and emits `computer.browser_restarted`.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/computers/{computerId}/restart-browser (the `RestartComputerBrowser` operationId).
@@ -37788,6 +38715,15 @@ func (c *ClientWithResponses) RestartComputerBrowserWithBodyWithResponse(ctx con
 }
 
 // RestartComputerBrowserWithResponse Restart computer browser
+//
+// Restarts the managed Chrome process inside a companion computer while
+// preserving its persistent user profile and logged-in sessions. Reaches
+// the companion over its own tunnel even when the bot's local host is
+// offline.
+//
+// - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+// - Supports `Idempotency-Key` replay/conflict protection.
+// - Records a hash-chained `audit_events` entry and emits `computer.browser_restarted`.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -37802,11 +38738,26 @@ func (c *ClientWithResponses) RestartComputerBrowserWithResponse(ctx context.Con
 
 // OpenComputerScreenWithResponse Open computer screen
 //
+// Upgrades to a WebSocket bridging a companion computer's live screen stream
+// with separate revocable `view` and `control` capabilities over the
+// companion's tunnel (reachable even when the local host is offline).
+//
+//   - HTTP upgrade requires Casbin `computer:read` (`owner`, `admin`, `member`,
+//     and `viewer` may open the screen).
+//   - Interactive control (`input` and `takeover`) additionally requires
+//     Casbin `computer:control` AND an authenticated human session principal
+//     (bot, API-key, device, and untrusted callers are refused takeover).
+//   - Callers lacking `computer:control` (such as `viewer`) receive a
+//     view-only session; any input frame sent on the socket is dropped with
+//     `{"type":"error","code":"forbidden"}` and audited.
+//   - Control and takeover sessions record hash-chained start and end audit
+//     rows attributed strictly to the authenticated human principal.
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/computers/{computerId}/screen (the `OpenComputerScreen` operationId).
-func (c *ClientWithResponses) OpenComputerScreenWithResponse(ctx context.Context, computerId string, reqEditors ...RequestEditorFn) (*OpenComputerScreenResponse, error) {
-	rsp, err := c.OpenComputerScreen(ctx, computerId, reqEditors...)
+func (c *ClientWithResponses) OpenComputerScreenWithResponse(ctx context.Context, computerId string, params *OpenComputerScreenParams, reqEditors ...RequestEditorFn) (*OpenComputerScreenResponse, error) {
+	rsp, err := c.OpenComputerScreen(ctx, computerId, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -37841,11 +38792,20 @@ func (c *ClientWithResponses) SleepComputerWithResponse(ctx context.Context, com
 
 // OpenComputerTerminalWithResponse Open computer terminal
 //
+// Upgrades to a WebSocket interactive PTY session on the companion computer
+// over the companion's own tunnel (reachable even when the local host is
+// offline).
+//
+//   - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+//   - Derives session actor strictly from the authenticated caller principal
+//     and writes hash-chained `pty.session.start` and `pty.session.end` audit
+//     rows without ever logging raw terminal input or output.
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/computers/{computerId}/terminal (the `OpenComputerTerminal` operationId).
-func (c *ClientWithResponses) OpenComputerTerminalWithResponse(ctx context.Context, computerId string, reqEditors ...RequestEditorFn) (*OpenComputerTerminalResponse, error) {
-	rsp, err := c.OpenComputerTerminal(ctx, computerId, reqEditors...)
+func (c *ClientWithResponses) OpenComputerTerminalWithResponse(ctx context.Context, computerId string, params *OpenComputerTerminalParams, reqEditors ...RequestEditorFn) (*OpenComputerTerminalResponse, error) {
+	rsp, err := c.OpenComputerTerminal(ctx, computerId, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -46411,8 +47371,11 @@ func ParseListComputerFilesResponse(rsp *http.Response) (*ListComputerFilesRespo
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest struct {
-			Items      []ComputerControl `json:"items"`
-			NextCursor *string           `json:"next_cursor,omitempty"`
+			Items      []ComputerFileEntry `json:"items"`
+			NextCursor *string             `json:"next_cursor,omitempty"`
+
+			// Path Normalized directory path relative to `/home/hugo`.
+			Path *string `json:"path,omitempty"`
 		}
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
@@ -46522,7 +47485,7 @@ func ParseReadComputerFileResponse(rsp *http.Response) (*ReadComputerFileRespons
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest ComputerControl
+		var dest ComputerFileContent
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -46631,7 +47594,7 @@ func ParseWriteComputerFileResponse(rsp *http.Response) (*WriteComputerFileRespo
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest ComputerControl
+		var dest ComputerFileWriteResponse
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -46741,7 +47704,7 @@ func ParseListComputerProcessesResponse(rsp *http.Response) (*ListComputerProces
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest struct {
-			Items      []ComputerControl `json:"items"`
+			Items      []ComputerProcess `json:"items"`
 			NextCursor *string           `json:"next_cursor,omitempty"`
 		}
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -46852,7 +47815,7 @@ func ParseKillComputerProcessResponse(rsp *http.Response) (*KillComputerProcessR
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest ComputerControl
+		var dest ComputerProcessKillResponse
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -46961,7 +47924,7 @@ func ParseRestartComputerBrowserResponse(rsp *http.Response) (*RestartComputerBr
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest ComputerControl
+		var dest ComputerBrowserRestartResponse
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -57545,7 +58508,7 @@ type ServerInterface interface {
 	ListComputerFiles(w http.ResponseWriter, r *http.Request, computerId string, params ListComputerFilesParams)
 	// ReadComputerFile Read computer file
 	// (GET /api/v1/computers/{computerId}/files/content)
-	ReadComputerFile(w http.ResponseWriter, r *http.Request, computerId string)
+	ReadComputerFile(w http.ResponseWriter, r *http.Request, computerId string, params ReadComputerFileParams)
 	// WriteComputerFile Write computer file
 	// (PUT /api/v1/computers/{computerId}/files/content)
 	WriteComputerFile(w http.ResponseWriter, r *http.Request, computerId string, params WriteComputerFileParams)
@@ -57560,13 +58523,13 @@ type ServerInterface interface {
 	RestartComputerBrowser(w http.ResponseWriter, r *http.Request, computerId string, params RestartComputerBrowserParams)
 	// OpenComputerScreen Open computer screen
 	// (GET /api/v1/computers/{computerId}/screen)
-	OpenComputerScreen(w http.ResponseWriter, r *http.Request, computerId string)
+	OpenComputerScreen(w http.ResponseWriter, r *http.Request, computerId string, params OpenComputerScreenParams)
 	// SleepComputer Sleep computer
 	// (POST /api/v1/computers/{computerId}/sleep)
 	SleepComputer(w http.ResponseWriter, r *http.Request, computerId string, params SleepComputerParams)
 	// OpenComputerTerminal Open computer terminal
 	// (GET /api/v1/computers/{computerId}/terminal)
-	OpenComputerTerminal(w http.ResponseWriter, r *http.Request, computerId string)
+	OpenComputerTerminal(w http.ResponseWriter, r *http.Request, computerId string, params OpenComputerTerminalParams)
 	// WakeComputer Wake computer
 	// (POST /api/v1/computers/{computerId}/wake)
 	WakeComputer(w http.ResponseWriter, r *http.Request, computerId string, params WakeComputerParams)
@@ -58231,7 +59194,7 @@ func (_ Unimplemented) ListComputerFiles(w http.ResponseWriter, r *http.Request,
 
 // ReadComputerFile Read computer file
 // (GET /api/v1/computers/{computerId}/files/content)
-func (_ Unimplemented) ReadComputerFile(w http.ResponseWriter, r *http.Request, computerId string) {
+func (_ Unimplemented) ReadComputerFile(w http.ResponseWriter, r *http.Request, computerId string, params ReadComputerFileParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -58261,7 +59224,7 @@ func (_ Unimplemented) RestartComputerBrowser(w http.ResponseWriter, r *http.Req
 
 // OpenComputerScreen Open computer screen
 // (GET /api/v1/computers/{computerId}/screen)
-func (_ Unimplemented) OpenComputerScreen(w http.ResponseWriter, r *http.Request, computerId string) {
+func (_ Unimplemented) OpenComputerScreen(w http.ResponseWriter, r *http.Request, computerId string, params OpenComputerScreenParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -58273,7 +59236,7 @@ func (_ Unimplemented) SleepComputer(w http.ResponseWriter, r *http.Request, com
 
 // OpenComputerTerminal Open computer terminal
 // (GET /api/v1/computers/{computerId}/terminal)
-func (_ Unimplemented) OpenComputerTerminal(w http.ResponseWriter, r *http.Request, computerId string) {
+func (_ Unimplemented) OpenComputerTerminal(w http.ResponseWriter, r *http.Request, computerId string, params OpenComputerTerminalParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -61516,6 +62479,32 @@ func (siw *ServerInterfaceWrapper) ListComputerFiles(w http.ResponseWriter, r *h
 	// Parameter object where we will unmarshal all parameters from the context
 	var params ListComputerFilesParams
 
+	// ------------- Optional query parameter "path" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "path", r.URL.Query(), &params.Path, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "path"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "path", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "recursive" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "recursive", r.URL.Query(), &params.Recursive, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "recursive"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "recursive", Err: err})
+		}
+		return
+	}
+
 	// ------------- Optional query parameter "cursor" -------------
 
 	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
@@ -61568,8 +62557,63 @@ func (siw *ServerInterfaceWrapper) ReadComputerFile(w http.ResponseWriter, r *ht
 		return
 	}
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ReadComputerFileParams
+
+	// ------------- Optional query parameter "path" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "path", r.URL.Query(), &params.Path, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "path"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "path", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: "int64"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: "int64"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "encoding" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "encoding", r.URL.Query(), &params.Encoding, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "encoding"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "encoding", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.ReadComputerFile(w, r, computerId)
+		siw.Handler.ReadComputerFile(w, r, computerId, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -61808,8 +62852,76 @@ func (siw *ServerInterfaceWrapper) OpenComputerScreen(w http.ResponseWriter, r *
 		return
 	}
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params OpenComputerScreenParams
+
+	// ------------- Optional query parameter "capability" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "capability", r.URL.Query(), &params.Capability, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "capability"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "capability", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "bot_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "bot_id", r.URL.Query(), &params.BotId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "bot_id"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bot_id", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "mode" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "mode", r.URL.Query(), &params.Mode, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "mode"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "mode", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "fps" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "fps", r.URL.Query(), &params.Fps, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "fps"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "fps", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "quality" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "quality", r.URL.Query(), &params.Quality, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "quality"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "quality", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.OpenComputerScreen(w, r, computerId)
+		siw.Handler.OpenComputerScreen(w, r, computerId, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -61884,8 +62996,63 @@ func (siw *ServerInterfaceWrapper) OpenComputerTerminal(w http.ResponseWriter, r
 		return
 	}
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params OpenComputerTerminalParams
+
+	// ------------- Optional query parameter "cwd" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cwd", r.URL.Query(), &params.Cwd, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cwd"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cwd", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "cols" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cols", r.URL.Query(), &params.Cols, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cols"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cols", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "rows" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "rows", r.URL.Query(), &params.Rows, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "rows"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "rows", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "bot_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "bot_id", r.URL.Query(), &params.BotId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "bot_id"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bot_id", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.OpenComputerTerminal(w, r, computerId)
+		siw.Handler.OpenComputerTerminal(w, r, computerId, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -78139,8 +79306,11 @@ type ListComputerFiles200ResponseHeaders struct {
 
 type ListComputerFiles200JSONResponse struct {
 	Body struct {
-		Items      []ComputerControl `json:"items"`
-		NextCursor *string           `json:"next_cursor,omitempty"`
+		Items      []ComputerFileEntry `json:"items"`
+		NextCursor *string             `json:"next_cursor,omitempty"`
+
+		// Path Normalized directory path relative to `/home/hugo`.
+		Path *string `json:"path,omitempty"`
 	}
 	Headers ListComputerFiles200ResponseHeaders
 }
@@ -78321,6 +79491,7 @@ func (response ListComputerFiles503ApplicationProblemPlusJSONResponse) VisitList
 
 type ReadComputerFileRequestObject struct {
 	ComputerId string `json:"computerId"`
+	Params     ReadComputerFileParams
 }
 
 type ReadComputerFileResponseObject interface {
@@ -78333,7 +79504,7 @@ type ReadComputerFile200ResponseHeaders struct {
 }
 
 type ReadComputerFile200JSONResponse struct {
-	Body    ComputerControl
+	Body    ComputerFileContent
 	Headers ReadComputerFile200ResponseHeaders
 }
 
@@ -78527,7 +79698,7 @@ type WriteComputerFile200ResponseHeaders struct {
 }
 
 type WriteComputerFile200JSONResponse struct {
-	Body    ComputerControl
+	Body    ComputerFileWriteResponse
 	Headers WriteComputerFile200ResponseHeaders
 }
 
@@ -78721,7 +79892,7 @@ type ListComputerProcesses200ResponseHeaders struct {
 
 type ListComputerProcesses200JSONResponse struct {
 	Body struct {
-		Items      []ComputerControl `json:"items"`
+		Items      []ComputerProcess `json:"items"`
 		NextCursor *string           `json:"next_cursor,omitempty"`
 	}
 	Headers ListComputerProcesses200ResponseHeaders
@@ -78918,7 +80089,7 @@ type KillComputerProcess200ResponseHeaders struct {
 }
 
 type KillComputerProcess200JSONResponse struct {
-	Body    ComputerControl
+	Body    ComputerProcessKillResponse
 	Headers KillComputerProcess200ResponseHeaders
 }
 
@@ -79112,7 +80283,7 @@ type RestartComputerBrowser200ResponseHeaders struct {
 }
 
 type RestartComputerBrowser200JSONResponse struct {
-	Body    ComputerControl
+	Body    ComputerBrowserRestartResponse
 	Headers RestartComputerBrowser200ResponseHeaders
 }
 
@@ -79292,6 +80463,7 @@ func (response RestartComputerBrowser503ApplicationProblemPlusJSONResponse) Visi
 
 type OpenComputerScreenRequestObject struct {
 	ComputerId string `json:"computerId"`
+	Params     OpenComputerScreenParams
 }
 
 type OpenComputerScreenResponseObject interface {
@@ -79646,6 +80818,7 @@ func (response SleepComputer503ApplicationProblemPlusJSONResponse) VisitSleepCom
 
 type OpenComputerTerminalRequestObject struct {
 	ComputerId string `json:"computerId"`
+	Params     OpenComputerTerminalParams
 }
 
 type OpenComputerTerminalResponseObject interface {
@@ -99955,10 +101128,11 @@ func (sh *strictHandler) ListComputerFiles(w http.ResponseWriter, r *http.Reques
 }
 
 // ReadComputerFile operation middleware
-func (sh *strictHandler) ReadComputerFile(w http.ResponseWriter, r *http.Request, computerId string) {
+func (sh *strictHandler) ReadComputerFile(w http.ResponseWriter, r *http.Request, computerId string, params ReadComputerFileParams) {
 	var request ReadComputerFileRequestObject
 
 	request.ComputerId = computerId
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		return sh.ssi.ReadComputerFile(ctx, request.(ReadComputerFileRequestObject))
@@ -100111,10 +101285,11 @@ func (sh *strictHandler) RestartComputerBrowser(w http.ResponseWriter, r *http.R
 }
 
 // OpenComputerScreen operation middleware
-func (sh *strictHandler) OpenComputerScreen(w http.ResponseWriter, r *http.Request, computerId string) {
+func (sh *strictHandler) OpenComputerScreen(w http.ResponseWriter, r *http.Request, computerId string, params OpenComputerScreenParams) {
 	var request OpenComputerScreenRequestObject
 
 	request.ComputerId = computerId
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		return sh.ssi.OpenComputerScreen(ctx, request.(OpenComputerScreenRequestObject))
@@ -100171,10 +101346,11 @@ func (sh *strictHandler) SleepComputer(w http.ResponseWriter, r *http.Request, c
 }
 
 // OpenComputerTerminal operation middleware
-func (sh *strictHandler) OpenComputerTerminal(w http.ResponseWriter, r *http.Request, computerId string) {
+func (sh *strictHandler) OpenComputerTerminal(w http.ResponseWriter, r *http.Request, computerId string, params OpenComputerTerminalParams) {
 	var request OpenComputerTerminalRequestObject
 
 	request.ComputerId = computerId
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		return sh.ssi.OpenComputerTerminal(ctx, request.(OpenComputerTerminalRequestObject))
@@ -102984,220 +104160,289 @@ func (sh *strictHandler) ScimPatchUser(w http.ResponseWriter, r *http.Request, i
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"77/f/78AAAD//w==",
+	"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",
+	"AAD//w==",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

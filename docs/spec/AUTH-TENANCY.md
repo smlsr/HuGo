@@ -75,8 +75,8 @@ Error mapping: `ErrInvalidToken`, `ErrUnknownUser`, `ErrNoActiveAccount`, `ErrBi
 | `channel` | `read` | allow | allow | allow | allow | deny | deny | listChannels, getChannel |
 | `channel` | `write` | allow | allow | allow | deny | deny | deny | createChannel, updateChannel, putChannelMembers, sendChannelMessage |
 | `computer` | `admin` | allow | allow | deny | deny | deny | deny | deleteComputer |
-| `computer` | `control` | allow | allow | allow | deny | deny | deny | restartComputerBrowser, openComputerScreen, openComputerTerminal, listComputerFiles, readComputerFile, writeComputerFile, listComputerProcesses, killComputerProcess |
-| `computer` | `read` | allow | allow | allow | allow | deny | deny | listComputers, getComputer |
+| `computer` | `control` | allow | allow | allow | deny | deny | deny | restartComputerBrowser, openComputerTerminal, listComputerFiles, readComputerFile, writeComputerFile, listComputerProcesses, killComputerProcess (plus control/takeover capability on openComputerScreen) |
+| `computer` | `read` | allow | allow | allow | allow | deny | deny | listComputers, getComputer, openComputerScreen (view-only without `computer:control`) |
 | `computer` | `write` | allow | allow | allow | deny | deny | deny | createComputer, updateComputer, wakeComputer, sleepComputer |
 | `conversation` | `read` | allow | allow | allow | allow | allow | deny | listConversations, getConversation, listMessages |
 | `conversation` | `write` | allow | allow | allow | deny | deny | deny | createConversation, sendMessage, selectRunModel, createConversationRun |

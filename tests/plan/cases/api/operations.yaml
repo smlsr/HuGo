@@ -689,9 +689,8 @@ cases:
 - operationId: openComputerScreen
   method: GET
   path: /api/v1/computers/{computerId}/screen
-  allow: *id006
+  allow: *id003
   deny:
-  - viewer
   - approver
   cross_tenant: '404'
 - operationId: openComputerTerminal

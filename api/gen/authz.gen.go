@@ -648,7 +648,7 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Method:      "GET",
 		Path:        "/api/v1/computers/{computerId}/screen",
 		Obj:         "computer",
-		Act:         "control",
+		Act:         "read",
 	},
 	"openComputerTerminal": {
 		OperationID: "openComputerTerminal",

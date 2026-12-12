@@ -1030,8 +1030,259 @@ components:
           format: date-time
     ComputerControl:
       type: object
-      description: 'ComputerControl: fields are completed by the owning ticket before code (rule 18).'
+      description: Base envelope for companion computer control operations (`API-COMPUTER-CTRL`).
+      properties:
+        computer_id:
+          type: string
+          description: Target companion computer identifier.
+        outcome:
+          type: string
+          description: Machine-readable outcome label for the control action.
       additionalProperties: true
+    RestartComputerBrowserRequest:
+      type: object
+      description: Optional parameters for restarting a companion computer's managed Chrome browser while keeping its persistent user profile intact.
+      properties:
+        bot_id:
+          type: string
+          description: Optional bot identifier owning the Chrome profile when multiple bots share a computer.
+        reason:
+          type: string
+          description: Optional human-supplied reason recorded alongside the browser restart event (never secret values).
+        force:
+          type: boolean
+          description: Reserved flag for explicit manual restart requests; server-side restart throttling still applies.
+    ComputerBrowserRestartResponse:
+      type: object
+      description: Result of restarting a companion computer's managed browser (`POST /api/v1/computers/{computerId}/restart-browser`).
+      required:
+        - computer_id
+        - restarted
+        - throttled
+      properties:
+        computer_id:
+          type: string
+          description: Target companion computer identifier.
+        bot_id:
+          type: string
+          description: Associated bot identifier when bound.
+        restarted:
+          type: boolean
+          description: True when Chrome was restarted; false when skipped due to restart throttling.
+        throttled:
+          type: boolean
+          description: True when the 10-minute restart throttle prevented an immediate restart.
+        reason:
+          type: string
+          description: Outcome reason (e.g. `restarted`, `throttled`).
+        cdp_endpoint:
+          type: string
+          description: Loopback CDP endpoint exposed inside the companion box after restart.
+        restarted_at:
+          type: string
+          format: date-time
+          description: Timestamp when Chrome restarted.
+        next_allowed_at:
+          type: string
+          format: date-time
+          description: Earliest timestamp another browser restart is allowed when throttled.
+        audit_event_id:
+          type: string
+          description: Identifier of the hash-chained audit event recorded for this control action.
+    ComputerFileEntry:
+      type: object
+      description: One directory or file entry inside a companion computer's home directory (`/home/hugo`).
+      required:
+        - path
+        - name
+        - is_dir
+        - size
+        - mode
+        - mod_time
+      properties:
+        path:
+          type: string
+          description: Path relative to `/home/hugo` (POSIX forward-slash form).
+        name:
+          type: string
+          description: Base entry name.
+        is_dir:
+          type: boolean
+          description: True when the entry is a directory.
+        size:
+          type: integer
+          format: int64
+          description: File size in bytes.
+        mode:
+          type: string
+          description: POSIX permission bits formatted in octal (e.g. `0644`, `0755`).
+        mod_time:
+          type: string
+          format: date-time
+          description: Last modification timestamp in RFC 3339 UTC format.
+    ComputerFileContent:
+      type: object
+      description: File contents read from a companion computer's confined home directory (`GET /api/v1/computers/{computerId}/files/content`).
+      required:
+        - computer_id
+        - path
+        - encoding
+        - content
+        - size
+        - eof
+      properties:
+        computer_id:
+          type: string
+          description: Target companion computer identifier.
+        path:
+          type: string
+          description: Normalized file path relative to `/home/hugo`.
+        encoding:
+          type: string
+          enum:
+            - utf8
+            - base64
+          description: Content wire encoding (`utf8` for text files, `base64` for binary or requested base64 reads).
+        content:
+          type: string
+          description: File payload encoded per `encoding`.
+        size:
+          type: integer
+          format: int64
+          description: Total file size in bytes.
+        offset:
+          type: integer
+          format: int64
+          description: Byte offset where reading began.
+        truncated:
+          type: boolean
+          description: True when the read stopped at `limit` before reaching EOF.
+        eof:
+          type: boolean
+          description: True when the returned slice reaches the end of the file.
+    WriteComputerFileRequest:
+      type: object
+      description: Request payload for writing a file under a companion computer's confined home directory (`PUT /api/v1/computers/{computerId}/files/content`).
+      properties:
+        path:
+          type: string
+          description: Destination path relative to `/home/hugo` (path traversal and symlink escapes are rejected).
+        content:
+          type: string
+          description: File contents encoded according to `encoding`.
+        encoding:
+          type: string
+          enum:
+            - utf8
+            - base64
+          description: Encoding of `content` (`utf8` by default, or `base64`).
+        mode:
+          type: string
+          description: Optional POSIX permission mode in octal (e.g. `0644`); defaults to `0644`.
+        create_parents:
+          type: boolean
+          description: When true, creates missing parent directories under `/home/hugo`.
+    ComputerFileWriteResponse:
+      type: object
+      description: Result of writing a file into a companion computer's confined home directory (`PUT /api/v1/computers/{computerId}/files/content`).
+      required:
+        - computer_id
+        - path
+        - bytes_written
+      properties:
+        computer_id:
+          type: string
+          description: Target companion computer identifier.
+        path:
+          type: string
+          description: Normalized written path relative to `/home/hugo`.
+        bytes_written:
+          type: integer
+          format: int64
+          description: Number of raw bytes persisted to disk.
+        mode:
+          type: string
+          description: Resulting POSIX permission mode in octal.
+        audit_event_id:
+          type: string
+          description: Identifier of the hash-chained audit event recorded for this file write.
+    ComputerProcess:
+      type: object
+      description: One running process inside a companion computer (`GET /api/v1/computers/{computerId}/processes`).
+      required:
+        - pid
+        - user
+        - command
+      properties:
+        pid:
+          type: integer
+          format: int32
+          description: OS process identifier inside the companion container.
+        ppid:
+          type: integer
+          format: int32
+          description: Parent OS process identifier.
+        user:
+          type: string
+          description: OS username running the process (e.g. `hugo`).
+        state:
+          type: string
+          description: Short process state code (e.g. `R`, `S`, `Z`).
+        cpu_percent:
+          type: number
+          format: double
+          description: Instantaneous CPU utilization percentage.
+        rss_bytes:
+          type: integer
+          format: int64
+          description: Resident set size in bytes.
+        command:
+          type: string
+          description: Process command line with secret values scrubbed.
+        started_at:
+          type: string
+          format: date-time
+          description: Process start timestamp when available.
+    KillComputerProcessRequest:
+      type: object
+      description: Optional signal specification for terminating a process inside a companion computer (`POST /api/v1/computers/{computerId}/processes/{pid}/kill`).
+      properties:
+        signal:
+          type: string
+          enum:
+            - TERM
+            - KILL
+            - INT
+            - HUP
+          description: POSIX signal to send (`TERM` by default).
+        reason:
+          type: string
+          description: Optional reason recorded in the audit log.
+    ComputerProcessKillResponse:
+      type: object
+      description: Result of signaling a process inside a companion computer (`POST /api/v1/computers/{computerId}/processes/{pid}/kill`).
+      required:
+        - computer_id
+        - pid
+        - signal
+        - killed
+      properties:
+        computer_id:
+          type: string
+          description: Target companion computer identifier.
+        pid:
+          type: integer
+          format: int32
+          description: Signaled OS process identifier.
+        signal:
+          type: string
+          description: Delivered POSIX signal name (e.g. `TERM`, `KILL`).
+        killed:
+          type: boolean
+          description: True when the signal was delivered to the target process.
+        audit_event_id:
+          type: string
+          description: Identifier of the hash-chained audit event recorded for this process kill.
     SignInRequest:
       type: object
       description: Projection of table `sign_in_requests` (secret and tenant columns never returned).

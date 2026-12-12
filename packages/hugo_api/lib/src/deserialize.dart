@@ -6,17 +6,26 @@ import 'package:hugo_api/src/model/blob.dart';
 import 'package:hugo_api/src/model/bot.dart';
 import 'package:hugo_api/src/model/channel.dart';
 import 'package:hugo_api/src/model/computer.dart';
+import 'package:hugo_api/src/model/computer_browser_restart_response.dart';
+import 'package:hugo_api/src/model/computer_control.dart';
+import 'package:hugo_api/src/model/computer_file_content.dart';
+import 'package:hugo_api/src/model/computer_file_entry.dart';
+import 'package:hugo_api/src/model/computer_file_write_response.dart';
+import 'package:hugo_api/src/model/computer_process.dart';
+import 'package:hugo_api/src/model/computer_process_kill_response.dart';
 import 'package:hugo_api/src/model/conversation.dart';
 import 'package:hugo_api/src/model/device.dart';
 import 'package:hugo_api/src/model/fleet_report.dart';
 import 'package:hugo_api/src/model/fleet_service_row.dart';
 import 'package:hugo_api/src/model/health_info.dart';
+import 'package:hugo_api/src/model/kill_computer_process_request.dart';
 import 'package:hugo_api/src/model/list_api_keys200_response.dart';
 import 'package:hugo_api/src/model/list_approvals200_response.dart';
 import 'package:hugo_api/src/model/list_audit_events200_response.dart';
 import 'package:hugo_api/src/model/list_bots200_response.dart';
 import 'package:hugo_api/src/model/list_channels200_response.dart';
 import 'package:hugo_api/src/model/list_computer_files200_response.dart';
+import 'package:hugo_api/src/model/list_computer_processes200_response.dart';
 import 'package:hugo_api/src/model/list_computers200_response.dart';
 import 'package:hugo_api/src/model/list_conversations200_response.dart';
 import 'package:hugo_api/src/model/list_devices200_response.dart';
@@ -44,6 +53,7 @@ import 'package:hugo_api/src/model/policy_rule.dart';
 import 'package:hugo_api/src/model/problem.dart';
 import 'package:hugo_api/src/model/push_token.dart';
 import 'package:hugo_api/src/model/registry_plugin.dart';
+import 'package:hugo_api/src/model/restart_computer_browser_request.dart';
 import 'package:hugo_api/src/model/routine.dart';
 import 'package:hugo_api/src/model/run.dart';
 import 'package:hugo_api/src/model/search_registry200_response.dart';
@@ -51,6 +61,7 @@ import 'package:hugo_api/src/model/sign_in_request.dart';
 import 'package:hugo_api/src/model/skill.dart';
 import 'package:hugo_api/src/model/teach_session.dart';
 import 'package:hugo_api/src/model/webhook_endpoint.dart';
+import 'package:hugo_api/src/model/write_computer_file_request.dart';
 
 final _regList = RegExp(r'^List<(.*)>$');
 final _regSet = RegExp(r'^Set<(.*)>$');
@@ -98,6 +109,20 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Channel.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Computer':
           return Computer.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ComputerBrowserRestartResponse':
+          return ComputerBrowserRestartResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ComputerControl':
+          return ComputerControl.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ComputerFileContent':
+          return ComputerFileContent.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ComputerFileEntry':
+          return ComputerFileEntry.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ComputerFileWriteResponse':
+          return ComputerFileWriteResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ComputerProcess':
+          return ComputerProcess.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ComputerProcessKillResponse':
+          return ComputerProcessKillResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Conversation':
           return Conversation.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Device':
@@ -108,6 +133,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return FleetServiceRow.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'HealthInfo':
           return HealthInfo.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'KillComputerProcessRequest':
+          return KillComputerProcessRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListApiKeys200Response':
           return ListApiKeys200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListApprovals200Response':
@@ -120,6 +147,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return ListChannels200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListComputerFiles200Response':
           return ListComputerFiles200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ListComputerProcesses200Response':
+          return ListComputerProcesses200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListComputers200Response':
           return ListComputers200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListConversations200Response':
@@ -174,6 +203,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PushToken.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'RegistryPlugin':
           return RegistryPlugin.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'RestartComputerBrowserRequest':
+          return RestartComputerBrowserRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Routine':
           return Routine.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Run':
@@ -188,6 +219,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return TeachSession.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'WebhookEndpoint':
           return WebhookEndpoint.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'WriteComputerFileRequest':
+          return WriteComputerFileRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         default:
           RegExpMatch? match;
 
