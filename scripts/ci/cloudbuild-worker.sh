@@ -11,7 +11,13 @@ set -euo pipefail
 GCLOUD_BIN="${GCLOUD_BIN:-gcloud}"
 PLAN_FILE_ARG=""
 OUT_DIR="${CLOUDBUILD_OUT_DIR:-/tmp/hugo-cloudbuild-out}"
-CACHE_DIR="${CLOUDBUILD_CACHE_DIR:-/cache}"
+CACHE_DIR_EXPLICIT=0
+if [ -n "${CLOUDBUILD_CACHE_DIR:-}" ]; then
+  CACHE_DIR="${CLOUDBUILD_CACHE_DIR}"
+  CACHE_DIR_EXPLICIT=1
+else
+  CACHE_DIR="/cache"
+fi
 ARTIFACTS_URI="${CLOUDBUILD_ARTIFACTS_URI:-}"
 CACHE_PREFIX="${CLOUDBUILD_CACHE_PREFIX:-}"
 PLAN_URI="${CLOUDBUILD_PLAN_URI:-}"
@@ -23,7 +29,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --plan-file) PLAN_FILE_ARG="${2:?missing --plan-file value}"; shift 2 ;;
     --out-dir) OUT_DIR="${2:?missing --out-dir value}"; shift 2 ;;
-    --cache-dir) CACHE_DIR="${2:?missing --cache-dir value}"; shift 2 ;;
+    --cache-dir) CACHE_DIR="${2:?missing --cache-dir value}"; CACHE_DIR_EXPLICIT=1; shift 2 ;;
     --artifacts-uri) ARTIFACTS_URI="${2:?missing --artifacts-uri value}"; shift 2 ;;
     --cache-prefix) CACHE_PREFIX="${2:?missing --cache-prefix value}"; shift 2 ;;
     *)
@@ -32,6 +38,14 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+# Canonicalize OUT_DIR and CACHE_DIR to absolute paths so chdir-based runners (Vitest, Go) never resolve relative paths inside subpackages.
+mkdir -p "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd -P)"
+if [ "$SKIP_TOOL_SETUP" != "1" ] || [ "$CACHE_DIR_EXPLICIT" -eq 1 ]; then
+  mkdir -p "$CACHE_DIR"
+  CACHE_DIR="$(cd "$CACHE_DIR" && pwd -P)"
+fi
 
 REPO_ROOT="$(pwd -P)"
 WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/hugo-cb-worker.XXXXXX")"
@@ -130,6 +144,7 @@ fields = {
     "PLAN_BUILD_DATE": str(plan.get("build_date", "") or ""),
     "PLAN_BASE_REF": str(plan.get("base_ref", "origin/main") or "origin/main"),
     "PLAN_CALLER_EVENT": str(plan.get("caller_event_name", "pull_request") or "pull_request"),
+    "PLAN_PR_BODY": str(plan.get("pr_body", "") or ""),
     "PLAN_RUN_KEY": str(plan.get("run_key", "") or ""),
     "PLAN_GITHUB_REPO": str(plan.get("github_repository", "") or ""),
     "PLAN_GITHUB_REF": str(plan.get("github_ref", "") or ""),
@@ -164,6 +179,7 @@ fi
 [ -n "${PLAN_GITHUB_REF:-}" ] && export GITHUB_REF="$PLAN_GITHUB_REF"
 export GITHUB_EVENT_NAME="${PLAN_CALLER_EVENT:-pull_request}"
 export CI_EVENT_NAME="${PLAN_CALLER_EVENT:-pull_request}"
+export PR_BODY="${PLAN_PR_BODY:-}"
 export HUGO_CI_BASE_REF="${PLAN_BASE_REF:-origin/main}"
 export CHANGED_GO_DIRS="${PLAN_CHANGED_GO_DIRS:-[\"*\"]}"
 
@@ -243,17 +259,23 @@ restore_gcs_cache() {
   shift 2
   [ -n "${CACHE_PREFIX:-}" ] || return 1
   local prefix="${CACHE_PREFIX%/}"
-  local key tmp_arc
+  local key tmp_arc stage_dst
   for key in "$@"; do
     # Preserve the archive extension (.tar.zst vs .tar.gz) so extract_archive selects the matching decompressor.
     tmp_arc="${WORK_TMP}/restore-${label}-$(basename "$key")"
+    mkdir -p "$(dirname "$dst")"
+    stage_dst="${dst}.extract-${BASHPID:-$$}"
+    rm -rf "$stage_dst"
     if "$GCLOUD_BIN" storage cp --quiet "${prefix}/${key}" "$tmp_arc" >/dev/null 2>&1; then
-      if extract_archive "$tmp_arc" "$dst" >/dev/null 2>&1; then
+      # Extract into a clean sibling staging directory first so corrupt/truncated archives never leave partial caches in $dst.
+      if extract_archive "$tmp_arc" "$stage_dst" >/dev/null 2>&1; then
+        rm -rf "$dst"
+        mv "$stage_dst" "$dst"
         rm -f "$tmp_arc"
         printf '[cloudbuild-worker:cache] HIT %s (%s)\n' "$label" "$key"
         return 0
       fi
-      rm -f "$tmp_arc"
+      rm -rf "$tmp_arc" "$stage_dst"
     fi
   done
   printf '[cloudbuild-worker:cache] MISS %s\n' "$label"
@@ -261,6 +283,11 @@ restore_gcs_cache() {
 }
 
 save_gcs_cache() {
+  local no_clobber=0
+  if [ "${1:-}" = "--no-clobber" ]; then
+    no_clobber=1
+    shift
+  fi
   local label="$1" src="$2"
   shift 2
   [ -n "${CACHE_PREFIX:-}" ] || return 0
@@ -269,16 +296,33 @@ save_gcs_cache() {
     return 0
   fi
   local prefix="${CACHE_PREFIX%/}"
+  local targets=() key
+  for key in "$@"; do
+    if [ "$no_clobber" -eq 1 ]; then
+      if "$GCLOUD_BIN" storage ls "${prefix}/${key}" >/dev/null 2>&1; then
+        printf '[cloudbuild-worker:cache] SKIP-EXISTS %s (%s)\n' "$label" "$key"
+        continue
+      fi
+    fi
+    targets+=("$key")
+  done
+  if [ "${#targets[@]}" -eq 0 ]; then
+    return 0
+  fi
+
   local ext
   ext="$(archive_ext)"
   local tmp_arc="${WORK_TMP}/save-${label}.${ext}"
   if create_archive "$src" "$tmp_arc" >/dev/null 2>&1; then
-    local key
-    for key in "$@"; do
-      "$GCLOUD_BIN" storage cp --quiet "$tmp_arc" "${prefix}/${key}" >/dev/null 2>&1 || true
+    local cp_flags=(--quiet)
+    if [ "$no_clobber" -eq 1 ]; then
+      cp_flags+=(--no-clobber)
+    fi
+    for key in "${targets[@]}"; do
+      "$GCLOUD_BIN" storage cp "${cp_flags[@]}" "$tmp_arc" "${prefix}/${key}" >/dev/null 2>&1 || true
     done
     rm -f "$tmp_arc"
-    printf '[cloudbuild-worker:cache] SAVED %s\n' "$label"
+    printf '[cloudbuild-worker:cache] SAVED %s (%s)\n' "$label" "${targets[*]}"
   fi
 }
 
@@ -584,12 +628,16 @@ run_phase_recorded() {
   local phase_name="$4"
   local cmd="$5"
   local log_file="${lane_dir}/phase-${seg}-${phase_name}.log"
-  local t0 t1 elapsed rc=0
+  local t0 t1 elapsed rc=0 had_e=0
+  case $- in *e*) had_e=1 ;; esac
   t0="$(date +%s)"
   printf '=== [%s:%s] %s ===\n' "$seg" "$phase_name" "$cmd"
   # Redirect directly to a regular file (never `| tee`) so background child processes in tests
   # that inherit stdout/stderr FDs cannot hold a pipe open after the command exits.
-  bash -o pipefail -c "$cmd" > "$log_file" 2>&1 || rc=$?
+  set +e
+  bash -o pipefail -c "$cmd" > "$log_file" 2>&1
+  rc=$?
+  [ "$had_e" -eq 1 ] && set -e
   cat "$log_file"
   t1="$(date +%s)"
   elapsed=$((t1 - t0))
@@ -607,11 +655,34 @@ import os, re, sys, xml.etree.ElementTree as ET
 
 ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 XML_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x84\x86-\x9f\ud800-\udfff\ufffe\uffff]")
+XML_CHARREF_RE = re.compile(r"&#(?:[xX]([0-9a-fA-F]+)|([0-9]+));")
+
+def _is_legal_xml10_cp(cp: int) -> bool:
+    if cp in (0x09, 0x0A, 0x0D):
+        return True
+    if 0x20 <= cp <= 0xD7FF:
+        return not (0x7F <= cp <= 0x84 or 0x86 <= cp <= 0x9F)
+    if 0xE000 <= cp <= 0xFFFD:
+        return True
+    if 0x10000 <= cp <= 0x10FFFF:
+        return True
+    return False
+
+def _strip_illegal_charrefs(text: str) -> str:
+    def _repl(m):
+        try:
+            cp = int(m.group(1), 16) if m.group(1) is not None else int(m.group(2), 10)
+        except ValueError:
+            return ""
+        return m.group(0) if _is_legal_xml10_cp(cp) else ""
+    return XML_CHARREF_RE.sub(_repl, text)
 
 def sanitize_xml(text):
     if text is None:
         return ""
-    return XML_ILLEGAL_RE.sub("", ANSI_CSI_RE.sub("", str(text)))
+    cleaned = _strip_illegal_charrefs(str(text))
+    cleaned = ANSI_CSI_RE.sub("", cleaned)
+    return XML_ILLEGAL_RE.sub("", cleaned)
 
 seg, shard, out_xml, tsv = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 rows = []
@@ -622,7 +693,7 @@ if os.path.isfile(tsv):
             if len(parts) == 4:
                 rows.append(parts)
 
-if not rows:
+if not rows and not os.path.isfile(out_xml):
     sys.exit(0)
 
 failures = sum(1 for r in rows if r[1] != "0")
@@ -651,7 +722,8 @@ if os.path.isfile(out_xml):
         root = wrapped
     elif root.tag != "testsuites":
         root = ET.Element("testsuites")
-    root.append(build_phase_suite(f"{seg}-shard-{shard}-phases"))
+    if rows:
+        root.append(build_phase_suite(f"{seg}-shard-{shard}-phases"))
     all_suites = root.findall("testsuite")
     root.set("tests", str(sum(int(float(s.get("tests", "0") or 0)) for s in all_suites)))
     root.set("failures", str(sum(int(float(s.get("failures", "0") or 0)) for s in all_suites)))
@@ -721,10 +793,16 @@ run_one_segment() {
       local skip_gofmt="1"
       [ "$SHARD_INDEX" -eq 1 ] && skip_gofmt="0"
       local lint_cmd="HUGO_GO_VET_PKGS_FILE='${race_pkgs_file}' HUGO_GO_SKIP_GOFMT='${skip_gofmt}' ${CMD_LINT}"
-      run_phase_recorded "$SEGMENT" "$LANE_DIR" "$PHASES_TSV" "lint" "$lint_cmd" || overall_rc=$?
+      set +e
+      run_phase_recorded "$SEGMENT" "$LANE_DIR" "$PHASES_TSV" "lint" "$lint_cmd"
+      overall_rc=$?
+      set -e
     fi
   elif [ "$SHARD_INDEX" -eq 1 ]; then
-    run_phase_recorded "$SEGMENT" "$LANE_DIR" "$PHASES_TSV" "lint" "$CMD_LINT" || overall_rc=$?
+    set +e
+    run_phase_recorded "$SEGMENT" "$LANE_DIR" "$PHASES_TSV" "lint" "$CMD_LINT"
+    overall_rc=$?
+    set -e
   fi
 
   # 2. Unit phase
@@ -748,11 +826,17 @@ run_one_segment() {
         : > "$go_json_log"
         local unit_rc=0
         if [ "${#race_pkgs[@]}" -gt 0 ]; then
-          go test -race -json "${race_pkgs[@]}" >> "$go_json_log" || unit_rc=$?
+          set +e
+          go test -race -json "${race_pkgs[@]}" >> "$go_json_log"
+          unit_rc=$?
+          set -e
         fi
         if [ "${#std_pkgs[@]}" -gt 0 ]; then
           local std_rc=0
-          go test -json "${std_pkgs[@]}" >> "$go_json_log" || std_rc=$?
+          set +e
+          go test -json "${std_pkgs[@]}" >> "$go_json_log"
+          std_rc=$?
+          set -e
           if [ "$unit_rc" -eq 0 ] && [ "$std_rc" -ne 0 ]; then
             unit_rc="$std_rc"
           fi
@@ -837,18 +921,24 @@ PYEOF
         write_empty_junit "$JUNIT_FILE" "${SEGMENT}-shard-${SHARD_INDEX}"
       else
         printf '=== [web:unit shard %s/%s] vitest (%d files) ===\n' "$SHARD_INDEX" "$SHARD_TOTAL" "${#shard_files[@]}"
+        set +e
         pnpm --dir apps/web exec vitest run \
           --reporter=default \
           --reporter=junit \
           --outputFile="${JUNIT_FILE}" \
-          "${shard_files[@]}" || overall_rc=$?
+          "${shard_files[@]}"
+        overall_rc=$?
+        set -e
       fi
       if [ "$overall_rc" -eq 0 ] && [ "$SHARD_INDEX" -eq 1 ]; then
         local shared_dir phase_slug
         for shared_dir in packages/tokens packages/api-client-ts; do
           if [ -f "${shared_dir}/package.json" ]; then
             phase_slug="shared-${shared_dir//\//-}"
-            run_phase_recorded "$SEGMENT" "$LANE_DIR" "$PHASES_TSV" "$phase_slug" "pnpm --dir '${shared_dir}' run --if-present test" || overall_rc=$?
+            set +e
+            run_phase_recorded "$SEGMENT" "$LANE_DIR" "$PHASES_TSV" "$phase_slug" "pnpm --dir '${shared_dir}' run --if-present test"
+            overall_rc=$?
+            set -e
             if [ "$overall_rc" -ne 0 ]; then
               break
             fi
@@ -856,13 +946,19 @@ PYEOF
         done
       fi
     else
-      run_phase_recorded "$SEGMENT" "$LANE_DIR" "$PHASES_TSV" "unit" "$CMD_UNIT" || overall_rc=$?
+      set +e
+      run_phase_recorded "$SEGMENT" "$LANE_DIR" "$PHASES_TSV" "unit" "$CMD_UNIT"
+      overall_rc=$?
+      set -e
     fi
   fi
 
   # 3. Contract phase (shard 1 only)
   if [ "$overall_rc" -eq 0 ] && [ "$SHARD_INDEX" -eq 1 ]; then
-    run_phase_recorded "$SEGMENT" "$LANE_DIR" "$PHASES_TSV" "contract" "$CMD_CONTRACT" || overall_rc=$?
+    set +e
+    run_phase_recorded "$SEGMENT" "$LANE_DIR" "$PHASES_TSV" "contract" "$CMD_CONTRACT"
+    overall_rc=$?
+    set -e
   fi
 
   merge_phase_junit "$SEGMENT" "$SHARD_INDEX" "$JUNIT_FILE" "$PHASES_TSV"
@@ -995,9 +1091,15 @@ PYEOF
     seg_t0="$(date +%s)"
     printf '[cloudbuild-worker]   lane=%s running %s (kind=%s shard=%s/%s)\n' \
       "$lane_slug" "$seg" "$seg_kind" "$seg_shard" "$seg_total"
+    # Never place `( run_one_segment ... )` on the left of `||`: Bash disables `set -e` inside the
+    # entire subshell/function tree when a list is evaluated for `||`/`&&`/`if`.
+    set +e
     (
+      set -euo pipefail
       run_one_segment "$lane_dir" "$seg" "$seg_kind" "$seg_shard" "$seg_total" "$cmd_lint" "$cmd_unit" "$cmd_contract"
-    ) >> "$lane_log" 2>&1 || seg_rc=$?
+    ) >> "$lane_log" 2>&1
+    seg_rc=$?
+    set -e
     seg_elapsed=$(( $(date +%s) - seg_t0 ))
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
       "$lane_name" "$seg" "$seg_kind" "$seg_shard" "$seg_total" "$seg_rc" "$seg_elapsed" >> "$results_tsv"
@@ -1047,7 +1149,10 @@ OVERALL_RC=0
 FAILED_SLUGS=()
 for i in "${!LANE_PIDS[@]}"; do
   lrc=0
-  wait "${LANE_PIDS[$i]}" || lrc=$?
+  set +e
+  wait "${LANE_PIDS[$i]}"
+  lrc=$?
+  set -e
   if [ "$lrc" -ne 0 ]; then
     OVERALL_RC=1
     FAILED_SLUGS+=("${LANE_SLUGS[$i]}")
@@ -1125,59 +1230,103 @@ fi
 cat "${OUT_DIR}/summary.md"
 
 # 6. Persist warm caches to GCS (best-effort; never fail a green build on cache save error).
-if [ "$SKIP_TOOL_SETUP" != "1" ] && [ -n "${CACHE_PREFIX:-}" ]; then
+# Security/isolation rule: immutable versioned tool bundles always use --no-clobber; pull_request
+# runs ONLY seed missing exact lock-hash dependency caches (--no-clobber) and NEVER overwrite
+# shared mutable *-latest or go-build caches (only trusted refs refresh *-latest / go-build).
+persist_caches() {
+  local ext
   ext="$(archive_ext)"
-  save_pids=()
+  local save_pids=()
 
-  # Always cache freshly downloaded immutable tool bundles even if a test failed.
+  # Always cache freshly downloaded immutable tool bundles (--no-clobber) even if a test failed.
   if [ "$TOOLS_GO_FRESH" -eq 1 ]; then
-    save_gcs_cache "tools-go" "${CACHE_DIR}/tools/go" "tools-go-${GO_VERSION}-v1.${ext}" &
+    save_gcs_cache --no-clobber "tools-go" "${CACHE_DIR}/tools/go" "tools-go-${GO_VERSION}-v1.${ext}" &
     save_pids+=($!)
   fi
   if [ "$TOOLS_NODE_FRESH" -eq 1 ]; then
-    save_gcs_cache "tools-node" "${CACHE_DIR}/tools/node" "tools-node-${NODE_MAJOR}-pnpm-${PNPM_VERSION}-v1.${ext}" &
+    save_gcs_cache --no-clobber "tools-node" "${CACHE_DIR}/tools/node" "tools-node-${NODE_MAJOR}-pnpm-${PNPM_VERSION}-v1.${ext}" &
     save_pids+=($!)
   fi
   if [ "$TOOLS_INFRA_FRESH" -eq 1 ]; then
-    save_gcs_cache "tools-infra" "${CACHE_DIR}/tools/infra" \
+    save_gcs_cache --no-clobber "tools-infra" "${CACHE_DIR}/tools/infra" \
       "tools-infra-v1-tf${TERRAFORM_VERSION}-tflint${TFLINT_VERSION}-helm${HELM_VERSION}-kc${KUBECONFORM_VERSION}.${ext}" &
     save_pids+=($!)
   fi
   if [ "$TOOLS_OPENAPI_FRESH" -eq 1 ]; then
-    save_gcs_cache "tools-openapi" "${CACHE_DIR}/tools/openapi" \
+    save_gcs_cache --no-clobber "tools-openapi" "${CACHE_DIR}/tools/openapi" \
       "tools-openapi-v2-oapi2.9.0-oas1.43.0-red2.90.0-ts7.13.0-gen7.28.0.${ext}" &
     save_pids+=($!)
   fi
   if [ "$TOOLS_FLUTTER_FRESH" -eq 1 ]; then
-    save_gcs_cache "tools-flutter" "${CACHE_DIR}/tools/flutter" "tools-flutter-stable-v1.${ext}" &
+    save_gcs_cache --no-clobber "tools-flutter" "${CACHE_DIR}/tools/flutter" "tools-flutter-stable-v1.${ext}" &
     save_pids+=($!)
   fi
 
-  # Save mutable build/dependency caches only on green runs when SAVE_CACHE=true.
+  # Save dependency/build caches only on green runs when SAVE_CACHE=true.
   if [ "$OVERALL_RC" -eq 0 ] && [ "$SAVE_CACHE" = "true" ]; then
-    if [ "$NEED_GO" -eq 1 ]; then
-      save_gcs_cache "go-mod" "$GOMODCACHE" "go-mod-v1-${GO_SUM_HASH}.${ext}" "go-mod-v1-latest.${ext}" &
-      save_pids+=($!)
-      save_gcs_cache "go-build" "$GOCACHE" "go-build-v1-${GO_SUM_HASH}.${ext}" "go-build-v1-latest.${ext}" &
-      save_pids+=($!)
-    fi
-    if [ "$NEED_PNPM" -eq 1 ]; then
-      save_gcs_cache "pnpm-store" "$PNPM_STORE_DIR" "pnpm-store-v1-${PNPM_LOCK_HASH}.${ext}" "pnpm-store-v1-latest.${ext}" &
-      save_pids+=($!)
-    fi
-    if [ "$NEED_INFRA" -eq 1 ]; then
-      save_gcs_cache "tf-plugins" "$TF_PLUGIN_CACHE_DIR" "tf-plugins-v1-latest.${ext}" &
-      save_pids+=($!)
-    fi
-    if [ "$NEED_FLUTTER" -eq 1 ]; then
-      save_gcs_cache "pub-cache" "$PUB_CACHE" "pub-cache-v1-${PUBSPEC_HASH}.${ext}" "pub-cache-v1-latest.${ext}" &
-      save_pids+=($!)
+    if [ "${CI_EVENT_NAME:-pull_request}" = "pull_request" ]; then
+      # Unmerged PR runs only populate absent lock-hash dependency caches (--no-clobber);
+      # never touch shared mutable *-latest or go-build caches.
+      if [ "$NEED_GO" -eq 1 ] && [ "$GO_SUM_HASH" != "none" ]; then
+        save_gcs_cache --no-clobber "go-mod" "$GOMODCACHE" "go-mod-v1-${GO_SUM_HASH}.${ext}" &
+        save_pids+=($!)
+      fi
+      if [ "$NEED_PNPM" -eq 1 ] && [ "$PNPM_LOCK_HASH" != "none" ]; then
+        save_gcs_cache --no-clobber "pnpm-store" "$PNPM_STORE_DIR" "pnpm-store-v1-${PNPM_LOCK_HASH}.${ext}" &
+        save_pids+=($!)
+      fi
+      if [ "$NEED_FLUTTER" -eq 1 ] && [ "$PUBSPEC_HASH" != "none" ]; then
+        save_gcs_cache --no-clobber "pub-cache" "$PUB_CACHE" "pub-cache-v1-${PUBSPEC_HASH}.${ext}" &
+        save_pids+=($!)
+      fi
+    else
+      # Trusted refs (merge_group, push, workflow_dispatch) refresh both hash-scoped and *-latest caches.
+      if [ "$NEED_GO" -eq 1 ]; then
+        if [ "$GO_SUM_HASH" != "none" ]; then
+          save_gcs_cache --no-clobber "go-mod-hash" "$GOMODCACHE" "go-mod-v1-${GO_SUM_HASH}.${ext}" &
+          save_pids+=($!)
+        fi
+        save_gcs_cache "go-mod-latest" "$GOMODCACHE" "go-mod-v1-latest.${ext}" &
+        save_pids+=($!)
+        if [ "$GO_SUM_HASH" != "none" ]; then
+          save_gcs_cache "go-build" "$GOCACHE" "go-build-v1-${GO_SUM_HASH}.${ext}" "go-build-v1-latest.${ext}" &
+          save_pids+=($!)
+        else
+          save_gcs_cache "go-build" "$GOCACHE" "go-build-v1-latest.${ext}" &
+          save_pids+=($!)
+        fi
+      fi
+      if [ "$NEED_PNPM" -eq 1 ]; then
+        if [ "$PNPM_LOCK_HASH" != "none" ]; then
+          save_gcs_cache --no-clobber "pnpm-store-hash" "$PNPM_STORE_DIR" "pnpm-store-v1-${PNPM_LOCK_HASH}.${ext}" &
+          save_pids+=($!)
+        fi
+        save_gcs_cache "pnpm-store-latest" "$PNPM_STORE_DIR" "pnpm-store-v1-latest.${ext}" &
+        save_pids+=($!)
+      fi
+      if [ "$NEED_INFRA" -eq 1 ]; then
+        save_gcs_cache "tf-plugins" "$TF_PLUGIN_CACHE_DIR" "tf-plugins-v1-latest.${ext}" &
+        save_pids+=($!)
+      fi
+      if [ "$NEED_FLUTTER" -eq 1 ]; then
+        if [ "$PUBSPEC_HASH" != "none" ]; then
+          save_gcs_cache --no-clobber "pub-cache-hash" "$PUB_CACHE" "pub-cache-v1-${PUBSPEC_HASH}.${ext}" &
+          save_pids+=($!)
+        fi
+        save_gcs_cache "pub-cache-latest" "$PUB_CACHE" "pub-cache-v1-latest.${ext}" &
+        save_pids+=($!)
+      fi
     fi
   fi
 
+  local pid
   for pid in "${save_pids[@]+"${save_pids[@]}"}"; do
     wait "$pid" || true
   done
+}
+
+if [ "$SKIP_TOOL_SETUP" != "1" ] && [ -n "${CACHE_PREFIX:-}" ]; then
+  persist_caches
 fi
 
 upload_artifacts

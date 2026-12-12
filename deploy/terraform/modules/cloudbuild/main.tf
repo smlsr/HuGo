@@ -23,6 +23,10 @@ locals {
       env        = var.env
     },
   )
+
+  ci_cache_bucket_name = var.create_bucket ? google_storage_bucket.ci_cache[0].name : data.google_storage_bucket.existing_ci_cache[0].name
+  worker_sa_email      = var.create_worker_sa ? google_service_account.worker[0].email : data.google_service_account.existing_worker[0].email
+  worker_sa_name       = var.create_worker_sa ? google_service_account.worker[0].name : data.google_service_account.existing_worker[0].name
 }
 
 # Enable Cloud Build (and Storage when not already managed by module.foundation) without
@@ -38,6 +42,8 @@ resource "google_project_service" "required" {
 
 # Dedicated least-privilege Cloud Build execution identity (never the default Compute Engine SA).
 resource "google_service_account" "worker" {
+  count = var.create_worker_sa ? 1 : 0
+
   project      = var.project_id
   account_id   = var.worker_service_account_id
   display_name = "HUGO Cloud Build CI worker"
@@ -48,9 +54,18 @@ resource "google_service_account" "worker" {
   ]
 }
 
+data "google_service_account" "existing_worker" {
+  count = var.create_worker_sa ? 0 : 1
+
+  project    = var.project_id
+  account_id = var.worker_service_account_id
+}
+
 # Regional uniform-access GCS bucket holding staged CI sources, build logs, warm toolchain caches,
 # and per-segment JUnit XML / summary artifacts.
 resource "google_storage_bucket" "ci_cache" {
+  count = var.create_bucket ? 1 : 0
+
   project                     = var.project_id
   name                        = local.bucket_name
   location                    = var.region
@@ -91,18 +106,30 @@ resource "google_storage_bucket" "ci_cache" {
   ]
 }
 
-# Grant the Cloud Build worker SA object access to the CI cache/logs/artifacts bucket,
-# Cloud Logging log write, and Artifact Registry read access.
+data "google_storage_bucket" "existing_ci_cache" {
+  count = var.create_bucket ? 0 : 1
+
+  name = local.bucket_name
+}
+
+# Grant the Cloud Build worker SA object + bucket-read (storage.buckets.get for GCS_ONLY
+# --gcs-log-dir validation) access on the CI bucket, Cloud Logging log write, and AR read.
 resource "google_storage_bucket_iam_member" "worker_bucket_object_admin" {
-  bucket = google_storage_bucket.ci_cache.name
+  bucket = local.ci_cache_bucket_name
   role   = "roles/storage.objectAdmin"
-  member = "serviceAccount:${google_service_account.worker.email}"
+  member = "serviceAccount:${local.worker_sa_email}"
+}
+
+resource "google_storage_bucket_iam_member" "worker_bucket_reader" {
+  bucket = local.ci_cache_bucket_name
+  role   = "roles/storage.legacyBucketReader"
+  member = "serviceAccount:${local.worker_sa_email}"
 }
 
 resource "google_project_iam_member" "worker_log_writer" {
   project = var.project_id
   role    = "roles/logging.logWriter"
-  member  = "serviceAccount:${google_service_account.worker.email}"
+  member  = "serviceAccount:${local.worker_sa_email}"
 
   depends_on = [
     google_project_service.required,
@@ -112,7 +139,7 @@ resource "google_project_iam_member" "worker_log_writer" {
 resource "google_project_iam_member" "worker_ar_reader" {
   project = var.project_id
   role    = "roles/artifactregistry.reader"
-  member  = "serviceAccount:${google_service_account.worker.email}"
+  member  = "serviceAccount:${local.worker_sa_email}"
 
   depends_on = [
     google_project_service.required,
@@ -120,7 +147,7 @@ resource "google_project_iam_member" "worker_ar_reader" {
 }
 
 # Grant CI submitter service accounts (e.g. GCP_SA deployer@<project>) least-privilege
-# permissions to submit/cancel builds, stage sources & download artifacts, and actAs the worker SA.
+# permissions to submit/cancel builds, inspect/stage/download CI bucket objects, and actAs worker SA.
 resource "google_project_iam_member" "submitter_builds_editor" {
   for_each = local.submitters
 
@@ -148,15 +175,23 @@ resource "google_project_iam_member" "submitter_service_usage_consumer" {
 resource "google_storage_bucket_iam_member" "submitter_bucket_object_admin" {
   for_each = local.submitters
 
-  bucket = google_storage_bucket.ci_cache.name
+  bucket = local.ci_cache_bucket_name
   role   = "roles/storage.objectAdmin"
+  member = "serviceAccount:${each.value}"
+}
+
+resource "google_storage_bucket_iam_member" "submitter_bucket_reader" {
+  for_each = local.submitters
+
+  bucket = local.ci_cache_bucket_name
+  role   = "roles/storage.legacyBucketReader"
   member = "serviceAccount:${each.value}"
 }
 
 resource "google_service_account_iam_member" "submitter_act_as_worker" {
   for_each = local.submitters
 
-  service_account_id = google_service_account.worker.name
+  service_account_id = local.worker_sa_name
   role               = "roles/iam.serviceAccountUser"
   member             = "serviceAccount:${each.value}"
 }

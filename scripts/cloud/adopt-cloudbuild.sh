@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# Idempotent pre-plan/pre-apply Terraform adoption for pre-bootstrapped Cloud Build CI resources (CR-015).
+#
+# When `scripts/ci/cloudbuild-run.sh` bootstraps `gs://<project>-hugo-ci-cache` before Terraform
+# has been applied to an environment composing `module "cloudbuild"`, a plain `terraform apply`
+# would hit `409 Conflict`. This script inspects GCP and `terraform state list` and imports
+# `module.cloudbuild.google_storage_bucket.ci_cache[0]` (and `worker[0]` if pre-existing)
+# idempotently before plan/apply runs.
+#
+# Usage:
+#   scripts/cloud/adopt-cloudbuild.sh --dir <env_dir> --project <project_id>
+#     [--bucket <bucket>] [--worker-sa-id <id>] [--tf-bin <terraform>] [--gcloud-bin <gcloud>]
+set -euo pipefail
+
+if [ "${HUGO_TF_SKIP_ADOPT:-0}" = "1" ]; then
+  exit 0
+fi
+
+ENV_DIR=""
+PROJECT_ID=""
+BUCKET_NAME=""
+WORKER_SA_ID="hugo-ci-cloudbuild"
+TF_BIN="${TF_BIN:-terraform}"
+GCLOUD_BIN="${GCLOUD_BIN:-gcloud}"
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dir) ENV_DIR="${2:?missing --dir}"; shift 2 ;;
+    --project) PROJECT_ID="${2:?missing --project}"; shift 2 ;;
+    --bucket) BUCKET_NAME="${2:?missing --bucket}"; shift 2 ;;
+    --worker-sa-id) WORKER_SA_ID="${2:?missing --worker-sa-id}"; shift 2 ;;
+    --tf-bin) TF_BIN="${2:?missing --tf-bin}"; shift 2 ;;
+    --gcloud-bin) GCLOUD_BIN="${2:?missing --gcloud-bin}"; shift 2 ;;
+    *)
+      printf 'adopt-cloudbuild.sh: unknown argument: %s\n' "$1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+[ -n "$ENV_DIR" ] && [ -n "$PROJECT_ID" ] || {
+  echo "usage: adopt-cloudbuild.sh --dir <env_dir> --project <project_id>" >&2
+  exit 2
+}
+
+# Only act on Terraform env directories that actually compose module "cloudbuild".
+if [ ! -f "${ENV_DIR}/main.tf" ] || ! grep -qE '^[[:space:]]*module[[:space:]]+"cloudbuild"' "${ENV_DIR}/main.tf"; then
+  exit 0
+fi
+
+if ! command -v "$GCLOUD_BIN" >/dev/null 2>&1 || ! command -v "$TF_BIN" >/dev/null 2>&1; then
+  exit 0
+fi
+
+if [ -z "$BUCKET_NAME" ]; then
+  BUCKET_NAME="${PROJECT_ID}-hugo-ci-cache"
+fi
+WORKER_SA_EMAIL="${WORKER_SA_ID}@${PROJECT_ID}.iam.gserviceaccount.com"
+
+gcloud_check() {
+  local imp="${GOOGLE_IMPERSONATE_SERVICE_ACCOUNT:-}"
+  if [ -n "$imp" ]; then
+    if "$GCLOUD_BIN" "$@" "--impersonate-service-account=${imp}" >/dev/null 2>&1; then
+      return 0
+    fi
+  fi
+  "$GCLOUD_BIN" "$@" >/dev/null 2>&1
+}
+
+NEED_BUCKET_CHECK=1
+if [ "${TF_VAR_cloudbuild_create_bucket:-true}" = "false" ]; then
+  NEED_BUCKET_CHECK=0
+fi
+
+NEED_SA_CHECK=1
+if [ "${TF_VAR_cloudbuild_create_worker_sa:-true}" = "false" ]; then
+  NEED_SA_CHECK=0
+fi
+
+BUCKET_EXISTS=0
+if [ "$NEED_BUCKET_CHECK" -eq 1 ]; then
+  if gcloud_check storage buckets describe "gs://${BUCKET_NAME}" --project="$PROJECT_ID" --format="value(name)"; then
+    BUCKET_EXISTS=1
+  fi
+fi
+
+SA_EXISTS=0
+if [ "$NEED_SA_CHECK" -eq 1 ]; then
+  if gcloud_check iam service-accounts describe "$WORKER_SA_EMAIL" --project="$PROJECT_ID" --format="value(email)"; then
+    SA_EXISTS=1
+  fi
+fi
+
+# Exit cleanly without touching Terraform state if neither resource pre-exists in GCP.
+if [ "$BUCKET_EXISTS" -eq 0 ] && [ "$SA_EXISTS" -eq 0 ]; then
+  exit 0
+fi
+
+export TF_VAR_project_id="${TF_VAR_project_id:-$PROJECT_ID}"
+STATE_LIST="$("$TF_BIN" -chdir="$ENV_DIR" state list 2>/dev/null || true)"
+
+in_state() {
+  local addr="$1"
+  printf '%s\n' "$STATE_LIST" | grep -Fxq "$addr"
+}
+
+if [ "$BUCKET_EXISTS" -eq 1 ]; then
+  if ! in_state 'module.cloudbuild.google_storage_bucket.ci_cache[0]' && ! in_state 'module.cloudbuild.google_storage_bucket.ci_cache'; then
+    printf '[adopt-cloudbuild] importing pre-existing bucket gs://%s into module.cloudbuild.google_storage_bucket.ci_cache[0]\n' "$BUCKET_NAME"
+    "$TF_BIN" -chdir="$ENV_DIR" import -input=false 'module.cloudbuild.google_storage_bucket.ci_cache[0]' "$BUCKET_NAME"
+  fi
+fi
+
+if [ "$SA_EXISTS" -eq 1 ]; then
+  if ! in_state 'module.cloudbuild.google_service_account.worker[0]' && ! in_state 'module.cloudbuild.google_service_account.worker'; then
+    printf '[adopt-cloudbuild] importing pre-existing worker SA %s into module.cloudbuild.google_service_account.worker[0]\n' "$WORKER_SA_EMAIL"
+    "$TF_BIN" -chdir="$ENV_DIR" import -input=false 'module.cloudbuild.google_service_account.worker[0]' "projects/${PROJECT_ID}/serviceAccounts/${WORKER_SA_EMAIL}"
+  fi
+fi

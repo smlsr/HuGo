@@ -41,6 +41,18 @@ variable "bucket_name" {
   }
 }
 
+variable "create_bucket" {
+  description = "Whether this module creates and manages the CI staging/cache bucket (set false to attach IAM bindings to a pre-existing bucket without importing)."
+  type        = bool
+  default     = true
+}
+
+variable "create_worker_sa" {
+  description = "Whether this module creates the dedicated Cloud Build worker service account (set false to attach IAM bindings to a pre-existing worker SA)."
+  type        = bool
+  default     = true
+}
+
 variable "enable_apis" {
   description = "Whether this module enables required Cloud Build CI APIs not already present in enabled_services."
   type        = bool
@@ -65,7 +77,7 @@ variable "worker_service_account_id" {
 }
 
 variable "submitter_service_accounts" {
-  description = "List of CI submitter Google service account emails (such as GCP_SA deployer@<project>.iam.gserviceaccount.com) granted Cloud Build editor, bucket objectAdmin, and actAs permissions."
+  description = "List of CI submitter Google service account emails (such as GCP_SA deployer@<project>.iam.gserviceaccount.com) granted Cloud Build editor, bucket objectAdmin + legacyBucketReader (storage.buckets.get), and actAs permissions."
   type        = list(string)
   default     = []
 

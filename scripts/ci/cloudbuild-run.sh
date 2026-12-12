@@ -5,10 +5,12 @@
 # Responsibilities:
 #   1. Idempotent turnkey bootstrap in GCP project `hugo-517401` (enables cloudbuild/storage APIs
 #      if missing, ensures uniform-access GCS staging/cache/logs bucket + lifecycle rules exist,
-#      resolves dedicated `hugo-ci-cloudbuild@` or active non-compute SA).
-#   2. Packages clean repo archive INCLUDING `.git` (for buildinfo, openapi-sync, diff checks)
-#      while excluding heavy untracked directories (`node_modules`, `.local`, `dist`, etc.) and
-#      uploads source + `plan.json` to GCS.
+#      grants storage.objectAdmin + storage.legacyBucketReader, resolves worker/active SA with
+#      verified iam.serviceAccounts.actAs or falls back cleanly to project default Cloud Build SA).
+#   2. Stages a credential-free copy of the repo (excluding gha-creds-*.json / *creds*.json /
+#      heavy untracked directories and scrubbing any .git/config extraheader/userinfo tokens)
+#      INCLUDING `.git` and `HUGO/`, uploads source + `plan.json` to GCS, and deletes staged
+#      source/plan objects on EXIT once the build completes or cancels.
 #   3. Submits `scripts/ci/cloudbuild-ci.yaml` asynchronously (`--async`), writes state file for
 #      workflow cancellation, traps INT/TERM to cancel active builds, streams logs, polls until
 #      terminal status, downloads JUnit XML + summary artifacts, and fails closed unless SUCCESS.
@@ -312,6 +314,22 @@ PYEOF
   fi
 }
 
+extract_sa_project() {
+  local email="$1"
+  if [[ "$email" =~ ^[^@]+@([a-z][a-z0-9-]{4,28}[a-z0-9])\.iam\.gserviceaccount\.com$ ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}"
+  else
+    printf '%s\n' "$PROJECT_ID"
+  fi
+}
+
+sa_cloudbuild_resource() {
+  local email="$1"
+  local sa_proj
+  sa_proj="$(extract_sa_project "$email")"
+  printf 'projects/%s/serviceAccounts/%s\n' "$sa_proj" "$email"
+}
+
 PROJECT_ID="$(resolve_project_id)"
 if ! [[ "$PROJECT_ID" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]]; then
   log_err "invalid GCP project_id: ${PROJECT_ID}"
@@ -337,8 +355,20 @@ WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/hugo-cb-run.XXXXXX")"
 BUILD_ID=""
 LOG_STREAM_PID=""
 CANCELLED_BY_SIGNAL=0
+STAGING_SRC_URI=""
+STAGING_PLAN_URI=""
+STAGING_SRC_UPLOADED=0
+STAGING_PLAN_UPLOADED=0
 
 cleanup_tmp() {
+  if [ "$STAGING_SRC_UPLOADED" -eq 1 ] && [ -n "$STAGING_SRC_URI" ]; then
+    "$GCLOUD_BIN" storage rm --quiet "$STAGING_SRC_URI" >/dev/null 2>&1 || true
+    STAGING_SRC_UPLOADED=0
+  fi
+  if [ "$STAGING_PLAN_UPLOADED" -eq 1 ] && [ -n "$STAGING_PLAN_URI" ]; then
+    "$GCLOUD_BIN" storage rm --quiet "$STAGING_PLAN_URI" >/dev/null 2>&1 || true
+    STAGING_PLAN_UPLOADED=0
+  fi
   rm -rf "$WORK_TMP"
 }
 
@@ -363,6 +393,7 @@ if [ -z "${VERSION:-}" ]; then
 fi
 BASE_REF="${BASE_REF:-origin/main}"
 CALLER_EVENT_NAME="${CALLER_EVENT_NAME:-${GITHUB_EVENT_NAME:-pull_request}}"
+PR_BODY="${PR_BODY:-}"
 SEGMENTS_JSON="${SEGMENTS_JSON:-[]}"
 MATRIX_JSON="${MATRIX_JSON:-[]}"
 CHANGED_GO_DIRS="${CHANGED_GO_DIRS:-[\"*\"]}"
@@ -385,7 +416,7 @@ CACHE_PREFIX="gs://${CI_BUCKET}/caches"
 PLAN_LOCAL="${WORK_TMP}/plan.json"
 export PROJECT_ID REGION CI_BUCKET RUN_KEY ARTIFACTS_URI CACHE_PREFIX
 export VERSION BASE_VERSION BUILD_NUMBER COMMIT_HASH BUILD_DATE
-export BASE_REF CALLER_EVENT_NAME SEGMENTS_JSON MATRIX_JSON CHANGED_GO_DIRS
+export BASE_REF CALLER_EVENT_NAME PR_BODY SEGMENTS_JSON MATRIX_JSON CHANGED_GO_DIRS
 python3 - "$PLAN_LOCAL" <<'PYEOF'
 import json, os, sys
 
@@ -405,6 +436,7 @@ plan = {
     "build_date": os.environ.get("BUILD_DATE", ""),
     "base_ref": os.environ.get("BASE_REF", "origin/main"),
     "caller_event_name": os.environ.get("CALLER_EVENT_NAME", "pull_request"),
+    "pr_body": os.environ.get("PR_BODY", ""),
     "github_repository": os.environ.get("GITHUB_REPOSITORY", ""),
     "github_ref": os.environ.get("GITHUB_REF", ""),
     "project_id": os.environ.get("PROJECT_ID", ""),
@@ -423,7 +455,7 @@ with open(out_path, "w", encoding="utf-8") as fh:
     fh.write("\n")
 PYEOF
 
-# Ensure base ref exists in `.git` before archiving so openapi-sync/spec diff checks work inside Cloud Build.
+# Ensure base ref exists in `.git` before staging so openapi-sync/spec diff checks work inside Cloud Build.
 if [ -d "${REPO_ROOT}/.git" ] && [[ "$BASE_REF" == origin/* ]]; then
   branch_name="${BASE_REF#origin/}"
   if ! git -C "$REPO_ROOT" rev-parse --verify --quiet "${BASE_REF}^{commit}" >/dev/null 2>&1; then
@@ -431,9 +463,32 @@ if [ -d "${REPO_ROOT}/.git" ] && [[ "$BASE_REF" == origin/* ]]; then
   fi
 fi
 
-# Package clean workspace tarball INCLUDING `.git` and `HUGO/`, excluding heavy untracked directories.
-SOURCE_LOCAL="${WORK_TMP}/source.tar.gz"
+# Package a credential-free staging tarball INCLUDING `.git` and `HUGO/`, excluding any GHA/GCP
+# credential JSON files, local secrets, and heavy untracked build caches, and scrubbing all
+# credentials (http.*.extraheader, credential.*, embedded URL userinfo) from the staged `.git/config`
+# without ever mutating the caller's live `$REPO_ROOT/.git/config`.
+STAGE_DIR="${WORK_TMP}/stage-repo"
+mkdir -p "$STAGE_DIR"
+
+extra_excludes=()
+for cred_env in "${GOOGLE_APPLICATION_CREDENTIALS:-}" "${CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE:-}"; do
+  if [ -n "$cred_env" ]; then
+    cred_abs="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$cred_env" 2>/dev/null || true)"
+    repo_abs="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$REPO_ROOT" 2>/dev/null || true)"
+    if [ -n "$cred_abs" ] && [ -n "$repo_abs" ] && [[ "$cred_abs" == "${repo_abs}/"* ]]; then
+      rel_cred="./${cred_abs#${repo_abs}/}"
+      extra_excludes+=(--exclude="$rel_cred")
+    fi
+  fi
+done
+
 tar -C "$REPO_ROOT" \
+  --exclude='./gha-creds-*.json' \
+  --exclude='*/gha-creds-*.json' \
+  --exclude='./*creds*.json' \
+  --exclude='*/*creds*.json' \
+  --exclude='./.env' \
+  --exclude='./config/local.env' \
   --exclude='./node_modules' \
   --exclude='*/node_modules' \
   --exclude='./.local' \
@@ -447,7 +502,84 @@ tar -C "$REPO_ROOT" \
   --exclude='./apps/hugo_app/build' \
   --exclude='./RESULT.json' \
   --exclude='./.tmp' \
-  -czf "$SOURCE_LOCAL" .
+  "${extra_excludes[@]+"${extra_excludes[@]}"}" \
+  -cf - . | tar -C "$STAGE_DIR" -xf -
+
+# Scrub credential headers, credential helpers, and embedded URL userinfo from staged `.git/config`
+# and fail closed if any credential artifact remains inside the staged tree.
+python3 - "$STAGE_DIR" <<'PYEOF'
+import os, re, sys
+
+stage_dir = sys.argv[1]
+git_cfg = os.path.join(stage_dir, ".git", "config")
+
+if os.path.isfile(git_cfg):
+    raw_lines = open(git_cfg, "r", encoding="utf-8", errors="replace").read().splitlines()
+    out_lines = []
+    cur_section = ""
+    skip_section = False
+    userinfo_re = re.compile(r"(https?://)([^/@\s]+)@")
+
+    for line in raw_lines:
+        stripped = line.strip()
+        sec_m = re.match(r"^\[([^\]]+)\]$", stripped)
+        if sec_m:
+            cur_section = sec_m.group(1).strip()
+            sec_lower = cur_section.lower()
+            # Drop credential.* sections and url.* insteadOf sections that embed credentials.
+            skip_section = sec_lower.startswith("credential") or (
+                sec_lower.startswith("url ") and "@" in cur_section
+            )
+            if not skip_section:
+                out_lines.append(line)
+            continue
+
+        if skip_section:
+            continue
+
+        key_m = re.match(r"^([A-Za-z0-9._-]+)\s*=\s*(.*)$", stripped)
+        if key_m:
+            k_lower = key_m.group(1).lower()
+            val = key_m.group(2)
+            # Strip GitHub Actions `http.*.extraheader` / `extraheader` tokens and any credential keys.
+            if k_lower == "extraheader" or k_lower.endswith(".extraheader"):
+                continue
+            if k_lower in ("insteadOf".lower(), "pushInsteadOf".lower()) and "@" in val:
+                continue
+            # Strip embedded userinfo from remote URLs while keeping host/path intact.
+            if k_lower in ("url", "pushurl") and userinfo_re.search(val):
+                line = userinfo_re.sub(r"\1", line)
+
+        out_lines.append(line)
+
+    scrubbed = "\n".join(out_lines) + "\n"
+    with open(git_cfg, "w", encoding="utf-8") as fh:
+        fh.write(scrubbed)
+
+    # Fail-closed verification: ensure no credential tokens survived in staged `.git/config`.
+    for bad_pat in (
+        r"(?i)extraheader",
+        r"(?i)authorization\s*:",
+        r"(?i)x-access-token",
+        r"\bgh[psou]_[A-Za-z0-9_]{10,}\b",
+        r"BEGIN [A-Z ]*PRIVATE KEY",
+    ):
+        if re.search(bad_pat, scrubbed):
+            raise SystemExit(f"staged .git/config still matched forbidden credential pattern: {bad_pat}")
+
+# Verify no gha-creds-*.json or service account key JSON was staged.
+for root, _dirs, files in os.walk(stage_dir):
+    if "/.git/" in root or root.endswith("/.git"):
+        continue
+    for name in files:
+        low = name.lower()
+        if low.startswith("gha-creds-") or ("creds" in low and low.endswith(".json")):
+            raise SystemExit(f"refusing to archive credential file into Cloud Build source: {os.path.join(root, name)}")
+PYEOF
+
+SOURCE_LOCAL="${WORK_TMP}/source.tar.gz"
+tar -C "$STAGE_DIR" -czf "$SOURCE_LOCAL" .
+rm -rf "$STAGE_DIR"
 
 if [ "$DRY_RUN" -eq 1 ]; then
   log_info "dry-run OK: project=${PROJECT_ID} region=${REGION} bucket=gs://${CI_BUCKET} run_key=${RUN_KEY} source=$(wc -c < "$SOURCE_LOCAL" | tr -d '[:space:]')B"
@@ -459,8 +591,117 @@ if ! command -v "$GCLOUD_BIN" >/dev/null 2>&1; then
   exit 1
 fi
 
+# Helper: grant both objectAdmin and legacyBucketReader (storage.buckets.get) on the CI bucket.
+grant_bucket_iam() {
+  local sa_email="$1"
+  [ -n "$sa_email" ] || return 0
+  local role
+  for role in roles/storage.objectAdmin roles/storage.legacyBucketReader; do
+    "$GCLOUD_BIN" storage buckets add-iam-policy-binding "gs://${CI_BUCKET}" \
+      --member="serviceAccount:${sa_email}" \
+      --role="$role" \
+      --project="$PROJECT_ID" \
+      --quiet >/dev/null 2>&1 || true
+  done
+}
+
+# Verify whether the active identity holds iam.serviceAccounts.actAs on target_sa.
+# Returns: 0 = verified granted, 1 = definitively denied, 2 = indeterminate (API unavailable).
+test_act_as_permission() {
+  local target_sa="$1"
+  local had_e=0
+  case $- in *e*) had_e=1 ;; esac
+  if [ -n "${CLOUDBUILD_TEST_ACT_AS_CMD:-}" ]; then
+    local hook_rc=0
+    set +e
+    bash -c "${CLOUDBUILD_TEST_ACT_AS_CMD}" _ "$target_sa" >/dev/null 2>&1
+    hook_rc=$?
+    [ "$had_e" -eq 1 ] && set -e
+    return "$hook_rc"
+  fi
+
+  local token=""
+  token="$("$GCLOUD_BIN" auth print-access-token 2>/dev/null | tr -d '[:space:]' || true)"
+  if [ -z "$token" ]; then
+    return 2
+  fi
+
+  local rc=0
+  set +e
+  python3 - "$target_sa" "$token" <<'PYEOF' >/dev/null 2>&1
+import json, sys, urllib.error, urllib.parse, urllib.request
+
+target_sa, token = sys.argv[1], sys.argv[2]
+url = f"https://iam.googleapis.com/v1/projects/-/serviceAccounts/{urllib.parse.quote(target_sa, safe='')}:testIamPermissions"
+payload = json.dumps({"permissions": ["iam.serviceAccounts.actAs"]}).encode("utf-8")
+req = urllib.request.Request(
+    url,
+    data=payload,
+    method="POST",
+    headers={
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+    },
+)
+try:
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        body = json.loads(resp.read().decode("utf-8"))
+        perms = body.get("permissions") or []
+        sys.exit(0 if "iam.serviceAccounts.actAs" in perms else 1)
+except urllib.error.HTTPError as exc:
+    if exc.code == 403:
+        sys.exit(1)
+    sys.exit(2)
+except Exception:
+    sys.exit(2)
+PYEOF
+  rc=$?
+  [ "$had_e" -eq 1 ] && set -e
+  return "$rc"
+}
+
+# Attempt idempotent roles/iam.serviceAccountUser grant (when needed) and confirm actAs.
+ensure_act_as() {
+  local target_sa="$1" active_sa="$2"
+  local test_rc=0 had_e=0
+  case $- in *e*) had_e=1 ;; esac
+  set +e
+  test_act_as_permission "$target_sa"
+  test_rc=$?
+  [ "$had_e" -eq 1 ] && set -e
+  if [ "$test_rc" -eq 0 ]; then
+    return 0
+  fi
+
+  local bind_ok=0
+  if [ -n "$active_sa" ]; then
+    local target_proj
+    target_proj="$(extract_sa_project "$target_sa")"
+    if "$GCLOUD_BIN" iam service-accounts add-iam-policy-binding "$target_sa" \
+      --project="$target_proj" \
+      --member="serviceAccount:${active_sa}" \
+      --role="roles/iam.serviceAccountUser" \
+      --quiet >/dev/null 2>&1; then
+      bind_ok=1
+    fi
+  fi
+
+  set +e
+  test_act_as_permission "$target_sa"
+  test_rc=$?
+  [ "$had_e" -eq 1 ] && set -e
+  if [ "$test_rc" -eq 0 ]; then
+    return 0
+  fi
+  if [ "$test_rc" -eq 2 ] && [ "$bind_ok" -eq 1 ]; then
+    return 0
+  fi
+  return 1
+}
+
 # Turnkey idempotent bootstrap: enable Cloud Build + Storage APIs, ensure GCS bucket + lifecycle,
-# and resolve execution service account (dedicated hugo-ci-cloudbuild@ or active non-compute SA).
+# and resolve execution service account with verified actAs (or fallback to project default Cloud Build SA).
+ACTIVE_SA_EMAIL="$(resolve_active_sa_email)"
 BUILD_SA_EMAIL=""
 BUILD_SA_RESOURCE=""
 BUCKET_CREATED=0
@@ -540,32 +781,48 @@ resolve_build_service_account() {
       log_err "refusing default Compute Engine service account for Cloud Build execution"
       exit 2
     fi
+    local req_email="" req_resource=""
     if [[ "$requested" == projects/*/serviceAccounts/* ]]; then
-      BUILD_SA_RESOURCE="$requested"
-      BUILD_SA_EMAIL="${requested##*/}"
+      req_resource="$requested"
+      req_email="${requested##*/}"
     else
-      BUILD_SA_EMAIL="$requested"
-      BUILD_SA_RESOURCE="projects/${PROJECT_ID}/serviceAccounts/${requested}"
+      req_email="$requested"
+      req_resource="$(sa_cloudbuild_resource "$requested")"
     fi
+    if ! ensure_act_as "$req_email" "$ACTIVE_SA_EMAIL"; then
+      log_err "active identity (${ACTIVE_SA_EMAIL:-unknown}) lacks iam.serviceAccounts.actAs on explicitly configured build SA ${req_email}; grant roles/iam.serviceAccountUser"
+      exit 1
+    fi
+    BUILD_SA_EMAIL="$req_email"
+    BUILD_SA_RESOURCE="$req_resource"
     return 0
   fi
 
-  # Prefer dedicated Terraform-managed worker SA when present in the project.
+  # 1. Prefer dedicated Terraform-managed worker SA when present and actAs is granted.
   local dedicated="hugo-ci-cloudbuild@${PROJECT_ID}.iam.gserviceaccount.com"
   if "$GCLOUD_BIN" iam service-accounts describe "$dedicated" --project="$PROJECT_ID" --format="value(email)" >/dev/null 2>&1; then
-    BUILD_SA_EMAIL="$dedicated"
-    BUILD_SA_RESOURCE="projects/${PROJECT_ID}/serviceAccounts/${dedicated}"
-    return 0
+    if ensure_act_as "$dedicated" "$ACTIVE_SA_EMAIL"; then
+      BUILD_SA_EMAIL="$dedicated"
+      BUILD_SA_RESOURCE="$(sa_cloudbuild_resource "$dedicated")"
+      return 0
+    fi
+    log_info "dedicated worker SA ${dedicated} exists but active identity lacks iam.serviceAccounts.actAs; trying fallback"
   fi
 
-  # Fallback for fresh projects before Terraform apply: execute with the active GCP_SA
-  # (avoids missing default Compute Engine SA when compute.googleapis.com is disabled).
-  local active_sa=""
-  active_sa="$(resolve_active_sa_email)"
-  if [[ "$active_sa" == *.iam.gserviceaccount.com ]] && ! [[ "$active_sa" =~ compute@developer\.gserviceaccount\.com$ ]]; then
-    BUILD_SA_EMAIL="$active_sa"
-    BUILD_SA_RESOURCE="projects/${PROJECT_ID}/serviceAccounts/${active_sa}"
+  # 2. Fallback for fresh projects before Terraform apply: active non-compute GCP_SA (cross-project aware)
+  #    when self-actAs is verified.
+  if [[ "$ACTIVE_SA_EMAIL" == *.iam.gserviceaccount.com ]] && ! [[ "$ACTIVE_SA_EMAIL" =~ compute@developer\.gserviceaccount\.com$ ]]; then
+    if ensure_act_as "$ACTIVE_SA_EMAIL" "$ACTIVE_SA_EMAIL"; then
+      BUILD_SA_EMAIL="$ACTIVE_SA_EMAIL"
+      BUILD_SA_RESOURCE="$(sa_cloudbuild_resource "$ACTIVE_SA_EMAIL")"
+      return 0
+    fi
+    log_info "active SA ${ACTIVE_SA_EMAIL} lacks iam.serviceAccounts.actAs on itself; falling back to project default Cloud Build SA"
   fi
+
+  # 3. Graceful fallback: omit --service-account so Cloud Build uses <project-number>@cloudbuild.gserviceaccount.com.
+  BUILD_SA_EMAIL=""
+  BUILD_SA_RESOURCE=""
 }
 
 if [ "$SKIP_BOOTSTRAP" != "1" ]; then
@@ -573,24 +830,37 @@ if [ "$SKIP_BOOTSTRAP" != "1" ]; then
 fi
 resolve_build_service_account
 
-if [ "$BUCKET_CREATED" -eq 1 ] && [ -n "$BUILD_SA_EMAIL" ]; then
-  "$GCLOUD_BIN" storage buckets add-iam-policy-binding "gs://${CI_BUCKET}" \
-    --member="serviceAccount:${BUILD_SA_EMAIL}" \
-    --role="roles/storage.objectAdmin" \
-    --project="$PROJECT_ID" \
-    --quiet >/dev/null 2>&1 || true
+if [ "$SKIP_BOOTSTRAP" != "1" ]; then
+  if [ -n "$BUILD_SA_EMAIL" ]; then
+    grant_bucket_iam "$BUILD_SA_EMAIL"
+    if [ -n "$ACTIVE_SA_EMAIL" ] && [ "$ACTIVE_SA_EMAIL" != "$BUILD_SA_EMAIL" ]; then
+      grant_bucket_iam "$ACTIVE_SA_EMAIL"
+    fi
+  else
+    # When omitting --service-account, grant bucket objectAdmin + legacyBucketReader to the
+    # project's default Cloud Build service account so GCS_ONLY logs and cache access work.
+    proj_num="$("$GCLOUD_BIN" projects describe "$PROJECT_ID" --format="value(projectNumber)" 2>/dev/null | tr -d '[:space:]' || true)"
+    if [[ "$proj_num" =~ ^[0-9]+$ ]]; then
+      grant_bucket_iam "${proj_num}@cloudbuild.gserviceaccount.com"
+    fi
+    if [ -n "$ACTIVE_SA_EMAIL" ]; then
+      grant_bucket_iam "$ACTIVE_SA_EMAIL"
+    fi
+  fi
 fi
 
-# Upload source archive and plan JSON to GCS.
+# Upload credential-free source archive and plan JSON to GCS.
 log_info "uploading source archive and plan to gs://${CI_BUCKET}/staging/${RUN_KEY}-*"
 if ! err="$("$GCLOUD_BIN" storage cp --quiet "$SOURCE_LOCAL" "$STAGING_SRC_URI" 2>&1)"; then
   log_err "failed to upload source archive: ${err}"
   exit 1
 fi
+STAGING_SRC_UPLOADED=1
 if ! err="$("$GCLOUD_BIN" storage cp --quiet "$PLAN_LOCAL" "$STAGING_PLAN_URI" 2>&1)"; then
   log_err "failed to upload plan.json: ${err}"
   exit 1
 fi
+STAGING_PLAN_UPLOADED=1
 
 # Submit Cloud Build asynchronously so we immediately record BUILD_ID for clean cancellation.
 substitutions="_CI_BUCKET=${CI_BUCKET},_RUN_KEY=${RUN_KEY},_PLAN_URI=${STAGING_PLAN_URI},_ARTIFACTS_URI=${ARTIFACTS_URI},_CACHE_PREFIX=${CACHE_PREFIX},_VERSION=${VERSION},_SAVE_CACHE=${SAVE_CACHE}"

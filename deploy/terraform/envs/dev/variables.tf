@@ -227,8 +227,20 @@ variable "vertex_org_policy_allowed_models" {
   default     = []
 }
 
+variable "cloudbuild_create_bucket" {
+  description = "Whether module.cloudbuild creates and manages the CI cache/staging bucket in dev (pre-existing bootstrapped buckets are automatically imported before apply by scripts/cloud/adopt-cloudbuild.sh)."
+  type        = bool
+  default     = true
+}
+
+variable "cloudbuild_create_worker_sa" {
+  description = "Whether module.cloudbuild creates the dedicated Cloud Build worker SA in dev (pre-existing worker SAs are automatically imported before apply by scripts/cloud/adopt-cloudbuild.sh)."
+  type        = bool
+  default     = true
+}
+
 variable "cloudbuild_submitter_service_accounts" {
-  description = "Optional list of CI submitter Google service account emails (such as GCP_SA deployer@<project>.iam.gserviceaccount.com) granted Cloud Build editor, cache bucket objectAdmin, and worker actAs permissions."
+  description = "Optional list of CI submitter Google service account emails (such as GCP_SA deployer@<project>.iam.gserviceaccount.com) granted Cloud Build editor, cache bucket objectAdmin + legacyBucketReader, and worker actAs permissions."
   type        = list(string)
   default     = []
 

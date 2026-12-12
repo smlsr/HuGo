@@ -134,6 +134,8 @@ module "cloudbuild" {
   project_id                 = var.project_id
   region                     = var.region
   env                        = "dev"
+  create_bucket              = var.cloudbuild_create_bucket
+  create_worker_sa           = var.cloudbuild_create_worker_sa
   enabled_services           = module.foundation.enabled_services
   submitter_service_accounts = var.cloudbuild_submitter_service_accounts
   labels                     = var.labels
