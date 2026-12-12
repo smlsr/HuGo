@@ -896,6 +896,7 @@ func (h *LocalHandler) StopTeachSession(ctx context.Context, req gen.StopTeachSe
 	meta.events = append([]TeachEvent(nil), parsed.events...)
 	meta.updatedAt = now
 
+	hasExternalOrInlineEvents := parsed.eventsRef != "" || len(parsed.events) > 0
 	if parsed.eventsRef != "" {
 		ref := parsed.eventsRef
 		rec.EventsRef = &ref
@@ -919,6 +920,9 @@ func (h *LocalHandler) StopTeachSession(ctx context.Context, req gen.StopTeachSe
 	h.svc.saveMeta(acct, sessionID, meta)
 
 	resp := recordingToSession(rec, &meta, compiled, "", false)
+	if !hasExternalOrInlineEvents {
+		resp.EventsRef = nil
+	}
 	h.svc.recordHTTPIdempotency(acct, callerID, http.MethodPost, canonicalPath, idemKey, payloadHash, http.StatusOK, resp)
 	h.svc.logOp(ctx, acct, rec.BotID, "local_stop_ok")
 

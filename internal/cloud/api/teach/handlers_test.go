@@ -2677,3 +2677,146 @@ func TestBugbotRound2Findings(t *testing.T) {
 		}
 	})
 }
+
+// TestBugbotRound3_FreshReplicaArtifactSyncWithoutInlineEvents verifies that
+// cloud-managed teachArtifact refs written on StartTeachSession are refreshed
+// by StopTeachSession and SaveTeachDraft even when meta.events is empty and no
+// external events_ref is supplied, so cold replicas / evicted caches observe
+// the latest compiled and saved drafts.
+func TestBugbotRound3_FreshReplicaArtifactSyncWithoutInlineEvents(t *testing.T) {
+	env := setupTeachTestEnv(t, nil)
+	ctx := context.Background()
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+	ownerTok := mintToken(t, "owner@acme.test", "acme")
+	ownerCtx := enforcer.WithPrincipal(acmeCtx, enforcer.Principal{
+		Subject:   enforcer.SubjectForUser(acmeOwnerID),
+		AccountID: acmeAccountID,
+	})
+
+	newColdReplica := func() *teach.Handler {
+		h, err := teach.NewHandler(teach.Config{
+			Recordings:     env.mcpStore.TeachRecordings(),
+			Skills:         env.mcpStore.Skills(),
+			SkillRevisions: env.mcpStore.SkillRevisions(),
+			Bots:           env.botsStore.Bots(),
+			Computers:      env.compStore.Computers(),
+			BotLeases:      env.devStore.BotLeases,
+			Devices:        env.devStore.Devices,
+			Blobs:          env.blobs,
+			Commands:       env.commands,
+			Forwarder:      env.forwarder,
+			Bus:            env.bus,
+			Tx:             env.mcpStore,
+			Enforcer:       env.enforcer,
+			Auditor:        env.auditor,
+			Clock:          env.clock,
+		})
+		if err != nil {
+			t.Fatalf("NewHandler cold replica: %v", err)
+		}
+		return h
+	}
+
+	// 1. StartTeachSession writes the initial cloud-owned nil-draft teachArtifact.
+	startRec := env.doJSON(t, http.MethodPost, "/api/v1/bots/"+acmeBotAtlasID+"/teach/sessions", ownerTok, map[string]any{
+		"goal":                 "Export daily ERP orders",
+		"max_duration_seconds": 180,
+		"start_url":            "https://erp.acme.test/orders",
+	}, nil)
+	if startRec.Code != http.StatusOK {
+		t.Fatalf("start status=%d body=%s", startRec.Code, startRec.Body.String())
+	}
+	var started gen.TeachSession
+	_ = json.Unmarshal(startRec.Body.Bytes(), &started)
+	sessionID := *started.Id
+	startRow, err := env.mcpStore.TeachRecordings().Get(acmeCtx, sessionID)
+	if err != nil || startRow.EventsRef == nil || *startRow.EventsRef == "" {
+		t.Fatalf("expected cloud start artifact ref, got %+v err=%v", startRow, err)
+	}
+	startArtifactRef := *startRow.EventsRef
+
+	// 2. StopTeachSession WITHOUT inline events and WITHOUT external events_ref
+	//    must advance rec.EventsRef from the stale nil-draft start artifact.
+	stopRec := env.doJSON(t, http.MethodPost, "/api/v1/teach/sessions/"+sessionID+"/stop", ownerTok, map[string]any{
+		"reason":  "completed",
+		"compile": true,
+	}, nil)
+	if stopRec.Code != http.StatusOK {
+		t.Fatalf("stop status=%d body=%s", stopRec.Code, stopRec.Body.String())
+	}
+	stopRow, err := env.mcpStore.TeachRecordings().Get(acmeCtx, sessionID)
+	if err != nil || stopRow.EventsRef == nil || *stopRow.EventsRef == "" {
+		t.Fatalf("expected updated cloud stop artifact ref, got %+v err=%v", stopRow, err)
+	}
+	if *stopRow.EventsRef == startArtifactRef {
+		t.Fatalf("StopTeachSession left stale nil-draft start artifact ref %q unchanged", startArtifactRef)
+	}
+	stopArtifactRef := *stopRow.EventsRef
+
+	// Fresh cold replica #1 reads GetTeachDraft after StopTeachSession.
+	cold1Resp, err := newColdReplica().GetTeachDraft(ownerCtx, gen.GetTeachDraftRequestObject{SessionId: sessionID})
+	if err != nil {
+		t.Fatalf("cold1 GetTeachDraft err: %v", err)
+	}
+	cold1OK, ok := cold1Resp.(gen.GetTeachDraft200JSONResponse)
+	if !ok {
+		t.Fatalf("cold1 GetTeachDraft returned %T, want 200", cold1Resp)
+	}
+	if cold1OK.Body.MaxDurationSeconds == nil || *cold1OK.Body.MaxDurationSeconds != 180 {
+		t.Fatalf("cold1 lost max_duration_seconds: got %v, want 180", cold1OK.Body.MaxDurationSeconds)
+	}
+	if cold1OK.Body.Draft == nil || cold1OK.Body.Draft.SkillMd == nil || !strings.Contains(*cold1OK.Body.Draft.SkillMd, "Export daily ERP orders") {
+		t.Fatalf("cold1 did not load compiled draft from cloud teachArtifact: %+v", cold1OK.Body.Draft)
+	}
+
+	// 3. SaveTeachDraft with edited draft fields (still no inline meta.events)
+	//    must write a fresh cloud teachArtifact and update rec.EventsRef.
+	customSkillMD := "# custom-erp-orders\n\n## Purpose\nCustom edited ERP order export workflow\n"
+	customReplay := "version: 1\nfallback: guided\nsteps:\n  - kind: custom_erp_step\n"
+	saveRec := env.doJSON(t, http.MethodPost, "/api/v1/teach/sessions/"+sessionID+"/save", ownerTok, map[string]any{
+		"name":        "custom-erp-orders",
+		"description": "Edited ERP order export",
+		"skill_md":    customSkillMD,
+		"replay_yaml": customReplay,
+		"enabled":     true,
+	}, nil)
+	if saveRec.Code != http.StatusAccepted {
+		t.Fatalf("save status=%d body=%s", saveRec.Code, saveRec.Body.String())
+	}
+	saveRow, err := env.mcpStore.TeachRecordings().Get(acmeCtx, sessionID)
+	if err != nil || saveRow.EventsRef == nil || *saveRow.EventsRef == "" {
+		t.Fatalf("expected updated cloud save artifact ref, got %+v err=%v", saveRow, err)
+	}
+	if *saveRow.EventsRef == stopArtifactRef || *saveRow.EventsRef == startArtifactRef {
+		t.Fatalf("SaveTeachDraft left stale artifact ref %q unchanged", *saveRow.EventsRef)
+	}
+
+	// 4. Fresh cold replica #2 (evicted cache) reads GetTeachDraft after SaveTeachDraft
+	//    and MUST observe the exact edited/saved draft rather than a stale artifact!
+	cold2Resp, err := newColdReplica().GetTeachDraft(ownerCtx, gen.GetTeachDraftRequestObject{SessionId: sessionID})
+	if err != nil {
+		t.Fatalf("cold2 GetTeachDraft err: %v", err)
+	}
+	cold2OK, ok := cold2Resp.(gen.GetTeachDraft200JSONResponse)
+	if !ok {
+		t.Fatalf("cold2 GetTeachDraft returned %T, want 200", cold2Resp)
+	}
+	if cold2OK.Body.Draft == nil {
+		t.Fatalf("cold2 expected saved draft, got nil")
+	}
+	if cold2OK.Body.Draft.Name == nil || *cold2OK.Body.Draft.Name != "custom-erp-orders" {
+		t.Fatalf("cold2 draft name = %v, want custom-erp-orders", cold2OK.Body.Draft.Name)
+	}
+	if cold2OK.Body.Draft.Description == nil || *cold2OK.Body.Draft.Description != "Edited ERP order export" {
+		t.Fatalf("cold2 draft description = %v, want Edited ERP order export", cold2OK.Body.Draft.Description)
+	}
+	if cold2OK.Body.Draft.SkillMd == nil || *cold2OK.Body.Draft.SkillMd != customSkillMD {
+		t.Fatalf("cold2 draft skill_md = %v, want %q", cold2OK.Body.Draft.SkillMd, customSkillMD)
+	}
+	if cold2OK.Body.Draft.ReplayYaml == nil || *cold2OK.Body.Draft.ReplayYaml != customReplay {
+		t.Fatalf("cold2 draft replay_yaml = %v, want %q", cold2OK.Body.Draft.ReplayYaml, customReplay)
+	}
+	if cold2OK.Body.MaxDurationSeconds == nil || *cold2OK.Body.MaxDurationSeconds != 180 {
+		t.Fatalf("cold2 lost max_duration_seconds: got %v, want 180", cold2OK.Body.MaxDurationSeconds)
+	}
+}

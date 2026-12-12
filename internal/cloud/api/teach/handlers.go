@@ -828,14 +828,17 @@ func (h *Handler) StopTeachSession(ctx context.Context, req gen.StopTeachSession
 
 	rec.Status = derefStr(session.Status)
 	rec.StoppedAt = &stoppedAt
-	if session.EventsRef != nil && strings.TrimSpace(*session.EventsRef) != "" {
-		ref := strings.TrimSpace(*session.EventsRef)
-		rec.EventsRef = &ref
-		session.EventsRef = &ref
-	} else if parsed.eventsRef != "" {
+	externalRefSupplied := false
+	if parsed.eventsRef != "" {
 		ref := parsed.eventsRef
 		rec.EventsRef = &ref
 		session.EventsRef = &ref
+		externalRefSupplied = true
+	} else if session.EventsRef != nil && strings.TrimSpace(*session.EventsRef) != "" {
+		ref := strings.TrimSpace(*session.EventsRef)
+		rec.EventsRef = &ref
+		session.EventsRef = &ref
+		externalRefSupplied = true
 	}
 	if session.Draft != nil {
 		meta.draft = cloneTeachDraft(session.Draft)
@@ -846,8 +849,7 @@ func (h *Handler) StopTeachSession(ctx context.Context, req gen.StopTeachSession
 	meta.deviceID = deviceID
 	meta.updatedAt = now
 
-	hasExistingRef := rec.EventsRef != nil && strings.TrimSpace(*rec.EventsRef) != ""
-	if blobs := h.getBlobs(); blobs != nil && (len(meta.events) > 0 || !hasExistingRef) {
+	if blobs := h.getBlobs(); blobs != nil && (len(meta.events) > 0 || (!externalRefSupplied && isCloudTeachArtifactRef(ctx, blobs, rec.EventsRef))) {
 		if ref, bErr := storeTeachArtifact(ctx, blobs, teachArtifact{
 			Version:            1,
 			MaxDurationSeconds: meta.maxDurationSeconds,
@@ -1143,8 +1145,7 @@ func (h *Handler) SaveTeachDraft(ctx context.Context, req gen.SaveTeachDraftRequ
 		meta.deviceID = deviceID
 	}
 	meta.updatedAt = now
-	hasExistingRef := rec.EventsRef != nil && strings.TrimSpace(*rec.EventsRef) != ""
-	if blobs != nil && (len(meta.events) > 0 || !hasExistingRef) {
+	if blobs != nil && (len(meta.events) > 0 || isCloudTeachArtifactRef(ctx, blobs, rec.EventsRef)) {
 		if ref, artErr := storeTeachArtifact(ctx, blobs, teachArtifact{
 			Version:            1,
 			MaxDurationSeconds: meta.maxDurationSeconds,
@@ -1760,6 +1761,17 @@ func loadTeachArtifact(ctx context.Context, blobs ports.Blobs, ref string) (*tea
 	}
 	art.StartURL = scrubTeachURL(art.StartURL)
 	return &art, true
+}
+
+// isCloudTeachArtifactRef reports whether ref is nil/empty or points to a
+// cloud-managed teachArtifact blob in blobs (as opposed to an external caller-
+// or bot-supplied events_ref that must be preserved untouched).
+func isCloudTeachArtifactRef(ctx context.Context, blobs ports.Blobs, ref *string) bool {
+	if ref == nil || strings.TrimSpace(*ref) == "" {
+		return true
+	}
+	_, ok := loadTeachArtifact(ctx, blobs, *ref)
+	return ok
 }
 
 func computeSkillBundleDigest(skillMD, replayYAML string) (string, []byte) {
