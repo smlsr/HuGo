@@ -603,20 +603,23 @@ func TestAC2_StaleFenceRejectedAndRunMarkedInterrupted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("IngestBatch stale fence: %v", err)
 	}
-	if res.Accepted != 0 || len(res.Rejected) != 1 || res.AckSeq != 0 {
-		t.Fatalf("stale batch result = %+v, want accepted=0 rejected=1 ack_seq=0", res)
+	if res.Accepted != 0 || len(res.Rejected) != 1 || res.AckSeq != 1 {
+		t.Fatalf("stale batch result = %+v, want accepted=0 rejected=1 ack_seq=1", res)
 	}
 	rej := res.Rejected[0]
 	if rej.Reason != syncingest.ReasonStaleFence || rej.PresentedFence != 3 || rej.CurrentFence != 4 || rej.RunID != testRunStale {
 		t.Fatalf("rejected detail = %+v, want reason=stale_fence presented=3 current=4 run=%s", rej, testRunStale)
 	}
 
-	// Stale event must NOT be written into device_events or projected into messages.
-	var devEvtCnt, msgCnt int64
-	_ = h.db.Table("device_events").Where("account_id = ?", testAcctAcme).Count(&devEvtCnt).Error
+	// Stale event must NOT be projected into messages or stored with stale content;
+	// only a lightweight sync.rejected.stale_fence tombstone row is recorded so
+	// contiguous AckSeq advances past seq=1.
+	var nonTombstoneCnt, tombstoneCnt, msgCnt int64
+	_ = h.db.Table("device_events").Where("account_id = ? AND type <> ?", testAcctAcme, syncingest.EventTypeRejectedStaleFence).Count(&nonTombstoneCnt).Error
+	_ = h.db.Table("device_events").Where("account_id = ? AND type = ?", testAcctAcme, syncingest.EventTypeRejectedStaleFence).Count(&tombstoneCnt).Error
 	_ = h.db.Table("messages").Where("account_id = ?", testAcctAcme).Count(&msgCnt).Error
-	if devEvtCnt != 0 || msgCnt != 0 {
-		t.Fatalf("stale event polluted tables: device_events=%d messages=%d", devEvtCnt, msgCnt)
+	if nonTombstoneCnt != 0 || tombstoneCnt != 1 || msgCnt != 0 {
+		t.Fatalf("stale event polluted tables: non_tombstone=%d tombstone=%d messages=%d", nonTombstoneCnt, tombstoneCnt, msgCnt)
 	}
 
 	// Run must now be marked "interrupted" with ended_at populated.
@@ -646,7 +649,19 @@ func TestAC2_StaleFenceRejectedAndRunMarkedInterrupted(t *testing.T) {
 		t.Fatalf("run.interrupted payload mismatch: env=%+v ev=%+v", env, intEv)
 	}
 
-	// Subsequent event with current fence 4 must succeed cleanly.
+	// Replaying seq=1 is idempotently deduplicated with zero duplicate run.interrupted events.
+	replayRes, err := h.ing.IngestBatch(ctx, syncingest.BatchRequest{DeviceID: testDev1, Events: staleBatch})
+	if err != nil {
+		t.Fatalf("IngestBatch stale replay: %v", err)
+	}
+	if replayRes.Accepted != 0 || replayRes.Duplicates != 1 || len(replayRes.Rejected) != 0 || replayRes.AckSeq != 1 {
+		t.Fatalf("stale replay result = %+v, want accepted=0 duplicates=1 rejected=0 ack_seq=1", replayRes)
+	}
+	if extra := drainSub(intSub); len(extra) != 0 {
+		t.Fatalf("stale replay emitted %d extra run.interrupted events, want 0", len(extra))
+	}
+
+	// Subsequent event on seq=2 with current fence 4 must succeed and advance AckSeq to 2.
 	validRes, err := h.ing.IngestBatch(ctx, syncingest.BatchRequest{
 		DeviceID: testDev1,
 		Events: []gen.EventEnvelope{
@@ -654,7 +669,7 @@ func TestAC2_StaleFenceRejectedAndRunMarkedInterrupted(t *testing.T) {
 				Type:           string(gen.EventTypeRunStarted),
 				AccountID:      testAcctAcme,
 				DeviceID:       testDev1,
-				Seq:            1,
+				Seq:            2,
 				Fence:          4,
 				At:             now.Add(time.Second),
 				BotID:          testBotAtlas,
@@ -671,8 +686,8 @@ func TestAC2_StaleFenceRejectedAndRunMarkedInterrupted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("IngestBatch fence=4: %v", err)
 	}
-	if validRes.Accepted != 1 || len(validRes.Rejected) != 0 || validRes.AckSeq != 1 {
-		t.Fatalf("fence=4 result = %+v, want accepted=1 rejected=0 ack_seq=1", validRes)
+	if validRes.Accepted != 1 || len(validRes.Rejected) != 0 || validRes.AckSeq != 2 {
+		t.Fatalf("fence=4 result = %+v, want accepted=1 rejected=0 ack_seq=2", validRes)
 	}
 }
 

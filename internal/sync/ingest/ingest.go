@@ -6,10 +6,9 @@
 // device ownership and bot lease fencing, inserts into device_events
 // idempotently on (device_id, seq), projects accepted events into messages,
 // runs, tool_calls, approvals, routine_runs, memory_files/memory_journal,
-// audit_events, and computers in the same database transaction, meters BYOK/local
-// usage.recorded events and Fly/E2B/Docker compute runtime windows via
-// ports.UsageMeter, publishes accepted and run.interrupted events on ports.Bus,
-// and acknowledges the highest contiguous sequence number.
+// audit_events, computers, and usage_ledger atomically in the same database
+// transaction, publishes accepted and run.interrupted events on ports.Bus after
+// commit, and acknowledges the highest contiguous sequence number.
 package ingest
 
 import (
@@ -81,6 +80,12 @@ const (
 
 	// ReasonStaleFence is recorded when an event's fence is below the bot lease fence.
 	ReasonStaleFence = "stale_fence"
+
+	// EventTypeRejectedStaleFence is the internal tombstone row type recorded
+	// in device_events for stale-fence rejections so contiguous AckSeq advances
+	// past rejected sequences without storing stale event content or replaying
+	// rejected rows on run/event streams. Client envelopes may never submit it.
+	EventTypeRejectedStaleFence = "sync.rejected.stale_fence"
 )
 
 // ErrDeviceRevoked is returned when a revoked device attempts to ingest events.
@@ -166,9 +171,18 @@ type Config struct {
 	// TracerProvider optionally enables OpenTelemetry spans for sync batches.
 	TracerProvider trace.TracerProvider
 
+	// Instruments optionally attaches catalog OTel instruments for usage and
+	// budget telemetry (and fallback SyncEventsCounter when unset).
+	Instruments *telemetry.Instruments
+
 	// SyncEventsCounter records hugo.sync.events with low-cardinality attribute
 	// type_class (zero entity IDs).
 	SyncEventsCounter telemetry.Int64Counter
+
+	// DefaultMarkupBPS configures the fallback billing markup in basis points
+	// when a price_list SKU row leaves markup_bps at 0 (defaults to
+	// BILLING_DEFAULT_MARKUP_BPS).
+	DefaultMarkupBPS int
 
 	// ComputeHeartbeat bounds each Fly/E2B compute metering window
 	// (defaults to BILLING_COMPUTE_HEARTBEAT_SEC or 60s).
@@ -186,8 +200,8 @@ type Config struct {
 }
 
 // Ingestor accepts synced device event batches, enforces bot lease fencing,
-// writes device_events + projected read models atomically, records CR-012
-// usage/compute metering, and publishes accepted events to ports.Bus.
+// writes device_events + projected read models + CR-012 usage/compute metering
+// atomically, and publishes accepted events to ports.Bus after commit.
 type Ingestor struct {
 	db                *gorm.DB
 	dbLookup          func() *gorm.DB
@@ -198,7 +212,9 @@ type Ingestor struct {
 	clock             ports.Clock
 	logger            *slog.Logger
 	tracer            trace.Tracer
+	instruments       *telemetry.Instruments
 	syncEventsCounter telemetry.Int64Counter
+	defaultMarkupBPS  int
 	computeHeartbeat  time.Duration
 	maxBatchEvents    int
 	maxFrameBytes     int64
@@ -231,6 +247,15 @@ func New(cfg Config) (*Ingestor, error) {
 		}
 		heartbeat = hb
 	}
+	defaultMarkupBPS := cfg.DefaultMarkupBPS
+	if defaultMarkupBPS == 0 {
+		if envBPS, err := meter.DefaultMarkupBPSFromEnv(); err == nil {
+			defaultMarkupBPS = envBPS
+		}
+	}
+	if defaultMarkupBPS < 0 || defaultMarkupBPS > 10_000 {
+		return nil, fmt.Errorf("%w: defaultMarkupBPS %d out of range [0, 10000]", ports.ErrInvalidInput, defaultMarkupBPS)
+	}
 	maxEvents := cfg.MaxBatchEvents
 	if maxEvents <= 0 {
 		maxEvents = DefaultMaxBatchEvents
@@ -249,6 +274,11 @@ func New(cfg Config) (*Ingestor, error) {
 		tracer = cfg.TracerProvider.Tracer("hugo/internal/sync/ingest")
 	}
 
+	syncCounter := cfg.SyncEventsCounter
+	if syncCounter == (telemetry.Int64Counter{}) && cfg.Instruments != nil {
+		syncCounter = cfg.Instruments.SyncEvents
+	}
+
 	return &Ingestor{
 		db:                cfg.DB,
 		dbLookup:          cfg.DBLookup,
@@ -259,7 +289,9 @@ func New(cfg Config) (*Ingestor, error) {
 		clock:             clk,
 		logger:            logger,
 		tracer:            tracer,
-		syncEventsCounter: cfg.SyncEventsCounter,
+		instruments:       cfg.Instruments,
+		syncEventsCounter: syncCounter,
+		defaultMarkupBPS:  defaultMarkupBPS,
 		computeHeartbeat:  heartbeat,
 		maxBatchEvents:    maxEvents,
 		maxFrameBytes:     maxFrame,
@@ -345,12 +377,17 @@ func (ing *Ingestor) ServeStream(ctx context.Context, accountID, deviceID string
 
 	acctCtx := ports.WithAccount(ctx, accountID)
 
-	// Abort blocked reads promptly if ctx is canceled.
+	// Serialize deadline updates between the cancellation watcher and the read
+	// loop so a racing SetReadDeadline(now+timeout) can never mask an already-
+	// triggered SetDeadline(now) and stall stream shutdown.
+	var deadlineMu sync.Mutex
 	done := make(chan struct{})
 	go func() {
 		select {
 		case <-ctx.Done():
+			deadlineMu.Lock()
 			_ = stream.SetDeadline(time.Now())
+			deadlineMu.Unlock()
 		case <-done:
 		}
 	}()
@@ -362,7 +399,19 @@ func (ing *Ingestor) ServeStream(ctx context.Context, accountID, deviceID string
 			return ctx.Err()
 		}
 		if ing.streamReadTimeout > 0 {
+			deadlineMu.Lock()
+			if ctx.Err() != nil {
+				_ = stream.SetReadDeadline(time.Now())
+				deadlineMu.Unlock()
+				return ctx.Err()
+			}
 			_ = stream.SetReadDeadline(time.Now().Add(ing.streamReadTimeout))
+			if ctx.Err() != nil {
+				_ = stream.SetReadDeadline(time.Now())
+				deadlineMu.Unlock()
+				return ctx.Err()
+			}
+			deadlineMu.Unlock()
 		}
 		line, err := readBoundedLine(reader, ing.maxFrameBytes)
 		if err != nil {
@@ -449,9 +498,19 @@ type logRecord struct {
 	outcome string
 }
 
-// IngestBatch atomically validates, fence-checks, idempotently stores, and
-// projects a batch of device events for the account in ctx, returning the
-// highest contiguous sequence number acknowledged for req.DeviceID.
+type staleFenceTombstonePayload struct {
+	Rejected       bool   `json:"rejected"`
+	Reason         string `json:"reason"`
+	OriginalType   string `json:"original_type"`
+	PresentedFence int64  `json:"presented_fence"`
+	CurrentFence   int64  `json:"current_fence"`
+	RejectedBotID  string `json:"rejected_bot_id,omitempty"`
+	RejectedRunID  string `json:"rejected_run_id,omitempty"`
+}
+
+// IngestBatch atomically validates, fence-checks, idempotently stores,
+// projects, and meters a batch of device events for the account in ctx,
+// returning the highest contiguous sequence number acknowledged for req.DeviceID.
 func (ing *Ingestor) IngestBatch(ctx context.Context, req BatchRequest) (BatchResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -515,11 +574,12 @@ func (ing *Ingestor) IngestBatch(ctx context.Context, req BatchRequest) (BatchRe
 	var (
 		res             = BatchResult{DeviceID: deviceID}
 		toPublish       []gen.EventEnvelope
-		pendingUsage    []pendingUsageRecord
+		usagePost       usagePostCommit
 		logs            []logRecord
 		metricClasses   []string
 		interruptedSeen = make(map[string]struct{})
 		seenInBatch     = make(map[int64]struct{}, len(normalized))
+		txBilledEnd     = make(map[string]computeCursorPoint)
 	)
 
 	txErr := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -528,8 +588,8 @@ func (ing *Ingestor) IngestBatch(ctx context.Context, req BatchRequest) (BatchRe
 		}
 
 		// Verify device exists and belongs to the authenticated account; fail
-		// with ErrNotFound for another tenant's device and ErrPermissionDenied
-		// if the device has been revoked.
+		// with ErrNotFound for another tenant's device and ErrDeviceRevoked if
+		// the device has been revoked.
 		if err := verifyDeviceOwnershipTx(tx, acct, deviceID); err != nil {
 			return err
 		}
@@ -542,24 +602,52 @@ func (ing *Ingestor) IngestBatch(ctx context.Context, req BatchRequest) (BatchRe
 			}
 			seenInBatch[env.Seq] = struct{}{}
 
-			// Check bot lease fencing before inserting into device_events so
-			// stale-fence events never pollute the canonical log or read tables.
+			// Check for an already-committed (device_id, seq) row (accepted or
+			// previously tombstoned) BEFORE fence checking so replays never
+			// re-interrupt runs or emit duplicate run.interrupted bus events.
+			exists, existErr := lookupExistingDeviceEventTx(tx, acct, env.DeviceID, env.Seq)
+			if existErr != nil {
+				return existErr
+			}
+			if exists {
+				res.Duplicates++
+				logs = append(logs, logRecord{botID: env.BotID, runID: env.RunID, outcome: "duplicate"})
+				continue
+			}
+
+			// Check bot lease fencing before accepting the event so stale-fence
+			// events never project into read tables or store stale event data.
 			fenceRes, fErr := checkFenceTx(tx, acct, env)
 			if fErr != nil {
 				return fErr
 			}
 			if fenceRes.Stale {
+				// Persist a lightweight stale-fence tombstone in device_events
+				// so computeContiguousAckTx advances AckSeq past rejected seqs
+				// without infinite client outbox retry loops or content leakage.
+				tombInserted, tombErr := insertStaleFenceTombstoneTx(tx, acct, env, fenceRes, now)
+				if tombErr != nil {
+					return tombErr
+				}
+				if !tombInserted {
+					res.Duplicates++
+					logs = append(logs, logRecord{botID: fenceRes.BotID, runID: fenceRes.RunID, outcome: "duplicate"})
+					continue
+				}
+
 				interruptedEnv, intErr := markRunInterruptedTx(tx, acct, now, env, fenceRes)
 				if intErr != nil {
 					return intErr
 				}
 				if interruptedEnv != nil {
-					toPublish = append(toPublish, *interruptedEnv)
 					if fenceRes.RunID != "" {
 						if _, ok := interruptedSeen[fenceRes.RunID]; !ok {
 							interruptedSeen[fenceRes.RunID] = struct{}{}
 							res.InterruptedRunIDs = append(res.InterruptedRunIDs, fenceRes.RunID)
+							toPublish = append(toPublish, *interruptedEnv)
 						}
+					} else {
+						toPublish = append(toPublish, *interruptedEnv)
 					}
 				}
 				res.Rejected = append(res.Rejected, RejectedEvent{
@@ -590,7 +678,7 @@ func (ing *Ingestor) IngestBatch(ctx context.Context, req BatchRequest) (BatchRe
 				continue
 			}
 
-			if err := ing.projectEventTx(tx, acct, env, now, &pendingUsage); err != nil {
+			if err := ing.projectEventTx(ctx, tx, acct, env, now, txBilledEnd, &usagePost); err != nil {
 				return fmt.Errorf("project %s (seq %d): %w", env.Type, env.Seq, err)
 			}
 
@@ -618,23 +706,13 @@ func (ing *Ingestor) IngestBatch(ctx context.Context, req BatchRequest) (BatchRe
 
 	ing.setWatermark(watermarkKey, res.AckSeq)
 
-	// Record CR-012 usage/compute metering outside the SQLite single-writer
-	// transaction so ports.UsageMeter can run its own transaction cleanly
-	// without deadlocking single-connection SQLite. All records carry
-	// deterministic idempotency keys on (account_id, idempotency_key).
-	if len(pendingUsage) > 0 {
-		if err := ing.recordPendingUsage(ctx, db, acct, pendingUsage); err != nil {
-			if span != nil {
-				span.RecordError(err)
-				span.SetStatus(codes.Error, err.Error())
-			}
-			ing.logOutcome(ctx, acct, "", "", "metering_error")
-			return res, err
-		}
-	}
+	// Emit usage telemetry, usage.recorded logs, and usage.budget.* bus events
+	// strictly after DB commit; bus errors never fail an already-committed ack.
+	ing.emitPostCommitUsage(ctx, &usagePost)
 
 	// Publish accepted events and cloud-emitted run.interrupted events after
-	// commit so event stream consumers never observe rolled-back state.
+	// commit so event stream consumers never observe rolled-back state; bus
+	// errors are logged and never fail the ack.
 	if bus := ing.resolveBus(); bus != nil && len(toPublish) > 0 {
 		if pubErr := publishEnvelopes(ctx, bus, toPublish); pubErr != nil {
 			ing.logOutcome(ctx, acct, "", "", "publish_error")
@@ -671,32 +749,32 @@ func normalizeEnvelope(acct, deviceID string, env gen.EventEnvelope, fallbackAt 
 		return gen.EventEnvelope{}, fmt.Errorf("%w: event type is required", ports.ErrInvalidInput)
 	}
 	if !isKnownOrAllowedEventType(env.Type) {
-		return gen.EventEnvelope{}, fmt.Errorf("%w: %q", gen.ErrUnknownEvent, env.Type)
+		return gen.EventEnvelope{}, fmt.Errorf("%w: unknown event type %q", ports.ErrInvalidInput, env.Type)
 	}
-	evAcct := strings.TrimSpace(env.AccountID)
-	if evAcct != "" && evAcct != acct {
-		return gen.EventEnvelope{}, ports.ErrConflict
+	if env.Seq <= 0 {
+		return gen.EventEnvelope{}, fmt.Errorf("%w: seq must be > 0", ports.ErrInvalidInput)
+	}
+	if env.Fence < 0 {
+		return gen.EventEnvelope{}, fmt.Errorf("%w: fence must be >= 0", ports.ErrInvalidInput)
+	}
+	env.AccountID = strings.TrimSpace(env.AccountID)
+	if env.AccountID != "" && env.AccountID != acct {
+		return gen.EventEnvelope{}, fmt.Errorf("%w: envelope account_id does not match authenticated account", ports.ErrConflict)
 	}
 	env.AccountID = acct
 
-	evDev := strings.TrimSpace(env.DeviceID)
-	if evDev != "" && evDev != deviceID {
-		return gen.EventEnvelope{}, fmt.Errorf("%w: event device_id %q does not match batch device_id %q", ports.ErrInvalidInput, evDev, deviceID)
+	env.DeviceID = strings.TrimSpace(env.DeviceID)
+	if env.DeviceID != "" && env.DeviceID != deviceID {
+		return gen.EventEnvelope{}, fmt.Errorf("%w: envelope device_id %q does not match stream device %q", ports.ErrConflict, env.DeviceID, deviceID)
 	}
 	env.DeviceID = deviceID
 
-	if env.Seq <= 0 {
-		return gen.EventEnvelope{}, fmt.Errorf("%w: event seq must be >= 1", ports.ErrInvalidInput)
-	}
-	if env.Fence < 0 {
-		return gen.EventEnvelope{}, fmt.Errorf("%w: event fence must be >= 0", ports.ErrInvalidInput)
-	}
 	env.BotID = strings.TrimSpace(env.BotID)
 	env.ConversationID = strings.TrimSpace(env.ConversationID)
 	env.RunID = strings.TrimSpace(env.RunID)
 
 	if env.At.IsZero() {
-		env.At = fallbackAt
+		env.At = fallbackAt.UTC().Truncate(time.Microsecond)
 	} else {
 		env.At = env.At.UTC().Truncate(time.Microsecond)
 	}
@@ -709,6 +787,9 @@ func normalizeEnvelope(acct, deviceID string, env gen.EventEnvelope, fallbackAt 
 }
 
 func isKnownOrAllowedEventType(t string) bool {
+	if t == EventTypeRejectedStaleFence {
+		return false
+	}
 	if _, err := gen.DecodeEventData(t, json.RawMessage(`{}`)); !errors.Is(err, gen.ErrUnknownEvent) {
 		return true
 	}
@@ -730,13 +811,83 @@ func verifyDeviceOwnershipTx(tx *gorm.DB, acct, deviceID string) error {
 	if err != nil {
 		return fmt.Errorf("sync/ingest: lookup device: %w", err)
 	}
-	if strings.TrimRight(row.AccountID, " ") != acct {
+	if trimChar26(row.AccountID) != acct {
 		return ports.ErrNotFound
 	}
 	if row.RevokedAt != nil {
 		return fmt.Errorf("%w: device %s", ErrDeviceRevoked, deviceID)
 	}
 	return nil
+}
+
+func lookupExistingDeviceEventTx(tx *gorm.DB, acct, deviceID string, seq int64) (bool, error) {
+	var existingAcct string
+	err := tx.Table("device_events").
+		Select("account_id").
+		Where("device_id = ? AND seq = ?", deviceID, seq).
+		Take(&existingAcct).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("lookup device_event (%s, %d): %w", deviceID, seq, err)
+	}
+	if trimChar26(existingAcct) != acct {
+		return false, ports.ErrConflict
+	}
+	return true, nil
+}
+
+func insertStaleFenceTombstoneTx(
+	tx *gorm.DB,
+	acct string,
+	env gen.EventEnvelope,
+	fr fenceCheckResult,
+	now time.Time,
+) (bool, error) {
+	payloadBytes, err := json.Marshal(staleFenceTombstonePayload{
+		Rejected:       true,
+		Reason:         ReasonStaleFence,
+		OriginalType:   env.Type,
+		PresentedFence: fr.PresentedFence,
+		CurrentFence:   fr.CurrentFence,
+		RejectedBotID:  fr.BotID,
+		RejectedRunID:  fr.RunID,
+	})
+	if err != nil {
+		return false, fmt.Errorf("marshal stale_fence tombstone: %w", err)
+	}
+
+	row := devices.DeviceEvent{
+		DeviceID:   env.DeviceID,
+		Seq:        env.Seq,
+		AccountID:  acct,
+		Fence:      env.Fence,
+		Type:       EventTypeRejectedStaleFence,
+		Payload:    devices.JSONB(payloadBytes),
+		ReceivedAt: now,
+	}
+
+	res := tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "device_id"}, {Name: "seq"}},
+		DoNothing: true,
+	}).Create(&row)
+	if res.Error != nil {
+		return false, fmt.Errorf("insert stale_fence tombstone (%s, %d): %w", env.DeviceID, env.Seq, res.Error)
+	}
+	if res.RowsAffected == 0 {
+		var existingAcct string
+		if chkErr := tx.Table("device_events").
+			Select("account_id").
+			Where("device_id = ? AND seq = ?", env.DeviceID, env.Seq).
+			Take(&existingAcct).Error; chkErr == nil {
+			if trimChar26(existingAcct) != acct {
+				return false, ports.ErrConflict
+			}
+		}
+		return false, nil
+	}
+	return true, nil
 }
 
 func insertDeviceEventIdempotentTx(tx *gorm.DB, acct string, env gen.EventEnvelope, now time.Time) (bool, error) {
@@ -763,13 +914,12 @@ func insertDeviceEventIdempotentTx(tx *gorm.DB, acct string, env gen.EventEnvelo
 		return false, fmt.Errorf("insert device_event (%s, %d): %w", env.DeviceID, env.Seq, res.Error)
 	}
 	if res.RowsAffected == 0 {
-		// Verify existing row belongs to this tenant (defensive isolation).
 		var existingAcct string
 		if chkErr := tx.Table("device_events").
 			Select("account_id").
 			Where("device_id = ? AND seq = ?", env.DeviceID, env.Seq).
 			Take(&existingAcct).Error; chkErr == nil {
-			if strings.TrimRight(existingAcct, " ") != acct {
+			if trimChar26(existingAcct) != acct {
 				return false, ports.ErrConflict
 			}
 		}
@@ -779,8 +929,9 @@ func insertDeviceEventIdempotentTx(tx *gorm.DB, acct string, env gen.EventEnvelo
 }
 
 // computeContiguousAckTx advances ack monotonically from knownAck while
-// consecutive seq numbers exist in device_events for (accountID, deviceID).
-// Gaps halt advancement until the missing sequence number arrives.
+// consecutive seq numbers exist in device_events for (accountID, deviceID)
+// (including stale-fence tombstone rows). Gaps halt advancement until the
+// missing sequence number arrives.
 func computeContiguousAckTx(tx *gorm.DB, acct, deviceID string, knownAck int64) (int64, error) {
 	ack := knownAck
 	const pageSize = 1000
@@ -879,11 +1030,17 @@ func (ing *Ingestor) logOutcome(ctx context.Context, accountID, botID, runID, ou
 	)
 }
 
-// WireApp attaches SYNC-INGEST to the tunnel Hub on RoleHub and registers the
-// Ingestor in a.Repos under RepoNameIngestor. Called from cmd/hugo-cloud/wire.go
-// after tunnelhub.WireApp.
+// WireApp attaches SYNC-INGEST to the tunnel Hub on RoleHub and schedules the
+// periodic multi-account compute heartbeat metering loop via AddRoleRunner on
+// Postgres-backed roles (RoleWorker and RoleAPI). Called from
+// cmd/hugo-cloud/wire.go after tunnelhub.WireApp.
 func WireApp(a *app.App) {
-	if a == nil || a.Config.Role != app.RoleHub {
+	if a == nil {
+		return
+	}
+	switch a.Config.Role {
+	case app.RoleHub, app.RoleWorker, app.RoleAPI:
+	default:
 		return
 	}
 
@@ -925,6 +1082,17 @@ func WireApp(a *app.App) {
 		return nil
 	}
 
+	defaultMarkupBPS := 0
+	if a.Secrets != nil {
+		if raw, err := a.Secrets.Get(context.Background(), string(ports.SecretSchemeEnv)+":"+meter.EnvDefaultMarkupBPS); err == nil {
+			if bps, convErr := strconv.Atoi(strings.TrimSpace(raw)); convErr == nil && bps >= 0 && bps <= 10_000 {
+				defaultMarkupBPS = bps
+			}
+		}
+	} else if bps, err := meter.DefaultMarkupBPSFromEnv(); err == nil {
+		defaultMarkupBPS = bps
+	}
+
 	lookupUsageMeter := func() ports.UsageMeter {
 		if a.Repos != nil {
 			if raw, ok := a.Repos.Lookup("billing.meter"); ok {
@@ -958,6 +1126,7 @@ func WireApp(a *app.App) {
 			meter.WithLogger(a.Logger),
 			meter.WithInstruments(inst),
 			meter.WithServiceName(a.Config.ServiceName),
+			meter.WithDefaultMarkupBPS(defaultMarkupBPS),
 			meter.WithBudgetEvents(nil, a.Bus),
 		)
 		if err != nil {
@@ -986,7 +1155,9 @@ func WireApp(a *app.App) {
 		Clock:             a.Clock,
 		Logger:            a.Logger,
 		TracerProvider:    tracerProvider,
+		Instruments:       inst,
 		SyncEventsCounter: syncCounter,
+		DefaultMarkupBPS:  defaultMarkupBPS,
 		ComputeHeartbeat:  heartbeat,
 	})
 	if err != nil {
@@ -998,10 +1169,16 @@ func WireApp(a *app.App) {
 
 	if a.Repos != nil {
 		a.Repos.Register(RepoNameIngestor, ing)
-		if rawHub, ok := a.Repos.Lookup(tunnelhub.RepoNameHub); ok {
-			if h, ok := rawHub.(*tunnelhub.Hub); ok && h != nil {
-				h.SetSyncStreamHandler(ing.HandleSyncStream)
+		if a.Config.Role == app.RoleHub {
+			if rawHub, ok := a.Repos.Lookup(tunnelhub.RepoNameHub); ok {
+				if h, ok := rawHub.(*tunnelhub.Hub); ok && h != nil {
+					h.SetSyncStreamHandler(ing.HandleSyncStream)
+				}
 			}
 		}
+	}
+
+	if a.Config.Role == app.RoleWorker || a.Config.Role == app.RoleAPI {
+		a.AddRoleRunner(a.Config.Role, ing.RunComputeHeartbeatLoop)
 	}
 }
