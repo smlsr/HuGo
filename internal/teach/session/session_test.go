@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/hugo-ai/hugo/api/gen"
+	localapi "github.com/hugo-ai/hugo/internal/bot/api"
 	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/bot/eventlog"
 	"github.com/hugo-ai/hugo/internal/httpx"
@@ -879,5 +881,468 @@ func TestDraftCard_ToEventEnvelope(t *testing.T) {
 	}
 	if drafted.SessionID != card.SessionID || drafted.Digest != card.Digest {
 		t.Fatalf("decoded TeachDraftedEvent = %+v, want session=%s digest=%s", drafted, card.SessionID, card.Digest)
+	}
+}
+
+// --- Round 1 Bugbot Regression Tests ---
+
+type failOnceTeachRepo struct {
+	ports.TeachRecordingRepo[mcpskills.TeachRecording]
+	failStatus string
+	failed     atomic.Bool
+}
+
+func (r *failOnceTeachRepo) Put(ctx context.Context, item mcpskills.TeachRecording) error {
+	if item.Status == r.failStatus && r.failed.CompareAndSwap(false, true) {
+		return errors.New("transient repo write failure")
+	}
+	return r.TeachRecordingRepo.Put(ctx, item)
+}
+
+type toggleAuthorizer struct {
+	allow atomic.Bool
+}
+
+func (a *toggleAuthorizer) Can(_ context.Context, _, _, _, _ string) (bool, error) {
+	return a.allow.Load(), nil
+}
+
+// TestBugbot1_SQLiteSingleConnWithEventLogNoDeadlock verifies Finding 1:
+// Start and Stop must never deadlock when hugod's single-connection SQLite
+// pool (SetMaxOpenConns(1)) is shared across botapp.SQLiteStore, mcpskills.Store,
+// and eventlog.Log.
+func TestBugbot1_SQLiteSingleConnWithEventLogNoDeadlock(t *testing.T) {
+	ctx, cancel := context.WithTimeout(ports.WithAccount(context.Background(), testAccountAcme), 5*time.Second)
+	defer cancel()
+
+	dsn := filepath.Join(t.TempDir(), "hugod-single-conn.db")
+	sqliteStore, err := botapp.OpenSQLiteStore(ctx, dsn, nil)
+	if err != nil {
+		t.Fatalf("OpenSQLiteStore: %v", err)
+	}
+	defer func() { _ = sqliteStore.Close() }()
+
+	// Verify pool is strictly single-connection as on real hugod.
+	sqliteStore.DB().SetMaxOpenConns(1)
+
+	mcpStore, err := mcpskills.New(mcpskills.DialectSQLite, sqliteStore.DB())
+	if err != nil {
+		t.Fatalf("mcpskills.New: %v", err)
+	}
+	defer func() { _ = mcpStore.Close() }()
+
+	evLog, err := eventlog.New(ctx, sqliteStore.DB(), eventlog.Config{
+		DeviceID: eventlog.DefaultDeviceID,
+	})
+	if err != nil {
+		t.Fatalf("eventlog.New: %v", err)
+	}
+	defer func() { _ = evLog.Close() }()
+
+	blobs := fakes.NewMemoryBlobs(ports.RealClock{})
+	skillStore, err := skillsstore.New(skillsstore.Config{
+		Skills:    mcpStore.Skills(),
+		Revisions: mcpStore.SkillRevisions(),
+		Blobs:     blobs,
+		Tx:        mcpStore,
+	})
+	if err != nil {
+		t.Fatalf("skillsstore.New: %v", err)
+	}
+
+	// Test all three SQLite Tx variants sharing the single SetMaxOpenConns(1) pool:
+	// botapp.SQLiteStore, mcpskills.Store, and eventlog.Log.
+	for _, tc := range []struct {
+		name string
+		tx   ports.Tx
+		bot  string
+	}{
+		{name: "botapp_sqlite_tx", tx: sqliteStore, bot: testBotAtlas},
+		{name: "mcpskills_gorm_tx", tx: mcpStore, bot: testBotScout},
+		{name: "eventlog_tx", tx: evLog, bot: "01J000000000000000000THREE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			subCtx, subCancel := context.WithTimeout(ports.WithAccount(context.Background(), testAccountAcme), 5*time.Second)
+			defer subCancel()
+
+			mgr, err := NewManager(Config{
+				Repo:     mcpStore.TeachRecordings(),
+				Tx:       tc.tx,
+				Events:   evLog,
+				Compiler: &fakeCompiler{},
+				Skills:   skillStore,
+			})
+			if err != nil {
+				t.Fatalf("NewManager: %v", err)
+			}
+
+			started, err := mgr.Start(subCtx, StartRequest{
+				BotID: tc.bot,
+				Goal:  "Single-connection SQLite teach flow",
+			})
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			stopped, err := mgr.Stop(subCtx, StopRequest{
+				SessionID: started.Recording.ID,
+			})
+			if err != nil {
+				t.Fatalf("Stop: %v", err)
+			}
+			if stopped.Recording.Status != StatusDrafted {
+				t.Fatalf("Stop status = %q, want %q", stopped.Recording.Status, StatusDrafted)
+			}
+			saved, err := mgr.Save(subCtx, SaveRequest{
+				SessionID:      started.Recording.ID,
+				IdempotencyKey: "sqlite-save-" + tc.name,
+			})
+			if err != nil {
+				t.Fatalf("Save: %v", err)
+			}
+			if saved.Recording.Status != StatusSaved {
+				t.Fatalf("Save status = %q, want %q", saved.Recording.Status, StatusSaved)
+			}
+
+			// Verify persisted row in SQLite teach_recordings.
+			row, err := mcpStore.TeachRecordings().Get(subCtx, started.Recording.ID)
+			if err != nil {
+				t.Fatalf("TeachRecordings.Get: %v", err)
+			}
+			if row.Status != StatusSaved || row.SkillID == nil || *row.SkillID != saved.Skill.Skill.ID {
+				t.Fatalf("persisted row = %+v, want status=saved skill_id=%s", row, saved.Skill.Skill.ID)
+			}
+		})
+	}
+
+	// Verify teach.started, teach.stopped, teach.drafted events landed in SQLite eventlog.
+	batch, err := evLog.EventsAfter(ctx, 0, 50, 1024*1024)
+	if err != nil {
+		t.Fatalf("EventsAfter: %v", err)
+	}
+	if len(batch) < 9 {
+		t.Fatalf("expected at least 9 persisted teach events (3 flows x 3), got %d", len(batch))
+	}
+}
+
+// TestBugbot2_WireHugodPersistsCompilesAndSaves verifies Finding 2:
+// WireHugod wires persistent SQLite teach_recordings Repo, Skills store,
+// Compiler, and RecorderFactory on a real hugod boot.
+func TestBugbot2_WireHugodPersistsCompilesAndSaves(t *testing.T) {
+	ctx, cancel := context.WithTimeout(ports.WithAccount(context.Background(), testAccountAcme), 10*time.Second)
+	defer cancel()
+
+	dir := t.TempDir()
+	app, err := botapp.New(ctx, botapp.Config{
+		DataDir:          dir,
+		SQLiteDSN:        filepath.Join(dir, "hugod.db"),
+		DisableTelemetry: true,
+		InstallToken:     "test-install-token",
+		Registrars: []func(*botapp.App) error{
+			eventlog.Wire,
+			WireHugod,
+		},
+	})
+	if err != nil {
+		t.Fatalf("botapp.New: %v", err)
+	}
+	defer func() { _ = app.Close(context.Background()) }()
+
+	mgr := FromApp(app)
+	if mgr == nil {
+		t.Fatalf("FromApp returned nil after WireHugod")
+	}
+
+	started, err := mgr.Start(ctx, StartRequest{
+		BotID: testBotAtlas,
+		Goal:  "Export weekly CRM leads",
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	stopped, err := mgr.Stop(ctx, StopRequest{
+		SessionID: started.Recording.ID,
+		Events: []recorder.Event{
+			{Kind: "navigate", URL: "https://crm.acme.test/leads"},
+			{Kind: "click", URL: "https://crm.acme.test/leads", Target: &recorder.Target{Role: "button", Name: "Export CSV"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if stopped.Recording.Status != StatusDrafted || !stopped.Card.HasReplay {
+		t.Fatalf("Stop produced status=%q hasReplay=%v, want drafted + replay", stopped.Recording.Status, stopped.Card.HasReplay)
+	}
+
+	draft, err := mgr.GetDraft(ctx, started.Recording.ID)
+	if err != nil {
+		t.Fatalf("GetDraft: %v", err)
+	}
+	if draft.Card.Digest == "" {
+		t.Fatalf("expected non-empty compiled draft digest")
+	}
+
+	saved, err := mgr.Save(ctx, SaveRequest{
+		SessionID:      started.Recording.ID,
+		IdempotencyKey: "hugod-wire-save-1",
+	})
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if saved.Recording.Status != StatusSaved || saved.Skill == nil || saved.Skill.Skill.ID == "" {
+		t.Fatalf("Save produced unexpected result: %+v", saved)
+	}
+
+	// Verify both teach_recordings and skills were durably persisted in hugod's SQLite DB.
+	verifyStore, err := mcpskills.New(mcpskills.DialectSQLite, app.Store.DB())
+	if err != nil {
+		t.Fatalf("verify mcpskills.New: %v", err)
+	}
+	defer func() { _ = verifyStore.Close() }()
+
+	recRow, err := verifyStore.TeachRecordings().Get(ctx, started.Recording.ID)
+	if err != nil {
+		t.Fatalf("TeachRecordings.Get from SQLite: %v", err)
+	}
+	if recRow.Status != StatusSaved || recRow.SkillID == nil || *recRow.SkillID != saved.Skill.Skill.ID {
+		t.Fatalf("SQLite teach_recordings row = %+v, want saved + skill_id=%s", recRow, saved.Skill.Skill.ID)
+	}
+
+	skillRow, err := verifyStore.Skills().Get(ctx, saved.Skill.Skill.ID)
+	if err != nil {
+		t.Fatalf("Skills.Get from SQLite: %v", err)
+	}
+	if skillRow.Source != string(loader.SourceTaught) {
+		t.Fatalf("SQLite skill source = %q, want %q", skillRow.Source, loader.SourceTaught)
+	}
+}
+
+// TestBugbot3_AuthzRunsBeforeIdempotency verifies Finding 3:
+// Authorization runs BEFORE httpx.Idempotency so unauthorized callers (403)
+// cannot replay an authorized caller's cached TeachSession or poison an
+// Idempotency-Key.
+func TestBugbot3_AuthzRunsBeforeIdempotency(t *testing.T) {
+	h := newTestHarness(t)
+	authz := &toggleAuthorizer{}
+	handler, err := NewLocalHandler(HandlerConfig{
+		Manager:        h.mgr,
+		Authorizer:     authz,
+		DefaultAccount: testAccountAcme,
+		Clock:          h.clk,
+	})
+	if err != nil {
+		t.Fatalf("NewLocalHandler: %v", err)
+	}
+	router := handler.Router()
+
+	// 1. Authorized caller starts a session with Idempotency-Key "shared-key".
+	authz.allow.Store(true)
+	okResp := doLocalJSON(t, router, http.MethodPost, "/api/v1/bots/"+testBotAtlas+"/teach/sessions", map[string]any{
+		"goal": "Authorized session",
+	}, map[string]string{
+		httpx.HeaderIdempotencyKey: "shared-key",
+	})
+	if okResp.Code != http.StatusOK {
+		t.Fatalf("authorized start status = %d, want 200; body=%s", okResp.Code, okResp.Body.String())
+	}
+
+	// 2. Unauthorized caller (403) presenting the SAME Idempotency-Key must get 403,
+	//    NOT the authorized caller's cached 200 TeachSession.
+	authz.allow.Store(false)
+	deniedReplay := doLocalJSON(t, router, http.MethodPost, "/api/v1/bots/"+testBotAtlas+"/teach/sessions", map[string]any{
+		"goal": "Authorized session",
+	}, map[string]string{
+		httpx.HeaderIdempotencyKey: "shared-key",
+	})
+	if deniedReplay.Code != http.StatusForbidden {
+		t.Fatalf("unauthorized replay status = %d, want 403; body=%s", deniedReplay.Code, deniedReplay.Body.String())
+	}
+
+	// 3. Unauthorized caller presenting a brand-new Idempotency-Key must get 403
+	//    and MUST NOT poison the cache for a subsequent authorized caller.
+	deniedFirst := doLocalJSON(t, router, http.MethodPost, "/api/v1/bots/"+testBotScout+"/teach/sessions", map[string]any{
+		"goal": "Unpoisoned session",
+	}, map[string]string{
+		httpx.HeaderIdempotencyKey: "unpoisoned-key",
+	})
+	if deniedFirst.Code != http.StatusForbidden {
+		t.Fatalf("unauthorized first status = %d, want 403; body=%s", deniedFirst.Code, deniedFirst.Body.String())
+	}
+
+	authz.allow.Store(true)
+	okAfterDenied := doLocalJSON(t, router, http.MethodPost, "/api/v1/bots/"+testBotScout+"/teach/sessions", map[string]any{
+		"goal": "Unpoisoned session",
+	}, map[string]string{
+		httpx.HeaderIdempotencyKey: "unpoisoned-key",
+	})
+	if okAfterDenied.Code != http.StatusOK {
+		t.Fatalf("authorized caller after denied attempt status = %d, want 200; body=%s", okAfterDenied.Code, okAfterDenied.Body.String())
+	}
+
+	// Also verify tunnel request lacking teach:write scope is rejected before idempotency.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/bots/"+testBotAtlas+"/teach/sessions", strings.NewReader(`{"goal":"Authorized session"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(httpx.HeaderIdempotencyKey, "shared-key")
+	req.Header.Set(localapi.HeaderActor, "viewer@acme.test")
+	req.Header.Set(localapi.HeaderAccount, testAccountAcme)
+	req.Header.Set(localapi.HeaderScopes, "teach:read")
+	req = req.WithContext(botapp.WithTransport(req.Context(), botapp.TransportTunnel))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("tunnel missing teach:write scope status = %d, want 403; body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestBugbot4_MarkdownFallbackPreservesInputsTitleSitesActionKinds verifies Finding 4:
+// extractEditableFields parses ## Inputs, human # Title, and front-matter sites
+// and action_kinds when falling back to raw SKILL.md without a Playbook struct.
+func TestBugbot4_MarkdownFallbackPreservesInputsTitleSitesActionKinds(t *testing.T) {
+	now := time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC)
+	card, err := BuildDraftCard(BuildCardInput{
+		SessionID:  "01J000000000000000000SESS4",
+		BotID:      testBotAtlas,
+		Goal:       "Export CRM leads",
+		SkillMD:    sampleSkillMD,
+		ReplayYAML: sampleReplayYAML,
+		CreatedAt:  now,
+		ExpiresAt:  now.Add(24 * time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("BuildDraftCard: %v", err)
+	}
+
+	if card.Fields.Title != "Export CRM Leads" {
+		t.Fatalf("Title = %q, want %q", card.Fields.Title, "Export CRM Leads")
+	}
+	if len(card.Fields.Inputs) != 1 {
+		t.Fatalf("Inputs len = %d, want 1 (%+v)", len(card.Fields.Inputs), card.Fields.Inputs)
+	}
+	in := card.Fields.Inputs[0]
+	if in.Name != "filter" || in.Required || in.Example != "qualified" || !strings.Contains(in.Description, "Search query") {
+		t.Fatalf("parsed Input = %+v, want filter/optional/qualified", in)
+	}
+	if strings.Join(card.Fields.Sites, ",") != "crm.acme.test" {
+		t.Fatalf("Sites = %v, want [crm.acme.test]", card.Fields.Sites)
+	}
+	if strings.Join(card.Fields.ActionKinds, ",") != "read" {
+		t.Fatalf("ActionKinds = %v, want [read]", card.Fields.ActionKinds)
+	}
+
+	// Applying a structured edit (Description) must preserve Inputs, Title, Sites, ActionKinds.
+	newDesc := "Export filtered CRM leads to CSV."
+	edited, err := ApplyEdits(card, DraftEdits{Description: &newDesc}, nil, nil)
+	if err != nil {
+		t.Fatalf("ApplyEdits: %v", err)
+	}
+	if !strings.Contains(edited.SkillMD, "# Export CRM Leads") {
+		t.Fatalf("re-rendered SKILL.md lost human Title:\n%s", edited.SkillMD)
+	}
+	if !strings.Contains(edited.SkillMD, "`filter` (optional)") || !strings.Contains(edited.SkillMD, "`qualified`") {
+		t.Fatalf("re-rendered SKILL.md dropped Inputs:\n%s", edited.SkillMD)
+	}
+	if !strings.Contains(edited.SkillMD, "crm.acme.test") || !strings.Contains(edited.SkillMD, "action_kinds:") {
+		t.Fatalf("re-rendered SKILL.md dropped sites/action_kinds:\n%s", edited.SkillMD)
+	}
+}
+
+// TestBugbot5_SaveIdempotencyDeterministicSkillIDAndRetry verifies Finding 5:
+// Save uses a deterministic ULID skill ID derived from (account, session, key)
+// and tracks idempotency so retries succeed cleanly without 409 / fingerprint mismatch.
+func TestBugbot5_SaveIdempotencyDeterministicSkillIDAndRetry(t *testing.T) {
+	baseRepo := fakes.NewMemoryRepo[mcpskills.TeachRecording](func(r mcpskills.TeachRecording) string { return r.ID })
+	flakyRepo := &failOnceTeachRepo{TeachRecordingRepo: baseRepo, failStatus: StatusSaved}
+
+	h := newTestHarness(t, func(cfg *Config) {
+		cfg.Repo = flakyRepo
+	})
+	ctx := ports.WithAccount(context.Background(), testAccountAcme)
+
+	started, err := h.mgr.Start(ctx, StartRequest{BotID: testBotAtlas, Goal: "Idempotent save"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if _, err := h.mgr.Stop(ctx, StopRequest{SessionID: started.Recording.ID}); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+
+	desc := "Idempotent skill description"
+	saveReq := SaveRequest{
+		SessionID:      started.Recording.ID,
+		Edits:          DraftEdits{Description: &desc},
+		Actor:          "owner@acme.test",
+		IdempotencyKey: "save-idem-retry-key",
+	}
+
+	// Attempt 1: skillsstore.Store.Create succeeds, then repo.Put fails transiently.
+	if _, err := h.mgr.Save(ctx, saveReq); err == nil {
+		t.Fatalf("expected transient repo failure on first Save attempt")
+	}
+
+	// Attempt 2 with same IdempotencyKey & payload must pass the SAME deterministic
+	// skill ID to skillsstore.Store.Create (replaying cleanly) and complete Save!
+	saved, err := h.mgr.Save(ctx, saveReq)
+	if err != nil {
+		t.Fatalf("retry Save with same IdempotencyKey failed: %v", err)
+	}
+	if saved.Recording.Status != StatusSaved || saved.Skill == nil || saved.Skill.Skill.ID == "" {
+		t.Fatalf("unexpected retry Save result: %+v", saved)
+	}
+
+	// Attempt 3 after StatusSaved with same IdempotencyKey & same payload replays cleanly.
+	replayed, err := h.mgr.Save(ctx, saveReq)
+	if err != nil {
+		t.Fatalf("replay Save after StatusSaved failed: %v", err)
+	}
+	if replayed.Skill.Skill.ID != saved.Skill.Skill.ID {
+		t.Fatalf("replayed skill ID = %q, want %q", replayed.Skill.Skill.ID, saved.Skill.Skill.ID)
+	}
+
+	// Attempt 4 with same IdempotencyKey & DIFFERENT payload returns ErrConflict.
+	otherDesc := "Different description"
+	if _, err := h.mgr.Save(ctx, SaveRequest{
+		SessionID:      started.Recording.ID,
+		Edits:          DraftEdits{Description: &otherDesc},
+		Actor:          "owner@acme.test",
+		IdempotencyKey: "save-idem-retry-key",
+	}); !errors.Is(err, ports.ErrConflict) {
+		t.Fatalf("conflicting idempotency key Save = %v, want ErrConflict", err)
+	}
+}
+
+// TestBugbot6_LazyExpiryDuringStartPersistsExpiredStatusToRepo verifies Finding 6:
+// When Manager.Start lazily expires a stale recording past TTL, it persists
+// StatusExpired to the underlying TeachRecordingRepo.
+func TestBugbot6_LazyExpiryDuringStartPersistsExpiredStatusToRepo(t *testing.T) {
+	h := newTestHarness(t, func(cfg *Config) {
+		cfg.RecordingTTL = 5 * time.Minute
+	})
+	ctx := ports.WithAccount(context.Background(), testAccountAcme)
+
+	first, err := h.mgr.Start(ctx, StartRequest{BotID: testBotAtlas, Goal: "Stale recording"})
+	if err != nil {
+		t.Fatalf("first Start: %v", err)
+	}
+
+	// Advance clock past RecordingTTL and call Start directly (without calling Stop/GetSession).
+	h.clk.Advance(6 * time.Minute)
+	second, err := h.mgr.Start(ctx, StartRequest{BotID: testBotAtlas, Goal: "Fresh recording"})
+	if err != nil {
+		t.Fatalf("second Start after TTL: %v", err)
+	}
+	if second.Recording.ID == first.Recording.ID || second.Recording.Status != StatusRecording {
+		t.Fatalf("unexpected second session: %+v", second.Recording)
+	}
+
+	// Verify the expired session's row in the repository was updated to StatusExpired.
+	persistedOld, err := h.repo.Get(ctx, first.Recording.ID)
+	if err != nil {
+		t.Fatalf("repo.Get(%s): %v", first.Recording.ID, err)
+	}
+	if persistedOld.Status != StatusExpired {
+		t.Fatalf("persisted expired session status = %q, want %q", persistedOld.Status, StatusExpired)
+	}
+	if persistedOld.StoppedAt == nil || persistedOld.StoppedAt.IsZero() {
+		t.Fatalf("expected non-zero StoppedAt on lazily expired session row")
 	}
 }

@@ -7,12 +7,16 @@ package session
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -30,6 +34,8 @@ import (
 	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/bot/eventlog"
 	"github.com/hugo-ai/hugo/internal/browser/actions"
+	"github.com/hugo-ai/hugo/internal/engine/registry"
+	"github.com/hugo-ai/hugo/internal/engine/xai"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	"github.com/hugo-ai/hugo/internal/skills/loader"
 	skillsstore "github.com/hugo-ai/hugo/internal/skills/store"
@@ -305,16 +311,34 @@ type botKey struct {
 	botID     string
 }
 
+type mgrIdemKey struct {
+	accountID string
+	op        string
+	key       string
+}
+
+type mgrIdemEntry struct {
+	payloadHash string
+	sessionRes  *SessionResult
+	draftRes    *DraftResult
+	saveRes     *SaveResult
+}
+
+const maxMgrIdemEntries = 4096
+
 type sessionState struct {
-	recording      mcpskills.TeachRecording
-	conversationID string
-	computerID     string
-	handle         RecordingHandle
-	card           *DraftCard
-	savedSkill     *skillsstore.SavedSkill
-	expiresAt      time.Time
-	stopping       bool
-	saving         bool
+	recording       mcpskills.TeachRecording
+	conversationID  string
+	computerID      string
+	handle          RecordingHandle
+	card            *DraftCard
+	savedSkill      *skillsstore.SavedSkill
+	expiresAt       time.Time
+	stopping        bool
+	saving          bool
+	saveIdemKey     string
+	savePayloadHash string
+	savedResult     *SaveResult
 }
 
 // Manager coordinates the teach session state machine across recorder,
@@ -339,6 +363,7 @@ type Manager struct {
 	mu        sync.Mutex
 	sessions  map[string]*sessionState
 	activeBot map[botKey]string
+	idem      map[mgrIdemKey]mgrIdemEntry
 }
 
 // NewManager constructs a teach session Manager from cfg.
@@ -407,6 +432,7 @@ func NewManager(cfg Config) (*Manager, error) {
 		tracer:          tracer,
 		sessions:        make(map[string]*sessionState),
 		activeBot:       make(map[botKey]string),
+		idem:            make(map[mgrIdemKey]mgrIdemEntry),
 	}, nil
 }
 
@@ -443,13 +469,35 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (*SessionResult, 
 		return nil, fmt.Errorf("%w: bot_id is required", ports.ErrInvalidInput)
 	}
 
+	goal := scrubString(strings.TrimSpace(req.Goal), m.redactor, m.knownSecrets)
+	startIdemKey := strings.TrimSpace(req.IdempotencyKey)
+	startHash := hashPayload(struct {
+		BotID          string `json:"bot_id"`
+		ComputerID     string `json:"computer_id"`
+		ConversationID string `json:"conversation_id"`
+		Goal           string `json:"goal"`
+		SessionID      string `json:"session_id"`
+	}{
+		BotID:          botID,
+		ComputerID:     strings.TrimSpace(req.ComputerID),
+		ConversationID: strings.TrimSpace(req.ConversationID),
+		Goal:           goal,
+		SessionID:      strings.TrimSpace(req.SessionID),
+	})
+	if startIdemKey != "" {
+		if entry, ok, mismatch := m.lookupIdem(acct, "start", startIdemKey, startHash); mismatch {
+			return nil, fmt.Errorf("%w: idempotency key reused with different payload", ports.ErrConflict)
+		} else if ok && entry.sessionRes != nil {
+			return cloneSessionResult(entry.sessionRes), nil
+		}
+	}
+
 	now := m.clock.Now().UTC()
 	sessionID := strings.TrimSpace(req.SessionID)
 	if sessionID == "" {
 		sessionID = newULID(now)
 	}
 
-	goal := scrubString(strings.TrimSpace(req.Goal), m.redactor, m.knownSecrets)
 	rec := mcpskills.TeachRecording{
 		ID:        sessionID,
 		AccountID: acct,
@@ -462,12 +510,15 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (*SessionResult, 
 
 	key := botKey{accountID: acct, botID: botID}
 	var expiredHandle RecordingHandle
+	var expiredRec *mcpskills.TeachRecording
 
 	m.mu.Lock()
 	if existingID, ok := m.activeBot[key]; ok {
 		if existing, exists := m.sessions[existingID]; exists {
 			if m.isExpiredLocked(existing, now) {
 				expiredHandle = m.markExpiredLocked(existing, now)
+				cp := existing.recording
+				expiredRec = &cp
 				delete(m.activeBot, key)
 			} else if existing.recording.Status == StatusRecording {
 				m.mu.Unlock()
@@ -495,6 +546,10 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (*SessionResult, 
 
 	if expiredHandle != nil {
 		_, _ = expiredHandle.Stop(ctx)
+	}
+	if expiredRec != nil {
+		_ = m.repo.Put(ctx, *expiredRec)
+		m.logEvent(ctx, acct, expiredRec.BotID, expiredRec.ID, "expired")
 	}
 
 	rollbackReservation := func() {
@@ -529,15 +584,10 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (*SessionResult, 
 		handle = h
 	}
 
-	persistErr := m.inTx(ctx, func(txCtx context.Context) error {
-		if err := m.repo.Put(txCtx, rec); err != nil {
-			return err
-		}
-		return m.appendEvent(txCtx, acct, botID, st.conversationID, sessionID, gen.TeachStartedEvent{
-			SessionID:  sessionID,
-			ComputerID: st.computerID,
-			Goal:       goal,
-		})
+	persistErr := m.persistWithEvent(ctx, rec, botID, st.conversationID, sessionID, gen.TeachStartedEvent{
+		SessionID:  sessionID,
+		ComputerID: st.computerID,
+		Goal:       goal,
 	})
 	if persistErr != nil {
 		if handle != nil {
@@ -554,13 +604,21 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (*SessionResult, 
 	st.handle = handle
 	m.mu.Unlock()
 
-	span.SetAttributes(attribute.String("teach.status", StatusRecording))
-	m.logEvent(ctx, acct, botID, sessionID, "started")
-	return &SessionResult{
+	res := &SessionResult{
 		Recording: rec,
 		Session:   ToGenTeachSession(rec),
 		ExpiresAt: expiresAt,
-	}, nil
+	}
+	if startIdemKey != "" {
+		m.storeIdem(acct, "start", startIdemKey, mgrIdemEntry{
+			payloadHash: startHash,
+			sessionRes:  cloneSessionResult(res),
+		})
+	}
+
+	span.SetAttributes(attribute.String("teach.status", StatusRecording))
+	m.logEvent(ctx, acct, botID, sessionID, "started")
+	return res, nil
 }
 
 // Stop stops an active recording (`recording` -> `compiling` -> `drafted`),
@@ -594,6 +652,30 @@ func (m *Manager) Stop(ctx context.Context, req StopRequest) (*DraftResult, erro
 	sessionID := strings.TrimSpace(req.SessionID)
 	if sessionID == "" {
 		return nil, fmt.Errorf("%w: session_id is required", ports.ErrInvalidInput)
+	}
+
+	stopIdemKey := strings.TrimSpace(req.IdempotencyKey)
+	stopHash := hashPayload(struct {
+		SessionID  string           `json:"session_id"`
+		Reason     string           `json:"reason"`
+		StartURL   string           `json:"start_url"`
+		EventsRef  string           `json:"events_ref"`
+		EventsPath string           `json:"events_path"`
+		Events     []recorder.Event `json:"events,omitempty"`
+	}{
+		SessionID:  sessionID,
+		Reason:     strings.TrimSpace(req.Reason),
+		StartURL:   strings.TrimSpace(req.StartURL),
+		EventsRef:  strings.TrimSpace(req.EventsRef),
+		EventsPath: strings.TrimSpace(req.EventsPath),
+		Events:     req.Events,
+	})
+	if stopIdemKey != "" {
+		if entry, ok, mismatch := m.lookupIdem(acct, "stop", stopIdemKey, stopHash); mismatch {
+			return nil, fmt.Errorf("%w: idempotency key reused with different payload", ports.ErrConflict)
+		} else if ok && entry.draftRes != nil {
+			return cloneDraftResult(entry.draftRes), nil
+		}
 	}
 
 	now := m.clock.Now().UTC()
@@ -701,16 +783,11 @@ func (m *Manager) Stop(ctx context.Context, req StopRequest) (*DraftResult, erro
 		eventCount = int32(len(req.Events))
 	}
 
-	if err := m.inTx(ctx, func(txCtx context.Context) error {
-		if err := m.repo.Put(txCtx, compilingRec); err != nil {
-			return err
-		}
-		return m.appendEvent(txCtx, acct, compilingRec.BotID, convID, sessionID, gen.TeachStoppedEvent{
-			SessionID:  sessionID,
-			EventCount: &eventCount,
-			Reason:     stopReason,
-			Status:     StatusCompiling,
-		})
+	if err := m.persistWithEvent(ctx, compilingRec, compilingRec.BotID, convID, sessionID, gen.TeachStoppedEvent{
+		SessionID:  sessionID,
+		EventCount: &eventCount,
+		Reason:     stopReason,
+		Status:     StatusCompiling,
 	}); err != nil {
 		m.failToExpired(ctx, st, acct, sessionID, "stop_persist_failed")
 		span.RecordError(err)
@@ -790,12 +867,7 @@ func (m *Manager) Stop(ctx context.Context, req StopRequest) (*DraftResult, erro
 		Card:           CloneDraftCard(card),
 	}
 
-	if err := m.inTx(ctx, func(txCtx context.Context) error {
-		if err := m.repo.Put(txCtx, draftedRec); err != nil {
-			return err
-		}
-		return m.appendEvent(txCtx, acct, draftedRec.BotID, convID, sessionID, cardEv.ToTeachDraftedEvent())
-	}); err != nil {
+	if err := m.persistWithEvent(ctx, draftedRec, draftedRec.BotID, convID, sessionID, cardEv.ToTeachDraftedEvent()); err != nil {
 		m.failToExpired(ctx, st, acct, sessionID, "draft_persist_failed")
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "draft_persist_failed")
@@ -816,13 +888,21 @@ func (m *Manager) Stop(ctx context.Context, req StopRequest) (*DraftResult, erro
 		}
 	}
 
-	span.SetAttributes(attribute.String("teach.status", StatusDrafted))
-	m.logEvent(ctx, acct, draftedRec.BotID, sessionID, "drafted")
-	return &DraftResult{
+	res := &DraftResult{
 		Recording: draftedRec,
 		Session:   ToGenTeachSession(draftedRec),
 		Card:      CloneDraftCard(card),
-	}, nil
+	}
+	if stopIdemKey != "" {
+		m.storeIdem(acct, "stop", stopIdemKey, mgrIdemEntry{
+			payloadHash: stopHash,
+			draftRes:    cloneDraftResult(res),
+		})
+	}
+
+	span.SetAttributes(attribute.String("teach.status", StatusDrafted))
+	m.logEvent(ctx, acct, draftedRec.BotID, sessionID, "drafted")
+	return res, nil
 }
 
 // GetSession returns the current TeachRecording metadata for sessionID,
@@ -1019,6 +1099,26 @@ func (m *Manager) Save(ctx context.Context, req SaveRequest) (*SaveResult, error
 		return nil, fmt.Errorf("%w: skill store is not configured", ports.ErrInvalidInput)
 	}
 
+	saveIdemKey := strings.TrimSpace(req.IdempotencyKey)
+	saveHash := hashPayload(struct {
+		SessionID string       `json:"session_id"`
+		Edits     DraftEdits   `json:"edits"`
+		Scope     loader.Scope `json:"scope"`
+		Enabled   *bool        `json:"enabled"`
+	}{
+		SessionID: sessionID,
+		Edits:     req.Edits,
+		Scope:     req.Scope,
+		Enabled:   req.Enabled,
+	})
+	if saveIdemKey != "" {
+		if entry, ok, mismatch := m.lookupIdem(acct, "save", saveIdemKey, saveHash); mismatch {
+			return nil, fmt.Errorf("%w: idempotency key reused with different payload", ports.ErrConflict)
+		} else if ok && entry.saveRes != nil {
+			return cloneSaveResult(entry.saveRes), nil
+		}
+	}
+
 	now := m.clock.Now().UTC()
 
 	m.mu.Lock()
@@ -1065,6 +1165,17 @@ func (m *Manager) Save(ctx context.Context, req SaveRequest) (*SaveResult, error
 		m.mu.Unlock()
 		return nil, ErrSessionExpired
 	case StatusSaved:
+		if saveIdemKey != "" && st.saveIdemKey == saveIdemKey {
+			if st.savePayloadHash != saveHash {
+				m.mu.Unlock()
+				return nil, fmt.Errorf("%w: idempotency key reused with different payload", ports.ErrConflict)
+			}
+			if st.savedResult != nil {
+				replay := cloneSaveResult(st.savedResult)
+				m.mu.Unlock()
+				return replay, nil
+			}
+		}
 		m.mu.Unlock()
 		return nil, ErrAlreadySaved
 	case StatusRecording, StatusCompiling:
@@ -1121,8 +1232,11 @@ func (m *Manager) Save(ctx context.Context, req SaveRequest) (*SaveResult, error
 		enabled = *req.Enabled
 	}
 
+	storeIdemKey := firstNonEmpty(saveIdemKey, "teach-session-save:"+sessionID)
+	deterministicSkillID := deterministicULID("teach-skill", acct, sessionID, storeIdemKey)
+
 	savedSkill, saveErr := m.skills.Create(ctx, skillsstore.CreateRequest{
-		ID:             newULID(now),
+		ID:             deterministicSkillID,
 		BotID:          botIDPtr,
 		Source:         loader.SourceTaught,
 		Scope:          scope,
@@ -1132,7 +1246,7 @@ func (m *Manager) Save(ctx context.Context, req SaveRequest) (*SaveResult, error
 		RunID:          sessionID,
 		ConversationID: convID,
 		ExpectedDigest: editedCard.Digest,
-		IdempotencyKey: firstNonEmpty(strings.TrimSpace(req.IdempotencyKey), "teach-session-save:"+sessionID),
+		IdempotencyKey: storeIdemKey,
 	})
 	if saveErr != nil {
 		clearSaving()
@@ -1160,22 +1274,36 @@ func (m *Manager) Save(ctx context.Context, req SaveRequest) (*SaveResult, error
 		return nil, err
 	}
 
+	res := &SaveResult{
+		Recording: savedRec,
+		Session:   ToGenTeachSession(savedRec),
+		Skill:     savedSkill,
+		Card:      CloneDraftCard(editedCard),
+	}
+
 	m.mu.Lock()
 	st.recording = savedRec
 	cardCopy := CloneDraftCard(editedCard)
 	st.card = &cardCopy
 	st.savedSkill = savedSkill
 	st.saving = false
+	if saveIdemKey != "" {
+		st.saveIdemKey = saveIdemKey
+		st.savePayloadHash = saveHash
+		st.savedResult = cloneSaveResult(res)
+	}
 	m.mu.Unlock()
+
+	if saveIdemKey != "" {
+		m.storeIdem(acct, "save", saveIdemKey, mgrIdemEntry{
+			payloadHash: saveHash,
+			saveRes:     cloneSaveResult(res),
+		})
+	}
 
 	span.SetAttributes(attribute.String("teach.status", StatusSaved))
 	m.logEvent(ctx, acct, savedRec.BotID, sessionID, "saved")
-	return &SaveResult{
-		Recording: savedRec,
-		Session:   ToGenTeachSession(savedRec),
-		Skill:     savedSkill,
-		Card:      CloneDraftCard(editedCard),
-	}, nil
+	return res, nil
 }
 
 // Test starts a test run of the session's drafted or saved skill in forced ask
@@ -1477,11 +1605,171 @@ func (m *Manager) failToExpired(ctx context.Context, st *sessionState, acct, ses
 	m.logEvent(ctx, acct, expiredRec.BotID, sessionID, outcome)
 }
 
-func (m *Manager) inTx(ctx context.Context, fn func(txCtx context.Context) error) error {
-	if m.tx != nil {
-		return m.tx.InTx(ctx, fn)
+// persistWithEvent persists rec via m.repo and appends ev via m.events without
+// deadlocking single-connection SQLite pools (SetMaxOpenConns(1), G-035). Each
+// store uses its own unexported transaction context key (botapp.SQLiteStore,
+// mcpskills.Store, eventlog.Log), so wrapping a store call in a foreign
+// transaction manager's InTx on the same single-connection SQLite pool would
+// block waiting for a second connection. We only wrap calls in m.tx.InTx when
+// the target store participates in m.tx.
+func (m *Manager) persistWithEvent(ctx context.Context, rec mcpskills.TeachRecording, botID, convID, runID string, ev gen.HugoEvent) error {
+	if m.tx != nil && m.sharesRepoTx() && m.sharesEventTx() {
+		return m.tx.InTx(ctx, func(txCtx context.Context) error {
+			if err := m.repo.Put(txCtx, rec); err != nil {
+				return err
+			}
+			return m.appendEvent(txCtx, rec.AccountID, botID, convID, runID, ev)
+		})
 	}
-	return fn(ctx)
+	if m.tx != nil && m.sharesRepoTx() {
+		if err := m.tx.InTx(ctx, func(txCtx context.Context) error {
+			return m.repo.Put(txCtx, rec)
+		}); err != nil {
+			return err
+		}
+	} else {
+		if err := m.repo.Put(ctx, rec); err != nil {
+			return err
+		}
+	}
+	if m.tx != nil && m.sharesEventTx() {
+		return m.tx.InTx(ctx, func(txCtx context.Context) error {
+			return m.appendEvent(txCtx, rec.AccountID, botID, convID, runID, ev)
+		})
+	}
+	return m.appendEvent(ctx, rec.AccountID, botID, convID, runID, ev)
+}
+
+func (m *Manager) sharesEventTx() bool {
+	if m.tx == nil || m.events == nil {
+		return false
+	}
+	if _, isEventLog := m.events.(*eventlog.Log); isEventLog {
+		return any(m.tx) == any(m.events)
+	}
+	if _, isSQLiteStore := m.tx.(*botapp.SQLiteStore); isSQLiteStore {
+		return false
+	}
+	if _, isMCPStore := m.tx.(*mcpskills.Store); isMCPStore {
+		return false
+	}
+	return true
+}
+
+func (m *Manager) sharesRepoTx() bool {
+	if m.tx == nil {
+		return false
+	}
+	if _, isSQLiteStore := m.tx.(*botapp.SQLiteStore); isSQLiteStore {
+		return false
+	}
+	if _, isEventLog := m.tx.(*eventlog.Log); isEventLog {
+		return false
+	}
+	return true
+}
+
+func (m *Manager) lookupIdem(acct, op, key, payloadHash string) (mgrIdemEntry, bool, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	entry, ok := m.idem[mgrIdemKey{accountID: acct, op: op, key: key}]
+	if !ok {
+		return mgrIdemEntry{}, false, false
+	}
+	if entry.payloadHash != payloadHash {
+		return mgrIdemEntry{}, true, true
+	}
+	return entry, true, false
+}
+
+func (m *Manager) storeIdem(acct, op, key string, entry mgrIdemEntry) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.idem) >= maxMgrIdemEntries {
+		clear(m.idem)
+	}
+	m.idem[mgrIdemKey{accountID: acct, op: op, key: key}] = entry
+}
+
+func hashPayload(v any) string {
+	raw, _ := json.Marshal(v)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func cloneSessionResult(r *SessionResult) *SessionResult {
+	if r == nil {
+		return nil
+	}
+	cp := *r
+	cp.Session = ToGenTeachSession(cp.Recording)
+	return &cp
+}
+
+func cloneDraftResult(r *DraftResult) *DraftResult {
+	if r == nil {
+		return nil
+	}
+	cp := *r
+	cp.Session = ToGenTeachSession(cp.Recording)
+	cp.Card = CloneDraftCard(r.Card)
+	return &cp
+}
+
+func cloneSaveResult(r *SaveResult) *SaveResult {
+	if r == nil {
+		return nil
+	}
+	cp := *r
+	cp.Session = ToGenTeachSession(cp.Recording)
+	cp.Card = CloneDraftCard(r.Card)
+	return &cp
+}
+
+const crockfordBase32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+// deterministicULID derives a valid 26-char Crockford Base32 ULID string
+// (matching ^[0-9A-HJKMNP-TV-Z]{26}$) deterministically from parts.
+func deterministicULID(parts ...string) string {
+	h := sha256.New()
+	for _, p := range parts {
+		_, _ = h.Write([]byte(p))
+		_, _ = h.Write([]byte{0})
+	}
+	sum := h.Sum(nil)
+	// Encode 16 bytes (128 bits) as 26 Crockford Base32 characters; mask top 2
+	// bits so the leading character is always in '0'..'7' (canonical ULID).
+	var b [16]byte
+	copy(b[:], sum[:16])
+	b[0] &= 0x7f
+	out := make([]byte, 26)
+	out[0] = crockfordBase32[(b[0]&0xe0)>>5]
+	out[1] = crockfordBase32[b[0]&0x1f]
+	out[2] = crockfordBase32[(b[1]&0xf8)>>3]
+	out[3] = crockfordBase32[((b[1]&0x07)<<2)|((b[2]&0xc0)>>6)]
+	out[4] = crockfordBase32[(b[2]&0x3e)>>1]
+	out[5] = crockfordBase32[((b[2]&0x01)<<4)|((b[3]&0xf0)>>4)]
+	out[6] = crockfordBase32[((b[3]&0x0f)<<1)|((b[4]&0x80)>>7)]
+	out[7] = crockfordBase32[(b[4]&0x7c)>>2]
+	out[8] = crockfordBase32[((b[4]&0x03)<<3)|((b[5]&0xe0)>>5)]
+	out[9] = crockfordBase32[b[5]&0x1f]
+	out[10] = crockfordBase32[(b[6]&0xf8)>>3]
+	out[11] = crockfordBase32[((b[6]&0x07)<<2)|((b[7]&0xc0)>>6)]
+	out[12] = crockfordBase32[(b[7]&0x3e)>>1]
+	out[13] = crockfordBase32[((b[7]&0x01)<<4)|((b[8]&0xf0)>>4)]
+	out[14] = crockfordBase32[((b[8]&0x0f)<<1)|((b[9]&0x80)>>7)]
+	out[15] = crockfordBase32[(b[9]&0x7c)>>2]
+	out[16] = crockfordBase32[((b[9]&0x03)<<3)|((b[10]&0xe0)>>5)]
+	out[17] = crockfordBase32[b[10]&0x1f]
+	out[18] = crockfordBase32[(b[11]&0xf8)>>3]
+	out[19] = crockfordBase32[((b[11]&0x07)<<2)|((b[12]&0xc0)>>6)]
+	out[20] = crockfordBase32[(b[12]&0x3e)>>1]
+	out[21] = crockfordBase32[((b[12]&0x01)<<4)|((b[13]&0xf0)>>4)]
+	out[22] = crockfordBase32[((b[13]&0x0f)<<1)|((b[14]&0x80)>>7)]
+	out[23] = crockfordBase32[(b[14]&0x7c)>>2]
+	out[24] = crockfordBase32[((b[14]&0x03)<<3)|((b[15]&0xe0)>>5)]
+	out[25] = crockfordBase32[b[15]&0x1f]
+	return string(out)
 }
 
 func (m *Manager) appendEvent(ctx context.Context, acct, botID, convID, runID string, ev gen.HugoEvent) error {
@@ -1626,19 +1914,53 @@ func (h *LocalHandler) Router() chi.Router {
 	return r
 }
 
-// RegisterRoutes mounts the four teach routes on r with Idempotency-Key middleware.
+// RegisterRoutes mounts the four teach routes on r, enforcing authentication
+// and Casbin authorization strictly BEFORE Idempotency-Key middleware so
+// unauthorized callers can never replay cached responses or poison keys.
 func (h *LocalHandler) RegisterRoutes(r chi.Router) {
 	idem := httpx.Idempotency(httpx.IdempotencyConfig{
 		Repo:  h.idemRepo,
 		Clock: h.clock,
 	})
 	r.Group(func(g chi.Router) {
+		g.Use(h.requireAuthz("teach", "write"))
 		g.Use(idem)
 		g.Post("/api/v1/bots/{botId}/teach/sessions", h.HandleStartTeachSession)
 		g.Post("/api/v1/teach/sessions/{sessionId}/stop", h.HandleStopTeachSession)
 		g.Post("/api/v1/teach/sessions/{sessionId}/save", h.HandleSaveTeachDraft)
 	})
-	r.Get("/api/v1/teach/sessions/{sessionId}/draft", h.HandleGetTeachDraft)
+	r.Group(func(g chi.Router) {
+		g.Use(h.requireAuthz("teach", "read"))
+		g.Get("/api/v1/teach/sessions/{sessionId}/draft", h.HandleGetTeachDraft)
+	})
+}
+
+type authzCheckedKey struct{}
+
+type authzChecked struct {
+	ident localapi.Identity
+	obj   string
+	act   string
+}
+
+func (h *LocalHandler) requireAuthz(obj, act string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ident, ok := h.authorize(w, r, obj, act)
+			if !ok {
+				return
+			}
+			ctx := context.WithValue(r.Context(), authzCheckedKey{}, authzChecked{
+				ident: ident,
+				obj:   obj,
+				act:   act,
+			})
+			if _, hasAcct := ports.AccountFromContext(ctx); !hasAcct && ident.AccountID != "" {
+				ctx = ports.WithAccount(ctx, ident.AccountID)
+			}
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
 }
 
 // HandleStartTeachSession implements POST /api/v1/bots/{botId}/teach/sessions.
@@ -1713,10 +2035,23 @@ func (h *LocalHandler) HandleStopTeachSession(w http.ResponseWriter, r *http.Req
 		h.writeError(w, r, err)
 		return
 	}
+	var events []recorder.Event
+	if rawEvents, exists := body["events"]; exists && rawEvents != nil {
+		rawBytes, mErr := json.Marshal(rawEvents)
+		if mErr != nil {
+			h.writeError(w, r, fmt.Errorf("%w: invalid events field", ports.ErrInvalidInput))
+			return
+		}
+		if uErr := json.Unmarshal(rawBytes, &events); uErr != nil {
+			h.writeError(w, r, fmt.Errorf("%w: field \"events\" must be an array of recorder events", ports.ErrInvalidInput))
+			return
+		}
+	}
 
 	res, err := h.manager.Stop(r.Context(), StopRequest{
 		SessionID:      sessionID,
 		Reason:         reason,
+		Events:         events,
 		StartURL:       startURL,
 		EventsRef:      eventsRef,
 		Actor:          ident.Actor,
@@ -1804,6 +2139,9 @@ func (h *LocalHandler) HandleSaveTeachDraft(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *LocalHandler) authorize(w http.ResponseWriter, r *http.Request, obj, act string) (localapi.Identity, bool) {
+	if checked, ok := r.Context().Value(authzCheckedKey{}).(authzChecked); ok && checked.obj == obj && checked.act == act {
+		return checked.ident, true
+	}
 	ident, ok := localapi.IdentityFromContext(r.Context())
 	if !ok {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="hugod"`)
@@ -1986,27 +2324,109 @@ func (h *LocalHandler) writeError(w http.ResponseWriter, r *http.Request, err er
 
 var wiredManagers sync.Map // map[*botapp.App]*Manager
 
-// WireHugod wires a teach session Manager and its four local HTTP handlers
-// onto hugod's App composition root (cmd/hugod/wire.go).
+// WireHugod wires a teach session Manager (backed by hugod's persistent SQLite
+// teach_recordings and skill stores, local draft compiler, and recorder
+// factory) and its four local HTTP handlers onto hugod's App composition root
+// (cmd/hugod/wire.go).
 func WireHugod(a *botapp.App) error {
 	if a == nil {
 		return nil
 	}
 
+	clk := a.Clock
+	if clk == nil {
+		clk = ports.RealClock{}
+	}
+	blobs := a.Blobs
+	if blobs == nil {
+		blobs = fakes.NewMemoryBlobs(clk)
+	}
+
+	var (
+		repo       ports.TeachRecordingRepo[mcpskills.TeachRecording]
+		tx         ports.Tx
+		skillStore *skillsstore.Store
+		mcpStore   *mcpskills.Store
+	)
+
+	if a.Store != nil && a.Store.DB() != nil {
+		ms, err := mcpskills.New(
+			mcpskills.DialectSQLite,
+			a.Store.DB(),
+			mcpskills.WithClock(clk),
+			mcpskills.WithLogger(a.Logger),
+		)
+		if err != nil {
+			return fmt.Errorf("teach session: init sqlite store: %w", err)
+		}
+		mcpStore = ms
+		repo = ms.TeachRecordings()
+		tx = ms
+
+		// Intentionally omit eventlog from skillsstore.Store when Tx is mcpStore
+		// over hugod's single-connection SQLite pool (SetMaxOpenConns(1), G-035)
+		// to prevent cross-tx deadlock inside skillsstore.Store.Create.
+		ss, err := skillsstore.New(skillsstore.Config{
+			Skills:    ms.Skills(),
+			Revisions: ms.SkillRevisions(),
+			Blobs:     blobs,
+			Tx:        ms,
+			Clock:     clk,
+			Telemetry: a.Telemetry,
+			Logger:    a.Logger,
+		})
+		if err != nil {
+			_ = ms.Close()
+			return fmt.Errorf("teach session: init skill store: %w", err)
+		}
+		skillStore = ss
+	} else {
+		tx = a.Tx
+		skillRepo := fakes.NewMemoryRepo[mcpskills.Skill](
+			func(s mcpskills.Skill) string { return s.ID },
+			fakes.WithVersionCheck(func(s mcpskills.Skill) int64 { return int64(s.Revision) }),
+		)
+		revRepo := fakes.NewMemoryRepo[mcpskills.SkillRevision](func(r mcpskills.SkillRevision) string {
+			return fmt.Sprintf("%s:%d", r.SkillID, r.Revision)
+		})
+		ss, err := skillsstore.New(skillsstore.Config{
+			Skills:    skillRepo,
+			Revisions: revRepo,
+			Blobs:     blobs,
+			Clock:     clk,
+			Telemetry: a.Telemetry,
+			Logger:    a.Logger,
+		})
+		if err != nil {
+			return fmt.Errorf("teach session: init memory skill store: %w", err)
+		}
+		skillStore = ss
+	}
+
 	mgr, err := NewManager(Config{
-		Tx:        a.Tx,
-		Events:    eventlog.FromApp(a),
-		Clock:     a.Clock,
-		Telemetry: a.Telemetry,
-		Logger:    a.Logger,
+		Repo:            repo,
+		Tx:              tx,
+		Events:          eventlog.FromApp(a),
+		RecorderFactory: newHugodRecorderFactory(a.Config.DataDir, clk),
+		Compiler:        newHugodDraftCompiler(a, blobs, clk),
+		Skills:          skillStore,
+		Clock:           clk,
+		Telemetry:       a.Telemetry,
+		Logger:          a.Logger,
 	})
 	if err != nil {
+		if mcpStore != nil {
+			_ = mcpStore.Close()
+		}
 		return err
 	}
 
 	wiredManagers.Store(a, mgr)
 	a.AddCloseHook(func(_ context.Context) error {
 		wiredManagers.Delete(a)
+		if mcpStore != nil {
+			return mcpStore.Close()
+		}
 		return nil
 	})
 
@@ -2024,7 +2444,7 @@ func WireHugod(a *botapp.App) error {
 	handler, err := NewLocalHandler(HandlerConfig{
 		Manager:      mgr,
 		MaxBodyBytes: a.Config.MaxBodyBytes,
-		Clock:        a.Clock,
+		Clock:        clk,
 		Logger:       a.Logger,
 	})
 	if err != nil {
@@ -2059,6 +2479,204 @@ func WireHugod(a *botapp.App) error {
 	})
 
 	return nil
+}
+
+// --- hugod default recorder factory and draft compiler ---
+
+type hugodRecorderFactory struct {
+	dataDir string
+	clock   ports.Clock
+}
+
+func newHugodRecorderFactory(dataDir string, clk ports.Clock) RecorderFactory {
+	return &hugodRecorderFactory{dataDir: strings.TrimSpace(dataDir), clock: clk}
+}
+
+func (f *hugodRecorderFactory) StartRecording(_ context.Context, req StartRecordingInput) (RecordingHandle, error) {
+	now := f.clock.Now().UTC()
+	var workDir string
+	if f.dataDir != "" {
+		workDir = filepath.Join(f.dataDir, "recordings", req.SessionID)
+		if err := os.MkdirAll(workDir, 0o700); err != nil {
+			return nil, fmt.Errorf("teach session: create recording dir: %w", err)
+		}
+	}
+	return &hugodRecordingHandle{
+		sessionID: req.SessionID,
+		accountID: req.AccountID,
+		botID:     req.BotID,
+		goal:      req.Goal,
+		workDir:   workDir,
+		startedAt: now,
+		clock:     f.clock,
+	}, nil
+}
+
+type hugodRecordingHandle struct {
+	sessionID string
+	accountID string
+	botID     string
+	goal      string
+	workDir   string
+	startedAt time.Time
+	clock     ports.Clock
+}
+
+func (h *hugodRecordingHandle) SessionID() string { return h.sessionID }
+
+func (h *hugodRecordingHandle) Stop(_ context.Context) (recorder.RecordingResult, error) {
+	stoppedAt := h.clock.Now().UTC()
+	var eventsPath string
+	if h.workDir != "" {
+		candidate := filepath.Join(h.workDir, "events.jsonl")
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			eventsPath = candidate
+		}
+	}
+	return recorder.RecordingResult{
+		SessionID:  h.sessionID,
+		AccountID:  h.accountID,
+		BotID:      h.botID,
+		Goal:       h.goal,
+		Status:     StatusCompiling,
+		StopReason: recorder.StopReasonManual,
+		StartedAt:  h.startedAt,
+		StoppedAt:  stoppedAt,
+		Duration:   stoppedAt.Sub(h.startedAt),
+		EventsPath: eventsPath,
+	}, nil
+}
+
+type hugodDraftCompiler struct {
+	app   *botapp.App
+	blobs ports.Blobs
+	clock ports.Clock
+}
+
+func newHugodDraftCompiler(a *botapp.App, blobs ports.Blobs, clk ports.Clock) DraftCompiler {
+	return &hugodDraftCompiler{app: a, blobs: blobs, clock: clk}
+}
+
+func (c *hugodDraftCompiler) Compile(ctx context.Context, req compile.CompileRequest) (*compile.CompileResult, error) {
+	// Prefer a live upkeep model driver from hugod's engine registry when ready.
+	if reg := xai.RegistryFromApp(c.app); reg != nil {
+		if catalogs, err := reg.ListCatalogs(ctx); err == nil {
+			for _, cat := range catalogs {
+				if cat.Status == registry.StatusAvailable && len(cat.Models) > 0 {
+					ref := registry.ModelRef{Engine: cat.EngineID, Model: cat.Models[0].ID}
+					roles := registry.ModelRoles{
+						Main:   ref,
+						Upkeep: &ref,
+					}
+					if drv, resolved, dErr := reg.DriverForRole(ctx, roles, registry.RoleUpkeep); dErr == nil && drv != nil {
+						comp, cErr := compile.NewCompiler(compile.CompilerConfig{
+							Driver:    drv,
+							Model:     resolved.Ref.Model,
+							Blobs:     c.blobs,
+							Clock:     c.clock,
+							Telemetry: c.app.Telemetry,
+							Logger:    c.app.Logger,
+						})
+						if cErr == nil {
+							return comp.Compile(ctx, req)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Deterministic local fallback using Pass-1 compile.Normalize when no live
+	// upkeep model key is configured on hugod.
+	var norm *compile.NormalizeResult
+	var normErr error
+	opts := compile.NormalizeOptions{StartURL: req.StartURL}
+	switch {
+	case len(req.Events) > 0:
+		norm, normErr = compile.Normalize(req.Events, opts)
+	case strings.TrimSpace(req.EventsPath) != "":
+		norm, normErr = compile.NormalizeFile(req.EventsPath, opts)
+	case strings.TrimSpace(req.EventsRef) != "" && c.blobs != nil:
+		sha := strings.TrimPrefix(strings.TrimSpace(req.EventsRef), "blob:")
+		if rc, _, bErr := c.blobs.Get(ctx, sha); bErr == nil {
+			norm, normErr = compile.NormalizeJSONL(rc, opts)
+			_ = rc.Close()
+		}
+	}
+	if normErr != nil {
+		return nil, normErr
+	}
+
+	goal := strings.TrimSpace(req.Goal)
+	if norm == nil && goal == "" {
+		return nil, compile.ErrEmptyRecording
+	}
+
+	title := goal
+	if title == "" {
+		title = "Taught Skill"
+	}
+	slug := normalizeSkillSlug(title)
+	if slug == "" {
+		slug = "taught-skill"
+	}
+
+	steps := []string{"Follow the demonstrated workflow."}
+	var replayYAML string
+	var replayObj *loader.Replay
+	if norm != nil && norm.Replay != nil && len(norm.Replay.Steps) > 0 {
+		replayYAML = norm.ReplayYAML
+		replayObj = norm.Replay
+		steps = make([]string, 0, len(norm.Replay.Steps))
+		for _, s := range norm.Replay.Steps {
+			steps = append(steps, fmt.Sprintf("Perform %s step %s.", s.Do, s.ID))
+		}
+	}
+
+	pb := &compile.Playbook{
+		Name:               slug,
+		Title:              title,
+		Description:        fmt.Sprintf("Taught skill for: %s.", title),
+		WhenToUse:          fmt.Sprintf("Use when the user asks to %s.", strings.ToLower(title)),
+		Steps:              steps,
+		HowToCheck:         "Verify the final page state reflects the completed task.",
+		WhatToReturn:       "Return a concise summary of what was performed.",
+		ApprovalBoundaries: compile.DefaultApprovalBoundaries,
+		FailureHandling:    compile.DefaultFailureHandling,
+	}
+
+	skillMD, err := renderSkillMDFromFields(EditableFields{
+		Name:               pb.Name,
+		Title:              pb.Title,
+		Description:        pb.Description,
+		WhenToUse:          pb.WhenToUse,
+		Steps:              pb.Steps,
+		HowToCheck:         pb.HowToCheck,
+		WhatToReturn:       pb.WhatToReturn,
+		ApprovalBoundaries: pb.ApprovalBoundaries,
+		FailureHandling:    pb.FailureHandling,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	loaded, err := validateSkillBundle(skillMD, replayYAML)
+	if err != nil {
+		return nil, err
+	}
+
+	return &compile.CompileResult{
+		SessionID:   req.SessionID,
+		Outcome:     "ok",
+		SkillMD:     skillMD,
+		ReplayYAML:  replayYAML,
+		Replay:      replayObj,
+		Playbook:    pb,
+		Skill:       loaded,
+		Digest:      loaded.Digest,
+		Normalized:  norm,
+		GeneratedAt: c.clock.Now().UTC(),
+	}, nil
 }
 
 // FromApp returns the teach session Manager wired onto a by WireHugod, or nil.

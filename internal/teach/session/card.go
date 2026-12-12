@@ -49,6 +49,13 @@ var (
 
 	reNonSlug   = regexp.MustCompile(`[^a-z0-9-]+`)
 	reMultiDash = regexp.MustCompile(`-{2,}`)
+	// Matches rendered `## Inputs` bullets such as:
+	//   - `filter` (optional): Search query (example: `qualified`)
+	//   - query (required): Search query
+	//   - `query`: Search query
+	//   - `flag` (optional)
+	reInputBullet  = regexp.MustCompile("(?i)^`?([A-Za-z0-9_.-]+)`?(?:\\s*\\((required|optional)\\))?(?:\\s*:\\s*(.*))?$")
+	reInputExample = regexp.MustCompile(`(?i)\s*\(\s*example\s*:\s*` + "`?" + `([^` + "`" + `)]+)` + "`?" + `\s*\)\s*$`)
 )
 
 // CardAction describes one interactive button on a draft-skill card.
@@ -574,17 +581,34 @@ func extractEditableFields(pb *compile.Playbook, loaded *loader.Skill, skillMD s
 		}
 	}
 
+	fm := parseSkillFrontMatter(skillMD)
 	sections := parseMarkdownSections(skillMD)
-	var sites, actionKinds []string
+
+	sites := cleanStringSlice(fm.Sites)
+	actionKinds := cleanStringSlice(fm.ActionKinds)
 	if loaded.Manifest != nil {
-		sites = slices.Clone(loaded.Manifest.Sites)
-		actionKinds = slices.Clone(loaded.Manifest.ActionKinds)
+		if len(sites) == 0 {
+			sites = cleanStringSlice(loaded.Manifest.Sites)
+		}
+		if len(actionKinds) == 0 {
+			actionKinds = cleanStringSlice(loaded.Manifest.ActionKinds)
+		}
 	}
+
+	title := parseMarkdownTitle(skillMD)
+	if title == "" {
+		title = strings.TrimSpace(fm.Title)
+	}
+	if title == "" {
+		title = loaded.Name
+	}
+
 	fields := EditableFields{
 		Name:               loaded.Name,
-		Title:              loaded.Name,
+		Title:              title,
 		Description:        loaded.Description,
 		WhenToUse:          sections["when to use"],
+		Inputs:             parseMarkdownInputs(sections["inputs"]),
 		Steps:              parseMarkdownList(sections["steps"]),
 		HowToCheck:         sections["how to check"],
 		WhatToReturn:       sections["what to return"],
@@ -600,6 +624,91 @@ func extractEditableFields(pb *compile.Playbook, loaded *loader.Skill, skillMD s
 		fields.FailureHandling = compile.DefaultFailureHandling
 	}
 	return fields
+}
+
+type parsedFrontMatter struct {
+	Name        string   `yaml:"name"`
+	Title       string   `yaml:"title,omitempty"`
+	Description string   `yaml:"description"`
+	Sites       []string `yaml:"sites,omitempty"`
+	ActionKinds []string `yaml:"action_kinds,omitempty"`
+}
+
+func parseSkillFrontMatter(md string) parsedFrontMatter {
+	normalized := strings.ReplaceAll(md, "\r\n", "\n")
+	if !strings.HasPrefix(normalized, "---\n") {
+		return parsedFrontMatter{}
+	}
+	rest := normalized[len("---\n"):]
+	end := strings.Index(rest, "\n---\n")
+	if end < 0 {
+		if strings.HasSuffix(rest, "\n---") {
+			end = len(rest) - len("\n---")
+		} else {
+			return parsedFrontMatter{}
+		}
+	}
+	var fm parsedFrontMatter
+	_ = yaml.Unmarshal([]byte(rest[:end]), &fm)
+	return fm
+}
+
+func parseMarkdownTitle(md string) string {
+	normalized := strings.ReplaceAll(md, "\r\n", "\n")
+	body := normalized
+	if strings.HasPrefix(body, "---\n") {
+		if idx := strings.Index(body[len("---\n"):], "\n---\n"); idx >= 0 {
+			body = body[len("---\n")+idx+len("\n---\n"):]
+		}
+	}
+	for _, line := range strings.Split(body, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "# ") && !strings.HasPrefix(trimmed, "## ") {
+			return strings.TrimSpace(strings.TrimPrefix(trimmed, "# "))
+		}
+	}
+	return ""
+}
+
+func parseMarkdownInputs(section string) []compile.DraftInput {
+	items := parseMarkdownList(section)
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]compile.DraftInput, 0, len(items))
+	for _, item := range items {
+		t := strings.TrimSpace(item)
+		lower := strings.ToLower(strings.TrimRight(t, "."))
+		if t == "" || lower == "none" || lower == "n/a" {
+			continue
+		}
+		m := reInputBullet.FindStringSubmatch(t)
+		if len(m) != 4 {
+			continue
+		}
+		name := strings.TrimSpace(m[1])
+		required := strings.EqualFold(strings.TrimSpace(m[2]), "required")
+		desc := strings.TrimSpace(m[3])
+		if desc == "" && m[2] == "" && !strings.Contains(t, ":") {
+			// Skip freeform prose sentences that are not structured parameter bullets.
+			continue
+		}
+		var example string
+		if ex := reInputExample.FindStringSubmatch(desc); len(ex) == 2 {
+			example = strings.TrimSpace(ex[1])
+			desc = strings.TrimSpace(reInputExample.ReplaceAllString(desc, ""))
+		}
+		out = append(out, compile.DraftInput{
+			Name:        name,
+			Required:    required,
+			Description: desc,
+			Example:     example,
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func parseMarkdownSections(md string) map[string]string {
