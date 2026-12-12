@@ -447,22 +447,30 @@ func (t *Toolset) SkillUseHandler() loop.ToolHandler {
 
 		ctxAcct, _ := ports.AccountFromContext(ctx)
 		effectiveAcct := firstNonEmpty(tcAcct, ctxAcct)
-		effectiveMode := args.Mode
+		effectiveMode := Mode(strings.ToLower(strings.TrimSpace(string(args.Mode))))
+		if !effectiveMode.Valid() {
+			err := fmt.Errorf("%w: unsupported skill_use mode %q (valid: auto, fast, guided)", ports.ErrInvalidInput, args.Mode)
+			return loop.ToolResult{
+				Content: err.Error(),
+				IsError: true,
+				Summary: "skill_use invalid mode",
+			}, err
+		}
 
 		var targetPtr *actions.Target
-		if t.resolveTarget != nil {
+		if t.resolveTarget != nil && effectiveMode != ModeGuided {
 			tgt, err := t.resolveTarget(ctx, tc)
 			if err != nil {
-				if args.Mode == ModeFast {
+				switch effectiveMode {
+				case "", ModeAuto:
+					effectiveMode = ModeGuided
+				default:
 					scrubbedErr := scrub(err.Error())
 					return loop.ToolResult{
 						Content: scrubbedErr,
 						IsError: true,
 						Summary: "skill_use failed to resolve browser target",
 					}, wrapScrubbedError(err, scrubbedErr)
-				}
-				if effectiveMode == "" || effectiveMode == ModeAuto {
-					effectiveMode = ModeGuided
 				}
 			} else {
 				resolved := backfillTargetIdentity(tgt, effectiveAcct, tc.BotID, tc.ConversationID, tc.RunID, tc.Origin)

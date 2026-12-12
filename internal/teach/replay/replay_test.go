@@ -4299,3 +4299,107 @@ func TestToolRound3_RouterTargetBackfillPreservesModeAndTainted(t *testing.T) {
 		t.Fatalf("expected ModeAuto with ResolveTarget error to degrade to ModeGuided; got out=%+v err=%v", outDegraded, err)
 	}
 }
+
+func TestToolRound4_CanonicalModeEnforcesResolveTargetErrors(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), testAcctAcme)
+	crmSkill := loadCompiledCRMFixtureSkill(t)
+	idx := loader.NewIndex()
+	if err := idx.Add(crmSkill); err != nil {
+		t.Fatalf("idx.Add: %v", err)
+	}
+
+	sess := newFakeCRMSession("Export")
+	router := &stubReplayRouter{
+		decision: ports.RouteDecision{
+			BackendKind: ports.BrowserBackendPlaywrightMCP,
+			Tier:        ports.BrowserTierStateless,
+			Mode:        ports.BrowserRoutingModeAuto,
+		},
+	}
+	backend := &stubReplayBackend{kind: ports.BrowserBackendPlaywrightMCP, sess: sess}
+	memAudit := actions.NewMemoryAuditRecorder()
+	pol := replay.NewForceAskPolicy(polengine.New())
+	appr := &recordingApprovals{answer: ports.ApprovalAnswer{Kind: ports.ApprovalAllowOnce, Allowed: true}}
+	actSvc := actions.NewService(actions.Config{
+		Router:       router,
+		Backends:     map[ports.BrowserBackendKind]ports.BrowserBackend{ports.BrowserBackendPlaywrightMCP: backend},
+		Policy:       pol,
+		Approvals:    appr,
+		Audit:        memAudit,
+		TaintTracker: taint.New(),
+	})
+	runner, err := replay.NewRunner(replay.RunnerConfig{
+		Actions:             actSvc,
+		Policy:              pol,
+		Approvals:           appr,
+		Audit:               memAudit,
+		ActionsUsesForceAsk: true,
+		HasBrowserRouter:    true,
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	targetErr := errors.New("paired computer offline")
+	ts, err := replay.NewToolset(replay.ToolConfig{
+		Index:  idx,
+		Runner: runner,
+		ResolveTarget: func(_ context.Context, _ loop.ToolContext) (actions.Target, error) {
+			return actions.Target{}, targetErr
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewToolset: %v", err)
+	}
+	handler := ts.SkillUseHandler()
+
+	// 1. Non-canonical " FAST " must fail closed with targetErr (never synthesize a router target).
+	outFast, errFast := handler(ctx, loop.ToolContext{
+		AccountID: testAcctAcme,
+		BotID:     testBotAtlas,
+		RunID:     testRunID,
+		Call:      ports.ToolCall{ID: "tc_r4_fast", Name: replay.SkillUseToolName, Arguments: json.RawMessage(`{"name":"crm-leads-export","mode":" FAST "}`)},
+	})
+	if !errors.Is(errFast, targetErr) || !outFast.IsError {
+		t.Fatalf("expected non-canonical ' FAST ' to fail closed with targetErr, got out=%+v err=%v", outFast, errFast)
+	}
+
+	// 2. Non-canonical " AUTO " and whitespace-only "   " must degrade cleanly to ModeGuided.
+	for _, rawMode := range []string{" AUTO ", "   "} {
+		outAuto, errAuto := handler(ctx, loop.ToolContext{
+			AccountID: testAcctAcme,
+			BotID:     testBotAtlas,
+			RunID:     testRunID,
+			Call:      ports.ToolCall{ID: "tc_r4_auto", Name: replay.SkillUseToolName, Arguments: json.RawMessage(fmt.Sprintf(`{"name":"crm-leads-export","mode":%q}`, rawMode))},
+		})
+		if errAuto != nil || outAuto.Metadata["mode"] != string(replay.ModeGuided) {
+			t.Fatalf("mode=%q: expected degrade to ModeGuided, got out=%+v err=%v", rawMode, outAuto, errAuto)
+		}
+	}
+
+	// 3. Non-canonical " GUIDED " must succeed in ModeGuided without invoking router.
+	outGuided, errGuided := handler(ctx, loop.ToolContext{
+		AccountID: testAcctAcme,
+		BotID:     testBotAtlas,
+		RunID:     testRunID,
+		Call:      ports.ToolCall{ID: "tc_r4_guided", Name: replay.SkillUseToolName, Arguments: json.RawMessage(`{"name":"crm-leads-export","mode":" GUIDED "}`)},
+	})
+	if errGuided != nil || outGuided.Metadata["mode"] != string(replay.ModeGuided) {
+		t.Fatalf("expected ' GUIDED ' to succeed in ModeGuided, got out=%+v err=%v", outGuided, errGuided)
+	}
+
+	// 4. Unknown mode string must fail closed with ErrInvalidInput.
+	outInvalid, errInvalid := handler(ctx, loop.ToolContext{
+		AccountID: testAcctAcme,
+		BotID:     testBotAtlas,
+		RunID:     testRunID,
+		Call:      ports.ToolCall{ID: "tc_r4_invalid", Name: replay.SkillUseToolName, Arguments: json.RawMessage(`{"name":"crm-leads-export","mode":"turbo"}`)},
+	})
+	if !errors.Is(errInvalid, ports.ErrInvalidInput) || !outInvalid.IsError {
+		t.Fatalf("expected unknown mode to fail with ErrInvalidInput, got out=%+v err=%v", outInvalid, errInvalid)
+	}
+
+	if router.Calls() != 0 || sess.ClickCount("nat_leads") != 0 {
+		t.Fatalf("expected 0 router calls and 0 browser clicks when ResolveTarget fails, got router=%d clicks=%d", router.Calls(), sess.ClickCount("nat_leads"))
+	}
+}
