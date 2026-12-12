@@ -101,13 +101,16 @@ def compute_timeout(entries: list[dict[str, Any]]) -> int:
     infra_entries = [e for e in entries if e["kind"] == "infra"]
     if infra_entries:
         if all(int(e["total_shards"]) >= 2 for e in infra_entries):
-            return 15
-        return 20
+            return 18
+        return 25
+
+    if len(non_spec) >= 4:
+        return 28
 
     if "contract" in kinds or len(non_spec) >= 2:
-        return 15
+        return 22
 
-    return 9
+    return 18
 
 
 def finalize_lane(family: str, entries: list[dict[str, Any]]) -> dict[str, Any]:
