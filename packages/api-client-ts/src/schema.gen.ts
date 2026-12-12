@@ -1450,10 +1450,43 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List computers */
+        /**
+         * List computers
+         * @description Returns cursor-paginated computers scoped to the authenticated caller's
+         *     active tenant account from the cloud database copy (works offline while
+         *     paired bot devices are disconnected).
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: computer, act: read}`).
+         *     - Supports opaque cursor pagination with RFC 8288 `Link` headers and
+         *       optional filtering by `name`, `provider`, `state`, `role`, `region`,
+         *       `device_id`, and `always_on`.
+         */
         get: operations["listComputers"];
         put?: never;
-        /** Create computer */
+        /**
+         * Create computer
+         * @description Provisions or registers a named companion computer in the authenticated
+         *     caller's account after enforcing Casbin (`computer:write`) and account
+         *     entitlement limits (`allowed_providers`, `allowed_sizes`, `max_companions`,
+         *     `max_always_on`, and per-member sub-allocations).
+         *
+         *     Request body fields:
+         *     - `name` (string, required, 1..128 chars, unique within account)
+         *     - `provider` (string, required: `docker`, `e2b`, `fly`, or `host`)
+         *     - `size` (string, optional, default `standard`: `small`, `standard`, `large`)
+         *     - `region` (string, optional)
+         *     - `role` (string, optional, default `primary`: `primary`, `additional`, `host`, `own_provider`, `byok_companion`)
+         *     - `always_on` (boolean, optional, default `false`)
+         *     - `device_id` (string, optional ULID of paired device)
+         *     - `provider_ref` (string, optional external provider reference)
+         *     - `own_provider` (boolean, optional, marks BYOK/own-provider companion)
+         *     - `image` (string, optional container/VM image override)
+         *
+         *     Supports `Idempotency-Key` for safe retries. Persists the computer row in
+         *     the cloud store, provisions via the configured provider when available,
+         *     writes a hash-chained audit entry, emits `computer.state`, and enqueues a
+         *     `computer.create` command to paired bot devices.
+         */
         post: operations["createComputer"];
         delete?: never;
         options?: never;
@@ -1468,15 +1501,46 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get computer */
+        /**
+         * Get computer
+         * @description Returns a single computer scoped to the authenticated caller's account
+         *     from the cloud database copy (works offline while paired bot devices are
+         *     disconnected).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: computer, act: read}`).
+         *     - Unknown or cross-tenant `computerId` values return `404 not_found`
+         *       without leaking whether the ID exists in another tenant.
+         */
         get: operations["getComputer"];
         put?: never;
         post?: never;
-        /** Delete computer */
+        /**
+         * Delete computer
+         * @description Destroys a companion computer via its configured provider (when present),
+         *     deletes its row from the cloud store, writes a hash-chained audit entry,
+         *     emits `computer.state` (`gone`), and enqueues an ordered `computer.delete`
+         *     command for paired bot devices.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: computer, act: admin}`).
+         *     - Cross-tenant or unknown `computerId` values return `404 not_found`
+         *       before permission refusal (`403`) to prevent cross-tenant existence leaks.
+         *     - Supports `Idempotency-Key`.
+         */
         delete: operations["deleteComputer"];
         options?: never;
         head?: never;
-        /** Update computer */
+        /**
+         * Update computer
+         * @description Updates mutable attributes of an existing computer (`name`, `size`,
+         *     `region`, `role`, `always_on`, `device_id`) after verifying tenant
+         *     ownership (`404 not_found` for cross-tenant or unknown IDs before `403`
+         *     or `422`), Casbin (`computer:write`), and entitlement rules (`allowed_sizes`
+         *     when changing size, `max_always_on` when enabling `always_on`).
+         *
+         *     Supports `Idempotency-Key`, writes a hash-chained audit entry, notifies
+         *     the lifecycle manager when `always_on` changes, and enqueues an ordered
+         *     `computer.update` command for paired bot devices.
+         */
         patch: operations["updateComputer"];
         trace?: never;
     };
@@ -1489,7 +1553,18 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Wake computer */
+        /**
+         * Wake computer
+         * @description Starts or resumes a stopped/paused computer (idempotent if already
+         *     `running`). Checks monthly included computer hours when applicable,
+         *     invokes the configured lifecycle manager / provider or forwards live over
+         *     the device tunnel, persists `state = running` and `last_active_at`, emits
+         *     `computer.state`, and writes a hash-chained audit entry.
+         *
+         *     When the computer is managed by a disconnected paired bot device, enqueues
+         *     an ordered `computer.wake` command (`202 Accepted`) unless `forward: true`
+         *     was explicitly requested (which returns `503 bot_offline`).
+         */
         post: operations["wakeComputer"];
         delete?: never;
         options?: never;
@@ -1506,7 +1581,17 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Sleep computer */
+        /**
+         * Sleep computer
+         * @description Stops or pauses a running computer (idempotent if already `stopped` or
+         *     `paused`). Invokes the configured lifecycle manager / provider or forwards
+         *     live over the device tunnel, persists `state = stopped`, emits
+         *     `computer.state`, and writes a hash-chained audit entry.
+         *
+         *     When the computer is managed by a disconnected paired bot device, enqueues
+         *     an ordered `computer.sleep` command (`202 Accepted`) unless `forward: true`
+         *     was explicitly requested (which returns `503 bot_offline`).
+         */
         post: operations["sleepComputer"];
         delete?: never;
         options?: never;
@@ -8878,6 +8963,20 @@ export interface operations {
             query?: {
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
+                /** @description Filter computers by exact display name. */
+                name?: string;
+                /** @description Filter computers by provider (`docker`, `e2b`, `fly`, or `host`). */
+                provider?: string;
+                /** @description Filter computers by lifecycle state (`creating`, `running`, `stopped`, `paused`, `gone`, `error`). */
+                state?: string;
+                /** @description Filter computers by computer role (`primary`, `additional`, `host`, `own_provider`, `byok_companion`). */
+                role?: string;
+                /** @description Filter computers by deployment region. */
+                region?: string;
+                /** @description Filter computers bound to a specific paired device ULID. */
+                device_id?: string;
+                /** @description Filter computers by always-on flag (`true` or `false`). */
+                always_on?: boolean;
             };
             header?: never;
             path?: never;
@@ -8889,15 +8988,12 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "items": []
-                     *     }
-                     */
                     "application/json": {
                         items: components["schemas"]["Computer"][];
                         next_cursor?: string;
@@ -8926,7 +9022,16 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "name": "atlas-box",
+                 *       "provider": "e2b",
+                 *       "size": "standard",
+                 *       "region": "us-east-1",
+                 *       "role": "primary",
+                 *       "always_on": false
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -8937,11 +9042,26 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000003001",
+                     *       "name": "atlas-box",
+                     *       "provider": "e2b",
+                     *       "provider_ref": "e2b://sbx_01",
+                     *       "size": "standard",
+                     *       "region": "us-east-1",
+                     *       "state": "running",
+                     *       "role": "primary",
+                     *       "always_on": false,
+                     *       "created_at": "2026-04-01T10:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Computer"];
                 };
             };
@@ -8961,6 +9081,10 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /**
+                 * @description Computer ULID.
+                 * @example 01J00000000000000000003001
+                 */
                 computerId: string;
             };
             cookie?: never;
@@ -8971,11 +9095,28 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000003001",
+                     *       "name": "atlas-box",
+                     *       "provider": "docker",
+                     *       "provider_ref": "docker://atlas-box-01",
+                     *       "size": "standard",
+                     *       "region": "us-east-1",
+                     *       "state": "running",
+                     *       "role": "primary",
+                     *       "always_on": false,
+                     *       "device_id": "01J00000000000000000000201",
+                     *       "last_active_at": "2026-04-01T12:00:00Z",
+                     *       "created_at": "2026-04-01T10:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Computer"];
                 };
             };
@@ -8997,6 +9138,10 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /**
+                 * @description Computer ULID.
+                 * @example 01J00000000000000000003001
+                 */
                 computerId: string;
             };
             cookie?: never;
@@ -9006,6 +9151,10 @@ export interface operations {
             /** @description Deleted */
             204: {
                 headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -9028,13 +9177,22 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /**
+                 * @description Computer ULID.
+                 * @example 01J00000000000000000003001
+                 */
                 computerId: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "name": "atlas-box-renamed",
+                 *       "always_on": true
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -9045,11 +9203,26 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000003001",
+                     *       "name": "atlas-box-renamed",
+                     *       "provider": "docker",
+                     *       "provider_ref": "docker://atlas-box-01",
+                     *       "size": "standard",
+                     *       "region": "us-east-1",
+                     *       "state": "running",
+                     *       "role": "primary",
+                     *       "always_on": true,
+                     *       "created_at": "2026-04-01T10:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Computer"];
                 };
             };
@@ -9071,13 +9244,21 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /**
+                 * @description Computer ULID.
+                 * @example 01J00000000000000000003001
+                 */
                 computerId: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "reason": "user_open_screen"
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -9088,11 +9269,57 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000003001",
+                     *       "name": "atlas-box",
+                     *       "provider": "e2b",
+                     *       "provider_ref": "e2b://sbx_01",
+                     *       "size": "standard",
+                     *       "region": "us-east-1",
+                     *       "state": "running",
+                     *       "role": "primary",
+                     *       "always_on": false,
+                     *       "last_active_at": "2026-04-01T12:05:00Z",
+                     *       "created_at": "2026-04-01T10:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Computer"];
+                };
+            };
+            /** @description Accepted — wake command queued for offline paired bot device. */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Command durably queued while the paired device is offline. */
+                    "X-Hugo-Queued"?: string;
+                    /** @description Composite command identifier (`<device_id>:<cseq>`) of the enqueued computer.wake command. */
+                    "X-Hugo-Command-Id"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000003001",
+                     *       "name": "atlas-box",
+                     *       "provider": "docker",
+                     *       "size": "standard",
+                     *       "state": "stopped",
+                     *       "role": "primary",
+                     *       "always_on": false,
+                     *       "device_id": "01J00000000000000000000201",
+                     *       "created_at": "2026-04-01T10:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Computer"];
                 };
             };
@@ -9114,13 +9341,21 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /**
+                 * @description Computer ULID.
+                 * @example 01J00000000000000000003001
+                 */
                 computerId: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "reason": "user_requested"
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -9131,11 +9366,57 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000003001",
+                     *       "name": "atlas-box",
+                     *       "provider": "e2b",
+                     *       "provider_ref": "e2b://sbx_01",
+                     *       "size": "standard",
+                     *       "region": "us-east-1",
+                     *       "state": "stopped",
+                     *       "role": "primary",
+                     *       "always_on": false,
+                     *       "last_active_at": "2026-04-01T12:05:00Z",
+                     *       "created_at": "2026-04-01T10:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Computer"];
+                };
+            };
+            /** @description Accepted — sleep command queued for offline paired bot device. */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Command durably queued while the paired device is offline. */
+                    "X-Hugo-Queued"?: string;
+                    /** @description Composite command identifier (`<device_id>:<cseq>`) of the enqueued computer.sleep command. */
+                    "X-Hugo-Command-Id"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000003001",
+                     *       "name": "atlas-box",
+                     *       "provider": "docker",
+                     *       "size": "standard",
+                     *       "state": "running",
+                     *       "role": "primary",
+                     *       "always_on": false,
+                     *       "device_id": "01J00000000000000000000201",
+                     *       "created_at": "2026-04-01T10:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Computer"];
                 };
             };

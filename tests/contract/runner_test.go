@@ -328,9 +328,9 @@ func TestAC1_OpenAPISyncSeededDocAndPlannedRouter(t *testing.T) {
 		method string
 		target string
 	}{
-		{http.MethodGet, "/api/v1/computers"},
-		{http.MethodPost, "/api/v1/computers"},
-		{http.MethodGet, "/api/v1/computers/01J00000000000000000000000"},
+		{http.MethodGet, "/api/v1/channels"},
+		{http.MethodPost, "/api/v1/channels"},
+		{http.MethodGet, "/api/v1/channels/01J00000000000000000000000"},
 		{http.MethodPost, "/api/v1/oidc-providers/01J00000000000000000000000:test"},
 		{http.MethodPost, "/api/v1/routines/01J00000000000000000000000/webhook:rotate"},
 		{http.MethodGet, "/scim/v2/Users"},
@@ -421,17 +421,17 @@ func TestAC2_UndocumentedRouteFailsNamingMethodAndPath(t *testing.T) {
 		tmpDir := t.TempDir()
 		copyDir(t, filepath.Join(root, "api", "openapi"), filepath.Join(tmpDir, "openapi"))
 
-		computersPath := filepath.Join(tmpDir, "openapi", "paths", "computers.yaml")
-		raw, err := os.ReadFile(computersPath)
+		channelsPath := filepath.Join(tmpDir, "openapi", "paths", "channels.yaml")
+		raw, err := os.ReadFile(channelsPath)
 		if err != nil {
-			t.Fatalf("read copied computers.yaml: %v", err)
+			t.Fatalf("read copied channels.yaml: %v", err)
 		}
-		mutated := strings.Replace(string(raw), "    x-ticket: API-COMPUTERS\n", "", 1)
+		mutated := strings.Replace(string(raw), "    x-ticket: API-CHANNELS\n", "", 1)
 		if mutated == string(raw) {
-			t.Fatalf("expected to remove one x-ticket line from computers.yaml")
+			t.Fatalf("expected to remove one x-ticket line from channels.yaml")
 		}
-		if err := os.WriteFile(computersPath, []byte(mutated), 0o644); err != nil {
-			t.Fatalf("write mutated computers.yaml: %v", err)
+		if err := os.WriteFile(channelsPath, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("write mutated channels.yaml: %v", err)
 		}
 
 		cmd := exec.Command(
@@ -446,8 +446,8 @@ func TestAC2_UndocumentedRouteFailsNamingMethodAndPath(t *testing.T) {
 			t.Fatalf("expected routes_diff.go to fail when x-ticket is missing, got exit 0:\n%s", out)
 		}
 		outStr := string(out)
-		if !strings.Contains(outStr, "x-ticket") || !strings.Contains(outStr, "listComputers") {
-			t.Errorf("expected failure naming listComputers and x-ticket, got:\n%s", outStr)
+		if !strings.Contains(outStr, "x-ticket") || !strings.Contains(outStr, "listChannels") {
+			t.Errorf("expected failure naming listChannels and x-ticket, got:\n%s", outStr)
 		}
 	})
 }
