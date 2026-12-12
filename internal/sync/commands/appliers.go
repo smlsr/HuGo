@@ -35,6 +35,7 @@ const (
 
 	// Wire protocol frame types exchanged over the bot-initiated sync stream.
 	FrameTypeHello   = "commands.hello"
+	FrameTypeWelcome = "commands.welcome"
 	FrameTypeCommand = "command"
 	FrameTypeAck     = "command.ack"
 
@@ -46,8 +47,22 @@ const (
 	// per store query while draining to a connected device.
 	DefaultDrainBatchSize = ports.MaxPageLimit
 
+	// DefaultHelloTimeout bounds how long ServeStream waits for the initial
+	// FrameTypeHello before rejecting the stream without disrupting any active
+	// command stream for the device.
+	DefaultHelloTimeout = 10 * time.Second
+
+	// DefaultDrainPollInterval is the fallback poll cadence while a device
+	// stream is connected so commands committed after an in-transaction Enqueue
+	// wakeup or dropped bus hint are still drained promptly.
+	DefaultDrainPollInterval = 500 * time.Millisecond
+
+	// DefaultBusReconnectBackoff is the initial backoff used by Queue.Run when
+	// resubscribing after a transient ports.Bus disconnect or nil bus.
+	DefaultBusReconnectBackoff = 250 * time.Millisecond
+
 	// DefaultRetryBackoffMin and DefaultRetryBackoffMax bound retry backoff on
-	// transient bot applier errors.
+	// transient bot applier errors and stream reopen attempts.
 	DefaultRetryBackoffMin = 50 * time.Millisecond
 	DefaultRetryBackoffMax = 5 * time.Second
 )
@@ -79,13 +94,17 @@ type StreamFrame struct {
 }
 
 // CommandWire carries a single command from cloud queue to bot inbox.
+// BaselineCSeq, when > 0, is the cloud's authoritative proof that every command
+// with cseq <= BaselineCSeq is already terminal on the cloud so a fresh or
+// recreated local inbox can fast-forward cleanly without skipping unacked work.
 type CommandWire struct {
-	DeviceID  string          `json:"device_id"`
-	CSeq      int64           `json:"cseq"`
-	AccountID string          `json:"account_id"`
-	Type      string          `json:"type"`
-	Payload   json.RawMessage `json:"payload"`
-	CreatedAt time.Time       `json:"created_at"`
+	DeviceID     string          `json:"device_id"`
+	CSeq         int64           `json:"cseq"`
+	AccountID    string          `json:"account_id"`
+	Type         string          `json:"type"`
+	Payload      json.RawMessage `json:"payload"`
+	CreatedAt    time.Time       `json:"created_at"`
+	BaselineCSeq int64           `json:"baseline_cseq,omitempty"`
 }
 
 // CommandAck carries a bot's terminal acknowledgment back to the cloud queue.
@@ -261,14 +280,15 @@ func cloneRawMessage(in json.RawMessage) json.RawMessage {
 	return out
 }
 
-func commandToWire(cmd ports.Command) *CommandWire {
+func commandToWire(cmd ports.Command, baselineCSeq int64) *CommandWire {
 	return &CommandWire{
-		DeviceID:  cmd.DeviceID,
-		CSeq:      cmd.CSeq,
-		AccountID: cmd.AccountID,
-		Type:      cmd.Type,
-		Payload:   cloneRawMessage(cmd.Payload),
-		CreatedAt: cmd.CreatedAt.UTC(),
+		DeviceID:     cmd.DeviceID,
+		CSeq:         cmd.CSeq,
+		AccountID:    cmd.AccountID,
+		Type:         cmd.Type,
+		Payload:      cloneRawMessage(cmd.Payload),
+		CreatedAt:    cmd.CreatedAt.UTC(),
+		BaselineCSeq: baselineCSeq,
 	}
 }
 
@@ -287,16 +307,24 @@ func wireToCommand(w *CommandWire) ports.Command {
 	}
 }
 
-func encodeFrame(w io.Writer, frame StreamFrame, maxBytes int64) error {
+func marshalFrameBytes(frame StreamFrame, maxBytes int64) ([]byte, error) {
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxFrameBytes
 	}
 	raw, err := json.Marshal(frame)
 	if err != nil {
-		return fmt.Errorf("sync/commands: marshal frame: %w", err)
+		return nil, fmt.Errorf("sync/commands: marshal frame: %w", err)
 	}
 	if int64(len(raw)+1) > maxBytes {
-		return ErrFrameTooLarge
+		return nil, ErrFrameTooLarge
+	}
+	return raw, nil
+}
+
+func encodeFrame(w io.Writer, frame StreamFrame, maxBytes int64) error {
+	raw, err := marshalFrameBytes(frame, maxBytes)
+	if err != nil {
+		return err
 	}
 	raw = append(raw, '\n')
 	_, err = w.Write(raw)
@@ -325,7 +353,7 @@ func decodeFrame(r *bufio.Reader, maxBytes int64) (StreamFrame, error) {
 			continue
 		}
 		if errors.Is(err, io.EOF) {
-			if bytes.TrimSpace(buf.Bytes()) == nil || len(bytes.TrimSpace(buf.Bytes())) == 0 {
+			if len(bytes.TrimSpace(buf.Bytes())) == 0 {
 				return StreamFrame{}, io.EOF
 			}
 			break

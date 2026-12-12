@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -265,13 +267,23 @@ func clonePortCommand(c ports.Command) ports.Command {
 
 // QueueConfig configures a cloud-side command Queue.
 type QueueConfig struct {
-	Store          CommandStore
-	Bus            ports.Bus
-	Clock          ports.Clock
-	Logger         *slog.Logger
-	TracerProvider trace.TracerProvider
-	DrainBatchSize int
-	MaxFrameBytes  int64
+	Store CommandStore
+	// StoreLookup optionally resolves the active CommandStore dynamically at
+	// call time (used by WireCloud so late-registered lazy stores on RoleHub
+	// are picked up without eager DB I/O).
+	StoreLookup func() CommandStore
+	Bus         ports.Bus
+	// BusLookup optionally resolves the active ports.Bus dynamically at call
+	// time so wiring order never snapshots a nil a.Bus.
+	BusLookup           func() ports.Bus
+	Clock               ports.Clock
+	Logger              *slog.Logger
+	TracerProvider      trace.TracerProvider
+	DrainBatchSize      int
+	MaxFrameBytes       int64
+	HelloTimeout        time.Duration
+	DrainPollInterval   time.Duration
+	BusReconnectBackoff time.Duration
 	// OnAck is an optional callback invoked after a command transitions to
 	// applied or rejected. It is not called for idempotent duplicate acks.
 	OnAck func(ctx context.Context, cmd ports.Command, ack CommandAck)
@@ -287,14 +299,19 @@ type activeDeviceStream struct {
 // streams in ascending cseq order, and enforces that applied and rejected
 // terminal states are final and never retried.
 type Queue struct {
-	store          CommandStore
-	bus            ports.Bus
-	clock          ports.Clock
-	logger         *slog.Logger
-	tracer         trace.Tracer
-	drainBatchSize int
-	maxFrameBytes  int64
-	onAck          func(ctx context.Context, cmd ports.Command, ack CommandAck)
+	store               CommandStore
+	storeLookup         func() CommandStore
+	bus                 ports.Bus
+	busLookup           func() ports.Bus
+	clock               ports.Clock
+	logger              *slog.Logger
+	tracer              trace.Tracer
+	drainBatchSize      int
+	maxFrameBytes       int64
+	helloTimeout        time.Duration
+	drainPollInterval   time.Duration
+	busReconnectBackoff time.Duration
+	onAck               func(ctx context.Context, cmd ports.Command, ack CommandAck)
 
 	mu      sync.Mutex
 	streams map[deviceKey]*activeDeviceStream
@@ -304,7 +321,7 @@ var _ ports.Commands = (*Queue)(nil)
 
 // NewQueue constructs a cloud-side command Queue.
 func NewQueue(cfg QueueConfig) (*Queue, error) {
-	if cfg.Store == nil {
+	if cfg.Store == nil && cfg.StoreLookup == nil {
 		return nil, fmt.Errorf("%w: queue store is required", ports.ErrInvalidInput)
 	}
 	clk := cfg.Clock
@@ -327,22 +344,59 @@ func NewQueue(cfg QueueConfig) (*Queue, error) {
 	if maxFrame <= 0 {
 		maxFrame = DefaultMaxFrameBytes
 	}
+	helloTimeout := cfg.HelloTimeout
+	if helloTimeout <= 0 {
+		helloTimeout = DefaultHelloTimeout
+	}
+	drainPoll := cfg.DrainPollInterval
+	if drainPoll <= 0 {
+		drainPoll = DefaultDrainPollInterval
+	}
+	busBackoff := cfg.BusReconnectBackoff
+	if busBackoff <= 0 {
+		busBackoff = DefaultBusReconnectBackoff
+	}
 
 	return &Queue{
-		store:          cfg.Store,
-		bus:            cfg.Bus,
-		clock:          clk,
-		logger:         logger,
-		tracer:         tp.Tracer("hugo/internal/sync/commands/queue"),
-		drainBatchSize: batchSize,
-		maxFrameBytes:  maxFrame,
-		onAck:          cfg.OnAck,
-		streams:        make(map[deviceKey]*activeDeviceStream),
+		store:               cfg.Store,
+		storeLookup:         cfg.StoreLookup,
+		bus:                 cfg.Bus,
+		busLookup:           cfg.BusLookup,
+		clock:               clk,
+		logger:              logger,
+		tracer:              tp.Tracer("hugo/internal/sync/commands/queue"),
+		drainBatchSize:      batchSize,
+		maxFrameBytes:       maxFrame,
+		helloTimeout:        helloTimeout,
+		drainPollInterval:   drainPoll,
+		busReconnectBackoff: busBackoff,
+		onAck:               cfg.OnAck,
+		streams:             make(map[deviceKey]*activeDeviceStream),
 	}, nil
 }
 
+func (q *Queue) activeStore() CommandStore {
+	if q.storeLookup != nil {
+		if st := q.storeLookup(); st != nil {
+			return st
+		}
+	}
+	return q.store
+}
+
+func (q *Queue) activeBus() ports.Bus {
+	if q.busLookup != nil {
+		if b := q.busLookup(); b != nil {
+			return b
+		}
+	}
+	return q.bus
+}
+
 // Enqueue persists a new pending command for deviceID with the next monotonic
-// per-device cseq and wakes any active sync stream for that device.
+// per-device cseq and wakes any active sync stream for that device. Commands
+// whose encoded wire frame would exceed MaxFrameBytes are rejected before
+// persistence so they can never head-of-line wedge a device stream.
 func (q *Queue) Enqueue(ctx context.Context, deviceID string, cmdType string, payload json.RawMessage) (ports.Command, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -361,11 +415,35 @@ func (q *Queue) Enqueue(ctx context.Context, deviceID string, cmdType string, pa
 		return ports.Command{}, err
 	}
 
+	// Validate worst-case encoded wire frame size BEFORE allocating a cseq or
+	// writing to durable storage so an oversized command can never wedge drain.
+	probeFrame := StreamFrame{
+		Type: FrameTypeCommand,
+		Command: &CommandWire{
+			DeviceID:     deviceID,
+			CSeq:         math.MaxInt64,
+			AccountID:    accountID,
+			Type:         cmdType,
+			Payload:      normPayload,
+			CreatedAt:    q.clock.Now().UTC(),
+			BaselineCSeq: math.MaxInt64,
+		},
+	}
+	if _, err := marshalFrameBytes(probeFrame, q.maxFrameBytes); err != nil {
+		logCommandEvent(ctx, q.logger, slog.LevelWarn, accountID, "", "", deviceID, 0, cmdType, "enqueue_frame_too_large")
+		return ports.Command{}, err
+	}
+
+	st := q.activeStore()
+	if st == nil {
+		return ports.Command{}, fmt.Errorf("%w: queue store is nil", ports.ErrInvalidInput)
+	}
+
 	ctx, span := q.tracer.Start(ctx, "sync.commands.enqueue",
 		trace.WithAttributes(attribute.String("command.type", cmdType)))
 	defer span.End()
 
-	cmd, err := q.store.Enqueue(ctx, deviceID, cmdType, normPayload)
+	cmd, err := st.Enqueue(ctx, deviceID, cmdType, normPayload)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "enqueue failed")
@@ -389,7 +467,11 @@ func (q *Queue) Get(ctx context.Context, deviceID string, cseq int64) (ports.Com
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return q.store.GetByCSeq(ctx, strings.TrimSpace(deviceID), cseq)
+	st := q.activeStore()
+	if st == nil {
+		return ports.Command{}, fmt.Errorf("%w: queue store is nil", ports.ErrInvalidInput)
+	}
+	return st.GetByCSeq(ctx, strings.TrimSpace(deviceID), cseq)
 }
 
 // ListUnacked returns all pending or delivered commands for deviceID ordered by
@@ -398,10 +480,14 @@ func (q *Queue) ListUnacked(ctx context.Context, deviceID string, limit int) ([]
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	st := q.activeStore()
+	if st == nil {
+		return nil, fmt.Errorf("%w: queue store is nil", ports.ErrInvalidInput)
+	}
 	if limit <= 0 || limit > ports.MaxPageLimit {
 		limit = q.drainBatchSize
 	}
-	return q.store.ListUnacked(ctx, strings.TrimSpace(deviceID), limit)
+	return st.ListUnacked(ctx, strings.TrimSpace(deviceID), limit)
 }
 
 // HasActiveStream reports whether a sync stream is currently registered for
@@ -450,12 +536,17 @@ func (q *Queue) HandleAck(ctx context.Context, accountID, deviceID string, ack C
 		return ports.Command{}, err
 	}
 
+	st := q.activeStore()
+	if st == nil {
+		return ports.Command{}, fmt.Errorf("%w: queue store is nil", ports.ErrInvalidInput)
+	}
+
 	acctCtx := ports.WithAccount(ctx, accountID)
 	acctCtx, span := q.tracer.Start(acctCtx, "sync.commands.ack",
 		trace.WithAttributes(attribute.String("command.status", string(ack.Status))))
 	defer span.End()
 
-	existing, err := q.store.GetByCSeq(acctCtx, deviceID, ack.CSeq)
+	existing, err := st.GetByCSeq(acctCtx, deviceID, ack.CSeq)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "ack lookup failed")
@@ -486,12 +577,12 @@ func (q *Queue) HandleAck(ctx context.Context, accountID, deviceID string, ack C
 		return ports.Command{}, fmt.Errorf("sync/commands: marshal command result: %w", err)
 	}
 
-	updated, err := q.store.UpdateStatus(acctCtx, deviceID, ack.CSeq, ack.Status, resultBytes)
+	updated, err := st.UpdateStatus(acctCtx, deviceID, ack.CSeq, ack.Status, resultBytes)
 	if err != nil {
 		if errors.Is(err, ports.ErrConflict) {
 			// Handle concurrent duplicate ack cleanly while keeping conflicting
 			// terminal transitions strictly rejected.
-			reRead, getErr := q.store.GetByCSeq(acctCtx, deviceID, ack.CSeq)
+			reRead, getErr := st.GetByCSeq(acctCtx, deviceID, ack.CSeq)
 			if getErr == nil && isTerminalStatus(reRead.Status) {
 				if reRead.Status == ack.Status {
 					logCommandEvent(acctCtx, q.logger, slog.LevelInfo, accountID, "", "", deviceID, reRead.CSeq, reRead.Type, "ack_duplicate")
@@ -543,8 +634,17 @@ func (q *Queue) HandleSyncStream(ctx context.Context, sess *tunnelhub.Session, s
 	_ = q.ServeStream(ctx, sess.AccountID(), sess.DeviceID(), stream)
 }
 
+type readDeadlineSetter interface {
+	SetReadDeadline(time.Time) error
+}
+
 // ServeStream serves one authenticated bot command stream until ctx cancels,
-// the peer disconnects, or a newer stream supersedes it for the same device.
+// the peer disconnects, or a newer validated command stream supersedes it for
+// the same device.
+//
+// ServeStream validates FrameTypeHello FIRST before claiming q.streams[key] or
+// starting delivery so non-command streams, probes, or timed-out streams never
+// disrupt an active healthy command stream.
 func (q *Queue) ServeStream(ctx context.Context, accountID, deviceID string, stream io.ReadWriter) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -582,6 +682,17 @@ func (q *Queue) ServeStream(ctx context.Context, accountID, deviceID string, str
 		<-watchDone
 	}()
 
+	// Step 1: Read and validate FrameTypeHello BEFORE displacing any active
+	// command stream or writing frames to the peer.
+	br := bufio.NewReader(stream)
+	hello, err := q.readHello(streamCtx, accountID, deviceID, stream, br)
+	if err != nil {
+		logCommandEvent(streamCtx, q.logger, slog.LevelWarn, accountID, "", "", deviceID, 0, "", "stream_hello_rejected")
+		return err
+	}
+	logCommandEvent(streamCtx, q.logger, slog.LevelInfo, accountID, "", "", deviceID, hello.LastCSeq, "", "stream_hello")
+
+	// Step 2: Claim the active device slot only after hello succeeded.
 	ds := &activeDeviceStream{
 		cancel: cancel,
 		notify: make(chan struct{}, 1),
@@ -610,7 +721,7 @@ func (q *Queue) ServeStream(ctx context.Context, accountID, deviceID string, str
 		writerDone <- q.runStreamWriter(streamCtx, accountID, deviceID, stream, ds.notify)
 	}()
 
-	readErr := q.runStreamReader(streamCtx, accountID, deviceID, stream)
+	readErr := q.runStreamReader(streamCtx, accountID, deviceID, br)
 	cancel()
 	writeErr := <-writerDone
 
@@ -628,17 +739,88 @@ func (q *Queue) ServeStream(ctx context.Context, accountID, deviceID string, str
 	return nil
 }
 
+func (q *Queue) readHello(ctx context.Context, accountID, deviceID string, stream io.ReadWriter, br *bufio.Reader) (StreamFrame, error) {
+	ds, hasDeadline := stream.(readDeadlineSetter)
+	if hasDeadline {
+		_ = ds.SetReadDeadline(time.Now().Add(q.helloTimeout))
+		defer func() { _ = ds.SetReadDeadline(time.Time{}) }()
+	} else {
+		// Fallback timer when stream does not implement SetReadDeadline.
+		helloDone := make(chan struct{})
+		helloWatchDone := make(chan struct{})
+		if closer, ok := stream.(io.Closer); ok {
+			go func() {
+				defer close(helloWatchDone)
+				timer := time.NewTimer(q.helloTimeout)
+				defer timer.Stop()
+				select {
+				case <-timer.C:
+					_ = closer.Close()
+				case <-helloDone:
+				case <-ctx.Done():
+				}
+			}()
+		} else {
+			close(helloWatchDone)
+		}
+		defer func() {
+			close(helloDone)
+			<-helloWatchDone
+		}()
+	}
+
+	frame, err := decodeFrame(br, q.maxFrameBytes)
+	if err != nil {
+		return StreamFrame{}, err
+	}
+	if frame.Type != FrameTypeHello {
+		return StreamFrame{}, fmt.Errorf("%w: expected %s first, got %q", ports.ErrInvalidInput, FrameTypeHello, frame.Type)
+	}
+	if frame.DeviceID != "" && strings.TrimSpace(frame.DeviceID) != deviceID {
+		return StreamFrame{}, fmt.Errorf("%w: hello device_id mismatch", ports.ErrInvalidInput)
+	}
+	if frame.AccountID != "" && strings.TrimSpace(frame.AccountID) != accountID {
+		return StreamFrame{}, fmt.Errorf("%w: hello account_id mismatch", ports.ErrInvalidInput)
+	}
+	return frame, nil
+}
+
 func (q *Queue) runStreamWriter(
 	ctx context.Context,
 	accountID, deviceID string,
 	w io.Writer,
 	notify <-chan struct{},
 ) error {
-	var sentUpTo int64
+	st := q.activeStore()
+	if st == nil {
+		return fmt.Errorf("%w: queue store is nil", ports.ErrInvalidInput)
+	}
+
+	// Send initial FrameTypeWelcome carrying the cloud's current terminal
+	// baseline watermark (lowestUnacked.CSeq - 1) so a recreated local inbox
+	// fast-forwards cleanly without skipping unacked commands.
+	var initialBaseline int64
+	if firstBatch, err := st.ListUnacked(ctx, deviceID, 1); err == nil && len(firstBatch) > 0 && firstBatch[0].CSeq > 1 {
+		initialBaseline = firstBatch[0].CSeq - 1
+	}
+	welcome := StreamFrame{
+		Type:      FrameTypeWelcome,
+		AccountID: accountID,
+		DeviceID:  deviceID,
+		LastCSeq:  initialBaseline,
+	}
+	if err := encodeFrame(w, welcome, q.maxFrameBytes); err != nil {
+		return err
+	}
+
+	// Track in-flight cseqs already written on this stream connection so the
+	// fallback poll ticker never duplicates delivery while still discovering
+	// commands whose outer DB transaction committed after the initial notify.
+	sentInFlight := make(map[int64]struct{})
 
 	drain := func() error {
 		for ctx.Err() == nil {
-			unacked, err := q.store.ListUnacked(ctx, deviceID, q.drainBatchSize)
+			unacked, err := st.ListUnacked(ctx, deviceID, q.drainBatchSize)
 			if err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -647,22 +829,42 @@ func (q *Queue) runStreamWriter(
 				return err
 			}
 
+			if len(unacked) == 0 {
+				if len(sentInFlight) > 0 {
+					clear(sentInFlight)
+				}
+				return nil
+			}
+
+			// Prune cseqs below the lowest remaining unacked command (already terminal).
+			lowestUnacked := unacked[0].CSeq
+			for seq := range sentInFlight {
+				if seq < lowestUnacked {
+					delete(sentInFlight, seq)
+				}
+			}
+
+			// Authoritative terminal watermark: every command strictly below
+			// lowestUnacked is guaranteed terminal in cloud storage.
+			var baselineCSeq int64
+			if lowestUnacked > 1 {
+				baselineCSeq = lowestUnacked - 1
+			}
+
 			sentInPass := 0
 			for _, cmd := range unacked {
-				if cmd.CSeq <= sentUpTo {
+				if _, alreadySent := sentInFlight[cmd.CSeq]; alreadySent {
 					continue
 				}
 				// Defensive guard: never deliver or retry terminal commands.
 				if isTerminalStatus(cmd.Status) {
-					sentUpTo = cmd.CSeq
 					continue
 				}
 				if cmd.Status == ports.CommandStatusPending {
-					updated, uErr := q.store.UpdateStatus(ctx, deviceID, cmd.CSeq, ports.CommandStatusDelivered, nil)
+					updated, uErr := st.UpdateStatus(ctx, deviceID, cmd.CSeq, ports.CommandStatusDelivered, nil)
 					if uErr != nil {
 						if errors.Is(uErr, ports.ErrConflict) {
 							// Finalized concurrently (e.g., already acked).
-							sentUpTo = cmd.CSeq
 							continue
 						}
 						return uErr
@@ -671,12 +873,33 @@ func (q *Queue) runStreamWriter(
 				}
 				frame := StreamFrame{
 					Type:    FrameTypeCommand,
-					Command: commandToWire(cmd),
+					Command: commandToWire(cmd, baselineCSeq),
 				}
 				if err := encodeFrame(w, frame, q.maxFrameBytes); err != nil {
+					if errors.Is(err, ErrFrameTooLarge) {
+						// Reject a pre-existing oversized DB row permanently so it
+						// cannot head-of-line wedge subsequent commands, and advance
+						// baselineCSeq if it was the lowest unacked command so the
+						// bot's inbox fast-forwards past it cleanly.
+						_, _ = q.HandleAck(ctx, accountID, deviceID, CommandAck{
+							DeviceID:  deviceID,
+							AccountID: accountID,
+							CSeq:      cmd.CSeq,
+							Status:    ports.CommandStatusRejected,
+							Reason:    "command frame exceeds max_frame_bytes",
+						})
+						if cmd.CSeq == baselineCSeq+1 {
+							baselineCSeq = cmd.CSeq
+						} else {
+							logCommandEvent(ctx, q.logger, slog.LevelWarn, accountID, "", "", deviceID, cmd.CSeq, cmd.Type, "delivered_oversized_rejected")
+							break
+						}
+						logCommandEvent(ctx, q.logger, slog.LevelWarn, accountID, "", "", deviceID, cmd.CSeq, cmd.Type, "delivered_oversized_rejected")
+						continue
+					}
 					return err
 				}
-				sentUpTo = cmd.CSeq
+				sentInFlight[cmd.CSeq] = struct{}{}
 				sentInPass++
 				logCommandEvent(ctx, q.logger, slog.LevelInfo, accountID, "", "", deviceID, cmd.CSeq, cmd.Type, "delivered")
 			}
@@ -692,6 +915,9 @@ func (q *Queue) runStreamWriter(
 		return err
 	}
 
+	pollTicker := time.NewTicker(q.drainPollInterval)
+	defer pollTicker.Stop()
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -700,12 +926,15 @@ func (q *Queue) runStreamWriter(
 			if err := drain(); err != nil {
 				return err
 			}
+		case <-pollTicker.C:
+			if err := drain(); err != nil {
+				return err
+			}
 		}
 	}
 }
 
-func (q *Queue) runStreamReader(ctx context.Context, accountID, deviceID string, r io.Reader) error {
-	br := bufio.NewReader(r)
+func (q *Queue) runStreamReader(ctx context.Context, accountID, deviceID string, br *bufio.Reader) error {
 	for {
 		frame, err := decodeFrame(br, q.maxFrameBytes)
 		if err != nil {
@@ -729,38 +958,88 @@ func (q *Queue) runStreamReader(ctx context.Context, accountID, deviceID string,
 }
 
 // Run subscribes to BusTopicCommandEnqueued so commands enqueued on API
-// replicas immediately wake active device streams hosted on Hub replicas.
+// replicas immediately wake active device streams hosted on Hub replicas. If
+// the bus is unavailable or a subscription closes transiently, Run backs off
+// and automatically resubscribes until ctx is cancelled.
 func (q *Queue) Run(ctx context.Context) error {
-	if q == nil || q.bus == nil {
-		if ctx != nil {
-			<-ctx.Done()
-			return ctx.Err()
-		}
+	if q == nil {
 		return nil
 	}
-	sub, err := q.bus.Subscribe(ctx, BusTopicCommandEnqueued)
-	if err != nil {
-		return err
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	defer func() { _ = sub.Unsubscribe() }()
 
-	for {
+	backoff := q.busReconnectBackoff
+	maxBackoff := 5 * time.Second
+	if maxBackoff < backoff {
+		maxBackoff = backoff
+	}
+
+	waitBackoff := func() bool {
+		timer := time.NewTimer(backoff)
+		defer timer.Stop()
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
-		case msg, ok := <-sub.Messages():
-			if !ok {
-				return nil
+			return false
+		case <-timer.C:
+			backoff *= 2
+			if backoff > maxBackoff {
+				backoff = maxBackoff
 			}
-			var hint EnqueuedHint
-			if err := json.Unmarshal(msg.Payload, &hint); err != nil {
-				continue
-			}
-			if hint.AccountID != "" && hint.DeviceID != "" {
-				q.notifyDevice(hint.AccountID, hint.DeviceID)
-			}
+			return true
 		}
 	}
+
+	for ctx.Err() == nil {
+		bus := q.activeBus()
+		if bus == nil {
+			if !waitBackoff() {
+				return ctx.Err()
+			}
+			continue
+		}
+
+		sub, err := bus.Subscribe(ctx, BusTopicCommandEnqueued)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			logCommandEvent(ctx, q.logger, slog.LevelWarn, "", "", "", "", 0, "", "bus_subscribe_error")
+			if !waitBackoff() {
+				return ctx.Err()
+			}
+			continue
+		}
+
+		backoff = q.busReconnectBackoff
+		closed := false
+		for !closed {
+			select {
+			case <-ctx.Done():
+				_ = sub.Unsubscribe()
+				return ctx.Err()
+			case msg, ok := <-sub.Messages():
+				if !ok {
+					_ = sub.Unsubscribe()
+					closed = true
+					logCommandEvent(ctx, q.logger, slog.LevelWarn, "", "", "", "", 0, "", "bus_resubscribe")
+					break
+				}
+				var hint EnqueuedHint
+				if err := json.Unmarshal(msg.Payload, &hint); err != nil {
+					continue
+				}
+				if hint.AccountID != "" && hint.DeviceID != "" {
+					q.notifyDevice(hint.AccountID, hint.DeviceID)
+				}
+			}
+		}
+
+		if !waitBackoff() {
+			return ctx.Err()
+		}
+	}
+	return ctx.Err()
 }
 
 func (q *Queue) notifyDevice(accountID, deviceID string) {
@@ -777,14 +1056,15 @@ func (q *Queue) notifyDevice(accountID, deviceID string) {
 }
 
 func (q *Queue) publishEnqueuedHint(ctx context.Context, hint EnqueuedHint) {
-	if q.bus == nil {
+	bus := q.activeBus()
+	if bus == nil {
 		return
 	}
 	raw, err := json.Marshal(hint)
 	if err != nil {
 		return
 	}
-	if err := q.bus.Publish(ctx, BusTopicCommandEnqueued, raw); err != nil {
+	if err := bus.Publish(ctx, BusTopicCommandEnqueued, raw); err != nil {
 		logCommandEvent(ctx, q.logger, slog.LevelWarn, hint.AccountID, "", "", hint.DeviceID, hint.CSeq, "", "bus_notify_error")
 	}
 }
@@ -802,39 +1082,89 @@ func QueueFromApp(a *app.App) *Queue {
 	return q
 }
 
+// WireHub binds the registered cloud command Queue onto tunnelhub.Hub's sync
+// stream handler. It is safe to call before or after tunnelhub.WireApp and is
+// also invoked automatically when RoleHub starts serving.
+func WireHub(a *app.App) {
+	if a == nil || a.Repos == nil {
+		return
+	}
+	q := QueueFromApp(a)
+	if q == nil {
+		return
+	}
+	if rawHub, ok := a.Repos.Lookup(tunnelhub.RepoNameHub); ok {
+		if hub, ok := rawHub.(*tunnelhub.Hub); ok && hub != nil {
+			hub.SetSyncStreamHandler(q.HandleSyncStream)
+		}
+	}
+}
+
 // WireCloud wires the cloud command queue into hugo-cloud's composition root.
-// It resolves the durable DB-DEVICES CommandRepo without performing eager DB
-// I/O, installs a.Commands when unset, and attaches HandleSyncStream + Run on
-// RoleHub.
+// It resolves durable DB-DEVICES stores and ports.Bus dynamically at runtime
+// (zero eager DB I/O and immune to registration order), installs a.Commands
+// before API handlers run, and binds HandleSyncStream + Run on RoleHub.
 func WireCloud(a *app.App) {
 	if a == nil {
 		return
 	}
 
-	var store CommandStore
-	if a.Repos != nil {
-		if rawDev, ok := a.Repos.Lookup("devices.store"); ok {
-			if ds, ok := rawDev.(*devices.Store); ok && ds != nil && ds.Commands != nil {
-				store = NewDeviceCommandStore(ds.Commands)
-			}
+	if existing := QueueFromApp(a); existing != nil {
+		if a.Commands == nil {
+			a.Commands = existing
 		}
-		if store == nil {
+		if a.Config.Role == app.RoleHub {
+			WireHub(a)
+		}
+		return
+	}
+
+	var (
+		derivedMu       sync.Mutex
+		derivedDevStore *devices.Store
+		derivedCore     *corestore.Store
+		derivedCmdStore CommandStore
+		fallbackMem     = NewMemoryStore(a.Clock)
+	)
+	resolveStore := func() CommandStore {
+		if a.Repos != nil {
+			if rawDev, ok := a.Repos.Lookup("devices.store"); ok {
+				if ds, ok := rawDev.(*devices.Store); ok && ds != nil && ds.Commands != nil {
+					derivedMu.Lock()
+					if derivedDevStore != ds || derivedCmdStore == nil {
+						derivedDevStore = ds
+						derivedCmdStore = NewDeviceCommandStore(ds.Commands)
+					}
+					st := derivedCmdStore
+					derivedMu.Unlock()
+					return st
+				}
+			}
 			if rawCore, ok := a.Repos.Lookup("core.store"); ok {
 				if cs, ok := rawCore.(*corestore.Store); ok && cs != nil && cs.DB() != nil {
+					derivedMu.Lock()
+					if derivedCore == cs && derivedCmdStore != nil {
+						st := derivedCmdStore
+						derivedMu.Unlock()
+						return st
+					}
 					dialect := devices.DialectPostgres
 					if cs.Dialect() == corestore.DialectSQLite {
 						dialect = devices.DialectSQLite
 					}
 					if ds, err := devices.NewStore(cs.DB(), dialect, devices.WithClock(a.Clock), devices.WithLogger(a.Logger)); err == nil && ds.Commands != nil {
-						store = NewDeviceCommandStore(ds.Commands)
-						a.Repos.Register("devices.store", ds)
+						derivedCore = cs
+						derivedDevStore = ds
+						derivedCmdStore = NewDeviceCommandStore(ds.Commands)
+						st := derivedCmdStore
+						derivedMu.Unlock()
+						return st
 					}
+					derivedMu.Unlock()
 				}
 			}
 		}
-	}
-	if store == nil {
-		store = NewMemoryStore(a.Clock)
+		return fallbackMem
 	}
 
 	var tp trace.TracerProvider
@@ -843,8 +1173,8 @@ func WireCloud(a *app.App) {
 	}
 
 	q, err := NewQueue(QueueConfig{
-		Store:          store,
-		Bus:            a.Bus,
+		StoreLookup:    resolveStore,
+		BusLookup:      func() ports.Bus { return a.Bus },
 		Clock:          a.Clock,
 		Logger:         a.Logger,
 		TracerProvider: tp,
@@ -864,13 +1194,12 @@ func WireCloud(a *app.App) {
 	}
 
 	if a.Config.Role == app.RoleHub {
-		if a.Repos != nil {
-			if rawHub, ok := a.Repos.Lookup(tunnelhub.RepoNameHub); ok {
-				if hub, ok := rawHub.(*tunnelhub.Hub); ok && hub != nil {
-					hub.SetSyncStreamHandler(q.HandleSyncStream)
-				}
-			}
-		}
-		a.AddRoleRunner(app.RoleHub, q.Run)
+		WireHub(a)
+		a.AddRoleRunner(app.RoleHub, func(ctx context.Context) error {
+			// Re-bind after all WireApp registrations complete so WireCloud can
+			// safely run before tunnelhub.WireApp.
+			WireHub(a)
+			return q.Run(ctx)
+		})
 	}
 }

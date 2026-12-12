@@ -1,6 +1,7 @@
 package commands_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"database/sql"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -19,6 +21,13 @@ import (
 	"github.com/hashicorp/yamux"
 
 	botapp "github.com/hugo-ai/hugo/internal/bot/app"
+	accountsapi "github.com/hugo-ai/hugo/internal/cloud/api/accounts"
+	approvalsapi "github.com/hugo-ai/hugo/internal/cloud/api/approvals"
+	pluginsapi "github.com/hugo-ai/hugo/internal/cloud/api/plugins"
+	policiesapi "github.com/hugo-ai/hugo/internal/cloud/api/policies"
+	apipush "github.com/hugo-ai/hugo/internal/cloud/api/push"
+	runsapi "github.com/hugo-ai/hugo/internal/cloud/api/runs"
+	skillsapi "github.com/hugo-ai/hugo/internal/cloud/api/skills"
 	cloudapp "github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/store/devices"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
@@ -1182,4 +1191,887 @@ func (lw *lockedWriter) Write(p []byte) (int, error) {
 	lw.mu.Lock()
 	defer lw.mu.Unlock()
 	return lw.w.Write(p)
+}
+
+func noExportTelemetryOpt() cloudapp.Option {
+	return cloudapp.WithTelemetryOptions(
+		telemetry.WithEndpoint("http://127.0.0.1:1"),
+		telemetry.WithExportTimeout(50*time.Millisecond),
+		telemetry.WithMetricInterval(time.Hour),
+		telemetry.WithLogWriter(io.Discard),
+		telemetry.WithWarningWriter(io.Discard),
+		telemetry.WithSetGlobal(false),
+		telemetry.WithDisableRetry(),
+	)
+}
+
+// TestAC3_BugbotFix1_WireCloudOrderDynamicBusAndHubBinding verifies:
+//   - cmd/hugo-cloud/wire.go registers synccommands.WireCloud BEFORE all API
+//     handlers so none capture nil a.Commands, and WireHub AFTER tunnelhub.WireApp.
+//   - Queue resolves a.Bus and devices.store dynamically at runtime (never
+//     snapshotting nil a.Bus or missing late-registered stores).
+//   - API-wired commands enqueue into the shared store and wake a connected
+//     hub stream over the dynamically resolved bus.
+func TestAC3_BugbotFix1_WireCloudOrderDynamicBusAndHubBinding(t *testing.T) {
+	t.Parallel()
+
+	t.Run("CmdWireGoRegistrationOrder", func(t *testing.T) {
+		t.Parallel()
+		raw, err := os.ReadFile(filepath.Join("..", "..", "..", "cmd", "hugo-cloud", "wire.go"))
+		if err != nil {
+			t.Fatalf("read cmd/hugo-cloud/wire.go: %v", err)
+		}
+		src := string(raw)
+		wireCloudIdx := strings.Index(src, "register(synccommands.WireCloud)")
+		if wireCloudIdx < 0 {
+			t.Fatal("cmd/hugo-cloud/wire.go missing register(synccommands.WireCloud)")
+		}
+		for _, apiWire := range []string{
+			"register(apipush.WireApp)",
+			"register(pluginsapi.WireApp)",
+			"register(policiesapi.WireApp)",
+			"register(runsapi.WireApp)",
+			"register(approvalsapi.WireApp)",
+			"register(accountsapi.WireApp)",
+			"register(skillsapi.WireCloud)",
+		} {
+			idx := strings.Index(src, apiWire)
+			if idx < 0 {
+				t.Fatalf("cmd/hugo-cloud/wire.go missing %s", apiWire)
+			}
+			if wireCloudIdx >= idx {
+				t.Fatalf("register(synccommands.WireCloud) must appear before %s so API handlers do not capture nil a.Commands", apiWire)
+			}
+		}
+		tunnelHubIdx := strings.Index(src, "register(tunnelhub.WireApp)")
+		wireHubIdx := strings.Index(src, "register(synccommands.WireHub)")
+		if tunnelHubIdx < 0 || wireHubIdx < 0 || wireHubIdx <= tunnelHubIdx {
+			t.Fatal("register(synccommands.WireHub) must appear after register(tunnelhub.WireApp)")
+		}
+	})
+
+	t.Run("DynamicBusAndStoreWakeConnectedHub", func(t *testing.T) {
+		t.Parallel()
+		ctx := ports.WithAccount(context.Background(), testAccountA)
+		sharedBus := fakes.NewMemoryBus(nil)
+		devStore, _ := openTestDevicesStore(t)
+		seedDevice(t, devStore, testAccountA, testDevice1)
+
+		// Boot RoleAPI with synccommands.WireCloud BEFORE all API handlers AND
+		// attach a.Bus + devices.store AFTER WireCloud to prove dynamic lookup.
+		var capturedCommands ports.Commands
+		apiApp, err := cloudapp.New(
+			context.Background(),
+			cloudapp.Config{
+				Role:        cloudapp.RoleAPI,
+				ServiceName: "hugo-cloud-api-order-test",
+				ListenAddr:  "127.0.0.1:0",
+			},
+			noExportTelemetryOpt(),
+			cloudapp.WithRegistrations(
+				func(a *cloudapp.App) {
+					a.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+				},
+				commands.WireCloud,
+				func(a *cloudapp.App) {
+					// Simulate an API handler capturing a.Commands during WireApp.
+					capturedCommands = a.Commands
+				},
+				apipush.WireApp,
+				pluginsapi.WireApp,
+				policiesapi.WireApp,
+				runsapi.WireApp,
+				approvalsapi.WireApp,
+				accountsapi.WireApp,
+				skillsapi.WireCloud,
+				func(a *cloudapp.App) {
+					// Attach Bus and devices.store AFTER WireCloud has already run!
+					a.Bus = sharedBus
+					a.Repos.Register("devices.store", devStore)
+				},
+			),
+		)
+		if err != nil {
+			t.Fatalf("cloudapp.New(RoleAPI): %v", err)
+		}
+		t.Cleanup(func() { _ = apiApp.Close(context.Background()) })
+
+		if capturedCommands == nil {
+			t.Fatal("expected API handlers to capture non-nil a.Commands")
+		}
+		if _, ok := capturedCommands.(*commands.Queue); !ok {
+			t.Fatalf("expected captured a.Commands to be *commands.Queue, got %T", capturedCommands)
+		}
+
+		// Boot RoleHub with synccommands.WireCloud BEFORE tunnelhub.WireApp,
+		// followed by WireHub and late-attached a.Bus + devices.store.
+		hubApp, err := cloudapp.New(
+			context.Background(),
+			cloudapp.Config{
+				Role:        cloudapp.RoleHub,
+				ServiceName: "hugo-cloud-hub-order-test",
+				ListenAddr:  "127.0.0.1:0",
+			},
+			noExportTelemetryOpt(),
+			cloudapp.WithRegistrations(
+				func(a *cloudapp.App) {
+					a.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+				},
+				commands.WireCloud,
+				tunnelhub.WireApp,
+				commands.WireHub,
+				func(a *cloudapp.App) {
+					a.Bus = sharedBus
+					a.Repos.Register("devices.store", devStore)
+				},
+			),
+		)
+		if err != nil {
+			t.Fatalf("cloudapp.New(RoleHub): %v", err)
+		}
+		t.Cleanup(func() { _ = hubApp.Close(context.Background()) })
+
+		hubQueue := commands.QueueFromApp(hubApp)
+		if hubQueue == nil {
+			t.Fatal("expected QueueFromApp(hubApp) non-nil")
+		}
+
+		runCtx, runCancel := context.WithCancel(context.Background())
+		runDone := make(chan struct{})
+		go func() {
+			defer close(runDone)
+			_ = hubQueue.Run(runCtx)
+		}()
+		t.Cleanup(func() {
+			runCancel()
+			<-runDone
+		})
+		time.Sleep(25 * time.Millisecond)
+
+		reg := commands.NewRegistry()
+		var applied atomic.Int32
+		_ = reg.Register("policy.put", func(_ context.Context, _ ports.Command) (ports.CommandResult, error) {
+			applied.Add(1)
+			return ports.CommandResult{Data: json.RawMessage(`{"synced":true}`)}, nil
+		})
+		inbox, err := commands.NewInbox(commands.InboxConfig{Registry: reg})
+		if err != nil {
+			t.Fatalf("NewInbox: %v", err)
+		}
+
+		stop := connectPipe(t, hubQueue, inbox, testAccountA, testDevice1)
+		waitForCondition(t, 2*time.Second, "hub stream active", func() bool {
+			return hubQueue.HasActiveStream(testAccountA, testDevice1)
+		})
+
+		// Enqueue through the API handler's captured a.Commands and confirm it
+		// persists to shared devices.store and wakes the hub stream over sharedBus.
+		cmd, err := capturedCommands.Enqueue(ctx, testDevice1, "policy.put", json.RawMessage(`{"rule":"r1"}`))
+		if err != nil {
+			t.Fatalf("capturedCommands.Enqueue: %v", err)
+		}
+		waitForCondition(t, 3*time.Second, "API-enqueued command applied on bot via hub", func() bool {
+			got, gErr := hubQueue.Get(ctx, testDevice1, cmd.CSeq)
+			return gErr == nil && got.Status == ports.CommandStatusApplied && applied.Load() == 1
+		})
+		stop()
+	})
+}
+
+type mockStreamSession struct {
+	openFn func(attempt int) (net.Conn, error)
+	opens  atomic.Int32
+	closed atomic.Bool
+}
+
+func (m *mockStreamSession) OpenStream() (net.Conn, error) {
+	n := int(m.opens.Add(1))
+	return m.openFn(n)
+}
+
+func (m *mockStreamSession) Close() error {
+	m.closed.Store(true)
+	return nil
+}
+
+// TestAC3_BugbotFix2_RunSessionLoopReopensAndClosesOnFatal verifies that
+// Inbox.RunSessionLoop automatically reopens sync streams after early exits
+// while the tunnel session stays up, and closes the session on fatal/repeated
+// failures so the tunnel client reconnects cleanly instead of zombieing.
+func TestAC3_BugbotFix2_RunSessionLoopReopensAndClosesOnFatal(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ReopensAfterEarlyStreamDrop", func(t *testing.T) {
+		t.Parallel()
+		ctx := ports.WithAccount(context.Background(), testAccountA)
+		queue, err := commands.NewQueue(commands.QueueConfig{
+			Store: commands.NewMemoryStore(nil),
+		})
+		if err != nil {
+			t.Fatalf("NewQueue: %v", err)
+		}
+		for i := 1; i <= 3; i++ {
+			if _, err := queue.Enqueue(ctx, testDevice1, "bot.ping", json.RawMessage(`{}`)); err != nil {
+				t.Fatalf("Enqueue %d: %v", i, err)
+			}
+		}
+
+		var (
+			applied atomic.Int32
+			sess    *mockStreamSession
+		)
+
+		reg := commands.NewRegistry()
+		_ = reg.Register("bot.ping", func(_ context.Context, cmd ports.Command) (ports.CommandResult, error) {
+			if cmd.CSeq == 2 && sess.opens.Load() == 1 {
+				// Fail every retry on stream 1 so RunStream exits and RunSessionLoop must reopen stream 2.
+				return ports.CommandResult{}, errors.New("transient mid-stream failure")
+			}
+			applied.Add(1)
+			return ports.CommandResult{Data: json.RawMessage(`{"pong":true}`)}, nil
+		})
+		inbox, err := commands.NewInbox(commands.InboxConfig{
+			Registry:            reg,
+			RetryBackoffMin:     5 * time.Millisecond,
+			RetryBackoffMax:     20 * time.Millisecond,
+			MaxTransientRetries: 1,
+		})
+		if err != nil {
+			t.Fatalf("NewInbox: %v", err)
+		}
+
+		loopCtx, loopCancel := context.WithCancel(context.Background())
+		var srvWG sync.WaitGroup
+		sess = &mockStreamSession{
+			openFn: func(attempt int) (net.Conn, error) {
+				cloudConn, botConn := net.Pipe()
+				srvWG.Add(1)
+				go func() {
+					defer srvWG.Done()
+					_ = queue.ServeStream(loopCtx, testAccountA, testDevice1, cloudConn)
+					_ = cloudConn.Close()
+				}()
+				return botConn, nil
+			},
+		}
+
+		loopDone := make(chan struct{})
+		go func() {
+			defer close(loopDone)
+			inbox.RunSessionLoop(loopCtx, testAccountA, testDevice1, sess)
+		}()
+
+		waitForCondition(t, 3*time.Second, "all 3 commands drained across reopened stream", func() bool {
+			rem, lErr := queue.ListUnacked(ctx, testDevice1, 10)
+			return lErr == nil && len(rem) == 0
+		})
+		if sess.opens.Load() < 2 {
+			t.Fatalf("expected RunSessionLoop to reopen stream at least once, opens=%d", sess.opens.Load())
+		}
+		if sess.closed.Load() {
+			t.Fatal("healthy reopened session should not have been closed")
+		}
+		if applied.Load() != 3 {
+			t.Fatalf("expected 3 commands applied, got %d", applied.Load())
+		}
+
+		loopCancel()
+		<-loopDone
+		srvWG.Wait()
+	})
+
+	t.Run("ClosesSessionOnRepeatedOpenFailure", func(t *testing.T) {
+		t.Parallel()
+		inbox, err := commands.NewInbox(commands.InboxConfig{
+			Registry:        commands.NewRegistry(),
+			RetryBackoffMin: 2 * time.Millisecond,
+			RetryBackoffMax: 5 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("NewInbox: %v", err)
+		}
+		sess := &mockStreamSession{
+			openFn: func(_ int) (net.Conn, error) {
+				return nil, errors.New("yamux stream open failed")
+			},
+		}
+		inbox.RunSessionLoop(context.Background(), testAccountA, testDevice1, sess)
+		if !sess.closed.Load() {
+			t.Fatal("expected RunSessionLoop to close session after repeated OpenStream failures")
+		}
+	})
+
+	t.Run("ClosesSessionOnFatalStreamError", func(t *testing.T) {
+		t.Parallel()
+		inbox, err := commands.NewInbox(commands.InboxConfig{
+			Registry:        commands.NewRegistry(),
+			MaxFrameBytes:   256,
+			RetryBackoffMin: 2 * time.Millisecond,
+			RetryBackoffMax: 5 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("NewInbox: %v", err)
+		}
+		var peerWG sync.WaitGroup
+		sess := &mockStreamSession{
+			openFn: func(_ int) (net.Conn, error) {
+				peer, bot := net.Pipe()
+				peerWG.Add(1)
+				go func() {
+					defer peerWG.Done()
+					defer func() { _ = peer.Close() }()
+					// Consume hello, then send an oversized garbage frame to trigger ErrFrameTooLarge.
+					br := bufio.NewReader(peer)
+					_, _ = br.ReadBytes('\n')
+					_, _ = peer.Write([]byte(`{"type":"command","pad":"` + strings.Repeat("x", 512) + `"}` + "\n"))
+				}()
+				return bot, nil
+			},
+		}
+		inbox.RunSessionLoop(context.Background(), testAccountA, testDevice1, sess)
+		peerWG.Wait()
+		if !sess.closed.Load() {
+			t.Fatal("expected RunSessionLoop to close session on fatal ErrFrameTooLarge")
+		}
+		if sess.opens.Load() != 1 {
+			t.Fatalf("expected immediate close without retry on fatal error, opens=%d", sess.opens.Load())
+		}
+	})
+}
+
+type delayedVisibilityStore struct {
+	inner     *commands.MemoryStore
+	mu        sync.RWMutex
+	invisible map[int64]bool
+}
+
+func (d *delayedVisibilityStore) Enqueue(ctx context.Context, deviceID, cmdType string, payload json.RawMessage) (ports.Command, error) {
+	cmd, err := d.inner.Enqueue(ctx, deviceID, cmdType, payload)
+	if err != nil {
+		return ports.Command{}, err
+	}
+	d.mu.Lock()
+	d.invisible[cmd.CSeq] = true
+	d.mu.Unlock()
+	return cmd, nil
+}
+
+func (d *delayedVisibilityStore) Commit(cseq int64) {
+	d.mu.Lock()
+	delete(d.invisible, cseq)
+	d.mu.Unlock()
+}
+
+func (d *delayedVisibilityStore) GetByCSeq(ctx context.Context, deviceID string, cseq int64) (ports.Command, error) {
+	d.mu.RLock()
+	hidden := d.invisible[cseq]
+	d.mu.RUnlock()
+	if hidden {
+		return ports.Command{}, ports.ErrNotFound
+	}
+	return d.inner.GetByCSeq(ctx, deviceID, cseq)
+}
+
+func (d *delayedVisibilityStore) UpdateStatus(ctx context.Context, deviceID string, cseq int64, status ports.CommandStatus, result json.RawMessage) (ports.Command, error) {
+	d.mu.RLock()
+	hidden := d.invisible[cseq]
+	d.mu.RUnlock()
+	if hidden {
+		return ports.Command{}, ports.ErrNotFound
+	}
+	return d.inner.UpdateStatus(ctx, deviceID, cseq, status, result)
+}
+
+func (d *delayedVisibilityStore) ListUnacked(ctx context.Context, deviceID string, limit int) ([]ports.Command, error) {
+	all, err := d.inner.ListUnacked(ctx, deviceID, limit)
+	if err != nil {
+		return nil, err
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	out := make([]ports.Command, 0, len(all))
+	for _, c := range all {
+		if !d.invisible[c.CSeq] {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+type flakyBus struct {
+	inner     *fakes.MemoryBus
+	mu        sync.Mutex
+	subCount  int
+	firstSub  ports.Subscription
+	secondSub chan struct{}
+}
+
+func (f *flakyBus) Publish(ctx context.Context, topic string, payload []byte) error {
+	return f.inner.Publish(ctx, topic, payload)
+}
+
+func (f *flakyBus) Subscribe(ctx context.Context, topic string) (ports.Subscription, error) {
+	sub, err := f.inner.Subscribe(ctx, topic)
+	if err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	f.subCount++
+	count := f.subCount
+	if count == 1 {
+		f.firstSub = sub
+	}
+	if count == 2 {
+		close(f.secondSub)
+	}
+	f.mu.Unlock()
+	return sub, nil
+}
+
+// TestAC3_BugbotFix3_InTxDelayedVisibilityAndBusResubscribe verifies:
+//   - Commands enqueued inside an outer DB transaction whose wakeup fires
+//     before COMMIT are still drained promptly by runStreamWriter's fallback
+//     poll ticker (never stranded in pending).
+//   - Queue.Run automatically resubscribes with backoff if ports.Bus closes a
+//     subscription transiently.
+func TestAC3_BugbotFix3_InTxDelayedVisibilityAndBusResubscribe(t *testing.T) {
+	t.Parallel()
+
+	t.Run("FallbackPollDrainsDelayedCommit", func(t *testing.T) {
+		t.Parallel()
+		ctx := ports.WithAccount(context.Background(), testAccountA)
+		delayed := &delayedVisibilityStore{
+			inner:     commands.NewMemoryStore(nil),
+			invisible: make(map[int64]bool),
+		}
+		queue, err := commands.NewQueue(commands.QueueConfig{
+			Store:             delayed,
+			DrainPollInterval: 15 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("NewQueue: %v", err)
+		}
+
+		reg := commands.NewRegistry()
+		_ = reg.Register("policy.put", func(_ context.Context, _ ports.Command) (ports.CommandResult, error) {
+			return ports.CommandResult{Data: json.RawMessage(`{"ok":true}`)}, nil
+		})
+		inbox, err := commands.NewInbox(commands.InboxConfig{Registry: reg})
+		if err != nil {
+			t.Fatalf("NewInbox: %v", err)
+		}
+
+		stop := connectPipe(t, queue, inbox, testAccountA, testDevice1)
+		waitForCondition(t, 2*time.Second, "stream connected", func() bool {
+			return queue.HasActiveStream(testAccountA, testDevice1)
+		})
+
+		// Enqueue while row is hidden (uncommitted outer tx); immediate notify
+		// fires while ListUnacked sees nothing.
+		cmd, err := queue.Enqueue(ctx, testDevice1, "policy.put", json.RawMessage(`{"v":1}`))
+		if err != nil {
+			t.Fatalf("Enqueue: %v", err)
+		}
+		time.Sleep(40 * time.Millisecond)
+
+		// Now commit the outer transaction — NO second notify is sent; fallback
+		// poll ticker must discover and drain cmd cleanly.
+		delayed.Commit(cmd.CSeq)
+
+		waitForCondition(t, 2*time.Second, "delayed-commit command drained by poll ticker", func() bool {
+			got, gErr := queue.Get(ctx, testDevice1, cmd.CSeq)
+			return gErr == nil && got.Status == ports.CommandStatusApplied
+		})
+		stop()
+	})
+
+	t.Run("QueueRunAutoResubscribesOnBusDisconnect", func(t *testing.T) {
+		t.Parallel()
+		ctx := ports.WithAccount(context.Background(), testAccountA)
+		sharedStore := commands.NewMemoryStore(nil)
+		fb := &flakyBus{
+			inner:     fakes.NewMemoryBus(nil),
+			secondSub: make(chan struct{}),
+		}
+
+		apiQueue, err := commands.NewQueue(commands.QueueConfig{
+			Store: sharedStore,
+			Bus:   fb,
+		})
+		if err != nil {
+			t.Fatalf("NewQueue api: %v", err)
+		}
+		hubQueue, err := commands.NewQueue(commands.QueueConfig{
+			Store:               sharedStore,
+			Bus:                 fb,
+			DrainPollInterval:   30 * time.Second, // Disable poll interference; bus MUST wake stream.
+			BusReconnectBackoff: 10 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("NewQueue hub: %v", err)
+		}
+
+		runCtx, runCancel := context.WithCancel(context.Background())
+		runDone := make(chan struct{})
+		go func() {
+			defer close(runDone)
+			_ = hubQueue.Run(runCtx)
+		}()
+		t.Cleanup(func() {
+			runCancel()
+			<-runDone
+		})
+
+		waitForCondition(t, 2*time.Second, "initial bus subscription", func() bool {
+			fb.mu.Lock()
+			defer fb.mu.Unlock()
+			return fb.firstSub != nil
+		})
+
+		// Simulate transient bus disconnect by closing the first subscription.
+		fb.mu.Lock()
+		first := fb.firstSub
+		fb.mu.Unlock()
+		_ = first.Unsubscribe()
+
+		// Wait for Queue.Run to automatically resubscribe.
+		select {
+		case <-fb.secondSub:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for Queue.Run to resubscribe after bus disconnect")
+		}
+
+		reg := commands.NewRegistry()
+		_ = reg.Register("run.cancel", func(_ context.Context, _ ports.Command) (ports.CommandResult, error) {
+			return ports.CommandResult{}, nil
+		})
+		inbox, err := commands.NewInbox(commands.InboxConfig{Registry: reg})
+		if err != nil {
+			t.Fatalf("NewInbox: %v", err)
+		}
+
+		stop := connectPipe(t, hubQueue, inbox, testAccountA, testDevice1)
+		waitForCondition(t, 2*time.Second, "hub stream active", func() bool {
+			return hubQueue.HasActiveStream(testAccountA, testDevice1)
+		})
+
+		// Enqueue on API replica; resubscribed bus delivers hint immediately.
+		if _, err := apiQueue.Enqueue(ctx, testDevice1, "run.cancel", json.RawMessage(`{"run_id":"r2"}`)); err != nil {
+			t.Fatalf("apiQueue.Enqueue: %v", err)
+		}
+		waitForCondition(t, 2*time.Second, "command delivered via resubscribed bus", func() bool {
+			got, gErr := apiQueue.Get(ctx, testDevice1, 1)
+			return gErr == nil && got.Status == ports.CommandStatusApplied
+		})
+		stop()
+	})
+}
+
+// TestAC3_BugbotFix4_RecreatedLocalInboxFastForwardsBaseline verifies that a
+// fresh/recreated hugod.db (HighestTerminalCSeq == 0) connecting to a cloud
+// queue with already-terminal earlier cseqs fast-forwards cleanly via
+// FrameTypeWelcome / CommandWire.BaselineCSeq while still rejecting real
+// unacked out-of-order gaps.
+func TestAC3_BugbotFix4_RecreatedLocalInboxFastForwardsBaseline(t *testing.T) {
+	t.Parallel()
+	ctx := ports.WithAccount(context.Background(), testAccountA)
+
+	queue, err := commands.NewQueue(commands.QueueConfig{
+		Store: commands.NewMemoryStore(nil),
+	})
+	if err != nil {
+		t.Fatalf("NewQueue: %v", err)
+	}
+
+	reg := commands.NewRegistry()
+	var (
+		mu      sync.Mutex
+		applied []int64
+	)
+	_ = reg.Register("bot.update", func(_ context.Context, cmd ports.Command) (ports.CommandResult, error) {
+		mu.Lock()
+		applied = append(applied, cmd.CSeq)
+		mu.Unlock()
+		return ports.CommandResult{Data: json.RawMessage(`{"ok":true}`)}, nil
+	})
+
+	// Step 1: Complete cseq 1, 2, 3 on original bot instance.
+	for i := 1; i <= 3; i++ {
+		if _, err := queue.Enqueue(ctx, testDevice1, "bot.update", json.RawMessage(`{}`)); err != nil {
+			t.Fatalf("Enqueue %d: %v", i, err)
+		}
+	}
+	inbox1, err := commands.NewInbox(commands.InboxConfig{Registry: reg})
+	if err != nil {
+		t.Fatalf("NewInbox 1: %v", err)
+	}
+	stop1 := connectPipe(t, queue, inbox1, testAccountA, testDevice1)
+	waitForCondition(t, 3*time.Second, "cseq 1..3 applied", func() bool {
+		rem, lErr := queue.ListUnacked(ctx, testDevice1, 10)
+		return lErr == nil && len(rem) == 0
+	})
+	stop1()
+
+	// Step 2: Recreate hugod.db from scratch (brand-new SQLite DB, highest == 0)
+	// while cseq 4 is queued offline before reconnect.
+	if _, err := queue.Enqueue(ctx, testDevice1, "bot.update", json.RawMessage(`{"after_wipe":1}`)); err != nil {
+		t.Fatalf("Enqueue 4: %v", err)
+	}
+	db2, err := devices.OpenSQLiteDB(context.Background(), filepath.Join(t.TempDir(), "fresh_hugod_1.db"))
+	if err != nil {
+		t.Fatalf("OpenSQLiteDB 2: %v", err)
+	}
+	t.Cleanup(func() { _ = db2.Close() })
+	sqlStore2, err := commands.NewSQLiteInboxStore(context.Background(), db2)
+	if err != nil {
+		t.Fatalf("NewSQLiteInboxStore 2: %v", err)
+	}
+	inbox2, err := commands.NewInbox(commands.InboxConfig{
+		Registry: reg,
+		Store:    sqlStore2,
+	})
+	if err != nil {
+		t.Fatalf("NewInbox 2: %v", err)
+	}
+	stop2 := connectPipe(t, queue, inbox2, testAccountA, testDevice1)
+	waitForCondition(t, 3*time.Second, "cseq 4 applied on recreated hugod.db", func() bool {
+		got, gErr := queue.Get(ctx, testDevice1, 4)
+		return gErr == nil && got.Status == ports.CommandStatusApplied
+	})
+	stop2()
+
+	// Step 3: Recreate hugod.db AGAIN when cloud queue has 0 unacked at connect
+	// time, then enqueue cseq 5 AFTER the stream is already connected.
+	db3, err := devices.OpenSQLiteDB(context.Background(), filepath.Join(t.TempDir(), "fresh_hugod_2.db"))
+	if err != nil {
+		t.Fatalf("OpenSQLiteDB 3: %v", err)
+	}
+	t.Cleanup(func() { _ = db3.Close() })
+	sqlStore3, err := commands.NewSQLiteInboxStore(context.Background(), db3)
+	if err != nil {
+		t.Fatalf("NewSQLiteInboxStore 3: %v", err)
+	}
+	inbox3, err := commands.NewInbox(commands.InboxConfig{
+		Registry: reg,
+		Store:    sqlStore3,
+	})
+	if err != nil {
+		t.Fatalf("NewInbox 3: %v", err)
+	}
+	stop3 := connectPipe(t, queue, inbox3, testAccountA, testDevice1)
+	waitForCondition(t, 2*time.Second, "fresh inbox3 connected", func() bool {
+		return queue.HasActiveStream(testAccountA, testDevice1)
+	})
+	if _, err := queue.Enqueue(ctx, testDevice1, "bot.update", json.RawMessage(`{"after_wipe":2}`)); err != nil {
+		t.Fatalf("Enqueue 5: %v", err)
+	}
+	waitForCondition(t, 3*time.Second, "live cseq 5 applied on fresh inbox3", func() bool {
+		got, gErr := queue.Get(ctx, testDevice1, 5)
+		return gErr == nil && got.Status == ports.CommandStatusApplied
+	})
+	stop3()
+
+	// Verify baseline persisted in SQLite and out-of-order guard still catches real gaps.
+	highest, err := inbox3.HighestTerminalCSeq(context.Background(), testAccountA, testDevice1)
+	if err != nil || highest != 5 {
+		t.Fatalf("expected inbox3 HighestTerminalCSeq == 5, got %d (err=%v)", highest, err)
+	}
+	if _, err := inbox3.Apply(ctx, ports.Command{
+		AccountID: testAccountA,
+		DeviceID:  testDevice1,
+		CSeq:      7, // cseq 6 skipped!
+		Type:      "bot.update",
+		Payload:   json.RawMessage(`{}`),
+	}); !errors.Is(err, commands.ErrOutOfOrder) {
+		t.Fatalf("expected ErrOutOfOrder when real unacked cseq 6 is skipped, got %v", err)
+	}
+
+	mu.Lock()
+	gotApplied := append([]int64(nil), applied...)
+	mu.Unlock()
+	if len(gotApplied) != 5 || gotApplied[0] != 1 || gotApplied[3] != 4 || gotApplied[4] != 5 {
+		t.Fatalf("expected applied cseqs [1 2 3 4 5], got %v", gotApplied)
+	}
+}
+
+// TestAC3_BugbotFix5_OversizedCommandAndResultNeverWedgeStream verifies:
+//   - Queue.Enqueue rejects payloads whose wire frame exceeds MaxFrameBytes
+//     BEFORE persisting a cseq.
+//   - A pre-existing oversized DB row is rejected cleanly during drain without
+//     head-of-line wedging subsequent commands.
+//   - Oversized CommandResult.Data returned by an applier is truncated/bounded
+//     in Inbox so the ack never wedges the device stream.
+func TestAC3_BugbotFix5_OversizedCommandAndResultNeverWedgeStream(t *testing.T) {
+	t.Parallel()
+	ctx := ports.WithAccount(context.Background(), testAccountA)
+	const smallMaxFrame int64 = 512
+
+	memStore := commands.NewMemoryStore(nil)
+	queue, err := commands.NewQueue(commands.QueueConfig{
+		Store:         memStore,
+		MaxFrameBytes: smallMaxFrame,
+	})
+	if err != nil {
+		t.Fatalf("NewQueue: %v", err)
+	}
+
+	// 1. Oversized Enqueue is rejected BEFORE allocating cseq or storing row.
+	oversizedPayload := json.RawMessage(`{"blob":"` + strings.Repeat("A", 1024) + `"}`)
+	if _, err := queue.Enqueue(ctx, testDevice1, "bot.update", oversizedPayload); !errors.Is(err, commands.ErrFrameTooLarge) || !errors.Is(err, ports.ErrInvalidInput) {
+		t.Fatalf("expected ErrFrameTooLarge/ErrInvalidInput for oversized enqueue, got %v", err)
+	}
+	unacked, err := queue.ListUnacked(ctx, testDevice1, 10)
+	if err != nil || len(unacked) != 0 {
+		t.Fatalf("expected 0 rows stored after rejected oversized enqueue, got %d (err=%v)", len(unacked), err)
+	}
+
+	// 2. Inject one pre-existing oversized row directly into the store (cseq 1),
+	// followed by two valid commands (cseq 2 with oversized applier result, cseq 3 normal).
+	if _, err := memStore.Enqueue(ctx, testDevice1, "bot.update", oversizedPayload); err != nil {
+		t.Fatalf("direct store Enqueue cseq 1: %v", err)
+	}
+	if _, err := queue.Enqueue(ctx, testDevice1, "huge.result", json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("Enqueue cseq 2: %v", err)
+	}
+	if _, err := queue.Enqueue(ctx, testDevice1, "small.ok", json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("Enqueue cseq 3: %v", err)
+	}
+
+	reg := commands.NewRegistry()
+	_ = reg.Register("huge.result", func(_ context.Context, _ ports.Command) (ports.CommandResult, error) {
+		return ports.CommandResult{
+			Data: json.RawMessage(`{"output":"` + strings.Repeat("B", 2048) + `"}`),
+		}, nil
+	})
+	_ = reg.Register("small.ok", func(_ context.Context, _ ports.Command) (ports.CommandResult, error) {
+		return ports.CommandResult{Data: json.RawMessage(`{"ok":true}`)}, nil
+	})
+
+	inbox, err := commands.NewInbox(commands.InboxConfig{
+		Registry:      reg,
+		MaxFrameBytes: smallMaxFrame,
+	})
+	if err != nil {
+		t.Fatalf("NewInbox: %v", err)
+	}
+
+	stop := connectPipe(t, queue, inbox, testAccountA, testDevice1)
+	waitForCondition(t, 3*time.Second, "all 3 commands terminal without stream wedge", func() bool {
+		rem, lErr := queue.ListUnacked(ctx, testDevice1, 10)
+		return lErr == nil && len(rem) == 0
+	})
+	stop()
+
+	g1, _ := queue.Get(ctx, testDevice1, 1)
+	g2, _ := queue.Get(ctx, testDevice1, 2)
+	g3, _ := queue.Get(ctx, testDevice1, 3)
+
+	if g1.Status != ports.CommandStatusRejected {
+		t.Fatalf("expected pre-existing oversized cseq 1 to be rejected, got %s", g1.Status)
+	}
+	if g2.Status != ports.CommandStatusApplied || !strings.Contains(string(g2.Result), `"truncated":true`) {
+		t.Fatalf("expected cseq 2 applied with truncated result notice, got status=%s result=%s", g2.Status, string(g2.Result))
+	}
+	if g3.Status != ports.CommandStatusApplied {
+		t.Fatalf("expected cseq 3 applied cleanly after cseq 1 & 2, got %s", g3.Status)
+	}
+}
+
+// TestAC3_BugbotFix6_HelloValidatedBeforeDisplacingActiveStream verifies that
+// Queue.ServeStream reads and validates FrameTypeHello BEFORE displacing any
+// active command stream or writing commands, so non-command streams, stalled
+// probes, or mismatched devices never disrupt an active healthy stream.
+func TestAC3_BugbotFix6_HelloValidatedBeforeDisplacingActiveStream(t *testing.T) {
+	t.Parallel()
+	ctx := ports.WithAccount(context.Background(), testAccountA)
+
+	queue, err := commands.NewQueue(commands.QueueConfig{
+		Store:        commands.NewMemoryStore(nil),
+		HelloTimeout: 40 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewQueue: %v", err)
+	}
+
+	reg := commands.NewRegistry()
+	var applied []int64
+	var mu sync.Mutex
+	_ = reg.Register("bot.update", func(_ context.Context, cmd ports.Command) (ports.CommandResult, error) {
+		mu.Lock()
+		applied = append(applied, cmd.CSeq)
+		mu.Unlock()
+		return ports.CommandResult{Data: json.RawMessage(`{"ok":true}`)}, nil
+	})
+	inbox, err := commands.NewInbox(commands.InboxConfig{Registry: reg})
+	if err != nil {
+		t.Fatalf("NewInbox: %v", err)
+	}
+
+	// Start healthy stream 1 and drain cseq 1.
+	if _, err := queue.Enqueue(ctx, testDevice1, "bot.update", json.RawMessage(`{"n":1}`)); err != nil {
+		t.Fatalf("Enqueue 1: %v", err)
+	}
+	stopHealthy := connectPipe(t, queue, inbox, testAccountA, testDevice1)
+	waitForCondition(t, 3*time.Second, "cseq 1 applied on healthy stream", func() bool {
+		got, gErr := queue.Get(ctx, testDevice1, 1)
+		return gErr == nil && got.Status == ports.CommandStatusApplied
+	})
+
+	// Rogue 1: non-command stream (e.g. events stream) must be rejected without displacing healthy stream.
+	c1, p1 := net.Pipe()
+	errCh1 := make(chan error, 1)
+	go func() {
+		errCh1 <- queue.ServeStream(context.Background(), testAccountA, testDevice1, c1)
+		_ = c1.Close()
+	}()
+	_, _ = p1.Write([]byte(`{"type":"events.hello","device_id":"` + testDevice1 + `"}` + "\n"))
+	if rErr := <-errCh1; !errors.Is(rErr, ports.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for non-command hello, got %v", rErr)
+	}
+	_ = p1.Close()
+
+	// Rogue 2: stalled stream sending nothing must time out at HelloTimeout without displacing healthy stream.
+	c2, p2 := net.Pipe()
+	errCh2 := make(chan error, 1)
+	go func() {
+		errCh2 <- queue.ServeStream(context.Background(), testAccountA, testDevice1, c2)
+		_ = c2.Close()
+	}()
+	if rErr := <-errCh2; rErr == nil {
+		t.Fatal("expected timeout error for stalled stream without hello")
+	}
+	_ = p2.Close()
+
+	// Rogue 3: hello with mismatched device_id must be rejected without displacing healthy stream.
+	c3, p3 := net.Pipe()
+	errCh3 := make(chan error, 1)
+	go func() {
+		errCh3 <- queue.ServeStream(context.Background(), testAccountA, testDevice1, c3)
+		_ = c3.Close()
+	}()
+	_, _ = p3.Write([]byte(`{"type":"commands.hello","device_id":"` + testDevice2 + `"}` + "\n"))
+	if rErr := <-errCh3; !errors.Is(rErr, ports.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for mismatched hello device_id, got %v", rErr)
+	}
+	_ = p3.Close()
+
+	// Original healthy stream MUST still be registered and immediately drain cseq 2!
+	if !queue.HasActiveStream(testAccountA, testDevice1) {
+		t.Fatal("expected original healthy stream to remain active after rogue streams were rejected")
+	}
+	if _, err := queue.Enqueue(ctx, testDevice1, "bot.update", json.RawMessage(`{"n":2}`)); err != nil {
+		t.Fatalf("Enqueue 2: %v", err)
+	}
+	waitForCondition(t, 3*time.Second, "cseq 2 delivered on undisturbed original stream", func() bool {
+		got, gErr := queue.Get(ctx, testDevice1, 2)
+		return gErr == nil && got.Status == ports.CommandStatusApplied
+	})
+	stopHealthy()
+
+	mu.Lock()
+	gotApplied := append([]int64(nil), applied...)
+	mu.Unlock()
+	if len(gotApplied) != 2 || gotApplied[0] != 1 || gotApplied[1] != 2 {
+		t.Fatalf("expected applied [1 2], got %v", gotApplied)
+	}
 }

@@ -82,6 +82,7 @@ func init() {
 	register(mfa.WireCloud)
 	register(integrationcatalog.WireCloud)
 	register(stage.WireApp)
+	register(synccommands.WireCloud)
 	register(apipush.WireApp)
 	register(pluginsapi.WireApp)
 	register(apikeys.WireApp)
@@ -95,5 +96,5 @@ func init() {
 	register(authdevices.WireApp)
 	register(skillsapi.WireCloud)
 	register(tunnelhub.WireApp)
-	register(synccommands.WireCloud)
+	register(synccommands.WireHub)
 }

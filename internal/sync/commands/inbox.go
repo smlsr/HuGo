@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hashicorp/yamux"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
@@ -23,6 +24,11 @@ import (
 	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	tunnelclient "github.com/hugo-ai/hugo/internal/tunnel/client"
 	"github.com/hugo-ai/hugo/pkg/ports"
+)
+
+const (
+	maxConsecutiveSessionFailures = 5
+	maxAckReasonBytes             = 4096
 )
 
 // InboxRecord captures the bot's local durable state for one command cseq so a
@@ -46,6 +52,15 @@ type InboxStore interface {
 	Get(ctx context.Context, accountID, deviceID string, cseq int64) (InboxRecord, bool, error)
 	Put(ctx context.Context, rec InboxRecord) error
 	HighestTerminalCSeq(ctx context.Context, accountID, deviceID string) (int64, error)
+	SetBaselineCSeq(ctx context.Context, accountID, deviceID string, cseq int64) error
+}
+
+// StreamSession is the minimal tunnel session surface used by RunSessionLoop
+// to reopen bot-initiated sync streams or close broken sessions so the tunnel
+// client reconnects cleanly. *tunnelclient.Session satisfies this interface.
+type StreamSession interface {
+	OpenStream() (net.Conn, error)
+	Close() error
 }
 
 // ResultRecorder records the secret-free CommandResultEvent emitted when a
@@ -122,15 +137,17 @@ type inboxKey struct {
 // MemoryInboxStore is an in-memory InboxStore and ResultRecorder suitable for
 // unit tests and ephemeral runs.
 type MemoryInboxStore struct {
-	mu      sync.RWMutex
-	records map[inboxKey]InboxRecord
-	events  []CommandResultEvent
+	mu        sync.RWMutex
+	records   map[inboxKey]InboxRecord
+	baselines map[deviceKey]int64
+	events    []CommandResultEvent
 }
 
 // NewMemoryInboxStore constructs an empty MemoryInboxStore.
 func NewMemoryInboxStore() *MemoryInboxStore {
 	return &MemoryInboxStore{
-		records: make(map[inboxKey]InboxRecord),
+		records:   make(map[inboxKey]InboxRecord),
+		baselines: make(map[deviceKey]int64),
 	}
 }
 
@@ -156,13 +173,26 @@ func (m *MemoryInboxStore) Put(_ context.Context, rec InboxRecord) error {
 func (m *MemoryInboxStore) HighestTerminalCSeq(_ context.Context, accountID, deviceID string) (int64, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	var highest int64
+	highest := m.baselines[deviceKey{accountID: accountID, deviceID: deviceID}]
 	for k, rec := range m.records {
 		if k.accountID == accountID && k.deviceID == deviceID && isTerminalStatus(rec.Status) && rec.CSeq > highest {
 			highest = rec.CSeq
 		}
 	}
 	return highest, nil
+}
+
+func (m *MemoryInboxStore) SetBaselineCSeq(_ context.Context, accountID, deviceID string, cseq int64) error {
+	if cseq <= 0 {
+		return nil
+	}
+	key := deviceKey{accountID: accountID, deviceID: deviceID}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if cseq > m.baselines[key] {
+		m.baselines[key] = cseq
+	}
+	return nil
 }
 
 // RecordCommandResult appends ev to the in-memory result event log (idempotent
@@ -192,8 +222,9 @@ func (m *MemoryInboxStore) ResultEvents() []CommandResultEvent {
 	return out
 }
 
-// SQLiteInboxStore persists bot-side inbox progress and command result events
-// in hugod's local SQLite database using database/sql (no GORM dependency).
+// SQLiteInboxStore persists bot-side inbox progress, cloud baseline watermarks,
+// and command result events in hugod's local SQLite database using database/sql
+// (no GORM dependency).
 type SQLiteInboxStore struct {
 	db      *sql.DB
 	writeMu sync.Mutex
@@ -212,8 +243,8 @@ func NewSQLiteInboxStore(ctx context.Context, db *sql.DB) (*SQLiteInboxStore, er
 	return s, nil
 }
 
-// EnsureSchema idempotently creates the local command_inbox and
-// command_result_events tables.
+// EnsureSchema idempotently creates the local command_inbox,
+// command_inbox_watermarks, and command_result_events tables.
 func (s *SQLiteInboxStore) EnsureSchema(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -234,6 +265,13 @@ func (s *SQLiteInboxStore) EnsureSchema(ctx context.Context) error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_command_inbox_terminal
 			ON command_inbox (account_id, device_id, status, cseq)`,
+		`CREATE TABLE IF NOT EXISTS command_inbox_watermarks (
+			account_id    TEXT NOT NULL,
+			device_id     TEXT NOT NULL,
+			baseline_cseq INTEGER NOT NULL DEFAULT 0,
+			updated_at    TEXT NOT NULL,
+			PRIMARY KEY (account_id, device_id)
+		)`,
 		`CREATE TABLE IF NOT EXISTS command_result_events (
 			account_id TEXT NOT NULL,
 			device_id  TEXT NOT NULL,
@@ -362,19 +400,50 @@ func (s *SQLiteInboxStore) HighestTerminalCSeq(ctx context.Context, accountID, d
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	var highest sql.NullInt64
+	var highest int64
 	err := s.db.QueryRowContext(ctx, `
-		SELECT MAX(cseq)
-		FROM command_inbox
-		WHERE account_id = ? AND device_id = ? AND status IN (?, ?)
-	`, accountID, deviceID, string(ports.CommandStatusApplied), string(ports.CommandStatusRejected)).Scan(&highest)
+		SELECT MAX(
+			COALESCE((
+				SELECT MAX(cseq)
+				FROM command_inbox
+				WHERE account_id = ? AND device_id = ? AND status IN (?, ?)
+			), 0),
+			COALESCE((
+				SELECT baseline_cseq
+				FROM command_inbox_watermarks
+				WHERE account_id = ? AND device_id = ?
+			), 0)
+		)
+	`,
+		accountID, deviceID, string(ports.CommandStatusApplied), string(ports.CommandStatusRejected),
+		accountID, deviceID,
+	).Scan(&highest)
 	if err != nil {
 		return 0, fmt.Errorf("sync/commands: highest terminal cseq: %w", err)
 	}
-	if !highest.Valid {
-		return 0, nil
+	return highest, nil
+}
+
+func (s *SQLiteInboxStore) SetBaselineCSeq(ctx context.Context, accountID, deviceID string, cseq int64) error {
+	if cseq <= 0 {
+		return nil
 	}
-	return highest.Int64, nil
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO command_inbox_watermarks (account_id, device_id, baseline_cseq, updated_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(account_id, device_id) DO UPDATE SET
+			baseline_cseq = MAX(command_inbox_watermarks.baseline_cseq, excluded.baseline_cseq),
+			updated_at    = excluded.updated_at
+	`, accountID, deviceID, cseq, time.Now().UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return fmt.Errorf("sync/commands: set baseline cseq: %w", err)
+	}
+	return nil
 }
 
 // RecordCommandResult persists one secret-free CommandResultEvent idempotently
@@ -462,12 +531,13 @@ type InboxConfig struct {
 	TracerProvider trace.TracerProvider
 	MaxFrameBytes  int64
 	// RetryBackoffMin and RetryBackoffMax control exponential backoff when an
-	// applier returns a transient error on RunStream.
+	// applier returns a transient error on RunStream or when RunSessionLoop
+	// reopens a sync stream after an early exit.
 	RetryBackoffMin time.Duration
 	RetryBackoffMax time.Duration
 	// MaxTransientRetries bounds retries per delivered command on a single
-	// stream before returning the error so the tunnel reconnects. 0 defaults to
-	// 3 retries (4 total attempts per stream).
+	// stream before returning the error so the session loop reopens cleanly.
+	// 0 defaults to 3 retries (4 total attempts per stream).
 	MaxTransientRetries int
 }
 
@@ -562,13 +632,38 @@ func (in *Inbox) Registry() *Registry {
 	return in.registry
 }
 
-// HighestTerminalCSeq returns the highest locally completed (applied or
-// rejected) cseq for (accountID, deviceID).
+// HighestTerminalCSeq returns the highest locally completed (applied,
+// rejected, or cloud-confirmed baseline) cseq for (accountID, deviceID).
 func (in *Inbox) HighestTerminalCSeq(ctx context.Context, accountID, deviceID string) (int64, error) {
 	if in == nil || in.store == nil {
 		return 0, fmt.Errorf("%w: inbox store is nil", ports.ErrInvalidInput)
 	}
 	return in.store.HighestTerminalCSeq(ctx, strings.TrimSpace(accountID), strings.TrimSpace(deviceID))
+}
+
+// AdvanceBaseline monotonically raises the local terminal watermark to
+// cloud-confirmed baselineCSeq when a fresh/recreated hugod.db reconnects to a
+// cloud queue whose earlier cseqs are already terminal.
+func (in *Inbox) AdvanceBaseline(ctx context.Context, accountID, deviceID string, baselineCSeq int64) error {
+	if in == nil || in.store == nil {
+		return fmt.Errorf("%w: inbox store is nil", ports.ErrInvalidInput)
+	}
+	if baselineCSeq <= 0 {
+		return nil
+	}
+	accountID = strings.TrimSpace(accountID)
+	deviceID = strings.TrimSpace(deviceID)
+	if accountID == "" {
+		return ports.ErrMissingAccount
+	}
+	if deviceID == "" {
+		return fmt.Errorf("%w: device_id is required", ports.ErrInvalidInput)
+	}
+
+	devMu := in.lockForDevice(accountID, deviceID)
+	devMu.Lock()
+	defer devMu.Unlock()
+	return in.store.SetBaselineCSeq(ctx, accountID, deviceID, baselineCSeq)
 }
 
 // Apply executes one command idempotently for its (account_id, device_id, cseq).
@@ -586,6 +681,8 @@ func (in *Inbox) HighestTerminalCSeq(ctx context.Context, accountID, deviceID st
 //     unregistered command type produces a final rejected ack (never retried).
 //   - An applier returning a non-nil error leaves the command non-terminal so
 //     it can be retried.
+//   - Oversized result payloads are bounded to MaxFrameBytes so an applier
+//     result can never head-of-line wedge the sync stream.
 func (in *Inbox) Apply(ctx context.Context, cmd ports.Command) (CommandAck, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -631,7 +728,7 @@ func (in *Inbox) Apply(ctx context.Context, cmd ports.Command) (CommandAck, erro
 			}
 		}
 		logCommandEvent(acctCtx, in.logger, slog.LevelInfo, accountID, "", "", deviceID, existing.CSeq, existing.Type, "apply_replay_ack")
-		return recordToAck(existing), nil
+		return in.boundAckForWire(acctCtx, recordToAck(existing)), nil
 	}
 
 	highest, err := in.store.HighestTerminalCSeq(acctCtx, accountID, deviceID)
@@ -710,6 +807,12 @@ func (in *Inbox) Apply(ctx context.Context, cmd ports.Command) (CommandAck, erro
 		}
 	}
 
+	// Ensure the resulting ack frame always fits within MaxFrameBytes before
+	// committing so oversized applier results can never wedge the sync stream.
+	boundedAck := in.boundAckForWire(acctCtx, recordToAck(terminal))
+	terminal.Reason = boundedAck.Reason
+	terminal.Data = cloneRawMessage(boundedAck.Data)
+
 	// Commit terminal state BEFORE recording external events so a crash after
 	// apply never re-executes the applier.
 	if err := in.store.Put(acctCtx, terminal); err != nil {
@@ -730,6 +833,42 @@ func (in *Inbox) Apply(ctx context.Context, cmd ports.Command) (CommandAck, erro
 	}
 	logCommandEvent(acctCtx, in.logger, slog.LevelInfo, accountID, "", "", deviceID, terminal.CSeq, terminal.Type, outcome)
 	return recordToAck(terminal), nil
+}
+
+func (in *Inbox) boundAckForWire(ctx context.Context, ack CommandAck) CommandAck {
+	frame := StreamFrame{Type: FrameTypeAck, Ack: &ack}
+	if _, err := marshalFrameBytes(frame, in.maxFrameBytes); err == nil {
+		return ack
+	}
+
+	// Truncate oversized Reason first if needed, then replace oversized Data
+	// with a bounded truncation notice so the ack always fits the wire cap.
+	trimmed := ack
+	if len(trimmed.Reason) > maxAckReasonBytes {
+		trimmed.Reason = truncateUTF8(trimmed.Reason, maxAckReasonBytes-3) + "..."
+	}
+	trimmed.Data = json.RawMessage(`{"truncated":true,"error":"result exceeded max_frame_bytes"}`)
+	if _, err := marshalFrameBytes(StreamFrame{Type: FrameTypeAck, Ack: &trimmed}, in.maxFrameBytes); err != nil {
+		trimmed.Data = nil
+		if trimmed.Status == ports.CommandStatusRejected {
+			trimmed.Reason = "rejected (result truncated)"
+		} else {
+			trimmed.Reason = ""
+		}
+	}
+	logCommandEvent(ctx, in.logger, slog.LevelWarn, ack.AccountID, "", "", ack.DeviceID, ack.CSeq, "", "result_truncated")
+	return trimmed
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && (s[cut]&0xC0) == 0x80 {
+		cut--
+	}
+	return s[:cut]
 }
 
 // ApplyBatch sorts cmds by ascending cseq and applies each in order, stopping
@@ -819,9 +958,22 @@ func (in *Inbox) RunStream(ctx context.Context, accountID, deviceID string, stre
 			}
 			return err
 		}
-		if frame.Type != FrameTypeCommand || frame.Command == nil {
+		switch frame.Type {
+		case FrameTypeWelcome:
+			if frame.LastCSeq > 0 {
+				if err := in.AdvanceBaseline(acctCtx, accountID, deviceID, frame.LastCSeq); err != nil {
+					return err
+				}
+			}
+			continue
+		case FrameTypeCommand:
+			if frame.Command == nil {
+				continue
+			}
+		default:
 			continue
 		}
+
 		if strings.TrimSpace(frame.Command.DeviceID) != deviceID {
 			logCommandEvent(acctCtx, in.logger, slog.LevelWarn, accountID, "", "", deviceID, frame.Command.CSeq, frame.Command.Type, "stream_device_mismatch")
 			continue
@@ -829,6 +981,12 @@ func (in *Inbox) RunStream(ctx context.Context, accountID, deviceID string, stre
 		if frame.Command.AccountID != "" && strings.TrimSpace(frame.Command.AccountID) != accountID {
 			logCommandEvent(acctCtx, in.logger, slog.LevelWarn, accountID, "", "", deviceID, frame.Command.CSeq, frame.Command.Type, "stream_account_mismatch")
 			continue
+		}
+
+		if frame.Command.BaselineCSeq > 0 {
+			if err := in.AdvanceBaseline(acctCtx, accountID, deviceID, frame.Command.BaselineCSeq); err != nil {
+				return err
+			}
 		}
 
 		cmd := wireToCommand(frame.Command)
@@ -848,6 +1006,105 @@ func (in *Inbox) RunStream(ctx context.Context, accountID, deviceID string, stre
 			return err
 		}
 	}
+}
+
+// RunSessionLoop owns the bot-side command sync stream lifecycle for one
+// connected tunnel session. If OpenStream or RunStream exits early while ctx
+// is still active, it backs off and reopens the sync stream. On fatal or
+// repeated unrecoverable failures it closes sess so the tunnel client tears
+// down the unhealthy session and reconnects cleanly instead of leaving a
+// zombie online session with dead command delivery.
+func (in *Inbox) RunSessionLoop(ctx context.Context, accountID, deviceID string, sess StreamSession) {
+	if in == nil || sess == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	backoff := in.retryBackoffMin
+	consecutiveFailures := 0
+
+	waitBackoff := func() bool {
+		timer := time.NewTimer(backoff)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-timer.C:
+			backoff *= 2
+			if backoff > in.retryBackoffMax {
+				backoff = in.retryBackoffMax
+			}
+			return true
+		}
+	}
+
+	for ctx.Err() == nil {
+		stream, openErr := sess.OpenStream()
+		if openErr != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			consecutiveFailures++
+			logCommandEvent(ctx, in.logger, slog.LevelWarn, accountID, "", "", deviceID, 0, "", "stream_open_error")
+			if isFatalSessionError(openErr) || consecutiveFailures >= maxConsecutiveSessionFailures {
+				logCommandEvent(ctx, in.logger, slog.LevelWarn, accountID, "", "", deviceID, 0, "", "stream_session_close")
+				_ = sess.Close()
+				return
+			}
+			if !waitBackoff() {
+				return
+			}
+			continue
+		}
+
+		startedAt := time.Now()
+		runErr := in.RunStream(ctx, accountID, deviceID, stream)
+		_ = stream.Close()
+
+		if ctx.Err() != nil {
+			return
+		}
+
+		if runErr != nil {
+			logCommandEvent(ctx, in.logger, slog.LevelWarn, accountID, "", "", deviceID, 0, "", "stream_run_error")
+			if isFatalStreamError(runErr) {
+				logCommandEvent(ctx, in.logger, slog.LevelWarn, accountID, "", "", deviceID, 0, "", "stream_session_close")
+				_ = sess.Close()
+				return
+			}
+		}
+
+		// Reset failure counter and backoff when the stream stayed healthy for
+		// at least retryBackoffMax before dropping.
+		if time.Since(startedAt) >= in.retryBackoffMax {
+			consecutiveFailures = 0
+			backoff = in.retryBackoffMin
+		} else {
+			consecutiveFailures++
+			if consecutiveFailures >= maxConsecutiveSessionFailures {
+				logCommandEvent(ctx, in.logger, slog.LevelWarn, accountID, "", "", deviceID, 0, "", "stream_session_close")
+				_ = sess.Close()
+				return
+			}
+		}
+
+		if !waitBackoff() {
+			return
+		}
+	}
+}
+
+func isFatalSessionError(err error) bool {
+	return errors.Is(err, net.ErrClosed) || errors.Is(err, yamux.ErrSessionShutdown) || errors.Is(err, io.ErrClosedPipe)
+}
+
+func isFatalStreamError(err error) bool {
+	return errors.Is(err, ports.ErrMissingAccount) ||
+		errors.Is(err, ports.ErrInvalidInput) ||
+		errors.Is(err, ErrFrameTooLarge) ||
+		errors.Is(err, ErrOutOfOrder)
 }
 
 func (in *Inbox) applyWithRetry(ctx context.Context, cmd ports.Command) (CommandAck, error) {
@@ -964,9 +1221,9 @@ func RegistryFromApp(a *botapp.App) *Registry {
 }
 
 // WireBot wires the bot-side command applier Registry and Inbox into hugod's
-// composition root. When tunnelclient.Client is present on the app, it opens a
-// sync stream on every tunnel connect/reconnect and drains commands through the
-// inbox.
+// composition root. When tunnelclient.Client is present on the app, it runs
+// RunSessionLoop on every connected session so sync streams automatically
+// reopen on transient exits and tear down broken sessions on fatal errors.
 func WireBot(a *botapp.App) error {
 	if a == nil {
 		return nil
@@ -1036,17 +1293,8 @@ func WireBot(a *botapp.App) error {
 			if sess == nil {
 				return
 			}
-			stream, sErr := sess.OpenStream()
-			if sErr != nil {
-				info := sess.Info()
-				logCommandEvent(sessCtx, a.Logger, slog.LevelWarn, info.AccountID, "", "", info.DeviceID, 0, "", "stream_open_error")
-				return
-			}
-			defer func() { _ = stream.Close() }()
 			info := sess.Info()
-			if rErr := inbox.RunStream(sessCtx, info.AccountID, info.DeviceID, stream); rErr != nil && sessCtx.Err() == nil {
-				logCommandEvent(sessCtx, a.Logger, slog.LevelWarn, info.AccountID, "", "", info.DeviceID, 0, "", "stream_run_error")
-			}
+			inbox.RunSessionLoop(sessCtx, info.AccountID, info.DeviceID, sess)
 		})
 	}
 
