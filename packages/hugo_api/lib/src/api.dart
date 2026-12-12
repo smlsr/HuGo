@@ -40,6 +40,7 @@ import 'package:hugo_api/src/api/runs_api.dart';
 import 'package:hugo_api/src/api/scim_api.dart';
 import 'package:hugo_api/src/api/signin_api.dart';
 import 'package:hugo_api/src/api/skills_api.dart';
+import 'package:hugo_api/src/api/storage_api.dart';
 import 'package:hugo_api/src/api/teach_api.dart';
 import 'package:hugo_api/src/api/tunnel_api.dart';
 
@@ -330,6 +331,12 @@ class HugoApi {
   /// by doing that all interceptors will not be executed
   SkillsApi getSkillsApi() {
     return SkillsApi(dio);
+  }
+
+  /// Get StorageApi instance, base route and serializer can be overridden by a given but be careful,
+  /// by doing that all interceptors will not be executed
+  StorageApi getStorageApi() {
+    return StorageApi(dio);
   }
 
   /// Get TeachApi instance, base route and serializer can be overridden by a given but be careful,

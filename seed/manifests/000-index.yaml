@@ -15,3 +15,6 @@
 #   210-260  SEED-OPS   (210-devices, 220-computers, 230-approvals, 240-audit, 250-billing, 260-registry)
 version: 1
 manifests:
+  - file: 235-storage-cache.yaml
+    owner: CAP-STORAGE-CORE
+    description: Default Cloud-first companion (2 GiB) and Desktop host (10 GiB) storage policies plus 12 Acme sample tiered objects across all 6 categories (browser_auth_profiles protected) and 1 Globex tenant-isolation sample.

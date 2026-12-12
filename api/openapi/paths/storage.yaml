@@ -1,0 +1,589 @@
+/api/v1/storage/summary:
+  get:
+    operationId: getStorageSummary
+    tags:
+    - storage
+    summary: Get storage summary
+    description: |
+      Returns the tenant-scoped storage tier summary and local cache quota
+      accounting across all six managed cache categories (`artifacts`,
+      `recordings`, `browser_cache`, `skill_venvs`, `offline_db`, `logs_temp`).
+
+      `browser_auth_profiles` is strictly isolated from local cache eviction and
+      `Clear Cache`; `protect_auth_profiles` is always reported as `true`.
+      Enforced by Casbin (`x-authz: {obj: storage, act: read}`). Requesting a
+      `device_id` belonging to another tenant always returns `404 not_found`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-STORAGE-CORE
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: storage
+      act: read
+    parameters:
+    - name: device_id
+      in: query
+      required: false
+      description: Optional ULID of a tenant-owned device to inspect. Omit to summarize the tenant's primary storage device.
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    responses:
+      '200':
+        description: Storage summary for the requested device.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` for tenant storage quota state.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/StorageSummary'
+            examples:
+              companionSummary:
+                summary: Acme companion device with 2 GiB local cache cap
+                value:
+                  device_id: 01J0DEV0000000000000000001
+                  default_tier: cloud
+                  cache_cap_bytes: 2147483648
+                  total_bytes: 52428800
+                  local_cache_bytes: 31457280
+                  pinned_bytes: 10485760
+                  evictable_bytes: 20971520
+                  protect_auth_profiles: true
+                  categories:
+                  - category: artifacts
+                    object_count: 2
+                    total_bytes: 15728640
+                    pinned_bytes: 5242880
+                    evictable_bytes: 10485760
+                  - category: recordings
+                    object_count: 1
+                    total_bytes: 10485760
+                    pinned_bytes: 5242880
+                    evictable_bytes: 5242880
+                  - category: browser_cache
+                    object_count: 1
+                    total_bytes: 5242880
+                    pinned_bytes: 0
+                    evictable_bytes: 5242880
+                  - category: skill_venvs
+                    object_count: 0
+                    total_bytes: 0
+                    pinned_bytes: 0
+                    evictable_bytes: 0
+                  - category: offline_db
+                    object_count: 0
+                    total_bytes: 0
+                    pinned_bytes: 0
+                    evictable_bytes: 0
+                  - category: logs_temp
+                    object_count: 0
+                    total_bytes: 0
+                    pinned_bytes: 0
+                    evictable_bytes: 0
+                  updated_at: '2026-12-12T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/storage/objects:
+  get:
+    operationId: listStorageObjects
+    tags:
+    - storage
+    summary: List storage objects
+    description: |
+      Lists tenant-scoped tiered storage objects tracked in
+      `storage_object_tiers`, optionally filtered by `device_id`, `category`,
+      `tier`, and `pinned` status.
+
+      Enforced by Casbin (`x-authz: {obj: storage, act: read}`). Requesting a
+      `device_id` belonging to another tenant returns `404 not_found`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-STORAGE-CORE
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: storage
+      act: read
+    parameters:
+    - name: device_id
+      in: query
+      required: false
+      description: Optional ULID of a tenant-owned device to filter objects by.
+      schema:
+        type: string
+        pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    - name: category
+      in: query
+      required: false
+      description: Optional storage category filter.
+      schema:
+        $ref: '../hugo.v1.yaml#/components/schemas/StorageCategory'
+    - name: tier
+      in: query
+      required: false
+      description: Optional storage tier filter (`cloud`, `host`, or `local_cache`).
+      schema:
+        $ref: '../hugo.v1.yaml#/components/schemas/StorageTier'
+    - name: pinned
+      in: query
+      required: false
+      description: Optional boolean filter for pinned (`true`) or unpinned (`false`) objects.
+      schema:
+        type: boolean
+    - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
+    - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    responses:
+      '200':
+        description: Paginated list of tenant-scoped storage objects.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/StorageObjectList'
+            examples:
+              listObjects:
+                summary: Tenant storage objects ordered by most recently accessed
+                value:
+                  items:
+                  - id: 01J0ST00000000000000000001
+                    device_id: 01J0DEV0000000000000000001
+                    blob_sha: 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+                    category: artifacts
+                    tier: local_cache
+                    size_bytes: 5242880
+                    pinned: true
+                    cloud_synced: true
+                    last_accessed_at: '2026-12-12T12:00:00Z'
+                  next_cursor: ''
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/storage/policy:
+  put:
+    operationId: putStoragePolicy
+    tags:
+    - storage
+    summary: Update storage policy
+    description: |
+      Creates or updates the per-device storage tiering policy and local cache
+      quota cap (`cache_cap_bytes`, `default_tier`, `eviction_policy`,
+      `protect_auth_profiles`).
+
+      Enforced by Casbin (`x-authz: {obj: storage, act: admin}`). Only `owner`
+      and `admin` roles may modify storage policies; `member`, `approver`, and
+      `viewer` roles receive `403 forbidden`. Targeting another tenant's device
+      returns `404 not_found`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-STORAGE-CORE
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: storage
+      act: admin
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: true
+      description: Device storage policy and local cache cap update.
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PutStoragePolicyRequest'
+          examples:
+            setCompanionCap:
+              summary: Set companion device local cache cap to 2 GiB
+              value:
+                device_id: 01J0DEV0000000000000000001
+                default_tier: cloud
+                cache_cap_bytes: 2147483648
+                eviction_policy: lru_unpinned
+                protect_auth_profiles: true
+    responses:
+      '200':
+        description: Updated storage policy for the device.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/StoragePolicy'
+            examples:
+              updatedPolicy:
+                summary: Persisted 2 GiB companion storage policy
+                value:
+                  id: 01J0STP0000000000000000001
+                  device_id: 01J0DEV0000000000000000001
+                  default_tier: cloud
+                  cache_cap_bytes: 2147483648
+                  eviction_policy: lru_unpinned
+                  protect_auth_profiles: true
+                  updated_at: '2026-12-12T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/storage/objects/{sha}/pin:
+  post:
+    operationId: pinStorageObject
+    tags:
+    - storage
+    summary: Pin storage object
+    description: |
+      Pins a tenant-scoped storage object by SHA-256 digest so automatic LRU
+      eviction and `Clear Cache` skip it.
+
+      Enforced by Casbin (`x-authz: {obj: storage, act: write}`). Missing or
+      cross-tenant objects always return `404 not_found`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-STORAGE-CORE
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: storage
+      act: write
+    parameters:
+    - name: sha
+      in: path
+      required: true
+      description: Lowercase 64-character hex SHA-256 digest of the blob to pin.
+      schema:
+        type: string
+        pattern: ^[a-f0-9]{64}$
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: false
+      description: Optional device scope for pinning the object.
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PinStorageObjectRequest'
+          examples:
+            pinForDevice:
+              summary: Pin an artifact on a specific device
+              value:
+                device_id: 01J0DEV0000000000000000001
+    responses:
+      '200':
+        description: Storage object pinned.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/StorageObject'
+            examples:
+              pinnedObject:
+                summary: Pinned artifact object
+                value:
+                  id: 01J0ST00000000000000000001
+                  device_id: 01J0DEV0000000000000000001
+                  blob_sha: 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+                  category: artifacts
+                  tier: local_cache
+                  size_bytes: 5242880
+                  pinned: true
+                  cloud_synced: true
+                  last_accessed_at: '2026-12-12T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/storage/objects/{sha}/unpin:
+  post:
+    operationId: unpinStorageObject
+    tags:
+    - storage
+    summary: Unpin storage object
+    description: |
+      Unpins a tenant-scoped storage object by SHA-256 digest so it becomes
+      eligible for automatic LRU eviction and `Clear Cache` once synced to cloud.
+
+      Enforced by Casbin (`x-authz: {obj: storage, act: write}`). Missing or
+      cross-tenant objects always return `404 not_found`.
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-STORAGE-CORE
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: storage
+      act: write
+    parameters:
+    - name: sha
+      in: path
+      required: true
+      description: Lowercase 64-character hex SHA-256 digest of the blob to unpin.
+      schema:
+        type: string
+        pattern: ^[a-f0-9]{64}$
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: false
+      description: Optional device scope for unpinning the object.
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PinStorageObjectRequest'
+          examples:
+            unpinForDevice:
+              summary: Unpin an artifact on a specific device
+              value:
+                device_id: 01J0DEV0000000000000000001
+    responses:
+      '200':
+        description: Storage object unpinned.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/StorageObject'
+            examples:
+              unpinnedObject:
+                summary: Unpinned artifact object
+                value:
+                  id: 01J0ST00000000000000000001
+                  device_id: 01J0DEV0000000000000000001
+                  blob_sha: 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+                  category: artifacts
+                  tier: local_cache
+                  size_bytes: 5242880
+                  pinned: false
+                  cloud_synced: true
+                  last_accessed_at: '2026-12-12T12:00:00Z'
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+
+/api/v1/storage/cache/clear:
+  post:
+    operationId: clearLocalCache
+    tags:
+    - storage
+    summary: Clear local cache
+    description: |
+      Evicts unpinned, `cloud_synced=true` `local_cache` objects for the
+      requested categories (or all six managed cache categories when
+      `categories` is omitted).
+
+      Pinned items, unsynced local items, and the protected
+      `browser_auth_profiles` store are never deleted. Explicitly passing
+      `browser_auth_profiles` in `categories` is rejected with `422
+      validation_failed`. Enforced by Casbin (`x-authz: {obj: storage, act: write}`).
+    x-audience: external
+    x-status: implemented
+    x-ticket: CAP-STORAGE-CORE
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: storage
+      act: write
+    parameters:
+    - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    requestBody:
+      required: false
+      description: Optional device ID and subset of managed cache categories to clear.
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/ClearLocalCacheRequest'
+          examples:
+            clearAllSafeCategories:
+              summary: Clear all six managed local cache categories while keeping pinned items and browser auth profiles
+              value:
+                device_id: 01J0DEV0000000000000000001
+            clearSelectedCategories:
+              summary: Clear only browser_cache and logs_temp
+              value:
+                device_id: 01J0DEV0000000000000000001
+                categories:
+                - browser_cache
+                - logs_temp
+    responses:
+      '200':
+        description: Local cache clear summary confirming `browser_auth_profiles` remained intact.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store`.
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/ClearLocalCacheResult'
+            examples:
+              clearedCache:
+                summary: Evicted unpinned synced items and preserved auth profiles
+                value:
+                  device_id: 01J0DEV0000000000000000001
+                  evicted_count: 3
+                  freed_bytes: 20971520
+                  remaining_bytes: 10485760
+                  skipped_pinned: 2
+                  skipped_unsynced: 1
+                  protected_auth_profiles_kept: true
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '404':
+        $ref: '../hugo.v1.yaml#/components/responses/NotFound'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '422':
+        $ref: '../hugo.v1.yaml#/components/responses/Validation'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'

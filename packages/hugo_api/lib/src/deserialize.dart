@@ -5,6 +5,8 @@ import 'package:hugo_api/src/model/audit_event.dart';
 import 'package:hugo_api/src/model/blob.dart';
 import 'package:hugo_api/src/model/bot.dart';
 import 'package:hugo_api/src/model/channel.dart';
+import 'package:hugo_api/src/model/clear_local_cache_request.dart';
+import 'package:hugo_api/src/model/clear_local_cache_result.dart';
 import 'package:hugo_api/src/model/computer.dart';
 import 'package:hugo_api/src/model/conversation.dart';
 import 'package:hugo_api/src/model/device.dart';
@@ -38,17 +40,24 @@ import 'package:hugo_api/src/model/memory_file.dart';
 import 'package:hugo_api/src/model/my_permissions.dart';
 import 'package:hugo_api/src/model/oidc_provider.dart';
 import 'package:hugo_api/src/model/permission_pair.dart';
+import 'package:hugo_api/src/model/pin_storage_object_request.dart';
 import 'package:hugo_api/src/model/plan.dart';
 import 'package:hugo_api/src/model/plugin_install.dart';
 import 'package:hugo_api/src/model/policy_rule.dart';
 import 'package:hugo_api/src/model/problem.dart';
 import 'package:hugo_api/src/model/push_token.dart';
+import 'package:hugo_api/src/model/put_storage_policy_request.dart';
 import 'package:hugo_api/src/model/registry_plugin.dart';
 import 'package:hugo_api/src/model/routine.dart';
 import 'package:hugo_api/src/model/run.dart';
 import 'package:hugo_api/src/model/search_registry200_response.dart';
 import 'package:hugo_api/src/model/sign_in_request.dart';
 import 'package:hugo_api/src/model/skill.dart';
+import 'package:hugo_api/src/model/storage_category_usage.dart';
+import 'package:hugo_api/src/model/storage_object.dart';
+import 'package:hugo_api/src/model/storage_object_list.dart';
+import 'package:hugo_api/src/model/storage_policy.dart';
+import 'package:hugo_api/src/model/storage_summary.dart';
 import 'package:hugo_api/src/model/teach_session.dart';
 import 'package:hugo_api/src/model/webhook_endpoint.dart';
 
@@ -96,6 +105,10 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Bot.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Channel':
           return Channel.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ClearLocalCacheRequest':
+          return ClearLocalCacheRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ClearLocalCacheResult':
+          return ClearLocalCacheResult.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Computer':
           return Computer.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Conversation':
@@ -162,6 +175,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return OidcProvider.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PermissionPair':
           return PermissionPair.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PinStorageObjectRequest':
+          return PinStorageObjectRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Plan':
           return Plan.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PluginInstall':
@@ -172,6 +187,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Problem.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PushToken':
           return PushToken.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PutStoragePolicyRequest':
+          return PutStoragePolicyRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'RegistryPlugin':
           return RegistryPlugin.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Routine':
@@ -187,6 +204,16 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
         case 'StorageCategory':
           
           
+        case 'StorageCategoryUsage':
+          return StorageCategoryUsage.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'StorageObject':
+          return StorageObject.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'StorageObjectList':
+          return StorageObjectList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'StoragePolicy':
+          return StoragePolicy.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'StorageSummary':
+          return StorageSummary.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'StorageTier':
           
           

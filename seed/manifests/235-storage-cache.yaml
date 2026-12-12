@@ -1,0 +1,165 @@
+version: 1
+name: 235-storage-cache
+sections:
+  - entity: storage_policies
+    natural_key: [account_id, device_id]
+    tenant_scoped: true
+    records:
+      - id: 01J0STP0000000000000000001
+        account_id: 01J0ACME000000000000000001
+        device_id: 01J0DEV0000000000000000001
+        default_tier: cloud
+        cache_cap_bytes: 2147483648
+        eviction_policy: lru_unpinned
+        protect_auth_profiles: true
+        updated_at: '2026-12-12T12:00:00Z'
+      - id: 01J0STP0000000000000000002
+        account_id: 01J0ACME000000000000000001
+        device_id: 01J0DEV0000000000000000002
+        default_tier: host
+        cache_cap_bytes: 10737418240
+        eviction_policy: lru_unpinned
+        protect_auth_profiles: true
+        updated_at: '2026-12-12T12:00:00Z'
+      - id: 01J0STP0000000000000000003
+        account_id: 01J0GBX0000000000000000002
+        device_id: 01J0DEV0000000000000000003
+        default_tier: cloud
+        cache_cap_bytes: 2147483648
+        eviction_policy: lru_unpinned
+        protect_auth_profiles: true
+        updated_at: '2026-12-12T12:00:00Z'
+  - entity: storage_object_tiers
+    natural_key: [account_id, device_id, blob_sha, category]
+    tenant_scoped: true
+    records:
+      - id: 01J0ST00000000000000000001
+        account_id: 01J0ACME000000000000000001
+        device_id: 01J0DEV0000000000000000001
+        blob_sha: 1111111111111111111111111111111111111111111111111111111111111101
+        category: artifacts
+        tier: local_cache
+        size_bytes: 5242880
+        pinned: true
+        cloud_synced: true
+        last_accessed_at: '2026-12-12T11:00:00Z'
+      - id: 01J0ST00000000000000000002
+        account_id: 01J0ACME000000000000000001
+        device_id: 01J0DEV0000000000000000001
+        blob_sha: 1111111111111111111111111111111111111111111111111111111111111102
+        category: artifacts
+        tier: cloud
+        size_bytes: 10485760
+        pinned: false
+        cloud_synced: true
+        last_accessed_at: '2026-12-12T11:05:00Z'
+      - id: 01J0ST00000000000000000003
+        account_id: 01J0ACME000000000000000001
+        device_id: 01J0DEV0000000000000000001
+        blob_sha: 2222222222222222222222222222222222222222222222222222222222222201
+        category: recordings
+        tier: local_cache
+        size_bytes: 8388608
+        pinned: true
+        cloud_synced: true
+        last_accessed_at: '2026-12-12T11:10:00Z'
+      - id: 01J0ST00000000000000000004
+        account_id: 01J0ACME000000000000000001
+        device_id: 01J0DEV0000000000000000001
+        blob_sha: 2222222222222222222222222222222222222222222222222222222222222202
+        category: recordings
+        tier: cloud
+        size_bytes: 16777216
+        pinned: false
+        cloud_synced: true
+        last_accessed_at: '2026-12-12T11:15:00Z'
+      - id: 01J0ST00000000000000000005
+        account_id: 01J0ACME000000000000000001
+        device_id: 01J0DEV0000000000000000001
+        blob_sha: 3333333333333333333333333333333333333333333333333333333333333301
+        category: browser_cache
+        tier: local_cache
+        size_bytes: 4194304
+        pinned: false
+        cloud_synced: true
+        last_accessed_at: '2026-12-12T10:00:00Z'
+      - id: 01J0ST00000000000000000006
+        account_id: 01J0ACME000000000000000001
+        device_id: 01J0DEV0000000000000000002
+        blob_sha: 3333333333333333333333333333333333333333333333333333333333333302
+        category: browser_cache
+        tier: local_cache
+        size_bytes: 6291456
+        pinned: false
+        cloud_synced: true
+        last_accessed_at: '2026-12-12T10:15:00Z'
+      - id: 01J0ST00000000000000000007
+        account_id: 01J0ACME000000000000000001
+        device_id: 01J0DEV0000000000000000002
+        blob_sha: 4444444444444444444444444444444444444444444444444444444444444401
+        category: skill_venvs
+        tier: host
+        size_bytes: 52428800
+        pinned: true
+        cloud_synced: true
+        last_accessed_at: '2026-12-12T11:20:00Z'
+      - id: 01J0ST00000000000000000008
+        account_id: 01J0ACME000000000000000001
+        device_id: 01J0DEV0000000000000000001
+        blob_sha: 4444444444444444444444444444444444444444444444444444444444444402
+        category: skill_venvs
+        tier: local_cache
+        size_bytes: 12582912
+        pinned: false
+        cloud_synced: true
+        last_accessed_at: '2026-12-12T10:30:00Z'
+      - id: 01J0ST00000000000000000009
+        account_id: 01J0ACME000000000000000001
+        device_id: 01J0DEV0000000000000000002
+        blob_sha: 5555555555555555555555555555555555555555555555555555555555555501
+        category: offline_db
+        tier: host
+        size_bytes: 20971520
+        pinned: true
+        cloud_synced: true
+        last_accessed_at: '2026-12-12T11:30:00Z'
+      - id: 01J0ST00000000000000000010
+        account_id: 01J0ACME000000000000000001
+        device_id: 01J0DEV0000000000000000001
+        blob_sha: 5555555555555555555555555555555555555555555555555555555555555502
+        category: offline_db
+        tier: local_cache
+        size_bytes: 3145728
+        pinned: false
+        cloud_synced: false
+        last_accessed_at: '2026-12-12T11:35:00Z'
+      - id: 01J0ST00000000000000000011
+        account_id: 01J0ACME000000000000000001
+        device_id: 01J0DEV0000000000000000001
+        blob_sha: 6666666666666666666666666666666666666666666666666666666666666601
+        category: logs_temp
+        tier: local_cache
+        size_bytes: 1048576
+        pinned: false
+        cloud_synced: true
+        last_accessed_at: '2026-12-12T09:00:00Z'
+      - id: 01J0ST00000000000000000012
+        account_id: 01J0ACME000000000000000001
+        device_id: 01J0DEV0000000000000000002
+        blob_sha: 6666666666666666666666666666666666666666666666666666666666666602
+        category: logs_temp
+        tier: local_cache
+        size_bytes: 2097152
+        pinned: false
+        cloud_synced: true
+        last_accessed_at: '2026-12-12T09:30:00Z'
+      - id: 01J0ST00000000000000000013
+        account_id: 01J0GBX0000000000000000002
+        device_id: 01J0DEV0000000000000000003
+        blob_sha: 7777777777777777777777777777777777777777777777777777777777777701
+        category: artifacts
+        tier: local_cache
+        size_bytes: 4194304
+        pinned: false
+        cloud_synced: true
+        last_accessed_at: '2026-12-12T11:45:00Z'
