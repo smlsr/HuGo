@@ -2622,7 +2622,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List inference models */
+        /**
+         * List inference models
+         * @description Returns enabled platform-managed HUGO Inference catalog entries from `price_list`, including logical aliases (`hugo/fast`, `hugo/smart`), pinned provider models (including `xai`), capabilities, and micro-dollar rates.
+         */
         get: operations["listInferenceModels"];
         put?: never;
         post?: never;
@@ -2641,7 +2644,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create chat completion */
+        /**
+         * Create chat completion
+         * @description OpenAI-compatible platform-managed chat completions proxy routed via Bifrost with the caller account's virtual key. Enforces Casbin (`inference:use`), per-account and per-key rate limits, monthly budget and prepaid credit reservation, unbuffered SSE streaming or JSON passthrough, and exact usage settlement even on client disconnect. Rejects tenant BYOK credential injection and `local:*` model references.
+         */
         post: operations["createChatCompletion"];
         delete?: never;
         options?: never;
@@ -2658,7 +2664,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create response */
+        /**
+         * Create response
+         * @description OpenAI Responses API compatible platform-managed inference proxy routed via Bifrost with prepaid credit reservation, SSE or JSON passthrough, and exact usage settlement.
+         */
         post: operations["createResponse"];
         delete?: never;
         options?: never;
@@ -2675,7 +2684,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create embedding */
+        /**
+         * Create embedding
+         * @description OpenAI-compatible platform-managed embeddings proxy routed via Bifrost with prepaid credit reservation and exact usage settlement.
+         */
         post: operations["createEmbedding"];
         delete?: never;
         options?: never;
@@ -4917,9 +4929,83 @@ export interface components {
             /** Format: date-time */
             created_at?: string;
         };
-        /** @description InferenceModel: fields are completed by the owning ticket before code (rule 18). */
+        /** @description Platform-managed HUGO Inference catalog entry backed by `price_list` (CR-008, CR-010, CR-012). */
         InferenceModel: {
-            [key: string]: unknown;
+            /** @description Logical HUGO model ID (`hugo/fast`, `hugo/smart`) or pinned `<provider>/<model>` ID. */
+            id: string;
+            /** @description Human-readable display name shown in clients and pickers. */
+            display_name: string;
+            /**
+             * @description Logical namespace (`hugo`) or upstream inference provider (including `xai` per CR-008).
+             * @enum {string}
+             */
+            provider: "hugo" | "openai" | "anthropic" | "google" | "vertex" | "xai" | "compat";
+            /** @description Canonical upstream `<provider>/<model>` routed via Bifrost. */
+            upstream_model?: string;
+            /** @description Maximum context window size in tokens. */
+            context_window?: number;
+            /** @description Whether the model supports image inputs. */
+            vision?: boolean;
+            /** @description Whether the model supports function/tool calls. */
+            tool_calls?: boolean;
+            /** @description Whether the model supports JSON schema structured outputs. */
+            structured_outputs?: boolean;
+            /** @description Whether the model accepts the `reasoning_effort` parameter (CR-008). */
+            reasoning_effort?: boolean;
+            /** @description CR-010 mirror of `reasoning_effort` from `price_list.supports_reasoning_effort`. */
+            supports_reasoning_effort?: boolean;
+            /**
+             * Format: int64
+             * @description Input token price in micro-dollars per 1M tokens (`1,000,000 = $1.00 USD`).
+             */
+            input_per_mtok_micros?: number;
+            /**
+             * Format: int64
+             * @description Output token price in micro-dollars per 1M tokens (`1,000,000 = $1.00 USD`).
+             */
+            output_per_mtok_micros?: number;
+            /**
+             * Format: int64
+             * @description Cache-read input price in micro-dollars per 1M tokens (CR-012).
+             */
+            cache_read_per_mtok_micros?: number;
+            /**
+             * Format: int64
+             * @description Cache-write input price in micro-dollars per 1M tokens (CR-012).
+             */
+            cache_write_per_mtok_micros?: number;
+            /**
+             * Format: int64
+             * @description Reasoning output token price in micro-dollars per 1M tokens (CR-012).
+             */
+            reasoning_per_mtok_micros?: number;
+            /**
+             * Format: int64
+             * @description Embedding token price in micro-dollars per 1M tokens (CR-012).
+             */
+            embedding_per_mtok_micros?: number;
+            /** @description Input token price in USD per 1M tokens (`input_per_mtok_micros / 1_000_000`). */
+            input_per_mtok?: number;
+            /** @description Output token price in USD per 1M tokens (`output_per_mtok_micros / 1_000_000`). */
+            output_per_mtok?: number;
+            /** @description CR-010 logical aliases resolving to this model. */
+            aliases?: string[];
+            /**
+             * @description CR-010 catalog cost tier for routing and policy evaluation.
+             * @enum {string}
+             */
+            cost_tier?: "economy" | "standard" | "flagship" | "unlimited";
+            /** @description CR-010 flag indicating whether the model router may select this model. */
+            router_eligible?: boolean;
+            /**
+             * @description CR-012 rate-card SKU kind.
+             * @enum {string}
+             */
+            sku_kind?: "llm" | "router" | "embedding" | "multimodal";
+            /** @description CR-012 rate-card version identifier. */
+            rate_card_version?: string;
+            /** @description Whether this catalog entry is currently enabled. */
+            enabled?: boolean;
         };
         /** @description Balance: fields are completed by the owning ticket before code (rule 18). */
         Balance: {
@@ -5702,6 +5788,60 @@ export interface components {
                  *       "title": "Bot offline or upstream unavailable",
                  *       "status": 0,
                  *       "code": "bot_offline"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Insufficient prepaid credit balance or monthly budget exceeded */
+        PaymentRequired: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Payment Required",
+                 *       "status": 402,
+                 *       "code": "insufficient_credit",
+                 *       "detail": "insufficient credit balance"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Staged inference selection expired or already consumed */
+        Gone: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Gone",
+                 *       "status": 410,
+                 *       "code": "stage_expired",
+                 *       "detail": "staged prompt expired"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Upstream inference gateway unavailable */
+        BadGateway: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Bad Gateway",
+                 *       "status": 502,
+                 *       "code": "upstream_unavailable",
+                 *       "detail": "inference upstream unavailable"
                  *     }
                  */
                 "application/problem+json": components["schemas"]["Problem"];
@@ -13189,7 +13329,54 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "id": "hugo/fast",
+                     *           "display_name": "HUGO Fast",
+                     *           "provider": "hugo",
+                     *           "upstream_model": "openai/fake-fast",
+                     *           "context_window": 128000,
+                     *           "vision": true,
+                     *           "tool_calls": true,
+                     *           "structured_outputs": true,
+                     *           "reasoning_effort": false,
+                     *           "supports_reasoning_effort": false,
+                     *           "input_per_mtok_micros": 150000,
+                     *           "output_per_mtok_micros": 600000,
+                     *           "input_per_mtok": 0.15,
+                     *           "output_per_mtok": 0.6,
+                     *           "aliases": [
+                     *             "hugo/fast"
+                     *           ],
+                     *           "cost_tier": "economy",
+                     *           "router_eligible": true,
+                     *           "sku_kind": "llm",
+                     *           "rate_card_version": "v1",
+                     *           "enabled": true
+                     *         },
+                     *         {
+                     *           "id": "xai/grok-4",
+                     *           "display_name": "xAI Grok 4",
+                     *           "provider": "xai",
+                     *           "upstream_model": "xai/grok-4",
+                     *           "context_window": 256000,
+                     *           "vision": true,
+                     *           "tool_calls": true,
+                     *           "structured_outputs": true,
+                     *           "reasoning_effort": false,
+                     *           "supports_reasoning_effort": false,
+                     *           "input_per_mtok_micros": 3000000,
+                     *           "output_per_mtok_micros": 15000000,
+                     *           "input_per_mtok": 3,
+                     *           "output_per_mtok": 15,
+                     *           "aliases": [],
+                     *           "cost_tier": "flagship",
+                     *           "router_eligible": true,
+                     *           "sku_kind": "llm",
+                     *           "rate_card_version": "v1",
+                     *           "enabled": true
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
@@ -13214,20 +13401,45 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description Optional usage attribution call kind (`turn`, `router`, `autoreview`, `computer_mode`, `upkeep`, `compaction`, `subagent`). */
+                "X-Hugo-Call-Kind"?: "turn" | "router" | "autoreview" | "computer_mode" | "upkeep" | "compaction" | "subagent";
+                /** @description Optional run ULID for usage ledger attribution. */
+                "X-Hugo-Run"?: string;
+                /** @description Optional root run ULID for subagent attribution. */
+                "X-Hugo-Root-Run"?: string;
+                /** @description Optional bot ULID for budget and usage attribution. */
+                "X-Hugo-Bot"?: string;
+                /** @description Optional conversation ULID for usage attribution and staged selection verification. */
+                "X-Hugo-Conversation"?: string;
+                /** @description Optional F22 model selection ULID for usage attribution. */
+                "X-Hugo-Selection"?: string;
+                /** @description Optional F22 model selection ULID alias header. */
+                "X-Hugo-Selection-Id"?: string;
             };
             path?: never;
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "model": "hugo/fast",
+                 *       "stream": false,
+                 *       "messages": [
+                 *         {
+                 *           "role": "user",
+                 *           "content": "Say hello in one short sentence."
+                 *         }
+                 *       ]
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
             };
         };
         responses: {
-            /** @description OK */
+            /** @description OK (JSON completion or Server-Sent Events stream when `stream=true`) */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
@@ -13235,18 +13447,53 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["InferenceModel"];
+                    /**
+                     * @example {
+                     *       "id": "chatcmpl_01HZX000000000000000000001",
+                     *       "object": "chat.completion",
+                     *       "created": 1765545000,
+                     *       "model": "openai/fake-fast",
+                     *       "choices": [
+                     *         {
+                     *           "index": 0,
+                     *           "message": {
+                     *             "role": "assistant",
+                     *             "content": "Hello from HUGO Inference."
+                     *           },
+                     *           "finish_reason": "stop"
+                     *         }
+                     *       ],
+                     *       "usage": {
+                     *         "prompt_tokens": 12,
+                     *         "completion_tokens": 7,
+                     *         "total_tokens": 19
+                     *       }
+                     *     }
+                     */
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                    /**
+                     * @example data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"openai/fake-fast","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello"},"finish_reason":null}]}
+                     *
+                     *     data: {"id":"chatcmpl_1","object":"chat.completion.chunk","model":"openai/fake-fast","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":7,"total_tokens":19}}
+                     *
+                     *     data: [DONE]
+                     */
+                    "text/event-stream": string;
                 };
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            402: components["responses"]["PaymentRequired"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            410: components["responses"]["Gone"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            502: components["responses"]["BadGateway"];
             503: components["responses"]["Unavailable"];
         };
     };
@@ -13255,20 +13502,39 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description Optional usage attribution call kind. */
+                "X-Hugo-Call-Kind"?: "turn" | "router" | "autoreview" | "computer_mode" | "upkeep" | "compaction" | "subagent";
+                /** @description Optional run ULID for usage ledger attribution. */
+                "X-Hugo-Run"?: string;
+                /** @description Optional root run ULID for subagent attribution. */
+                "X-Hugo-Root-Run"?: string;
+                /** @description Optional bot ULID for budget and usage attribution. */
+                "X-Hugo-Bot"?: string;
+                /** @description Optional conversation ULID for usage attribution and staged selection verification. */
+                "X-Hugo-Conversation"?: string;
+                /** @description Optional F22 model selection ULID for usage attribution. */
+                "X-Hugo-Selection"?: string;
+                /** @description Optional F22 model selection ULID alias header. */
+                "X-Hugo-Selection-Id"?: string;
             };
             path?: never;
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "model": "hugo/fast",
+                 *       "input": "Summarize the deployment status."
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
             };
         };
         responses: {
-            /** @description OK */
+            /** @description OK (JSON response or Server-Sent Events stream when `stream=true`) */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
@@ -13276,18 +13542,44 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["InferenceModel"];
+                    /**
+                     * @example {
+                     *       "id": "resp_01HZX000000000000000000001",
+                     *       "object": "response",
+                     *       "status": "completed",
+                     *       "model": "openai/fake-fast",
+                     *       "output_text": "Deployment is healthy.",
+                     *       "usage": {
+                     *         "input_tokens": 12,
+                     *         "output_tokens": 7,
+                     *         "total_tokens": 19
+                     *       }
+                     *     }
+                     */
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                    /**
+                     * @example event: response.output_text.delta
+                     *     data: {"type":"response.output_text.delta","delta":"Deployment is healthy."}
+                     *
+                     *     event: response.completed
+                     *     data: {"type":"response.completed","response":{"id":"resp_1","model":"openai/fake-fast","usage":{"input_tokens":12,"output_tokens":7,"total_tokens":19}}}
+                     */
+                    "text/event-stream": string;
                 };
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            402: components["responses"]["PaymentRequired"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            410: components["responses"]["Gone"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            502: components["responses"]["BadGateway"];
             503: components["responses"]["Unavailable"];
         };
     };
@@ -13296,13 +13588,28 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description Optional usage attribution call kind. */
+                "X-Hugo-Call-Kind"?: "turn" | "router" | "autoreview" | "computer_mode" | "upkeep" | "compaction" | "subagent";
+                /** @description Optional run ULID for usage ledger attribution. */
+                "X-Hugo-Run"?: string;
+                /** @description Optional root run ULID for subagent attribution. */
+                "X-Hugo-Root-Run"?: string;
+                /** @description Optional bot ULID for budget and usage attribution. */
+                "X-Hugo-Bot"?: string;
+                /** @description Optional conversation ULID for usage attribution. */
+                "X-Hugo-Conversation"?: string;
             };
             path?: never;
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "model": "hugo/embed",
+                 *       "input": "HUGO platform inference proxy"
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -13317,18 +13624,41 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["InferenceModel"];
+                    /**
+                     * @example {
+                     *       "object": "list",
+                     *       "model": "openai/text-embedding-3-small",
+                     *       "data": [
+                     *         {
+                     *           "object": "embedding",
+                     *           "index": 0,
+                     *           "embedding": [
+                     *             0.012,
+                     *             -0.034
+                     *           ]
+                     *         }
+                     *       ],
+                     *       "usage": {
+                     *         "prompt_tokens": 6,
+                     *         "total_tokens": 6
+                     *       }
+                     *     }
+                     */
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            402: components["responses"]["PaymentRequired"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
+            502: components["responses"]["BadGateway"];
             503: components["responses"]["Unavailable"];
         };
     };

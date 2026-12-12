@@ -30,6 +30,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/entitlements"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
+	inferproxy "github.com/hugo-ai/hugo/internal/cloud/inference/proxy"
 	"github.com/hugo-ai/hugo/internal/inference/selector"
 	"github.com/hugo-ai/hugo/internal/inference/stage"
 	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
@@ -110,4 +111,5 @@ func init() {
 	register(cloudchannels.WireApp)
 	register(assignments.WireApp)
 	register(computerctl.WireApp)
+	register(inferproxy.WireApp)
 }

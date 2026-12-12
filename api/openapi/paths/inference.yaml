@@ -4,8 +4,13 @@
     tags:
     - inference
     summary: List inference models
+    description: >-
+      Returns enabled platform-managed HUGO Inference catalog entries from
+      `price_list`, including logical aliases (`hugo/fast`, `hugo/smart`),
+      pinned provider models (including `xai`), capabilities, and micro-dollar
+      rates.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: INFER-PROXY
     security:
     - session: []
@@ -38,7 +43,48 @@
                 next_cursor:
                   type: string
             example:
-              items: []
+              items:
+              - id: hugo/fast
+                display_name: HUGO Fast
+                provider: hugo
+                upstream_model: openai/fake-fast
+                context_window: 128000
+                vision: true
+                tool_calls: true
+                structured_outputs: true
+                reasoning_effort: false
+                supports_reasoning_effort: false
+                input_per_mtok_micros: 150000
+                output_per_mtok_micros: 600000
+                input_per_mtok: 0.15
+                output_per_mtok: 0.6
+                aliases:
+                - hugo/fast
+                cost_tier: economy
+                router_eligible: true
+                sku_kind: llm
+                rate_card_version: v1
+                enabled: true
+              - id: xai/grok-4
+                display_name: xAI Grok 4
+                provider: xai
+                upstream_model: xai/grok-4
+                context_window: 256000
+                vision: true
+                tool_calls: true
+                structured_outputs: true
+                reasoning_effort: false
+                supports_reasoning_effort: false
+                input_per_mtok_micros: 3000000
+                output_per_mtok_micros: 15000000
+                input_per_mtok: 3.0
+                output_per_mtok: 15.0
+                aliases: []
+                cost_tier: flagship
+                router_eligible: true
+                sku_kind: llm
+                rate_card_version: v1
+                enabled: true
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -63,8 +109,15 @@
     tags:
     - inference
     summary: Create chat completion
+    description: >-
+      OpenAI-compatible platform-managed chat completions proxy routed via
+      Bifrost with the caller account's virtual key. Enforces Casbin
+      (`inference:use`), per-account and per-key rate limits, monthly budget
+      and prepaid credit reservation, unbuffered SSE streaming or JSON
+      passthrough, and exact usage settlement even on client disconnect.
+      Rejects tenant BYOK credential injection and `local:*` model references.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: INFER-PROXY
     security:
     - session: []
@@ -74,6 +127,49 @@
       act: use
     parameters:
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    - name: X-Hugo-Call-Kind
+      in: header
+      description: Optional usage attribution call kind (`turn`, `router`, `autoreview`, `computer_mode`, `upkeep`, `compaction`, `subagent`).
+      schema:
+        type: string
+        enum:
+        - turn
+        - router
+        - autoreview
+        - computer_mode
+        - upkeep
+        - compaction
+        - subagent
+    - name: X-Hugo-Run
+      in: header
+      description: Optional run ULID for usage ledger attribution.
+      schema:
+        type: string
+    - name: X-Hugo-Root-Run
+      in: header
+      description: Optional root run ULID for subagent attribution.
+      schema:
+        type: string
+    - name: X-Hugo-Bot
+      in: header
+      description: Optional bot ULID for budget and usage attribution.
+      schema:
+        type: string
+    - name: X-Hugo-Conversation
+      in: header
+      description: Optional conversation ULID for usage attribution and staged selection verification.
+      schema:
+        type: string
+    - name: X-Hugo-Selection
+      in: header
+      description: Optional F22 model selection ULID for usage attribution.
+      schema:
+        type: string
+    - name: X-Hugo-Selection-Id
+      in: header
+      description: Optional F22 model selection ULID alias header.
+      schema:
+        type: string
     requestBody:
       required: true
       content:
@@ -81,10 +177,15 @@
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            model: hugo/fast
+            stream: false
+            messages:
+            - role: user
+              content: Say hello in one short sentence.
     responses:
       '200':
-        description: OK
+        description: OK (JSON completion or Server-Sent Events stream when `stream=true`)
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
@@ -93,24 +194,49 @@
         content:
           application/json:
             schema:
-              $ref: '../hugo.v1.yaml#/components/schemas/InferenceModel'
-            example: {}
+              type: object
+              additionalProperties: true
+            example:
+              id: chatcmpl_01HZX000000000000000000001
+              object: chat.completion
+              created: 1765545000
+              model: openai/fake-fast
+              choices:
+              - index: 0
+                message:
+                  role: assistant
+                  content: Hello from HUGO Inference.
+                finish_reason: stop
+              usage:
+                prompt_tokens: 12
+                completion_tokens: 7
+                total_tokens: 19
+          text/event-stream:
+            schema:
+              type: string
+            example: "data: {\"id\":\"chatcmpl_1\",\"object\":\"chat.completion.chunk\",\"model\":\"openai/fake-fast\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hello\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl_1\",\"object\":\"chat.completion.chunk\",\"model\":\"openai/fake-fast\",\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":7,\"total_tokens\":19}}\n\ndata: [DONE]\n\n"
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '402':
+        $ref: '../hugo.v1.yaml#/components/responses/PaymentRequired'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
       '404':
         $ref: '../hugo.v1.yaml#/components/responses/NotFound'
       '409':
         $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '410':
+        $ref: '../hugo.v1.yaml#/components/responses/Gone'
       '422':
         $ref: '../hugo.v1.yaml#/components/responses/Validation'
       '429':
         $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '502':
+        $ref: '../hugo.v1.yaml#/components/responses/BadGateway'
       '503':
         $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
 /api/v1/inference/responses:
@@ -119,8 +245,12 @@
     tags:
     - inference
     summary: Create response
+    description: >-
+      OpenAI Responses API compatible platform-managed inference proxy routed
+      via Bifrost with prepaid credit reservation, SSE or JSON passthrough, and
+      exact usage settlement.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: INFER-PROXY
     security:
     - session: []
@@ -130,6 +260,49 @@
       act: use
     parameters:
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    - name: X-Hugo-Call-Kind
+      in: header
+      description: Optional usage attribution call kind.
+      schema:
+        type: string
+        enum:
+        - turn
+        - router
+        - autoreview
+        - computer_mode
+        - upkeep
+        - compaction
+        - subagent
+    - name: X-Hugo-Run
+      in: header
+      description: Optional run ULID for usage ledger attribution.
+      schema:
+        type: string
+    - name: X-Hugo-Root-Run
+      in: header
+      description: Optional root run ULID for subagent attribution.
+      schema:
+        type: string
+    - name: X-Hugo-Bot
+      in: header
+      description: Optional bot ULID for budget and usage attribution.
+      schema:
+        type: string
+    - name: X-Hugo-Conversation
+      in: header
+      description: Optional conversation ULID for usage attribution and staged selection verification.
+      schema:
+        type: string
+    - name: X-Hugo-Selection
+      in: header
+      description: Optional F22 model selection ULID for usage attribution.
+      schema:
+        type: string
+    - name: X-Hugo-Selection-Id
+      in: header
+      description: Optional F22 model selection ULID alias header.
+      schema:
+        type: string
     requestBody:
       required: true
       content:
@@ -137,10 +310,12 @@
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            model: hugo/fast
+            input: Summarize the deployment status.
     responses:
       '200':
-        description: OK
+        description: OK (JSON response or Server-Sent Events stream when `stream=true`)
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
@@ -149,24 +324,44 @@
         content:
           application/json:
             schema:
-              $ref: '../hugo.v1.yaml#/components/schemas/InferenceModel'
-            example: {}
+              type: object
+              additionalProperties: true
+            example:
+              id: resp_01HZX000000000000000000001
+              object: response
+              status: completed
+              model: openai/fake-fast
+              output_text: Deployment is healthy.
+              usage:
+                input_tokens: 12
+                output_tokens: 7
+                total_tokens: 19
+          text/event-stream:
+            schema:
+              type: string
+            example: "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Deployment is healthy.\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"model\":\"openai/fake-fast\",\"usage\":{\"input_tokens\":12,\"output_tokens\":7,\"total_tokens\":19}}}\n\n"
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '402':
+        $ref: '../hugo.v1.yaml#/components/responses/PaymentRequired'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
       '404':
         $ref: '../hugo.v1.yaml#/components/responses/NotFound'
       '409':
         $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '410':
+        $ref: '../hugo.v1.yaml#/components/responses/Gone'
       '422':
         $ref: '../hugo.v1.yaml#/components/responses/Validation'
       '429':
         $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '502':
+        $ref: '../hugo.v1.yaml#/components/responses/BadGateway'
       '503':
         $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
 /api/v1/inference/embeddings:
@@ -175,8 +370,11 @@
     tags:
     - inference
     summary: Create embedding
+    description: >-
+      OpenAI-compatible platform-managed embeddings proxy routed via Bifrost
+      with prepaid credit reservation and exact usage settlement.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: INFER-PROXY
     security:
     - session: []
@@ -186,6 +384,39 @@
       act: use
     parameters:
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    - name: X-Hugo-Call-Kind
+      in: header
+      description: Optional usage attribution call kind.
+      schema:
+        type: string
+        enum:
+        - turn
+        - router
+        - autoreview
+        - computer_mode
+        - upkeep
+        - compaction
+        - subagent
+    - name: X-Hugo-Run
+      in: header
+      description: Optional run ULID for usage ledger attribution.
+      schema:
+        type: string
+    - name: X-Hugo-Root-Run
+      in: header
+      description: Optional root run ULID for subagent attribution.
+      schema:
+        type: string
+    - name: X-Hugo-Bot
+      in: header
+      description: Optional bot ULID for budget and usage attribution.
+      schema:
+        type: string
+    - name: X-Hugo-Conversation
+      in: header
+      description: Optional conversation ULID for usage attribution.
+      schema:
+        type: string
     requestBody:
       required: true
       content:
@@ -193,7 +424,9 @@
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            model: hugo/embed
+            input: HUGO platform inference proxy
     responses:
       '200':
         description: OK
@@ -205,12 +438,26 @@
         content:
           application/json:
             schema:
-              $ref: '../hugo.v1.yaml#/components/schemas/InferenceModel'
-            example: {}
+              type: object
+              additionalProperties: true
+            example:
+              object: list
+              model: openai/text-embedding-3-small
+              data:
+              - object: embedding
+                index: 0
+                embedding:
+                - 0.012
+                - -0.034
+              usage:
+                prompt_tokens: 6
+                total_tokens: 6
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
         $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '402':
+        $ref: '../hugo.v1.yaml#/components/responses/PaymentRequired'
       '403':
         $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
       '404':
@@ -223,5 +470,7 @@
         $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
       '500':
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '502':
+        $ref: '../hugo.v1.yaml#/components/responses/BadGateway'
       '503':
         $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
