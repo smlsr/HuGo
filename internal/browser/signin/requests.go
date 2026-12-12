@@ -464,6 +464,10 @@ type Target struct {
 	RemoteContext  string
 	HasLocalHost   bool
 	SessionResumer SessionResumer
+
+	// Gated reports that the caller's loop policy gate already approved this
+	// tool dispatch (PolicyOutcomeAllow or human-answered PolicyOutcomeAsk).
+	Gated bool
 }
 
 // TargetResolver resolves the active Target for a loop tool call.
@@ -631,6 +635,7 @@ type cancelKey struct {
 
 type signInRecord struct {
 	req              SignInRequest
+	target           Target
 	liveViewURLEnc   []byte
 	session          ports.BrowserSession
 	takeoverCtrl     *live.TakeoverController
@@ -677,10 +682,11 @@ type Manager struct {
 	logger              *slog.Logger
 	tracer              trace.Tracer
 
-	mu        sync.Mutex
-	records   map[signInKey]*signInRecord
-	cancelled map[cancelKey]bool
-	seq       atomic.Int64
+	mu               sync.Mutex
+	records          map[signInKey]*signInRecord
+	cancelled        map[cancelKey]bool
+	challengeDomains map[signInKey]string
+	seq              atomic.Int64
 }
 
 var requestSignInInputSchema = json.RawMessage(`{"additionalProperties":false,"properties":{"backend_kind":{"description":"Optional browser backend kind (default box-chromedp).","type":"string"},"computer_id":{"description":"Optional computer ID hosting the browser session.","type":"string"},"expires_in_sec":{"description":"Optional sign-in expiration duration in seconds.","minimum":1,"type":"integer"},"handoff_mode":{"description":"Optional takeover handoff mode.","enum":["box_screencast","provider_live_view","local_host_window"],"type":"string"},"reason":{"description":"Plain-language explanation of why interactive sign-in is required.","type":"string"},"site":{"description":"Site hostname or origin requiring human sign-in.","type":"string"}},"required":["site"],"type":"object"}`)
@@ -757,7 +763,109 @@ func NewManager(cfg ManagerConfig) *Manager {
 		tracer:              tracer,
 		records:             make(map[signInKey]*signInRecord),
 		cancelled:           make(map[cancelKey]bool),
+		challengeDomains:    make(map[signInKey]string),
 	}
+}
+
+func (m *Manager) bindDeps(deps BotDeps) {
+	m.mu.Lock()
+	m.policy = deps.Policy
+	m.audit = deps.Audit
+	m.resumer = deps.Resumer
+	m.mfaBroker = deps.MFABroker
+	m.takeover = deps.Takeover
+	m.mu.Unlock()
+}
+
+func (m *Manager) getPolicy() ports.Policy {
+	m.mu.Lock()
+	pol := m.policy
+	m.mu.Unlock()
+	return pol
+}
+
+func (m *Manager) getAudit() AuditRecorder {
+	m.mu.Lock()
+	aud := m.audit
+	m.mu.Unlock()
+	return aud
+}
+
+func (m *Manager) getResumer() Resumer {
+	m.mu.Lock()
+	r := m.resumer
+	m.mu.Unlock()
+	return r
+}
+
+func (m *Manager) getMFABroker() *mfa.Broker {
+	m.mu.Lock()
+	b := m.mfaBroker
+	m.mu.Unlock()
+	return b
+}
+
+func (m *Manager) getTakeover() *live.TakeoverController {
+	m.mu.Lock()
+	t := m.takeover
+	m.mu.Unlock()
+	return t
+}
+
+// loadRecord returns the in-memory sign-in record or rehydrates it from the
+// persistent store (metadata-only Live View read; never decrypting URLs).
+func (m *Manager) loadRecord(ctx context.Context, acct, reqID string) (*signInRecord, error) {
+	key := signInKey{accountID: acct, id: reqID}
+	m.mu.Lock()
+	if rec, ok := m.records[key]; ok {
+		m.mu.Unlock()
+		return rec, nil
+	}
+	m.mu.Unlock()
+
+	if m.store == nil {
+		return nil, ports.ErrNotFound
+	}
+	row, err := m.store.Get(ctx, reqID)
+	if err != nil {
+		return nil, err
+	}
+	req := fromStoreSignInRequest(row, m.defaultTTL)
+	if m.liveViewStore != nil {
+		if lv, lvErr := m.liveViewStore.GetLiveViewHandoff(ctx, reqID, false); lvErr == nil {
+			if lv.Mode.Valid() {
+				req.HandoffMode = lv.Mode
+			}
+			if lv.BackendKind.Valid() {
+				req.BackendKind = lv.BackendKind
+			}
+			req.LiveViewExpiresAt = lv.ExpiresAt
+			req.LiveViewAvailable = lv.Mode == ports.LiveViewModeProviderLiveView
+			req.RemoteSessionID = firstNonEmpty(req.RemoteSessionID, lv.RemoteSessionID)
+			req.RemoteContextID = firstNonEmpty(req.RemoteContextID, lv.RemoteContextID)
+		}
+	}
+
+	rehydrated := &signInRecord{
+		req:            req,
+		takeoverCtrl:   m.getTakeover(),
+		sessionResumer: m.sessionResumer,
+		target: Target{
+			AccountID:   req.AccountID,
+			BotID:       req.BotID,
+			ComputerID:  req.ComputerID,
+			BackendKind: req.BackendKind,
+		},
+	}
+
+	m.mu.Lock()
+	if existing, ok := m.records[key]; ok {
+		m.mu.Unlock()
+		return existing, nil
+	}
+	m.records[key] = rehydrated
+	m.mu.Unlock()
+	return rehydrated, nil
 }
 
 // RequestSignIn creates a sign-in handoff request, captures and KMS-encrypts
@@ -787,8 +895,15 @@ func (m *Manager) RequestSignIn(ctx context.Context, in RequestSignInInput) (Req
 	}
 	ctx = ports.WithAccount(ctx, acct)
 
-	site, siteOrigin, err := normalizeSiteAndOrigin(in.Site, in.Target.CurrentURL, in.Target.Session, ctx)
+	site, siteOrigin, liveURL, err := normalizeSiteAndOrigin(ctx, in.Site, in.Target.CurrentURL, in.Target.Session)
 	if err != nil {
+		if checkSite(in.Site, liveURL, in.Target.CurrentURL) != nil {
+			m.recordSensitiveSiteDenyAudit(ctx, acct, in.Target, firstNonEmpty(sanitizeOriginOrEmpty(in.Site), sanitizeOriginOrEmpty(liveURL), sanitizeOriginOrEmpty(in.Target.CurrentURL), strings.TrimSpace(in.Site)))
+			m.logOutcome(ctx, acct, in.Target.BotID, in.Target.RunID, "site_blocked",
+				slog.String("op", ToolRequestSignIn))
+			span.SetStatus(codes.Error, "site_blocked")
+			return RequestSignInResult{}, ErrSiteBlocked
+		}
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "invalid_input")
 		m.logOutcome(ctx, acct, in.Target.BotID, in.Target.RunID, "invalid_input",
@@ -796,7 +911,8 @@ func (m *Manager) RequestSignIn(ctx context.Context, in RequestSignInInput) (Req
 		return RequestSignInResult{}, err
 	}
 
-	if in.Target.CurrentURL != "" && ports.IsSensitiveBrowserURL(in.Target.CurrentURL) {
+	if err := checkSite(site, siteOrigin, liveURL, in.Target.CurrentURL); err != nil {
+		m.recordSensitiveSiteDenyAudit(ctx, acct, in.Target, firstNonEmpty(siteOrigin, site, sanitizeOriginOrEmpty(liveURL), sanitizeOriginOrEmpty(in.Target.CurrentURL)))
 		m.logOutcome(ctx, acct, in.Target.BotID, in.Target.RunID, "site_blocked",
 			slog.String("op", ToolRequestSignIn))
 		span.SetStatus(codes.Error, "site_blocked")
@@ -806,9 +922,17 @@ func (m *Manager) RequestSignIn(ctx context.Context, in RequestSignInInput) (Req
 	runID := strings.TrimSpace(in.Target.RunID)
 	botID := strings.TrimSpace(in.Target.BotID)
 
+	if m.store != nil && botID == "" {
+		span.SetStatus(codes.Error, "invalid_input")
+		m.logOutcome(ctx, acct, botID, runID, "invalid_input",
+			slog.String("op", ToolRequestSignIn))
+		return RequestSignInResult{}, fmt.Errorf("%w: bot_id is required when sign-in store is configured", ports.ErrInvalidInput)
+	}
+
 	// Per-run cancellation guard: once a human cancels sign-in for a site in a run,
 	// the bot cannot retry request_sign_in on its own during that run.
 	ck := cancelKey{accountID: acct, runID: runID, site: canonicalHost(site)}
+	idem := strings.TrimSpace(in.IdempotencyKey)
 	m.mu.Lock()
 	if runID != "" && m.cancelled[ck] {
 		m.mu.Unlock()
@@ -818,17 +942,15 @@ func (m *Manager) RequestSignIn(ctx context.Context, in RequestSignInInput) (Req
 			slog.String("site", site))
 		return RequestSignInResult{RetrySuppressed: true}, nil
 	}
-	if idem := strings.TrimSpace(in.IdempotencyKey); idem != "" {
-		for k, rec := range m.records {
-			if k.accountID == acct && rec.createIdemKey == idem {
-				reqCopy := rec.req
-				m.mu.Unlock()
-				span.SetStatus(codes.Ok, "idempotent_replay")
-				return RequestSignInResult{
-					Request:     reqCopy,
-					WaitRequest: buildWaitUserRequest(reqCopy),
-				}, nil
-			}
+	if idem != "" {
+		if existing, ok := m.findOpenByCreateIdemLocked(acct, runID, idem); ok {
+			reqCopy := existing.req
+			m.mu.Unlock()
+			span.SetStatus(codes.Ok, "idempotent_replay")
+			return RequestSignInResult{
+				Request:     reqCopy,
+				WaitRequest: buildWaitUserRequest(reqCopy),
+			}, nil
 		}
 	}
 	m.mu.Unlock()
@@ -854,6 +976,16 @@ func (m *Manager) RequestSignIn(ctx context.Context, in RequestSignInInput) (Req
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "blocked")
 		return RequestSignInResult{}, err
+	}
+
+	// Fail closed BEFORE minting a provider Live View URL if no envelope cipher
+	// or encrypted Live View store is configured (CR-007).
+	if (handoffMode == ports.LiveViewModeProviderLiveView || isManagedCloudBackend(backendKind)) && m.cipher == nil && m.liveViewStore == nil {
+		span.SetStatus(codes.Error, "cipher_missing")
+		m.logOutcome(ctx, acct, botID, runID, "cipher_missing",
+			slog.String("op", ToolRequestSignIn),
+			slog.String("backend_kind", string(backendKind)))
+		return RequestSignInResult{}, ErrLiveViewEncryptionRequired
 	}
 
 	computerID := firstNonEmpty(strings.TrimSpace(in.ComputerID), strings.TrimSpace(in.Target.ComputerID), m.defaultComputerID)
@@ -906,7 +1038,7 @@ func (m *Manager) RequestSignIn(ctx context.Context, in RequestSignInInput) (Req
 	} else if (handoffMode == ports.LiveViewModeProviderLiveView || isManagedCloudBackend(backendKind)) && in.Target.Session != nil {
 		lv, lvErr := in.Target.Session.LiveView(ctx)
 		if lvErr != nil {
-			span.RecordError(lvErr)
+			span.RecordError(m.scrubError(lvErr))
 			span.SetStatus(codes.Error, "live_view_failed")
 			m.logOutcome(ctx, acct, botID, runID, "live_view_failed",
 				slog.String("op", ToolRequestSignIn),
@@ -932,16 +1064,8 @@ func (m *Manager) RequestSignIn(ctx context.Context, in RequestSignInInput) (Req
 	}
 
 	if hasLiveViewURL {
-		// Validate signed URL before encrypting or storing; register URL and token
-		// with the live SecretScrubber so it can NEVER appear in logs or broadcast events.
-		if err := live.ValidateLiveViewHandoff(capturedLiveView, now); err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, "invalid_live_view")
-			m.logOutcome(ctx, acct, botID, runID, "invalid_live_view",
-				slog.String("op", ToolRequestSignIn),
-				slog.String("backend_kind", string(backendKind)))
-			return RequestSignInResult{}, err
-		}
+		// Register URL and tokens with the live SecretScrubber BEFORE validation so
+		// any error message returned from validation is scrubbed clean.
 		m.registerLiveViewSecrets(capturedLiveView.URL)
 		if capturedLiveView.Mode == "" {
 			capturedLiveView.Mode = ports.LiveViewModeProviderLiveView
@@ -949,7 +1073,24 @@ func (m *Manager) RequestSignIn(ctx context.Context, in RequestSignInInput) (Req
 		if capturedLiveView.BackendKind == "" {
 			capturedLiveView.BackendKind = backendKind
 		}
+		if err := live.ValidateLiveViewHandoff(capturedLiveView, now); err != nil {
+			safeErr := m.scrubError(err)
+			span.RecordError(safeErr)
+			span.SetStatus(codes.Error, "invalid_live_view")
+			m.logOutcome(ctx, acct, botID, runID, "invalid_live_view",
+				slog.String("op", ToolRequestSignIn),
+				slog.String("backend_kind", string(backendKind)))
+			return RequestSignInResult{}, safeErr
+		}
 		handoffMode = capturedLiveView.Mode
+	}
+
+	if handoffMode == ports.LiveViewModeProviderLiveView && !hasLiveViewURL {
+		span.SetStatus(codes.Error, "missing_live_view_url")
+		m.logOutcome(ctx, acct, botID, runID, "missing_live_view_url",
+			slog.String("op", ToolRequestSignIn),
+			slog.String("backend_kind", string(backendKind)))
+		return RequestSignInResult{}, fmt.Errorf("%w: provider_live_view handoff requires a signed live_view_url", ports.ErrInvalidInput)
 	}
 
 	// Build public SignInRequest metadata (strictly zero live_view_url).
@@ -989,25 +1130,28 @@ func (m *Manager) RequestSignIn(ctx context.Context, in RequestSignInInput) (Req
 		if m.cipher != nil {
 			ct, sealErr := m.cipher.Seal(ctx, acct, liveViewPurpose+reqID, []byte(capturedLiveView.URL))
 			if sealErr != nil {
-				span.RecordError(sealErr)
+				safeErr := m.scrubError(sealErr)
+				span.RecordError(safeErr)
 				span.SetStatus(codes.Error, "encrypt_failed")
-				return RequestSignInResult{}, fmt.Errorf("browser signin: encrypt live view url: %w", m.scrubError(sealErr))
+				return RequestSignInResult{}, fmt.Errorf("browser signin: encrypt live view url: %w", safeErr)
 			}
 			encLiveView = ct
 		}
 	}
 
 	// Persist base sign_in_requests row when store is wired.
+	persistedInStore := false
+	cancelOrphanRow := func() {
+		if persistedInStore && m.store != nil {
+			_ = m.store.UpdateStatus(ctx, req.ID, StatusCancelled)
+		}
+	}
 	if m.store != nil {
 		reasonCopy := req.Reason
-		storeBotID := botID
-		if storeBotID == "" {
-			storeBotID = computers.NewULID()
-		}
 		row := computers.SignInRequest{
 			ID:         req.ID,
 			AccountID:  acct,
-			BotID:      storeBotID,
+			BotID:      botID,
 			ComputerID: req.ComputerID,
 			Site:       req.Site,
 			Reason:     &reasonCopy,
@@ -1015,10 +1159,12 @@ func (m *Manager) RequestSignIn(ctx context.Context, in RequestSignInInput) (Req
 			CreatedAt:  req.CreatedAt,
 		}
 		if err := m.store.Put(ctx, row); err != nil {
-			span.RecordError(err)
+			safeErr := m.scrubError(err)
+			span.RecordError(safeErr)
 			span.SetStatus(codes.Error, "store_error")
-			return RequestSignInResult{}, fmt.Errorf("browser signin: persist sign-in request: %w", m.scrubError(err))
+			return RequestSignInResult{}, fmt.Errorf("browser signin: persist sign-in request: %w", safeErr)
 		}
+		persistedInStore = true
 	}
 
 	// Persist KMS-encrypted Live View columns on sign_in_requests when LiveViewStore is wired.
@@ -1032,9 +1178,11 @@ func (m *Manager) RequestSignIn(ctx context.Context, in RequestSignInInput) (Req
 			RemoteContextID: remoteContextID,
 		}
 		if err := m.liveViewStore.SetLiveViewHandoff(ctx, req.ID, handoffToStore); err != nil {
-			span.RecordError(err)
+			cancelOrphanRow()
+			safeErr := m.scrubError(err)
+			span.RecordError(safeErr)
 			span.SetStatus(codes.Error, "live_view_store_error")
-			return RequestSignInResult{}, fmt.Errorf("browser signin: persist encrypted live view: %w", m.scrubError(err))
+			return RequestSignInResult{}, fmt.Errorf("browser signin: persist encrypted live view: %w", safeErr)
 		}
 	}
 
@@ -1044,25 +1192,47 @@ func (m *Manager) RequestSignIn(ctx context.Context, in RequestSignInInput) (Req
 
 	takeoverCtrl := in.Target.Takeover
 	if takeoverCtrl == nil {
-		takeoverCtrl = m.takeover
+		takeoverCtrl = m.getTakeover()
 	}
 	sessResumer := in.Target.SessionResumer
 	if sessResumer == nil {
 		sessResumer = m.sessionResumer
 	}
 
+	savedTarget := in.Target
+	savedTarget.AccountID = acct
+	savedTarget.BotID = botID
+	savedTarget.RunID = runID
+	savedTarget.ComputerID = computerID
+	savedTarget.BackendKind = backendKind
+	savedTarget.Takeover = takeoverCtrl
+	savedTarget.SessionResumer = sessResumer
+
 	rec := &signInRecord{
 		req:              req,
+		target:           savedTarget,
 		liveViewURLEnc:   encLiveView,
 		session:          in.Target.Session,
 		takeoverCtrl:     takeoverCtrl,
 		boxScreencastURL: strings.TrimSpace(in.Target.BoxScreencast),
 		hostName:         strings.TrimSpace(in.Target.HostName),
 		sessionResumer:   sessResumer,
-		createIdemKey:    strings.TrimSpace(in.IdempotencyKey),
+		createIdemKey:    idem,
 	}
 
 	m.mu.Lock()
+	if idem != "" {
+		if winner, ok := m.findOpenByCreateIdemLocked(acct, runID, idem); ok {
+			winnerReq := winner.req
+			m.mu.Unlock()
+			cancelOrphanRow()
+			span.SetStatus(codes.Ok, "idempotent_replay")
+			return RequestSignInResult{
+				Request:     winnerReq,
+				WaitRequest: buildWaitUserRequest(winnerReq),
+			}, nil
+		}
+	}
 	m.records[signInKey{accountID: acct, id: req.ID}] = rec
 	m.mu.Unlock()
 
@@ -1192,12 +1362,12 @@ func (m *Manager) TakeOver(ctx context.Context, in TakeOverInput) (TakeOverResul
 	idemKey := strings.TrimSpace(in.IdempotencyKey)
 	now := m.now()
 
-	m.mu.Lock()
-	rec, ok := m.records[signInKey{accountID: acct, id: reqID}]
-	if !ok {
-		m.mu.Unlock()
-		return TakeOverResult{}, ports.ErrNotFound
+	rec, err := m.loadRecord(ctx, acct, reqID)
+	if err != nil {
+		return TakeOverResult{}, err
 	}
+
+	m.mu.Lock()
 	if rec.inFlight {
 		m.mu.Unlock()
 		return TakeOverResult{}, ErrRequestAlreadyResolved
@@ -1228,6 +1398,9 @@ func (m *Manager) TakeOver(ctx context.Context, in TakeOverInput) (TakeOverResul
 	encCopy := append([]byte(nil), rec.liveViewURLEnc...)
 	sess := rec.session
 	takeoverCtrl := rec.takeoverCtrl
+	if takeoverCtrl == nil {
+		takeoverCtrl = m.takeover
+	}
 	existingLease := rec.takeoverLease
 	boxURL := rec.boxScreencastURL
 	hostName := rec.hostName
@@ -1265,8 +1438,13 @@ func (m *Manager) TakeOver(ctx context.Context, in TakeOverInput) (TakeOverResul
 		liveViewOut = &lv
 
 	case ports.LiveViewModeBoxScreencast:
-		if takeoverCtrl != nil && !alreadyTakenOver {
-			if boxURL != "" || sess != nil {
+		if !alreadyTakenOver {
+			if sess == nil && boxURL == "" {
+				releaseInFlight()
+				span.SetStatus(codes.Error, "session_unavailable")
+				return TakeOverResult{}, fmt.Errorf("%w: box screencast session unavailable for rehydrated request", ports.ErrConflict)
+			}
+			if takeoverCtrl != nil {
 				hRes, hErr := takeoverCtrl.CreateHandoff(ctx, live.HandoffRequest{
 					HolderID:         actor,
 					Session:          sess,
@@ -1283,15 +1461,6 @@ func (m *Manager) TakeOver(ctx context.Context, in TakeOverInput) (TakeOverResul
 				lv := hRes.Handoff
 				liveViewOut = &lv
 				leaseOut = hRes.Lease
-			} else {
-				lease, lErr := takeoverCtrl.Takeover(ctx, actor)
-				if lErr != nil {
-					releaseInFlight()
-					span.RecordError(lErr)
-					span.SetStatus(codes.Error, "takeover_lease_failed")
-					return TakeOverResult{}, lErr
-				}
-				leaseOut = &lease
 			}
 		}
 
@@ -1434,12 +1603,13 @@ func (m *Manager) resolve(
 		eventStatus = "cancelled"
 	}
 
-	m.mu.Lock()
-	rec, ok := m.records[signInKey{accountID: acct, id: reqID}]
-	if !ok {
-		m.mu.Unlock()
-		return ResolutionResult{}, ports.ErrNotFound
+	// Step 1: Load/rehydrate, validate, fail fast if resumer missing for parked run, and mark inFlight.
+	rec, err := m.loadRecord(ctx, acct, reqID)
+	if err != nil {
+		return ResolutionResult{}, err
 	}
+
+	m.mu.Lock()
 	if rec.inFlight {
 		m.mu.Unlock()
 		return ResolutionResult{}, ErrRequestAlreadyResolved
@@ -1465,12 +1635,22 @@ func (m *Manager) resolve(
 		m.mu.Unlock()
 		return ResolutionResult{}, ErrRequestExpired
 	}
+	resumer := m.resumer
+	if resumer == nil && strings.TrimSpace(rec.req.RunID) != "" {
+		m.mu.Unlock()
+		span.SetStatus(codes.Error, "resumer_unavailable")
+		return ResolutionResult{}, fmt.Errorf("%w: run resumer is not configured", ports.ErrProviderUnavailable)
+	}
 
 	rec.inFlight = true
 	reqSnap := rec.req
 	takeoverCtrl := rec.takeoverCtrl
+	if takeoverCtrl == nil {
+		takeoverCtrl = m.takeover
+	}
 	lease := rec.takeoverLease
 	activeChallenge := rec.activeChallenge
+	mfaBroker := m.mfaBroker
 	sessResumer := overrideSessionResumer
 	if sessResumer == nil {
 		sessResumer = rec.sessionResumer
@@ -1478,82 +1658,50 @@ func (m *Manager) resolve(
 	if sessResumer == nil {
 		sessResumer = m.sessionResumer
 	}
-	// Record per-run cancellation guard BEFORE resuming so if the resumed run
-	// attempts to call request_sign_in again during Resume, retry is blocked.
-	if cancelled && reqSnap.RunID != "" {
-		m.cancelled[cancelKey{
-			accountID: acct,
-			runID:     reqSnap.RunID,
-			site:      canonicalHost(reqSnap.Site),
-		}] = true
-	}
 	m.mu.Unlock()
 
-	rollback := func() {
+	rollbackInFlight := func() {
 		m.mu.Lock()
 		rec.inFlight = false
-		if cancelled && reqSnap.RunID != "" {
-			delete(m.cancelled, cancelKey{
-				accountID: acct,
-				runID:     reqSnap.RunID,
-				site:      canonicalHost(reqSnap.Site),
-			})
-		}
 		m.mu.Unlock()
 	}
 
-	// Pre-transition audit row (fail closed).
+	// Step 2: Pre-transition audit row (fail closed; rolls back only inFlight).
 	if err := m.recordTransitionAudit(ctx, acct, reqSnap, actor, "browser.signin."+opName, "allow"); err != nil {
-		rollback()
+		rollbackInFlight()
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "audit_unavailable")
 		return ResolutionResult{}, err
 	}
 
-	// Hand back active takeover lease on BRW-LIVE TakeoverController.
-	if takeoverCtrl != nil && lease != nil {
-		holder := firstNonEmpty(reqSnap.TakenOverBy, actor)
-		_ = takeoverCtrl.HandBack(ctx, holder, lease.Fence)
-	}
-
-	// Cancel any open MFA HITL quick-entry challenge tied to this request.
-	if m.mfaBroker != nil && activeChallenge != "" {
-		_ = m.mfaBroker.CancelHITLChallenge(ctx, activeChallenge)
-	}
-
-	// On Finish: reset MFA attempt cap for this site and optionally reopen/attach
-	// the remote browser session reusing RemoteContextID (CR-007).
+	// Step 3: On Finish only, reopen/attach persistent remote browser context (CR-007).
 	var resumedSession ports.BrowserSession
-	if !cancelled {
-		if m.mfaBroker != nil {
-			_ = m.mfaBroker.ResetAttempts(ctx, reqSnap.Site)
+	if !cancelled && sessResumer != nil && reqSnap.RemoteContextID != "" {
+		reopened, reopenErr := sessResumer(ctx, ResumeSessionRequest{
+			AccountID:       acct,
+			BotID:           reqSnap.BotID,
+			RunID:           reqSnap.RunID,
+			Site:            reqSnap.Site,
+			SiteOrigin:      reqSnap.SiteOrigin,
+			BackendKind:     reqSnap.BackendKind,
+			BackendID:       reqSnap.BackendID,
+			RemoteSessionID: reqSnap.RemoteSessionID,
+			RemoteContextID: reqSnap.RemoteContextID,
+		})
+		if reopenErr != nil {
+			rollbackInFlight()
+			safeErr := m.scrubError(reopenErr)
+			span.RecordError(safeErr)
+			span.SetStatus(codes.Error, "session_resume_failed")
+			return ResolutionResult{}, fmt.Errorf("browser signin: resume remote context: %w", safeErr)
 		}
-		m.persistRemoteContext(ctx, acct, reqSnap, ports.BrowserSessionActive)
-		if sessResumer != nil && reqSnap.RemoteContextID != "" {
-			reopened, reopenErr := sessResumer(ctx, ResumeSessionRequest{
-				AccountID:       acct,
-				BotID:           reqSnap.BotID,
-				RunID:           reqSnap.RunID,
-				Site:            reqSnap.Site,
-				SiteOrigin:      reqSnap.SiteOrigin,
-				BackendKind:     reqSnap.BackendKind,
-				BackendID:       reqSnap.BackendID,
-				RemoteSessionID: reqSnap.RemoteSessionID,
-				RemoteContextID: reqSnap.RemoteContextID,
-			})
-			if reopenErr != nil {
-				rollback()
-				span.RecordError(reopenErr)
-				span.SetStatus(codes.Error, "session_resume_failed")
-				return ResolutionResult{}, fmt.Errorf("browser signin: resume remote context: %w", m.scrubError(reopenErr))
-			}
-			resumedSession = reopened
-		}
+		resumedSession = reopened
 	}
 
+	// Step 4: Commit durable store status (rolls back only inFlight on failure).
 	if m.store != nil {
 		if err := m.store.UpdateStatus(ctx, reqSnap.ID, wantStatus); err != nil {
-			rollback()
+			rollbackInFlight()
 			span.RecordError(err)
 			span.SetStatus(codes.Error, "store_error")
 			return ResolutionResult{}, err
@@ -1571,47 +1719,25 @@ func (m *Manager) resolve(
 		},
 	}
 
-	var (
-		resumeRes *park.Result
-		resumeErr error
-	)
-	if m.resumer != nil && reqSnap.RunID != "" {
-		resumeRes, resumeErr = m.resumer.Resume(ctx, park.ResumeRequest{
-			RunID:          reqSnap.RunID,
-			WaitID:         reqSnap.ID,
-			AccountID:      acct,
-			IdempotencyKey: idemKey,
-			User:           &userAns,
-		})
-	}
-
+	// Step 5: Commit in-memory state atomically (status, resolvedBy, lease cleared,
+	// activeChallenge cleared, per-run cancel guard, resumed session IDs).
 	m.mu.Lock()
-	rec.inFlight = false
-	if resumeErr != nil && resumeRes == nil {
-		if cancelled && reqSnap.RunID != "" {
-			delete(m.cancelled, cancelKey{
-				accountID: acct,
-				runID:     reqSnap.RunID,
-				site:      canonicalHost(reqSnap.Site),
-			})
-		}
-		m.mu.Unlock()
-		span.RecordError(resumeErr)
-		span.SetStatus(codes.Error, "resume_failed")
-		m.logOutcome(ctx, acct, reqSnap.BotID, reqSnap.RunID, "resume_failed", slog.String("op", opName))
-		return ResolutionResult{}, resumeErr
-	}
-
 	rec.req.Status = wantStatus
 	rec.req.ResolvedBy = actor
 	rec.req.UpdatedAt = now
 	rec.takeoverLease = nil
+	rec.activeChallenge = ""
 	rec.resolutionIdemKey = idemKey
 	ansCopy := cloneUserAnswer(userAns)
 	rec.cachedAnswer = &ansCopy
-	rec.cachedResume = cloneParkResult(resumeRes)
 	rec.cachedResumedSess = resumedSession
-	rec.cachedErr = resumeErr
+	if cancelled && reqSnap.RunID != "" {
+		m.cancelled[cancelKey{
+			accountID: acct,
+			runID:     reqSnap.RunID,
+			site:      canonicalHost(reqSnap.Site),
+		}] = true
+	}
 	if resumedSession != nil {
 		rec.session = resumedSession
 		if sid := strings.TrimSpace(resumedSession.RemoteSessionID()); sid != "" {
@@ -1621,7 +1747,47 @@ func (m *Manager) resolve(
 			rec.req.RemoteContextID = cid
 		}
 	}
+	if activeChallenge != "" {
+		delete(m.challengeDomains, signInKey{accountID: acct, id: activeChallenge})
+	}
 	finalReq := rec.req
+	m.mu.Unlock()
+
+	// Step 6: Irreversible cleanups (each best effort, strictly after commit).
+	if takeoverCtrl != nil && lease != nil {
+		holder := firstNonEmpty(reqSnap.TakenOverBy, actor)
+		_ = takeoverCtrl.HandBack(ctx, holder, lease.Fence)
+	}
+	if mfaBroker != nil && activeChallenge != "" {
+		_ = mfaBroker.CancelHITLChallenge(ctx, activeChallenge)
+	}
+	if !cancelled {
+		if mfaBroker != nil {
+			_ = mfaBroker.ResetAttempts(ctx, finalReq.Site)
+		}
+		m.persistRemoteContext(ctx, acct, finalReq, ports.BrowserSessionActive)
+	}
+
+	// Step 7: Resume parked run. Resume errors are cached in rec.cachedErr and
+	// returned, NEVER rolling back committed memory state or the cancel guard.
+	var (
+		resumeRes *park.Result
+		resumeErr error
+	)
+	if resumer != nil && finalReq.RunID != "" {
+		resumeRes, resumeErr = resumer.Resume(ctx, park.ResumeRequest{
+			RunID:          finalReq.RunID,
+			WaitID:         finalReq.ID,
+			AccountID:      acct,
+			IdempotencyKey: idemKey,
+			User:           &userAns,
+		})
+	}
+
+	m.mu.Lock()
+	rec.cachedResume = cloneParkResult(resumeRes)
+	rec.cachedErr = resumeErr
+	rec.inFlight = false
 	m.mu.Unlock()
 
 	finEv := gen.SigninFinishedEvent{
@@ -1635,15 +1801,21 @@ func (m *Manager) resolve(
 	if resumeErr != nil {
 		span.RecordError(resumeErr)
 		span.SetStatus(codes.Error, "resume_error")
+		m.logOutcome(ctx, acct, finalReq.BotID, finalReq.RunID, "resume_failed",
+			slog.String("op", opName),
+			slog.String("request_id", finalReq.ID),
+			slog.String("site", finalReq.Site),
+			slog.String("remote_context_id", finalReq.RemoteContextID),
+		)
 	} else {
 		span.SetStatus(codes.Ok, wantStatus)
+		m.logOutcome(ctx, acct, finalReq.BotID, finalReq.RunID, wantStatus,
+			slog.String("op", opName),
+			slog.String("request_id", finalReq.ID),
+			slog.String("site", finalReq.Site),
+			slog.String("remote_context_id", finalReq.RemoteContextID),
+		)
 	}
-	m.logOutcome(ctx, acct, finalReq.BotID, finalReq.RunID, wantStatus,
-		slog.String("op", opName),
-		slog.String("request_id", finalReq.ID),
-		slog.String("site", finalReq.Site),
-		slog.String("remote_context_id", finalReq.RemoteContextID),
-	)
 
 	return ResolutionResult{
 		Request:         finalReq,
@@ -1680,14 +1852,20 @@ func (m *Manager) Get(ctx context.Context, requestID string) (SignInRequest, err
 		if err != nil {
 			return SignInRequest{}, err
 		}
-		out := fromStoreSignInRequest(row)
+		out := fromStoreSignInRequest(row, m.defaultTTL)
 		if m.liveViewStore != nil {
 			// decryptURL MUST remain false on metadata reads.
 			if lv, lvErr := m.liveViewStore.GetLiveViewHandoff(ctx, id, false); lvErr == nil {
-				out.HandoffMode = lv.Mode
-				out.BackendKind = lv.BackendKind
+				if lv.Mode.Valid() {
+					out.HandoffMode = lv.Mode
+				}
+				if lv.BackendKind.Valid() {
+					out.BackendKind = lv.BackendKind
+				}
 				out.LiveViewExpiresAt = lv.ExpiresAt
 				out.LiveViewAvailable = lv.Mode == ports.LiveViewModeProviderLiveView
+				out.RemoteSessionID = firstNonEmpty(out.RemoteSessionID, lv.RemoteSessionID)
+				out.RemoteContextID = firstNonEmpty(out.RemoteContextID, lv.RemoteContextID)
 			}
 		}
 		return out, nil
@@ -1696,7 +1874,8 @@ func (m *Manager) Get(ctx context.Context, requestID string) (SignInRequest, err
 }
 
 // List returns tenant-scoped sign-in request metadata (optionally filtered by
-// botID), sorted deterministically by CreatedAt then ID. Never includes live_view_url.
+// botID), merging live in-memory records with store-persisted rows de-duplicated
+// by ID and sorted deterministically by CreatedAt then ID. Never includes live_view_url.
 func (m *Manager) List(ctx context.Context, botID string) ([]SignInRequest, error) {
 	acct, err := ports.RequireAccount(ctx)
 	if err != nil {
@@ -1704,8 +1883,8 @@ func (m *Manager) List(ctx context.Context, botID string) ([]SignInRequest, erro
 	}
 	botFilter := strings.TrimSpace(botID)
 
+	byID := make(map[string]SignInRequest)
 	m.mu.Lock()
-	out := make([]SignInRequest, 0, len(m.records))
 	for k, rec := range m.records {
 		if k.accountID != acct {
 			continue
@@ -1713,10 +1892,56 @@ func (m *Manager) List(ctx context.Context, botID string) ([]SignInRequest, erro
 		if botFilter != "" && rec.req.BotID != botFilter {
 			continue
 		}
-		out = append(out, rec.req)
+		byID[rec.req.ID] = rec.req
 	}
 	m.mu.Unlock()
 
+	if m.store != nil {
+		var cursor string
+		for {
+			opts := ports.ListOpts{
+				Limit:  ports.MaxPageLimit,
+				Cursor: cursor,
+			}
+			if botFilter != "" {
+				opts.Filter = map[string]string{"bot_id": botFilter}
+			}
+			page, listErr := m.store.List(ctx, opts)
+			if listErr != nil {
+				return nil, listErr
+			}
+			for _, row := range page.Items {
+				if _, exists := byID[row.ID]; exists {
+					continue
+				}
+				req := fromStoreSignInRequest(row, m.defaultTTL)
+				if m.liveViewStore != nil {
+					if lv, lvErr := m.liveViewStore.GetLiveViewHandoff(ctx, row.ID, false); lvErr == nil {
+						if lv.Mode.Valid() {
+							req.HandoffMode = lv.Mode
+						}
+						if lv.BackendKind.Valid() {
+							req.BackendKind = lv.BackendKind
+						}
+						req.LiveViewExpiresAt = lv.ExpiresAt
+						req.LiveViewAvailable = lv.Mode == ports.LiveViewModeProviderLiveView
+						req.RemoteSessionID = firstNonEmpty(req.RemoteSessionID, lv.RemoteSessionID)
+						req.RemoteContextID = firstNonEmpty(req.RemoteContextID, lv.RemoteContextID)
+					}
+				}
+				byID[row.ID] = req
+			}
+			if strings.TrimSpace(page.NextCursor) == "" {
+				break
+			}
+			cursor = page.NextCursor
+		}
+	}
+
+	out := make([]SignInRequest, 0, len(byID))
+	for _, req := range byID {
+		out = append(out, req)
+	}
 	sort.Slice(out, func(i, j int) bool {
 		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
 			return out[i].CreatedAt.Before(out[j].CreatedAt)
@@ -1827,16 +2052,30 @@ func (m *Manager) decryptOrRefreshLiveView(
 	if needsRefresh && sess != nil {
 		fresh, err := sess.LiveView(ctx)
 		if err == nil && strings.TrimSpace(fresh.URL) != "" {
-			if err := live.ValidateLiveViewHandoff(fresh, now); err != nil {
-				return ports.LiveViewHandoff{}, err
-			}
 			m.registerLiveViewSecrets(fresh.URL)
+			if fresh.Mode == "" {
+				fresh.Mode = ports.LiveViewModeProviderLiveView
+			}
+			if fresh.BackendKind == "" {
+				fresh.BackendKind = req.BackendKind
+			}
+			fresh.RemoteSessionID = firstNonEmpty(fresh.RemoteSessionID, req.RemoteSessionID)
+			fresh.RemoteContextID = firstNonEmpty(fresh.RemoteContextID, req.RemoteContextID)
+			if err := live.ValidateLiveViewHandoff(fresh, now); err != nil {
+				return ports.LiveViewHandoff{}, m.scrubError(err)
+			}
 			handoff = fresh
 			if m.liveViewStore != nil {
-				_ = m.liveViewStore.SetLiveViewHandoff(ctx, req.ID, fresh)
+				if setErr := m.liveViewStore.SetLiveViewHandoff(ctx, req.ID, fresh); setErr != nil {
+					return ports.LiveViewHandoff{}, fmt.Errorf("browser signin: persist refreshed live view: %w", m.scrubError(setErr))
+				}
 			}
 			if m.cipher != nil {
-				if ct, sealErr := m.cipher.Seal(ctx, acct, liveViewPurpose+req.ID, []byte(fresh.URL)); sealErr == nil {
+				ct, sealErr := m.cipher.Seal(ctx, acct, liveViewPurpose+req.ID, []byte(fresh.URL))
+				if sealErr != nil && m.liveViewStore == nil {
+					return ports.LiveViewHandoff{}, fmt.Errorf("browser signin: encrypt refreshed live view: %w", m.scrubError(sealErr))
+				}
+				if sealErr == nil {
 					m.mu.Lock()
 					if rec, ok := m.records[signInKey{accountID: acct, id: req.ID}]; ok {
 						rec.liveViewURLEnc = ct
@@ -1847,10 +2086,20 @@ func (m *Manager) decryptOrRefreshLiveView(
 		}
 	}
 
-	if err := live.ValidateLiveViewHandoff(handoff, now); err != nil {
-		return ports.LiveViewHandoff{}, err
-	}
 	m.registerLiveViewSecrets(handoff.URL)
+	if handoff.Mode == "" {
+		if req.HandoffMode.Valid() {
+			handoff.Mode = req.HandoffMode
+		} else {
+			handoff.Mode = ports.LiveViewModeProviderLiveView
+		}
+	}
+	if handoff.BackendKind == "" {
+		handoff.BackendKind = req.BackendKind
+	}
+	if err := live.ValidateLiveViewHandoff(handoff, now); err != nil {
+		return ports.LiveViewHandoff{}, m.scrubError(err)
+	}
 	return handoff, nil
 }
 
@@ -1889,6 +2138,41 @@ func (m *Manager) persistRemoteContext(ctx context.Context, acct string, req Sig
 	_ = m.sessionContextStore.Put(ctx, rec)
 }
 
+func (m *Manager) findOpenByCreateIdemLocked(acct, runID, idem string) (*signInRecord, bool) {
+	for k, rec := range m.records {
+		if k.accountID == acct &&
+			rec.createIdemKey == idem &&
+			isOpenStatus(rec.req.Status) &&
+			rec.req.RunID == runID {
+			return rec, true
+		}
+	}
+	return nil, false
+}
+
+func (m *Manager) recordSensitiveSiteDenyAudit(ctx context.Context, acct string, target Target, auditTarget string) {
+	aud := m.getAudit()
+	if aud == nil {
+		return
+	}
+	backendKind := resolveBackendKind("", target)
+	_, _ = aud.Record(ctx, AuditEntry{
+		AccountID:      acct,
+		BotID:          target.BotID,
+		RunID:          target.RunID,
+		Actor:          firstNonEmpty(target.Actor, actorForBot(target.BotID)),
+		Action:         ToolRequestSignIn,
+		Kind:           ports.ActionKindRead,
+		Target:         auditTarget,
+		RuleID:         "hard_block:sensitive_site",
+		Outcome:        "deny",
+		BrowserBackend: string(backendKind),
+		BrowserTier:    string(backendKind.DefaultTier()),
+		RoutingMode:    string(target.RoutingMode),
+		At:             m.now(),
+	})
+}
+
 func (m *Manager) authorizeAndAuditRequest(
 	ctx context.Context,
 	acct string,
@@ -1898,18 +2182,20 @@ func (m *Manager) authorizeAndAuditRequest(
 	backendKind ports.BrowserBackendKind,
 	handoffMode ports.LiveViewHandoffMode,
 ) error {
-	if m.policy == nil {
+	pol := m.getPolicy()
+	if pol == nil {
 		m.logOutcome(ctx, acct, target.BotID, target.RunID, "policy_unavailable", slog.String("op", ToolRequestSignIn))
 		return ErrPolicyDenied
 	}
-	if m.audit == nil {
+	aud := m.getAudit()
+	if aud == nil {
 		m.logOutcome(ctx, acct, target.BotID, target.RunID, "audit_unavailable", slog.String("op", ToolRequestSignIn))
 		return ErrAuditUnavailable
 	}
 
 	mode := target.Mode
 	if mode == "" {
-		mode = ports.PolicyModeFull
+		mode = ports.PolicyModeAsk
 	}
 	argsJSON, _ := json.Marshal(map[string]any{
 		"site":         site,
@@ -1941,9 +2227,9 @@ func (m *Manager) authorizeAndAuditRequest(
 		},
 	}
 
-	dec, polErr := m.policy.Decide(ctx, polReq)
+	dec, polErr := pol.Decide(ctx, polReq)
 	if polErr != nil {
-		_, _ = m.audit.Record(ctx, AuditEntry{
+		_, _ = aud.Record(ctx, AuditEntry{
 			AccountID:      acct,
 			BotID:          target.BotID,
 			RunID:          target.RunID,
@@ -1961,7 +2247,7 @@ func (m *Manager) authorizeAndAuditRequest(
 		return fmt.Errorf("%w: %v", ErrPolicyDenied, m.scrubError(polErr))
 	}
 
-	if _, auditErr := m.audit.Record(ctx, AuditEntry{
+	if _, auditErr := aud.Record(ctx, AuditEntry{
 		AccountID:      acct,
 		BotID:          target.BotID,
 		RunID:          target.RunID,
@@ -1987,6 +2273,9 @@ func (m *Manager) authorizeAndAuditRequest(
 	case ports.PolicyOutcomeAllow:
 		return nil
 	case ports.PolicyOutcomeAsk:
+		if target.Gated {
+			return nil
+		}
 		m.logOutcome(ctx, acct, target.BotID, target.RunID, "policy_ask", slog.String("op", ToolRequestSignIn))
 		return &ApprovalRequiredError{
 			Action: ToolRequestSignIn,
@@ -2008,10 +2297,11 @@ func (m *Manager) recordTransitionAudit(
 	action string,
 	outcome string,
 ) error {
-	if m.audit == nil {
+	aud := m.getAudit()
+	if aud == nil {
 		return ErrAuditUnavailable
 	}
-	_, err := m.audit.Record(ctx, AuditEntry{
+	_, err := aud.Record(ctx, AuditEntry{
 		AccountID:      acct,
 		BotID:          req.BotID,
 		RunID:          req.RunID,
@@ -2081,6 +2371,16 @@ func (m *Manager) registerLiveViewSecrets(rawURL string) {
 		if u.RawQuery != "" {
 			registerNamedOrRaw(m.scrubber, "live_view_query", u.RawQuery)
 		}
+		for _, vals := range u.Query() {
+			for _, v := range vals {
+				if len(v) >= 8 {
+					registerNamedOrRaw(m.scrubber, "live_view_param", v)
+				}
+			}
+		}
+		if len(u.Fragment) >= 8 {
+			registerNamedOrRaw(m.scrubber, "live_view_fragment", u.Fragment)
+		}
 		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 		if len(parts) > 0 {
 			last := parts[len(parts)-1]
@@ -2099,11 +2399,21 @@ func (m *Manager) scrub(s string) string {
 	return out
 }
 
+// scrubbedErr preserves the underlying error chain via Unwrap() while ensuring
+// Error() never exposes secret material or signed Live View tokens (P3).
+type scrubbedErr struct {
+	msg string
+	err error
+}
+
+func (e *scrubbedErr) Error() string { return e.msg }
+func (e *scrubbedErr) Unwrap() error { return e.err }
+
 func (m *Manager) scrubError(err error) error {
 	if err == nil {
 		return nil
 	}
-	return errors.New(m.scrub(err.Error()))
+	return &scrubbedErr{msg: m.scrub(err.Error()), err: err}
 }
 
 func (m *Manager) now() time.Time {
@@ -2162,7 +2472,7 @@ func buildWaitUserRequest(req SignInRequest) park.WaitUserRequest {
 	}
 }
 
-func fromStoreSignInRequest(row computers.SignInRequest) SignInRequest {
+func fromStoreSignInRequest(row computers.SignInRequest, defaultTTL time.Duration) SignInRequest {
 	reason := ""
 	if row.Reason != nil {
 		reason = *row.Reason
@@ -2171,18 +2481,28 @@ func fromStoreSignInRequest(row computers.SignInRequest) SignInRequest {
 	if status == "pending" {
 		status = StatusOpen
 	}
+	ttl := defaultTTL
+	if ttl <= 0 {
+		ttl = DefaultSignInTTL
+	}
+	var expiresAt time.Time
+	if !row.CreatedAt.IsZero() {
+		expiresAt = row.CreatedAt.UTC().Add(ttl)
+	}
 	return SignInRequest{
 		ID:          row.ID,
 		AccountID:   row.AccountID,
 		BotID:       row.BotID,
 		ComputerID:  row.ComputerID,
 		Site:        row.Site,
+		SiteOrigin:  "https://" + strings.ToLower(strings.TrimSpace(row.Site)),
 		Reason:      reason,
 		Status:      status,
 		HandoffMode: ports.LiveViewModeBoxScreencast,
 		BackendKind: ports.BrowserBackendBoxChromeDP,
 		CreatedAt:   row.CreatedAt,
 		UpdatedAt:   row.CreatedAt,
+		ExpiresAt:   expiresAt,
 	}
 }
 
@@ -2229,24 +2549,74 @@ func resolveHandoffMode(explicit ports.LiveViewHandoffMode, backendKind ports.Br
 	}
 }
 
-func normalizeSiteAndOrigin(rawSite, currentURL string, sess ports.BrowserSession, ctx context.Context) (site, siteOrigin string, err error) {
-	activeURL := resolveLiveSessionURL(ctx, sess, currentURL)
-	if activeURL != "" {
-		if orig, ok := canonicalOriginSafe(activeURL); ok {
-			siteOrigin = orig
+// activeTabURL returns ONLY the live active tab URL from sess (P1).
+// Never falls back to inactive tabs or caller-supplied CurrentURL hints.
+func activeTabURL(ctx context.Context, sess ports.BrowserSession) (string, error) {
+	if sess == nil {
+		return "", fmt.Errorf("%w: active browser session is required", ErrOriginNotAllowed)
+	}
+	tabs, err := sess.Tabs(ctx)
+	if err != nil {
+		return "", fmt.Errorf("%w: failed to query active browser tab", ErrOriginNotAllowed)
+	}
+	for _, tab := range tabs {
+		if tab.Active && strings.TrimSpace(tab.URL) != "" {
+			return strings.TrimSpace(tab.URL), nil
+		}
+	}
+	return "", fmt.Errorf("%w: active browser tab URL is unknown", ErrOriginNotAllowed)
+}
+
+// crossCheckCurrentURL verifies that a non-empty caller CurrentURL hint shares
+// the exact canonical origin of activeURL (P1).
+func crossCheckCurrentURL(activeURL, currentURL string) error {
+	hint := strings.TrimSpace(currentURL)
+	if hint == "" {
+		return nil
+	}
+	activeOrig, err := vault.CanonicalOrigin(activeURL)
+	if err != nil {
+		return fmt.Errorf("%w: invalid active browser origin", ErrOriginNotAllowed)
+	}
+	hintOrig, hErr := vault.CanonicalOrigin(hint)
+	if hErr != nil || hintOrig != activeOrig {
+		return fmt.Errorf("%w: live session origin %s does not match caller URL", ErrOriginNotAllowed, activeOrig)
+	}
+	return nil
+}
+
+// checkSite returns ErrSiteBlocked if any non-empty input matches the
+// non-overridable sensitive-site blocklist (P2).
+func checkSite(rawURLs ...string) error {
+	for _, raw := range rawURLs {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" && ports.IsSensitiveBrowserURL(trimmed) {
+			return ErrSiteBlocked
+		}
+	}
+	return nil
+}
+
+func normalizeSiteAndOrigin(ctx context.Context, rawSite, _ string, sess ports.BrowserSession) (site, siteOrigin, liveURL string, err error) {
+	var activeOrigin string
+	if sess != nil {
+		if lu, luErr := activeTabURL(ctx, sess); luErr == nil {
+			liveURL = lu
+			if orig, ok := canonicalOriginSafe(lu); ok {
+				activeOrigin = orig
+			}
 		}
 	}
 	trimmed := strings.TrimSpace(rawSite)
 	if trimmed == "" {
-		if siteOrigin != "" {
-			if u, parseErr := url.Parse(siteOrigin); parseErr == nil && u.Host != "" {
-				return strings.ToLower(u.Host), siteOrigin, nil
+		if activeOrigin != "" {
+			if u, parseErr := url.Parse(activeOrigin); parseErr == nil && u.Host != "" {
+				return strings.ToLower(u.Host), activeOrigin, liveURL, nil
 			}
 		}
-		return "", "", fmt.Errorf("%w: site is required", ports.ErrInvalidInput)
+		return "", "", liveURL, fmt.Errorf("%w: site is required", ports.ErrInvalidInput)
 	}
 	if strings.ContainsAny(trimmed, "\r\n\t ") {
-		return "", "", fmt.Errorf("%w: site must not contain whitespace", ports.ErrInvalidInput)
+		return "", "", liveURL, fmt.Errorf("%w: site must not contain whitespace", ports.ErrInvalidInput)
 	}
 	candidate := trimmed
 	if !strings.Contains(candidate, "://") {
@@ -2254,12 +2624,17 @@ func normalizeSiteAndOrigin(rawSite, currentURL string, sess ports.BrowserSessio
 	}
 	u, parseErr := url.Parse(candidate)
 	if parseErr != nil || u.Host == "" || u.User != nil {
-		return "", "", fmt.Errorf("%w: invalid site %q", ports.ErrInvalidInput, rawSite)
+		return "", "", liveURL, fmt.Errorf("%w: invalid site %q", ports.ErrInvalidInput, rawSite)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return "", "", fmt.Errorf("%w: site scheme %q not allowed", ports.ErrInvalidInput, u.Scheme)
+		return "", "", liveURL, fmt.Errorf("%w: site scheme %q not allowed", ports.ErrInvalidInput, u.Scheme)
 	}
-	if siteOrigin == "" && strings.Contains(trimmed, "://") {
+	siteHost := canonicalHost(u.Host)
+	// Borrow the active tab's origin ONLY when its canonical host equals the
+	// requested site host; otherwise never cross-bind another host's origin.
+	if activeOrigin != "" && canonicalHost(activeOrigin) == siteHost {
+		siteOrigin = activeOrigin
+	} else if strings.Contains(trimmed, "://") {
 		if orig, ok := canonicalOriginSafe(trimmed); ok {
 			siteOrigin = orig
 		}
@@ -2267,7 +2642,7 @@ func normalizeSiteAndOrigin(rawSite, currentURL string, sess ports.BrowserSessio
 	if siteOrigin == "" {
 		siteOrigin = "https://" + strings.ToLower(u.Host)
 	}
-	return strings.ToLower(u.Host), siteOrigin, nil
+	return strings.ToLower(u.Host), siteOrigin, liveURL, nil
 }
 
 func canonicalHost(site string) string {
@@ -2334,24 +2709,6 @@ func resolveAccount(ctx context.Context, fallback string) (string, error) {
 	return "", ports.ErrMissingAccount
 }
 
-func resolveLiveSessionURL(ctx context.Context, sess ports.BrowserSession, hint string) string {
-	if sess != nil {
-		if tabs, err := sess.Tabs(ctx); err == nil {
-			for _, tab := range tabs {
-				if tab.Active && strings.TrimSpace(tab.URL) != "" {
-					return strings.TrimSpace(tab.URL)
-				}
-			}
-			for _, tab := range tabs {
-				if strings.TrimSpace(tab.URL) != "" {
-					return strings.TrimSpace(tab.URL)
-				}
-			}
-		}
-	}
-	return strings.TrimSpace(hint)
-}
-
 func populateTargetFromToolContext(target *Target, tc loop.ToolContext) {
 	if target.AccountID == "" {
 		target.AccountID = strings.TrimSpace(tc.AccountID)
@@ -2370,6 +2727,9 @@ func populateTargetFromToolContext(target *Target, tc loop.ToolContext) {
 	}
 	if target.Origin == "" {
 		target.Origin = strings.TrimSpace(tc.Origin)
+	}
+	if tc.Decision.Outcome == ports.PolicyOutcomeAllow || tc.Decision.Outcome == ports.PolicyOutcomeAsk {
+		target.Gated = true
 	}
 }
 

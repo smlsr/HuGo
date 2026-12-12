@@ -158,9 +158,22 @@ type SecretTyper struct {
 }
 
 var (
-	browserTypeInputSchema = json.RawMessage(`{"additionalProperties":false,"properties":{"clear_first":{"type":"boolean"},"field_name":{"type":"string"},"ref":{"description":"Live element ref from browser_snapshot (e.g. e12).","type":"string"},"secret":{"description":"Symbolic keychain or vault secret name resolved strictly inside hugod; never pass a raw secret value.","type":"string"},"secret_ref":{"description":"Canonical secret reference (secret:<name> or vault:<name>).","type":"string"},"submit":{"type":"boolean"},"text":{"description":"Plain text or {secret: name} / {{secret:name}} placeholder.","type":"string"}},"required":["ref"],"type":"object"}`)
+	browserTypeInputSchema = json.RawMessage(`{"additionalProperties":false,"properties":{"clear_first":{"type":"boolean"},"field_name":{"type":"string"},"ref":{"description":"Live element ref from browser_snapshot (e.g. e12).","type":"string"},"secret":{"description":"Canonical daemon secret reference (secret:<name>, vault:<name>, or keychain:<name>) resolved strictly inside hugod; never pass a raw secret value.","pattern":"^(secret|vault|keychain):[A-Za-z0-9_.\\-]+$","type":"string"},"secret_ref":{"description":"Canonical secret reference (secret:<name>, vault:<name>, or keychain:<name>).","pattern":"^(secret|vault|keychain):[A-Za-z0-9_.\\-]+$","type":"string"},"submit":{"type":"boolean"},"text":{"description":"Plain text or {{secret:name}} placeholder.","type":"string"}},"required":["ref"],"type":"object"}`)
 
 	browserUseCredentialInputSchema = json.RawMessage(`{"additionalProperties":false,"properties":{"clear_first":{"type":"boolean"},"credential_id":{"description":"Vault credential ID bound to the active site origin.","type":"string"},"field":{"description":"Credential field to type silently inside hugod.","enum":["username","password","totp"],"type":"string"},"ref":{"description":"Live element ref from browser_snapshot (e.g. e12).","type":"string"},"submit":{"type":"boolean"}},"required":["credential_id","field","ref"],"type":"object"}`)
+
+	// Secret reference prefix tables aligned 1:1 with internal/policy/engine.secretRefPrefixes.
+	allowedSecretRefPrefixes = []string{
+		"secret:",
+		"vault:",
+		"keychain:",
+	}
+	blockedSecretRefPrefixes = []string{
+		"env:",
+		"gsm:",
+		"op://",
+		"bw://",
+	}
 )
 
 // NewSecretTyper creates a SecretTyper with live SecretScrubber-wrapped logging.
@@ -217,12 +230,69 @@ func NewSecretTyper(cfg SecretTyperConfig) *SecretTyper {
 	}
 }
 
-// BindKeychainOrigin pins a symbolic keychain secret name to an account and
-// explicit origin site_patterns verified fail-closed before reading or typing.
-func (s *SecretTyper) BindKeychainOrigin(secretName string, binding KeychainOriginBinding) error {
+func (s *SecretTyper) bindDeps(deps BotDeps) {
+	s.mu.Lock()
+	s.policy = deps.Policy
+	s.audit = deps.Audit
+	s.keychain = deps.Keychain
+	s.vault = deps.Vault
+	s.mfaBroker = deps.MFABroker
+	s.mu.Unlock()
+}
+
+func (s *SecretTyper) getPolicy() ports.Policy {
+	s.mu.RLock()
+	pol := s.policy
+	s.mu.RUnlock()
+	return pol
+}
+
+func (s *SecretTyper) getAudit() AuditRecorder {
+	s.mu.RLock()
+	aud := s.audit
+	s.mu.RUnlock()
+	return aud
+}
+
+func (s *SecretTyper) getKeychain() ports.Secrets {
+	s.mu.RLock()
+	kc := s.keychain
+	s.mu.RUnlock()
+	return kc
+}
+
+func (s *SecretTyper) getVault() ports.CredentialVault {
+	s.mu.RLock()
+	vl := s.vault
+	s.mu.RUnlock()
+	return vl
+}
+
+func bindingKey(acct, name string) string {
+	return acct + "\x00" + name
+}
+
+func (s *SecretTyper) lookupKeychainBinding(acct, name string) (KeychainOriginBinding, bool) {
+	s.mu.RLock()
+	b, ok := s.bindings[bindingKey(acct, name)]
+	s.mu.RUnlock()
+	return b, ok
+}
+
+// BindKeychainOrigin pins a symbolic keychain secret name to an explicit tenant
+// account and allowed origin site_patterns verified fail-closed before reading
+// or typing from the daemon keychain.
+func (s *SecretTyper) BindKeychainOrigin(accountID, secretName string, binding KeychainOriginBinding) error {
+	acct := firstNonEmpty(accountID, binding.AccountID)
+	if acct == "" {
+		return fmt.Errorf("%w: account_id is required for keychain binding", ports.ErrInvalidInput)
+	}
 	name, err := ask.ValidateSecretName(secretName)
 	if err != nil {
 		return err
+	}
+	if len(binding.SitePatterns) == 0 {
+		return fmt.Errorf("%w: at least one site_pattern is required for keychain binding", ports.ErrInvalidInput)
 	}
 	for _, pat := range binding.SitePatterns {
 		if err := vault.ValidateSitePattern(pat); err != nil {
@@ -230,8 +300,8 @@ func (s *SecretTyper) BindKeychainOrigin(secretName string, binding KeychainOrig
 		}
 	}
 	s.mu.Lock()
-	s.bindings[name] = KeychainOriginBinding{
-		AccountID:    strings.TrimSpace(binding.AccountID),
+	s.bindings[bindingKey(acct, name)] = KeychainOriginBinding{
+		AccountID:    acct,
 		SitePatterns: append([]string(nil), binding.SitePatterns...),
 	}
 	s.mu.Unlock()
@@ -281,10 +351,15 @@ func (s *SecretTyper) TypeSecret(ctx context.Context, target Target, req TypeSec
 		return TypeSecretResult{}, fmt.Errorf("%w: browser_type secret reference is required", ports.ErrInvalidInput)
 	}
 
-	// Verify active browser page URL, scheme, origin, redirect chain, and
-	// non-overridable sensitive sites FAIL-CLOSED before reading keychain/vault
-	// or dispatching keystrokes.
-	activeURL, safeOrigin, err := s.verifyActiveOrigin(ctx, target, req.ExpectedOrigin, req.RedirectChain, req.RequireHTTPS || s.requireHTTPS)
+	// Verify active browser page URL, scheme, origin, redirect chain, explicit
+	// site_patterns, and non-overridable sensitive sites FAIL-CLOSED before
+	// reading vault/keychain or dispatching keystrokes.
+	chain := req.RedirectChain
+	if len(chain) == 0 {
+		chain = target.RedirectChain
+	}
+	requireHTTPS := req.RequireHTTPS || s.requireHTTPS
+	activeURL, safeOrigin, err := s.verifyActiveOrigin(ctx, target, req.ExpectedOrigin, chain, requireHTTPS, req.SitePatterns)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "origin_denied")
@@ -296,40 +371,7 @@ func (s *SecretTyper) TypeSecret(ctx context.Context, target Target, req TypeSec
 		return TypeSecretResult{}, err
 	}
 
-	// Enforce explicit site_patterns (caller-supplied or registered keychain binding)
-	// strictly BEFORE reading keychain or vault.
-	var patterns []string
-	if len(req.SitePatterns) > 0 {
-		patterns = append(patterns, req.SitePatterns...)
-	}
-	s.mu.RLock()
-	binding, hasBinding := s.bindings[spec.name]
-	s.mu.RUnlock()
-	if hasBinding {
-		if binding.AccountID != "" && binding.AccountID != acct {
-			_ = s.recordDenyAudit(ctx, acct, target, ToolBrowserType, safeOrigin, "deny_cross_tenant")
-			return TypeSecretResult{}, ports.ErrNotFound
-		}
-		if len(binding.SitePatterns) > 0 {
-			if len(patterns) == 0 {
-				patterns = binding.SitePatterns
-			} else if !vault.MatchAnyOriginStrict(activeURL, binding.SitePatterns) {
-				_ = s.recordDenyAudit(ctx, acct, target, ToolBrowserType, safeOrigin, "deny_origin_mismatch")
-				return TypeSecretResult{}, ErrOriginNotAllowed
-			}
-		}
-	}
-	if len(patterns) > 0 && !vault.MatchAnyOriginStrict(activeURL, patterns) {
-		span.SetStatus(codes.Error, "origin_mismatch")
-		_ = s.recordDenyAudit(ctx, acct, target, ToolBrowserType, safeOrigin, "deny_origin_mismatch")
-		s.logOutcome(ctx, acct, target.BotID, target.RunID, "origin_mismatch",
-			slog.String("op", ToolBrowserType),
-			slog.String("secret_name", spec.name),
-			slog.String("origin", safeOrigin))
-		return TypeSecretResult{}, ErrOriginNotAllowed
-	}
-
-	// Normalize PolicyRequest arguments to canonical `secret:<name>` / `vault:<name>`
+	// Normalize PolicyRequest arguments to canonical `secret:<name>` / `vault:<name>` / `keychain:<name>`
 	// so policy.Engine recognizes a valid daemon secret reference without ever
 	// seeing plaintext secret values or misclassifying `{"secret": "..."}` as literal.
 	polArgs, _ := json.Marshal(map[string]any{
@@ -351,7 +393,7 @@ func (s *SecretTyper) TypeSecret(ctx context.Context, target Target, req TypeSec
 	}
 
 	// Resolve secret value AFTER origin check, policy.Decide, and pre-dispatch audit succeed.
-	secretBytes, err := s.resolveKeychainOrVaultSecret(ctx, acct, target, activeURL, spec)
+	secretBytes, usedPatterns, err := s.resolveKeychainOrVaultSecret(ctx, acct, target, activeURL, safeOrigin, spec)
 	if err != nil {
 		if errors.Is(err, ErrUnknownSecret) {
 			span.SetStatus(codes.Error, UnknownSecretCode)
@@ -374,9 +416,14 @@ func (s *SecretTyper) TypeSecret(ctx context.Context, target Target, req TypeSec
 	secretVal := string(secretBytes)
 	registerNamedOrRaw(s.scrubber, spec.name, secretVal)
 
-	// Re-verify active browser origin immediately before typing to guard against
-	// mid-flight page redirects between policy evaluation and keystroke dispatch.
-	if _, _, recheckErr := s.verifyActiveOrigin(ctx, target, safeOrigin, req.RedirectChain, req.RequireHTTPS || s.requireHTTPS); recheckErr != nil {
+	// Re-verify active browser origin AND site_patterns immediately before typing
+	// to guard against mid-flight page redirects between policy evaluation and
+	// keystroke dispatch (Item 20).
+	recheckPatterns := req.SitePatterns
+	if len(usedPatterns) > 0 {
+		recheckPatterns = append(append([]string(nil), req.SitePatterns...), usedPatterns...)
+	}
+	if _, _, recheckErr := s.verifyActiveOrigin(ctx, target, safeOrigin, chain, requireHTTPS, recheckPatterns); recheckErr != nil {
 		span.SetStatus(codes.Error, "origin_changed")
 		return TypeSecretResult{}, recheckErr
 	}
@@ -462,18 +509,24 @@ func (s *SecretTyper) UseCredential(ctx context.Context, target Target, req UseC
 	if target.Session == nil {
 		return UseCredentialResult{}, fmt.Errorf("%w: browser session is required", ports.ErrInvalidInput)
 	}
-	if s.vault == nil {
+	vl := s.getVault()
+	if vl == nil {
 		return UseCredentialResult{}, ErrSecretResolverUnavailable
 	}
-	if s.policy == nil {
+	if s.getPolicy() == nil {
 		return UseCredentialResult{}, ErrPolicyDenied
 	}
-	if s.audit == nil {
+	if s.getAudit() == nil {
 		return UseCredentialResult{}, ErrAuditUnavailable
 	}
 
+	chain := req.RedirectChain
+	if len(chain) == 0 {
+		chain = target.RedirectChain
+	}
+
 	// Step 1: Verify active browser page URL, scheme, non-blocked site, and redirect chain.
-	activeURL, safeOrigin, err := s.verifyActiveOrigin(ctx, target, target.ExpectedOrigin, req.RedirectChain, s.requireHTTPS)
+	activeURL, safeOrigin, err := s.verifyActiveOrigin(ctx, target, target.ExpectedOrigin, chain, s.requireHTTPS, nil)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "origin_denied")
@@ -487,7 +540,7 @@ func (s *SecretTyper) UseCredential(ctx context.Context, target Target, req UseC
 
 	// Step 2: Fetch metadata ONLY (ZERO decryption!) and verify credentials.site_patterns
 	// fail-closed BEFORE policy/decryption/typing.
-	meta, err := s.vault.GetMeta(ctx, credID)
+	meta, err := vl.GetMeta(ctx, credID)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "meta_lookup_failed")
@@ -510,8 +563,8 @@ func (s *SecretTyper) UseCredential(ctx context.Context, target Target, req UseC
 			slog.String("origin", safeOrigin))
 		return UseCredentialResult{}, fmt.Errorf("%w: active origin %s does not match credential site_patterns", ErrOriginNotAllowed, safeOrigin)
 	}
-	if len(req.RedirectChain) > 0 {
-		if err := vault.VerifyOriginChain(req.RedirectChain, meta.SitePatterns); err != nil {
+	if len(chain) > 0 {
+		if err := vault.VerifyOriginChain(chain, meta.SitePatterns); err != nil {
 			span.SetStatus(codes.Error, "redirect_mismatch")
 			_ = s.recordDenyAudit(ctx, acct, target, ToolBrowserUseCredential, safeOrigin, "deny_redirect_mismatch")
 			return UseCredentialResult{}, fmt.Errorf("%w: %v", ErrOriginNotAllowed, err)
@@ -544,7 +597,7 @@ func (s *SecretTyper) UseCredential(ctx context.Context, target Target, req UseC
 	vaultCtx = vault.WithActor(vaultCtx, firstNonEmpty(target.Actor, actorForBot(target.BotID)))
 	mode := target.Mode
 	if mode == "" {
-		mode = ports.PolicyModeFull
+		mode = ports.PolicyModeAsk
 	}
 	vaultCtx = vault.WithPolicyContext(vaultCtx, vault.PolicyContext{
 		ConversationID: target.ConversationID,
@@ -566,14 +619,14 @@ func (s *SecretTyper) UseCredential(ctx context.Context, target Target, req UseC
 	type redirectChainResolver interface {
 		ResolveForRedirectChain(ctx context.Context, req ports.ResolveCredentialRequest, redirectChain []string) (ports.ResolvedCredential, error)
 	}
-	if len(req.RedirectChain) > 0 {
-		if rcr, ok := s.vault.(redirectChainResolver); ok {
-			resolved, err = rcr.ResolveForRedirectChain(vaultCtx, resolveReq, req.RedirectChain)
+	if len(chain) > 0 {
+		if rcr, ok := vl.(redirectChainResolver); ok {
+			resolved, err = rcr.ResolveForRedirectChain(vaultCtx, resolveReq, chain)
 		} else {
-			resolved, err = s.vault.ResolveForAction(vaultCtx, resolveReq)
+			resolved, err = vl.ResolveForAction(vaultCtx, resolveReq)
 		}
 	} else {
-		resolved, err = s.vault.ResolveForAction(vaultCtx, resolveReq)
+		resolved, err = vl.ResolveForAction(vaultCtx, resolveReq)
 	}
 	if err != nil {
 		span.RecordError(s.scrubError(err, meta.Name, nil))
@@ -601,8 +654,9 @@ func (s *SecretTyper) UseCredential(ctx context.Context, target Target, req UseC
 	valStr := string(valueBytes)
 	registerNamedOrRaw(s.scrubber, meta.Name+":"+string(req.Field), valStr)
 
-	// Re-verify active origin right before typing to prevent TOCTOU page redirect leaks.
-	if _, _, recheckErr := s.verifyActiveOrigin(ctx, target, safeOrigin, req.RedirectChain, s.requireHTTPS); recheckErr != nil {
+	// Re-verify active origin AND credential site_patterns right before typing
+	// to prevent TOCTOU page redirect leaks (Item 20).
+	if _, _, recheckErr := s.verifyActiveOrigin(ctx, target, safeOrigin, chain, s.requireHTTPS, meta.SitePatterns); recheckErr != nil {
 		span.SetStatus(codes.Error, "origin_changed")
 		return UseCredentialResult{}, recheckErr
 	}
@@ -814,7 +868,7 @@ func RegisterTools(reg *loop.ToolRegistry, mgr *Manager, typer *SecretTyper, res
 			ToolBrowserType,
 			typer.BrowserTypeHandler(resolve),
 			&ports.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &openWorld},
-			loop.WithDescription("Type text or a daemon-resolved secret ({secret: name}) into a live browser element ref without exposing the secret to the model."),
+			loop.WithDescription("Type text or a daemon-resolved secret ({{secret:name}}, secret:<name>, vault:<name>, or keychain:<name>) into a live browser element ref without exposing the secret to the model."),
 			loop.WithInputSchema(browserTypeInputSchema),
 			loop.WithActionKind(ports.ActionKindChange),
 			loop.WithUntrusted("browser"),
@@ -849,7 +903,7 @@ func (s *SecretTyper) typePlainText(ctx context.Context, target Target, req Type
 	if target.Session == nil {
 		return TypeSecretResult{}, fmt.Errorf("%w: browser session is required", ports.ErrInvalidInput)
 	}
-	activeURL, safeOrigin, err := s.verifyActiveOrigin(ctx, target, req.ExpectedOrigin, req.RedirectChain, false)
+	activeURL, safeOrigin, err := s.verifyActiveOrigin(ctx, target, req.ExpectedOrigin, req.RedirectChain, false, nil)
 	if err != nil {
 		return TypeSecretResult{}, err
 	}
@@ -888,9 +942,19 @@ func (s *SecretTyper) typePlainText(ctx context.Context, target Target, req Type
 
 type secretRefSpec struct {
 	canonicalRef string
-	scheme       string // "secret" or "vault"
+	scheme       string // "secret", "vault", or "keychain"
 	name         string
 	field        string
+}
+
+func hasAnyPrefixFold(s string, prefixes []string) (string, bool) {
+	lower := strings.ToLower(s)
+	for _, pfx := range prefixes {
+		if strings.HasPrefix(lower, pfx) {
+			return pfx, true
+		}
+	}
+	return "", false
 }
 
 func parseSecretTypeRequest(req TypeSecretRequest) (secretRefSpec, bool, error) {
@@ -910,31 +974,23 @@ func parseSecretTextPlaceholder(raw string) (secretRefSpec, bool, error) {
 	if trimmed == "" {
 		return secretRefSpec{}, false, nil
 	}
-	var inner string
+
+	candidate := trimmed
 	switch {
 	case strings.HasPrefix(trimmed, "{{") && strings.HasSuffix(trimmed, "}}"):
-		inner = strings.TrimSpace(trimmed[2 : len(trimmed)-2])
+		candidate = strings.TrimSpace(trimmed[2 : len(trimmed)-2])
 	case strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}"):
-		inner = strings.TrimSpace(trimmed[1 : len(trimmed)-1])
-	default:
-		lower := strings.ToLower(trimmed)
-		for _, blocked := range []string{"env:", "gsm:"} {
-			if strings.HasPrefix(lower, blocked) {
-				return secretRefSpec{}, true, fmt.Errorf("%w: scheme %q is not allowed in browser_type", ports.ErrInvalidSecretRef, strings.TrimSuffix(blocked, ":"))
-			}
-		}
-		if strings.HasPrefix(lower, "secret:") || strings.HasPrefix(lower, "vault:") {
-			spec, err := parseSecretToken(trimmed)
-			return spec, true, err
-		}
-		return secretRefSpec{}, false, nil
+		return secretRefSpec{}, true, fmt.Errorf("%w: single-brace secret syntax is not allowed; use {{secret:<name>}} or secret:<name>", ports.ErrInvalidSecretRef)
 	}
-	prefix, rest, ok := strings.Cut(inner, ":")
-	if !ok || !strings.EqualFold(strings.TrimSpace(prefix), "secret") {
-		return secretRefSpec{}, false, nil
+
+	if _, ok := hasAnyPrefixFold(candidate, allowedSecretRefPrefixes); ok {
+		spec, err := parseSecretToken(candidate)
+		return spec, true, err
 	}
-	spec, err := parseSecretToken(strings.TrimSpace(rest))
-	return spec, true, err
+	if pfx, ok := hasAnyPrefixFold(candidate, blockedSecretRefPrefixes); ok {
+		return secretRefSpec{}, true, fmt.Errorf("%w: scheme %q is not allowed in browser_type", ports.ErrInvalidSecretRef, pfx)
+	}
+	return secretRefSpec{}, false, nil
 }
 
 func parseSecretToken(raw string) (secretRefSpec, error) {
@@ -942,15 +998,17 @@ func parseSecretToken(raw string) (secretRefSpec, error) {
 	if trimmed == "" {
 		return secretRefSpec{}, ports.ErrInvalidSecretRef
 	}
-	if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
-		spec, ok, err := parseSecretTextPlaceholder(trimmed)
-		if err != nil {
-			return secretRefSpec{}, err
+	switch {
+	case strings.HasPrefix(trimmed, "{{") && strings.HasSuffix(trimmed, "}}"):
+		trimmed = strings.TrimSpace(trimmed[2 : len(trimmed)-2])
+		if _, ok := hasAnyPrefixFold(trimmed, allowedSecretRefPrefixes); !ok {
+			return secretRefSpec{}, fmt.Errorf("%w: invalid placeholder secret reference", ports.ErrInvalidSecretRef)
 		}
-		if !ok {
-			return secretRefSpec{}, ports.ErrInvalidSecretRef
-		}
-		return spec, nil
+	case strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}"):
+		return secretRefSpec{}, fmt.Errorf("%w: single-brace secret syntax is not allowed", ports.ErrInvalidSecretRef)
+	}
+	if pfx, ok := hasAnyPrefixFold(trimmed, blockedSecretRefPrefixes); ok {
+		return secretRefSpec{}, fmt.Errorf("%w: scheme %q is not allowed in browser_type", ports.ErrInvalidSecretRef, pfx)
 	}
 	if schemeRaw, key, hasColon := strings.Cut(trimmed, ":"); hasColon {
 		scheme := strings.ToLower(strings.TrimSpace(schemeRaw))
@@ -968,13 +1026,12 @@ func parseSecretToken(raw string) (secretRefSpec, error) {
 				field:        field,
 			}, nil
 		case "keychain":
-			// Normalize keychain:<name> safely to symbolic name validated by ValidateSecretName.
 			if _, err := ask.ValidateSecretName(key); err != nil {
 				return secretRefSpec{}, fmt.Errorf("%w: %v", ports.ErrInvalidSecretRef, err)
 			}
 			return secretRefSpec{
-				canonicalRef: "secret:" + key,
-				scheme:       "secret",
+				canonicalRef: "keychain:" + key,
+				scheme:       "keychain",
 				name:         key,
 			}, nil
 		default:
@@ -1005,67 +1062,77 @@ func (s *SecretTyper) resolveKeychainOrVaultSecret(
 	acct string,
 	target Target,
 	activeURL string,
+	safeOrigin string,
 	spec secretRefSpec,
-) ([]byte, error) {
-	if s.keychain == nil && s.vault == nil {
-		return nil, ErrSecretResolverUnavailable
+) ([]byte, []string, error) {
+	kc := s.getKeychain()
+	vl := s.getVault()
+	if kc == nil && vl == nil {
+		return nil, nil, ErrSecretResolverUnavailable
 	}
 
 	// For explicit `vault:` scheme, resolve strictly through CredentialVault.
 	if spec.scheme == "vault" {
-		if s.vault == nil {
-			return nil, ErrSecretResolverUnavailable
+		if vl == nil {
+			return nil, nil, ErrSecretResolverUnavailable
 		}
-		return s.resolveNamedFromVault(ctx, acct, target, activeURL, spec)
+		return s.resolveNamedFromVault(ctx, vl, acct, target, activeURL, spec)
 	}
 
-	// Primary path for `{secret: name}`: read the daemon keychain (`keychain:<name>`).
-	if s.keychain != nil {
-		val, err := s.keychain.Get(ctx, ask.KeychainRef(spec.name))
+	// Resolve CredentialVault FIRST for `secret:` so tenant-/origin-bound vault
+	// credentials take precedence over any daemon keychain entry (Item 21).
+	if spec.scheme != "keychain" && vl != nil {
+		val, pats, err := s.resolveNamedFromVault(ctx, vl, acct, target, activeURL, spec)
 		if err == nil {
-			if val == "" {
-				return nil, &UnknownSecretError{Code: UnknownSecretCode, SecretName: spec.name}
-			}
-			return []byte(val), nil
-		}
-		if !errors.Is(err, ports.ErrNotFound) {
-			return nil, err
-		}
-	}
-
-	// Secondary path when not in keychain: try CredentialVault by CredentialName,
-	// preserving origin/grant denials without masking them as unknown_secret.
-	if s.vault != nil {
-		val, err := s.resolveNamedFromVault(ctx, acct, target, activeURL, spec)
-		if err == nil {
-			return val, nil
+			return val, pats, nil
 		}
 		if errors.Is(err, ports.ErrOriginNotAllowed) || errors.Is(err, vault.ErrOriginMismatch) {
-			return nil, ErrOriginNotAllowed
+			return nil, nil, ErrOriginNotAllowed
 		}
 		if errors.Is(err, ports.ErrCredentialGrantDenied) || errors.Is(err, ports.ErrCredentialRevoked) {
-			return nil, err
+			return nil, nil, err
 		}
 		if !errors.Is(err, ports.ErrNotFound) {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
-	return nil, &UnknownSecretError{Code: UnknownSecretCode, SecretName: spec.name}
+	// Keychain fallback (or explicit `keychain:`): ONLY read when an explicit
+	// per-account origin binding exists for bindingKey(acct, name) AND matches
+	// safeOrigin. Never read the daemon keychain unscoped (Item 21).
+	if kc != nil {
+		binding, hasBinding := s.lookupKeychainBinding(acct, spec.name)
+		if !hasBinding || len(binding.SitePatterns) == 0 || !vault.MatchAnyOriginStrict(safeOrigin, binding.SitePatterns) {
+			return nil, nil, &UnknownSecretError{Code: UnknownSecretCode, SecretName: spec.name}
+		}
+		val, err := kc.Get(ctx, ask.KeychainRef(spec.name))
+		if err == nil {
+			if val == "" {
+				return nil, nil, &UnknownSecretError{Code: UnknownSecretCode, SecretName: spec.name}
+			}
+			return []byte(val), binding.SitePatterns, nil
+		}
+		if !errors.Is(err, ports.ErrNotFound) {
+			return nil, nil, err
+		}
+	}
+
+	return nil, nil, &UnknownSecretError{Code: UnknownSecretCode, SecretName: spec.name}
 }
 
 func (s *SecretTyper) resolveNamedFromVault(
 	ctx context.Context,
+	vl ports.CredentialVault,
 	acct string,
 	target Target,
 	activeURL string,
 	spec secretRefSpec,
-) ([]byte, error) {
+) ([]byte, []string, error) {
 	vaultCtx := vault.WithRunID(ports.WithAccount(ctx, acct), target.RunID)
 	vaultCtx = vault.WithActor(vaultCtx, firstNonEmpty(target.Actor, actorForBot(target.BotID)))
 	mode := target.Mode
 	if mode == "" {
-		mode = ports.PolicyModeFull
+		mode = ports.PolicyModeAsk
 	}
 	vaultCtx = vault.WithPolicyContext(vaultCtx, vault.PolicyContext{
 		ConversationID: target.ConversationID,
@@ -1075,37 +1142,37 @@ func (s *SecretTyper) resolveNamedFromVault(
 		Tainted:        target.Tainted,
 		Kind:           ports.ActionKindChange,
 	})
-	resolved, err := s.vault.ResolveForAction(vaultCtx, ports.ResolveCredentialRequest{
+	resolved, err := vl.ResolveForAction(vaultCtx, ports.ResolveCredentialRequest{
 		CredentialName: spec.name,
 		BotID:          strings.TrimSpace(target.BotID),
 		Tool:           ToolBrowserType,
 		Origin:         activeURL,
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	s.registerPayloadSecrets(spec.name, resolved.Payload)
 	defer clearPayloadMap(resolved.Payload)
 
 	if spec.field != "" {
 		if v, ok := resolved.Payload[spec.field]; ok && v != "" {
-			return []byte(v), nil
+			return []byte(v), resolved.Meta.SitePatterns, nil
 		}
-		return nil, &UnknownSecretError{Code: UnknownSecretCode, SecretName: spec.name}
+		return nil, nil, &UnknownSecretError{Code: UnknownSecretCode, SecretName: spec.name}
 	}
 	for _, pref := range []string{"password", "secret", "api_token", "token", "value", "username"} {
 		if v, ok := resolved.Payload[pref]; ok && v != "" {
-			return []byte(v), nil
+			return []byte(v), resolved.Meta.SitePatterns, nil
 		}
 	}
 	if len(resolved.Payload) == 1 {
 		for _, v := range resolved.Payload {
 			if v != "" {
-				return []byte(v), nil
+				return []byte(v), resolved.Meta.SitePatterns, nil
 			}
 		}
 	}
-	return nil, &UnknownSecretError{Code: UnknownSecretCode, SecretName: spec.name}
+	return nil, nil, &UnknownSecretError{Code: UnknownSecretCode, SecretName: spec.name}
 }
 
 func (s *SecretTyper) extractCredentialField(resolved ports.ResolvedCredential, field CredentialField) ([]byte, error) {
@@ -1131,38 +1198,37 @@ func (s *SecretTyper) extractCredentialField(resolved ports.ResolvedCredential, 
 		return nil, fmt.Errorf("%w: credential %s has no password field", ports.ErrNotFound, resolved.Meta.ID)
 
 	case CredentialFieldTOTP:
-		seed := firstNonEmpty(
-			resolved.Payload["totp_seed"],
-			resolved.Payload["otpauth_uri"],
-			resolved.Payload["seed"],
-		)
-		if seed == "" && resolved.Meta.Kind == ports.CredentialKindTOTPSeed {
-			seed = resolved.Payload["secret"]
-		}
-		if seed == "" {
-			return nil, fmt.Errorf("%w: credential %s has no totp_seed field", ports.ErrNotFound, resolved.Meta.ID)
-		}
-		code, err := computeTOTPBytes(seed, s.now())
-		if err != nil {
-			return nil, err
-		}
-		return code, nil
+		return computeTOTPFromPayload(resolved, s.now())
 
 	default:
 		return nil, fmt.Errorf("%w: unsupported credential field %q", ports.ErrInvalidInput, field)
 	}
 }
 
-func computeTOTPBytes(seedOrURI string, at time.Time) ([]byte, error) {
-	trimmed := strings.TrimSpace(seedOrURI)
+func computeTOTPFromPayload(resolved ports.ResolvedCredential, at time.Time) ([]byte, error) {
 	opts := mfa.TOTPOptions{
 		Algorithm: mfa.TOTPAlgorithmSHA1,
 		Digits:    mfa.DefaultTOTPDigits,
 		PeriodSec: mfa.DefaultTOTPPeriodSec,
 	}
-	seed := trimmed
-	if strings.HasPrefix(strings.ToLower(trimmed), "otpauth://") {
-		u, err := url.Parse(trimmed)
+
+	raw := firstNonEmpty(
+		resolved.Payload["totp_uri"],
+		resolved.Payload["otpauth_uri"],
+		resolved.Payload["totp_seed"],
+		resolved.Payload["totp_secret"],
+		resolved.Payload["seed"],
+	)
+	if raw == "" && resolved.Meta.Kind == ports.CredentialKindTOTPSeed {
+		raw = strings.TrimSpace(resolved.Payload["secret"])
+	}
+	if raw == "" {
+		return nil, fmt.Errorf("%w: credential %s has no totp_seed or totp_uri field", ports.ErrNotFound, resolved.Meta.ID)
+	}
+
+	seed := raw
+	if strings.HasPrefix(strings.ToLower(raw), "otpauth://") {
+		u, err := url.Parse(raw)
 		if err != nil || !strings.EqualFold(u.Scheme, "otpauth") || !strings.EqualFold(u.Host, "totp") {
 			return nil, fmt.Errorf("%w: invalid otpauth totp URI", ports.ErrInvalidInput)
 		}
@@ -1189,7 +1255,40 @@ func computeTOTPBytes(seedOrURI string, at time.Time) ([]byte, error) {
 			opts.PeriodSec = p
 		}
 	}
-	codeBuf, _, err := mfa.ComputeTOTPBase32(seed, at, opts)
+
+	if alg := strings.TrimSpace(resolved.Payload["totp_algorithm"]); alg != "" {
+		opts.Algorithm = mfa.TOTPAlgorithm(strings.ToUpper(alg))
+	}
+	if dStr := strings.TrimSpace(resolved.Payload["totp_digits"]); dStr != "" {
+		d, convErr := strconv.Atoi(dStr)
+		if convErr != nil {
+			return nil, fmt.Errorf("%w: invalid totp_digits", ports.ErrInvalidInput)
+		}
+		opts.Digits = d
+	}
+	if pStr := strings.TrimSpace(resolved.Payload["totp_period"]); pStr != "" {
+		p, convErr := strconv.ParseInt(pStr, 10, 64)
+		if convErr != nil {
+			return nil, fmt.Errorf("%w: invalid totp_period", ports.ErrInvalidInput)
+		}
+		opts.PeriodSec = p
+	}
+
+	switch opts.Algorithm {
+	case mfa.TOTPAlgorithmSHA1, mfa.TOTPAlgorithmSHA256, mfa.TOTPAlgorithmSHA512:
+	default:
+		return nil, fmt.Errorf("%w: unsupported TOTP algorithm %q", ports.ErrInvalidInput, opts.Algorithm)
+	}
+	if opts.Digits != 6 && opts.Digits != 8 {
+		return nil, fmt.Errorf("%w: TOTP digits must be 6 or 8", ports.ErrInvalidInput)
+	}
+	if opts.PeriodSec < 15 || opts.PeriodSec > 120 {
+		return nil, fmt.Errorf("%w: TOTP period must be between 15 and 120 seconds", ports.ErrInvalidInput)
+	}
+
+	seedBytes := []byte(seed)
+	defer zeroBytes(seedBytes)
+	codeBuf, _, err := mfa.ComputeTOTPBase32(string(seedBytes), at, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -1202,34 +1301,27 @@ func (s *SecretTyper) verifyActiveOrigin(
 	expectedOrigin string,
 	redirectChain []string,
 	requireHTTPS bool,
+	sitePatterns []string,
 ) (activeURL, safeOrigin string, err error) {
-	liveURL := resolveLiveSessionURL(ctx, target.Session, "")
-	hintURL := strings.TrimSpace(target.CurrentURL)
-
-	activeURL = firstNonEmpty(liveURL, hintURL)
-	if activeURL == "" {
-		return "", "", fmt.Errorf("%w: active browser page URL is unknown", ErrOriginNotAllowed)
+	liveURL, err := activeTabURL(ctx, target.Session)
+	if err != nil {
+		return "", "", err
 	}
-	if ports.IsSensitiveBrowserURL(activeURL) {
-		return "", vault.SanitizeOriginForAudit(activeURL), ErrSiteBlocked
+	if err := checkSite(liveURL, target.CurrentURL); err != nil {
+		return "", vault.SanitizeOriginForAudit(liveURL), err
 	}
-	orig, origErr := vault.CanonicalOrigin(activeURL)
+	orig, origErr := vault.CanonicalOrigin(liveURL)
 	if origErr != nil {
 		return "", "", fmt.Errorf("%w: %v", ErrOriginNotAllowed, origErr)
 	}
 	safeOrigin = orig
 
-	// If both live session tab URL and caller CurrentURL exist, verify they match
-	// exact canonical origin so a stale/spoofed CurrentURL can never bypass checks.
-	if liveURL != "" && hintURL != "" {
-		hintOrig, hErr := vault.CanonicalOrigin(hintURL)
-		if hErr != nil || hintOrig != orig {
-			return "", safeOrigin, fmt.Errorf("%w: live session origin %s does not match caller URL", ErrOriginNotAllowed, safeOrigin)
-		}
+	if err := crossCheckCurrentURL(liveURL, target.CurrentURL); err != nil {
+		return "", safeOrigin, err
 	}
 
 	if requireHTTPS {
-		u, parseErr := url.Parse(activeURL)
+		u, parseErr := url.Parse(liveURL)
 		if parseErr != nil || !strings.EqualFold(u.Scheme, "https") {
 			return "", safeOrigin, fmt.Errorf("%w: https scheme required for credential typing", ErrOriginNotAllowed)
 		}
@@ -1247,7 +1339,9 @@ func (s *SecretTyper) verifyActiveOrigin(
 		chain = target.RedirectChain
 	}
 	if len(chain) > 0 {
-		// Verify every hop shares the exact same canonical origin and never downgrades scheme.
+		if err := checkSite(chain...); err != nil {
+			return "", safeOrigin, err
+		}
 		initOrig, initErr := vault.CanonicalOrigin(chain[0])
 		if initErr != nil {
 			return "", safeOrigin, fmt.Errorf("%w: invalid redirect chain initial origin", ErrOriginNotAllowed)
@@ -1262,9 +1356,18 @@ func (s *SecretTyper) verifyActiveOrigin(
 		if lastErr != nil || lastOrig != orig {
 			return "", safeOrigin, fmt.Errorf("%w: redirect chain final origin does not match active page", ErrOriginNotAllowed)
 		}
+		if len(sitePatterns) > 0 {
+			if err := vault.VerifyOriginChain(chain, sitePatterns); err != nil {
+				return "", safeOrigin, fmt.Errorf("%w: %v", ErrOriginNotAllowed, err)
+			}
+		}
 	}
 
-	return activeURL, safeOrigin, nil
+	if len(sitePatterns) > 0 && !vault.MatchAnyOriginStrict(liveURL, sitePatterns) {
+		return "", safeOrigin, fmt.Errorf("%w: active origin %s does not match allowed site_patterns", ErrOriginNotAllowed, safeOrigin)
+	}
+
+	return liveURL, safeOrigin, nil
 }
 
 func (s *SecretTyper) authorizeAndAudit(
@@ -1277,11 +1380,13 @@ func (s *SecretTyper) authorizeAndAudit(
 	safeOrigin string,
 	extraMeta map[string]string,
 ) (string, error) {
-	if s.policy == nil {
+	pol := s.getPolicy()
+	if pol == nil {
 		s.logOutcome(ctx, acct, target.BotID, target.RunID, "policy_unavailable", slog.String("op", toolName))
 		return "", ErrPolicyDenied
 	}
-	if s.audit == nil {
+	aud := s.getAudit()
+	if aud == nil {
 		s.logOutcome(ctx, acct, target.BotID, target.RunID, "audit_unavailable", slog.String("op", toolName))
 		return "", ErrAuditUnavailable
 	}
@@ -1327,9 +1432,9 @@ func (s *SecretTyper) authorizeAndAudit(
 		Metadata:     meta,
 	}
 
-	dec, polErr := s.policy.Decide(ctx, polReq)
+	dec, polErr := pol.Decide(ctx, polReq)
 	if polErr != nil {
-		_, _ = s.audit.Record(ctx, AuditEntry{
+		_, _ = aud.Record(ctx, AuditEntry{
 			AccountID:      acct,
 			BotID:          target.BotID,
 			RunID:          target.RunID,
@@ -1347,7 +1452,7 @@ func (s *SecretTyper) authorizeAndAudit(
 		return "", fmt.Errorf("%w: %v", ErrPolicyDenied, s.scrubError(polErr, "", nil))
 	}
 
-	auditID, auditErr := s.audit.Record(ctx, AuditEntry{
+	auditID, auditErr := aud.Record(ctx, AuditEntry{
 		AccountID:      acct,
 		BotID:          target.BotID,
 		RunID:          target.RunID,
@@ -1374,6 +1479,9 @@ func (s *SecretTyper) authorizeAndAudit(
 	case ports.PolicyOutcomeAllow:
 		return auditID, nil
 	case ports.PolicyOutcomeAsk:
+		if target.Gated {
+			return auditID, nil
+		}
 		s.logOutcome(ctx, acct, target.BotID, target.RunID, "policy_ask", slog.String("op", toolName))
 		return "", &ApprovalRequiredError{
 			Action: toolName,
@@ -1388,11 +1496,12 @@ func (s *SecretTyper) authorizeAndAudit(
 }
 
 func (s *SecretTyper) recordDenyAudit(ctx context.Context, acct string, target Target, action, safeOrigin, outcome string) error {
-	if s.audit == nil {
+	aud := s.getAudit()
+	if aud == nil {
 		return ErrAuditUnavailable
 	}
 	backendKind := resolveBackendKind("", target)
-	_, err := s.audit.Record(ctx, AuditEntry{
+	_, err := aud.Record(ctx, AuditEntry{
 		AccountID:      acct,
 		BotID:          target.BotID,
 		RunID:          target.RunID,
@@ -1511,7 +1620,7 @@ func (s *SecretTyper) scrubError(err error, secretName string, secretBytes []byt
 			}
 		}
 	}
-	return errors.New(s.scrub(msg))
+	return &scrubbedErr{msg: s.scrub(msg), err: err}
 }
 
 func (s *SecretTyper) now() time.Time {

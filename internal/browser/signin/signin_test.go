@@ -860,6 +860,11 @@ func TestAC2_BrowserTypeSecretAndUnknownSecret(t *testing.T) {
 		Clock:    clk,
 		Logger:   logger,
 	})
+	if err := typer.BindKeychainOrigin(accountID, secretName, signin.KeychainOriginBinding{
+		SitePatterns: []string{"https://crm.acme.localtest.me"},
+	}); err != nil {
+		t.Fatalf("BindKeychainOrigin: %v", err)
+	}
 
 	sess := newFixtureSession("sess-ac2", "https://crm.acme.localtest.me/login")
 	reg := loop.NewToolRegistry()
@@ -909,7 +914,7 @@ func TestAC2_BrowserTypeSecretAndUnknownSecret(t *testing.T) {
 			Call: ports.ToolCall{
 				ID:        "call-unknown-1",
 				Name:      signin.ToolBrowserType,
-				Arguments: json.RawMessage(`{"ref":"e1","text":"{secret: does_not_exist}"}`),
+				Arguments: json.RawMessage(`{"ref":"e1","text":"{{secret:does_not_exist}}"}`),
 			},
 		})
 		if err != nil {
@@ -933,7 +938,7 @@ func TestAC2_BrowserTypeSecretAndUnknownSecret(t *testing.T) {
 			Mode:       ports.PolicyModeFull,
 		}, signin.TypeSecretRequest{
 			Ref:  "e1",
-			Text: "{secret: missing_key}",
+			Text: "{{secret:missing_key}}",
 		})
 		if !errors.Is(directErr, signin.ErrUnknownSecret) {
 			t.Fatalf("expected ErrUnknownSecret, got %v", directErr)
@@ -943,7 +948,7 @@ func TestAC2_BrowserTypeSecretAndUnknownSecret(t *testing.T) {
 		}
 	})
 
-	// Subtest 2: Known secret via `{secret: name}` types value with Secret:true; model & logs see ONLY name!
+	// Subtest 2: Known secret via `{{secret:name}}` types value with Secret:true; model & logs see ONLY name!
 	t.Run("AC2_known_secret_types_silently_and_hides_plaintext", func(t *testing.T) {
 		res, err := reg.Dispatch(ctx, loop.ToolContext{
 			AccountID: accountID,
@@ -953,7 +958,7 @@ func TestAC2_BrowserTypeSecretAndUnknownSecret(t *testing.T) {
 			Call: ports.ToolCall{
 				ID:        "call-known-1",
 				Name:      signin.ToolBrowserType,
-				Arguments: json.RawMessage(`{"ref":"e2","text":"{secret: crm_password}","clear_first":true,"submit":true}`),
+				Arguments: json.RawMessage(`{"ref":"e2","text":"{{secret:crm_password}}","clear_first":true,"submit":true}`),
 			},
 		})
 		if err != nil {
@@ -1870,11 +1875,20 @@ func TestAC_CR009_1_FourLayerMFAAndThreeFailureTakeoverEscalation(t *testing.T) 
 			Mode:           ports.PolicyModeFull,
 			Origin:         "user",
 		}
+		reqOut, err := mgr.RequestSignIn(ctx, signin.RequestSignInInput{
+			Target: target,
+			Site:   "custom-mfa.acme.localtest.me",
+			Reason: "MFA quick entry",
+		})
+		if err != nil {
+			t.Fatalf("RequestSignIn for HITL: %v", err)
+		}
 		res, err := mgr.HandleMFAChallenge(ctx, signin.MFAChallengeRequest{
-			Target:  target,
-			Domain:  "custom-mfa.acme.localtest.me",
-			Ref:     "hitl-input",
-			HITLTTL: 2 * time.Minute,
+			Target:          target,
+			SignInRequestID: reqOut.Request.ID,
+			Domain:          "custom-mfa.acme.localtest.me",
+			Ref:             "hitl-input",
+			HITLTTL:         2 * time.Minute,
 		})
 		if err != nil || res.HITLChallenge == nil {
 			t.Fatalf("expected HITL challenge opened, got res=%+v err=%v", res, err)
@@ -1882,14 +1896,15 @@ func TestAC_CR009_1_FourLayerMFAAndThreeFailureTakeoverEscalation(t *testing.T) 
 
 		// Untrusted actor MUST be rejected (F2)!
 		if _, _, err := mgr.SubmitMFAQuickEntryCode(ctx, signin.MFAQuickEntrySubmission{
-			ChallengeID: res.HITLChallenge.ChallengeID,
-			Domain:      "custom-mfa.acme.localtest.me",
-			BotID:       botID,
-			RunID:       runID,
-			Code:        []byte("123456"),
-			SubmittedBy: "bot:rogue",
-			Origin:      "email",
-			Untrusted:   true,
+			SignInRequestID: reqOut.Request.ID,
+			ChallengeID:     res.HITLChallenge.ChallengeID,
+			Domain:          "custom-mfa.acme.localtest.me",
+			BotID:           botID,
+			RunID:           runID,
+			Code:            []byte("123456"),
+			SubmittedBy:     "bot:rogue",
+			Origin:          "email",
+			Untrusted:       true,
 		}); !errors.Is(err, signin.ErrUntrustedActor) {
 			t.Fatalf("expected ErrUntrustedActor on untrusted HITL submission, got %v", err)
 		}
@@ -1904,14 +1919,15 @@ func TestAC_CR009_1_FourLayerMFAAndThreeFailureTakeoverEscalation(t *testing.T) 
 		}()
 		time.Sleep(15 * time.Millisecond)
 		if _, _, err := mgr.SubmitMFAQuickEntryCode(ctx, signin.MFAQuickEntrySubmission{
-			ChallengeID: res.HITLChallenge.ChallengeID,
-			Domain:      "custom-mfa.acme.localtest.me",
-			PageURL:     "https://custom-mfa.acme.localtest.me/mfa",
-			BotID:       botID,
-			RunID:       runID,
-			Code:        codeBuf,
-			SubmittedBy: "user:owner",
-			Origin:      "user",
+			SignInRequestID: reqOut.Request.ID,
+			ChallengeID:     res.HITLChallenge.ChallengeID,
+			Domain:          "custom-mfa.acme.localtest.me",
+			PageURL:         "https://custom-mfa.acme.localtest.me/mfa",
+			BotID:           botID,
+			RunID:           runID,
+			Code:            codeBuf,
+			SubmittedBy:     "user:owner",
+			Origin:          "user",
 		}); err != nil {
 			t.Fatalf("SubmitMFAQuickEntryCode: %v", err)
 		}
@@ -2070,6 +2086,7 @@ func TestAC3_HugodWireAndConcurrentRaceSafety(t *testing.T) {
 	mgr := signin.NewManager(signin.ManagerConfig{
 		Policy:   policyengine.New(),
 		Audit:    signin.NewMemoryAuditRecorder(),
+		Resumer:  newFakeParkResumer(),
 		Scrubber: vault.NewScrubber(),
 		Clock:    clk,
 	})
@@ -2080,6 +2097,11 @@ func TestAC3_HugodWireAndConcurrentRaceSafety(t *testing.T) {
 		Scrubber: vault.NewScrubber(),
 		Clock:    clk,
 	})
+	if err := typer.BindKeychainOrigin("acct-acme", "shared_secret", signin.KeychainOriginBinding{
+		SitePatterns: []string{"https://crm.acme.localtest.me"},
+	}); err != nil {
+		t.Fatalf("BindKeychainOrigin: %v", err)
+	}
 
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
@@ -2124,7 +2146,7 @@ func TestAC3_HugodWireAndConcurrentRaceSafety(t *testing.T) {
 			}
 			if _, err := typer.TypeSecret(acctCtx, target, signin.TypeSecretRequest{
 				Ref:  "e1",
-				Text: "{secret: shared_secret}",
+				Text: "{{secret:shared_secret}}",
 			}); err != nil {
 				t.Errorf("goroutine %d TypeSecret: %v", i, err)
 			}

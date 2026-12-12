@@ -2,9 +2,9 @@ package signin
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"time"
 
@@ -13,6 +13,7 @@ import (
 
 	"github.com/hugo-ai/hugo/internal/agent/park"
 	"github.com/hugo-ai/hugo/internal/mfa"
+	"github.com/hugo-ai/hugo/internal/vault"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	"github.com/hugo-ai/hugo/pkg/ports/prodcap"
 )
@@ -49,6 +50,13 @@ type MFAChallengeRequest struct {
 	Target Target
 	Domain string
 	Ref    string
+
+	// Optional sign-in request ID binding a Layer 4 HITL quick-entry challenge
+	// to an active sign-in handoff record (Item 26).
+	SignInRequestID string
+	// Challenged reports that the browser page is actively prompting for MFA
+	// even on a TrustedHostProfile site, triggering Layer 2/3/4 fallback (Item 27).
+	Challenged bool
 
 	// Optional explicit Vault TOTP credential ID override (defaults to mfa_site_policies).
 	VaultTOTPSecretID string
@@ -121,7 +129,8 @@ func (m *Manager) ResolveProfileAffinity(ctx context.Context, target Target, dom
 	ctx, span := m.tracer.Start(ctx, "browser.signin.mfa.profile_affinity")
 	defer span.End()
 
-	if m.mfaBroker == nil {
+	broker := m.getMFABroker()
+	if broker == nil {
 		return ProfileAffinityRecommendation{}, ErrMFABrokerUnavailable
 	}
 	acct, err := resolveAccount(ctx, target.AccountID)
@@ -135,7 +144,7 @@ func (m *Manager) ResolveProfileAffinity(ctx context.Context, target Target, dom
 		return ProfileAffinityRecommendation{}, fmt.Errorf("%w: domain is required", ports.ErrInvalidInput)
 	}
 
-	eval, err := m.mfaBroker.EvaluateStrategy(ctx, prodcap.MFAStrategyRequest{
+	eval, err := broker.EvaluateStrategy(ctx, prodcap.MFAStrategyRequest{
 		AccountID:           acct,
 		BotID:               strings.TrimSpace(target.BotID),
 		Domain:              normDomain,
@@ -193,7 +202,8 @@ func (m *Manager) HandleMFAChallenge(ctx context.Context, req MFAChallengeReques
 	ctx, span := m.tracer.Start(ctx, "browser.signin.mfa.handle")
 	defer span.End()
 
-	if m.mfaBroker == nil {
+	broker := m.getMFABroker()
+	if broker == nil {
 		return MFAChallengeResult{}, ErrMFABrokerUnavailable
 	}
 	acct, err := resolveAccount(ctx, req.Target.AccountID)
@@ -202,10 +212,21 @@ func (m *Manager) HandleMFAChallenge(ctx context.Context, req MFAChallengeReques
 	}
 	ctx = ports.WithAccount(ctx, acct)
 
-	activeURL := resolveLiveSessionURL(ctx, req.Target.Session, req.Target.CurrentURL)
-	if activeURL != "" && ports.IsSensitiveBrowserURL(activeURL) {
-		return MFAChallengeResult{}, ErrSiteBlocked
+	if err := checkSite(req.Domain, req.Target.CurrentURL); err != nil {
+		return MFAChallengeResult{}, err
 	}
+
+	activeURL, urlErr := activeTabURL(ctx, req.Target.Session)
+	if urlErr != nil {
+		return MFAChallengeResult{}, urlErr
+	}
+	if err := checkSite(activeURL, req.Domain, req.Target.CurrentURL); err != nil {
+		return MFAChallengeResult{}, err
+	}
+	if err := crossCheckCurrentURL(activeURL, req.Target.CurrentURL); err != nil {
+		return MFAChallengeResult{}, err
+	}
+
 	normDomain := canonicalHost(firstNonEmpty(req.Domain, activeURL))
 	if normDomain == "" {
 		return MFAChallengeResult{}, fmt.Errorf("%w: domain is required", ports.ErrInvalidInput)
@@ -224,40 +245,47 @@ func (m *Manager) HandleMFAChallenge(ctx context.Context, req MFAChallengeReques
 		return m.escalateMFAToLiveTakeover(ctx, acct, req.Target, normDomain, &affinity, mfa.HardMaxAttempts)
 	}
 
-	// Attach fail-closed origin, redirect chain, and run/policy context for CAP-MFA-BROKER.
-	mfaCtx := m.enrichMFAContext(ctx, req.Target, activeURL)
-
-	// Decide active layer honoring strategy precedence while allowing explicit
-	// Layer 2 TOTP secret override or Layer 3 inbound OTP message.
-	strategy := affinity.Strategy
-	if req.ScopedOTP != nil && (strategy == prodcap.MFAStrategyScopedOTPMatch || strategy == prodcap.MFAStrategyTrustedHostProfile) {
-		strategy = prodcap.MFAStrategyScopedOTPMatch
-	} else if strings.TrimSpace(req.VaultTOTPSecretID) != "" && (strategy == prodcap.MFAStrategyVaultTOTP || strategy == prodcap.MFAStrategyTrustedHostProfile) {
-		strategy = prodcap.MFAStrategyVaultTOTP
+	// Attach fail-closed origin, redirect chain, and run/policy context for CAP-MFA-BROKER (Item 25).
+	mfaCtx, err := m.enrichMFAContext(ctx, req.Target, activeURL)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "origin_error")
+		return MFAChallengeResult{}, err
 	}
 
-	switch strategy {
+	switch affinity.Strategy {
 	case prodcap.MFAStrategyVaultTOTP:
-		return m.executeVaultTOTP(mfaCtx, acct, req, normDomain, &affinity)
+		return m.executeVaultTOTP(mfaCtx, broker, acct, req, normDomain, &affinity)
 
 	case prodcap.MFAStrategyScopedOTPMatch:
 		if req.ScopedOTP != nil {
-			return m.executeScopedOTP(mfaCtx, acct, req, normDomain, &affinity)
+			return m.executeScopedOTP(mfaCtx, broker, acct, req, normDomain, &affinity)
 		}
 		// No inbound OTP message available yet — fall through to Layer 4 HITL quick-entry.
-		return m.openHITLQuickEntry(mfaCtx, acct, req, normDomain, &affinity)
+		return m.openHITLQuickEntry(mfaCtx, broker, acct, req, normDomain, activeURL, &affinity)
 
 	case prodcap.MFAStrategyTrustedHostProfile:
-		// If the site policy prefers local host profile AND has a Vault TOTP seed or
-		// scoped OTP available when local profile is still challenged, use Layer 2/3.
-		if pol, polErr := m.mfaBroker.ResolvePolicy(ctx, req.Target.BotID, normDomain); polErr == nil {
-			if strings.TrimSpace(pol.VaultTOTPSecretID) != "" {
-				reqCopy := req
-				if strings.TrimSpace(reqCopy.VaultTOTPSecretID) == "" {
-					reqCopy.VaultTOTPSecretID = pol.VaultTOTPSecretID
-				}
-				return m.executeVaultTOTP(mfaCtx, acct, reqCopy, normDomain, &affinity)
+		// Layer 1 fallback chain (Item 27):
+		// 1. Vault TOTP if configured, session != nil, and ref is non-empty.
+		// 2. Scoped OTP if available, session != nil, and ref is non-empty.
+		// 3. Layer 4 HITL quick-entry if actively challenged.
+		// 4. Bare TrustedHostProfile result ONLY when not challenged.
+		totpSecretID := strings.TrimSpace(req.VaultTOTPSecretID)
+		if totpSecretID == "" {
+			if pol, polErr := broker.ResolvePolicy(ctx, req.Target.BotID, normDomain); polErr == nil {
+				totpSecretID = strings.TrimSpace(pol.VaultTOTPSecretID)
 			}
+		}
+		if totpSecretID != "" && req.Target.Session != nil && strings.TrimSpace(req.Ref) != "" {
+			reqCopy := req
+			reqCopy.VaultTOTPSecretID = totpSecretID
+			return m.executeVaultTOTP(mfaCtx, broker, acct, reqCopy, normDomain, &affinity)
+		}
+		if req.ScopedOTP != nil && req.Target.Session != nil && strings.TrimSpace(req.Ref) != "" {
+			return m.executeScopedOTP(mfaCtx, broker, acct, req, normDomain, &affinity)
+		}
+		if req.Challenged || strings.TrimSpace(req.Ref) != "" {
+			return m.openHITLQuickEntry(mfaCtx, broker, acct, req, normDomain, activeURL, &affinity)
 		}
 		span.SetStatus(codes.Ok, "trusted_host_profile")
 		return MFAChallengeResult{
@@ -270,20 +298,23 @@ func (m *Manager) HandleMFAChallenge(ctx context.Context, req MFAChallengeReques
 
 	default:
 		// Layer 4: Open ephemeral 1-tap HITL MFA quick-entry challenge.
-		return m.openHITLQuickEntry(mfaCtx, acct, req, normDomain, &affinity)
+		return m.openHITLQuickEntry(mfaCtx, broker, acct, req, normDomain, activeURL, &affinity)
 	}
 }
 
 // SubmitMFAQuickEntryCode receives human-entered 6-digit MFA code bytes for
 // Layer 4 (`POST /api/v1/sign-in-requests/{requestId}/mfa-code`), enforces F2
-// human-only validation, forwards to CAP-MFA-BROKER with immediate zeroization,
-// and escalates to Live Browser Takeover if the 3-attempt cap is reached.
+// human-only validation and sign-in request lifecycle binding (Item 26),
+// forwards to CAP-MFA-BROKER with immediate zeroization, and escalates to Live
+// Browser Takeover using the full Target from the sign-in record if the
+// 3-attempt cap is reached.
 func (m *Manager) SubmitMFAQuickEntryCode(ctx context.Context, sub MFAQuickEntrySubmission) (mfa.HITLDispatchReceipt, *RequestSignInResult, error) {
 	defer zeroBytes(sub.Code)
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if m.mfaBroker == nil {
+	broker := m.getMFABroker()
+	if broker == nil {
 		return mfa.HITLDispatchReceipt{}, nil, ErrMFABrokerUnavailable
 	}
 	acct, err := ports.RequireAccount(ctx)
@@ -295,31 +326,92 @@ func (m *Manager) SubmitMFAQuickEntryCode(ctx context.Context, sub MFAQuickEntry
 		return mfa.HITLDispatchReceipt{}, nil, err
 	}
 
-	mfaCtx := mfa.WithRunID(ctx, sub.RunID)
+	reqID := strings.TrimSpace(sub.SignInRequestID)
+	if reqID == "" {
+		return mfa.HITLDispatchReceipt{}, nil, fmt.Errorf("%w: sign_in_request_id is required", ports.ErrInvalidInput)
+	}
+	chalID := strings.TrimSpace(sub.ChallengeID)
+	if chalID == "" {
+		return mfa.HITLDispatchReceipt{}, nil, fmt.Errorf("%w: challenge_id is required", ports.ErrInvalidInput)
+	}
+
+	rec, err := m.loadRecord(ctx, acct, reqID)
+	if err != nil {
+		return mfa.HITLDispatchReceipt{}, nil, err
+	}
+
+	m.mu.Lock()
+	active := (isOpenStatus(rec.req.Status) || rec.req.Status == StatusTakenOver) &&
+		rec.activeChallenge != "" &&
+		rec.activeChallenge == chalID
+	if !active {
+		m.mu.Unlock()
+		return mfa.HITLDispatchReceipt{}, nil, fmt.Errorf("%w: MFA challenge is not active on sign-in request", ports.ErrConflict)
+	}
+	escTarget := rec.target
+	escTarget.AccountID = acct
+	escTarget.BotID = firstNonEmpty(rec.req.BotID, escTarget.BotID, sub.BotID)
+	escTarget.RunID = firstNonEmpty(rec.req.RunID, escTarget.RunID, sub.RunID)
+	escTarget.ConversationID = firstNonEmpty(rec.req.ConversationID, escTarget.ConversationID)
+	escTarget.CallID = firstNonEmpty(rec.req.CallID, escTarget.CallID)
+	escTarget.ComputerID = firstNonEmpty(rec.req.ComputerID, escTarget.ComputerID)
+	escTarget.BrowserID = firstNonEmpty(rec.req.BrowserID, escTarget.BrowserID)
+	if escTarget.Session == nil {
+		escTarget.Session = rec.session
+	}
+	if !escTarget.BackendKind.Valid() {
+		escTarget.BackendKind = rec.req.BackendKind
+	}
+	escTarget.BackendID = firstNonEmpty(rec.req.BackendID, escTarget.BackendID)
+	if escTarget.Takeover == nil {
+		escTarget.Takeover = rec.takeoverCtrl
+	}
+	if escTarget.Takeover == nil {
+		escTarget.Takeover = m.takeover
+	}
+	if escTarget.BoxScreencast == "" {
+		escTarget.BoxScreencast = rec.boxScreencastURL
+	}
+	if escTarget.HostName == "" {
+		escTarget.HostName = rec.hostName
+	}
+	if strings.TrimSpace(sub.PageURL) != "" && escTarget.CurrentURL == "" {
+		escTarget.CurrentURL = strings.TrimSpace(sub.PageURL)
+	}
+	escTarget.Gated = true
+	escDomain := firstNonEmpty(sub.Domain, rec.req.Site)
+	botID := escTarget.BotID
+	runID := escTarget.RunID
+	m.mu.Unlock()
+
+	mfaCtx := mfa.WithRunID(ctx, runID)
 	mfaCtx = mfa.WithActor(mfaCtx, strings.TrimSpace(sub.SubmittedBy))
 	mfaCtx = mfa.WithUntrusted(mfaCtx, sub.Untrusted)
 	if strings.TrimSpace(sub.PageURL) != "" {
 		mfaCtx = mfa.WithOrigin(mfaCtx, sub.PageURL)
 	}
 
-	receipt, err := m.mfaBroker.SubmitHITLCodeBytes(mfaCtx, mfa.HITLCodeBytesSubmission{
+	receipt, err := broker.SubmitHITLCodeBytes(mfaCtx, mfa.HITLCodeBytesSubmission{
 		AccountID:   acct,
-		BotID:       sub.BotID,
-		RunID:       sub.RunID,
-		Domain:      sub.Domain,
-		ChallengeID: sub.ChallengeID,
+		BotID:       botID,
+		RunID:       runID,
+		Domain:      escDomain,
+		ChallengeID: chalID,
 		Code:        sub.Code,
 		SubmittedBy: strings.TrimSpace(sub.SubmittedBy),
 	})
 	if err != nil {
 		if mfa.IsLiveTakeoverRequired(err) {
+			m.mu.Lock()
+			if rec.activeChallenge == chalID {
+				rec.activeChallenge = ""
+			}
+			delete(m.challengeDomains, signInKey{accountID: acct, id: chalID})
+			m.mu.Unlock()
+
 			escRes, escErr := m.RequestSignIn(ctx, RequestSignInInput{
-				Target: Target{
-					AccountID: acct,
-					BotID:     sub.BotID,
-					RunID:     sub.RunID,
-				},
-				Site:        sub.Domain,
+				Target:      escTarget,
+				Site:        escDomain,
 				Reason:      "MFA 3-attempt anti-lockout cap reached; human Live Browser Takeover required",
 				MFAStrategy: prodcap.MFAStrategyHITLQuickEntry,
 			})
@@ -329,12 +421,21 @@ func (m *Manager) SubmitMFAQuickEntryCode(ctx context.Context, sub MFAQuickEntry
 		}
 		return mfa.HITLDispatchReceipt{}, nil, err
 	}
+
+	m.mu.Lock()
+	if rec.activeChallenge == chalID {
+		rec.activeChallenge = ""
+	}
+	m.mu.Unlock()
+
 	return receipt, nil, nil
 }
 
 // AwaitAndInjectMFAQuickEntry waits on the ephemeral in-memory HITL challenge
-// channel and silently types the human-entered code into `ref` under live
-// SecretScrubber protection, zeroizing the code buffer immediately after return.
+// channel, re-verifies active tab origin, blocklist, HTTPS scheme, challenge
+// domain match, and tenant account match AT INJECTION TIME (Item 24), and
+// silently types the human-entered code into `ref` under live SecretScrubber
+// protection, zeroizing the code buffer immediately after return.
 func (m *Manager) AwaitAndInjectMFAQuickEntry(
 	ctx context.Context,
 	target Target,
@@ -346,7 +447,8 @@ func (m *Manager) AwaitAndInjectMFAQuickEntry(
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if m.mfaBroker == nil {
+	broker := m.getMFABroker()
+	if broker == nil {
 		return mfa.HITLDispatchReceipt{}, ErrMFABrokerUnavailable
 	}
 	if target.Session == nil {
@@ -355,13 +457,82 @@ func (m *Manager) AwaitAndInjectMFAQuickEntry(
 	if strings.TrimSpace(ref) == "" {
 		return mfa.HITLDispatchReceipt{}, fmt.Errorf("%w: ref is required", ports.ErrInvalidInput)
 	}
-	return m.mfaBroker.AwaitAndInjectHITL(ctx, challengeID, func(injectCtx context.Context, code []byte) error {
-		return m.injectEphemeralCode(injectCtx, target, ref, "mfa.hitl", code, clearFirst, submit)
+	chalID := strings.TrimSpace(challengeID)
+	if chalID == "" {
+		return mfa.HITLDispatchReceipt{}, fmt.Errorf("%w: challenge_id is required", ports.ErrInvalidInput)
+	}
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return mfa.HITLDispatchReceipt{}, err
+	}
+	if strings.TrimSpace(target.AccountID) != acct {
+		return mfa.HITLDispatchReceipt{}, ports.ErrNotFound
+	}
+
+	defer func() {
+		m.mu.Lock()
+		delete(m.challengeDomains, signInKey{accountID: acct, id: chalID})
+		m.mu.Unlock()
+	}()
+
+	return broker.AwaitAndInjectHITL(ctx, chalID, func(injectCtx context.Context, code []byte) error {
+		ctxAcct, acctErr := ports.RequireAccount(injectCtx)
+		if acctErr != nil {
+			return acctErr
+		}
+		if strings.TrimSpace(target.AccountID) != ctxAcct {
+			return ports.ErrNotFound
+		}
+
+		liveURL, urlErr := activeTabURL(injectCtx, target.Session)
+		if urlErr != nil {
+			return urlErr
+		}
+		if err := checkSite(liveURL, target.CurrentURL); err != nil {
+			return err
+		}
+		if err := crossCheckCurrentURL(liveURL, target.CurrentURL); err != nil {
+			return err
+		}
+		u, parseErr := url.Parse(liveURL)
+		if parseErr != nil || !strings.EqualFold(u.Scheme, "https") {
+			return fmt.Errorf("%w: https scheme required for MFA code injection", ErrOriginNotAllowed)
+		}
+		liveOrig, origErr := vault.CanonicalOrigin(liveURL)
+		if origErr != nil {
+			return fmt.Errorf("%w: %v", ErrOriginNotAllowed, origErr)
+		}
+		liveHost := canonicalHost(liveOrig)
+
+		chalDomain := m.lookupChallengeDomain(ctxAcct, chalID)
+		expOrigin := strings.TrimSpace(target.ExpectedOrigin)
+		if chalDomain == "" && expOrigin == "" {
+			return fmt.Errorf("%w: MFA challenge domain binding is required", ErrOriginNotAllowed)
+		}
+		if chalDomain != "" && liveHost != canonicalHost(chalDomain) {
+			return fmt.Errorf("%w: active host %s does not match MFA challenge domain %s", ErrOriginNotAllowed, liveHost, chalDomain)
+		}
+		if expOrigin != "" {
+			expOrig, expErr := vault.CanonicalOrigin(expOrigin)
+			if expErr != nil || liveOrig != expOrig {
+				return fmt.Errorf("%w: active origin %s does not match expected origin %s", ErrOriginNotAllowed, liveOrig, expOrigin)
+			}
+		}
+
+		return m.injectEphemeralCode(injectCtx, broker, target, ref, "mfa.hitl", code, clearFirst, submit)
 	})
+}
+
+func (m *Manager) lookupChallengeDomain(acct, challengeID string) string {
+	m.mu.Lock()
+	dom := m.challengeDomains[signInKey{accountID: acct, id: challengeID}]
+	m.mu.Unlock()
+	return dom
 }
 
 func (m *Manager) executeVaultTOTP(
 	mfaCtx context.Context,
+	broker *mfa.Broker,
 	acct string,
 	req MFAChallengeRequest,
 	normDomain string,
@@ -377,7 +548,7 @@ func (m *Manager) executeVaultTOTP(
 
 	secretID := strings.TrimSpace(req.VaultTOTPSecretID)
 	if secretID == "" {
-		if pol, polErr := m.mfaBroker.ResolvePolicy(mfaCtx, req.Target.BotID, normDomain); polErr == nil {
+		if pol, polErr := broker.ResolvePolicy(mfaCtx, req.Target.BotID, normDomain); polErr == nil {
 			secretID = strings.TrimSpace(pol.VaultTOTPSecretID)
 		}
 	}
@@ -387,14 +558,14 @@ func (m *Manager) executeVaultTOTP(
 		at = m.now()
 	}
 
-	receipt, err := m.mfaBroker.InjectTOTP(mfaCtx, prodcap.TOTPRequest{
+	receipt, err := broker.InjectTOTP(mfaCtx, prodcap.TOTPRequest{
 		AccountID:         acct,
 		BotID:             strings.TrimSpace(req.Target.BotID),
 		Domain:            normDomain,
 		VaultTOTPSecretID: secretID,
 		At:                at,
 	}, func(injectCtx context.Context, code []byte) error {
-		return m.injectEphemeralCode(injectCtx, req.Target, ref, "mfa.totp", code, req.ClearFirst, req.Submit)
+		return m.injectEphemeralCode(injectCtx, broker, req.Target, ref, "mfa.totp", code, req.ClearFirst, req.Submit)
 	})
 	if err != nil {
 		if mfa.IsLiveTakeoverRequired(err) {
@@ -443,6 +614,7 @@ func (m *Manager) executeVaultTOTP(
 
 func (m *Manager) executeScopedOTP(
 	mfaCtx context.Context,
+	broker *mfa.Broker,
 	acct string,
 	req MFAChallengeRequest,
 	normDomain string,
@@ -465,8 +637,8 @@ func (m *Manager) executeScopedOTP(
 		otpReq.Domain = normDomain
 	}
 
-	receipt, err := m.mfaBroker.MatchAndInjectScopedOTP(mfaCtx, otpReq, func(injectCtx context.Context, code []byte) error {
-		return m.injectEphemeralCode(injectCtx, req.Target, ref, "mfa.otp", code, req.ClearFirst, req.Submit)
+	receipt, err := broker.MatchAndInjectScopedOTP(mfaCtx, otpReq, func(injectCtx context.Context, code []byte) error {
+		return m.injectEphemeralCode(injectCtx, broker, req.Target, ref, "mfa.otp", code, req.ClearFirst, req.Submit)
 	})
 	if err != nil {
 		if mfa.IsLiveTakeoverRequired(err) {
@@ -512,19 +684,59 @@ func (m *Manager) executeScopedOTP(
 
 func (m *Manager) openHITLQuickEntry(
 	mfaCtx context.Context,
+	broker *mfa.Broker,
 	acct string,
 	req MFAChallengeRequest,
 	normDomain string,
+	activeURL string,
 	affinity *ProfileAffinityRecommendation,
 ) (MFAChallengeResult, error) {
-	activeURL := resolveLiveSessionURL(mfaCtx, req.Target.Session, req.Target.CurrentURL)
-	ch, err := m.mfaBroker.OpenHITLChallenge(mfaCtx, mfa.HITLChallengeRequest{
-		AccountID: acct,
-		BotID:     strings.TrimSpace(req.Target.BotID),
-		RunID:     strings.TrimSpace(req.Target.RunID),
-		Domain:    normDomain,
-		Origin:    sanitizeOriginOrEmpty(activeURL),
-		TTL:       req.HITLTTL,
+	var boundRec *signInRecord
+	boundSignInID := strings.TrimSpace(req.SignInRequestID)
+	if boundSignInID != "" {
+		rec, err := m.loadRecord(mfaCtx, acct, boundSignInID)
+		if err != nil {
+			return MFAChallengeResult{}, err
+		}
+		m.mu.Lock()
+		if !(isOpenStatus(rec.req.Status) || rec.req.Status == StatusTakenOver) {
+			m.mu.Unlock()
+			return MFAChallengeResult{}, fmt.Errorf("%w: sign-in request is not active", ports.ErrConflict)
+		}
+		m.mu.Unlock()
+		boundRec = rec
+	} else {
+		// Automatically bind to an existing open/taken_over sign-in request for
+		// (account, runID, domain) when one exists.
+		runID := strings.TrimSpace(req.Target.RunID)
+		m.mu.Lock()
+		for k, rec := range m.records {
+			if k.accountID != acct {
+				continue
+			}
+			if !(isOpenStatus(rec.req.Status) || rec.req.Status == StatusTakenOver) {
+				continue
+			}
+			if runID != "" && rec.req.RunID != runID {
+				continue
+			}
+			if canonicalHost(rec.req.Site) == normDomain {
+				boundRec = rec
+				boundSignInID = rec.req.ID
+				break
+			}
+		}
+		m.mu.Unlock()
+	}
+
+	ch, err := broker.OpenHITLChallenge(mfaCtx, mfa.HITLChallengeRequest{
+		AccountID:       acct,
+		BotID:           strings.TrimSpace(req.Target.BotID),
+		RunID:           strings.TrimSpace(req.Target.RunID),
+		SignInRequestID: boundSignInID,
+		Domain:          normDomain,
+		Origin:          sanitizeOriginOrEmpty(activeURL),
+		TTL:             req.HITLTTL,
 	})
 	if err != nil {
 		if mfa.IsLiveTakeoverRequired(err) {
@@ -532,6 +744,13 @@ func (m *Manager) openHITLQuickEntry(
 		}
 		return MFAChallengeResult{}, err
 	}
+
+	m.mu.Lock()
+	m.challengeDomains[signInKey{accountID: acct, id: ch.ChallengeID}] = normDomain
+	if boundRec != nil {
+		boundRec.activeChallenge = ch.ChallengeID
+	}
+	m.mu.Unlock()
 
 	m.logOutcome(mfaCtx, acct, req.Target.BotID, req.Target.RunID, "mfa_hitl_opened",
 		slog.String("op", "mfa_hitl_open"),
@@ -596,6 +815,7 @@ func (m *Manager) escalateMFAToLiveTakeover(
 
 func (m *Manager) injectEphemeralCode(
 	ctx context.Context,
+	broker *mfa.Broker,
 	target Target,
 	ref string,
 	label string,
@@ -608,8 +828,8 @@ func (m *Manager) injectEphemeralCode(
 	}
 	codeStr := string(code)
 	registerNamedOrRaw(m.scrubber, label, codeStr)
-	if m.mfaBroker != nil && m.mfaBroker.Scrubber() != nil {
-		registerNamedOrRaw(m.mfaBroker.Scrubber(), label, codeStr)
+	if broker != nil && broker.Scrubber() != nil {
+		registerNamedOrRaw(broker.Scrubber(), label, codeStr)
 	}
 
 	if err := target.Session.Type(ctx, ref, codeStr, ports.BrowserTypeOpts{
@@ -617,22 +837,22 @@ func (m *Manager) injectEphemeralCode(
 		Submit:     submit,
 		Secret:     true,
 	}); err != nil {
-		return errors.New(m.scrub(err.Error()))
+		return m.scrubError(err)
 	}
 	return nil
 }
 
-func (m *Manager) enrichMFAContext(ctx context.Context, target Target, activeURL string) context.Context {
-	out := ctx
-	if activeURL != "" {
-		out = mfa.WithOrigin(out, activeURL)
+func (m *Manager) enrichMFAContext(ctx context.Context, target Target, activeURL string) (context.Context, error) {
+	if strings.TrimSpace(activeURL) == "" {
+		return nil, fmt.Errorf("%w: active browser URL is required for MFA", ErrOriginNotAllowed)
 	}
+	out := mfa.WithOrigin(ctx, activeURL)
 	if len(target.RedirectChain) > 0 {
 		out = mfa.WithOriginChain(out, target.RedirectChain)
 	}
 	mode := target.Mode
 	if mode == "" {
-		mode = ports.PolicyModeFull
+		mode = ports.PolicyModeAsk
 	}
 	out = mfa.WithPolicyContext(out, mfa.PolicyContext{
 		ConversationID: target.ConversationID,
@@ -646,5 +866,5 @@ func (m *Manager) enrichMFAContext(ctx context.Context, target Target, activeURL
 		out = mfa.WithRunID(out, target.RunID)
 	}
 	out = mfa.WithActor(out, firstNonEmpty(target.Actor, actorForBot(target.BotID)))
-	return out
+	return out, nil
 }

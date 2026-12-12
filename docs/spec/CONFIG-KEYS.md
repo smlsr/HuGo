@@ -9,7 +9,7 @@ Precedence: flag > environment > `config/<env>.env` > default. Secrets come only
 | `DATABASE_URL` | compose Postgres | cloud | yes |
 | `REDIS_URL` | compose Redis | cloud | yes |
 | `BLOBS_BUCKET`, `RELEASES_BUCKET`, `PLUGINS_BUCKET` | local fake-gcs buckets | cloud | no |
-| `KMS_KEY_DATA`, `KMS_KEY_TOKENS` | local static keys | cloud | yes (local only) |
+| `KMS_KEY_DATA`, `KMS_KEY_TOKENS` | local static keys (`hugod` reads `env:KMS_KEY_TOKENS` for `sign_in_requests.live_view_url_enc` and fails closed when unset/invalid) | cloud / bot | yes (local only) |
 | `SESSION_SIGNING_KEY` | generated | cloud | yes |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://hugo-otel-collector:4317` | all | no |
 | `health.public_detail` | `true` (dev, qa, staging, uat), `false` (prod) | cloud | no |
