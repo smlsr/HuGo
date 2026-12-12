@@ -1772,6 +1772,90 @@ func TestBugbotRound1Regressions(t *testing.T) {
 		if runCount != 1 {
 			t.Fatalf("MessageRunner invoked %d times across 3 deliveries of same message_id, want 1", runCount)
 		}
+
+		// Round 2 regression: transient RunChannelMessage failure on call 1 MUST still
+		// execute RunChannelMessage on retry call 2, persist run_id onto bots.Message,
+		// and return that persisted run_id without re-running on replay call 3.
+		retryMsgID := bots.NewULID(env.clock)
+		wantRunID := bots.NewULID(env.clock)
+		retryCalls := 0
+		retryReg := newFakeAppliersRegistry()
+		if _, err := channels.RegisterAppliers(retryReg, channels.ApplierConfig{
+			Store: env.localStore,
+			Clock: env.clock,
+			Runner: channels.MessageRunnerFunc(func(_ context.Context, in channels.MessageRunInput) (string, error) {
+				retryCalls++
+				if retryCalls == 1 {
+					return "", errors.New("transient runner error")
+				}
+				return wantRunID, nil
+			}),
+		}); err != nil {
+			t.Fatalf("RegisterAppliers(retry): %v", err)
+		}
+		retryPayload, _ := json.Marshal(map[string]any{
+			"channel_id":      acmeOpsChannelID,
+			"conversation_id": acmeOpsConvID,
+			"message_id":      retryMsgID,
+			"sender_id":       acmeMemberID,
+			"text":            "retry after transient error",
+		})
+		retryCmd := ports.Command{
+			DeviceID:  acmeHostDeviceID,
+			CSeq:      2,
+			AccountID: acmeAccountID,
+			Type:      channels.CommandTypeSendChannelMessage,
+			Payload:   retryPayload,
+		}
+
+		// Attempt 1: transient failure -> returns error; message row exists with RunID == nil.
+		if _, err := retryReg.Apply(context.Background(), retryCmd); err == nil {
+			t.Fatalf("attempt 1 unexpectedly succeeded; want transient error")
+		}
+		acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+		afterErrMsg, err := env.localStore.Messages().Get(acmeCtx, retryMsgID)
+		if err != nil {
+			t.Fatalf("Messages().Get after transient error: %v", err)
+		}
+		if afterErrMsg.RunID != nil {
+			t.Fatalf("expected RunID == nil after failed attempt 1, got %q", *afterErrMsg.RunID)
+		}
+
+		// Attempt 2: retry executes RunChannelMessage, succeeds, persists run_id, returns run_id in ack.
+		res2, err := retryReg.Apply(context.Background(), retryCmd)
+		if err != nil || res2.Rejected {
+			t.Fatalf("attempt 2 retry failed: err=%v res=%+v", err, res2)
+		}
+		var ack2 apigen.Channel
+		if err := json.Unmarshal(res2.Data, &ack2); err != nil {
+			t.Fatalf("unmarshal attempt 2 ack: %v", err)
+		}
+		if derefS(ack2.RunId) != wantRunID {
+			t.Fatalf("attempt 2 ack run_id = %q, want %q", derefS(ack2.RunId), wantRunID)
+		}
+		persistedMsg, err := env.localStore.Messages().Get(acmeCtx, retryMsgID)
+		if err != nil {
+			t.Fatalf("Messages().Get after retry success: %v", err)
+		}
+		if persistedMsg.RunID == nil || *persistedMsg.RunID != wantRunID {
+			t.Fatalf("persisted message RunID = %v, want %q", persistedMsg.RunID, wantRunID)
+		}
+
+		// Attempt 3: replay skips RunChannelMessage and still returns persisted run_id in ack.
+		res3, err := retryReg.Apply(context.Background(), retryCmd)
+		if err != nil || res3.Rejected {
+			t.Fatalf("attempt 3 replay failed: err=%v res=%+v", err, res3)
+		}
+		var ack3 apigen.Channel
+		if err := json.Unmarshal(res3.Data, &ack3); err != nil {
+			t.Fatalf("unmarshal attempt 3 ack: %v", err)
+		}
+		if derefS(ack3.RunId) != wantRunID {
+			t.Fatalf("attempt 3 replay ack run_id = %q, want %q", derefS(ack3.RunId), wantRunID)
+		}
+		if retryCalls != 2 {
+			t.Fatalf("retryCalls = %d across (fail, succeed, replay), want 2", retryCalls)
+		}
 	})
 
 	t.Run("5_DeviceStoreResolverSkipsExpiredLeaseAndRevokedDevicesAndPages", func(t *testing.T) {

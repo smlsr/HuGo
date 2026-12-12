@@ -495,16 +495,22 @@ func (a *ApplierSet) ApplySendChannelMessage(ctx context.Context, cmd ports.Comm
 	convID := strings.TrimSpace(payload.ConversationID)
 	alreadyApplied := false
 	existingRunID := ""
+	var storedMsg bots.Message
+	hasStoredMsg := false
 	err = a.inTx(acctCtx, func(txCtx context.Context) error {
 		if a.messages != nil {
 			existingMsg, mErr := a.messages.Get(txCtx, msgID)
 			if mErr == nil {
-				alreadyApplied = true
+				storedMsg = existingMsg
+				hasStoredMsg = true
 				if convID == "" {
 					convID = existingMsg.ConversationID
 				}
-				if existingMsg.RunID != nil {
-					existingRunID = *existingMsg.RunID
+				if existingMsg.RunID != nil && strings.TrimSpace(*existingMsg.RunID) != "" {
+					existingRunID = strings.TrimSpace(*existingMsg.RunID)
+					alreadyApplied = true
+				} else if a.runner == nil {
+					alreadyApplied = true
 				}
 				return nil
 			}
@@ -564,16 +570,18 @@ func (a *ApplierSet) ApplySendChannelMessage(ctx context.Context, cmd ports.Comm
 			if bErr != nil {
 				return bErr
 			}
-			if putErr := a.messages.Put(txCtx, bots.Message{
+			storedMsg = bots.Message{
 				ID:             msgID,
 				AccountID:      accountID,
 				ConversationID: convID,
 				Role:           "user",
 				Blocks:         blocksJSON,
 				CreatedAt:      a.clock.Now().UTC(),
-			}); putErr != nil {
+			}
+			if putErr := a.messages.Put(txCtx, storedMsg); putErr != nil {
 				return putErr
 			}
+			hasStoredMsg = true
 		}
 		return nil
 	})
@@ -596,6 +604,16 @@ func (a *ApplierSet) ApplySendChannelMessage(ctx context.Context, cmd ports.Comm
 		})
 		if err != nil {
 			return ports.CommandResult{}, err
+		}
+		runID = strings.TrimSpace(runID)
+		if a.messages != nil && hasStoredMsg && runID != "" {
+			if putErr := a.inTx(acctCtx, func(txCtx context.Context) error {
+				rID := runID
+				storedMsg.RunID = &rID
+				return a.messages.Put(txCtx, storedMsg)
+			}); putErr != nil {
+				return ports.CommandResult{}, putErr
+			}
 		}
 	}
 
