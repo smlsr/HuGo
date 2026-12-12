@@ -19,6 +19,12 @@ import (
 // BotDeps holds runtime dependencies bound onto hugod's browser sign-in
 // Manager and SecretTyper. SetBotDeps may be called either before or after
 // Wire executes.
+//
+// When wiring a real *vault.Service into Vault, construct it with
+// `vault.WithPolicy(signin.WrapVaultPolicy(deps.Policy))` so human-approved Ask
+// gates verified by SecretTyper.authorizeAndAudit succeed across one-time
+// UseCredential approvals, CEL Ask rules, and tainted runs while unapproved
+// Ask, hard blocks, and CEL Deny rules still fail closed.
 type BotDeps struct {
 	Policy    ports.Policy
 	Audit     AuditRecorder

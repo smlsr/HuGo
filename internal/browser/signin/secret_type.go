@@ -118,9 +118,15 @@ type KeychainOriginBinding struct {
 
 // SecretTyperConfig configures a SecretTyper.
 type SecretTyperConfig struct {
-	Policy       ports.Policy
-	Audit        AuditRecorder
-	Keychain     ports.Secrets
+	Policy   ports.Policy
+	Audit    AuditRecorder
+	Keychain ports.Secrets
+	// Vault is the daemon credential vault used for `vault:` / `secret:` refs
+	// and `browser_use_credential`. In production, construct *vault.Service with
+	// `vault.WithPolicy(signin.WrapVaultPolicy(pol))` (wrapping the outermost
+	// policy engine / taint.Guard) so human-approved Ask gates verified by
+	// SecretTyper resolve cleanly while unapproved Ask, hard blocks, and CEL
+	// Deny rules still fail closed.
 	Vault        ports.CredentialVault
 	MFABroker    *mfa.Broker
 	Scrubber     ports.SecretScrubber
@@ -593,9 +599,7 @@ func (s *SecretTyper) UseCredential(ctx context.Context, target Target, req UseC
 	}
 
 	// Step 4: Decrypt inside hugod via CredentialVault ONLY after origin + policy + audit pass.
-	vaultCtx := vault.WithRunID(ctx, target.RunID)
-	vaultCtx = vault.WithActor(vaultCtx, firstNonEmpty(target.Actor, actorForBot(target.BotID)))
-	vaultCtx = vault.WithPolicyContext(vaultCtx, buildVaultPolicyContext(target, askApproved))
+	vaultCtx := buildVaultContext(ctx, acct, target, ToolBrowserUseCredential, activeURL, askApproved)
 
 	resolveReq := ports.ResolveCredentialRequest{
 		CredentialID: meta.ID,
@@ -1110,28 +1114,198 @@ func (s *SecretTyper) resolveKeychainOrVaultSecret(
 	return nil, nil, &UnknownSecretError{Code: UnknownSecretCode, SecretName: spec.name}
 }
 
+type vaultApprovedAskKey struct{}
+
+// vaultApprovedAskGrant is a package-private, single-use, call-scoped token
+// attached to vaultCtx ONLY by SecretTyper after authorizeAndAudit has already
+// evaluated the real Policy.Decide on the unmodified request, confirmed no
+// hard block or CEL Deny rule applies, recorded the pre-dispatch audit row,
+// and verified explicit human approval of the resulting PolicyOutcomeAsk gate
+// (Target.Gated == true).
+type vaultApprovedAskGrant struct {
+	accountID      string
+	botID          string
+	conversationID string
+	runID          string
+	origin         string
+	tool           string
+	site           string
+	targetURL      string
+	origMode       ports.PolicyMode
+	origTainted    bool
+	used           atomic.Bool
+}
+
+func (g *vaultApprovedAskGrant) matches(req ports.PolicyRequest) bool {
+	if g == nil {
+		return false
+	}
+	if strings.TrimSpace(req.AccountID) != g.accountID {
+		return false
+	}
+	if strings.TrimSpace(req.BotID) != g.botID {
+		return false
+	}
+	if strings.TrimSpace(req.ConversationID) != g.conversationID {
+		return false
+	}
+	if strings.TrimSpace(req.RunID) != g.runID {
+		return false
+	}
+	if strings.TrimSpace(req.Origin) != g.origin {
+		return false
+	}
+	if strings.TrimSpace(req.Call.Name) != g.tool {
+		return false
+	}
+	if g.site == "" || canonicalHost(req.Site) != g.site {
+		return false
+	}
+	if g.targetURL != "" && strings.TrimSpace(req.Target) != g.targetURL {
+		return false
+	}
+	return true
+}
+
+func withVaultApprovedAsk(ctx context.Context, acct string, target Target, tool, activeURL string) context.Context {
+	origMode := target.Mode
+	if origMode == "" {
+		origMode = ports.PolicyModeAsk
+	}
+	grant := &vaultApprovedAskGrant{
+		accountID:      strings.TrimSpace(acct),
+		botID:          strings.TrimSpace(target.BotID),
+		conversationID: strings.TrimSpace(target.ConversationID),
+		runID:          strings.TrimSpace(target.RunID),
+		origin:         strings.TrimSpace(target.Origin),
+		tool:           strings.TrimSpace(tool),
+		site:           canonicalHost(activeURL),
+		targetURL:      vault.SanitizeOriginForAudit(activeURL),
+		origMode:       origMode,
+		origTainted:    target.Tainted,
+	}
+	return context.WithValue(ctx, vaultApprovedAskKey{}, grant)
+}
+
+func vaultApprovedAskFromContext(ctx context.Context) *vaultApprovedAskGrant {
+	if ctx == nil {
+		return nil
+	}
+	grant, _ := ctx.Value(vaultApprovedAskKey{}).(*vaultApprovedAskGrant)
+	return grant
+}
+
+type vaultPolicyWrapper struct {
+	inner ports.Policy
+}
+
+// WrapVaultPolicy wraps inner for `vault.NewService(..., vault.WithPolicy(signin.WrapVaultPolicy(inner)))`.
+// Install it as the outermost policy on vault.Service (wrapping policyengine.Engine
+// and any taint.Guard).
+//
+// SecretTyper.authorizeAndAudit evaluates the unmodified PolicyRequest first
+// (recording its pre-dispatch audit row and failing closed on Deny, hard
+// blocks, or unapproved Ask). When a human has explicitly approved the
+// resulting PolicyOutcomeAsk gate (Target.Gated == true), SecretTyper attaches
+// a package-private, single-use, strictly-scoped grant to vaultCtx.
+//
+// Inside Decide, WrapVaultPolicy always delegates to inner.Decide first with
+// the caller's original Mode and Tainted flags restored so hard blocks, site
+// blocklists, taint hard blocks, and CEL Deny rules still evaluate on the
+// unmodified request and fail closed. It never overrides PolicyOutcomeDeny or
+// errors. Only when inner.Decide returns PolicyOutcomeAsk and ctx carries an
+// unconsumed grant matching (AccountID, BotID, ConversationID, RunID, Origin,
+// Tool, Site, Target) does it consume the grant and upgrade that approved Ask
+// to PolicyOutcomeAllow (covering one-time UseCredential approvals without a
+// persistent GrantedOnKindCard rule, CEL Ask rules evaluated ahead of Mode,
+// and tainted runs wired with WithTaintChecker / taint.Guard).
+func WrapVaultPolicy(inner ports.Policy) ports.Policy {
+	if inner == nil {
+		return nil
+	}
+	if _, ok := inner.(*vaultPolicyWrapper); ok {
+		return inner
+	}
+	return &vaultPolicyWrapper{inner: inner}
+}
+
+func (w *vaultPolicyWrapper) Decide(ctx context.Context, req ports.PolicyRequest) (ports.PolicyDecision, error) {
+	if w == nil || w.inner == nil {
+		return ports.PolicyDecision{
+			Outcome: ports.PolicyOutcomeDeny,
+			Kind:    req.Kind,
+			Reason:  "policy_unavailable",
+		}, ErrPolicyDenied
+	}
+
+	grant := vaultApprovedAskFromContext(ctx)
+	matched := grant != nil && grant.matches(req)
+	claimed := matched && grant.used.CompareAndSwap(false, true)
+
+	evalReq := req
+	if grant != nil {
+		// Restore the caller's original Mode and Tainted flags whenever a
+		// SecretTyper grant is attached (even if already consumed or
+		// mismatched) so hard blocks, taint hard blocks, and CEL Deny rules
+		// evaluate on the unmodified request and replays cannot inherit the
+		// PolicyModeFull fallback.
+		if grant.origMode != "" {
+			evalReq.Mode = grant.origMode
+		}
+		if grant.origTainted {
+			evalReq.Tainted = true
+		}
+	}
+
+	dec, err := w.inner.Decide(ctx, evalReq)
+	if err != nil {
+		return dec, err
+	}
+	if dec.Outcome == ports.PolicyOutcomeAsk && claimed {
+		return ports.PolicyDecision{
+			Outcome: ports.PolicyOutcomeAllow,
+			Kind:    dec.Kind,
+			RuleID:  dec.RuleID,
+			Reason:  "gated_ask_approved",
+			Step:    dec.Step,
+		}, nil
+	}
+	return dec, nil
+}
+
 func buildVaultPolicyContext(target Target, askApproved bool) vault.PolicyContext {
 	mode := target.Mode
 	tainted := target.Tainted
 	if askApproved {
-		// authorizeAndAudit already verified and audited a human-approved Ask gate
-		// (target.Gated && dec.Outcome == PolicyOutcomeAsk) and confirmed no
-		// hard-block or CEL Deny rule applies. Pass PolicyModeFull (and clear
-		// taint escalation) into vault.Service so it allows reading the approved
-		// secret while still enforcing hard blocks and CEL Deny rules.
+		// Fallback for callers that did not wrap the vault's policy with
+		// WrapVaultPolicy: clear ask-mode/taint escalation on PolicyContext
+		// after authorizeAndAudit already enforced the unmodified request and
+		// verified Target.Gated == true. WrapVaultPolicy restores the original
+		// Mode and Tainted flags from vaultApprovedAskGrant before invoking
+		// inner.Decide.
 		mode = ports.PolicyModeFull
 		tainted = false
 	} else if mode == "" {
 		mode = ports.PolicyModeAsk
 	}
 	return vault.PolicyContext{
-		ConversationID: target.ConversationID,
-		RunID:          target.RunID,
-		Origin:         target.Origin,
+		ConversationID: strings.TrimSpace(target.ConversationID),
+		RunID:          strings.TrimSpace(target.RunID),
+		Origin:         strings.TrimSpace(target.Origin),
 		Mode:           mode,
 		Tainted:        tainted,
 		Kind:           ports.ActionKindChange,
 	}
+}
+
+func buildVaultContext(ctx context.Context, acct string, target Target, tool, activeURL string, askApproved bool) context.Context {
+	vaultCtx := vault.WithRunID(ports.WithAccount(ctx, acct), target.RunID)
+	vaultCtx = vault.WithActor(vaultCtx, firstNonEmpty(target.Actor, actorForBot(target.BotID)))
+	vaultCtx = vault.WithPolicyContext(vaultCtx, buildVaultPolicyContext(target, askApproved))
+	if askApproved {
+		vaultCtx = withVaultApprovedAsk(vaultCtx, acct, target, tool, activeURL)
+	}
+	return vaultCtx
 }
 
 func (s *SecretTyper) resolveNamedFromVault(
@@ -1143,9 +1317,7 @@ func (s *SecretTyper) resolveNamedFromVault(
 	spec secretRefSpec,
 	askApproved bool,
 ) ([]byte, []string, error) {
-	vaultCtx := vault.WithRunID(ports.WithAccount(ctx, acct), target.RunID)
-	vaultCtx = vault.WithActor(vaultCtx, firstNonEmpty(target.Actor, actorForBot(target.BotID)))
-	vaultCtx = vault.WithPolicyContext(vaultCtx, buildVaultPolicyContext(target, askApproved))
+	vaultCtx := buildVaultContext(ctx, acct, target, ToolBrowserType, activeURL, askApproved)
 	resolved, err := vl.ResolveForAction(vaultCtx, ports.ResolveCredentialRequest{
 		CredentialName: spec.name,
 		BotID:          strings.TrimSpace(target.BotID),
@@ -1416,6 +1588,7 @@ func (s *SecretTyper) authorizeAndAudit(
 		}
 	}
 
+	polTarget := firstNonEmpty(vault.SanitizeOriginForAudit(activeURL), safeOrigin)
 	polReq := ports.PolicyRequest{
 		AccountID:      acct,
 		BotID:          strings.TrimSpace(target.BotID),
@@ -1431,7 +1604,7 @@ func (s *SecretTyper) authorizeAndAudit(
 		},
 		Kind:         ports.ActionKindChange,
 		Site:         canonicalHost(activeURL),
-		Target:       safeOrigin,
+		Target:       polTarget,
 		ReadOnlyHint: false,
 		Metadata:     meta,
 	}

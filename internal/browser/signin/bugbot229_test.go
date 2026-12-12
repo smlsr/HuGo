@@ -27,6 +27,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/mfa"
 	"github.com/hugo-ai/hugo/internal/policy/cel"
 	policyengine "github.com/hugo-ai/hugo/internal/policy/engine"
+	"github.com/hugo-ai/hugo/internal/policy/taint"
 	"github.com/hugo-ai/hugo/internal/store/browserbackends"
 	"github.com/hugo-ai/hugo/internal/store/computers"
 	prodcapstore "github.com/hugo-ai/hugo/internal/store/prodcap"
@@ -3709,4 +3710,517 @@ func TestBRWSignin_Bugbot229_R2_7_FromStoreSiteOriginHandlesFullURLs(t *testing.
 			t.Fatalf("mgr.List item %s SiteOrigin = %q, want %q", item.ID, item.SiteOrigin, want)
 		}
 	}
+}
+
+// ---------------------------------------------------------------------------
+// R3: Production-wired real policyengine.Engine + taint.Tracker / taint.Guard +
+//     CEL Ask/Deny rules + one-time UseCredential approval paired with real
+//     vault.Service via signin.WrapVaultPolicy
+// ---------------------------------------------------------------------------
+
+func TestBRWSignin_Bugbot229_R3_ProductionPolicyEngineAndVaultGatedAsk(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), "acct-acme")
+	clk := fakes.NewFakeClock(time.Date(2026, 7, 1, 13, 0, 0, 0, time.UTC))
+	logger, _ := newCaptureLogger()
+
+	if signin.WrapVaultPolicy(nil) != nil {
+		t.Fatalf("expected WrapVaultPolicy(nil) == nil")
+	}
+
+	t.Run("a_UseCredential_one_time_approval_without_GrantedOnKindCard", func(t *testing.T) {
+		// Real policyengine.New() with ZERO pre-stored GrantedOnKindCard rules:
+		// browser_use_credential always classifies as KindCredential (AlwaysAsks).
+		_, db := openMigratedBotSQLite(t)
+		chain, auditRec := openAuditChainAndRecorder(t, db, clk)
+		pol := policyengine.New()
+		vaultSvc := newTestVaultService(t, signin.WrapVaultPolicy(pol), auditRec, vault.NewScrubber(), clk, logger,
+			struct{ id, acct, name string }{"bot-atlas", "acct-acme", "atlas"},
+		)
+		cred := createGrantedVaultCred(t, ctx, vaultSvc, "onetime_login", ports.CredentialKindLogin,
+			[]string{"https://onetime.acme.localtest.me"}, []string{signin.ToolBrowserUseCredential},
+			map[string]string{"username": "owner@acme.test", "password": "OneTime-UseCred-R3!"},
+		)
+		typer := signin.NewSecretTyper(signin.SecretTyperConfig{
+			Policy: pol,
+			Audit:  signin.NewAuditChainAdapter(chain, clk),
+			Vault:  vaultSvc,
+			Clock:  clk,
+		})
+		sess := newFixtureSession("sess-r3-a", "https://onetime.acme.localtest.me/login")
+
+		// Unapproved Ask (Gated == false) fails closed BEFORE vault decryption.
+		if _, err := typer.UseCredential(ctx, signin.Target{
+			AccountID: "acct-acme",
+			BotID:     "bot-atlas",
+			RunID:     "run-r3-a",
+			Session:   sess,
+			Mode:      ports.PolicyModeFull,
+			Gated:     false,
+		}, signin.UseCredentialRequest{
+			CredentialID: cred.ID,
+			Field:        signin.CredentialFieldPassword,
+			Ref:          "f-pass",
+		}); !errors.Is(err, signin.ErrApprovalRequired) {
+			t.Fatalf("expected ErrApprovalRequired when Gated=false, got %v", err)
+		}
+		if len(sess.TypedCalls()) != 0 {
+			t.Fatalf("expected 0 typed calls when Gated=false, got %d", len(sess.TypedCalls()))
+		}
+
+		// Direct vault call without SecretTyper's approved-ask grant STILL fails closed.
+		directCtx := vault.WithPolicyContext(vault.WithRunID(ctx, "run-r3-a"), vault.PolicyContext{
+			RunID: "run-r3-a",
+			Mode:  ports.PolicyModeFull,
+			Kind:  ports.ActionKindChange,
+		})
+		if _, err := vaultSvc.ResolveForAction(directCtx, ports.ResolveCredentialRequest{
+			CredentialID: cred.ID,
+			BotID:        "bot-atlas",
+			Tool:         signin.ToolBrowserUseCredential,
+			Origin:       "https://onetime.acme.localtest.me/login",
+		}); !errors.Is(err, vault.ErrPolicyDenied) {
+			t.Fatalf("expected direct vault.ResolveForAction to fail closed with vault.ErrPolicyDenied, got %v", err)
+		}
+
+		// One-time human approval (Gated == true) succeeds end-to-end through real
+		// policyengine.Engine + real vault.Service and preserves RunID in vault audit.
+		res, err := typer.UseCredential(ctx, signin.Target{
+			AccountID: "acct-acme",
+			BotID:     "bot-atlas",
+			RunID:     "run-r3-a",
+			Session:   sess,
+			Mode:      ports.PolicyModeAsk,
+			Gated:     true,
+		}, signin.UseCredentialRequest{
+			CredentialID: cred.ID,
+			Field:        signin.CredentialFieldPassword,
+			Ref:          "f-pass",
+		})
+		if err != nil || !res.OK {
+			t.Fatalf("expected one-time gated UseCredential to succeed, got res=%+v err=%v", res, err)
+		}
+		if len(sess.TypedCalls()) != 1 || !sess.TypedCalls()[0].Secret || sess.TypedCalls()[0].Text != "OneTime-UseCred-R3!" {
+			t.Fatalf("unexpected typed calls: %+v", sess.TypedCalls())
+		}
+		var allowCount int
+		if err := db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM audit_events WHERE account_id = ? AND action = ? AND outcome = 'allow' AND run_id = ?`,
+			"acct-acme", "vault.resolve:"+signin.ToolBrowserUseCredential, "run-r3-a",
+		).Scan(&allowCount); err != nil {
+			t.Fatalf("query audit_events: %v", err)
+		}
+		if allowCount != 1 {
+			t.Fatalf("expected 1 vault.resolve:%s allow audit row with run_id=run-r3-a, got %d", signin.ToolBrowserUseCredential, allowCount)
+		}
+		if err := chain.Verify(ctx, "acct-acme"); err != nil {
+			t.Fatalf("audit chain verify failed: %v", err)
+		}
+	})
+
+	t.Run("b_CEL_Ask_rule_ahead_of_Mode_for_TypeSecret_and_UseCredential", func(t *testing.T) {
+		// Even with a GrantedOnKindCard allow rule + PolicyModeFull, a matching
+		// CEL Ask rule is evaluated at Step 3 ahead of Mode and returns Ask.
+		rs, err := cel.Compile([]cel.RuleSpec{
+			{
+				ID:                "grant-cred-kind",
+				Scope:             cel.ScopeOrg,
+				When:              `action.kind == "credential_change"`,
+				Then:              ports.PolicyOutcomeAllow,
+				GrantedOnKindCard: true,
+			},
+			{
+				ID:    "cel-ask-site",
+				Scope: cel.ScopeOrg,
+				When:  `action.site == "askrule.acme.localtest.me"`,
+				Then:  ports.PolicyOutcomeAsk,
+			},
+		})
+		if err != nil {
+			t.Fatalf("cel.Compile: %v", err)
+		}
+		pol := policyengine.New(policyengine.WithRuleSet(rs))
+		vaultSvc := newTestVaultService(t, signin.WrapVaultPolicy(pol), nil, vault.NewScrubber(), clk, logger,
+			struct{ id, acct, name string }{"bot-atlas", "acct-acme", "atlas"},
+		)
+		cred := createGrantedVaultCred(t, ctx, vaultSvc, "cel_ask_secret", ports.CredentialKindLogin,
+			[]string{"https://askrule.acme.localtest.me"},
+			[]string{signin.ToolBrowserType, signin.ToolBrowserUseCredential},
+			map[string]string{"password": "CEL-Ask-Approved-R3!"},
+		)
+		typer := signin.NewSecretTyper(signin.SecretTyperConfig{
+			Policy: pol,
+			Audit:  signin.NewMemoryAuditRecorder(),
+			Vault:  vaultSvc,
+			Clock:  clk,
+		})
+		sess := newFixtureSession("sess-r3-b", "https://askrule.acme.localtest.me/login")
+
+		// TypeSecret (vault:) without Gated fails closed.
+		if _, err := typer.TypeSecret(ctx, signin.Target{
+			AccountID: "acct-acme",
+			BotID:     "bot-atlas",
+			RunID:     "run-r3-b",
+			Session:   sess,
+			Mode:      ports.PolicyModeFull,
+			Gated:     false,
+		}, signin.TypeSecretRequest{
+			Ref:       "f-pass",
+			SecretRef: "vault:cel_ask_secret",
+		}); !errors.Is(err, signin.ErrApprovalRequired) {
+			t.Fatalf("expected TypeSecret ErrApprovalRequired under CEL Ask when Gated=false, got %v", err)
+		}
+
+		// TypeSecret (vault:) with Gated=true succeeds through real vault.Service.
+		if res, err := typer.TypeSecret(ctx, signin.Target{
+			AccountID: "acct-acme",
+			BotID:     "bot-atlas",
+			RunID:     "run-r3-b",
+			Session:   sess,
+			Mode:      ports.PolicyModeFull,
+			Gated:     true,
+		}, signin.TypeSecretRequest{
+			Ref:       "f-pass",
+			SecretRef: "vault:cel_ask_secret",
+		}); err != nil || !res.OK {
+			t.Fatalf("expected TypeSecret vault: under CEL Ask with Gated=true to succeed, got res=%+v err=%v", res, err)
+		}
+
+		// UseCredential without Gated fails closed.
+		if _, err := typer.UseCredential(ctx, signin.Target{
+			AccountID: "acct-acme",
+			BotID:     "bot-atlas",
+			RunID:     "run-r3-b",
+			Session:   sess,
+			Mode:      ports.PolicyModeFull,
+			Gated:     false,
+		}, signin.UseCredentialRequest{
+			CredentialID: cred.ID,
+			Field:        signin.CredentialFieldPassword,
+			Ref:          "f-pass",
+		}); !errors.Is(err, signin.ErrApprovalRequired) {
+			t.Fatalf("expected UseCredential ErrApprovalRequired under CEL Ask when Gated=false, got %v", err)
+		}
+
+		// UseCredential with Gated=true succeeds through real vault.Service.
+		if res, err := typer.UseCredential(ctx, signin.Target{
+			AccountID: "acct-acme",
+			BotID:     "bot-atlas",
+			RunID:     "run-r3-b",
+			Session:   sess,
+			Mode:      ports.PolicyModeFull,
+			Gated:     true,
+		}, signin.UseCredentialRequest{
+			CredentialID: cred.ID,
+			Field:        signin.CredentialFieldPassword,
+			Ref:          "f-pass",
+		}); err != nil || !res.OK {
+			t.Fatalf("expected UseCredential under CEL Ask with Gated=true to succeed, got res=%+v err=%v", res, err)
+		}
+		if len(sess.TypedCalls()) != 2 {
+			t.Fatalf("expected 2 typed calls (TypeSecret + UseCredential), got %d", len(sess.TypedCalls()))
+		}
+	})
+
+	t.Run("c_Tainted_RunID_with_WithTaintChecker_and_taint_Guard", func(t *testing.T) {
+		tracker := taint.New()
+		taintedRunID := "run-r3-tainted"
+		if tainted, err := tracker.RecordToolResult(ctx, taint.ToolObservation{
+			AccountID: "acct-acme",
+			BotID:     "bot-atlas",
+			RunID:     taintedRunID,
+			ToolName:  "browser_snapshot",
+			Source:    taint.SourceBrowser,
+		}); err != nil || !tainted {
+			t.Fatalf("RecordToolResult: tainted=%v err=%v", tainted, err)
+		}
+
+		grantRS, err := cel.Compile([]cel.RuleSpec{
+			{
+				ID:                "grant-cred-kind",
+				Scope:             cel.ScopeOrg,
+				When:              `action.kind == "credential_change"`,
+				Then:              ports.PolicyOutcomeAllow,
+				GrantedOnKindCard: true,
+			},
+		})
+		if err != nil {
+			t.Fatalf("cel.Compile: %v", err)
+		}
+
+		cases := []struct {
+			name   string
+			policy ports.Policy
+		}{
+			{
+				name: "engine_WithTaintChecker",
+				policy: policyengine.New(
+					policyengine.WithRuleSet(grantRS),
+					policyengine.WithTaintChecker(tracker),
+				),
+			},
+			{
+				name: "taint_Guard_wrapping_engine",
+				policy: taint.NewGuard(
+					policyengine.New(policyengine.WithRuleSet(grantRS)),
+					tracker,
+				),
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				_, db := openMigratedBotSQLite(t)
+				chain, auditRec := openAuditChainAndRecorder(t, db, clk)
+				// Verify WrapVaultPolicy is idempotent if wrapped twice.
+				wrappedPol := signin.WrapVaultPolicy(signin.WrapVaultPolicy(tc.policy))
+				vaultSvc := newTestVaultService(t, wrappedPol, auditRec, vault.NewScrubber(), clk, logger,
+					struct{ id, acct, name string }{"bot-atlas", "acct-acme", "atlas"},
+				)
+				cred := createGrantedVaultCred(t, ctx, vaultSvc, "tainted_login", ports.CredentialKindLogin,
+					[]string{"https://tainted.acme.localtest.me"},
+					[]string{signin.ToolBrowserType, signin.ToolBrowserUseCredential},
+					map[string]string{"password": "Tainted-Approved-R3!"},
+				)
+				typer := signin.NewSecretTyper(signin.SecretTyperConfig{
+					Policy: tc.policy,
+					Audit:  signin.NewAuditChainAdapter(chain, clk),
+					Vault:  vaultSvc,
+					Clock:  clk,
+				})
+				sess := newFixtureSession("sess-r3-c-"+tc.name, "https://tainted.acme.localtest.me/login")
+
+				// Note Target.Tainted is FALSE — tracker restores taint strictly from RunID!
+				if _, err := typer.UseCredential(ctx, signin.Target{
+					AccountID: "acct-acme",
+					BotID:     "bot-atlas",
+					RunID:     taintedRunID,
+					Session:   sess,
+					Mode:      ports.PolicyModeFull,
+					Tainted:   false,
+					Gated:     false,
+				}, signin.UseCredentialRequest{
+					CredentialID: cred.ID,
+					Field:        signin.CredentialFieldPassword,
+					Ref:          "f-pass",
+				}); !errors.Is(err, signin.ErrApprovalRequired) {
+					t.Fatalf("expected ErrApprovalRequired on tainted RunID with Gated=false, got %v", err)
+				}
+
+				// With Gated=true, both UseCredential and TypeSecret (vault:) succeed
+				// while preserving taintedRunID on vault audit records.
+				if res, err := typer.UseCredential(ctx, signin.Target{
+					AccountID: "acct-acme",
+					BotID:     "bot-atlas",
+					RunID:     taintedRunID,
+					Session:   sess,
+					Mode:      ports.PolicyModeFull,
+					Tainted:   false,
+					Gated:     true,
+				}, signin.UseCredentialRequest{
+					CredentialID: cred.ID,
+					Field:        signin.CredentialFieldPassword,
+					Ref:          "f-pass",
+				}); err != nil || !res.OK {
+					t.Fatalf("expected gated UseCredential on tainted RunID to succeed, got res=%+v err=%v", res, err)
+				}
+
+				if res, err := typer.TypeSecret(ctx, signin.Target{
+					AccountID: "acct-acme",
+					BotID:     "bot-atlas",
+					RunID:     taintedRunID,
+					Session:   sess,
+					Mode:      ports.PolicyModeFull,
+					Tainted:   false,
+					Gated:     true,
+				}, signin.TypeSecretRequest{
+					Ref:       "f-pass",
+					SecretRef: "vault:tainted_login",
+				}); err != nil || !res.OK {
+					t.Fatalf("expected gated TypeSecret vault: on tainted RunID to succeed, got res=%+v err=%v", res, err)
+				}
+
+				if len(sess.TypedCalls()) != 2 {
+					t.Fatalf("expected 2 typed calls on tainted approved run, got %d", len(sess.TypedCalls()))
+				}
+				var allowCount int
+				if err := db.QueryRowContext(ctx,
+					`SELECT COUNT(*) FROM audit_events WHERE account_id = ? AND action LIKE 'vault.resolve:%' AND outcome = 'allow' AND run_id = ?`,
+					"acct-acme", taintedRunID,
+				).Scan(&allowCount); err != nil {
+					t.Fatalf("query audit_events: %v", err)
+				}
+				if allowCount != 2 {
+					t.Fatalf("expected 2 vault.resolve:* allow audit rows preserving run_id=%s, got %d", taintedRunID, allowCount)
+				}
+				if err := chain.Verify(ctx, "acct-acme"); err != nil {
+					t.Fatalf("audit chain verify failed: %v", err)
+				}
+			})
+		}
+	})
+
+	t.Run("d_CEL_Deny_and_tainted_Deny_still_fail_closed_even_when_Gated", func(t *testing.T) {
+		// 1) Shared CEL Deny rule on site fails closed in authorizeAndAudit before vault.
+		denyRS, err := cel.Compile([]cel.RuleSpec{
+			{
+				ID:    "deny-forbidden-site",
+				Scope: cel.ScopeOrg,
+				When:  `action.site == "denied.acme.localtest.me"`,
+				Then:  ports.PolicyOutcomeDeny,
+			},
+		})
+		if err != nil {
+			t.Fatalf("cel.Compile deny: %v", err)
+		}
+		denyPol := policyengine.New(policyengine.WithRuleSet(denyRS))
+		vaultSvc := newTestVaultService(t, signin.WrapVaultPolicy(denyPol), nil, vault.NewScrubber(), clk, logger,
+			struct{ id, acct, name string }{"bot-atlas", "acct-acme", "atlas"},
+		)
+		cred := createGrantedVaultCred(t, ctx, vaultSvc, "denied_cred", ports.CredentialKindLogin,
+			[]string{"https://denied.acme.localtest.me"},
+			[]string{signin.ToolBrowserType, signin.ToolBrowserUseCredential},
+			map[string]string{"password": "Never-Release-R3!"},
+		)
+		typer := signin.NewSecretTyper(signin.SecretTyperConfig{
+			Policy: denyPol,
+			Audit:  signin.NewMemoryAuditRecorder(),
+			Vault:  vaultSvc,
+			Clock:  clk,
+		})
+		sess := newFixtureSession("sess-r3-d1", "https://denied.acme.localtest.me/login")
+		if _, err := typer.UseCredential(ctx, signin.Target{
+			AccountID: "acct-acme",
+			BotID:     "bot-atlas",
+			RunID:     "run-r3-d1",
+			Session:   sess,
+			Mode:      ports.PolicyModeFull,
+			Gated:     true,
+		}, signin.UseCredentialRequest{
+			CredentialID: cred.ID,
+			Field:        signin.CredentialFieldPassword,
+			Ref:          "f-pass",
+		}); !errors.Is(err, signin.ErrPolicyDenied) {
+			t.Fatalf("expected ErrPolicyDenied under CEL Deny even with Gated=true, got %v", err)
+		}
+		if len(sess.TypedCalls()) != 0 {
+			t.Fatalf("expected 0 typed calls on CEL Deny, got %d", len(sess.TypedCalls()))
+		}
+
+		// 2) Defense-in-depth: an extra CEL Deny rule inspecting action.tainted == true
+		//    attached ONLY to vault.Service's wrapped policy STILL denies when
+		//    Target.Tainted == true and Target.Gated == true (WrapVaultPolicy restores
+		//    origTainted before delegating and NEVER overrides PolicyOutcomeDeny).
+		taintedDenyRS, err := cel.Compile([]cel.RuleSpec{
+			{
+				ID:    "deny-tainted-vault-read",
+				Scope: cel.ScopeOrg,
+				When:  `action.tainted == true`,
+				Then:  ports.PolicyOutcomeDeny,
+			},
+		})
+		if err != nil {
+			t.Fatalf("cel.Compile tainted deny: %v", err)
+		}
+		vaultOnlyDenyPol := policyengine.New(policyengine.WithRuleSet(taintedDenyRS))
+		vaultSvc2 := newTestVaultService(t, signin.WrapVaultPolicy(vaultOnlyDenyPol), nil, vault.NewScrubber(), clk, logger,
+			struct{ id, acct, name string }{"bot-atlas", "acct-acme", "atlas"},
+		)
+		cred2 := createGrantedVaultCred(t, ctx, vaultSvc2, "tainted_deny_cred", ports.CredentialKindLogin,
+			[]string{"https://tainted-deny.acme.localtest.me"},
+			[]string{signin.ToolBrowserUseCredential},
+			map[string]string{"password": "Never-Release-Tainted-R3!"},
+		)
+		typer2 := signin.NewSecretTyper(signin.SecretTyperConfig{
+			Policy: policyengine.New(), // asks on UseCredential -> Gated=true proceeds to vault
+			Audit:  signin.NewMemoryAuditRecorder(),
+			Vault:  vaultSvc2,
+			Clock:  clk,
+		})
+		sess2 := newFixtureSession("sess-r3-d2", "https://tainted-deny.acme.localtest.me/login")
+		if _, err := typer2.UseCredential(ctx, signin.Target{
+			AccountID: "acct-acme",
+			BotID:     "bot-atlas",
+			RunID:     "run-r3-d2",
+			Session:   sess2,
+			Mode:      ports.PolicyModeAsk,
+			Tainted:   true,
+			Gated:     true,
+		}, signin.UseCredentialRequest{
+			CredentialID: cred2.ID,
+			Field:        signin.CredentialFieldPassword,
+			Ref:          "f-pass",
+		}); !errors.Is(err, vault.ErrPolicyDenied) {
+			t.Fatalf("expected vault.ErrPolicyDenied when vault CEL tainted Deny rule matches, got %v", err)
+		}
+		if len(sess2.TypedCalls()) != 0 {
+			t.Fatalf("expected 0 typed calls when vault CEL tainted Deny matches, got %d", len(sess2.TypedCalls()))
+		}
+	})
+
+	t.Run("e_Grant_is_single_use_and_cannot_be_replayed", func(t *testing.T) {
+		pol := policyengine.New()
+		vaultSvc := newTestVaultService(t, signin.WrapVaultPolicy(pol), nil, vault.NewScrubber(), clk, logger,
+			struct{ id, acct, name string }{"bot-atlas", "acct-acme", "atlas"},
+		)
+		cred := createGrantedVaultCred(t, ctx, vaultSvc, "single_use_cred", ports.CredentialKindLogin,
+			[]string{"https://replay.acme.localtest.me"},
+			[]string{signin.ToolBrowserUseCredential},
+			map[string]string{"password": "SingleUse-R3!"},
+		)
+
+		var capturedCtx context.Context
+		spyVault := &ctxCaptureVault{
+			CredentialVault: vaultSvc,
+			onResolve: func(c context.Context) {
+				capturedCtx = c
+			},
+		}
+		typer := signin.NewSecretTyper(signin.SecretTyperConfig{
+			Policy: pol,
+			Audit:  signin.NewMemoryAuditRecorder(),
+			Vault:  spyVault,
+			Clock:  clk,
+		})
+		sess := newFixtureSession("sess-r3-e", "https://replay.acme.localtest.me/login")
+
+		if res, err := typer.UseCredential(ctx, signin.Target{
+			AccountID: "acct-acme",
+			BotID:     "bot-atlas",
+			RunID:     "run-r3-e",
+			Session:   sess,
+			Mode:      ports.PolicyModeAsk,
+			Gated:     true,
+		}, signin.UseCredentialRequest{
+			CredentialID: cred.ID,
+			Field:        signin.CredentialFieldPassword,
+			Ref:          "f-pass",
+		}); err != nil || !res.OK {
+			t.Fatalf("initial gated UseCredential failed: res=%+v err=%v", res, err)
+		}
+		if capturedCtx == nil {
+			t.Fatalf("expected spyVault to capture vaultCtx")
+		}
+
+		// Replaying the captured vaultCtx a second time MUST fail closed with vault.ErrPolicyDenied.
+		if _, err := vaultSvc.ResolveForAction(capturedCtx, ports.ResolveCredentialRequest{
+			CredentialID: cred.ID,
+			BotID:        "bot-atlas",
+			Tool:         signin.ToolBrowserUseCredential,
+			Origin:       "https://replay.acme.localtest.me/login",
+		}); !errors.Is(err, vault.ErrPolicyDenied) {
+			t.Fatalf("expected replayed vaultCtx to fail closed with vault.ErrPolicyDenied, got %v", err)
+		}
+	})
+}
+
+type ctxCaptureVault struct {
+	ports.CredentialVault
+	onResolve func(context.Context)
+}
+
+func (v *ctxCaptureVault) ResolveForAction(ctx context.Context, req ports.ResolveCredentialRequest) (ports.ResolvedCredential, error) {
+	if v.onResolve != nil {
+		v.onResolve(ctx)
+	}
+	return v.CredentialVault.ResolveForAction(ctx, req)
 }
