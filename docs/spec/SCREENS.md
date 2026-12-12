@@ -6,14 +6,14 @@ UX rules: five states on every screen (loading, empty, error, ready, offline); e
 
 Shell navigation: Roster · Approvals · Assignments · Routines · Skills · Knowledge · Credentials · Plugins · MCP · Browser · Companions · Devices · Models · Audit · Settings; portal adds Billing · Plan · Members · SSO · Policies · Knowledge Admin · Browser Backends · Publisher; operators add Operator.
 
-## Brand assets (`CR-006`)
+## Brand assets (`CR-006`, updated `CR-011`)
 
-Canonical HuGo (`HUMANIFYOS`) brand artwork lives under `assets/brand/` (index and full color table in `assets/brand/README.md`). Every web, Flutter, extension, and packaging ticket (`UIF-TOKENS`, `UIF-WEB-SHELL`, `UIF-FL-SHELL`, `PKG-MACOS`, `PKG-WINDOWS`, `PKG-LINUX`) consumes these assets rather than recreating marks:
+Canonical HuGo brand artwork lives under `assets/brand/` (index and full color table in `assets/brand/README.md`). Every web, Flutter, extension, and packaging ticket (`UIF-TOKENS`, `UIF-WEB-SHELL`, `UIF-FL-SHELL`, `PKG-MACOS`, `PKG-WINDOWS`, `PKG-LINUX`) consumes these assets rather than recreating marks:
 
 | Surface | Canonical Path | Theme / Notes |
 | --- | --- | --- |
-| Dark UI header lockup (default) | `assets/brand/hugo-lockup-dark.svg` (`hugo-lockup-dark.png`) | Transparent; `#FFFFFF` `hugo` + `#C9E0F4` `HUMANIFYOS`; `viewBox="0 0 1025 364"` |
-| Light UI header lockup | `assets/brand/hugo-lockup-light.svg` (`hugo-lockup-light.png`) | Transparent; `#1A1E3E` `hugo` + `HUMANIFYOS`; identical geometry to dark lockup (zero layout shift on `settings-theme`) |
+| Dark UI header lockup (default) | `assets/brand/hugo-lockup-dark.svg` (`hugo-lockup-dark.png`) | Transparent; `#FFFFFF` `hugo` wordmark; `viewBox="0 0 1025 364"` |
+| Light UI header lockup | `assets/brand/hugo-lockup-light.svg` (`hugo-lockup-light.png`) | Transparent; `#1A1E3E` `hugo` wordmark; identical geometry to dark lockup (zero layout shift on `settings-theme`) |
 | Standalone figure mark | `assets/brand/hugo-mark.svg` (`hugo-mark-transparent.png`) | Transparent; compact nav rail, SVG favicon, badges (`viewBox="0 0 512 512"`) |
 | App icon (dark gradient) | `assets/brand/hugo-icon.svg` (`hugo-icon-dark-gradient.jpg`) | `#11143F` → `#0E2942` → `#083A2E` diagonal gradient + `#00E8CE` radial head glow |
 | Multi-platform icon bundle | `assets/brand/icons/` | `favicon.ico` (16/32/48), `favicon-16x16.png`, `favicon-32x32.png`, `apple-touch-icon.png` (180), `icon-192.png`, `icon-512.png`, `icon-maskable-512.png` (80% safe zone), `icon-1024.png` |

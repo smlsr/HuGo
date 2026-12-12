@@ -4,7 +4,7 @@ SHELL := /usr/bin/env bash
 
 GO ?= go
 GO_REQUIRED_VERSION := 1.26.12
-GOPRIVATE ?= github.com/ttec-digital-humanify/*,github.com/hugo-ai/*
+GOPRIVATE ?= github.com/ttec-digital-humanify/ssokit,github.com/hugo-ai/*
 export GOPRIVATE
 
 GO_FIND_PRUNE = \( -path './.git' -o -path './HUGO' -o -path './node_modules' -o -path './dist' -o -path './.local' -o -path './vendor' \) -prune

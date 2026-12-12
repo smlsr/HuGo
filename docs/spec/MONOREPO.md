@@ -32,7 +32,7 @@ db/migrations/               Postgres; db/migrations/bot/ SQLite
 config/casbin/               model.conf, policy.csv
 seed/manifests/              NNN-<entity>.yaml
 fixtures/data/               llm, idp, mcp, engines, sites
-assets/brand/                canonical HuGo (HUMANIFYOS) brand artwork, transparent PNG cutouts, vector SVGs, and multi-platform `icons/` bundle (CR-006)
+assets/brand/                canonical HuGo brand artwork, transparent PNG cutouts, vector SVGs, and multi-platform `icons/` bundle (CR-006, CR-011)
 apps/hugo_app/               Flutter app   · apps/web/  React web + portal · apps/extension/  WXT
 packages/                    tokens, hugo_ui, hugo_chat, hugo_api (Dart), api-client-ts
 images/computer/             computer image
@@ -57,7 +57,7 @@ Append-only shared files: `cmd/*/wire.go`, `seed/manifests/000-index.yaml`, `con
 - **GitHub repository:** `smlsr/HuGo` (`.github/CODEOWNERS` assigns `@smlsr` per top-level folder and marks `/HUGO/**` read-only; D-001).
 - **Go module:** `github.com/hugo-ai/hugo` in root `go.mod` with `go 1.26.0` and `toolchain go1.26.12`; `go.work` is not used (D-001, D-002).
 - **JS/TS workspace:** `pnpm-workspace.yaml` (`apps/web`, `apps/extension`, `packages/*`, `tests/playwright`) with `turbo.json` tasks `build`, `test`, `lint`.
-- **Makefile spine:** root `Makefile` contains only `include make/*/*.mk`. `make/core/core.mk` configures `GOPRIVATE` (including `github.com/ttec-digital-humanify/*`), Go `>= 1.26.12` checking (`make/core/check-go.sh`), `help`, `fmt`, `lint`, and guarded bootstrap targets `test`, `gen`, and `ci-local` that yield automatically when their area `.mk` files land (D-003). `make/build/build.mk` and `scripts/build/manifest.sh` implement `make build` (`BIN=<name>`, `GOOS`, `GOARCH`) compiling stamped binaries into gitignored `dist/<os>_<arch>/` and writing `dist/build.json` (D-014).
+- **Makefile spine:** root `Makefile` contains only `include make/*/*.mk`. `make/core/core.mk` configures `GOPRIVATE` (`github.com/hugo-ai/*` plus the read-only `github.com/ttec-digital-humanify/ssokit` module), Go `>= 1.26.12` checking (`make/core/check-go.sh`), `help`, `fmt`, `lint`, and guarded bootstrap targets `test`, `gen`, and `ci-local` that yield automatically when their area `.mk` files land (D-003). `make/build/build.mk` and `scripts/build/manifest.sh` implement `make build` (`BIN=<name>`, `GOOS`, `GOARCH`) compiling stamped binaries into gitignored `dist/<os>_<arch>/` and writing `dist/build.json` (D-014).
 - **OpenAPI code generation (`make/gen/gen.mk`):** `make gen` runs deterministic codegen for all three targets from `api/openapi/hugo.v1.yaml` (using `redocly bundle` into a temp file for generators that require a single document; D-016):
   - Go (`gen-go`): `oapi-codegen -config api/oapi-codegen.yaml` → `api/gen/server.gen.go`, paired with `api/gen/planned.go` (mounts every generated route on Chi and returns 501 `application/problem+json` `code: "not_implemented"` + `x-ticket` for `x-status: planned` operations).
   - TypeScript (`gen-ts`): `openapi-typescript` → `packages/api-client-ts/src/schema.gen.ts`, exported via `@hugo/api-client-ts` (`createApiClient` wrapping `openapi-fetch`).

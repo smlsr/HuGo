@@ -466,7 +466,7 @@ test_AC4_shard_sh_partitioning_determinism_and_workflow_lint() {
   # 1. Pipe mode: 40 packages across 8 shards -> exact disjoint union + deterministic + hash-stable.
   items_file="${tmp_dir}/pkgs.txt"
   for i in $(seq -w 1 40); do
-    printf 'github.com/ttec-digital-humanify/hugo/internal/pkg%s\n' "$i"
+    printf 'github.com/hugo-ai/hugo/internal/pkg%s\n' "$i"
   done > "$items_file"
 
   all_out="${tmp_dir}/union.txt"
@@ -484,7 +484,7 @@ test_AC4_shard_sh_partitioning_determinism_and_workflow_lint() {
 
   # Hash stability: adding a 41st package must not reassign any existing package out of shard 3/8.
   cp "$items_file" "${tmp_dir}/pkgs41.txt"
-  printf 'github.com/ttec-digital-humanify/hugo/internal/pkg41\n' >> "${tmp_dir}/pkgs41.txt"
+  printf 'github.com/hugo-ai/hugo/internal/pkg41\n' >> "${tmp_dir}/pkgs41.txt"
   local run1_41
   run1_41="$(bash "$SHARD_SCRIPT" 3/8 < "${tmp_dir}/pkgs41.txt" | grep -v 'pkg41$' || true)"
   assert_eq "$run1" "$run1_41" "AC4 consistent hash stability on package addition"

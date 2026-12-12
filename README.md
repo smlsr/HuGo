@@ -2,11 +2,11 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/brand/hugo-lockup-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="assets/brand/hugo-lockup-light.svg" />
-    <img alt="HuGo — HUMANIFYOS" src="assets/brand/hugo-lockup-light.svg" width="320" />
+    <img alt="HuGo" src="assets/brand/hugo-lockup-light.svg" width="320" />
   </picture>
 </p>
 
-# HuGo (`HUMANIFYOS`)
+# HuGo
 
 Autonomous bot platform with a local-first daemon (`hugod`), cloud control plane (`hugo-cloud`), companion computers (`hugo-boxd`), Flutter thick client (`apps/hugo_app`), React web app & portal (`apps/web`), and browser extension (`apps/extension`).
 
