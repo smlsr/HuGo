@@ -89,7 +89,7 @@ Workload identities (least privilege): api (Cloud SQL client, Secret accessor, S
 
 ## Local `hugo-web` service (`INF-WEB-WORKSPACE`)
 
-- **Compose fragment (`deploy/compose/services.d/web.yaml`):** builds `deploy/docker/web.Dockerfile` (multi-stage Node 22 / pnpm Vite build with `test "$(scripts/buildinfo.sh --version)" = "$VERSION"` assert + `nginx:1.27-alpine` runtime serving on port `8080` via `deploy/docker/web-entrypoint.sh`), joins `hugo_default`, and healthchecks `GET http://127.0.0.1:8080/healthz`.
+- **Compose fragment (`deploy/compose/services.d/web.yaml`):** builds `deploy/docker/web.Dockerfile` (multi-stage Node 22 / pnpm Vite build bundling `apps/web/public/` brand favicons, SVGs, and `manifest.webmanifest` per `CR-006` with `test "$(scripts/buildinfo.sh --version)" = "$VERSION"` assert + `nginx:1.27-alpine` runtime serving on port `8080` via `deploy/docker/web-entrypoint.sh`), joins `hugo_default`, and healthchecks `GET http://127.0.0.1:8080/healthz`.
 - **Ingress route fragment (`deploy/compose/routes.d/web.caddy`):** explicitly routes `handle /healthz` to `hugo-web:8080`, complementing `deploy/compose/core/Caddyfile`'s `/health` and `/` default SPA routes without affecting `/_ready/ingress` or `/api/*`.
 - **Reachability check (`scripts/ready.d/10-web.sh`):** probes `web` (`GET /`), `web-health-page` (`GET /health`), and `web-healthz` (`GET /healthz`) through the ingress, asserting `ui-version`, `service: "hugo-web"`, `X-Hugo-Version`, `X-Hugo-Commit`, and `Cache-Control: no-store`, emitting `ready.json`-compatible JSON lines.
 

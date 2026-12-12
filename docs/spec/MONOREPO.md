@@ -32,6 +32,7 @@ db/migrations/               Postgres; db/migrations/bot/ SQLite
 config/casbin/               model.conf, policy.csv
 seed/manifests/              NNN-<entity>.yaml
 fixtures/data/               llm, idp, mcp, engines, sites
+assets/brand/                canonical HuGo (HUMANIFYOS) brand artwork, transparent PNG cutouts, vector SVGs, and multi-platform `icons/` bundle (CR-006)
 apps/hugo_app/               Flutter app   · apps/web/  React web + portal · apps/extension/  WXT
 packages/                    tokens, hugo_ui, hugo_chat, hugo_api (Dart), api-client-ts
 images/computer/             computer image

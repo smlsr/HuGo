@@ -16,6 +16,7 @@ RUN chmod +x ./scripts/buildinfo.sh \
  && pnpm install --frozen-lockfile --filter web...
 
 COPY apps/web/index.html apps/web/tsconfig.json apps/web/vite.config.ts ./apps/web/
+COPY apps/web/public ./apps/web/public
 COPY apps/web/src ./apps/web/src
 # Optionally include .git metadata when present in local contexts; VERSION keeps
 # COPY valid even when CI excludes .git via .dockerignore.
