@@ -1,0 +1,16 @@
+{
+  "name": "@hugo/tokens",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./css": "./dist/tokens.css",
+    "./tokens.json": "./tokens.json"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "lint": "node build.mjs --check",
+    "typecheck": "node build.mjs --check",
+    "test": "node build.test.mjs"
+  }
+}
