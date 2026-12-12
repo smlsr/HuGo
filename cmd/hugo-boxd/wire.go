@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/hugo-ai/hugo/internal/box/chrome"
+	boxexec "github.com/hugo-ai/hugo/internal/box/exec"
 	"github.com/hugo-ai/hugo/internal/boxproto"
 )
 
@@ -23,4 +25,9 @@ func applyServerRegistrars(srv *boxproto.Server) error {
 		}
 	}
 	return nil
+}
+
+func init() {
+	registerServerHandler(boxexec.Wire)
+	registerServerHandler(chrome.WireServer)
 }

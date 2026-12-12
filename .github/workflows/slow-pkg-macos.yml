@@ -1,0 +1,230 @@
+# Slow-path macOS desktop packaging and signing (PKG-MACOS).
+# Runs ONLY when:
+#   - a PR receives the `build:clients` label (`pull_request` `labeled`),
+#   - dispatched manually (`workflow_dispatch`), or
+#   - invoked by the 3-hour full build (`workflow_call`).
+# NEVER runs on `push`, `merge_group`, or plain `pull_request` opened/synchronize (docs/spec/CICD.md §3).
+name: slow-pkg-macos
+
+on:
+  pull_request:
+    types:
+      - labeled
+  workflow_dispatch:
+    inputs:
+      sparkle_feed_url:
+        description: "Sparkle appcast SUFeedURL"
+        required: false
+        default: "https://releases.hugo.ai/macos/appcast.xml"
+        type: string
+      download_base_url:
+        description: "Base URL for Sparkle enclosure downloads"
+        required: false
+        default: "https://releases.hugo.ai/macos"
+        type: string
+  workflow_call:
+    inputs:
+      version:
+        description: "5-part version computed once by caller"
+        required: false
+        default: ""
+        type: string
+      base_version:
+        description: "Base 3-part version"
+        required: false
+        default: ""
+        type: string
+      build_number:
+        description: "Build number"
+        required: false
+        default: ""
+        type: string
+      commit_hash:
+        description: "Full 40-char commit SHA"
+        required: false
+        default: ""
+        type: string
+      build_date:
+        description: "UTC RFC 3339 build date"
+        required: false
+        default: ""
+        type: string
+      sparkle_feed_url:
+        description: "Sparkle appcast SUFeedURL"
+        required: false
+        default: "https://releases.hugo.ai/macos/appcast.xml"
+        type: string
+      download_base_url:
+        description: "Base URL for Sparkle enclosure downloads"
+        required: false
+        default: "https://releases.hugo.ai/macos"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: >-
+    ${{
+      github.event_name == 'pull_request' && (
+        github.event.label.name == 'build:clients' &&
+        format('slow-pkg-macos-pr-{0}', github.event.pull_request.number) ||
+        format('slow-pkg-macos-noop-{0}', github.run_id)
+      ) ||
+      format('slow-pkg-macos-{0}', github.ref)
+    }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.label.name == 'build:clients' }}
+
+jobs:
+  version:
+    name: Resolve 5-part build version
+    if: github.event_name != 'pull_request' || github.event.label.name == 'build:clients'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.buildinfo.outputs.version }}
+      base_version: ${{ steps.buildinfo.outputs.base_version }}
+      build_number: ${{ steps.buildinfo.outputs.build_number }}
+      commit_hash: ${{ steps.buildinfo.outputs.commit_hash }}
+      build_date: ${{ steps.buildinfo.outputs.build_date }}
+    env:
+      CALLER_VERSION: ${{ inputs.version }}
+      CALLER_BASE_VERSION: ${{ inputs.base_version }}
+      CALLER_BUILD_NUMBER: ${{ inputs.build_number }}
+      CALLER_COMMIT_HASH: ${{ inputs.commit_hash }}
+      CALLER_BUILD_DATE: ${{ inputs.build_date }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute or forward buildinfo
+        id: buildinfo
+        run: |
+          set -euo pipefail
+          if [ -n "${CALLER_VERSION:-}" ]; then
+            {
+              echo "version=${CALLER_VERSION}"
+              echo "base_version=${CALLER_BASE_VERSION}"
+              echo "build_number=${CALLER_BUILD_NUMBER}"
+              echo "commit_hash=${CALLER_COMMIT_HASH}"
+              echo "build_date=${CALLER_BUILD_DATE}"
+            } >> "$GITHUB_OUTPUT"
+            ver="$CALLER_VERSION"
+          else
+            env_out="$(make --no-print-directory buildinfo-env)"
+            printf '%s\n' "$env_out" | sed -E 's/^([A-Z_]+)=/\L\1=/' >> "$GITHUB_OUTPUT"
+            ver="$(printf '%s\n' "$env_out" | awk -F= '$1 == "VERSION" { print $2; exit }')"
+          fi
+          if [[ ! "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.[0-9a-f]{9}$ ]]; then
+            echo "error: invalid 5-part version '$ver'" >&2
+            exit 1
+          fi
+          echo "[slow-pkg-macos:version] version=$ver"
+
+  package-macos:
+    name: Build, sign, notarize, and verify macOS package
+    needs:
+      - version
+    if: >-
+      needs.version.result == 'success' &&
+      (github.event_name != 'pull_request' || github.event.label.name == 'build:clients')
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      BASE_VERSION: ${{ needs.version.outputs.base_version }}
+      BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+      COMMIT_HASH: ${{ needs.version.outputs.commit_hash }}
+      BUILD_DATE: ${{ needs.version.outputs.build_date }}
+      SPARKLE_FEED_URL: ${{ inputs.sparkle_feed_url || 'https://releases.hugo.ai/macos/appcast.xml' }}
+      DOWNLOAD_BASE_URL: ${{ inputs.download_base_url || 'https://releases.hugo.ai/macos' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go 1.26.12
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.12"
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Set up Flutter and Dart SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Import Apple Developer ID certificate into ephemeral keychain
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.APPLE_KEYCHAIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [ -z "${APPLE_CERTIFICATE_BASE64:-}" ]; then
+            echo "error: APPLE_CERTIFICATE_BASE64 secret is required for signed macOS builds" >&2
+            exit 1
+          fi
+          KEYCHAIN_PATH="${RUNNER_TEMP}/hugo-signing.keychain-db"
+          CERT_PATH="${RUNNER_TEMP}/developer-id.p12"
+          KC_PASS="${KEYCHAIN_PASSWORD:-hugo-ephemeral-keychain}"
+          printf '%s' "$APPLE_CERTIFICATE_BASE64" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$KC_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KC_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "${APPLE_CERTIFICATE_PASSWORD:-}" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KEYCHAIN_PATH"
+          rm -f "$CERT_PATH"
+
+      - name: Build, sign, notarize, staple, and generate Sparkle appcast
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          SPARKLE_EDDSA_KEY: ${{ secrets.SPARKLE_EDDSA_KEY }}
+          SPARKLE_PUBLIC_ED_KEY: ${{ secrets.SPARKLE_PUBLIC_ED_KEY }}
+        run: |
+          set -euo pipefail
+          (cd apps/hugo_app && flutter pub get)
+          if [ -n "${APPLE_NOTARY_KEY_BASE64:-}" ]; then
+            (
+              umask 077
+              printf '%s' "$APPLE_NOTARY_KEY_BASE64" | base64 --decode > "${RUNNER_TEMP}/notary-key.p8"
+            )
+            export APPLE_NOTARY_KEY="${RUNNER_TEMP}/notary-key.p8"
+          fi
+          bash apps/hugo_app/packaging/macos/build.sh \
+            --out-dir dist/macos \
+            --sparkle-feed-url "$SPARKLE_FEED_URL" \
+            --download-base-url "$DOWNLOAD_BASE_URL"
+
+      - name: Verify packaged macOS artifact
+        run: |
+          set -euo pipefail
+          bash apps/hugo_app/packaging/macos/verify.sh \
+            --artifact "dist/macos/HUGO-${VERSION}-macos-universal.dmg" \
+            --expected-version "$VERSION"
+
+      - name: Clean up ephemeral keychain and notary key
+        if: always()
+        run: |
+          set -euo pipefail
+          security delete-keychain "${RUNNER_TEMP}/hugo-signing.keychain-db" >/dev/null 2>&1 || true
+          rm -f "${RUNNER_TEMP}/developer-id.p12" "${RUNNER_TEMP}/notary-key.p8"
+
+      - name: Upload signed macOS artifacts named with 5-part version
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-package-${{ needs.version.outputs.version }}
+          path: dist/macos
+          if-no-files-found: error
+          retention-days: 14

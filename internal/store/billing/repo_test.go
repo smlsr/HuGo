@@ -589,7 +589,7 @@ func TestAC3_MigrationIdempotentOnRerun(t *testing.T) {
 		if err != nil {
 			t.Fatalf("first migrate.Up: %v", err)
 		}
-		if first.CurrentVersion != 8 || first.Pending != 0 {
+		if first.CurrentVersion < 8 || first.CurrentVersion != first.TargetVersion || first.Pending != 0 {
 			t.Fatalf("first Up unexpected: %+v", first)
 		}
 
@@ -620,7 +620,7 @@ func TestAC3_MigrationIdempotentOnRerun(t *testing.T) {
 		if err != nil {
 			t.Fatalf("second migrate.Up: %v", err)
 		}
-		if len(second.Applied) != 0 || second.Pending != 0 || second.CurrentVersion != 8 {
+		if len(second.Applied) != 0 || second.Pending != 0 || second.CurrentVersion != first.CurrentVersion {
 			t.Fatalf("second Up unexpected: %+v", second)
 		}
 
