@@ -1086,10 +1086,61 @@ components:
         version:
           type: integer
           format: int64
+    McpGatewayError:
+      type: object
+      description: JSON-RPC 2.0 error object returned inside a Streamable HTTP MCP Gateway response.
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: integer
+          description: JSON-RPC 2.0 error code (for example -32600, -32601, -32602, -32603, -32001, -32003).
+        message:
+          type: string
+          description: Sanitized, secret-scrubbed human-readable error message.
+        data:
+          description: Optional non-secret structured error detail (for example `{"code":"ssrf_blocked"}`).
+    McpGatewayRequest:
+      type: object
+      description: Streamable HTTP MCP JSON-RPC 2.0 request envelope accepted by `POST /api/v1/mcp/gateway`.
+      additionalProperties: true
+      default:
+        jsonrpc: '2.0'
+        id: 1
+        method: tools/list
+        params: {}
+      properties:
+        jsonrpc:
+          type: string
+          description: JSON-RPC protocol version (`"2.0"`).
+        id:
+          description: Caller-chosen JSON-RPC correlation identifier (string or integer; omitted for notifications).
+        method:
+          type: string
+          description: MCP JSON-RPC method (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `prompts/list`).
+        params:
+          type: object
+          additionalProperties: true
+          description: Optional method-specific JSON-RPC parameters.
     McpGateway:
       type: object
-      description: 'McpGateway: fields are completed by the owning ticket before code (rule 18).'
+      description: Streamable HTTP MCP JSON-RPC 2.0 response envelope returned by `POST /api/v1/mcp/gateway`. Never exposes OAuth tokens, KMS-encrypted BYOK keys, or provider auth headers.
+      required:
+        - jsonrpc
       additionalProperties: true
+      properties:
+        jsonrpc:
+          type: string
+          description: JSON-RPC protocol version (`"2.0"`).
+        id:
+          description: Matching JSON-RPC correlation identifier from the request.
+        result:
+          type: object
+          additionalProperties: true
+          description: Method result payload on success (multiplexed `<server>__<tool>` lists, tool call content blocks, resources, prompts, or capabilities).
+        error:
+          $ref: '#/components/schemas/McpGatewayError'
     PluginInstall:
       type: object
       description: Projection of table `plugins_installed` (secret and tenant columns never returned).

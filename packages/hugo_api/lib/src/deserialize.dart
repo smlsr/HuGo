@@ -32,6 +32,9 @@ import 'package:hugo_api/src/model/list_routines200_response.dart';
 import 'package:hugo_api/src/model/list_sign_in_requests200_response.dart';
 import 'package:hugo_api/src/model/list_skills200_response.dart';
 import 'package:hugo_api/src/model/list_usage200_response.dart';
+import 'package:hugo_api/src/model/mcp_gateway.dart';
+import 'package:hugo_api/src/model/mcp_gateway_error.dart';
+import 'package:hugo_api/src/model/mcp_gateway_request.dart';
 import 'package:hugo_api/src/model/mcp_server.dart';
 import 'package:hugo_api/src/model/me.dart';
 import 'package:hugo_api/src/model/memory_file.dart';
@@ -150,6 +153,12 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return ListSkills200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListUsage200Response':
           return ListUsage200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'McpGateway':
+          return McpGateway.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'McpGatewayError':
+          return McpGatewayError.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'McpGatewayRequest':
+          return McpGatewayRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'McpServer':
           return McpServer.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Me':

@@ -1488,7 +1488,31 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Mcp gateway */
+        /**
+         * Mcp gateway
+         * @description Streamable HTTP MCP JSON-RPC 2.0 gateway endpoint for account-level
+         *     shared MCP server connections (`runs_on: gateway`) and CR-007 managed
+         *     cloud Browser MCP backends (`browserbase-mcp`, `kernel-mcp`,
+         *     `custom-mcp-browser` with `runs_on: gateway`).
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: mcp_gateway, act: use}`)
+         *       in domain `acct:<account_id>`.
+         *     - Unauthenticated callers receive `401 invalid_credentials`; callers
+         *       addressing another tenant's account or server receive `404 not_found`
+         *       with an audit row omitting the target name; visible but unpermitted
+         *       callers receive `403 forbidden`.
+         *     - Multiplexes the caller's enabled `runs_on: gateway` MCP servers and
+         *       cloud Browser MCP backends under `<server>__<tool>` namespacing so host
+         *       and companion devices share one cloud OAuth/BYOK connection without a
+         *       second sign-in, leaving direct-mode servers (`runs_on: host`,
+         *       `computer`, `cloud`) untouched.
+         *     - OAuth tokens are KMS envelope-encrypted in `mcp_gateway_connections`
+         *       with single-flight refresh; CR-007 provider credentials (KMS-decrypted
+         *       BYOK keys or platform secrets) are injected strictly server-side and
+         *       scrubbed from responses, errors, and logs.
+         *     - Enforces SSRF private-IP and metadata egress blocking on remote and
+         *       `custom-mcp-browser` endpoints.
+         */
         post: operations["mcpGateway"];
         delete?: never;
         options?: never;
@@ -2605,8 +2629,50 @@ export interface components {
             /** Format: int64 */
             version?: number;
         };
-        /** @description McpGateway: fields are completed by the owning ticket before code (rule 18). */
+        /** @description JSON-RPC 2.0 error object returned inside a Streamable HTTP MCP Gateway response. */
+        McpGatewayError: {
+            /** @description JSON-RPC 2.0 error code (for example -32600, -32601, -32602, -32603, -32001, -32003). */
+            code: number;
+            /** @description Sanitized, secret-scrubbed human-readable error message. */
+            message: string;
+            /** @description Optional non-secret structured error detail (for example `{"code":"ssrf_blocked"}`). */
+            data?: unknown;
+        };
+        /**
+         * @description Streamable HTTP MCP JSON-RPC 2.0 request envelope accepted by `POST /api/v1/mcp/gateway`.
+         * @default {
+         *       "jsonrpc": "2.0",
+         *       "id": 1,
+         *       "method": "tools/list",
+         *       "params": {}
+         *     }
+         */
+        McpGatewayRequest: {
+            /** @description JSON-RPC protocol version (`"2.0"`). */
+            jsonrpc?: string;
+            /** @description Caller-chosen JSON-RPC correlation identifier (string or integer; omitted for notifications). */
+            id?: unknown;
+            /** @description MCP JSON-RPC method (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `prompts/list`). */
+            method?: string;
+            /** @description Optional method-specific JSON-RPC parameters. */
+            params?: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Streamable HTTP MCP JSON-RPC 2.0 response envelope returned by `POST /api/v1/mcp/gateway`. Never exposes OAuth tokens, KMS-encrypted BYOK keys, or provider auth headers. */
         McpGateway: {
+            /** @description JSON-RPC protocol version (`"2.0"`). */
+            jsonrpc: string;
+            /** @description Matching JSON-RPC correlation identifier from the request. */
+            id?: unknown;
+            /** @description Method result payload on success (multiplexed `<server>__<tool>` lists, tool call content blocks, resources, prompts, or capabilities). */
+            result?: {
+                [key: string]: unknown;
+            };
+            error?: components["schemas"]["McpGatewayError"];
+        } & {
             [key: string]: unknown;
         };
         /** @description Projection of table `plugins_installed` (secret and tenant columns never returned). */
@@ -7263,10 +7329,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["McpGatewayRequest"];
             };
         };
         responses: {
@@ -7274,13 +7337,30 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache MCP gateway payloads. */
+                    "Cache-Control"?: string;
+                    /** @description Streamable HTTP MCP gateway session identifier for the caller's device connection. */
+                    "Mcp-Session-Id"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["McpGateway"];
                 };
+            };
+            /** @description Accepted (JSON-RPC 2.0 notification acknowledged with no response body) */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];

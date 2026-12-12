@@ -8,6 +8,7 @@ import (
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
+	"github.com/hugo-ai/hugo/internal/cloud/mcpgateway"
 	"github.com/hugo-ai/hugo/internal/seed"
 	"github.com/hugo-ai/hugo/internal/store/capabilities"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
@@ -56,4 +57,5 @@ func init() {
 	register(vault.WireCloud)
 	register(prodcapstore.WireCloud)
 	register(authzenforcer.WireApp)
+	register(mcpgateway.WireApp)
 }
