@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=HuGo
+GenericName=AI Assistant
+Comment=HuGo desktop client with bundled hugod sidecar
+Exec=/usr/bin/hugo-desktop %U
+Icon=hugo
+Terminal=false
+Type=Application
+Categories=Utility;Network;Office;
+StartupWMClass=ai.hugo.hugo_app
+MimeType=x-scheme-handler/hugo;

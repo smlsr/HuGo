@@ -1,0 +1,250 @@
+# Slow-path Linux desktop packaging and signing (.deb, AppImage, GPG-signed apt repo, systemd user unit).
+# Runs ONLY when:
+#   - a PR receives the `build:clients` label (`pull_request` `labeled`),
+#   - dispatched manually (`workflow_dispatch`),
+#   - invoked by `slow-full.yml` (`workflow_call`), or
+#   - on the 3-hour full build schedule (when `vars.HUGO_ENABLE_SLOW_CRON == 'true'`, CR-004).
+# NEVER runs on `push`, `merge_group`, or plain `pull_request` opened/synchronize (docs/spec/CICD.md §3).
+name: slow-pkg-linux
+
+on:
+  pull_request:
+    types:
+      - labeled
+  schedule:
+    - cron: '0 */3 * * *'
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: "Target Linux architecture (amd64 or arm64)"
+        required: false
+        default: "amd64"
+        type: string
+      allow_unsigned:
+        description: "Allow unsigned packaging when GPG secrets are not configured"
+        required: false
+        default: false
+        type: boolean
+  workflow_call:
+    inputs:
+      version:
+        description: "5-part version computed once by caller"
+        required: false
+        default: ""
+        type: string
+      base_version:
+        description: "Base 3-part version"
+        required: false
+        default: ""
+        type: string
+      build_number:
+        description: "Build number"
+        required: false
+        default: ""
+        type: string
+      commit_hash:
+        description: "Full 40-char commit SHA"
+        required: false
+        default: ""
+        type: string
+      build_date:
+        description: "UTC RFC 3339 build date"
+        required: false
+        default: ""
+        type: string
+      arch:
+        description: "Target Linux architecture (amd64 or arm64)"
+        required: false
+        default: "amd64"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: >-
+    ${{
+      github.event_name == 'pull_request' && (
+        github.event.label.name == 'build:clients' &&
+        format('slow-pkg-linux-pr-{0}', github.event.pull_request.number) ||
+        format('slow-pkg-linux-noop-{0}', github.run_id)
+      ) ||
+      (github.event_name == 'schedule' && vars.HUGO_ENABLE_SLOW_CRON != 'true' &&
+        format('slow-pkg-linux-noop-{0}', github.run_id)) ||
+      format('slow-pkg-linux-{0}', github.ref)
+    }}
+  cancel-in-progress: >-
+    ${{
+      (github.event_name == 'pull_request' && github.event.label.name == 'build:clients') ||
+      (github.event_name == 'schedule' && vars.HUGO_ENABLE_SLOW_CRON == 'true')
+    }}
+
+jobs:
+  version:
+    name: Resolve 5-part build version
+    if: >-
+      (github.event_name == 'pull_request' && github.event.label.name == 'build:clients') ||
+      (github.event_name == 'schedule' && vars.HUGO_ENABLE_SLOW_CRON == 'true') ||
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'workflow_call'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.buildinfo.outputs.version }}
+      base_version: ${{ steps.buildinfo.outputs.base_version }}
+      build_number: ${{ steps.buildinfo.outputs.build_number }}
+      commit_hash: ${{ steps.buildinfo.outputs.commit_hash }}
+      build_date: ${{ steps.buildinfo.outputs.build_date }}
+    env:
+      CALLER_VERSION: ${{ inputs.version }}
+      CALLER_BASE_VERSION: ${{ inputs.base_version }}
+      CALLER_BUILD_NUMBER: ${{ inputs.build_number }}
+      CALLER_COMMIT_HASH: ${{ inputs.commit_hash }}
+      CALLER_BUILD_DATE: ${{ inputs.build_date }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute or forward buildinfo
+        id: buildinfo
+        run: |
+          set -euo pipefail
+          if [ -n "${CALLER_VERSION:-}" ]; then
+            {
+              echo "version=${CALLER_VERSION}"
+              echo "base_version=${CALLER_BASE_VERSION}"
+              echo "build_number=${CALLER_BUILD_NUMBER}"
+              echo "commit_hash=${CALLER_COMMIT_HASH}"
+              echo "build_date=${CALLER_BUILD_DATE}"
+            } >> "$GITHUB_OUTPUT"
+            ver="$CALLER_VERSION"
+          else
+            env_out="$(make --no-print-directory buildinfo-env)"
+            printf '%s\n' "$env_out" | sed -E 's/^([A-Z_]+)=/\L\1=/' >> "$GITHUB_OUTPUT"
+            ver="$(printf '%s\n' "$env_out" | awk -F= '$1 == "VERSION" { print $2; exit }')"
+          fi
+          if [[ ! "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.[0-9a-f]{9}$ ]]; then
+            echo "error: invalid 5-part version '$ver'" >&2
+            exit 1
+          fi
+          echo "[slow-pkg-linux:version] version=$ver"
+
+  package-linux:
+    name: Build, sign, and verify Linux packages
+    needs:
+      - version
+    if: needs.version.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      BASE_VERSION: ${{ needs.version.outputs.base_version }}
+      BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+      COMMIT_HASH: ${{ needs.version.outputs.commit_hash }}
+      BUILD_DATE: ${{ needs.version.outputs.build_date }}
+      TARGET_ARCH: ${{ inputs.arch || 'amd64' }}
+      ALLOW_UNSIGNED: ${{ inputs.allow_unsigned == true && '1' || '0' }}
+      HUGO_APT_GPG_PRIVATE_KEY: ${{ secrets.HUGO_APT_GPG_PRIVATE_KEY }}
+      HUGO_APT_GPG_KEY_ID: ${{ secrets.HUGO_APT_GPG_KEY_ID }}
+      HUGO_APT_GPG_PASSPHRASE: ${{ secrets.HUGO_APT_GPG_PASSPHRASE }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Linux desktop and packaging dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev \
+            dpkg-dev gnupg file curl
+
+      - name: Set up Go 1.26.12
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.12"
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Set up Flutter and Dart SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install appimagetool
+        run: |
+          set -euo pipefail
+          arch_tag="x86_64"
+          if [ "${TARGET_ARCH}" = "arm64" ]; then
+            arch_tag="aarch64"
+          fi
+          tool_path="${RUNNER_TEMP}/appimagetool"
+          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${arch_tag}.AppImage" -o "$tool_path"
+          chmod 0755 "$tool_path"
+          echo "APPIMAGETOOL=${tool_path}" >> "$GITHUB_ENV"
+
+      - name: Build stamped Flutter Linux desktop bundle and hugod sidecar
+        run: |
+          set -euo pipefail
+          flutter config --enable-linux-desktop
+          (cd apps/hugo_app && flutter pub get)
+          make --no-print-directory app-build PLATFORM=linux
+          make --no-print-directory build BIN=hugod GOOS=linux GOARCH="${TARGET_ARCH}"
+
+      - name: Build and sign Linux .deb, AppImage, and apt repository
+        run: |
+          set -euo pipefail
+          build_args=(
+            --out-dir "dist/linux"
+            --arch "${TARGET_ARCH}"
+            --hugod-bin "dist/linux_${TARGET_ARCH}/hugod"
+          )
+          gpg_home=""
+          cleanup_gpg() {
+            if [ -n "${gpg_home:-}" ] && [ -d "$gpg_home" ]; then
+              rm -rf "$gpg_home"
+            fi
+          }
+          trap cleanup_gpg EXIT
+
+          if [ -n "${HUGO_APT_GPG_PRIVATE_KEY:-}" ] && [ -n "${HUGO_APT_GPG_KEY_ID:-}" ]; then
+            gpg_home="$(mktemp -d)"
+            chmod 0700 "$gpg_home"
+            printf '%s' "$HUGO_APT_GPG_PRIVATE_KEY" | gpg --batch --no-tty --homedir "$gpg_home" --import >/dev/null 2>&1
+            build_args+=(--gpg-key "${HUGO_APT_GPG_KEY_ID}" --gpg-home "$gpg_home")
+          elif [ "${ALLOW_UNSIGNED}" = "1" ]; then
+            build_args+=(--allow-unsigned)
+          else
+            echo "error: HUGO_APT_GPG_PRIVATE_KEY and HUGO_APT_GPG_KEY_ID secrets are required (or set allow_unsigned=true on manual dispatch)" >&2
+            exit 1
+          fi
+
+          bash apps/hugo_app/packaging/linux/build.sh "${build_args[@]}"
+
+      - name: Verify built Linux packages in clean container image
+        run: |
+          set -euo pipefail
+          ai_arch="x86_64"
+          if [ "${TARGET_ARCH}" = "arm64" ]; then
+            ai_arch="aarch64"
+          fi
+          bash apps/hugo_app/packaging/linux/verify.sh \
+            --deb "dist/linux/hugo_${VERSION}_${TARGET_ARCH}.deb" \
+            --appimage "dist/linux/HuGo-${VERSION}-${ai_arch}.AppImage" \
+            --apt-dir "dist/linux/apt" \
+            --expected-version "${VERSION}" \
+            --mode auto
+
+      - name: Upload Linux packaging artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hugo-linux-${{ needs.version.outputs.version }}
+          path: dist/linux
+          if-no-files-found: warn
+          retention-days: 14
