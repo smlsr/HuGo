@@ -583,7 +583,7 @@ func (m MultiEventPublisher) PublishBundleUpdated(ctx context.Context, accountID
 // --- Helper utilities ---
 
 func defaultPolicyEngine(tracker *taint.Tracker, audit engine.AuditWriter) *taint.Guard {
-	inner := engine.New(engine.WithTaintChecker(tracker))
+	inner := readOnlyTaintPolicy{inner: engine.New(engine.WithTaintChecker(tracker))}
 	var opts []taint.GuardOption
 	if audit != nil {
 		opts = append(opts, taint.WithGuardAuditWriter(audit))

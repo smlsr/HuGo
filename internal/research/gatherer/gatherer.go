@@ -9,13 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/hugo-ai/hugo/api/gen"
-	"github.com/hugo-ai/hugo/internal/agent/contextasm"
 	"github.com/hugo-ai/hugo/internal/agent/loop"
 	"github.com/hugo-ai/hugo/internal/policy/kinds"
 	"github.com/hugo-ai/hugo/internal/policy/taint"
@@ -23,6 +24,12 @@ import (
 	"github.com/hugo-ai/hugo/pkg/ports"
 	corefakes "github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 	"github.com/hugo-ai/hugo/pkg/ports/prodcap"
+)
+
+const (
+	failBundleTimeout            = 5 * time.Second
+	defaultMaxCachedBundleClaims = 128
+	maxSourceTitleRunes          = 180
 )
 
 // Service implements prodcap.ResearchGatherer with query decomposition,
@@ -45,10 +52,48 @@ type Service struct {
 	maxSnapshotBytes    int
 	autoCompile         bool
 
-	mu          sync.Mutex
-	active      map[string]context.CancelFunc
-	bundleRuns  map[string]string // bundleID -> taint runID
-	bundleClaim map[string][]IndexedClaim
+	mu               sync.Mutex
+	active           map[string]context.CancelFunc
+	bundleClaim      map[string][]IndexedClaim
+	bundleClaimOrder []string
+	maxCachedClaims  int
+}
+
+// readOnlyTaintPolicy wraps an inner ports.Policy inside taint.Guard so that
+// non-read actions on tainted research bundles are denied BEFORE taint.Guard's
+// finalize step writes its single authoritative audit decision (preventing any
+// stale allow audit row).
+type readOnlyTaintPolicy struct {
+	inner ports.Policy
+}
+
+func (p readOnlyTaintPolicy) Decide(ctx context.Context, req ports.PolicyRequest) (ports.PolicyDecision, error) {
+	kind := req.Kind
+	if kind == "" {
+		var ann *ports.ToolAnnotations
+		if req.ReadOnlyHint {
+			ann = &ports.ToolAnnotations{ReadOnlyHint: true}
+		}
+		kind = ports.ActionKind(kinds.Classify(kinds.FromToolCall(req.Call, ann), nil))
+	}
+	if req.Tainted && kind != ports.ActionKindRead {
+		return ports.PolicyDecision{
+			Outcome: ports.PolicyOutcomeDeny,
+			Kind:    kind,
+			Step:    taint.StepTaint,
+			Reason:  taint.ReasonHardBlock,
+			RuleID:  "research_gatherer:read_only_taint_block",
+		}, nil
+	}
+	if p.inner == nil {
+		return ports.PolicyDecision{
+			Outcome: ports.PolicyOutcomeAsk,
+			Kind:    kind,
+			Step:    taint.StepTaint,
+			Reason:  "no_inner_policy",
+		}, nil
+	}
+	return p.inner.Decide(ctx, req)
 }
 
 var _ prodcap.ResearchGatherer = (*Service)(nil)
@@ -81,7 +126,7 @@ func New(cfg Config) *Service {
 		if cfg.PolicyAudit != nil {
 			opts = append(opts, taint.WithGuardAuditWriter(cfg.PolicyAudit))
 		}
-		guard = taint.NewGuard(cfg.Policy, tracker, opts...)
+		guard = taint.NewGuard(readOnlyTaintPolicy{inner: cfg.Policy}, tracker, opts...)
 	} else {
 		guard = defaultPolicyEngine(tracker, cfg.PolicyAudit)
 	}
@@ -133,8 +178,8 @@ func New(cfg Config) *Service {
 		maxSnapshotBytes:    maxSnap,
 		autoCompile:         autoCompile,
 		active:              make(map[string]context.CancelFunc),
-		bundleRuns:          make(map[string]string),
 		bundleClaim:         make(map[string][]IndexedClaim),
+		maxCachedClaims:     defaultMaxCachedBundleClaims,
 	}
 }
 
@@ -214,7 +259,6 @@ func (s *Service) StartBundle(ctx context.Context, req prodcap.StartBundleReques
 	runCtx, cancel := context.WithCancel(ctx)
 	s.mu.Lock()
 	s.active[bundleID] = cancel
-	s.bundleRuns[bundleID] = taintRunID
 	s.mu.Unlock()
 	defer func() {
 		cancel()
@@ -269,9 +313,7 @@ func (s *Service) StartBundle(ctx context.Context, req prodcap.StartBundleReques
 		return s.failBundle(ctx, bundle, sourcesCount, notesCount, 0, persistErr)
 	}
 
-	s.mu.Lock()
-	s.bundleClaim[bundle.ID] = indexedClaims
-	s.mu.Unlock()
+	s.cacheBundleClaims(bundle.ID, indexedClaims)
 
 	// Stage 4: Synthesize and cross-check contradictions.
 	bundle.Status = prodcap.ResearchStatusSynthesizing
@@ -287,6 +329,7 @@ func (s *Service) StartBundle(ctx context.Context, req prodcap.StartBundleReques
 		if _, err := s.CompileDeliverable(runCtx, bundle.ID, format); err != nil {
 			return s.failBundle(ctx, bundle, sourcesCount, notesCount, len(bundle.SubQuestions), err)
 		}
+		s.evictBundleClaims(bundle.ID)
 		return s.store.GetBundle(ctx, bundle.ID)
 	}
 
@@ -323,6 +366,7 @@ func (s *Service) Cancel(ctx context.Context, bundleID string) error {
 	if cancel != nil {
 		cancel()
 	}
+	s.evictBundleClaims(bundleID)
 
 	bundle.Status = prodcap.ResearchStatusFailed
 	bundle.UpdatedAt = s.clock.Now().UTC()
@@ -409,6 +453,7 @@ func (s *Service) CompileDeliverable(ctx context.Context, bundleID string, forma
 	if err := s.store.PutBundle(ctx, bundle); err != nil {
 		return prodcap.CompiledDeliverable{}, err
 	}
+	s.evictBundleClaims(bundleID)
 
 	citations := make([]string, 0, len(sources))
 	indexed, _ := indexSources(sources)
@@ -473,38 +518,27 @@ func (s *Service) EvaluateFollowUpAction(ctx context.Context, bundleID string, r
 	}
 	if len(sources) > 0 {
 		req.Tainted = true
-		_, _ = s.tracker.RecordToolResult(ctx, taint.ToolObservation{
+		if _, err := s.tracker.RecordToolResult(ctx, taint.ToolObservation{
 			AccountID: acct,
 			BotID:     bundle.BotID,
 			RunID:     req.RunID,
 			ToolName:  "research_gather",
 			Source:    taint.SourceResearchGatherer,
 			Untrusted: true,
-		})
-	}
-
-	decision, err := s.policyGuard.Decide(ctx, req)
-	if err != nil {
-		return decision, err
-	}
-
-	// Enforce read-only sandbox: inside a tainted research bundle, write/exec
-	// actions are never auto-allowed (even if mode=full).
-	kind := req.Kind
-	if kind == "" {
-		var ann *ports.ToolAnnotations
-		if req.ReadOnlyHint {
-			ann = &ports.ToolAnnotations{ReadOnlyHint: true}
+		}); err != nil {
+			return ports.PolicyDecision{}, err
 		}
-		kind = ports.ActionKind(kinds.Classify(kinds.FromToolCall(req.Call, ann), nil))
+	} else if !req.Tainted && s.tracker != nil {
+		if runTainted, tErr := s.tracker.Tainted(ctx, req.RunID); tErr != nil || runTainted {
+			req.Tainted = true
+		} else if taintRunID != req.RunID {
+			if bundleTainted, bErr := s.tracker.Tainted(ctx, taintRunID); bErr != nil || bundleTainted {
+				req.Tainted = true
+			}
+		}
 	}
-	if req.Tainted && kind != ports.ActionKindRead && decision.Outcome == ports.PolicyOutcomeAllow {
-		decision.Outcome = ports.PolicyOutcomeDeny
-		decision.Step = taint.StepTaint
-		decision.Reason = taint.ReasonHardBlock
-		decision.RuleID = "research_gatherer:read_only_taint_block"
-	}
-	return decision, nil
+
+	return s.policyGuard.Decide(ctx, req)
 }
 
 // RegisterTools registers read-only Special Research Mode tools on a RUN-LOOP
@@ -553,7 +587,7 @@ func (s *Service) RegisterTools(reg *loop.ToolRegistry) error {
 				"artifact_blob_sha":    bundle.ArtifactBlobSHA,
 			})
 			return loop.ToolResult{
-				Content:   contextasm.WrapUntrusted(string(taint.SourceResearchGatherer), string(compact)),
+				Content:   string(compact),
 				Untrusted: true,
 				Source:    string(taint.SourceResearchGatherer),
 				Summary:   fmt.Sprintf("research bundle %s (%s)", bundle.ID, bundle.Status),
@@ -587,7 +621,7 @@ func (s *Service) RegisterTools(reg *loop.ToolRegistry) error {
 			}
 			compact, _ := json.Marshal(deliv)
 			return loop.ToolResult{
-				Content:   contextasm.WrapUntrusted(string(taint.SourceResearchGatherer), string(compact)),
+				Content:   string(compact),
 				Untrusted: true,
 				Source:    string(taint.SourceResearchGatherer),
 				Summary:   fmt.Sprintf("compiled %s deliverable for %s", deliv.Format, deliv.BundleID),
@@ -639,12 +673,15 @@ func (s *Service) fanOutFetch(ctx context.Context, bundle prodcap.ResearchBundle
 		mu       sync.Mutex
 		results  []fetchedTaskItem
 		firstErr error
+		loopErr  error
 	)
 
+fetchLoop:
 	for _, job := range jobs {
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			loopErr = ctx.Err()
+			break fetchLoop
 		case sem <- struct{}{}:
 		}
 
@@ -676,7 +713,7 @@ func (s *Service) fanOutFetch(ctx context.Context, bundle prodcap.ResearchBundle
 				if !src.ReadOnly {
 					mu.Lock()
 					if firstErr == nil {
-						firstErr = fmt.Errorf("%w: source %q from fetcher %q was not marked read-only", ErrWriteToolForbidden, src.URI, j.fetcher.Name())
+						firstErr = fmt.Errorf("%w: source %q from fetcher %q was not marked read-only", ErrWriteToolForbidden, sanitizeSourceURI(src.URI, s.scrubber), j.fetcher.Name())
 					}
 					mu.Unlock()
 					return
@@ -696,6 +733,9 @@ func (s *Service) fanOutFetch(ctx context.Context, bundle prodcap.ResearchBundle
 
 	if firstErr != nil {
 		return nil, firstErr
+	}
+	if loopErr != nil {
+		return nil, loopErr
 	}
 
 	// Deterministic ordering regardless of goroutine completion timing.
@@ -728,10 +768,14 @@ func (s *Service) persistFetchedSources(ctx context.Context, bundle prodcap.Rese
 		if !kind.Valid() {
 			kind = prodcap.SourceKindWeb
 		}
-		uri := strings.TrimSpace(src.URI)
+		uri := sanitizeSourceURI(src.URI, s.scrubber)
 		if uri == "" {
 			uri = fmt.Sprintf("gatherer://%s/%s/sq-%d", item.fetcherName, bundle.ID, item.subQuestionIdx)
 		}
+		cleanTitle, titleInjected := sanitizeSourceTitle(src.Title, uri, s.scrubber)
+		sanitizedSrc := src
+		sanitizedSrc.URI = uri
+		sanitizedSrc.Title = cleanTitle
 
 		// Immediately propagate sticky POL-TAINT for every fetched source.
 		toolName := firstNonEmpty(src.ToolName, "research_fetch")
@@ -761,7 +805,7 @@ func (s *Service) persistFetchedSources(ctx context.Context, bundle prodcap.Rese
 			}
 			rawBytes := src.RawContent
 			if len(rawBytes) == 0 {
-				rawBytes = []byte(firstNonEmpty(src.Excerpt, src.Title, uri))
+				rawBytes = []byte(firstNonEmpty(src.Excerpt, cleanTitle, uri))
 			}
 			if len(rawBytes) > s.maxSnapshotBytes {
 				rawBytes = rawBytes[:s.maxSnapshotBytes]
@@ -783,7 +827,7 @@ func (s *Service) persistFetchedSources(ctx context.Context, bundle prodcap.Rese
 				BundleID:        bundle.ID,
 				SourceKind:      kind,
 				URI:             uri,
-				Title:           firstNonEmpty(src.Title, uri),
+				Title:           cleanTitle,
 				SnapshotBlobSHA: blobInfo.SHA256,
 				ContentHash:     contentHash,
 				Tainted:         true, // Unconditionally true per AC-3 / POL-TAINT.
@@ -796,8 +840,8 @@ func (s *Service) persistFetchedSources(ctx context.Context, bundle prodcap.Rese
 			sourcesCount++
 		}
 
-		extracted, injectionDetected := ExtractClaims(src, item.subQuestion)
-		if injectionDetected {
+		extracted, injectionDetected := ExtractClaims(sanitizedSrc, item.subQuestion)
+		if injectionDetected || titleInjected {
 			s.logWarn(ctx, "quarantined prompt-injection text inside untrusted gathered source",
 				slog.String("bundle_id", bundle.ID),
 				slog.String("source_id", rec.ID),
@@ -850,9 +894,21 @@ func (s *Service) persistFetchedSources(ctx context.Context, bundle prodcap.Rese
 }
 
 func (s *Service) failBundle(ctx context.Context, bundle prodcap.ResearchBundleView, sourcesCount, notesCount, subQDone int, cause error) (prodcap.ResearchBundleView, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), failBundleTimeout)
+	defer cancel()
+
+	s.evictBundleClaims(bundle.ID)
 	bundle.Status = prodcap.ResearchStatusFailed
 	bundle.UpdatedAt = s.clock.Now().UTC()
-	_ = s.store.PutBundle(ctx, bundle)
+	if err := s.store.PutBundle(persistCtx, bundle); err != nil {
+		s.logWarn(persistCtx, "failed to persist failed bundle state",
+			slog.String("bundle_id", bundle.ID),
+			slog.String("error", err.Error()),
+		)
+	}
 	errMsg := "research bundle failed"
 	if cause != nil {
 		errMsg = cause.Error()
@@ -860,8 +916,142 @@ func (s *Service) failBundle(ctx context.Context, bundle prodcap.ResearchBundleV
 			errMsg = s.scrubber.ScrubString(errMsg)
 		}
 	}
-	s.emitProgress(ctx, bundle, sourcesCount, notesCount, subQDone, errMsg)
+	s.emitProgress(persistCtx, bundle, sourcesCount, notesCount, subQDone, errMsg)
 	return prodcap.ResearchBundleView{}, cause
+}
+
+func (s *Service) cacheBundleClaims(bundleID string, claims []IndexedClaim) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.bundleClaim[bundleID]; !exists {
+		s.bundleClaimOrder = append(s.bundleClaimOrder, bundleID)
+	}
+	s.bundleClaim[bundleID] = claims
+	limit := s.maxCachedClaims
+	if limit <= 0 {
+		limit = defaultMaxCachedBundleClaims
+	}
+	for len(s.bundleClaimOrder) > limit {
+		oldest := s.bundleClaimOrder[0]
+		s.bundleClaimOrder = s.bundleClaimOrder[1:]
+		delete(s.bundleClaim, oldest)
+	}
+}
+
+func (s *Service) evictBundleClaims(bundleID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.bundleClaim[bundleID]; !exists {
+		return
+	}
+	delete(s.bundleClaim, bundleID)
+	for i, id := range s.bundleClaimOrder {
+		if id == bundleID {
+			s.bundleClaimOrder = append(s.bundleClaimOrder[:i], s.bundleClaimOrder[i+1:]...)
+			break
+		}
+	}
+}
+
+var sensitiveQueryParams = map[string]struct{}{
+	"access_token": {},
+	"api_key":      {},
+	"apikey":       {},
+	"auth":         {},
+	"bearer":       {},
+	"cookie":       {},
+	"credential":   {},
+	"id_token":     {},
+	"jwt":          {},
+	"key":          {},
+	"passwd":       {},
+	"password":     {},
+	"pwd":          {},
+	"secret":       {},
+	"session":      {},
+	"sig":          {},
+	"signature":    {},
+	"token":        {},
+}
+
+func sanitizeSourceURI(rawURI string, scrubber ports.SecretScrubber) string {
+	// Take only the first non-empty line so embedded newlines can never smuggle
+	// extra Markdown lines or trailing `%20` noise into URIs.
+	s := ""
+	for _, line := range strings.Split(strings.ReplaceAll(rawURI, "\r\n", "\n"), "\n") {
+		for _, part := range strings.Split(line, "\r") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				s = trimmed
+				break
+			}
+		}
+		if s != "" {
+			break
+		}
+	}
+	s = strings.ReplaceAll(s, "`", "")
+	if s == "" {
+		return ""
+	}
+	if scrubber != nil {
+		s = scrubber.ScrubString(s)
+	}
+	if parsed, err := url.Parse(s); err == nil && parsed.Scheme != "" {
+		parsed.User = nil
+		if parsed.RawQuery != "" {
+			q := parsed.Query()
+			changed := false
+			for k, vals := range q {
+				lowerK := strings.ToLower(strings.TrimSpace(k))
+				if _, sensitive := sensitiveQueryParams[lowerK]; sensitive ||
+					strings.Contains(lowerK, "token") ||
+					strings.Contains(lowerK, "secret") ||
+					strings.Contains(lowerK, "key") ||
+					strings.Contains(lowerK, "pass") ||
+					strings.Contains(lowerK, "auth") {
+					q.Del(k)
+					changed = true
+					continue
+				}
+				for _, v := range vals {
+					if ContainsPromptInjection(v) {
+						q.Del(k)
+						changed = true
+						break
+					}
+				}
+			}
+			if changed {
+				parsed.RawQuery = q.Encode()
+			}
+		}
+		if ContainsPromptInjection(parsed.Fragment) {
+			parsed.Fragment = ""
+		}
+		s = parsed.String()
+	}
+	if ContainsPromptInjection(s) {
+		s, _ = SanitizeUntrustedText(s)
+	}
+	s = normalizeSpaces(strings.ReplaceAll(s, "`", ""))
+	if scrubber != nil {
+		s = scrubber.ScrubString(s)
+	}
+	return s
+}
+
+func sanitizeSourceTitle(rawTitle, fallbackURI string, scrubber ports.SecretScrubber) (string, bool) {
+	cleaned, injected := SanitizeUntrustedText(rawTitle)
+	cleaned = normalizeSpaces(strings.ReplaceAll(strings.ReplaceAll(cleaned, "\r", " "), "\n", " "))
+	cleaned = strings.ReplaceAll(cleaned, "`", "")
+	if scrubber != nil {
+		cleaned = scrubber.ScrubString(cleaned)
+	}
+	cleaned = truncateRunes(cleaned, maxSourceTitleRunes)
+	if cleaned == "" {
+		return fallbackURI, injected
+	}
+	return cleaned, injected
 }
 
 func (s *Service) emitProgress(ctx context.Context, bundle prodcap.ResearchBundleView, sourcesCount, notesCount, subQDone int, errText string) {
@@ -892,11 +1082,6 @@ func (s *Service) emitProgress(ctx context.Context, bundle prodcap.ResearchBundl
 }
 
 func (s *Service) taintRunIDForBundle(b prodcap.ResearchBundleView) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if id, ok := s.bundleRuns[b.ID]; ok && id != "" {
-		return id
-	}
 	if strings.TrimSpace(b.RunID) != "" {
 		return strings.TrimSpace(b.RunID)
 	}

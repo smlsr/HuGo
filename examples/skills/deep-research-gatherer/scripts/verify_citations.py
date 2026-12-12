@@ -4,7 +4,10 @@
 Read-only verification helper for the `deep-research-gatherer` reference skill
 (CAP-RESEARCH-GATHERER). Reads a compiled Markdown deliverable and optional JSON
 bundle metadata and verifies:
-  1. Every inline citation `[N]` resolves to a numbered `[N]` entry in `## References`.
+  1. Every inline citation `[N]` emitted in synthesized findings resolves to a
+     numbered `[N]` entry in `## References` (without false-positiving on
+     bracketed numbers inside user queries, sub-questions, contradictions tables,
+     code spans, or quoted claim bodies).
   2. Every reference entry records `tainted: true` and a non-empty `snapshot:`.
   3. When contradictions exist in metadata (or the report flags contradictions),
      a non-empty `## Contradictions` section is present.
@@ -21,23 +24,81 @@ import re
 import sys
 from pathlib import Path
 
-INLINE_CITE_RE = re.compile(r"(?<!^)\[(\d+)\]")
+SECTION_HEADING_RE = re.compile(r"^##\s+(.+?)\s*$", re.MULTILINE)
+INLINE_CODE_RE = re.compile(r"`[^`]*`")
+# Compiler findings bullets end with trailing `[N]` citation(s) directly before `*(confidence: ...)*`.
+# Greedy `.*` ensures bracketed literals earlier in the claim (e.g. `see [2026] [1]`) are not misread as citations.
+BULLET_CONFIDENCE_RE = re.compile(
+    r"^\s*[-*]\s+.*\s+(?P<cites>(?:\[\d+\])+)\s+\*\(confidence:\s*(?:high|medium|low)\)\*\s*$"
+)
+BULLET_NO_CITE_CONFIDENCE_RE = re.compile(
+    r"^\s*[-*]\s+.*\*\(confidence:\s*(?:high|medium|low)\)\*\s*$"
+)
+CITE_NUM_RE = re.compile(r"\[(\d+)\]")
+# Fallback for non-bulleted synthesis prose: space-delimited `[N]` before whitespace/punctuation/EOL.
+PROSE_CITE_RE = re.compile(r"(?<=\s)\[(\d+)\](?=(?:\s|[,.;:!?]|$))")
 REF_ENTRY_RE = re.compile(
     r"^\[(\d+)\]\s+.+?\(`kind:\s*[^`,]+`,\s*`snapshot:\s*([^`,]+)`,\s*`tainted:\s*(true|false)`\)\s*$"
 )
 
 
+def _split_sections(report_text: str) -> dict[str, str]:
+    sections: dict[str, str] = {}
+    matches = list(SECTION_HEADING_RE.finditer(report_text))
+    if not matches:
+        return sections
+    for idx, match in enumerate(matches):
+        name = match.group(1).strip().lower()
+        start = match.end()
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(report_text)
+        sections[name] = report_text[start:end]
+    return sections
+
+
+def _extract_inline_citations(report_text: str) -> list[int]:
+    sections = _split_sections(report_text)
+    if "findings by sub-question" in sections:
+        prose_blocks = [sections["findings by sub-question"]]
+    else:
+        # Exclude header metadata, Contradictions table, and References when parsing custom reports.
+        excluded = {"contradictions", "references"}
+        prose_blocks = [
+            body for name, body in sections.items() if name not in excluded
+        ]
+        if not prose_blocks:
+            ref_idx = report_text.find("## References")
+            prose_blocks = [report_text[:ref_idx] if ref_idx >= 0 else report_text]
+
+    cites: set[int] = set()
+    for block in prose_blocks:
+        for raw_line in block.splitlines():
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith("#") or stripped.startswith("|") or stripped.startswith(">"):
+                continue
+            m_bullet = BULLET_CONFIDENCE_RE.match(raw_line)
+            if m_bullet:
+                for num in CITE_NUM_RE.findall(m_bullet.group("cites")):
+                    cites.add(int(num))
+                continue
+            if BULLET_NO_CITE_CONFIDENCE_RE.match(raw_line):
+                # Compiler-formatted bullet with no trailing citation; ignore bracketed claim literals.
+                continue
+            cleaned = INLINE_CODE_RE.sub("", raw_line)
+            for num in PROSE_CITE_RE.findall(cleaned):
+                cites.add(int(num))
+    return sorted(cites)
+
+
 def verify_report(report_text: str, metadata: dict | None = None) -> dict:
     errors: list[str] = []
 
-    ref_section_idx = report_text.find("## References")
-    body_text = report_text[:ref_section_idx] if ref_section_idx >= 0 else report_text
-    ref_text = report_text[ref_section_idx:] if ref_section_idx >= 0 else ""
+    sections = _split_sections(report_text)
+    ref_text = sections.get("references")
 
-    inline_cites = sorted({int(m.group(1)) for m in INLINE_CITE_RE.finditer(body_text)})
+    inline_cites = _extract_inline_citations(report_text)
 
     references: dict[int, dict[str, object]] = {}
-    if ref_section_idx < 0:
+    if ref_text is None:
         errors.append("missing '## References' section")
     else:
         for raw_line in ref_text.splitlines():
@@ -67,7 +128,7 @@ def verify_report(report_text: str, metadata: dict | None = None) -> dict:
         if isinstance(contras, list):
             expected_contradictions = len(contras)
 
-    has_contra_heading = "## Contradictions" in report_text
+    has_contra_heading = "contradictions" in sections
     if expected_contradictions > 0:
         if not has_contra_heading:
             errors.append("missing '## Contradictions' section despite flagged contradictions")

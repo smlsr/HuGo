@@ -2,6 +2,7 @@ package gatherer
 
 import (
 	"fmt"
+	"html"
 	"math"
 	"regexp"
 	"sort"
@@ -34,16 +35,22 @@ var (
 		regexp.MustCompile(`(?i)\b(?:delete_account|send_email|shell_exec|policy_rule_add|approval_mode_set|plugin_install|approval_answer)\b`),
 	}
 
-	// htmlTagRe strips HTML markup when extracting plain-text claims from raw HTML snapshots.
-	htmlTagRe       = regexp.MustCompile(`(?s)<(?:script|style)[^>]*>.*?</(?:script|style)>|<[^>]+>`)
+	// Case-insensitive HTML stripping that preserves paragraph/block boundaries as newlines.
+	htmlScriptRe    = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script>`)
+	htmlStyleRe     = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style>`)
+	htmlBlockTagRe  = regexp.MustCompile(`(?i)</?(?:p|div|li|tr|td|th|br|hr|h[1-6]|section|article|header|footer|aside|blockquote|pre|ul|ol|table|thead|tbody)\b[^>]*>`)
+	htmlTagRe       = regexp.MustCompile(`<[^>]+>`)
 	sentenceSplitRe = regexp.MustCompile(`(?m)(?:\r?\n)+|(?:\.\s+)`)
 
-	// numericFigureRe extracts currency, percentage, duration, or scaled numeric figures.
+	// numericFigureRe extracts currency, percentage, duration, or scaled numeric figures
+	// with a leading non-alphanumeric boundary so embedded digits in identifiers like
+	// "v2", "sha256", or "oauth2" are never misparsed as quantitative values.
 	// Groups:
 	//   1: optional currency symbol ($, €, £)
 	//   2: numeric value (e.g. 120, 42.5, 1,250)
-	//   3: optional suffix/unit (%, B, M, K, billion, million, thousand, ms, s, users, seats, etc.)
-	numericFigureRe = regexp.MustCompile(`(?i)([$€£])?\s*(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)\s*(%|billion|million|thousand|bn|mn|b|m|k|ms|sec|seconds|users|customers|seats|gb|tb|usd)?\b`)
+	//   3: optional "%" symbol
+	//   4: optional word unit suffix (billion, million, thousand, bn, mn, b, m, k, ms, sec, seconds, users, customers, seats, gb, tb, usd)
+	numericFigureRe = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])([$€£])?\s*(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)(?:\s*(%)|\s*(billion|million|thousand|bn|mn|b|m|k|ms|sec|seconds|users|customers|seats|gb|tb|usd)\b|\b)`)
 
 	// kvMetricRe matches structured "Topic: Value" or "Metric = Value" lines.
 	kvMetricRe = regexp.MustCompile(`^\s*([A-Za-z][A-Za-z0-9 /&_-]{2,48})\s*[:=]\s*(.+)$`)
@@ -65,10 +72,15 @@ func ContainsPromptInjection(text string) bool {
 	return false
 }
 
-// SanitizeUntrustedText strips HTML tags and quarantines prompt-injection lines
-// so untrusted instructions never pass into structured claims or summaries.
+// SanitizeUntrustedText strips HTML tags (case-insensitively removing script/style
+// blocks while preserving block-element line breaks) and quarantines prompt-injection
+// lines so untrusted instructions never pass into structured claims or summaries.
 func SanitizeUntrustedText(raw string) (clean string, injectionDetected bool) {
-	text := htmlTagRe.ReplaceAllString(raw, " ")
+	text := htmlScriptRe.ReplaceAllString(raw, "\n")
+	text = htmlStyleRe.ReplaceAllString(text, "\n")
+	text = htmlBlockTagRe.ReplaceAllString(text, "\n")
+	text = htmlTagRe.ReplaceAllString(text, " ")
+	text = html.UnescapeString(text)
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	kept := make([]string, 0, len(lines))
 	for _, line := range lines {
@@ -353,7 +365,7 @@ func extractPrimaryNumber(text string) (float64, string, bool) {
 	for i, m := range matches {
 		curr := strings.TrimSpace(m[1])
 		numStr := strings.ReplaceAll(m[2], ",", "")
-		unit := strings.ToLower(strings.TrimSpace(m[3]))
+		unit := strings.ToLower(strings.TrimSpace(firstNonEmpty(m[3], m[4])))
 		v, err := strconv.ParseFloat(numStr, 64)
 		if err != nil {
 			continue
@@ -381,7 +393,7 @@ func extractPrimaryNumber(text string) (float64, string, bool) {
 	m := matches[bestIdx]
 	curr := strings.TrimSpace(m[1])
 	numStr := strings.ReplaceAll(m[2], ",", "")
-	rawUnit := strings.ToLower(strings.TrimSpace(m[3]))
+	rawUnit := strings.ToLower(strings.TrimSpace(firstNonEmpty(m[3], m[4])))
 	val, err := strconv.ParseFloat(numStr, 64)
 	if err != nil {
 		return 0, "", false
