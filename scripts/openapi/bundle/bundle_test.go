@@ -284,3 +284,290 @@ func TestBuildExternalAndPrivateDocs_SeparationAndDeterminism(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildPrivateDoc_MergesInternalComponentsAndDetectsCollisions(t *testing.T) {
+	primary := map[string]any{
+		"openapi": "3.1.0",
+		"info":    map[string]any{"title": "HUGO API", "version": "v1"},
+		"paths": map[string]any{
+			"/api/v1/public/ping": map[string]any{
+				"get": map[string]any{
+					"operationId": "ping",
+					"security":    []any{},
+					"responses": map[string]any{
+						"200": map[string]any{"description": "OK"},
+					},
+				},
+			},
+		},
+		"components": map[string]any{
+			"schemas": map[string]any{
+				"SharedEnvelope": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"ok": map[string]any{"type": "boolean"},
+					},
+				},
+			},
+			"responses": map[string]any{
+				"Internal": map[string]any{"description": "Internal error"},
+			},
+		},
+	}
+
+	internal := map[string]any{
+		"openapi": "3.1.0",
+		"paths": map[string]any{
+			"/internal/status/{nodeId}": map[string]any{
+				"get": map[string]any{
+					"operationId": "getInternalNodeStatus",
+					"tags":        []any{"internal-node"},
+					"x-audience":  "internal",
+					"parameters": []any{
+						map[string]any{"$ref": "#/components/parameters/InternalNodeID"},
+					},
+					"responses": map[string]any{
+						"200": map[string]any{"$ref": "#/components/responses/InternalNodeStatusResponse"},
+						"500": map[string]any{"$ref": "hugo.v1.yaml#/components/responses/Internal"},
+					},
+				},
+			},
+		},
+		"components": map[string]any{
+			"parameters": map[string]any{
+				"InternalNodeID": map[string]any{
+					"name":     "nodeId",
+					"in":       "path",
+					"required": true,
+					"schema":   map[string]any{"type": "string"},
+				},
+			},
+			"schemas": map[string]any{
+				// Identical definition to primary: must merge cleanly without error.
+				"SharedEnvelope": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"ok": map[string]any{"type": "boolean"},
+					},
+				},
+				"InternalNodeStatus": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"envelope": map[string]any{"$ref": "hugo.v1.yaml#/components/schemas/SharedEnvelope"},
+						"state":    map[string]any{"type": "string"},
+					},
+				},
+			},
+			"responses": map[string]any{
+				"InternalNodeStatusResponse": map[string]any{
+					"description": "Node status",
+					"content": map[string]any{
+						"application/json": map[string]any{
+							"schema": map[string]any{"$ref": "#/components/schemas/InternalNodeStatus"},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	priv, err := buildPrivateDoc(primary, internal)
+	if err != nil {
+		t.Fatalf("buildPrivateDoc with internal components failed: %v", err)
+	}
+	if err := validateBundledDoc("private", priv); err != nil {
+		t.Fatalf("validateBundledDoc failed after merging internal components: %v", err)
+	}
+
+	comps := priv["components"].(map[string]any)
+	for _, check := range [][2]string{
+		{"parameters", "InternalNodeID"},
+		{"schemas", "InternalNodeStatus"},
+		{"responses", "InternalNodeStatusResponse"},
+	} {
+		sec, ok := comps[check[0]].(map[string]any)
+		if !ok {
+			t.Fatalf("private doc missing components.%s", check[0])
+		}
+		if _, exists := sec[check[1]]; !exists {
+			t.Fatalf("private doc missing components.%s.%s", check[0], check[1])
+		}
+	}
+
+	// Verify hugo.v1.yaml# ref inside merged internal component schema was rewritten to local #/.
+	nodeSchema := comps["schemas"].(map[string]any)["InternalNodeStatus"].(map[string]any)
+	envProp := nodeSchema["properties"].(map[string]any)["envelope"].(map[string]any)
+	if got := envProp["$ref"]; got != "#/components/schemas/SharedEnvelope" {
+		t.Fatalf("expected rewritten ref #/components/schemas/SharedEnvelope, got %v", got)
+	}
+
+	// Differing definition for an identically named component MUST fail closed.
+	colliding := deepCloneMap(internal)
+	colliding["components"].(map[string]any)["schemas"].(map[string]any)["SharedEnvelope"] = map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"ok": map[string]any{"type": "string"},
+		},
+	}
+	if _, err := buildPrivateDoc(primary, colliding); err == nil {
+		t.Fatal("expected collision error for differing components.schemas.SharedEnvelope, got nil")
+	} else if !strings.Contains(err.Error(), "SharedEnvelope") {
+		t.Fatalf("expected error to name colliding component SharedEnvelope, got: %v", err)
+	}
+}
+
+func TestBundle_IgnoresLiteralRefPayloadsAndScimPropertyRef(t *testing.T) {
+	scimURL := "https://example.test/scim/v2/Users/123"
+	primaryRefLiteral := "hugo.v1.yaml#/components/schemas/LiteralPayloadShouldStayUntouched"
+
+	primary := map[string]any{
+		"openapi": "3.1.0",
+		"info":    map[string]any{"title": "HUGO API", "version": "v1"},
+		"paths": map[string]any{
+			"/scim/v2/Users": map[string]any{
+				"get": map[string]any{
+					"operationId": "listScimUsers",
+					"x-audience":  "external",
+					"responses": map[string]any{
+						"200": map[string]any{
+							"description": "SCIM user list",
+							"content": map[string]any{
+								"application/scim+json": map[string]any{
+									"schema": map[string]any{"$ref": "#/components/schemas/ScimUser"},
+									"example": map[string]any{
+										"id":   "123",
+										"$ref": scimURL,
+									},
+									"examples": map[string]any{
+										"foo": map[string]any{
+											"summary": "SCIM example with literal $ref",
+											"value": map[string]any{
+												"id":   "123",
+												"$ref": scimURL,
+											},
+										},
+										"shared": map[string]any{
+											"$ref": "#/components/examples/SharedScimExample",
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		"components": map[string]any{
+			"examples": map[string]any{
+				"SharedScimExample": map[string]any{
+					"summary": "Reusable SCIM example",
+					"value": map[string]any{
+						"$ref": scimURL,
+					},
+				},
+			},
+			"schemas": map[string]any{
+				"ReferencedPropSchema": map[string]any{
+					"type": "string",
+				},
+				"ScimUser": map[string]any{
+					"type": "object",
+					"default": map[string]any{
+						"$ref": scimURL,
+					},
+					"const": map[string]any{
+						"$ref": scimURL,
+					},
+					"enum": []any{
+						map[string]any{"$ref": scimURL},
+					},
+					"examples": []any{
+						map[string]any{"$ref": scimURL},
+					},
+					"properties": map[string]any{
+						"$ref": map[string]any{
+							"type":        "string",
+							"format":      "uri",
+							"description": "RFC 7643 SCIM resource URI",
+							"example":     scimURL,
+						},
+						// A property literally named "example" whose schema uses a real $ref
+						// must still have its $ref collected and kept by pruneComponents.
+						"example": map[string]any{
+							"$ref": "#/components/schemas/ReferencedPropSchema",
+						},
+					},
+				},
+			},
+		},
+	}
+
+	internal := map[string]any{
+		"openapi": "3.1.0",
+		"paths": map[string]any{
+			"/internal/scim-mirror": map[string]any{
+				"get": map[string]any{
+					"operationId": "getInternalScimMirror",
+					"x-audience":  "internal",
+					"responses": map[string]any{
+						"200": map[string]any{
+							"description": "OK",
+							"content": map[string]any{
+								"application/json": map[string]any{
+									"schema": map[string]any{"$ref": "hugo.v1.yaml#/components/schemas/ScimUser"},
+									"example": map[string]any{
+										"$ref": primaryRefLiteral,
+									},
+									"examples": map[string]any{
+										"literal": map[string]any{
+											"value": map[string]any{
+												"$ref": primaryRefLiteral,
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	ext, err := buildExternalDoc(primary)
+	if err != nil {
+		t.Fatalf("buildExternalDoc: %v", err)
+	}
+	if err := validateBundledDoc("external", ext); err != nil {
+		t.Fatalf("validateBundledDoc(external) failed on SCIM $ref payloads: %v", err)
+	}
+
+	// Verify real refs inside components.examples and properties.example survived pruning.
+	extComps := ext["components"].(map[string]any)
+	if _, ok := extComps["examples"].(map[string]any)["SharedScimExample"]; !ok {
+		t.Fatal("external doc pruned reachable SharedScimExample")
+	}
+	if _, ok := extComps["schemas"].(map[string]any)["ReferencedPropSchema"]; !ok {
+		t.Fatal("external doc pruned ReferencedPropSchema referenced from properties.example")
+	}
+
+	priv, err := buildPrivateDoc(primary, internal)
+	if err != nil {
+		t.Fatalf("buildPrivateDoc: %v", err)
+	}
+	if err := validateBundledDoc("private", priv); err != nil {
+		t.Fatalf("validateBundledDoc(private) failed on SCIM $ref payloads: %v", err)
+	}
+
+	// Verify literal $ref values in internal.yaml example & examples.*.value were NOT rewritten.
+	mirrorContent := priv["paths"].(map[string]any)["/internal/scim-mirror"].(map[string]any)["get"].(map[string]any)["responses"].(map[string]any)["200"].(map[string]any)["content"].(map[string]any)["application/json"].(map[string]any)
+	if got := mirrorContent["schema"].(map[string]any)["$ref"]; got != "#/components/schemas/ScimUser" {
+		t.Fatalf("expected rewritten schema ref #/components/schemas/ScimUser, got %v", got)
+	}
+	if got := mirrorContent["example"].(map[string]any)["$ref"]; got != primaryRefLiteral {
+		t.Fatalf("example literal $ref was mutated: got %v, want %v", got, primaryRefLiteral)
+	}
+	if got := mirrorContent["examples"].(map[string]any)["literal"].(map[string]any)["value"].(map[string]any)["$ref"]; got != primaryRefLiteral {
+		t.Fatalf("examples.literal.value $ref was mutated: got %v, want %v", got, primaryRefLiteral)
+	}
+}

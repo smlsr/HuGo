@@ -526,7 +526,7 @@ check_portal_public_status() {
   if is_tls_curl_exit "$PROBE_RC"; then
     failures=$((failures + 1))
     emit_check "portal-public-status" "false" "PROVISIONING" "certificate provisioning: TLS handshake not yet ready on ${APP_URL}/api/v1/public/platform-status (curl exit ${PROBE_RC})" "$RETRY_HINT"
-  elif [ "$PROBE_CODE" = "200" ] && grep -q '"schemaVersion"' "$body" && version_valid "$ver" && [ -n "$commit" ]; then
+  elif [ "$PROBE_CODE" = "200" ] && grep -Eq '"schemaVersion"[[:space:]]*:[[:space:]]*1([^0-9]|$)' "$body" && version_valid "$ver" && [ -n "$commit" ]; then
     emit_check "portal-public-status" "true" "$PROBE_CODE" "GET ${APP_URL}/api/v1/public/platform-status ok (X-Hugo-Version: ${ver}, X-Hugo-Commit: ${commit})" ""
   else
     failures=$((failures + 1))

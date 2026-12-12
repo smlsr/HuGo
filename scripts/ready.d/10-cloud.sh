@@ -527,7 +527,7 @@ check_public_platform_status() {
   if [ "$code" = "200" ] \
     && version_matches "$ver" \
     && [ -n "$commit" ] \
-    && grep -q '"schemaVersion":1' "$body"; then
+    && grep -Eq '"schemaVersion"[[:space:]]*:[[:space:]]*1([^0-9]|$)' "$body"; then
     emit_check "public-platform-status" "true" "$code" "GET ${API_BASE_URL}/api/v1/public/platform-status ok (schemaVersion=1, X-Hugo-Version=${ver}, X-Hugo-Commit=${commit})" ""
   else
     failures=$((failures + 1))

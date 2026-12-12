@@ -193,6 +193,19 @@ func buildPrivateDoc(primary, internal map[string]any) (map[string]any, error) {
 	}
 
 	if internal != nil {
+		if err := mergeInternalComponents(doc, internal); err != nil {
+			return nil, err
+		}
+		if intTags, ok := internal["tags"].([]any); ok {
+			for _, t := range intTags {
+				if tm, ok := t.(map[string]any); ok {
+					if name, ok := tm["name"].(string); ok && name != "" && !tagSet[name] {
+						tagSet[name] = true
+						tags = append(tags, deepCloneMap(tm))
+					}
+				}
+			}
+		}
 		if intPaths, ok := internal["paths"].(map[string]any); ok {
 			keys := sortedKeys(intPaths)
 			for _, p := range keys {
@@ -225,34 +238,171 @@ func buildPrivateDoc(primary, internal map[string]any) (map[string]any, error) {
 	return doc, nil
 }
 
+func mergeInternalComponents(doc, internal map[string]any) error {
+	intComps, ok := internal["components"].(map[string]any)
+	if !ok || len(intComps) == 0 {
+		return nil
+	}
+	docComps, _ := doc["components"].(map[string]any)
+	if docComps == nil {
+		docComps = map[string]any{}
+		doc["components"] = docComps
+	}
+
+	for _, section := range sortedKeys(intComps) {
+		intSection, ok := intComps[section].(map[string]any)
+		if !ok || len(intSection) == 0 {
+			continue
+		}
+		docSection, _ := docComps[section].(map[string]any)
+		if docSection == nil {
+			docSection = map[string]any{}
+			docComps[section] = docSection
+		}
+
+		startCtx := walkNormal
+		if section == "examples" {
+			startCtx = walkExampleObject
+		}
+		for _, name := range sortedKeys(intSection) {
+			rewritten := rewriteInternalRefsInContext(normalizeAny(intSection[name]), startCtx)
+			if existing, exists := docSection[name]; exists {
+				same, err := canonicalJSONEqual(existing, rewritten)
+				if err != nil {
+					return fmt.Errorf("compare component %s.%s: %w", section, name, err)
+				}
+				if !same {
+					return fmt.Errorf("internal component %s.%s collides with primary spec component with differing definition", section, name)
+				}
+				continue
+			}
+			docSection[name] = rewritten
+		}
+	}
+	return nil
+}
+
+func canonicalJSONEqual(a, b any) (bool, error) {
+	ab, err := json.Marshal(normalizeAny(a))
+	if err != nil {
+		return false, err
+	}
+	bb, err := json.Marshal(normalizeAny(b))
+	if err != nil {
+		return false, err
+	}
+	return bytes.Equal(ab, bb), nil
+}
+
+type walkContext int
+
+const (
+	walkNormal walkContext = iota
+	walkSchemaMap
+	walkExamplesMap
+	walkExampleObject
+)
+
 func rewriteInternalRefs(v any) any {
+	return rewriteInternalRefsInContext(v, walkNormal)
+}
+
+func rewriteInternalRefsInContext(v any, ctx walkContext) any {
 	switch x := v.(type) {
 	case map[string]any:
 		res := make(map[string]any, len(x))
-		for k, val := range x {
-			if k == "$ref" {
-				if s, ok := val.(string); ok {
-					if idx := strings.Index(s, "#/"); idx > 0 {
-						prefix := s[:idx]
-						if strings.HasSuffix(prefix, "hugo.v1.yaml") {
-							res[k] = s[idx:]
-							continue
-						}
+		switch ctx {
+		case walkSchemaMap:
+			for k, val := range x {
+				res[k] = rewriteInternalRefsInContext(val, walkNormal)
+			}
+			return res
+		case walkExamplesMap:
+			for k, val := range x {
+				res[k] = rewriteInternalRefsInContext(val, walkExampleObject)
+			}
+			return res
+		case walkExampleObject:
+			for k, val := range x {
+				if k == "$ref" {
+					if s, ok := val.(string); ok {
+						res[k] = rewritePrimaryRefString(s)
+						continue
 					}
 				}
+				if k == "value" {
+					res[k] = normalizeAny(val)
+					continue
+				}
+				res[k] = rewriteInternalRefsInContext(val, walkNormal)
 			}
-			res[k] = rewriteInternalRefs(val)
+			return res
+		default: // walkNormal
+			for k, val := range x {
+				switch k {
+				case "$ref":
+					if s, ok := val.(string); ok {
+						res[k] = rewritePrimaryRefString(s)
+						continue
+					}
+					res[k] = rewriteInternalRefsInContext(val, walkNormal)
+				case "example", "default", "const", "enum":
+					res[k] = normalizeAny(val)
+				case "examples":
+					if em, ok := val.(map[string]any); ok {
+						res[k] = rewriteInternalRefsInContext(em, walkExamplesMap)
+					} else {
+						res[k] = normalizeAny(val)
+					}
+				case "properties", "patternProperties", "dependentSchemas":
+					if pm, ok := val.(map[string]any); ok {
+						res[k] = rewriteInternalRefsInContext(pm, walkSchemaMap)
+					} else {
+						res[k] = rewriteInternalRefsInContext(val, walkNormal)
+					}
+				case "components":
+					if cm, ok := val.(map[string]any); ok {
+						cRes := make(map[string]any, len(cm))
+						for sec, secVal := range cm {
+							if secMap, ok := secVal.(map[string]any); ok {
+								if sec == "examples" {
+									cRes[sec] = rewriteInternalRefsInContext(secMap, walkExamplesMap)
+								} else {
+									cRes[sec] = rewriteInternalRefsInContext(secMap, walkSchemaMap)
+								}
+							} else {
+								cRes[sec] = rewriteInternalRefsInContext(secVal, walkNormal)
+							}
+						}
+						res[k] = cRes
+					} else {
+						res[k] = rewriteInternalRefsInContext(val, walkNormal)
+					}
+				default:
+					res[k] = rewriteInternalRefsInContext(val, walkNormal)
+				}
+			}
+			return res
 		}
-		return res
 	case []any:
 		res := make([]any, len(x))
 		for i, val := range x {
-			res[i] = rewriteInternalRefs(val)
+			res[i] = rewriteInternalRefsInContext(val, walkNormal)
 		}
 		return res
 	default:
 		return x
 	}
+}
+
+func rewritePrimaryRefString(s string) string {
+	if idx := strings.Index(s, "#/"); idx > 0 {
+		prefix := s[:idx]
+		if strings.HasSuffix(prefix, "hugo.v1.yaml") {
+			return s[idx:]
+		}
+	}
+	return s
 }
 
 func buildExternalDoc(primary map[string]any) (map[string]any, error) {
@@ -406,8 +556,8 @@ func pruneComponents(paths map[string]any, comps map[string]any, usedSchemes map
 	reachable := map[string]map[string]bool{}
 	queue := [][2]string{}
 
-	enqueueRefs := func(node any) {
-		for _, ref := range collectLocalRefs(node) {
+	enqueueRefs := func(node any, ctx walkContext) {
+		for _, ref := range collectLocalRefsInContext(node, ctx) {
 			section, name, ok := parseComponentRef(ref)
 			if !ok {
 				continue
@@ -422,7 +572,7 @@ func pruneComponents(paths map[string]any, comps map[string]any, usedSchemes map
 		}
 	}
 
-	enqueueRefs(paths)
+	enqueueRefs(paths, walkNormal)
 
 	for len(queue) > 0 {
 		item := queue[0]
@@ -435,7 +585,11 @@ func pruneComponents(paths map[string]any, comps map[string]any, usedSchemes map
 		if !ok {
 			continue
 		}
-		enqueueRefs(target)
+		ctx := walkNormal
+		if item[0] == "examples" {
+			ctx = walkExampleObject
+		}
+		enqueueRefs(target, ctx)
 	}
 
 	pruned := map[string]any{}
@@ -470,24 +624,80 @@ func pruneComponents(paths map[string]any, comps map[string]any, usedSchemes map
 }
 
 func collectLocalRefs(node any) []string {
+	return collectLocalRefsInContext(node, walkNormal)
+}
+
+func collectLocalRefsInContext(node any, startCtx walkContext) []string {
 	var refs []string
-	var walk func(v any)
-	walk = func(v any) {
+	var walk func(v any, ctx walkContext)
+	walk = func(v any, ctx walkContext) {
 		switch x := v.(type) {
 		case map[string]any:
-			if raw, ok := x["$ref"].(string); ok {
-				refs = append(refs, raw)
-			}
-			for _, k := range sortedKeys(x) {
-				walk(x[k])
+			switch ctx {
+			case walkSchemaMap:
+				for _, k := range sortedKeys(x) {
+					walk(x[k], walkNormal)
+				}
+			case walkExamplesMap:
+				for _, k := range sortedKeys(x) {
+					walk(x[k], walkExampleObject)
+				}
+			case walkExampleObject:
+				if raw, ok := x["$ref"].(string); ok {
+					refs = append(refs, raw)
+				}
+				for _, k := range sortedKeys(x) {
+					if k == "$ref" || k == "value" {
+						continue
+					}
+					walk(x[k], walkNormal)
+				}
+			default: // walkNormal
+				if raw, ok := x["$ref"].(string); ok {
+					refs = append(refs, raw)
+				}
+				for _, k := range sortedKeys(x) {
+					switch k {
+					case "$ref", "example", "default", "const", "enum":
+						continue
+					case "examples":
+						if em, ok := x[k].(map[string]any); ok {
+							walk(em, walkExamplesMap)
+						}
+					case "properties", "patternProperties", "dependentSchemas":
+						if pm, ok := x[k].(map[string]any); ok {
+							walk(pm, walkSchemaMap)
+						} else {
+							walk(x[k], walkNormal)
+						}
+					case "components":
+						if cm, ok := x[k].(map[string]any); ok {
+							for _, sec := range sortedKeys(cm) {
+								if secMap, ok := cm[sec].(map[string]any); ok {
+									if sec == "examples" {
+										walk(secMap, walkExamplesMap)
+									} else {
+										walk(secMap, walkSchemaMap)
+									}
+								} else {
+									walk(cm[sec], walkNormal)
+								}
+							}
+						} else {
+							walk(x[k], walkNormal)
+						}
+					default:
+						walk(x[k], walkNormal)
+					}
+				}
 			}
 		case []any:
 			for _, elem := range x {
-				walk(elem)
+				walk(elem, walkNormal)
 			}
 		}
 	}
-	walk(node)
+	walk(node, startCtx)
 	return refs
 }
 
