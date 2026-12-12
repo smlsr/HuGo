@@ -477,9 +477,19 @@ func (h *Handler) CreateConversation(w http.ResponseWriter, r *http.Request, bot
 	// use a separate store/transaction context and would deadlock single-conn
 	// SQLite if nested inside bots.Store.InTx) or dispatching live forwards.
 	var existedBefore bool
+	var priorConv bots.Conversation
+	var hadPriorActiveSel bool
+	var priorActiveSel modelselect.ModelSelection
 	if parsed.ID != "" {
-		if _, gErr := h.conversations.Get(ctx, rec.ID); gErr == nil {
+		if existing, gErr := h.conversations.Get(ctx, rec.ID); gErr == nil {
 			existedBefore = true
+			priorConv = existing
+			if selResult.HasActiveSelection && h.activeSelections != nil {
+				if prevSel, found, sErr := h.activeSelections.GetActiveSelection(ctx, rec.ID); sErr == nil && found {
+					hadPriorActiveSel = true
+					priorActiveSel = prevSel
+				}
+			}
 		}
 	}
 
@@ -497,7 +507,9 @@ func (h *Handler) CreateConversation(w http.ResponseWriter, r *http.Request, bot
 		return nil
 	}
 	if err := h.inTx(ctx, persist); err != nil {
-		h.restoreStagedPrompt(ctx, consumedStaged)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		h.restoreStagedPrompt(cleanupCtx, consumedStaged)
 		if errors.Is(err, ports.ErrNotFound) {
 			h.handleLookupError(w, r, principal, "write", "createConversation", bot.ID, err)
 			return
@@ -509,10 +521,23 @@ func (h *Handler) CreateConversation(w http.ResponseWriter, r *http.Request, bot
 	if plan.mode == remoteDeliveryQueue {
 		cmd, eErr := h.commands.Enqueue(ctx, plan.deviceID, CommandKindCreateConversation, cmdRaw)
 		if eErr != nil {
-			if !existedBefore {
-				_ = h.conversations.Delete(ctx, rec.ID)
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if cErr := h.inTx(cleanupCtx, func(txCtx context.Context) error {
+				if existedBefore {
+					if err := h.conversations.Put(txCtx, priorConv); err != nil {
+						return err
+					}
+					if hadPriorActiveSel && h.activeSelections != nil {
+						return h.activeSelections.SetActiveSelection(txCtx, rec.ID, priorActiveSel)
+					}
+					return nil
+				}
+				return h.conversations.Delete(txCtx, rec.ID)
+			}); cErr != nil {
+				h.logEvent(cleanupCtx, slog.LevelError, principal.AccountID, bot.ID, "", "enqueue_cleanup_failed", "createConversation", http.StatusInternalServerError)
 			}
-			h.restoreStagedPrompt(ctx, consumedStaged)
+			h.restoreStagedPrompt(cleanupCtx, consumedStaged)
 			httpx.FromError(w, r, eErr)
 			return
 		}
@@ -971,7 +996,9 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request, conversati
 		return nil
 	}
 	if err := h.inTx(ctx, persist); err != nil {
-		h.restoreStagedPrompt(ctx, consumedStaged)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		h.restoreStagedPrompt(cleanupCtx, consumedStaged)
 		httpx.FromError(w, r, err)
 		return
 	}
@@ -979,12 +1006,17 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request, conversati
 	if plan.mode == remoteDeliveryQueue {
 		cmd, eErr := h.commands.Enqueue(ctx, plan.deviceID, CommandKindSendMessage, cmdRaw)
 		if eErr != nil {
-			_ = h.inTx(ctx, func(txCtx context.Context) error {
-				_ = h.messages.Delete(txCtx, msgRec.ID)
-				_ = h.runs.Delete(txCtx, runRec.ID)
-				return nil
-			})
-			h.restoreStagedPrompt(ctx, consumedStaged)
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if cErr := h.inTx(cleanupCtx, func(txCtx context.Context) error {
+				return errors.Join(
+					h.messages.Delete(txCtx, msgRec.ID),
+					h.runs.Delete(txCtx, runRec.ID),
+				)
+			}); cErr != nil {
+				h.logEvent(cleanupCtx, slog.LevelError, principal.AccountID, bot.ID, runID, "enqueue_cleanup_failed", "sendMessage", http.StatusInternalServerError)
+			}
+			h.restoreStagedPrompt(cleanupCtx, consumedStaged)
 			httpx.FromError(w, r, eErr)
 			return
 		}
@@ -1340,7 +1372,9 @@ func (h *Handler) restoreStagedPrompt(ctx context.Context, staged *modelselect.S
 	if remaining <= 0 {
 		return
 	}
-	_, _ = h.stagedPrompts.Put(ctx, *staged, remaining)
+	if _, err := h.stagedPrompts.Put(ctx, *staged, remaining); err != nil {
+		h.logEvent(ctx, slog.LevelError, staged.AccountID, staged.BotID, "", "staged_prompt_restore_failed", "restoreStagedPrompt", http.StatusInternalServerError)
+	}
 }
 
 func parseForwardedSelectionPin(body map[string]any) (RunSelectionPin, bool) {

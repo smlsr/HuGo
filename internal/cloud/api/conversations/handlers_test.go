@@ -1841,9 +1841,13 @@ func (a devicesCommandsAdapter) Enqueue(ctx context.Context, deviceID, cmdType s
 
 type failingCommandsPort struct {
 	err error
+	fn  func(ctx context.Context) error
 }
 
-func (f failingCommandsPort) Enqueue(context.Context, string, string, json.RawMessage) (ports.Command, error) {
+func (f failingCommandsPort) Enqueue(ctx context.Context, _ string, _ string, _ json.RawMessage) (ports.Command, error) {
+	if f.fn != nil {
+		return ports.Command{}, f.fn(ctx)
+	}
 	return ports.Command{}, f.err
 }
 
@@ -2096,6 +2100,35 @@ func TestOfflineQueueRealDevicesStoreSingleConnSQLiteAndCompensation(t *testing.
 			t.Fatalf("expected conversation %s to be compensated/deleted, got err=%v", compConvID, err)
 		}
 
+		// Failing Enqueue on existing conversation ID restores priorConv instead of leaving mutated metadata.
+		origConv, err := env.botsStore.Conversations().Get(acmeCtx, seededAcmeConv)
+		if err != nil {
+			t.Fatalf("get seededAcmeConv before failing upsert: %v", err)
+		}
+		origTitle := ""
+		if origConv.Title != nil {
+			origTitle = *origConv.Title
+		}
+		resp, raw = env.doJSON(t, http.MethodPost, "/api/v1/bots/"+atlasBotID+"/conversations", ownerTok, map[string]any{
+			"id":    seededAcmeConv,
+			"kind":  "direct",
+			"title": "Mutated Title That Must Roll Back",
+		}, nil)
+		if resp.StatusCode != http.StatusInternalServerError {
+			t.Fatalf("failing enqueue existing conv status=%d want 500 body=%s", resp.StatusCode, raw)
+		}
+		restoredConv, err := env.botsStore.Conversations().Get(acmeCtx, seededAcmeConv)
+		if err != nil {
+			t.Fatalf("existing conversation %s should still exist after rollback: %v", seededAcmeConv, err)
+		}
+		gotTitle := ""
+		if restoredConv.Title != nil {
+			gotTitle = *restoredConv.Title
+		}
+		if gotTitle != origTitle {
+			t.Fatalf("existing conversation title not restored: got %q want %q", gotTitle, origTitle)
+		}
+
 		// Failing Enqueue on offline SendMessage -> 500 + deleted message/run + restored staged selection.
 		msgsBefore, _ := env.botsStore.Messages().List(acmeCtx, ports.ListOpts{Filter: map[string]string{"conversation_id": seededAcmeConv}, Limit: 50})
 		runsBefore, _ := env.botsStore.Runs().List(acmeCtx, ports.ListOpts{Filter: map[string]string{"conversation_id": seededAcmeConv}, Limit: 50})
@@ -2114,6 +2147,60 @@ func TestOfflineQueueRealDevicesStoreSingleConnSQLiteAndCompensation(t *testing.
 		}
 		if active := env.staged.ActiveCount(acmeAccountID); active != 2 {
 			t.Fatalf("expected both staged prompts restored after enqueue failure, got ActiveCount=%d want 2", active)
+		}
+	})
+
+	t.Run("enqueue_canceled_ctx_still_compensates_via_without_cancel", func(t *testing.T) {
+		var cancelReq context.CancelFunc
+		env := setupTestEnv(t, envOptions{
+			forwarder: offlineFwd,
+			commands: failingCommandsPort{
+				fn: func(ctx context.Context) error {
+					if cancelReq != nil {
+						cancelReq()
+					}
+					return context.Canceled
+				},
+			},
+			deviceResolver: devRes,
+		})
+		acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+		const canceledSelID = "01J00000000000000000006609"
+		if _, err := env.staged.Put(acmeCtx, modelselect.StagedPrompt{
+			SelectionID:     canceledSelID,
+			AccountID:       acmeAccountID,
+			BotID:           atlasBotID,
+			ConversationID:  seededAcmeConv,
+			ActorUserID:     acmeOwnerID,
+			ModeRequested:   modelselect.SelectionModeCloud,
+			ResolvedTarget:  "cloud:google/gemini-4-neon",
+			ReasoningEffort: modelselect.ReasoningEffortLow,
+			PromptPayload:   []byte(`{"blocks":[{"kind":"text","text":"canceled ctx"}]}`),
+		}, 2*time.Minute); err != nil {
+			t.Fatalf("stage canceled ctx prompt: %v", err)
+		}
+
+		msgsBefore, _ := env.botsStore.Messages().List(acmeCtx, ports.ListOpts{Filter: map[string]string{"conversation_id": seededAcmeConv}, Limit: 50})
+		runsBefore, _ := env.botsStore.Runs().List(acmeCtx, ports.ListOpts{Filter: map[string]string{"conversation_id": seededAcmeConv}, Limit: 50})
+
+		reqCtx, cancel := context.WithCancel(context.Background())
+		cancelReq = cancel
+		defer cancel()
+		rawReq, _ := json.Marshal(map[string]any{"selection_id": canceledSelID})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/conversations/"+seededAcmeConv+"/messages", bytes.NewReader(rawReq)).WithContext(reqCtx)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+env.mintToken(t, "owner@acme.test", "acme"))
+		rec := httptest.NewRecorder()
+		env.router.ServeHTTP(rec, req)
+
+		msgsAfter, _ := env.botsStore.Messages().List(acmeCtx, ports.ListOpts{Filter: map[string]string{"conversation_id": seededAcmeConv}, Limit: 50})
+		runsAfter, _ := env.botsStore.Runs().List(acmeCtx, ports.ListOpts{Filter: map[string]string{"conversation_id": seededAcmeConv}, Limit: 50})
+		if len(msgsAfter.Items) != len(msgsBefore.Items) || len(runsAfter.Items) != len(runsBefore.Items) {
+			t.Fatalf("canceled ctx leaked message/run rows: msgs %d->%d runs %d->%d",
+				len(msgsBefore.Items), len(msgsAfter.Items), len(runsBefore.Items), len(runsAfter.Items))
+		}
+		if active := env.staged.ActiveCount(acmeAccountID); active != 1 {
+			t.Fatalf("canceled ctx did not restore staged prompt: ActiveCount=%d want 1", active)
 		}
 	})
 }
