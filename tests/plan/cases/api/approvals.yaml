@@ -1,0 +1,288 @@
+# Contract test cases for API-APPROVALS (listApprovals, getApproval, answerApproval).
+# Executed by tests/harness/api against https://hugo.localtest.me and validated
+# against api/openapi/paths/approvals.yaml.
+cases:
+  # --- listApprovals (GET /api/v1/approvals) ---
+  - id: approvals-list-owner-allow
+    name: "listApprovals allowed for owner@acme.test (AC-1)"
+    operationId: listApprovals
+    area: approvals
+    tags: [API-APPROVALS, AC-1, AC-6]
+    method: GET
+    path: /api/v1/approvals
+    persona: owner@acme.test
+    account: acme
+    expected_status: 200
+    validate_schema: true
+
+  - id: approvals-list-admin-allow
+    name: "listApprovals allowed for admin@acme.test"
+    operationId: listApprovals
+    area: approvals
+    tags: [API-APPROVALS]
+    method: GET
+    path: /api/v1/approvals
+    persona: admin@acme.test
+    account: acme
+    expected_status: 200
+    validate_schema: true
+
+  - id: approvals-list-member-allow
+    name: "listApprovals allowed for member@acme.test"
+    operationId: listApprovals
+    area: approvals
+    tags: [API-APPROVALS]
+    method: GET
+    path: /api/v1/approvals
+    persona: member@acme.test
+    account: acme
+    expected_status: 200
+    validate_schema: true
+
+  - id: approvals-list-viewer-allow
+    name: "listApprovals allowed for viewer@acme.test"
+    operationId: listApprovals
+    area: approvals
+    tags: [API-APPROVALS]
+    method: GET
+    path: /api/v1/approvals
+    persona: viewer@acme.test
+    account: acme
+    expected_status: 200
+    validate_schema: true
+
+  - id: approvals-list-approver-allow
+    name: "listApprovals allowed for approver@acme.test"
+    operationId: listApprovals
+    area: approvals
+    tags: [API-APPROVALS]
+    method: GET
+    path: /api/v1/approvals
+    persona: approver@acme.test
+    account: acme
+    expected_status: 200
+    validate_schema: true
+
+  - id: approvals-list-invalid-status-422
+    name: "listApprovals invalid status filter returns 422 with pointer"
+    operationId: listApprovals
+    area: approvals
+    tags: [API-APPROVALS]
+    method: GET
+    path: /api/v1/approvals
+    persona: owner@acme.test
+    account: acme
+    query:
+      status: not_a_status
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /status
+    validate_schema: true
+
+  # --- getApproval (GET /api/v1/approvals/{approvalId}) ---
+  - id: approvals-get-owner-allow
+    name: "getApproval allowed for owner@acme.test (AC-1)"
+    operationId: getApproval
+    area: approvals
+    tags: [API-APPROVALS, AC-1]
+    method: GET
+    path: /api/v1/approvals/{approvalId}
+    persona: owner@acme.test
+    account: acme
+    path_params:
+      approvalId: appr-seed-1
+    expected_statuses: [200, 404]
+    validate_schema: true
+
+  - id: approvals-get-viewer-allow
+    name: "getApproval allowed for viewer@acme.test"
+    operationId: getApproval
+    area: approvals
+    tags: [API-APPROVALS]
+    method: GET
+    path: /api/v1/approvals/{approvalId}
+    persona: viewer@acme.test
+    account: acme
+    path_params:
+      approvalId: appr-seed-1
+    expected_statuses: [200, 404]
+    validate_schema: true
+
+  - id: approvals-get-approver-allow
+    name: "getApproval allowed for approver@acme.test"
+    operationId: getApproval
+    area: approvals
+    tags: [API-APPROVALS]
+    method: GET
+    path: /api/v1/approvals/{approvalId}
+    persona: approver@acme.test
+    account: acme
+    path_params:
+      approvalId: appr-seed-1
+    expected_statuses: [200, 404]
+    validate_schema: true
+
+  - id: approvals-get-cross-tenant-404
+    name: "getApproval cross-tenant owner@globex.test returns 404 (AC-5)"
+    operationId: getApproval
+    area: approvals
+    tags: [API-APPROVALS, AC-5]
+    method: GET
+    path: /api/v1/approvals/{approvalId}
+    persona: owner@globex.test
+    account: globex
+    path_params:
+      approvalId: appr-seed-1
+    expected_status: 404
+    expected_json:
+      code: not_found
+    validate_schema: true
+
+  # --- answerApproval (POST /api/v1/approvals/{approvalId}/answer) ---
+  - id: approvals-answer-owner-allow
+    name: "answerApproval allowed for owner@acme.test (AC-1, AC-4)"
+    operationId: answerApproval
+    area: approvals
+    tags: [API-APPROVALS, AC-1, AC-4]
+    method: POST
+    path: /api/v1/approvals/{approvalId}/answer
+    persona: owner@acme.test
+    account: acme
+    path_params:
+      approvalId: appr-seed-1
+    headers:
+      Idempotency-Key: approvals-contract-owner-allow-1
+    body:
+      answer: allow_once
+      note: Contract verification approval
+    expected_statuses: [200, 202, 404, 409, 503]
+    validate_schema: true
+
+  - id: approvals-answer-admin-allow
+    name: "answerApproval allowed for admin@acme.test"
+    operationId: answerApproval
+    area: approvals
+    tags: [API-APPROVALS]
+    method: POST
+    path: /api/v1/approvals/{approvalId}/answer
+    persona: admin@acme.test
+    account: acme
+    path_params:
+      approvalId: appr-seed-1
+    headers:
+      Idempotency-Key: approvals-contract-admin-allow-1
+    body:
+      answer: allow_once
+    expected_statuses: [200, 202, 404, 409, 503]
+    validate_schema: true
+
+  - id: approvals-answer-member-allow
+    name: "answerApproval allowed for member@acme.test"
+    operationId: answerApproval
+    area: approvals
+    tags: [API-APPROVALS]
+    method: POST
+    path: /api/v1/approvals/{approvalId}/answer
+    persona: member@acme.test
+    account: acme
+    path_params:
+      approvalId: appr-seed-1
+    headers:
+      Idempotency-Key: approvals-contract-member-allow-1
+    body:
+      answer: deny
+    expected_statuses: [200, 202, 404, 409, 503]
+    validate_schema: true
+
+  - id: approvals-answer-approver-allow
+    name: "answerApproval allowed for approver@acme.test"
+    operationId: answerApproval
+    area: approvals
+    tags: [API-APPROVALS]
+    method: POST
+    path: /api/v1/approvals/{approvalId}/answer
+    persona: approver@acme.test
+    account: acme
+    path_params:
+      approvalId: appr-seed-1
+    headers:
+      Idempotency-Key: approvals-contract-approver-allow-1
+    body:
+      answer: allow_once
+    expected_statuses: [200, 202, 404, 409, 503]
+    validate_schema: true
+
+  - id: approvals-answer-viewer-deny-403
+    name: "answerApproval denied for viewer@acme.test with 403 forbidden (AC-5)"
+    operationId: answerApproval
+    area: approvals
+    tags: [API-APPROVALS, AC-5]
+    method: POST
+    path: /api/v1/approvals/{approvalId}/answer
+    persona: viewer@acme.test
+    account: acme
+    path_params:
+      approvalId: appr-seed-1
+    body:
+      answer: allow_once
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: approvals-answer-cross-tenant-404
+    name: "answerApproval cross-tenant owner@globex.test returns 404 (AC-5)"
+    operationId: answerApproval
+    area: approvals
+    tags: [API-APPROVALS, AC-5]
+    method: POST
+    path: /api/v1/approvals/{approvalId}/answer
+    persona: owner@globex.test
+    account: globex
+    path_params:
+      approvalId: appr-seed-1
+    body:
+      answer: allow_once
+    expected_status: 404
+    expected_json:
+      code: not_found
+    validate_schema: true
+
+  - id: approvals-answer-invalid-body-422
+    name: "answerApproval invalid body returns 422 problem+json with JSON pointer (AC-2)"
+    operationId: answerApproval
+    area: approvals
+    tags: [API-APPROVALS, AC-2]
+    method: POST
+    path: /api/v1/approvals/{approvalId}/answer
+    persona: owner@acme.test
+    account: acme
+    path_params:
+      approvalId: appr-seed-1
+    body:
+      answer: invalid_choice
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /answer
+    validate_schema: true
+
+  - id: approvals-answer-untrusted-source-403
+    name: "answerApproval untrusted/bot source refused fail-closed per F2"
+    operationId: answerApproval
+    area: approvals
+    tags: [API-APPROVALS]
+    method: POST
+    path: /api/v1/approvals/{approvalId}/answer
+    persona: owner@acme.test
+    account: acme
+    path_params:
+      approvalId: appr-seed-1
+    body:
+      answer: allow_once
+      source: mcp
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true

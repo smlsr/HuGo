@@ -50,6 +50,7 @@ const (
 	MetricComputerState            = "hugo.computer.state"
 	MetricComputerWakeDuration     = "hugo.computer.wake.duration"
 	MetricBrowserFrames            = "hugo.browser.frames"
+	MetricBrowserRouteDecisions    = "hugo.browser.route_decisions"
 	MetricMCPServerHealth          = "hugo.mcp.server.health"
 	MetricRoutineFires             = "hugo.routine.fires"
 	MetricRoutineFireLateness      = "hugo.routine.fire.lateness"
@@ -209,6 +210,13 @@ var instrumentCatalog = []InstrumentSpec{
 		Kind:        KindCounter,
 		Unit:        "1",
 		Description: "Browser viewport frames streamed.",
+	},
+	{
+		Name:        MetricBrowserRouteDecisions,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Browser routing decisions evaluated by BrowserRouter by tier, backend kind, and outcome.",
+		Attributes:  []string{"tier", "backend_kind", "outcome"},
 	},
 	{
 		Name:        MetricMCPServerHealth,
@@ -657,6 +665,10 @@ func NewBrowserFrames(meter metric.Meter) (Int64Counter, error) {
 	return newCatalogInt64Counter(meter, MetricBrowserFrames)
 }
 
+func NewBrowserRouteDecisions(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricBrowserRouteDecisions)
+}
+
 func NewMCPServerHealth(meter metric.Meter) (Int64Gauge, error) {
 	return newCatalogInt64Gauge(meter, MetricMCPServerHealth)
 }
@@ -721,7 +733,7 @@ func NewInferenceStageOps(meter metric.Meter) (Int64Counter, error) {
 	return newCatalogInt64Counter(meter, MetricInferenceStageOps)
 }
 
-// Instruments bundles all 35 typed instruments defined in
+// Instruments bundles all 36 typed instruments defined in
 // docs/spec/OBSERVABILITY.md so callers cannot mistype instrument names or units.
 type Instruments struct {
 	HTTPServerDuration       Float64Histogram
@@ -743,6 +755,7 @@ type Instruments struct {
 	ComputerState            Int64Gauge
 	ComputerWakeDuration     Float64Histogram
 	BrowserFrames            Int64Counter
+	BrowserRouteDecisions    Int64Counter
 	MCPServerHealth          Int64Gauge
 	RoutineFires             Int64Counter
 	RoutineFireLateness      Float64Histogram
@@ -825,6 +838,9 @@ func NewInstruments(meter metric.Meter) (*Instruments, error) {
 		return nil, err
 	}
 	if inst.BrowserFrames, err = NewBrowserFrames(meter); err != nil {
+		return nil, err
+	}
+	if inst.BrowserRouteDecisions, err = NewBrowserRouteDecisions(meter); err != nil {
 		return nil, err
 	}
 	if inst.MCPServerHealth, err = NewMCPServerHealth(meter); err != nil {

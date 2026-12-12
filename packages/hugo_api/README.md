@@ -49,7 +49,7 @@ import 'package:hugo_api/hugo_api.dart';
 
 
 final api = HugoApi().getAccountsApi();
-final String accountId = accountId_example; // String | 
+final String accountId = 01J00000000000000000000001; // String | Target tenant account ULID (or slug resolved to the caller's account).
 
 try {
     final response = await api.getAccount(accountId);
@@ -130,6 +130,13 @@ Class | Method | HTTP request | Description
 [*ConversationsApi*](doc/ConversationsApi.md) | [**listConversations**](doc/ConversationsApi.md#listconversations) | **GET** /api/v1/bots/{botId}/conversations | List conversations
 [*ConversationsApi*](doc/ConversationsApi.md) | [**listMessages**](doc/ConversationsApi.md#listmessages) | **GET** /api/v1/conversations/{conversationId}/messages | List messages
 [*ConversationsApi*](doc/ConversationsApi.md) | [**sendMessage**](doc/ConversationsApi.md#sendmessage) | **POST** /api/v1/conversations/{conversationId}/messages | Send message
+[*CredentialsApi*](doc/CredentialsApi.md) | [**createCredential**](doc/CredentialsApi.md#createcredential) | **POST** /api/v1/credentials | Create an encrypted credential
+[*CredentialsApi*](doc/CredentialsApi.md) | [**deleteCredential**](doc/CredentialsApi.md#deletecredential) | **DELETE** /api/v1/credentials/{credentialId} | Revoke a credential
+[*CredentialsApi*](doc/CredentialsApi.md) | [**getCredential**](doc/CredentialsApi.md#getcredential) | **GET** /api/v1/credentials/{credentialId} | Get credential metadata
+[*CredentialsApi*](doc/CredentialsApi.md) | [**listCredentials**](doc/CredentialsApi.md#listcredentials) | **GET** /api/v1/credentials | List credential metadata
+[*CredentialsApi*](doc/CredentialsApi.md) | [**putCredentialGrants**](doc/CredentialsApi.md#putcredentialgrants) | **PUT** /api/v1/credentials/{credentialId}/grants | Replace per-bot credential grants
+[*CredentialsApi*](doc/CredentialsApi.md) | [**rotateCredential**](doc/CredentialsApi.md#rotatecredential) | **POST** /api/v1/credentials/{credentialId}/rotate | Rotate credential secret or wrap key
+[*CredentialsApi*](doc/CredentialsApi.md) | [**updateCredential**](doc/CredentialsApi.md#updatecredential) | **PATCH** /api/v1/credentials/{credentialId} | Update credential metadata
 [*DevicesApi*](doc/DevicesApi.md) | [**approveDeviceLink**](doc/DevicesApi.md#approvedevicelink) | **POST** /api/v1/devices/link/approve | Approve device link
 [*DevicesApi*](doc/DevicesApi.md) | [**getDevice**](doc/DevicesApi.md#getdevice) | **GET** /api/v1/devices/{deviceId} | Get device
 [*DevicesApi*](doc/DevicesApi.md) | [**listDevices**](doc/DevicesApi.md#listdevices) | **GET** /api/v1/devices | List devices
@@ -217,13 +224,21 @@ Class | Method | HTTP request | Description
 [*SigninApi*](doc/SigninApi.md) | [**finishSignIn**](doc/SigninApi.md#finishsignin) | **POST** /api/v1/sign-in-requests/{requestId}/finish | Finish sign in
 [*SigninApi*](doc/SigninApi.md) | [**listSignInRequests**](doc/SigninApi.md#listsigninrequests) | **GET** /api/v1/sign-in-requests | List sign in requests
 [*SigninApi*](doc/SigninApi.md) | [**takeOverSignIn**](doc/SigninApi.md#takeoversignin) | **POST** /api/v1/sign-in-requests/{requestId}/take-over | Take over sign in
+[*SkillsApi*](doc/SkillsApi.md) | [**approveSkillScript**](doc/SkillsApi.md#approveskillscript) | **POST** /api/v1/skills/{skillId}/scripts/approvals | Approve skill script digest
+[*SkillsApi*](doc/SkillsApi.md) | [**attachBotSkill**](doc/SkillsApi.md#attachbotskill) | **PUT** /api/v1/bots/{botId}/skills/{skillId} | Attach skill to bot
 [*SkillsApi*](doc/SkillsApi.md) | [**createSkill**](doc/SkillsApi.md#createskill) | **POST** /api/v1/skills | Create skill
 [*SkillsApi*](doc/SkillsApi.md) | [**deleteSkill**](doc/SkillsApi.md#deleteskill) | **DELETE** /api/v1/skills/{skillId} | Delete skill
+[*SkillsApi*](doc/SkillsApi.md) | [**deleteSkillFile**](doc/SkillsApi.md#deleteskillfile) | **DELETE** /api/v1/skills/{skillId}/files/content | Delete skill bundle file
+[*SkillsApi*](doc/SkillsApi.md) | [**detachBotSkill**](doc/SkillsApi.md#detachbotskill) | **DELETE** /api/v1/bots/{botId}/skills/{skillId} | Detach skill from bot
 [*SkillsApi*](doc/SkillsApi.md) | [**getSkill**](doc/SkillsApi.md#getskill) | **GET** /api/v1/skills/{skillId} | Get skill
+[*SkillsApi*](doc/SkillsApi.md) | [**getSkillFile**](doc/SkillsApi.md#getskillfile) | **GET** /api/v1/skills/{skillId}/files/content | Get skill bundle file content
 [*SkillsApi*](doc/SkillsApi.md) | [**importSkill**](doc/SkillsApi.md#importskill) | **POST** /api/v1/skills/import | Import skill
+[*SkillsApi*](doc/SkillsApi.md) | [**listSkillFiles**](doc/SkillsApi.md#listskillfiles) | **GET** /api/v1/skills/{skillId}/files | List skill bundle files
 [*SkillsApi*](doc/SkillsApi.md) | [**listSkillRevisions**](doc/SkillsApi.md#listskillrevisions) | **GET** /api/v1/skills/{skillId}/revisions | List skill revisions
 [*SkillsApi*](doc/SkillsApi.md) | [**listSkills**](doc/SkillsApi.md#listskills) | **GET** /api/v1/skills | List skills
 [*SkillsApi*](doc/SkillsApi.md) | [**putSkill**](doc/SkillsApi.md#putskill) | **PUT** /api/v1/skills/{skillId} | Put skill
+[*SkillsApi*](doc/SkillsApi.md) | [**putSkillFile**](doc/SkillsApi.md#putskillfile) | **PUT** /api/v1/skills/{skillId}/files/content | Put skill bundle file
+[*SkillsApi*](doc/SkillsApi.md) | [**revokeSkillScriptApproval**](doc/SkillsApi.md#revokeskillscriptapproval) | **DELETE** /api/v1/skills/{skillId}/scripts/approvals/{approvalId} | Revoke skill script approval
 [*SkillsApi*](doc/SkillsApi.md) | [**rollbackSkill**](doc/SkillsApi.md#rollbackskill) | **POST** /api/v1/skills/{skillId}/rollback | Rollback skill
 [*SkillsApi*](doc/SkillsApi.md) | [**testSkill**](doc/SkillsApi.md#testskill) | **POST** /api/v1/skills/{skillId}/test | Test skill
 [*TeachApi*](doc/TeachApi.md) | [**getTeachDraft**](doc/TeachApi.md#getteachdraft) | **GET** /api/v1/teach/sessions/{sessionId}/draft | Get teach draft
@@ -244,11 +259,25 @@ Class | Method | HTTP request | Description
  - [AuditEventExport](doc/AuditEventExport.md)
  - [Blob](doc/Blob.md)
  - [Bot](doc/Bot.md)
+ - [BotSkillAttachment](doc/BotSkillAttachment.md)
  - [Channel](doc/Channel.md)
  - [Computer](doc/Computer.md)
  - [Conversation](doc/Conversation.md)
  - [CreateApiKeyRequest](doc/CreateApiKeyRequest.md)
+ - [CreateCredentialRequest](doc/CreateCredentialRequest.md)
+ - [Credential](doc/Credential.md)
+ - [CredentialKind](doc/CredentialKind.md)
+ - [CredentialList](doc/CredentialList.md)
+ - [CredentialScope](doc/CredentialScope.md)
  - [Device](doc/Device.md)
+ - [DeviceLinkApproveRequest](doc/DeviceLinkApproveRequest.md)
+ - [DeviceLinkApproveResponse](doc/DeviceLinkApproveResponse.md)
+ - [DeviceLinkPollResponse](doc/DeviceLinkPollResponse.md)
+ - [DeviceLinkStartResponse](doc/DeviceLinkStartResponse.md)
+ - [EntitlementLimits](doc/EntitlementLimits.md)
+ - [EntitlementOverrideEntry](doc/EntitlementOverrideEntry.md)
+ - [EntitlementUsage](doc/EntitlementUsage.md)
+ - [Entitlements](doc/Entitlements.md)
  - [FleetReport](doc/FleetReport.md)
  - [FleetServiceRow](doc/FleetServiceRow.md)
  - [HealthInfo](doc/HealthInfo.md)
@@ -270,10 +299,13 @@ Class | Method | HTTP request | Description
  - [ListPolicyRules200Response](doc/ListPolicyRules200Response.md)
  - [ListRoutines200Response](doc/ListRoutines200Response.md)
  - [ListSignInRequests200Response](doc/ListSignInRequests200Response.md)
+ - [ListSkillFiles200Response](doc/ListSkillFiles200Response.md)
+ - [ListSkillRevisions200Response](doc/ListSkillRevisions200Response.md)
  - [ListSkills200Response](doc/ListSkills200Response.md)
  - [ListUsage200Response](doc/ListUsage200Response.md)
  - [McpServer](doc/McpServer.md)
  - [Me](doc/Me.md)
+ - [MemberAllocation](doc/MemberAllocation.md)
  - [MemoryFile](doc/MemoryFile.md)
  - [MyPermissions](doc/MyPermissions.md)
  - [OidcProvider](doc/OidcProvider.md)
@@ -289,8 +321,11 @@ Class | Method | HTTP request | Description
  - [PolicyTestResult](doc/PolicyTestResult.md)
  - [Problem](doc/Problem.md)
  - [PushToken](doc/PushToken.md)
+ - [PutCredentialGrantsRequest](doc/PutCredentialGrantsRequest.md)
+ - [PutEntitlementOverridesRequest](doc/PutEntitlementOverridesRequest.md)
  - [RegisterPushTokenRequest](doc/RegisterPushTokenRequest.md)
  - [RegistryPlugin](doc/RegistryPlugin.md)
+ - [RotateCredentialRequest](doc/RotateCredentialRequest.md)
  - [Routine](doc/Routine.md)
  - [Run](doc/Run.md)
  - [RunUsageBucket](doc/RunUsageBucket.md)
@@ -299,7 +334,26 @@ Class | Method | HTTP request | Description
  - [SearchRegistry200Response](doc/SearchRegistry200Response.md)
  - [SignInRequest](doc/SignInRequest.md)
  - [Skill](doc/Skill.md)
+ - [SkillCreateRequest](doc/SkillCreateRequest.md)
+ - [SkillFile](doc/SkillFile.md)
+ - [SkillFileContent](doc/SkillFileContent.md)
+ - [SkillFileDeleteResponse](doc/SkillFileDeleteResponse.md)
+ - [SkillFileInput](doc/SkillFileInput.md)
+ - [SkillFilePutRequest](doc/SkillFilePutRequest.md)
+ - [SkillFilePutResponse](doc/SkillFilePutResponse.md)
+ - [SkillImportRequest](doc/SkillImportRequest.md)
+ - [SkillImportResponse](doc/SkillImportResponse.md)
+ - [SkillPutRequest](doc/SkillPutRequest.md)
+ - [SkillRevision](doc/SkillRevision.md)
+ - [SkillRollbackRequest](doc/SkillRollbackRequest.md)
+ - [SkillScriptApproval](doc/SkillScriptApproval.md)
+ - [SkillScriptApprovalRequest](doc/SkillScriptApprovalRequest.md)
+ - [SkillScriptApprovalSummary](doc/SkillScriptApprovalSummary.md)
+ - [SkillTestRequest](doc/SkillTestRequest.md)
+ - [SkillTestResponse](doc/SkillTestResponse.md)
+ - [SkillTestScriptStatus](doc/SkillTestScriptStatus.md)
  - [TeachSession](doc/TeachSession.md)
+ - [UpdateCredentialRequest](doc/UpdateCredentialRequest.md)
  - [UsageTokenCounts](doc/UsageTokenCounts.md)
  - [WebhookEndpoint](doc/WebhookEndpoint.md)
 

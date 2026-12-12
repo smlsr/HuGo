@@ -19,6 +19,7 @@ import 'package:hugo_api/src/api/channels_api.dart';
 import 'package:hugo_api/src/api/computerctl_api.dart';
 import 'package:hugo_api/src/api/computers_api.dart';
 import 'package:hugo_api/src/api/conversations_api.dart';
+import 'package:hugo_api/src/api/credentials_api.dart';
 import 'package:hugo_api/src/api/devices_api.dart';
 import 'package:hugo_api/src/api/entitlements_api.dart';
 import 'package:hugo_api/src/api/events_api.dart';
@@ -204,6 +205,12 @@ class HugoApi {
   /// by doing that all interceptors will not be executed
   ConversationsApi getConversationsApi() {
     return ConversationsApi(dio);
+  }
+
+  /// Get CredentialsApi instance, base route and serializer can be overridden by a given but be careful,
+  /// by doing that all interceptors will not be executed
+  CredentialsApi getCredentialsApi() {
+    return CredentialsApi(dio);
   }
 
   /// Get DevicesApi instance, base route and serializer can be overridden by a given but be careful,

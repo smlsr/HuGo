@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
@@ -154,9 +155,20 @@ func TestAC5_SeedXAIModelsIdempotent(t *testing.T) {
 		}
 	}
 
-	// Execute Runner twice against the transactional store to prove idempotency.
+	// Execute Runner twice against the transactional store to prove idempotency
+	// for 255-xai-models.yaml independent of sibling manifests in 000-index.yaml.
+	rawXAI, err := os.ReadFile(filepath.Join(manifestsDir, "255-xai-models.yaml"))
+	if err != nil {
+		t.Fatalf("ReadFile(255-xai-models.yaml): %v", err)
+	}
+	xaiOnlyFS := fstest.MapFS{
+		"000-index.yaml": {
+			Data: []byte("version: 1\nmanifests:\n  - file: 255-xai-models.yaml\n    owner: CAP-ENG-GROK\n    description: Curated xAI Grok model pricing catalog.\n"),
+		},
+		"255-xai-models.yaml": {Data: rawXAI},
+	}
 	store := newInMemoryPriceListStore()
-	runner, err := seed.NewRunner(store, seed.WithFS(fsys))
+	runner, err := seed.NewRunner(store, seed.WithFS(xaiOnlyFS))
 	if err != nil {
 		t.Fatalf("NewRunner: %v", err)
 	}
