@@ -36,6 +36,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/routines/fire"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	storebots "github.com/hugo-ai/hugo/internal/store/bots"
+	storecomputers "github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	storedevices "github.com/hugo-ai/hugo/internal/store/devices"
 	prodcapstore "github.com/hugo-ai/hugo/internal/store/prodcap"
@@ -138,46 +139,57 @@ func (f FireRunnerFunc) RunFire(ctx context.Context, cmd cloudsched.RoutineFireC
 
 // Config configures the routines API Handler.
 type Config struct {
-	Routines   ports.RoutineRepo[storeroutines.Routine]
-	Triggers   ports.Repo[storeroutines.RoutineTrigger]
-	Runs       RunRepo
-	Bots       BotReader
-	Workflows  WorkflowRepo
-	Steps      ports.Repo[prodcapstore.RoutineStep]
-	StepRuns   ports.Repo[prodcapstore.RoutineStepRun]
-	Tx         ports.Tx
-	Commands   ports.Commands
-	Forwarder  ports.Forwarder
-	Leases     LeaseResolver
-	Bus        ports.Bus
-	Enforcer   *authzenforcer.Enforcer
-	Auditor    authzenforcer.AuditRecorder
-	FireRunner FireRunner
-	Clock      ports.Clock
-	Logger     *slog.Logger
-	LocalMode  bool
+	Routines              ports.RoutineRepo[storeroutines.Routine]
+	Triggers              ports.Repo[storeroutines.RoutineTrigger]
+	Runs                  RunRepo
+	Items                 ports.Repo[storeroutines.RoutineItem]
+	Webhooks              ports.WebhookEndpointRepo[storeroutines.WebhookEndpoint]
+	Bots                  BotReader
+	Workflows             WorkflowRepo
+	Steps                 ports.Repo[prodcapstore.RoutineStep]
+	StepRuns              ports.Repo[prodcapstore.RoutineStepRun]
+	Tx                    ports.Tx
+	Commands              ports.Commands
+	Forwarder             ports.Forwarder
+	Leases                LeaseResolver
+	Bus                   ports.Bus
+	Enforcer              app.Enforcer
+	EnforcerResolver      func() app.Enforcer
+	Auditor               authzenforcer.AuditRecorder
+	IdempotencyRepo       ports.Repo[httpx.IdempotencyRecord]
+	IdempotencyTTL        time.Duration
+	IdempotencyMaxEntries int
+	FireRunner            FireRunner
+	Clock                 ports.Clock
+	Logger                *slog.Logger
+	LocalMode             bool
 }
 
 // Handler serves all 8 OpenAPI routine operations using generated api/gen types.
 type Handler struct {
-	routines   ports.RoutineRepo[storeroutines.Routine]
-	triggers   ports.Repo[storeroutines.RoutineTrigger]
-	runs       RunRepo
-	bots       BotReader
-	workflows  WorkflowRepo
-	steps      ports.Repo[prodcapstore.RoutineStep]
-	stepRuns   ports.Repo[prodcapstore.RoutineStepRun]
-	tx         ports.Tx
-	commands   ports.Commands
-	forwarder  ports.Forwarder
-	leases     LeaseResolver
-	bus        ports.Bus
-	enforcer   *authzenforcer.Enforcer
-	auditor    authzenforcer.AuditRecorder
-	fireRunner FireRunner
-	clock      ports.Clock
-	logger     *slog.Logger
-	localMode  bool
+	routines         ports.RoutineRepo[storeroutines.Routine]
+	triggers         ports.Repo[storeroutines.RoutineTrigger]
+	runs             RunRepo
+	items            ports.Repo[storeroutines.RoutineItem]
+	webhooks         ports.WebhookEndpointRepo[storeroutines.WebhookEndpoint]
+	bots             BotReader
+	workflows        WorkflowRepo
+	steps            ports.Repo[prodcapstore.RoutineStep]
+	stepRuns         ports.Repo[prodcapstore.RoutineStepRun]
+	tx               ports.Tx
+	txCoord          txCoordinator
+	commands         ports.Commands
+	forwarder        ports.Forwarder
+	leases           LeaseResolver
+	bus              ports.Bus
+	enforcer         app.Enforcer
+	enforcerResolver func() app.Enforcer
+	auditor          authzenforcer.AuditRecorder
+	idemp            *idempotencyGuard
+	fireRunner       FireRunner
+	clock            ports.Clock
+	logger           *slog.Logger
+	localMode        bool
 }
 
 // NewHandler constructs a routines API Handler from cfg.
@@ -199,25 +211,42 @@ func NewHandler(cfg Config) (*Handler, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
+	baseRepos := txRepos{
+		routines:  cfg.Routines,
+		triggers:  cfg.Triggers,
+		runs:      cfg.Runs,
+		items:     cfg.Items,
+		webhooks:  cfg.Webhooks,
+		workflows: cfg.Workflows,
+		steps:     cfg.Steps,
+		stepRuns:  cfg.StepRuns,
+		commands:  cfg.Commands,
+	}
+	tc := newTxCoordinator(cfg.Tx, clk, logger, baseRepos)
 	return &Handler{
-		routines:   cfg.Routines,
-		triggers:   cfg.Triggers,
-		runs:       cfg.Runs,
-		bots:       cfg.Bots,
-		workflows:  cfg.Workflows,
-		steps:      cfg.Steps,
-		stepRuns:   cfg.StepRuns,
-		tx:         cfg.Tx,
-		commands:   cfg.Commands,
-		forwarder:  cfg.Forwarder,
-		leases:     cfg.Leases,
-		bus:        cfg.Bus,
-		enforcer:   cfg.Enforcer,
-		auditor:    cfg.Auditor,
-		fireRunner: cfg.FireRunner,
-		clock:      clk,
-		logger:     logger,
-		localMode:  cfg.LocalMode,
+		routines:         cfg.Routines,
+		triggers:         cfg.Triggers,
+		runs:             cfg.Runs,
+		items:            tc.base.items,
+		webhooks:         tc.base.webhooks,
+		bots:             cfg.Bots,
+		workflows:        cfg.Workflows,
+		steps:            cfg.Steps,
+		stepRuns:         cfg.StepRuns,
+		tx:               cfg.Tx,
+		txCoord:          tc,
+		commands:         cfg.Commands,
+		forwarder:        cfg.Forwarder,
+		leases:           cfg.Leases,
+		bus:              cfg.Bus,
+		enforcer:         cfg.Enforcer,
+		enforcerResolver: cfg.EnforcerResolver,
+		auditor:          cfg.Auditor,
+		idemp:            newIdempotencyGuard(cfg.IdempotencyRepo, clk, cfg.IdempotencyTTL, cfg.IdempotencyMaxEntries),
+		fireRunner:       cfg.FireRunner,
+		clock:            clk,
+		logger:           logger,
+		localMode:        cfg.LocalMode,
 	}, nil
 }
 
@@ -268,159 +297,184 @@ func (h *Handler) ListRoutines(w http.ResponseWriter, r *http.Request, botId str
 }
 
 // CreateRoutine serves POST /api/v1/bots/{botId}/routines.
-func (h *Handler) CreateRoutine(w http.ResponseWriter, r *http.Request, botId string, _ gen.CreateRoutineParams) {
+func (h *Handler) CreateRoutine(w http.ResponseWriter, r *http.Request, botId string, params gen.CreateRoutineParams) {
 	ctx, acct, principal, ok := h.authorize(w, r, AuthzActionWrite)
 	if !ok {
 		return
 	}
-	if !h.verifyBotOwned(ctx, w, r, principal, acct, botId, AuthzActionWrite) {
-		return
-	}
 
-	rawBody, err := decodeJSONBody(r)
+	rawBytes, err := readRawBody(r)
 	if err != nil {
 		h.logOutcome(ctx, acct, botId, "", "invalid_body")
 		writeDecodeError(w, r, err)
 		return
 	}
 
-	spec, fieldErr := parseCreateRequest(rawBody)
-	if fieldErr != nil {
-		h.logOutcome(ctx, acct, botId, "", "validation_failed")
-		writeValidationError(w, r, fieldErr)
-		return
-	}
-
-	count, err := h.countBotRoutines(ctx, botId)
-	if err != nil {
-		h.logOutcome(ctx, acct, botId, "", "count_error")
-		httpx.FromError(w, r, err)
-		return
-	}
-	if count >= fire.MaxRoutinesPerBot {
-		h.logOutcome(ctx, acct, botId, "", "bot_routine_limit")
-		writeValidationError(w, r, &httpx.FieldError{
-			Field:   "/bot_id",
-			Message: fmt.Sprintf("bot already has the maximum of %d routines", fire.MaxRoutinesPerBot),
-		})
-		return
-	}
-
-	routineID := storeroutines.NewULID()
-	now := h.clock.Now().UTC()
-
-	routineRow := storeroutines.Routine{
-		ID:            routineID,
-		AccountID:     acct,
-		BotID:         botId,
-		Name:          spec.name,
-		Instruction:   spec.instruction,
-		Model:         spec.model,
-		Enabled:       spec.enabled,
-		RememberItems: spec.rememberItems,
-		Retry:         spec.retry,
-		Version:       1,
-	}
-
-	triggerRows := make([]storeroutines.RoutineTrigger, 0, len(spec.triggers))
-	for _, t := range spec.triggers {
-		triggerRows = append(triggerRows, storeroutines.RoutineTrigger{
-			ID:        storeroutines.NewULID(),
-			AccountID: acct,
-			RoutineID: routineID,
-			Kind:      string(t.kind),
-			Spec:      t.spec,
-		})
-	}
-
-	stepRows := make([]prodcapstore.RoutineStep, 0, len(spec.steps))
-	for _, s := range spec.steps {
-		stepRows = append(stepRows, prodcapstore.RoutineStep{
-			ID:           storeroutines.NewULID(),
-			AccountID:    acct,
-			RoutineID:    routineID,
-			StepKey:      s.stepKey,
-			Title:        s.title,
-			StepOrder:    s.stepOrder,
-			DependsOn:    s.dependsOnJSON,
-			ConditionCEL: s.conditionCEL,
-			ToolOrPrompt: s.toolOrPromptJSON,
-			TimeoutSec:   s.timeoutSec,
-			RetryPolicy:  s.retryPolicyJSON,
-			OnFailure:    string(s.onFailure),
-			CreatedAt:    now,
-		})
-	}
-
-	err = h.inTx(ctx, func(txCtx context.Context) error {
-		if err := h.routines.Put(txCtx, routineRow); err != nil {
-			return err
+	key := extractIdempotencyKey(r, params.IdempotencyKey)
+	h.idemp.run(ctx, w, r, acct, idempSubject(principal, h.localMode), key, rawBytes, func(w http.ResponseWriter) {
+		if !h.verifyBotOwned(ctx, w, r, principal, acct, botId, AuthzActionWrite) {
+			return
 		}
-		for _, tr := range triggerRows {
-			if err := h.triggers.Put(txCtx, tr); err != nil {
-				return err
+
+		rawBody, decErr := decodeJSONBytes(rawBytes)
+		if decErr != nil {
+			h.logOutcome(ctx, acct, botId, "", "invalid_body")
+			writeDecodeError(w, r, decErr)
+			return
+		}
+
+		spec, fieldErr := parseCreateRequest(rawBody)
+		if fieldErr != nil {
+			h.logOutcome(ctx, acct, botId, "", "validation_failed")
+			writeValidationError(w, r, fieldErr)
+			return
+		}
+
+		count, countErr := h.countBotRoutines(ctx, botId)
+		if countErr != nil {
+			h.logOutcome(ctx, acct, botId, "", "count_error")
+			httpx.FromError(w, r, countErr)
+			return
+		}
+		if count >= fire.MaxRoutinesPerBot {
+			h.logOutcome(ctx, acct, botId, "", "bot_routine_limit")
+			writeValidationError(w, r, &httpx.FieldError{
+				Field:   "/bot_id",
+				Message: fmt.Sprintf("bot already has the maximum of %d routines", fire.MaxRoutinesPerBot),
+			})
+			return
+		}
+
+		routineID := storeroutines.NewULID()
+		now := h.clock.Now().UTC()
+
+		routineRow := storeroutines.Routine{
+			ID:            routineID,
+			AccountID:     acct,
+			BotID:         botId,
+			Name:          spec.name,
+			Instruction:   spec.instruction,
+			Model:         spec.model,
+			Enabled:       spec.enabled,
+			RememberItems: spec.rememberItems,
+			Retry:         spec.retry,
+			Version:       1,
+		}
+
+		triggerRows := make([]storeroutines.RoutineTrigger, 0, len(spec.triggers))
+		for _, t := range spec.triggers {
+			triggerRows = append(triggerRows, storeroutines.RoutineTrigger{
+				ID:        storeroutines.NewULID(),
+				AccountID: acct,
+				RoutineID: routineID,
+				Kind:      string(t.kind),
+				Spec:      t.spec,
+			})
+		}
+
+		stepRows := make([]prodcapstore.RoutineStep, 0, len(spec.steps))
+		for _, s := range spec.steps {
+			stepRows = append(stepRows, prodcapstore.RoutineStep{
+				ID:           storeroutines.NewULID(),
+				AccountID:    acct,
+				RoutineID:    routineID,
+				StepKey:      s.stepKey,
+				Title:        s.title,
+				StepOrder:    s.stepOrder,
+				DependsOn:    s.dependsOnJSON,
+				ConditionCEL: s.conditionCEL,
+				ToolOrPrompt: s.toolOrPromptJSON,
+				TimeoutSec:   s.timeoutSec,
+				RetryPolicy:  s.retryPolicyJSON,
+				OnFailure:    string(s.onFailure),
+				CreatedAt:    now,
+			})
+		}
+
+		var lease DeviceLease
+		var hasLease bool
+		var encodedCmd json.RawMessage
+		if !h.localMode && h.commands != nil {
+			var leaseErr error
+			lease, hasLease, leaseErr = h.resolveLease(ctx, botId)
+			if leaseErr != nil {
+				h.logOutcome(ctx, acct, botId, "", "lease_error")
+				httpx.FromError(w, r, leaseErr)
+				return
 			}
-		}
-		return nil
-	})
-	if err == nil {
-		// prodcap repositories carry their own Store/tx context key, so run
-		// additive workflow/step persistence after storeroutines.InTx commits
-		// to avoid single-connection SQLite deadlocks and Postgres visibility gaps.
-		if h.workflows != nil {
-			err = h.workflows.UpdateWorkflow(ctx, routineID, spec.workflowMode, spec.briefingTemplate)
-		}
-		if err == nil && h.steps != nil {
-			for _, st := range stepRows {
-				if putErr := h.steps.Put(ctx, st); putErr != nil {
-					err = putErr
-					break
+			if hasLease && lease.DeviceID != "" {
+				syncPayload := RoutineSyncPayload{
+					Routine:          routineRow,
+					WorkflowMode:     spec.workflowMode,
+					BriefingTemplate: spec.briefingTemplate,
+					Triggers:         triggerRows,
+					Steps:            stepRows,
+				}
+				var marshalErr error
+				encodedCmd, marshalErr = json.Marshal(syncPayload)
+				if marshalErr != nil {
+					h.logOutcome(ctx, acct, botId, "", "marshal_error")
+					httpx.FromError(w, r, marshalErr)
+					return
 				}
 			}
 		}
-		if err != nil {
-			_ = h.deleteProdcapChildren(ctx, routineID)
-			_ = h.inTx(ctx, func(txCtx context.Context) error {
-				_ = h.deleteRoutineStoreChildren(txCtx, routineID)
-				return h.routines.Delete(txCtx, routineID)
-			})
+
+		queued := false
+		var cmdSeq int64
+		txErr := h.txCoord.run(ctx, func(txCtx context.Context, tr txRepos) error {
+			if err := tr.routines.Put(txCtx, routineRow); err != nil {
+				return err
+			}
+			for _, trig := range triggerRows {
+				if err := tr.triggers.Put(txCtx, trig); err != nil {
+					return err
+				}
+			}
+			if tr.workflows != nil {
+				if err := tr.workflows.UpdateWorkflow(txCtx, routineID, spec.workflowMode, spec.briefingTemplate); err != nil {
+					return err
+				}
+			}
+			if tr.steps != nil {
+				for _, st := range stepRows {
+					if err := tr.steps.Put(txCtx, st); err != nil {
+						return err
+					}
+				}
+			}
+			if !h.localMode && tr.commands != nil && hasLease && lease.DeviceID != "" {
+				cmd, enqErr := tr.commands.Enqueue(txCtx, lease.DeviceID, CommandTypeRoutineCreate, encodedCmd)
+				if enqErr != nil {
+					return enqErr
+				}
+				cmdSeq = cmd.CSeq
+				queued = !lease.Online && cmdSeq > 0
+			}
+			return nil
+		})
+		if txErr != nil {
+			h.logOutcome(ctx, acct, botId, "", "create_error")
+			httpx.FromError(w, r, txErr)
+			return
 		}
-	}
-	if err != nil {
-		h.logOutcome(ctx, acct, botId, "", "create_error")
-		httpx.FromError(w, r, err)
-		return
-	}
 
-	syncPayload := RoutineSyncPayload{
-		Routine:          routineRow,
-		WorkflowMode:     spec.workflowMode,
-		BriefingTemplate: spec.briefingTemplate,
-		Triggers:         triggerRows,
-		Steps:            stepRows,
-	}
-	queued, cmdSeq, cmdErr := h.enqueueSyncCommand(ctx, botId, CommandTypeRoutineCreate, syncPayload)
-	if cmdErr != nil {
-		h.logOutcome(ctx, acct, botId, "", "enqueue_error")
-		httpx.FromError(w, r, cmdErr)
-		return
-	}
+		h.publishRoutineChanged(ctx, acct, botId, routineID, "created")
 
-	h.publishRoutineChanged(ctx, acct, botId, routineID, "created")
+		dto := buildRoutineDTO(routineRow, spec.workflowMode, spec.briefingTemplate, triggerRows, stepRows)
+		dto.Queued = boolPtr(queued)
+		if cmdSeq > 0 {
+			seq := cmdSeq
+			dto.CommandSeq = &seq
+		}
 
-	dto := buildRoutineDTO(routineRow, spec.workflowMode, spec.briefingTemplate, triggerRows, stepRows)
-	dto.Queued = boolPtr(queued)
-	if cmdSeq > 0 {
-		seq := cmdSeq
-		dto.CommandSeq = &seq
-	}
-
-	status := http.StatusOK
-	if queued {
-		status = http.StatusAccepted
-	}
-	h.logOutcome(ctx, acct, botId, "", outcomeForStatus(status, queued))
-	_ = httpx.WriteJSON(w, status, dto)
+		status := http.StatusOK
+		if queued && cmdSeq > 0 {
+			status = http.StatusAccepted
+		}
+		h.logOutcome(ctx, acct, botId, "", outcomeForStatus(status, queued))
+		_ = httpx.WriteJSON(w, status, dto)
+	})
 }
 
 // GetRoutine serves GET /api/v1/routines/{routineId}.
@@ -447,544 +501,667 @@ func (h *Handler) GetRoutine(w http.ResponseWriter, r *http.Request, routineId s
 }
 
 // UpdateRoutine serves PATCH /api/v1/routines/{routineId}.
-func (h *Handler) UpdateRoutine(w http.ResponseWriter, r *http.Request, routineId string, _ gen.UpdateRoutineParams) {
+func (h *Handler) UpdateRoutine(w http.ResponseWriter, r *http.Request, routineId string, params gen.UpdateRoutineParams) {
 	ctx, acct, principal, ok := h.authorize(w, r, AuthzActionWrite)
 	if !ok {
 		return
 	}
 
-	existing, found := h.loadRoutineOwned(ctx, w, r, principal, acct, routineId, AuthzActionWrite)
-	if !found {
-		return
-	}
-
-	rawBody, err := decodeJSONBody(r)
+	rawBytes, err := readRawBody(r)
 	if err != nil {
-		h.logOutcome(ctx, acct, existing.BotID, "", "invalid_body")
+		h.logOutcome(ctx, acct, "", "", "invalid_body")
 		writeDecodeError(w, r, err)
 		return
 	}
 
-	patch, fieldErr := parseUpdateRequest(rawBody)
-	if fieldErr != nil {
-		h.logOutcome(ctx, acct, existing.BotID, "", "validation_failed")
-		writeValidationError(w, r, fieldErr)
-		return
-	}
-
-	curMode, curBriefing, err := h.loadWorkflowMeta(ctx, existing.ID)
-	if err != nil {
-		h.logOutcome(ctx, acct, existing.BotID, "", "workflow_load_error")
-		httpx.FromError(w, r, err)
-		return
-	}
-	curTriggers, err := h.listRoutineTriggers(ctx, existing.ID)
-	if err != nil {
-		h.logOutcome(ctx, acct, existing.BotID, "", "triggers_load_error")
-		httpx.FromError(w, r, err)
-		return
-	}
-	curSteps, err := h.listRoutineSteps(ctx, existing.ID)
-	if err != nil {
-		h.logOutcome(ctx, acct, existing.BotID, "", "steps_load_error")
-		httpx.FromError(w, r, err)
-		return
-	}
-
-	updated := existing
-	if patch.hasName {
-		updated.Name = patch.name
-	}
-	if patch.hasInstruction {
-		updated.Instruction = patch.instruction
-	}
-	if patch.hasModel {
-		updated.Model = patch.model
-	}
-	if patch.hasEnabled {
-		updated.Enabled = patch.enabled
-	}
-	if patch.hasRememberItems {
-		updated.RememberItems = patch.rememberItems
-	}
-	if patch.hasRetry {
-		updated.Retry = patch.retry
-	}
-
-	nextMode := curMode
-	if patch.hasWorkflowMode {
-		nextMode = patch.workflowMode
-	}
-	nextBriefing := curBriefing
-	if patch.hasBriefingTemplate {
-		nextBriefing = patch.briefingTemplate
-	}
-
-	if nextMode == portprodcap.WorkflowModeSingle {
-		if strings.TrimSpace(updated.Instruction) == "" {
-			h.logOutcome(ctx, acct, existing.BotID, "", "validation_failed")
-			writeValidationError(w, r, &httpx.FieldError{
-				Field:   "/instruction",
-				Message: "instruction is required when workflow_mode is 'single'",
-			})
+	key := extractIdempotencyKey(r, params.IdempotencyKey)
+	h.idemp.run(ctx, w, r, acct, idempSubject(principal, h.localMode), key, rawBytes, func(w http.ResponseWriter) {
+		existing, found := h.loadRoutineOwned(ctx, w, r, principal, acct, routineId, AuthzActionWrite)
+		if !found {
 			return
 		}
-		if patch.hasSteps && len(patch.steps) > 0 {
-			h.logOutcome(ctx, acct, existing.BotID, "", "validation_failed")
-			writeValidationError(w, r, &httpx.FieldError{
-				Field:   "/steps",
-				Message: "steps are only allowed when workflow_mode is 'dag'",
-			})
+
+		rawBody, decErr := decodeJSONBytes(rawBytes)
+		if decErr != nil {
+			h.logOutcome(ctx, acct, existing.BotID, "", "invalid_body")
+			writeDecodeError(w, r, decErr)
 			return
 		}
-	}
 
-	if nextMode == portprodcap.WorkflowModeDAG {
-		hasResultingSteps := (patch.hasSteps && len(patch.steps) > 0) || (!patch.hasSteps && len(curSteps) > 0)
-		if !hasResultingSteps {
+		patch, fieldErr := parseUpdateRequest(rawBody)
+		if fieldErr != nil {
 			h.logOutcome(ctx, acct, existing.BotID, "", "validation_failed")
-			writeValidationError(w, r, &httpx.FieldError{
-				Field:   "/steps",
-				Message: "at least one step is required when workflow_mode is 'dag'",
-			})
+			writeValidationError(w, r, fieldErr)
 			return
 		}
-	}
 
-	if patch.hasBaseVersion && patch.baseVersion != existing.Version {
-		h.logOutcome(ctx, acct, existing.BotID, "", "version_conflict")
-		httpx.ErrorContext(w, r.Context(), http.StatusConflict, httpx.CodeConflict, ports.ErrConflict)
-		return
-	}
-
-	updated.Version = existing.Version + 1
-	now := h.clock.Now().UTC()
-
-	nextTriggers := curTriggers
-	if patch.hasTriggers {
-		ownedTriggerIDs := make(map[string]struct{}, len(curTriggers))
-		for _, old := range curTriggers {
-			ownedTriggerIDs[old.ID] = struct{}{}
+		curMode, curBriefing, wfErr := h.loadWorkflowMeta(ctx, existing.ID)
+		if wfErr != nil {
+			h.logOutcome(ctx, acct, existing.BotID, "", "workflow_load_error")
+			httpx.FromError(w, r, wfErr)
+			return
 		}
-		nextTriggers = make([]storeroutines.RoutineTrigger, 0, len(patch.triggers))
-		for _, t := range patch.triggers {
-			tid := ""
-			if t.id != "" {
-				if _, owned := ownedTriggerIDs[t.id]; owned {
-					tid = t.id
-					delete(ownedTriggerIDs, t.id)
-				}
-			}
-			if tid == "" {
-				tid = storeroutines.NewULID()
-			}
-			nextTriggers = append(nextTriggers, storeroutines.RoutineTrigger{
-				ID:        tid,
-				AccountID: acct,
-				RoutineID: existing.ID,
-				Kind:      string(t.kind),
-				Spec:      t.spec,
-			})
+		curTriggers, trigErr := h.listRoutineTriggers(ctx, existing.ID)
+		if trigErr != nil {
+			h.logOutcome(ctx, acct, existing.BotID, "", "triggers_load_error")
+			httpx.FromError(w, r, trigErr)
+			return
 		}
-	}
+		curSteps, stepErr := h.listRoutineSteps(ctx, existing.ID)
+		if stepErr != nil {
+			h.logOutcome(ctx, acct, existing.BotID, "", "steps_load_error")
+			httpx.FromError(w, r, stepErr)
+			return
+		}
 
-	replaceSteps := patch.hasSteps || nextMode == portprodcap.WorkflowModeSingle
-	nextSteps := curSteps
-	if nextMode == portprodcap.WorkflowModeSingle {
-		nextSteps = nil
-	} else if patch.hasSteps {
-		ownedStepIDs := make(map[string]struct{}, len(curSteps))
-		for _, old := range curSteps {
-			ownedStepIDs[old.ID] = struct{}{}
+		updated := existing
+		if patch.hasName {
+			updated.Name = patch.name
 		}
-		nextSteps = make([]prodcapstore.RoutineStep, 0, len(patch.steps))
-		for _, s := range patch.steps {
-			sid := ""
-			if s.id != "" {
-				if _, owned := ownedStepIDs[s.id]; owned {
-					sid = s.id
-					delete(ownedStepIDs, s.id)
-				}
-			}
-			if sid == "" {
-				sid = storeroutines.NewULID()
-			}
-			nextSteps = append(nextSteps, prodcapstore.RoutineStep{
-				ID:           sid,
-				AccountID:    acct,
-				RoutineID:    existing.ID,
-				StepKey:      s.stepKey,
-				Title:        s.title,
-				StepOrder:    s.stepOrder,
-				DependsOn:    s.dependsOnJSON,
-				ConditionCEL: s.conditionCEL,
-				ToolOrPrompt: s.toolOrPromptJSON,
-				TimeoutSec:   s.timeoutSec,
-				RetryPolicy:  s.retryPolicyJSON,
-				OnFailure:    string(s.onFailure),
-				CreatedAt:    now,
-			})
+		if patch.hasInstruction {
+			updated.Instruction = patch.instruction
 		}
-	}
+		if patch.hasModel {
+			updated.Model = patch.model
+		}
+		if patch.hasEnabled {
+			updated.Enabled = patch.enabled
+		}
+		if patch.hasRememberItems {
+			updated.RememberItems = patch.rememberItems
+		}
+		if patch.hasRetry {
+			updated.Retry = patch.retry
+		}
 
-	err = h.inTx(ctx, func(txCtx context.Context) error {
-		if patch.hasBaseVersion {
-			if vr, ok := h.routines.(ports.VersionedRepo[storeroutines.Routine]); ok {
-				if err := vr.PutIfVersion(txCtx, updated, patch.baseVersion); err != nil {
-					return err
-				}
-			} else if err := h.routines.Put(txCtx, updated); err != nil {
-				return err
+		nextMode := curMode
+		if patch.hasWorkflowMode {
+			nextMode = patch.workflowMode
+		}
+		nextBriefing := curBriefing
+		if patch.hasBriefingTemplate {
+			nextBriefing = patch.briefingTemplate
+		}
+
+		if nextMode == portprodcap.WorkflowModeSingle {
+			if strings.TrimSpace(updated.Instruction) == "" {
+				h.logOutcome(ctx, acct, existing.BotID, "", "validation_failed")
+				writeValidationError(w, r, &httpx.FieldError{
+					Field:   "/instruction",
+					Message: "instruction is required when workflow_mode is 'single'",
+				})
+				return
 			}
-		} else {
-			if err := h.routines.Put(txCtx, updated); err != nil {
-				return err
+			if patch.hasSteps && len(patch.steps) > 0 {
+				h.logOutcome(ctx, acct, existing.BotID, "", "validation_failed")
+				writeValidationError(w, r, &httpx.FieldError{
+					Field:   "/steps",
+					Message: "steps are only allowed when workflow_mode is 'dag'",
+				})
+				return
 			}
 		}
 
+		if nextMode == portprodcap.WorkflowModeDAG {
+			hasResultingSteps := (patch.hasSteps && len(patch.steps) > 0) || (!patch.hasSteps && len(curSteps) > 0)
+			if !hasResultingSteps {
+				h.logOutcome(ctx, acct, existing.BotID, "", "validation_failed")
+				writeValidationError(w, r, &httpx.FieldError{
+					Field:   "/steps",
+					Message: "at least one step is required when workflow_mode is 'dag'",
+				})
+				return
+			}
+		}
+
+		if patch.hasBaseVersion && patch.baseVersion != existing.Version {
+			h.logOutcome(ctx, acct, existing.BotID, "", "version_conflict")
+			httpx.ErrorContext(w, r.Context(), http.StatusConflict, httpx.CodeConflict, ports.ErrConflict)
+			return
+		}
+
+		updated.Version = existing.Version + 1
+		now := h.clock.Now().UTC()
+
+		nextTriggers := curTriggers
 		if patch.hasTriggers {
+			ownedTriggerIDs := make(map[string]struct{}, len(curTriggers))
 			for _, old := range curTriggers {
-				if err := h.triggers.Delete(txCtx, old.ID); err != nil && !errors.Is(err, ports.ErrNotFound) {
-					return err
-				}
+				ownedTriggerIDs[old.ID] = struct{}{}
 			}
-			for _, tr := range nextTriggers {
-				if err := h.triggers.Put(txCtx, tr); err != nil {
-					return err
+			nextTriggers = make([]storeroutines.RoutineTrigger, 0, len(patch.triggers))
+			for _, t := range patch.triggers {
+				tid := ""
+				if t.id != "" {
+					if _, owned := ownedTriggerIDs[t.id]; owned {
+						tid = t.id
+						delete(ownedTriggerIDs, t.id)
+					}
 				}
+				if tid == "" {
+					tid = storeroutines.NewULID()
+				}
+				nextTriggers = append(nextTriggers, storeroutines.RoutineTrigger{
+					ID:        tid,
+					AccountID: acct,
+					RoutineID: existing.ID,
+					Kind:      string(t.kind),
+					Spec:      t.spec,
+				})
 			}
 		}
-		return nil
-	})
-	if err == nil {
-		if h.workflows != nil {
-			err = h.workflows.UpdateWorkflow(ctx, existing.ID, nextMode, nextBriefing)
-		}
-		if err == nil && replaceSteps && h.steps != nil {
+
+		replaceSteps := patch.hasSteps || nextMode == portprodcap.WorkflowModeSingle
+		nextSteps := curSteps
+		if nextMode == portprodcap.WorkflowModeSingle {
+			nextSteps = nil
+		} else if patch.hasSteps {
+			ownedSteps := make(map[string]prodcapstore.RoutineStep, len(curSteps))
+			ownedByKey := make(map[string]prodcapstore.RoutineStep, len(curSteps))
 			for _, old := range curSteps {
-				if delErr := h.steps.Delete(ctx, old.ID); delErr != nil && !errors.Is(delErr, ports.ErrNotFound) {
-					err = delErr
-					break
-				}
+				ownedSteps[old.ID] = old
+				ownedByKey[old.StepKey] = old
 			}
-			if err == nil {
-				for _, st := range nextSteps {
-					if putErr := h.steps.Put(ctx, st); putErr != nil {
-						err = putErr
-						break
+			claimedIDs := make([]string, len(patch.steps))
+			// Pass 1: claim explicit step IDs belonging to this routine.
+			for i, s := range patch.steps {
+				if s.id != "" {
+					if _, owned := ownedSteps[s.id]; owned {
+						claimedIDs[i] = s.id
+						delete(ownedSteps, s.id)
 					}
 				}
 			}
-		}
-	}
-	if err != nil {
-		h.logOutcome(ctx, acct, existing.BotID, "", "update_error")
-		httpx.FromError(w, r, err)
-		return
-	}
-
-	syncPayload := RoutineSyncPayload{
-		Routine:          updated,
-		WorkflowMode:     nextMode,
-		BriefingTemplate: nextBriefing,
-		Triggers:         nextTriggers,
-		Steps:            nextSteps,
-		BaseVersion:      existing.Version,
-	}
-	queued, cmdSeq, cmdErr := h.enqueueSyncCommand(ctx, existing.BotID, CommandTypeRoutineUpdate, syncPayload)
-	if cmdErr != nil {
-		h.logOutcome(ctx, acct, existing.BotID, "", "enqueue_error")
-		httpx.FromError(w, r, cmdErr)
-		return
-	}
-
-	h.publishRoutineChanged(ctx, acct, existing.BotID, existing.ID, "updated")
-
-	dto := buildRoutineDTO(updated, nextMode, nextBriefing, nextTriggers, nextSteps)
-	dto.Queued = boolPtr(queued)
-	if cmdSeq > 0 {
-		seq := cmdSeq
-		dto.CommandSeq = &seq
-	}
-
-	status := http.StatusOK
-	if queued {
-		status = http.StatusAccepted
-	}
-	h.logOutcome(ctx, acct, existing.BotID, "", outcomeForStatus(status, queued))
-	_ = httpx.WriteJSON(w, status, dto)
-}
-
-// DeleteRoutine serves DELETE /api/v1/routines/{routineId}.
-func (h *Handler) DeleteRoutine(w http.ResponseWriter, r *http.Request, routineId string, _ gen.DeleteRoutineParams) {
-	ctx, acct, principal, ok := h.authorize(w, r, AuthzActionWrite)
-	if !ok {
-		return
-	}
-
-	existing, found := h.loadRoutineOwned(ctx, w, r, principal, acct, routineId, AuthzActionWrite)
-	if !found {
-		return
-	}
-
-	err := h.deleteProdcapChildren(ctx, existing.ID)
-	if err == nil {
-		err = h.inTx(ctx, func(txCtx context.Context) error {
-			if err := h.deleteRoutineStoreChildren(txCtx, existing.ID); err != nil {
-				return err
+			// Pass 2: match omitted IDs by existing step_key to preserve routine_step_runs FK.
+			for i, s := range patch.steps {
+				if claimedIDs[i] != "" {
+					continue
+				}
+				if s.id == "" {
+					if prev, ok := ownedByKey[s.stepKey]; ok {
+						if _, stillFree := ownedSteps[prev.ID]; stillFree {
+							claimedIDs[i] = prev.ID
+							delete(ownedSteps, prev.ID)
+						}
+					}
+				}
+				if claimedIDs[i] == "" {
+					claimedIDs[i] = storeroutines.NewULID()
+				}
 			}
-			return h.routines.Delete(txCtx, existing.ID)
-		})
-	}
-	if err != nil {
-		h.logOutcome(ctx, acct, existing.BotID, "", "delete_error")
-		httpx.FromError(w, r, err)
-		return
-	}
 
-	delPayload := RoutineDeletePayload{
-		RoutineID: existing.ID,
-		BotID:     existing.BotID,
-	}
-	queued, _, cmdErr := h.enqueueSyncCommand(ctx, existing.BotID, CommandTypeRoutineDelete, delPayload)
-	if cmdErr != nil {
-		h.logOutcome(ctx, acct, existing.BotID, "", "enqueue_error")
-		httpx.FromError(w, r, cmdErr)
-		return
-	}
-
-	h.publishRoutineChanged(ctx, acct, existing.BotID, existing.ID, "deleted")
-
-	if queued {
-		w.Header().Set(HeaderQueued, "true")
-	}
-	h.logOutcome(ctx, acct, existing.BotID, "", outcomeForStatus(http.StatusNoContent, queued))
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// RunRoutineNow serves POST /api/v1/routines/{routineId}/run.
-func (h *Handler) RunRoutineNow(w http.ResponseWriter, r *http.Request, routineId string, _ gen.RunRoutineNowParams) {
-	ctx, acct, principal, ok := h.authorize(w, r, AuthzActionWrite)
-	if !ok {
-		return
-	}
-
-	routineRow, found := h.loadRoutineOwned(ctx, w, r, principal, acct, routineId, AuthzActionWrite)
-	if !found {
-		return
-	}
-
-	rawBody, err := decodeOptionalJSONBody(r)
-	if err != nil {
-		h.logOutcome(ctx, acct, routineRow.BotID, "", "invalid_body")
-		writeDecodeError(w, r, err)
-		return
-	}
-
-	runReq, fieldErr := parseRunNowRequest(rawBody)
-	if fieldErr != nil {
-		h.logOutcome(ctx, acct, routineRow.BotID, "", "validation_failed")
-		writeValidationError(w, r, fieldErr)
-		return
-	}
-
-	wfMode, wfBriefing, err := h.loadWorkflowMeta(ctx, routineRow.ID)
-	if err != nil {
-		h.logOutcome(ctx, acct, routineRow.BotID, "", "workflow_load_error")
-		httpx.FromError(w, r, err)
-		return
-	}
-
-	triggerID, err := h.resolveManualTriggerID(ctx, routineRow.ID, runReq.triggerID)
-	if err != nil {
-		h.logOutcome(ctx, acct, routineRow.BotID, "", "trigger_error")
-		if fe, ok := err.(*httpx.FieldError); ok {
-			writeValidationError(w, r, fe)
-			return
+			origCreated := make(map[string]time.Time, len(curSteps))
+			for _, old := range curSteps {
+				origCreated[old.ID] = old.CreatedAt
+			}
+			nextSteps = make([]prodcapstore.RoutineStep, 0, len(patch.steps))
+			for i, s := range patch.steps {
+				sid := claimedIDs[i]
+				createdAt := now
+				if prevAt, ok := origCreated[sid]; ok && !prevAt.IsZero() {
+					createdAt = prevAt
+				}
+				nextSteps = append(nextSteps, prodcapstore.RoutineStep{
+					ID:           sid,
+					AccountID:    acct,
+					RoutineID:    existing.ID,
+					StepKey:      s.stepKey,
+					Title:        s.title,
+					StepOrder:    s.stepOrder,
+					DependsOn:    s.dependsOnJSON,
+					ConditionCEL: s.conditionCEL,
+					ToolOrPrompt: s.toolOrPromptJSON,
+					TimeoutSec:   s.timeoutSec,
+					RetryPolicy:  s.retryPolicyJSON,
+					OnFailure:    string(s.onFailure),
+					CreatedAt:    createdAt,
+				})
+			}
 		}
-		httpx.FromError(w, r, err)
-		return
-	}
 
-	lease, hasLease, leaseErr := h.resolveLease(ctx, routineRow.BotID)
-	if leaseErr != nil {
-		h.logOutcome(ctx, acct, routineRow.BotID, "", "lease_error")
-		httpx.FromError(w, r, leaseErr)
-		return
-	}
-
-	// If a live Forwarder is configured and a reachable device is online, try
-	// forwarding directly first. ErrBotOffline falls back to command queueing
-	// or 503 bot_offline below.
-	if h.forwarder != nil && hasLease && lease.Online && lease.DeviceID != "" {
-		fwdReq := r.Clone(ctx)
-		fwdReq.Body = io.NopCloser(bytes.NewReader(runReq.rawBytes))
-		fwdReq.ContentLength = int64(len(runReq.rawBytes))
-		fwdErr := h.forwarder.Forward(w, fwdReq, lease.DeviceID)
-		if fwdErr == nil {
-			h.logOutcome(ctx, acct, routineRow.BotID, "", "forwarded")
-			return
-		}
-		if !errors.Is(fwdErr, ports.ErrBotOffline) {
-			h.logOutcome(ctx, acct, routineRow.BotID, "", "forward_error")
-			httpx.FromError(w, r, fwdErr)
-			return
-		}
-		// Bot went offline mid-forward.
-		lease.Online = false
-	}
-
-	// If the caller explicitly requires a live online bot, or if this handler is
-	// configured strictly for live forwarding without a command queue, return
-	// 503 bot_offline when no reachable device is connected.
-	botOffline := hasLease && !lease.Online
-	noDeviceForForwarder := h.forwarder != nil && h.commands == nil && (!hasLease || !lease.Online)
-	if noDeviceForForwarder || (runReq.requireOnline && (!hasLease || !lease.Online)) {
-		h.logOutcome(ctx, acct, routineRow.BotID, "", "bot_offline")
-		httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
-		return
-	}
-
-	now := h.clock.Now().UTC()
-	scheduledAt := now
-	if !runReq.scheduledAt.IsZero() {
-		scheduledAt = runReq.scheduledAt.UTC()
-	}
-	eventID := runReq.eventID
-	if eventID == "" {
-		eventID = "manual:" + storeroutines.NewULID()
-	}
-	fireID := fire.FireID(routineRow.ID, triggerID, scheduledAt, eventID)
-
-	initialStatus := string(fire.StatusPending)
-	if h.localMode || (h.commands == nil && h.forwarder == nil && !hasLease) {
-		initialStatus = string(fire.StatusDispatched)
-	}
-	var devPtr *string
-	if hasLease && lease.DeviceID != "" {
-		d := lease.DeviceID
-		devPtr = &d
-	}
-
-	runRow := storeroutines.RoutineRun{
-		FireID:      fireID,
-		AccountID:   acct,
-		RoutineID:   routineRow.ID,
-		TriggerID:   triggerID,
-		ScheduledAt: scheduledAt,
-		Status:      initialStatus,
-		DeviceID:    devPtr,
-		CreatedAt:   now,
-	}
-
-	won, err := h.runs.ClaimFire(ctx, runRow)
-	if err != nil {
-		h.logOutcome(ctx, acct, routineRow.BotID, "", "claim_error")
-		httpx.FromError(w, r, err)
-		return
-	}
-	if !won {
-		existingRun, getErr := h.runs.Get(ctx, fireID)
-		if getErr == nil {
-			runRow = existingRun
-		}
-		dto := buildRoutineRunDTO(routineRow, wfMode, wfBriefing, runRow, "")
-		dto.Queued = boolPtr(runRow.Status == string(fire.StatusPending))
-		h.logOutcome(ctx, acct, routineRow.BotID, ptrVal(runRow.RunID), "duplicate")
-		_ = httpx.WriteJSON(w, http.StatusOK, dto)
-		return
-	}
-
-	fireCmd := cloudsched.RoutineFireCommand{
-		FireID:      fireID,
-		RoutineID:   routineRow.ID,
-		TriggerID:   triggerID,
-		BotID:       routineRow.BotID,
-		TriggerKind: fire.TriggerManual,
-		ScheduledAt: scheduledAt,
-		EventID:     eventID,
-		Fence:       lease.Fence,
-		Payload:     runReq.payload,
-	}
-
-	queued := false
-	var cmdSeq int64
-
-	switch {
-	case h.localMode:
-		if h.fireRunner != nil {
-			if runErr := h.fireRunner.RunFire(ctx, fireCmd); runErr != nil {
-				runRow.Status = string(fire.StatusFailed)
-				_ = h.runs.Put(ctx, runRow)
-				h.logOutcome(ctx, acct, routineRow.BotID, ptrVal(runRow.RunID), "local_run_error")
-				httpx.FromError(w, r, runErr)
+		var lease DeviceLease
+		var hasLease bool
+		var encodedCmd json.RawMessage
+		if !h.localMode && h.commands != nil {
+			var leaseErr error
+			lease, hasLease, leaseErr = h.resolveLease(ctx, existing.BotID)
+			if leaseErr != nil {
+				h.logOutcome(ctx, acct, existing.BotID, "", "lease_error")
+				httpx.FromError(w, r, leaseErr)
 				return
 			}
-		}
-		runRow.Status = string(fire.StatusDispatched)
-		if err := h.runs.Put(ctx, runRow); err != nil {
-			h.logOutcome(ctx, acct, routineRow.BotID, "", "run_update_error")
-			httpx.FromError(w, r, err)
-			return
-		}
-
-	case h.commands != nil && hasLease && lease.DeviceID != "":
-		encoded, marshalErr := json.Marshal(fireCmd)
-		if marshalErr != nil {
-			h.logOutcome(ctx, acct, routineRow.BotID, "", "marshal_error")
-			httpx.FromError(w, r, marshalErr)
-			return
-		}
-		cmd, enqErr := h.commands.Enqueue(ctx, lease.DeviceID, CommandTypeRoutineFire, encoded)
-		if enqErr != nil {
-			if errors.Is(enqErr, ports.ErrBotOffline) {
-				queued = true
-				runRow.Status = string(fire.StatusPending)
-			} else {
-				_ = h.runs.Delete(ctx, fireID)
-				h.logOutcome(ctx, acct, routineRow.BotID, "", "enqueue_error")
-				httpx.FromError(w, r, enqErr)
-				return
-			}
-		} else {
-			cmdSeq = cmd.CSeq
-			if botOffline {
-				queued = true
-				runRow.Status = string(fire.StatusPending)
-			} else {
-				runRow.Status = string(fire.StatusDispatched)
-				if err := h.runs.Put(ctx, runRow); err != nil {
-					h.logOutcome(ctx, acct, routineRow.BotID, "", "run_update_error")
-					httpx.FromError(w, r, err)
+			if hasLease && lease.DeviceID != "" {
+				syncPayload := RoutineSyncPayload{
+					Routine:          updated,
+					WorkflowMode:     nextMode,
+					BriefingTemplate: nextBriefing,
+					Triggers:         nextTriggers,
+					Steps:            nextSteps,
+					BaseVersion:      existing.Version,
+				}
+				var marshalErr error
+				encodedCmd, marshalErr = json.Marshal(syncPayload)
+				if marshalErr != nil {
+					h.logOutcome(ctx, acct, existing.BotID, "", "marshal_error")
+					httpx.FromError(w, r, marshalErr)
 					return
 				}
 			}
 		}
 
-	case h.commands != nil || h.leases != nil:
-		// No device currently holds a reachable lease: keep claimed fire pending.
-		queued = true
-		runRow.Status = string(fire.StatusPending)
+		queued := false
+		var cmdSeq int64
+		txErr := h.txCoord.run(ctx, func(txCtx context.Context, tr txRepos) error {
+			if patch.hasBaseVersion {
+				if vr, ok := tr.routines.(ports.VersionedRepo[storeroutines.Routine]); ok {
+					if err := vr.PutIfVersion(txCtx, updated, patch.baseVersion); err != nil {
+						return err
+					}
+				} else if err := tr.routines.Put(txCtx, updated); err != nil {
+					return err
+				}
+			} else {
+				if err := tr.routines.Put(txCtx, updated); err != nil {
+					return err
+				}
+			}
+
+			if patch.hasTriggers {
+				if err := syncRoutineTriggersTx(txCtx, tr, acct, existing.ID, curTriggers, nextTriggers); err != nil {
+					return err
+				}
+			}
+			if tr.workflows != nil {
+				if err := tr.workflows.UpdateWorkflow(txCtx, existing.ID, nextMode, nextBriefing); err != nil {
+					return err
+				}
+			}
+			if replaceSteps {
+				if err := syncRoutineStepsTx(txCtx, tr, acct, existing.ID, curSteps, nextSteps); err != nil {
+					return err
+				}
+			}
+			if !h.localMode && tr.commands != nil && hasLease && lease.DeviceID != "" {
+				cmd, enqErr := tr.commands.Enqueue(txCtx, lease.DeviceID, CommandTypeRoutineUpdate, encodedCmd)
+				if enqErr != nil {
+					return enqErr
+				}
+				cmdSeq = cmd.CSeq
+				queued = !lease.Online && cmdSeq > 0
+			}
+			return nil
+		})
+		if txErr != nil {
+			h.logOutcome(ctx, acct, existing.BotID, "", "update_error")
+			httpx.FromError(w, r, txErr)
+			return
+		}
+
+		h.publishRoutineChanged(ctx, acct, existing.BotID, existing.ID, "updated")
+
+		dto := buildRoutineDTO(updated, nextMode, nextBriefing, nextTriggers, nextSteps)
+		dto.Queued = boolPtr(queued)
+		if cmdSeq > 0 {
+			seq := cmdSeq
+			dto.CommandSeq = &seq
+		}
+
+		status := http.StatusOK
+		if queued && cmdSeq > 0 {
+			status = http.StatusAccepted
+		}
+		h.logOutcome(ctx, acct, existing.BotID, "", outcomeForStatus(status, queued))
+		_ = httpx.WriteJSON(w, status, dto)
+	})
+}
+
+// DeleteRoutine serves DELETE /api/v1/routines/{routineId}.
+func (h *Handler) DeleteRoutine(w http.ResponseWriter, r *http.Request, routineId string, params gen.DeleteRoutineParams) {
+	ctx, acct, principal, ok := h.authorize(w, r, AuthzActionWrite)
+	if !ok {
+		return
 	}
 
-	if !queued {
-		h.publishRoutineFired(ctx, acct, routineRow.BotID, ptrVal(runRow.DeviceID), lease.Fence, runRow)
+	key := extractIdempotencyKey(r, params.IdempotencyKey)
+	h.idemp.run(ctx, w, r, acct, idempSubject(principal, h.localMode), key, nil, func(w http.ResponseWriter) {
+		existing, found := h.loadRoutineOwned(ctx, w, r, principal, acct, routineId, AuthzActionWrite)
+		if !found {
+			return
+		}
+
+		var lease DeviceLease
+		var hasLease bool
+		var encodedCmd json.RawMessage
+		if !h.localMode && h.commands != nil {
+			var leaseErr error
+			lease, hasLease, leaseErr = h.resolveLease(ctx, existing.BotID)
+			if leaseErr != nil {
+				h.logOutcome(ctx, acct, existing.BotID, "", "lease_error")
+				httpx.FromError(w, r, leaseErr)
+				return
+			}
+			if hasLease && lease.DeviceID != "" {
+				delPayload := RoutineDeletePayload{
+					RoutineID: existing.ID,
+					BotID:     existing.BotID,
+				}
+				var marshalErr error
+				encodedCmd, marshalErr = json.Marshal(delPayload)
+				if marshalErr != nil {
+					h.logOutcome(ctx, acct, existing.BotID, "", "marshal_error")
+					httpx.FromError(w, r, marshalErr)
+					return
+				}
+			}
+		}
+
+		queued := false
+		var cmdSeq int64
+		txErr := h.txCoord.run(ctx, func(txCtx context.Context, tr txRepos) error {
+			if err := deleteRoutineGraphTx(txCtx, tr, existing.ID); err != nil {
+				return err
+			}
+			if !h.localMode && tr.commands != nil && hasLease && lease.DeviceID != "" {
+				cmd, enqErr := tr.commands.Enqueue(txCtx, lease.DeviceID, CommandTypeRoutineDelete, encodedCmd)
+				if enqErr != nil {
+					return enqErr
+				}
+				cmdSeq = cmd.CSeq
+				queued = !lease.Online && cmdSeq > 0
+			}
+			return nil
+		})
+		if txErr != nil {
+			h.logOutcome(ctx, acct, existing.BotID, "", "delete_error")
+			httpx.FromError(w, r, txErr)
+			return
+		}
+
+		h.publishRoutineChanged(ctx, acct, existing.BotID, existing.ID, "deleted")
+
+		if queued && cmdSeq > 0 {
+			w.Header().Set(HeaderQueued, "true")
+		}
+		h.logOutcome(ctx, acct, existing.BotID, "", outcomeForStatus(http.StatusNoContent, queued))
+		w.WriteHeader(http.StatusNoContent)
+	})
+}
+
+// RunRoutineNow serves POST /api/v1/routines/{routineId}/run.
+func (h *Handler) RunRoutineNow(w http.ResponseWriter, r *http.Request, routineId string, params gen.RunRoutineNowParams) {
+	ctx, acct, principal, ok := h.authorize(w, r, AuthzActionWrite)
+	if !ok {
+		return
 	}
 
-	briefingURL := h.resolveBriefingURL(ctx, routineRow.ID, fireID)
-	dto := buildRoutineRunDTO(routineRow, wfMode, wfBriefing, runRow, briefingURL)
-	dto.Queued = boolPtr(queued)
-	if cmdSeq > 0 {
-		seq := cmdSeq
-		dto.CommandSeq = &seq
+	rawBytes, err := readRawBody(r)
+	if err != nil {
+		h.logOutcome(ctx, acct, "", "", "invalid_body")
+		writeDecodeError(w, r, err)
+		return
 	}
 
-	status := http.StatusOK
-	if queued {
-		status = http.StatusAccepted
-	}
-	h.logOutcome(ctx, acct, routineRow.BotID, ptrVal(runRow.RunID), outcomeForStatus(status, queued))
-	_ = httpx.WriteJSON(w, status, dto)
+	key := extractIdempotencyKey(r, params.IdempotencyKey)
+	h.idemp.run(ctx, w, r, acct, idempSubject(principal, h.localMode), key, rawBytes, func(w http.ResponseWriter) {
+		routineRow, found := h.loadRoutineOwned(ctx, w, r, principal, acct, routineId, AuthzActionWrite)
+		if !found {
+			return
+		}
+
+		rawBody, decErr := decodeOptionalJSONBytes(rawBytes)
+		if decErr != nil {
+			h.logOutcome(ctx, acct, routineRow.BotID, "", "invalid_body")
+			writeDecodeError(w, r, decErr)
+			return
+		}
+
+		runReq, fieldErr := parseRunNowRequest(rawBody)
+		if fieldErr != nil {
+			h.logOutcome(ctx, acct, routineRow.BotID, "", "validation_failed")
+			writeValidationError(w, r, fieldErr)
+			return
+		}
+
+		wfMode, wfBriefing, wfErr := h.loadWorkflowMeta(ctx, routineRow.ID)
+		if wfErr != nil {
+			h.logOutcome(ctx, acct, routineRow.BotID, "", "workflow_load_error")
+			httpx.FromError(w, r, wfErr)
+			return
+		}
+
+		triggerID, trigErr := h.resolveManualTriggerID(ctx, routineRow.ID, runReq.triggerID)
+		if trigErr != nil {
+			h.logOutcome(ctx, acct, routineRow.BotID, "", "trigger_error")
+			if fe, ok := trigErr.(*httpx.FieldError); ok {
+				writeValidationError(w, r, fe)
+				return
+			}
+			httpx.FromError(w, r, trigErr)
+			return
+		}
+
+		lease, hasLease, leaseErr := h.resolveLease(ctx, routineRow.BotID)
+		if leaseErr != nil {
+			h.logOutcome(ctx, acct, routineRow.BotID, "", "lease_error")
+			httpx.FromError(w, r, leaseErr)
+			return
+		}
+
+		// If a live Forwarder is configured and a reachable device is online, try
+		// forwarding directly first. ErrBotOffline falls back to command queueing
+		// or 503 bot_offline below.
+		if !h.localMode && h.forwarder != nil && hasLease && lease.Online && lease.DeviceID != "" {
+			fwdReq := r.Clone(ctx)
+			fwdReq.Body = io.NopCloser(bytes.NewReader(runReq.rawBytes))
+			fwdReq.ContentLength = int64(len(runReq.rawBytes))
+			fwdErr := h.forwarder.Forward(w, fwdReq, lease.DeviceID)
+			if fwdErr == nil {
+				h.logOutcome(ctx, acct, routineRow.BotID, "", "forwarded")
+				return
+			}
+			if !errors.Is(fwdErr, ports.ErrBotOffline) {
+				h.logOutcome(ctx, acct, routineRow.BotID, "", "forward_error")
+				httpx.FromError(w, r, fwdErr)
+				return
+			}
+			// Bot went offline mid-forward.
+			lease.Online = false
+		}
+
+		// Cloud routing guard: never report 202 / queued:true when zero commands can
+		// be enqueued; return 503 bot_offline when no unrevoked routeable device exists,
+		// when no command queue is configured for an offline bot, or when the caller
+		// explicitly required an online bot.
+		noCommandQueueOffline := !h.localMode && h.commands == nil && (h.forwarder != nil || h.leases != nil) && (!hasLease || !lease.Online)
+		noRouteableDevice := !h.localMode && (h.commands != nil || h.leases != nil) && (!hasLease || lease.DeviceID == "")
+		if noCommandQueueOffline || noRouteableDevice || (!h.localMode && runReq.requireOnline && (!hasLease || !lease.Online)) {
+			h.logOutcome(ctx, acct, routineRow.BotID, "", "bot_offline")
+			httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
+			return
+		}
+
+		now := h.clock.Now().UTC()
+		scheduledAt := now
+		if !runReq.scheduledAt.IsZero() {
+			scheduledAt = runReq.scheduledAt.UTC()
+		}
+		eventID := runReq.eventID
+		if eventID == "" {
+			eventID = "manual:" + storeroutines.NewULID()
+		}
+		fireID := fire.FireID(routineRow.ID, triggerID, scheduledAt, eventID)
+
+		initialStatus := string(fire.StatusPending)
+		if h.localMode || (h.commands == nil && h.forwarder == nil && !hasLease) {
+			initialStatus = string(fire.StatusDispatched)
+		}
+		var devPtr *string
+		if hasLease && lease.DeviceID != "" {
+			d := lease.DeviceID
+			devPtr = &d
+		}
+
+		runRow := storeroutines.RoutineRun{
+			FireID:      fireID,
+			AccountID:   acct,
+			RoutineID:   routineRow.ID,
+			TriggerID:   triggerID,
+			ScheduledAt: scheduledAt,
+			Status:      initialStatus,
+			DeviceID:    devPtr,
+			CreatedAt:   now,
+		}
+
+		fireCmd := cloudsched.RoutineFireCommand{
+			FireID:      fireID,
+			RoutineID:   routineRow.ID,
+			TriggerID:   triggerID,
+			BotID:       routineRow.BotID,
+			TriggerKind: fire.TriggerManual,
+			ScheduledAt: scheduledAt,
+			EventID:     eventID,
+			Fence:       lease.Fence,
+			Payload:     runReq.payload,
+		}
+
+		queued := false
+		var cmdSeq int64
+		duplicate := false
+
+		switch {
+		case h.localMode:
+			won, claimErr := h.runs.ClaimFire(ctx, runRow)
+			if claimErr != nil {
+				h.logOutcome(ctx, acct, routineRow.BotID, "", "claim_error")
+				httpx.FromError(w, r, claimErr)
+				return
+			}
+			if !won {
+				if existingRun, getErr := h.runs.Get(ctx, fireID); getErr == nil {
+					runRow = existingRun
+				}
+				duplicate = true
+				break
+			}
+			if h.fireRunner != nil {
+				if runErr := h.fireRunner.RunFire(ctx, fireCmd); runErr != nil {
+					if cur, getErr := h.runs.Get(ctx, fireID); getErr == nil {
+						runRow = cur
+					}
+					runRow.Status = string(fire.StatusFailed)
+					_ = h.runs.Put(ctx, runRow)
+					h.logOutcome(ctx, acct, routineRow.BotID, ptrVal(runRow.RunID), "local_run_error")
+					httpx.FromError(w, r, runErr)
+					return
+				}
+				// Re-read the persisted row after RunFire so we preserve its RunID
+				// and any terminal/post-execution status written by the runner.
+				persisted, getErr := h.runs.Get(ctx, fireID)
+				if getErr == nil {
+					runRow = persisted
+				}
+				if runRow.Status == "" || runRow.Status == string(fire.StatusPending) {
+					runRow.Status = string(fire.StatusDispatched)
+					if putErr := h.runs.Put(ctx, runRow); putErr != nil {
+						h.logOutcome(ctx, acct, routineRow.BotID, ptrVal(runRow.RunID), "run_update_error")
+						httpx.FromError(w, r, putErr)
+						return
+					}
+				}
+			} else {
+				runRow.Status = string(fire.StatusDispatched)
+				if putErr := h.runs.Put(ctx, runRow); putErr != nil {
+					h.logOutcome(ctx, acct, routineRow.BotID, "", "run_update_error")
+					httpx.FromError(w, r, putErr)
+					return
+				}
+			}
+
+		case h.commands != nil && hasLease && lease.DeviceID != "":
+			encoded, marshalErr := json.Marshal(fireCmd)
+			if marshalErr != nil {
+				h.logOutcome(ctx, acct, routineRow.BotID, "", "marshal_error")
+				httpx.FromError(w, r, marshalErr)
+				return
+			}
+			txErr := h.txCoord.run(ctx, func(txCtx context.Context, tr txRepos) error {
+				won, claimErr := tr.runs.ClaimFire(txCtx, runRow)
+				if claimErr != nil {
+					return claimErr
+				}
+				if !won {
+					if existingRun, getErr := tr.runs.Get(txCtx, fireID); getErr == nil {
+						runRow = existingRun
+					}
+					duplicate = true
+					return nil
+				}
+				cmd, enqErr := tr.commands.Enqueue(txCtx, lease.DeviceID, CommandTypeRoutineFire, encoded)
+				if enqErr != nil {
+					return enqErr
+				}
+				cmdSeq = cmd.CSeq
+				if !lease.Online {
+					queued = cmdSeq > 0
+					runRow.Status = string(fire.StatusPending)
+				} else {
+					queued = false
+					runRow.Status = string(fire.StatusDispatched)
+					if putErr := tr.runs.Put(txCtx, runRow); putErr != nil {
+						return putErr
+					}
+				}
+				return nil
+			})
+			if txErr != nil {
+				h.logOutcome(ctx, acct, routineRow.BotID, "", "enqueue_error")
+				httpx.FromError(w, r, txErr)
+				return
+			}
+
+		default:
+			won, claimErr := h.runs.ClaimFire(ctx, runRow)
+			if claimErr != nil {
+				h.logOutcome(ctx, acct, routineRow.BotID, "", "claim_error")
+				httpx.FromError(w, r, claimErr)
+				return
+			}
+			if !won {
+				if existingRun, getErr := h.runs.Get(ctx, fireID); getErr == nil {
+					runRow = existingRun
+				}
+				duplicate = true
+			}
+		}
+
+		if duplicate {
+			briefingURL := h.resolveBriefingURL(ctx, routineRow.ID, fireID)
+			dto := buildRoutineRunDTO(routineRow, wfMode, wfBriefing, runRow, briefingURL)
+			dto.Queued = boolPtr(runRow.Status == string(fire.StatusPending))
+			h.logOutcome(ctx, acct, routineRow.BotID, ptrVal(runRow.RunID), "duplicate")
+			_ = httpx.WriteJSON(w, http.StatusOK, dto)
+			return
+		}
+
+		if !queued {
+			h.publishRoutineFired(ctx, acct, routineRow.BotID, ptrVal(runRow.DeviceID), lease.Fence, runRow)
+		}
+
+		briefingURL := h.resolveBriefingURL(ctx, routineRow.ID, fireID)
+		dto := buildRoutineRunDTO(routineRow, wfMode, wfBriefing, runRow, briefingURL)
+		dto.Queued = boolPtr(queued)
+		if cmdSeq > 0 {
+			seq := cmdSeq
+			dto.CommandSeq = &seq
+		}
+
+		status := http.StatusOK
+		if queued && cmdSeq > 0 {
+			status = http.StatusAccepted
+		}
+		h.logOutcome(ctx, acct, routineRow.BotID, ptrVal(runRow.RunID), outcomeForStatus(status, queued))
+		_ = httpx.WriteJSON(w, status, dto)
+	})
 }
 
 // ListRoutineRuns serves GET /api/v1/routines/{routineId}/runs.
@@ -1135,43 +1312,72 @@ func (h *Handler) ListRoutineRunSteps(w http.ResponseWriter, r *http.Request, ro
 
 // --- Authorization, tenant scoping, and logging helpers ---
 
+func (h *Handler) resolveEnforcer() app.Enforcer {
+	if h.enforcer != nil {
+		return h.enforcer
+	}
+	if h.enforcerResolver != nil {
+		return h.enforcerResolver()
+	}
+	return nil
+}
+
 func (h *Handler) authorize(w http.ResponseWriter, r *http.Request, act string) (context.Context, string, authzenforcer.Principal, bool) {
 	ctx := r.Context()
 	principal, hasPrincipal := authzenforcer.PrincipalFromContext(ctx)
+	rawCtxAcct, _ := ports.AccountFromContext(ctx)
+	ctxAcct := strings.TrimSpace(rawCtxAcct)
+	principalAcct := strings.TrimSpace(principal.AccountID)
 
-	if h.enforcer != nil {
-		if !hasPrincipal || strings.TrimSpace(principal.Subject) == "" || strings.TrimSpace(principal.AccountID) == "" {
+	enf := h.resolveEnforcer()
+	if !h.localMode && enf == nil {
+		// Fail closed in cloud mode when no Casbin enforcer is wired.
+		h.logOutcome(ctx, principalAcct, "", "", "authz_unavailable")
+		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("authorization enforcer unavailable"))
+		return ctx, "", authzenforcer.Principal{}, false
+	}
+
+	if enf != nil {
+		if !hasPrincipal || strings.TrimSpace(principal.Subject) == "" || principalAcct == "" {
 			h.logOutcome(ctx, "", "", "", "unauthenticated")
 			httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, authzenforcer.ErrUnauthenticated)
 			return ctx, "", authzenforcer.Principal{}, false
 		}
-		allowed, err := h.enforcer.Enforce(ctx, principal.Subject, principal.Domain(), AuthzObjectRoutine, act)
+		if ctxAcct != "" && ctxAcct != principalAcct {
+			h.rejectNotFound(w, r, principal, principalAcct, "", act)
+			return ctx, "", principal, false
+		}
+		allowed, err := enf.Enforce(ctx, principal.Subject, principal.Domain(), AuthzObjectRoutine, act)
 		if err != nil {
-			h.logOutcome(ctx, principal.AccountID, "", "", "authz_error")
+			h.logOutcome(ctx, principalAcct, "", "", "authz_error")
 			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization evaluation failed"))
 			return ctx, "", principal, false
 		}
 		if !allowed {
-			h.logOutcome(ctx, principal.AccountID, "", "", "forbidden")
+			h.logOutcome(ctx, principalAcct, "", "", "forbidden")
 			httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
 			return ctx, "", principal, false
 		}
-		ctx = ports.WithAccount(ctx, principal.AccountID)
-		return ctx, principal.AccountID, principal, true
+		ctx = ports.WithAccount(ctx, principalAcct)
+		return ctx, principalAcct, principal, true
 	}
 
-	acct, err := ports.RequireAccount(ctx)
-	if err != nil {
-		if hasPrincipal && strings.TrimSpace(principal.AccountID) != "" {
-			acct = strings.TrimSpace(principal.AccountID)
-			ctx = ports.WithAccount(ctx, acct)
-			return ctx, acct, principal, true
-		}
-		h.logOutcome(ctx, "", "", "", "unauthenticated")
-		httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, authzenforcer.ErrUnauthenticated)
+	// Local mode with no enforcer configured: still enforce cross-tenant guard
+	// if both context account and principal account are present and disagree.
+	if hasPrincipal && principalAcct != "" && ctxAcct != "" && ctxAcct != principalAcct {
+		h.rejectNotFound(w, r, principal, principalAcct, "", act)
 		return ctx, "", principal, false
 	}
-	return ctx, acct, principal, true
+	if ctxAcct != "" {
+		return ctx, ctxAcct, principal, true
+	}
+	if hasPrincipal && principalAcct != "" {
+		ctx = ports.WithAccount(ctx, principalAcct)
+		return ctx, principalAcct, principal, true
+	}
+	h.logOutcome(ctx, "", "", "", "unauthenticated")
+	httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, authzenforcer.ErrUnauthenticated)
+	return ctx, "", principal, false
 }
 
 func (h *Handler) verifyBotOwned(
@@ -1239,7 +1445,11 @@ func (h *Handler) rejectNotFound(
 ) {
 	h.logOutcome(r.Context(), acct, botID, "", "not_found")
 	if principal.AccountID != "" && principal.Subject != "" {
-		authzenforcer.RejectCrossTenant(w, r, principal, AuthzObjectRoutine, act, h.auditor, h.enforcer, h.logger)
+		var concreteEnf *authzenforcer.Enforcer
+		if enf := h.resolveEnforcer(); enf != nil {
+			concreteEnf, _ = enf.(*authzenforcer.Enforcer)
+		}
+		authzenforcer.RejectCrossTenant(w, r, principal, AuthzObjectRoutine, act, h.auditor, concreteEnf, h.logger)
 		return
 	}
 	httpx.ErrorContext(w, r.Context(), http.StatusNotFound, httpx.CodeNotFound, ports.ErrNotFound)
@@ -1258,13 +1468,6 @@ func (h *Handler) logOutcome(ctx context.Context, accountID, botID, runID, outco
 }
 
 // --- Hydration, repository, sync command, and event helpers ---
-
-func (h *Handler) inTx(ctx context.Context, fn func(context.Context) error) error {
-	if h.tx != nil {
-		return h.tx.InTx(ctx, fn)
-	}
-	return fn(ctx)
-}
 
 func (h *Handler) countBotRoutines(ctx context.Context, botID string) (int, error) {
 	total := 0
@@ -1366,76 +1569,6 @@ func (h *Handler) listRoutineSteps(ctx context.Context, routineID string) ([]pro
 	return out, nil
 }
 
-func (h *Handler) deleteProdcapChildren(ctx context.Context, routineID string) error {
-	if h.stepRuns != nil {
-		cursor := ""
-		for {
-			page, err := h.stepRuns.List(ctx, ports.ListOpts{
-				Cursor: cursor,
-				Limit:  ports.MaxPageLimit,
-				Filter: map[string]string{"routine_id": routineID},
-			})
-			if err != nil {
-				return err
-			}
-			for _, sr := range page.Items {
-				if err := h.stepRuns.Delete(ctx, sr.ID); err != nil && !errors.Is(err, ports.ErrNotFound) {
-					return err
-				}
-			}
-			if page.NextCursor == "" {
-				break
-			}
-			cursor = page.NextCursor
-		}
-	}
-	if h.steps != nil {
-		steps, err := h.listRoutineSteps(ctx, routineID)
-		if err != nil {
-			return err
-		}
-		for _, st := range steps {
-			if err := h.steps.Delete(ctx, st.ID); err != nil && !errors.Is(err, ports.ErrNotFound) {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func (h *Handler) deleteRoutineStoreChildren(ctx context.Context, routineID string) error {
-	triggers, err := h.listRoutineTriggers(ctx, routineID)
-	if err != nil {
-		return err
-	}
-	for _, tr := range triggers {
-		if err := h.triggers.Delete(ctx, tr.ID); err != nil && !errors.Is(err, ports.ErrNotFound) {
-			return err
-		}
-	}
-	cursor := ""
-	for {
-		page, err := h.runs.List(ctx, ports.ListOpts{
-			Cursor: cursor,
-			Limit:  ports.MaxPageLimit,
-			Filter: map[string]string{"routine_id": routineID},
-		})
-		if err != nil {
-			return err
-		}
-		for _, run := range page.Items {
-			if err := h.runs.Delete(ctx, run.FireID); err != nil && !errors.Is(err, ports.ErrNotFound) {
-				return err
-			}
-		}
-		if page.NextCursor == "" {
-			break
-		}
-		cursor = page.NextCursor
-	}
-	return nil
-}
-
 func (h *Handler) hydrateRoutine(ctx context.Context, row storeroutines.Routine) (gen.Routine, error) {
 	mode, briefing, err := h.loadWorkflowMeta(ctx, row.ID)
 	if err != nil {
@@ -1498,32 +1631,6 @@ func (h *Handler) resolveLease(ctx context.Context, botID string) (DeviceLease, 
 		return DeviceLease{}, false, err
 	}
 	return lease, lease.DeviceID != "", nil
-}
-
-func (h *Handler) enqueueSyncCommand(ctx context.Context, botID, cmdType string, payload any) (bool, int64, error) {
-	if h.localMode || h.commands == nil {
-		return false, 0, nil
-	}
-	lease, hasLease, err := h.resolveLease(ctx, botID)
-	if err != nil {
-		return false, 0, err
-	}
-	if !hasLease || lease.DeviceID == "" {
-		// No active device lease yet; cloud copy is authoritative and bot will sync on connect.
-		return h.leases != nil, 0, nil
-	}
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		return false, 0, err
-	}
-	cmd, err := h.commands.Enqueue(ctx, lease.DeviceID, cmdType, encoded)
-	if err != nil {
-		if errors.Is(err, ports.ErrBotOffline) {
-			return true, 0, nil
-		}
-		return false, 0, err
-	}
-	return !lease.Online, cmd.CSeq, nil
 }
 
 func (h *Handler) resolveBriefingURL(ctx context.Context, routineID, fireID string) string {
@@ -1925,14 +2032,14 @@ type jsonDecodeResult struct {
 	rawBytes []byte
 }
 
-func decodeJSONBody(r *http.Request) (jsonDecodeResult, error) {
-	if r.Body == nil {
-		return jsonDecodeResult{}, &httpx.FieldError{Field: "/", Message: "request body is required"}
+func readRawBody(r *http.Request) ([]byte, error) {
+	if r == nil || r.Body == nil {
+		return nil, nil
 	}
-	raw, err := io.ReadAll(r.Body)
-	if err != nil {
-		return jsonDecodeResult{}, err
-	}
+	return io.ReadAll(r.Body)
+}
+
+func decodeJSONBytes(raw []byte) (jsonDecodeResult, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return jsonDecodeResult{}, &httpx.FieldError{Field: "/", Message: "request body must be a JSON object"}
@@ -1953,14 +2060,7 @@ func decodeJSONBody(r *http.Request) (jsonDecodeResult, error) {
 	return jsonDecodeResult{body: m, rawBytes: raw}, nil
 }
 
-func decodeOptionalJSONBody(r *http.Request) (jsonDecodeResult, error) {
-	if r.Body == nil {
-		return jsonDecodeResult{body: map[string]any{}}, nil
-	}
-	raw, err := io.ReadAll(r.Body)
-	if err != nil {
-		return jsonDecodeResult{}, err
-	}
+func decodeOptionalJSONBytes(raw []byte) (jsonDecodeResult, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return jsonDecodeResult{body: map[string]any{}, rawBytes: raw}, nil
@@ -1979,6 +2079,16 @@ func decodeOptionalJSONBody(r *http.Request) (jsonDecodeResult, error) {
 		return jsonDecodeResult{}, &httpx.FieldError{Field: "/", Message: "request body must contain a single JSON object"}
 	}
 	return jsonDecodeResult{body: m, rawBytes: raw}, nil
+}
+
+func idempSubject(principal authzenforcer.Principal, localMode bool) string {
+	if s := strings.TrimSpace(principal.Subject); s != "" {
+		return s
+	}
+	if localMode {
+		return "local"
+	}
+	return ""
 }
 
 func writeDecodeError(w http.ResponseWriter, r *http.Request, err error) {
@@ -2801,7 +2911,8 @@ func (s *routinesServer) ListRoutineRunSteps(w http.ResponseWriter, r *http.Requ
 // --- Devices lease & command adapters for hugo-cloud WireApp ---
 
 type devicesCommandAdapter struct {
-	repo *storedevices.CommandRepo
+	repo  *storedevices.CommandRepo
+	clock ports.Clock
 }
 
 func (a devicesCommandAdapter) Enqueue(ctx context.Context, deviceID, cmdType string, payload json.RawMessage) (ports.Command, error) {
@@ -2810,36 +2921,6 @@ func (a devicesCommandAdapter) Enqueue(ctx context.Context, deviceID, cmdType st
 		return ports.Command{}, err
 	}
 	return row.ToPortCommand(), nil
-}
-
-type devicesLeaseAdapter struct {
-	leases  *storedevices.BotLeaseRepo
-	devices *storedevices.DeviceRepo
-	clock   ports.Clock
-}
-
-func (a devicesLeaseAdapter) ResolveLease(ctx context.Context, botID string) (DeviceLease, error) {
-	lease, err := a.leases.Get(ctx, botID)
-	if err != nil {
-		return DeviceLease{}, err
-	}
-	clk := a.clock
-	if clk == nil {
-		clk = ports.RealClock{}
-	}
-	now := clk.Now().UTC()
-	online := lease.ExpiresAt.After(now)
-	if online && a.devices != nil {
-		dev, devErr := a.devices.Get(ctx, lease.DeviceID)
-		if devErr != nil || dev.RevokedAt != nil {
-			online = false
-		}
-	}
-	return DeviceLease{
-		DeviceID: lease.DeviceID,
-		Fence:    lease.Fence,
-		Online:   online,
-	}, nil
 }
 
 // WireApp wires the Cloud API routines handlers onto hugo-cloud's RoleAPI App
@@ -2860,11 +2941,13 @@ func WireApp(a *app.App) {
 
 	rDialect := storeroutines.DialectPostgres
 	bDialect := storebots.DialectPostgres
+	cDialect := storecomputers.DialectPostgres
 	dDialect := storedevices.DialectPostgres
 	pDialect := prodcapstore.DialectPostgres
 	if core.Dialect() == corestore.DialectSQLite {
 		rDialect = storeroutines.DialectSQLite
 		bDialect = storebots.DialectSQLite
+		cDialect = storecomputers.DialectSQLite
 		dDialect = storedevices.DialectSQLite
 		pDialect = prodcapstore.DialectSQLite
 	}
@@ -2878,6 +2961,11 @@ func WireApp(a *app.App) {
 	if err != nil {
 		logWireWarning(a.Logger, "bots_store_init_failed")
 		return
+	}
+
+	var cStore *storecomputers.Store
+	if cs, cErr := storecomputers.NewStore(core.DB(), cDialect, storecomputers.WithLogger(a.Logger)); cErr == nil {
+		cStore = cs
 	}
 
 	var wfRepo WorkflowRepo
@@ -2917,20 +3005,36 @@ func WireApp(a *app.App) {
 	var leases LeaseResolver
 	if dStore, dErr := storedevices.NewStore(core.DB(), dDialect, storedevices.WithLogger(a.Logger), storedevices.WithClock(a.Clock)); dErr == nil {
 		if cmds == nil {
-			cmds = devicesCommandAdapter{repo: dStore.Commands}
+			cmds = devicesCommandAdapter{repo: dStore.Commands, clock: a.Clock}
 		}
-		leases = devicesLeaseAdapter{
-			leases:  dStore.BotLeases,
-			devices: dStore.Devices,
-			clock:   a.Clock,
+		var compReader ports.ComputerRepo[storecomputers.Computer]
+		if cStore != nil {
+			compReader = cStore.Computers()
 		}
+		leases = NewDevicesLeaseResolver(DevicesLeaseConfig{
+			Leases:    dStore.BotLeases,
+			Devices:   dStore.Devices,
+			Bots:      bStore.Bots(),
+			Computers: compReader,
+			Clock:     a.Clock,
+		})
 	}
 
-	var enf *authzenforcer.Enforcer
-	if raw, ok := a.Repos.Lookup("authz.enforcer"); ok {
-		if e, ok := raw.(*authzenforcer.Enforcer); ok {
-			enf = e
+	// Resolve Casbin enforcer lazily from a.Enforcer or a.Repos("authz.enforcer")
+	// so registration order in cmd/hugo-cloud/wire.go cannot leave the handler with
+	// a nil enforcer.
+	enforcerResolver := func() app.Enforcer {
+		if a.Enforcer != nil {
+			return a.Enforcer
 		}
+		if a.Repos != nil {
+			if raw, ok := a.Repos.Lookup("authz.enforcer"); ok {
+				if e, ok := raw.(app.Enforcer); ok && e != nil {
+					return e
+				}
+			}
+		}
+		return nil
 	}
 
 	var auditor authzenforcer.AuditRecorder
@@ -2938,23 +3042,31 @@ func WireApp(a *app.App) {
 		auditor = authzenforcer.NewAuditChainAdapter(appStore.AuditChain())
 	}
 
+	var webhooksRepo ports.WebhookEndpointRepo[storeroutines.WebhookEndpoint]
+	if core.DB().Migrator().HasTable(&storeroutines.WebhookEndpoint{}) {
+		webhooksRepo = rStore.Webhooks()
+	}
+
 	handler, err := NewHandler(Config{
-		Routines:  rStore.Routines(),
-		Triggers:  rStore.Triggers(),
-		Runs:      rStore.Runs(),
-		Bots:      bStore.Bots(),
-		Workflows: wfRepo,
-		Steps:     stepRepo,
-		StepRuns:  stepRunRepo,
-		Tx:        rStore,
-		Commands:  cmds,
-		Forwarder: a.Forwarder,
-		Leases:    leases,
-		Bus:       a.Bus,
-		Enforcer:  enf,
-		Auditor:   auditor,
-		Clock:     a.Clock,
-		Logger:    a.Logger,
+		Routines:         rStore.Routines(),
+		Triggers:         rStore.Triggers(),
+		Runs:             rStore.Runs(),
+		Items:            rStore.Items(),
+		Webhooks:         webhooksRepo,
+		Bots:             bStore.Bots(),
+		Workflows:        wfRepo,
+		Steps:            stepRepo,
+		StepRuns:         stepRunRepo,
+		Tx:               rStore,
+		Commands:         cmds,
+		Forwarder:        a.Forwarder,
+		Leases:           leases,
+		Bus:              a.Bus,
+		EnforcerResolver: enforcerResolver,
+		Auditor:          auditor,
+		IdempotencyRepo:  a.Repos.Idempotency,
+		Clock:            a.Clock,
+		Logger:           a.Logger,
 	})
 	if err != nil {
 		logWireWarning(a.Logger, "handler_init_failed")

@@ -41,6 +41,8 @@ type ApplierConfig struct {
 	Routines   ports.RoutineRepo[storeroutines.Routine]
 	Triggers   ports.Repo[storeroutines.RoutineTrigger]
 	Runs       RunRepo
+	Items      ports.Repo[storeroutines.RoutineItem]
+	Webhooks   ports.WebhookEndpointRepo[storeroutines.WebhookEndpoint]
 	Workflows  WorkflowRepo
 	Steps      ports.Repo[prodcapstore.RoutineStep]
 	StepRuns   ports.Repo[prodcapstore.RoutineStepRun]
@@ -57,6 +59,8 @@ type LocalConfig struct {
 	Routines   ports.RoutineRepo[storeroutines.Routine]
 	Triggers   ports.Repo[storeroutines.RoutineTrigger]
 	Runs       RunRepo
+	Items      ports.Repo[storeroutines.RoutineItem]
+	Webhooks   ports.WebhookEndpointRepo[storeroutines.WebhookEndpoint]
 	Bots       BotReader
 	Workflows  WorkflowRepo
 	Steps      ports.Repo[prodcapstore.RoutineStep]
@@ -76,6 +80,8 @@ func NewLocalHandler(cfg LocalConfig) (*Handler, error) {
 		Routines:   cfg.Routines,
 		Triggers:   cfg.Triggers,
 		Runs:       cfg.Runs,
+		Items:      cfg.Items,
+		Webhooks:   cfg.Webhooks,
 		Bots:       cfg.Bots,
 		Workflows:  cfg.Workflows,
 		Steps:      cfg.Steps,
@@ -125,10 +131,13 @@ type appliers struct {
 	routines   ports.RoutineRepo[storeroutines.Routine]
 	triggers   ports.Repo[storeroutines.RoutineTrigger]
 	runs       RunRepo
+	items      ports.Repo[storeroutines.RoutineItem]
+	webhooks   ports.WebhookEndpointRepo[storeroutines.WebhookEndpoint]
 	workflows  WorkflowRepo
 	steps      ports.Repo[prodcapstore.RoutineStep]
 	stepRuns   ports.Repo[prodcapstore.RoutineStepRun]
 	tx         ports.Tx
+	txCoord    txCoordinator
 	bus        ports.Bus
 	fireRunner FireRunner
 	clock      ports.Clock
@@ -153,26 +162,32 @@ func newAppliers(cfg ApplierConfig) (*appliers, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
+	tc := newTxCoordinator(cfg.Tx, clk, logger, txRepos{
+		routines:  cfg.Routines,
+		triggers:  cfg.Triggers,
+		runs:      cfg.Runs,
+		items:     cfg.Items,
+		webhooks:  cfg.Webhooks,
+		workflows: cfg.Workflows,
+		steps:     cfg.Steps,
+		stepRuns:  cfg.StepRuns,
+	})
 	return &appliers{
 		routines:   cfg.Routines,
 		triggers:   cfg.Triggers,
 		runs:       cfg.Runs,
+		items:      tc.base.items,
+		webhooks:   tc.base.webhooks,
 		workflows:  cfg.Workflows,
 		steps:      cfg.Steps,
 		stepRuns:   cfg.StepRuns,
 		tx:         cfg.Tx,
+		txCoord:    tc,
 		bus:        cfg.Bus,
 		fireRunner: cfg.FireRunner,
 		clock:      clk,
 		logger:     logger,
 	}, nil
-}
-
-func (a *appliers) inTx(ctx context.Context, fn func(context.Context) error) error {
-	if a.tx != nil {
-		return a.tx.InTx(ctx, fn)
-	}
-	return fn(ctx)
 }
 
 func (a *appliers) scopedContext(ctx context.Context, cmd ports.Command) (context.Context, string, error) {
@@ -225,48 +240,33 @@ func (a *appliers) applyCreate(ctx context.Context, cmd ports.Command) (ports.Co
 		routineRow.Version = 1
 	}
 
-	err = a.inTx(ctx, func(txCtx context.Context) error {
-		if err := a.routines.Put(txCtx, routineRow); err != nil {
+	err = a.txCoord.run(ctx, func(txCtx context.Context, tr txRepos) error {
+		if err := tr.routines.Put(txCtx, routineRow); err != nil {
 			return err
 		}
-		for _, tr := range payload.Triggers {
-			tr.AccountID = acct
-			tr.RoutineID = routineRow.ID
-			if err := a.triggers.Put(txCtx, tr); err != nil {
+		for _, trig := range payload.Triggers {
+			trig.AccountID = acct
+			trig.RoutineID = routineRow.ID
+			if err := tr.triggers.Put(txCtx, trig); err != nil {
 				return err
+			}
+		}
+		if tr.workflows != nil {
+			if err := tr.workflows.UpdateWorkflow(txCtx, routineRow.ID, mode, payload.BriefingTemplate); err != nil {
+				return err
+			}
+		}
+		if tr.steps != nil {
+			for _, st := range payload.Steps {
+				st.AccountID = acct
+				st.RoutineID = routineRow.ID
+				if err := tr.steps.Put(txCtx, st); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
 	})
-	if err == nil {
-		if a.workflows != nil {
-			err = a.workflows.UpdateWorkflow(ctx, routineRow.ID, mode, payload.BriefingTemplate)
-		}
-		if err == nil && a.steps != nil {
-			for _, st := range payload.Steps {
-				st.AccountID = acct
-				st.RoutineID = routineRow.ID
-				if putErr := a.steps.Put(ctx, st); putErr != nil {
-					err = putErr
-					break
-				}
-			}
-		}
-		if err != nil {
-			helper := &Handler{
-				routines: a.routines,
-				triggers: a.triggers,
-				runs:     a.runs,
-				steps:    a.steps,
-				stepRuns: a.stepRuns,
-			}
-			_ = helper.deleteProdcapChildren(ctx, routineRow.ID)
-			_ = a.inTx(ctx, func(txCtx context.Context) error {
-				_ = helper.deleteRoutineStoreChildren(txCtx, routineRow.ID)
-				return a.routines.Delete(txCtx, routineRow.ID)
-			})
-		}
-	}
 	if err != nil {
 		if errors.Is(err, ports.ErrConflict) || errors.Is(err, ports.ErrInvalidInput) {
 			a.log(ctx, acct, routineRow.BotID, "", "apply_create_rejected")
@@ -315,34 +315,49 @@ func (a *appliers) applyUpdate(ctx context.Context, cmd ports.Command) (ports.Co
 	routineRow := payload.Routine
 	routineRow.AccountID = acct
 
-	err = a.inTx(ctx, func(txCtx context.Context) error {
+	nextSteps := payload.Steps
+	if mode == portprodcap.WorkflowModeSingle {
+		nextSteps = nil
+	}
+
+	err = a.txCoord.run(ctx, func(txCtx context.Context, tr txRepos) error {
 		if payload.BaseVersion > 0 {
-			if vr, ok := a.routines.(ports.VersionedRepo[storeroutines.Routine]); ok {
+			if vr, ok := tr.routines.(ports.VersionedRepo[storeroutines.Routine]); ok {
 				if err := vr.PutIfVersion(txCtx, routineRow, payload.BaseVersion); err != nil {
 					return err
 				}
-			} else if err := a.routines.Put(txCtx, routineRow); err != nil {
+			} else if err := tr.routines.Put(txCtx, routineRow); err != nil {
 				return err
 			}
-		} else if err := a.routines.Put(txCtx, routineRow); err != nil {
+		} else if err := tr.routines.Put(txCtx, routineRow); err != nil {
 			return err
 		}
 
 		if payload.Triggers != nil {
-			if err := a.replaceTriggers(txCtx, acct, routineRow.ID, payload.Triggers); err != nil {
+			existingTriggers, listErr := listTriggersFromRepo(txCtx, tr.triggers, routineRow.ID)
+			if listErr != nil {
+				return listErr
+			}
+			if err := syncRoutineTriggersTx(txCtx, tr, acct, routineRow.ID, existingTriggers, payload.Triggers); err != nil {
+				return err
+			}
+		}
+		if tr.workflows != nil {
+			if err := tr.workflows.UpdateWorkflow(txCtx, routineRow.ID, mode, payload.BriefingTemplate); err != nil {
+				return err
+			}
+		}
+		if tr.steps != nil && (payload.Steps != nil || mode == portprodcap.WorkflowModeSingle) {
+			existingSteps, listErr := listStepsFromRepo(txCtx, tr.steps, routineRow.ID)
+			if listErr != nil {
+				return listErr
+			}
+			if err := syncRoutineStepsTx(txCtx, tr, acct, routineRow.ID, existingSteps, nextSteps); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
-	if err == nil {
-		if a.workflows != nil {
-			err = a.workflows.UpdateWorkflow(ctx, routineRow.ID, mode, payload.BriefingTemplate)
-		}
-		if err == nil && a.steps != nil && (payload.Steps != nil || mode == portprodcap.WorkflowModeSingle) {
-			err = a.replaceSteps(ctx, acct, routineRow.ID, payload.Steps)
-		}
-	}
 	if err != nil {
 		if errors.Is(err, ports.ErrConflict) {
 			a.log(ctx, acct, routineRow.BotID, "", "apply_update_conflict")
@@ -376,25 +391,9 @@ func (a *appliers) applyDelete(ctx context.Context, cmd ports.Command) (ports.Co
 		return ports.CommandResult{Rejected: true, Reason: "missing_routine_id"}, nil
 	}
 
-	helper := &Handler{
-		routines: a.routines,
-		triggers: a.triggers,
-		runs:     a.runs,
-		steps:    a.steps,
-		stepRuns: a.stepRuns,
-	}
-	err = helper.deleteProdcapChildren(ctx, payload.RoutineID)
-	if err == nil {
-		err = a.inTx(ctx, func(txCtx context.Context) error {
-			if err := helper.deleteRoutineStoreChildren(txCtx, payload.RoutineID); err != nil {
-				return err
-			}
-			if err := a.routines.Delete(txCtx, payload.RoutineID); err != nil && !errors.Is(err, ports.ErrNotFound) {
-				return err
-			}
-			return nil
-		})
-	}
+	err = a.txCoord.run(ctx, func(txCtx context.Context, tr txRepos) error {
+		return deleteRoutineGraphTx(txCtx, tr, payload.RoutineID)
+	})
 	if err != nil {
 		a.log(ctx, acct, payload.BotID, "", "apply_delete_error")
 		return ports.CommandResult{}, err
@@ -460,71 +459,65 @@ func (a *appliers) applyFire(ctx context.Context, cmd ports.Command) (ports.Comm
 		return ports.CommandResult{}, err
 	}
 	if !won {
-		a.log(ctx, acct, payload.BotID, "", "apply_fire_duplicate")
-		ack, _ := json.Marshal(map[string]any{"fire_id": payload.FireID, "duplicate": true})
-		return ports.CommandResult{Data: ack}, nil
+		existing, getErr := a.runs.Get(ctx, payload.FireID)
+		if getErr != nil {
+			a.log(ctx, acct, payload.BotID, "", "apply_fire_lookup_error")
+			return ports.CommandResult{}, getErr
+		}
+		if isTerminalFireOutcome(existing.Status) {
+			a.log(ctx, acct, payload.BotID, ptrVal(existing.RunID), "apply_fire_duplicate")
+			ack, _ := json.Marshal(map[string]any{
+				"fire_id":   payload.FireID,
+				"duplicate": true,
+				"status":    existing.Status,
+			})
+			return ports.CommandResult{Data: ack}, nil
+		}
+		// Existing row is non-terminal or previously failed transiently:
+		// transition to running while preserving any persisted RunID and retry.
+		runRow = existing
+		runRow.Status = string(fire.StatusRunning)
+		if runRow.DeviceID == nil && devPtr != nil {
+			runRow.DeviceID = devPtr
+		}
+		if putErr := a.runs.Put(ctx, runRow); putErr != nil {
+			a.log(ctx, acct, payload.BotID, ptrVal(runRow.RunID), "apply_fire_retry_claim_error")
+			return ports.CommandResult{}, putErr
+		}
 	}
 
 	if a.fireRunner != nil {
-		if err := a.fireRunner.RunFire(ctx, payload); err != nil {
+		if runErr := a.fireRunner.RunFire(ctx, payload); runErr != nil {
+			if cur, getErr := a.runs.Get(ctx, payload.FireID); getErr == nil {
+				runRow = cur
+			}
 			runRow.Status = string(fire.StatusFailed)
 			_ = a.runs.Put(ctx, runRow)
-			a.log(ctx, acct, payload.BotID, "", "apply_fire_run_error")
+			a.log(ctx, acct, payload.BotID, ptrVal(runRow.RunID), "apply_fire_run_error")
+			return ports.CommandResult{}, runErr
+		}
+	}
+
+	// Re-read after RunFire so we never clobber a RunID or terminal status
+	// persisted by the runner.
+	if persisted, getErr := a.runs.Get(ctx, payload.FireID); getErr == nil {
+		runRow = persisted
+	}
+	if !isTerminalFireOutcome(runRow.Status) {
+		runRow.Status = string(fire.StatusDone)
+		if err := a.runs.Put(ctx, runRow); err != nil {
+			a.log(ctx, acct, payload.BotID, ptrVal(runRow.RunID), "apply_fire_update_error")
 			return ports.CommandResult{}, err
 		}
 	}
 
-	runRow.Status = string(fire.StatusDone)
-	if err := a.runs.Put(ctx, runRow); err != nil {
-		a.log(ctx, acct, payload.BotID, "", "apply_fire_update_error")
-		return ports.CommandResult{}, err
-	}
-
-	a.log(ctx, acct, payload.BotID, "", "apply_fire_ok")
-	ack, _ := json.Marshal(map[string]any{"fire_id": payload.FireID, "status": runRow.Status})
+	a.log(ctx, acct, payload.BotID, ptrVal(runRow.RunID), "apply_fire_ok")
+	ack, _ := json.Marshal(map[string]any{
+		"fire_id": payload.FireID,
+		"status":  runRow.Status,
+		"run_id":  ptrVal(runRow.RunID),
+	})
 	return ports.CommandResult{Data: ack}, nil
-}
-
-func (a *appliers) replaceTriggers(ctx context.Context, acct, routineID string, next []storeroutines.RoutineTrigger) error {
-	helper := &Handler{triggers: a.triggers}
-	existing, err := helper.listRoutineTriggers(ctx, routineID)
-	if err != nil {
-		return err
-	}
-	for _, old := range existing {
-		if err := a.triggers.Delete(ctx, old.ID); err != nil && !errors.Is(err, ports.ErrNotFound) {
-			return err
-		}
-	}
-	for _, tr := range next {
-		tr.AccountID = acct
-		tr.RoutineID = routineID
-		if err := a.triggers.Put(ctx, tr); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (a *appliers) replaceSteps(ctx context.Context, acct, routineID string, next []prodcapstore.RoutineStep) error {
-	helper := &Handler{steps: a.steps}
-	existing, err := helper.listRoutineSteps(ctx, routineID)
-	if err != nil {
-		return err
-	}
-	for _, old := range existing {
-		if err := a.steps.Delete(ctx, old.ID); err != nil && !errors.Is(err, ports.ErrNotFound) {
-			return err
-		}
-	}
-	for _, st := range next {
-		st.AccountID = acct
-		st.RoutineID = routineID
-		if err := a.steps.Put(ctx, st); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (a *appliers) publishChanged(ctx context.Context, acct, botID, routineID, action string) {

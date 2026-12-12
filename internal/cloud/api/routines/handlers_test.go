@@ -32,7 +32,9 @@ import (
 	cloudsched "github.com/hugo-ai/hugo/internal/routines/cloud"
 	"github.com/hugo-ai/hugo/internal/routines/fire"
 	storebots "github.com/hugo-ai/hugo/internal/store/bots"
+	storecomputers "github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	storedevices "github.com/hugo-ai/hugo/internal/store/devices"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
 	prodcapstore "github.com/hugo-ai/hugo/internal/store/prodcap"
 	storeroutines "github.com/hugo-ai/hugo/internal/store/routines"
@@ -1755,4 +1757,1251 @@ func TestACCR009_1_DAGWorkflow12StepsCycleRejectionAndRunSteps(t *testing.T) {
 	if reloaded := mustDecodeJSON[gen.Routine](t, origReload); reloaded.Steps == nil || len(*reloaded.Steps) != 12 {
 		t.Fatalf("original DAG steps were mutated: got %v", reloaded.Steps)
 	}
+}
+
+// --- Round 1 Bugbot regression tests (defects #1-#7) ---
+
+type stubEnforcer struct {
+	allow bool
+	err   error
+	calls int
+}
+
+func (s *stubEnforcer) Enforce(_ context.Context, _, _, _, _ string) (bool, error) {
+	s.calls++
+	return s.allow, s.err
+}
+
+type mutableClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *mutableClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *mutableClock) After(d time.Duration) <-chan time.Time {
+	return time.After(d)
+}
+
+func (c *mutableClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+type recordingFireRunner struct {
+	mu    sync.Mutex
+	calls int
+	fn    func(ctx context.Context, cmd cloudsched.RoutineFireCommand) error
+}
+
+func (r *recordingFireRunner) RunFire(ctx context.Context, cmd cloudsched.RoutineFireCommand) error {
+	r.mu.Lock()
+	r.calls++
+	fn := r.fn
+	r.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, cmd)
+	}
+	return nil
+}
+
+func (r *recordingFireRunner) Calls() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls
+}
+
+// TestBugbot1_CloudAuthzFailClosedAndLazyWireApp verifies defect #1:
+// - Cloud mode fails closed with 503 when Enforcer is nil (never fails open).
+// - Missing Principal in cloud mode returns 401.
+// - Principal.AccountID != context account returns 404 + cross-tenant refusal audit.
+// - WireApp resolves app.Enforcer lazily even if routinesapi.WireApp runs before enforcer registration.
+func TestBugbot1_CloudAuthzFailClosedAndLazyWireApp(t *testing.T) {
+	fx := setupCloudFixture(t, fixtureOpts{online: true, withLease: true, withCommands: true})
+
+	// 1. Nil enforcer in cloud mode fails closed (503) even with a valid Principal on context.
+	nilEnfHandler, err := routinesapi.NewHandler(routinesapi.Config{
+		Routines:  fx.routinesStore.Routines(),
+		Triggers:  fx.routinesStore.Triggers(),
+		Runs:      fx.routinesStore.Runs(),
+		Bots:      fx.botsStore.Bots(),
+		Workflows: fx.prodcapStore.RoutineWorkflows(),
+		Steps:     fx.prodcapStore.RoutineSteps(),
+		StepRuns:  fx.prodcapStore.RoutineStepRuns(),
+		Tx:        fx.routinesStore,
+		Auditor:   fx.auditor,
+		Clock:     fx.clock,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+
+	ownerPrincipal := authzenforcer.Principal{
+		Subject:   authzenforcer.SubjectForUser(acmeOwnerID),
+		AccountID: acmeAccountID,
+	}
+
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/bots/"+atlasBotID+"/routines", nil)
+	listReq = listReq.WithContext(ports.WithAccount(authzenforcer.WithPrincipal(listReq.Context(), ownerPrincipal), acmeAccountID))
+	listRec := httptest.NewRecorder()
+	nilEnfHandler.ListRoutines(listRec, listReq, atlasBotID, gen.ListRoutinesParams{})
+	if listRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("nil enforcer ListRoutines: expected 503, got %d (%s)", listRec.Code, listRec.Body.String())
+	}
+	if p := mustDecodeJSON[httpx.Problem](t, listRec); p.Code != httpx.CodeUnavailable {
+		t.Fatalf("nil enforcer ListRoutines code = %q, want %q", p.Code, httpx.CodeUnavailable)
+	}
+
+	createReq := httptest.NewRequest(http.MethodPost, "/api/v1/bots/"+atlasBotID+"/routines", strings.NewReader(`{"name":"Fail Closed","instruction":"noop"}`))
+	createReq = createReq.WithContext(ports.WithAccount(authzenforcer.WithPrincipal(createReq.Context(), ownerPrincipal), acmeAccountID))
+	createRec := httptest.NewRecorder()
+	nilEnfHandler.CreateRoutine(createRec, createReq, atlasBotID, gen.CreateRoutineParams{})
+	if createRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("nil enforcer CreateRoutine: expected 503, got %d (%s)", createRec.Code, createRec.Body.String())
+	}
+
+	// 2. Enforcer present + missing Principal -> 401.
+	stub := &stubEnforcer{allow: true}
+	enfHandler, err := routinesapi.NewHandler(routinesapi.Config{
+		Routines:  fx.routinesStore.Routines(),
+		Triggers:  fx.routinesStore.Triggers(),
+		Runs:      fx.routinesStore.Runs(),
+		Bots:      fx.botsStore.Bots(),
+		Workflows: fx.prodcapStore.RoutineWorkflows(),
+		Steps:     fx.prodcapStore.RoutineSteps(),
+		StepRuns:  fx.prodcapStore.RoutineStepRuns(),
+		Tx:        fx.routinesStore,
+		Enforcer:  stub,
+		Auditor:   fx.auditor,
+		Clock:     fx.clock,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler with stub enforcer: %v", err)
+	}
+
+	noPrinReq := httptest.NewRequest(http.MethodGet, "/api/v1/bots/"+atlasBotID+"/routines", nil)
+	noPrinReq = noPrinReq.WithContext(ports.WithAccount(noPrinReq.Context(), acmeAccountID))
+	noPrinRec := httptest.NewRecorder()
+	enfHandler.ListRoutines(noPrinRec, noPrinReq, atlasBotID, gen.ListRoutinesParams{})
+	if noPrinRec.Code != http.StatusUnauthorized {
+		t.Fatalf("missing principal: expected 401, got %d (%s)", noPrinRec.Code, noPrinRec.Body.String())
+	}
+
+	// 3. Cross-tenant mismatch: principal.AccountID (acme) != context account (globex) -> 404 + refusal audit.
+	beforeAudits := len(fx.auditor.Events())
+	mismatchReq := httptest.NewRequest(http.MethodGet, "/api/v1/bots/"+globexBotID+"/routines", nil)
+	mismatchReq = mismatchReq.WithContext(ports.WithAccount(authzenforcer.WithPrincipal(mismatchReq.Context(), ownerPrincipal), globexAccountID))
+	mismatchRec := httptest.NewRecorder()
+	enfHandler.ListRoutines(mismatchRec, mismatchReq, globexBotID, gen.ListRoutinesParams{})
+	if mismatchRec.Code != http.StatusNotFound {
+		t.Fatalf("cross-tenant context mismatch: expected 404, got %d (%s)", mismatchRec.Code, mismatchRec.Body.String())
+	}
+	events := fx.auditor.Events()
+	if len(events) <= beforeAudits {
+		t.Fatalf("cross-tenant context mismatch: expected refusal audit event to be recorded")
+	}
+	lastEv := events[len(events)-1]
+	if lastEv.Reason != "cross_tenant" || lastEv.Status != http.StatusNotFound {
+		t.Fatalf("unexpected refusal audit event: %+v", lastEv)
+	}
+
+	// 4. WireApp lazy EnforcerResolver: WireApp runs BEFORE a.Enforcer is populated.
+	a := &app.App{
+		Config: app.Config{Role: app.RoleAPI},
+		Repos:  app.NewRepos(),
+		Clock:  fx.clock,
+		Logger: fx.logger,
+	}
+	a.Repos.Register("core.store", fx.coreStore)
+	routinesapi.WireApp(a)
+
+	rawH, ok := a.Repos.Lookup("routines.handler")
+	if !ok {
+		t.Fatalf("WireApp did not register routines.handler")
+	}
+	wiredH := rawH.(*routinesapi.Handler)
+
+	// Before a.Enforcer is assigned, cloud handler fails closed with 503.
+	preReq := httptest.NewRequest(http.MethodGet, "/api/v1/bots/"+atlasBotID+"/routines", nil)
+	preReq = preReq.WithContext(authzenforcer.WithPrincipal(preReq.Context(), ownerPrincipal))
+	preRec := httptest.NewRecorder()
+	wiredH.ListRoutines(preRec, preReq, atlasBotID, gen.ListRoutinesParams{})
+	if preRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("WireApp before enforcer registered: expected 503, got %d", preRec.Code)
+	}
+
+	// Assign a.Enforcer AFTER WireApp (simulating out-of-order registration) — now resolves lazily!
+	lateStub := &stubEnforcer{allow: true}
+	a.Enforcer = lateStub
+	postReq := httptest.NewRequest(http.MethodGet, "/api/v1/bots/"+atlasBotID+"/routines", nil)
+	postReq = postReq.WithContext(authzenforcer.WithPrincipal(postReq.Context(), ownerPrincipal))
+	postRec := httptest.NewRecorder()
+	wiredH.ListRoutines(postRec, postReq, atlasBotID, gen.ListRoutinesParams{})
+	if postRec.Code != http.StatusOK {
+		t.Fatalf("WireApp after lazy enforcer set: expected 200, got %d (%s)", postRec.Code, postRec.Body.String())
+	}
+	if lateStub.calls == 0 {
+		t.Fatalf("expected lazy enforcer Enforce() to be invoked")
+	}
+}
+
+// TestBugbot2_MutatingHandlersEnforcePrincipalScopedIdempotency verifies defect #2:
+// All 4 mutating handlers (CreateRoutine, UpdateRoutine, DeleteRoutine, RunRoutineNow)
+// enforce Idempotency-Key deduplication and 409 idempotency_key_reuse AFTER Casbin authz,
+// scoped by (accountID, principal.Subject, method, path, key) with bounded TTL and size,
+// without relying on any outer httpx.Idempotency middleware.
+func TestBugbot2_MutatingHandlersEnforcePrincipalScopedIdempotency(t *testing.T) {
+	// Notice withIdemp: false — proves Handler itself enforces Idempotency-Key!
+	fx := setupCloudFixture(t, fixtureOpts{online: true, withLease: true, withCommands: true, withIdemp: false})
+	ownerTok := mintToken(t, "owner@acme.test", "acme")
+	adminTok := mintToken(t, "admin@acme.test", "acme")
+	viewerTok := mintToken(t, "viewer@acme.test", "acme")
+
+	// 1. CreateRoutine: authz runs BEFORE idempotency (viewer gets 403 and does not poison key).
+	sharedKey := "idem-create-principal-test"
+	viewerCreate := fx.do(t, http.MethodPost, "/api/v1/bots/"+atlasBotID+"/routines", viewerTok, map[string]any{
+		"name":        "Viewer Attempt",
+		"instruction": "Should fail 403 before idempotency",
+	}, map[string]string{httpx.HeaderIdempotencyKey: sharedKey}, true)
+	if viewerCreate.Code != http.StatusForbidden {
+		t.Fatalf("viewer create: expected 403, got %d", viewerCreate.Code)
+	}
+
+	// Owner creates routine with sharedKey.
+	ownerCreate1 := fx.do(t, http.MethodPost, "/api/v1/bots/"+atlasBotID+"/routines", ownerTok, map[string]any{
+		"name":        "Owner Routine",
+		"instruction": "Summarize inbox",
+	}, map[string]string{httpx.HeaderIdempotencyKey: sharedKey}, true)
+	if ownerCreate1.Code != http.StatusOK {
+		t.Fatalf("owner create1: expected 200, got %d (%s)", ownerCreate1.Code, ownerCreate1.Body.String())
+	}
+	dto1 := mustDecodeJSON[gen.Routine](t, ownerCreate1)
+
+	// Replay with identical payload (different whitespace/key order via raw bytes) returns same routine ID.
+	replayReq := httptest.NewRequest(http.MethodPost, "/api/v1/bots/"+atlasBotID+"/routines",
+		strings.NewReader(`{ "instruction": "Summarize inbox", "name": "Owner Routine" }`))
+	replayReq.Header.Set("Authorization", "Bearer "+ownerTok)
+	replayReq.Header.Set("Content-Type", "application/json")
+	replayReq.Header.Set(httpx.HeaderIdempotencyKey, sharedKey)
+	ownerCreate2 := httptest.NewRecorder()
+	fx.router.ServeHTTP(ownerCreate2, replayReq)
+	if ownerCreate2.Code != http.StatusOK {
+		t.Fatalf("owner create replay: expected 200, got %d (%s)", ownerCreate2.Code, ownerCreate2.Body.String())
+	}
+	dto2 := mustDecodeJSON[gen.Routine](t, ownerCreate2)
+	if *dto2.Id != *dto1.Id {
+		t.Fatalf("create replay returned new id %q, want %q", *dto2.Id, *dto1.Id)
+	}
+	if got := len(fx.commands.List()); got != 1 {
+		t.Fatalf("expected 1 enqueued create command after replay, got %d", got)
+	}
+
+	// Same principal + same key + different payload -> 409 idempotency_key_reuse.
+	conflictCreate := fx.do(t, http.MethodPost, "/api/v1/bots/"+atlasBotID+"/routines", ownerTok, map[string]any{
+		"name":        "Different Name",
+		"instruction": "Summarize inbox",
+	}, map[string]string{httpx.HeaderIdempotencyKey: sharedKey}, true)
+	if conflictCreate.Code != http.StatusConflict {
+		t.Fatalf("create payload conflict: expected 409, got %d (%s)", conflictCreate.Code, conflictCreate.Body.String())
+	}
+	if p := mustDecodeJSON[httpx.Problem](t, conflictCreate); p.Code != httpx.CodeIdempotencyKeyReuse {
+		t.Fatalf("create conflict code = %q, want %q", p.Code, httpx.CodeIdempotencyKeyReuse)
+	}
+
+	// Different principal in SAME account (admin@acme.test) with SAME key -> independent scope!
+	adminCreate := fx.do(t, http.MethodPost, "/api/v1/bots/"+atlasBotID+"/routines", adminTok, map[string]any{
+		"name":        "Admin Separate Routine",
+		"instruction": "Check alerts",
+	}, map[string]string{httpx.HeaderIdempotencyKey: sharedKey}, true)
+	if adminCreate.Code != http.StatusOK {
+		t.Fatalf("admin create with same key: expected 200 (distinct principal scope), got %d (%s)", adminCreate.Code, adminCreate.Body.String())
+	}
+	adminDTO := mustDecodeJSON[gen.Routine](t, adminCreate)
+	if *adminDTO.Id == *dto1.Id {
+		t.Fatalf("admin received owner's cached routine id %q!", *dto1.Id)
+	}
+
+	routineID := *dto1.Id
+
+	// 2. UpdateRoutine idempotency replay + 409 payload conflict.
+	updKey := "idem-update-1"
+	upd1 := fx.do(t, http.MethodPatch, "/api/v1/routines/"+routineID, ownerTok, map[string]any{
+		"name": "Owner Routine v2",
+	}, map[string]string{httpx.HeaderIdempotencyKey: updKey}, true)
+	if upd1.Code != http.StatusOK {
+		t.Fatalf("update1: expected 200, got %d (%s)", upd1.Code, upd1.Body.String())
+	}
+	updDTO1 := mustDecodeJSON[gen.Routine](t, upd1)
+	if *updDTO1.Version != 2 {
+		t.Fatalf("update1 version = %d, want 2", *updDTO1.Version)
+	}
+	upd2 := fx.do(t, http.MethodPatch, "/api/v1/routines/"+routineID, ownerTok, map[string]any{
+		"name": "Owner Routine v2",
+	}, map[string]string{httpx.HeaderIdempotencyKey: updKey}, true)
+	if upd2.Code != http.StatusOK {
+		t.Fatalf("update replay: expected 200, got %d", upd2.Code)
+	}
+	updDTO2 := mustDecodeJSON[gen.Routine](t, upd2)
+	if *updDTO2.Version != 2 {
+		t.Fatalf("update replay mutated version to %d, want 2", *updDTO2.Version)
+	}
+	updConflict := fx.do(t, http.MethodPatch, "/api/v1/routines/"+routineID, ownerTok, map[string]any{
+		"name": "Owner Routine v3",
+	}, map[string]string{httpx.HeaderIdempotencyKey: updKey}, true)
+	if updConflict.Code != http.StatusConflict {
+		t.Fatalf("update conflict: expected 409, got %d", updConflict.Code)
+	}
+	if p := mustDecodeJSON[httpx.Problem](t, updConflict); p.Code != httpx.CodeIdempotencyKeyReuse {
+		t.Fatalf("update conflict code = %q, want %q", p.Code, httpx.CodeIdempotencyKeyReuse)
+	}
+
+	// 3. RunRoutineNow idempotency replay + 409 conflict + 5xx not cached.
+	runKey := "idem-run-1"
+	cmdsBeforeRun := len(fx.commands.List())
+	run1 := fx.do(t, http.MethodPost, "/api/v1/routines/"+routineID+"/run", ownerTok, map[string]any{
+		"payload": map[string]any{"source": "ui"},
+	}, map[string]string{httpx.HeaderIdempotencyKey: runKey}, true)
+	if run1.Code != http.StatusOK {
+		t.Fatalf("run1: expected 200, got %d (%s)", run1.Code, run1.Body.String())
+	}
+	runDTO1 := mustDecodeJSON[gen.Routine](t, run1)
+	run2 := fx.do(t, http.MethodPost, "/api/v1/routines/"+routineID+"/run", ownerTok, map[string]any{
+		"payload": map[string]any{"source": "ui"},
+	}, map[string]string{httpx.HeaderIdempotencyKey: runKey}, true)
+	if run2.Code != http.StatusOK {
+		t.Fatalf("run replay: expected 200, got %d", run2.Code)
+	}
+	runDTO2 := mustDecodeJSON[gen.Routine](t, run2)
+	if *runDTO2.FireId != *runDTO1.FireId {
+		t.Fatalf("run replay fire_id = %q, want %q", *runDTO2.FireId, *runDTO1.FireId)
+	}
+	if len(fx.commands.List()) != cmdsBeforeRun+1 {
+		t.Fatalf("run replay enqueued extra command: got %d, want %d", len(fx.commands.List()), cmdsBeforeRun+1)
+	}
+	runConflict := fx.do(t, http.MethodPost, "/api/v1/routines/"+routineID+"/run", ownerTok, map[string]any{
+		"payload": map[string]any{"source": "cli"},
+	}, map[string]string{httpx.HeaderIdempotencyKey: runKey}, true)
+	if runConflict.Code != http.StatusConflict {
+		t.Fatalf("run conflict: expected 409, got %d", runConflict.Code)
+	}
+	if p := mustDecodeJSON[httpx.Problem](t, runConflict); p.Code != httpx.CodeIdempotencyKeyReuse {
+		t.Fatalf("run conflict code = %q, want %q", p.Code, httpx.CodeIdempotencyKeyReuse)
+	}
+
+	// Verify 503 bot_offline is NOT cached on RunRoutineNow.
+	retryKey := "idem-run-retry-503"
+	fx.leaseErr = ports.ErrNotFound
+	fail503 := fx.do(t, http.MethodPost, "/api/v1/routines/"+routineID+"/run", ownerTok, map[string]any{}, map[string]string{
+		httpx.HeaderIdempotencyKey: retryKey,
+	}, true)
+	if fail503.Code != http.StatusServiceUnavailable {
+		t.Fatalf("offline run: expected 503, got %d (%s)", fail503.Code, fail503.Body.String())
+	}
+	fx.leaseErr = nil
+	recoverOK := fx.do(t, http.MethodPost, "/api/v1/routines/"+routineID+"/run", ownerTok, map[string]any{}, map[string]string{
+		httpx.HeaderIdempotencyKey: retryKey,
+	}, true)
+	if recoverOK.Code != http.StatusOK {
+		t.Fatalf("retry after 503: expected 200 (5xx must not be cached), got %d (%s)", recoverOK.Code, recoverOK.Body.String())
+	}
+
+	// 4. DeleteRoutine idempotency replay: second DELETE with same key replays 204 instead of 404!
+	delKey := "idem-delete-1"
+	cmdsBeforeDel := len(fx.commands.List())
+	del1 := fx.do(t, http.MethodDelete, "/api/v1/routines/"+routineID, ownerTok, nil, map[string]string{
+		httpx.HeaderIdempotencyKey: delKey,
+	}, true)
+	if del1.Code != http.StatusNoContent {
+		t.Fatalf("delete1: expected 204, got %d (%s)", del1.Code, del1.Body.String())
+	}
+	del2 := fx.do(t, http.MethodDelete, "/api/v1/routines/"+routineID, ownerTok, nil, map[string]string{
+		httpx.HeaderIdempotencyKey: delKey,
+	}, true)
+	if del2.Code != http.StatusNoContent {
+		t.Fatalf("delete replay: expected 204, got %d (%s)", del2.Code, del2.Body.String())
+	}
+	if len(fx.commands.List()) != cmdsBeforeDel+1 {
+		t.Fatalf("delete replay enqueued extra delete command: got %d, want %d", len(fx.commands.List()), cmdsBeforeDel+1)
+	}
+
+	// 5. Bounded size & TTL eviction on handler's internal idempotency cache.
+	mclk := &mutableClock{now: fx.clock.Now()}
+	boundedH, err := routinesapi.NewHandler(routinesapi.Config{
+		Routines:              fx.routinesStore.Routines(),
+		Triggers:              fx.routinesStore.Triggers(),
+		Runs:                  fx.routinesStore.Runs(),
+		Bots:                  fx.botsStore.Bots(),
+		Workflows:             fx.prodcapStore.RoutineWorkflows(),
+		Steps:                 fx.prodcapStore.RoutineSteps(),
+		StepRuns:              fx.prodcapStore.RoutineStepRuns(),
+		Tx:                    fx.routinesStore,
+		Enforcer:              fx.enforcer,
+		Clock:                 mclk,
+		IdempotencyTTL:        2 * time.Minute,
+		IdempotencyMaxEntries: 2,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler bounded: %v", err)
+	}
+	ownerPrin := authzenforcer.Principal{Subject: authzenforcer.SubjectForUser(acmeOwnerID), AccountID: acmeAccountID}
+	callCreate := func(key, name string) string {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/bots/"+atlasBotID+"/routines",
+			strings.NewReader(fmt.Sprintf(`{"name":%q,"instruction":"x"}`, name)))
+		req = req.WithContext(ports.WithAccount(authzenforcer.WithPrincipal(req.Context(), ownerPrin), acmeAccountID))
+		req.Header.Set(httpx.HeaderIdempotencyKey, key)
+		rec := httptest.NewRecorder()
+		boundedH.CreateRoutine(rec, req, atlasBotID, gen.CreateRoutineParams{})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("bounded create %s: got %d (%s)", key, rec.Code, rec.Body.String())
+		}
+		return *mustDecodeJSON[gen.Routine](t, rec).Id
+	}
+	idA := callCreate("k-a", "A")
+	_ = callCreate("k-b", "B")
+	_ = callCreate("k-c", "C") // Evicts k-a because maxEntries == 2.
+	idA2 := callCreate("k-a", "A")
+	if idA2 == idA {
+		t.Fatalf("expected k-a to be evicted after maxEntries=2 exceeded, still got %q", idA)
+	}
+	// Advance past TTL: k-c expires and creates fresh routine.
+	mclk.Advance(3 * time.Minute)
+	idCBefore := callCreate("k-ttl", "TTL")
+	mclk.Advance(3 * time.Minute)
+	idCAfter := callCreate("k-ttl", "TTL")
+	if idCAfter == idCBefore {
+		t.Fatalf("expected k-ttl to expire after 2m TTL, still got %q", idCBefore)
+	}
+}
+
+// TestBugbot3_LeaseFallbackRevocationAndAtomicTx verifies defect #3:
+//   - Revoked leased devices are NEVER returned by ResolveLease or queued onto.
+//   - Fallback resolves bots.computer_id -> computers.device_id (unrevoked) and
+//     active unrevoked host devices (revoked="false").
+//   - NEVER reports queued:true / 202 when zero commands were enqueued; RunRoutineNow
+//     returns 503 bot_offline when unrouteable.
+//   - Sync command enqueue executes atomically inside the routine mutation transaction
+//     so an enqueue failure rolls back DB writes cleanly.
+func TestBugbot3_LeaseFallbackRevocationAndAtomicTx(t *testing.T) {
+	ctx := context.Background()
+	fx := setupCloudFixture(t, fixtureOpts{online: false, withLease: true, withCommands: true})
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+
+	sqlDB, err := fx.coreStore.DB().DB()
+	if err != nil {
+		t.Fatalf("coreStore.DB().DB(): %v", err)
+	}
+	if err := storedevices.MigrateSQLiteCloudTables(ctx, sqlDB); err != nil {
+		t.Fatalf("storedevices.MigrateSQLiteCloudTables: %v", err)
+	}
+
+	dStore, err := storedevices.NewStore(fx.coreStore.DB(), storedevices.DialectSQLite, storedevices.WithLogger(fx.logger), storedevices.WithClock(fx.clock))
+	if err != nil {
+		t.Fatalf("storedevices.NewStore: %v", err)
+	}
+	cStore, err := storecomputers.NewStore(fx.coreStore.DB(), storecomputers.DialectSQLite, storecomputers.WithLogger(fx.logger))
+	if err != nil {
+		t.Fatalf("storecomputers.NewStore: %v", err)
+	}
+
+	resolver := routinesapi.NewDevicesLeaseResolver(routinesapi.DevicesLeaseConfig{
+		Leases:    dStore.BotLeases,
+		Devices:   dStore.Devices,
+		Bots:      fx.botsStore.Bots(),
+		Computers: cStore.Computers(),
+		Clock:     fx.clock,
+	})
+
+	// 1. With ZERO devices in the tenant, ResolveLease returns ErrNotFound.
+	if _, err := resolver.ResolveLease(acmeCtx, atlasBotID); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("zero devices ResolveLease: expected ErrNotFound, got %v", err)
+	}
+
+	// 2. Seed a REVOKED device + active bot_lease pointing to it -> MUST be rejected!
+	revokedAt := fx.clock.Now().Add(-time.Minute)
+	revokedDevID := "01JDEVREVOKED0000000000001"
+	if err := dStore.Devices.Put(acmeCtx, storedevices.Device{
+		ID:        revokedDevID,
+		AccountID: acmeAccountID,
+		Name:      "Revoked Laptop",
+		Kind:      storedevices.DeviceKindDesktop,
+		PublicKey: []byte("pk-revoked"),
+		RevokedAt: &revokedAt,
+	}); err != nil {
+		t.Fatalf("seed revoked device: %v", err)
+	}
+	if err := dStore.BotLeases.Put(acmeCtx, storedevices.BotLease{
+		BotID:     atlasBotID,
+		AccountID: acmeAccountID,
+		DeviceID:  revokedDevID,
+		Fence:     9,
+		ExpiresAt: fx.clock.Now().Add(10 * time.Minute),
+	}); err != nil {
+		t.Fatalf("seed revoked bot lease: %v", err)
+	}
+	if lease, err := resolver.ResolveLease(acmeCtx, atlasBotID); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("revoked lease ResolveLease: expected ErrNotFound, got lease=%+v err=%v", lease, err)
+	}
+
+	// 3. Fallback to active unrevoked host device (revoked="false") when lease is revoked/missing.
+	hostDevID := "01JDEVHOST0000000000000002"
+	seenHost := fx.clock.Now().Add(-30 * time.Second)
+	if err := dStore.Devices.Put(acmeCtx, storedevices.Device{
+		ID:         hostDevID,
+		AccountID:  acmeAccountID,
+		Name:       "Active Host",
+		Kind:       storedevices.DeviceKindServer,
+		PublicKey:  []byte("pk-host"),
+		LastSeenAt: &seenHost,
+	}); err != nil {
+		t.Fatalf("seed host device: %v", err)
+	}
+	fallbackHost, err := resolver.ResolveLease(acmeCtx, atlasBotID)
+	if err != nil {
+		t.Fatalf("host fallback ResolveLease: %v", err)
+	}
+	if fallbackHost.DeviceID != hostDevID || fallbackHost.Online {
+		t.Fatalf("host fallback = %+v, want device=%s online=false", fallbackHost, hostDevID)
+	}
+
+	// 4. Fallback prefers bots.computer_id -> computers.device_id (unrevoked) over generic host device.
+	compDevID := "01JDEVCOMP0000000000000003"
+	if err := dStore.Devices.Put(acmeCtx, storedevices.Device{
+		ID:        compDevID,
+		AccountID: acmeAccountID,
+		Name:      "Companion Computer Device",
+		Kind:      storedevices.DeviceKindCompanion,
+		PublicKey: []byte("pk-comp"),
+	}); err != nil {
+		t.Fatalf("seed companion device: %v", err)
+	}
+	compID := "01JCOMP0000000000000000001"
+	if err := cStore.Computers().Put(acmeCtx, storecomputers.Computer{
+		ID:        compID,
+		AccountID: acmeAccountID,
+		Name:      "Mac Studio",
+		Provider:  "local",
+		Size:      "small",
+		State:     "stopped",
+		Role:      "companion",
+		DeviceID:  &compDevID,
+	}); err != nil {
+		t.Fatalf("seed computer: %v", err)
+	}
+	botRow, err := fx.botsStore.Bots().Get(acmeCtx, atlasBotID)
+	if err != nil {
+		t.Fatalf("get atlas bot: %v", err)
+	}
+	botRow.ComputerID = &compID
+	if err := fx.botsStore.Bots().Put(acmeCtx, botRow); err != nil {
+		t.Fatalf("bind computer to atlas bot: %v", err)
+	}
+	fallbackComp, err := resolver.ResolveLease(acmeCtx, atlasBotID)
+	if err != nil {
+		t.Fatalf("computer fallback ResolveLease: %v", err)
+	}
+	if fallbackComp.DeviceID != compDevID || fallbackComp.Online {
+		t.Fatalf("computer fallback = %+v, want device=%s online=false", fallbackComp, compDevID)
+	}
+
+	// 5. Handler behavior when unrouteable (no lease / no unrevoked device):
+	//    Create/Update MUST NOT report queued:true / 202; Delete MUST NOT set X-Hugo-Queued;
+	//    RunRoutineNow MUST return 503 bot_offline with zero routine_runs claimed.
+	ownerTok := mintToken(t, "owner@acme.test", "acme")
+	fx.leaseErr = ports.ErrNotFound
+	unrouteableCreate := fx.do(t, http.MethodPost, "/api/v1/bots/"+atlasBotID+"/routines", ownerTok, map[string]any{
+		"name":        "Unpaired Cloud Routine",
+		"instruction": "Wait for device pairing",
+	}, nil, true)
+	if unrouteableCreate.Code != http.StatusOK {
+		t.Fatalf("unrouteable create: expected 200 (never 202 with 0 commands), got %d (%s)", unrouteableCreate.Code, unrouteableCreate.Body.String())
+	}
+	uDTO := mustDecodeJSON[gen.Routine](t, unrouteableCreate)
+	if uDTO.Queued == nil || *uDTO.Queued {
+		t.Fatalf("unrouteable create queued = %v, want false", uDTO.Queued)
+	}
+	if uDTO.CommandSeq != nil {
+		t.Fatalf("unrouteable create command_seq = %v, want nil", uDTO.CommandSeq)
+	}
+	if len(fx.commands.List()) != 0 {
+		t.Fatalf("expected 0 commands enqueued when unrouteable, got %d", len(fx.commands.List()))
+	}
+
+	unrouteableRun := fx.do(t, http.MethodPost, "/api/v1/routines/"+*uDTO.Id+"/run", ownerTok, map[string]any{}, nil, true)
+	if unrouteableRun.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unrouteable RunRoutineNow: expected 503 bot_offline, got %d (%s)", unrouteableRun.Code, unrouteableRun.Body.String())
+	}
+	if p := mustDecodeJSON[httpx.Problem](t, unrouteableRun); p.Code != httpx.CodeBotOffline {
+		t.Fatalf("unrouteable RunRoutineNow code = %q, want %q", p.Code, httpx.CodeBotOffline)
+	}
+	runsPage, err := fx.routinesStore.Runs().List(acmeCtx, ports.ListOpts{Filter: map[string]string{"routine_id": *uDTO.Id}})
+	if err != nil {
+		t.Fatalf("list runs: %v", err)
+	}
+	if len(runsPage.Items) != 0 {
+		t.Fatalf("expected 0 claimed runs for unrouteable RunRoutineNow, got %d", len(runsPage.Items))
+	}
+
+	unrouteableDel := fx.do(t, http.MethodDelete, "/api/v1/routines/"+*uDTO.Id, ownerTok, nil, nil, true)
+	if unrouteableDel.Code != http.StatusNoContent {
+		t.Fatalf("unrouteable delete: expected 204, got %d", unrouteableDel.Code)
+	}
+	if q := unrouteableDel.Header().Get(routinesapi.HeaderQueued); q != "" {
+		t.Fatalf("unrouteable delete unexpectedly set X-Hugo-Queued=%q with 0 commands", q)
+	}
+
+	// 6. Atomic rollback: when Commands.Enqueue fails inside CreateRoutine, the routine row MUST roll back!
+	fx.leaseErr = nil
+	fx.lease = routinesapi.DeviceLease{DeviceID: hostDevID, Fence: 1, Online: true}
+	fx.commands.err = errors.New("simulated command queue failure")
+	beforeList, err := fx.routinesStore.Routines().List(acmeCtx, ports.ListOpts{Filter: map[string]string{"bot_id": atlasBotID}})
+	if err != nil {
+		t.Fatalf("list routines before rollback test: %v", err)
+	}
+	failCreate := fx.do(t, http.MethodPost, "/api/v1/bots/"+atlasBotID+"/routines", ownerTok, map[string]any{
+		"name":        "Must Roll Back",
+		"instruction": "Should never commit without command",
+		"triggers":    []map[string]any{{"kind": "manual", "spec": map[string]any{}}},
+	}, nil, true)
+	if failCreate.Code < 500 {
+		t.Fatalf("failing enqueue create: expected 5xx, got %d (%s)", failCreate.Code, failCreate.Body.String())
+	}
+	afterList, err := fx.routinesStore.Routines().List(acmeCtx, ports.ListOpts{Filter: map[string]string{"bot_id": atlasBotID}})
+	if err != nil {
+		t.Fatalf("list routines after rollback test: %v", err)
+	}
+	if len(afterList.Items) != len(beforeList.Items) {
+		t.Fatalf("transaction did not roll back on command enqueue failure: before=%d after=%d", len(beforeList.Items), len(afterList.Items))
+	}
+
+	// 7. End-to-end WireApp with real storedevices.Commands + fallback computer device:
+	//    enqueues routine.create atomically inside ONE GORM transaction onto compDevID (offline -> 202 + cseq=1).
+	wiredApp := &app.App{
+		Config:   app.Config{Role: app.RoleAPI},
+		Repos:    app.NewRepos(),
+		Enforcer: fx.enforcer,
+		Clock:    fx.clock,
+		Logger:   fx.logger,
+	}
+	wiredApp.Repos.Register("core.store", fx.coreStore)
+	routinesapi.WireApp(wiredApp)
+	rawWiredH, ok := wiredApp.Repos.Lookup("routines.handler")
+	if !ok {
+		t.Fatalf("WireApp did not register routines.handler")
+	}
+	wiredH := rawWiredH.(*routinesapi.Handler)
+
+	ownerPrin := authzenforcer.Principal{Subject: authzenforcer.SubjectForUser(acmeOwnerID), AccountID: acmeAccountID}
+	wiredCreateReq := httptest.NewRequest(http.MethodPost, "/api/v1/bots/"+atlasBotID+"/routines",
+		strings.NewReader(`{"name":"Wired Fallback Queued","instruction":"sync on reconnect"}`))
+	wiredCreateReq = wiredCreateReq.WithContext(ports.WithAccount(authzenforcer.WithPrincipal(ctx, ownerPrin), acmeAccountID))
+	wiredCreateRec := httptest.NewRecorder()
+	wiredH.CreateRoutine(wiredCreateRec, wiredCreateReq, atlasBotID, gen.CreateRoutineParams{})
+	if wiredCreateRec.Code != http.StatusAccepted {
+		t.Fatalf("WireApp offline fallback create: expected 202, got %d (%s)", wiredCreateRec.Code, wiredCreateRec.Body.String())
+	}
+	wDTO := mustDecodeJSON[gen.Routine](t, wiredCreateRec)
+	if wDTO.Queued == nil || !*wDTO.Queued || wDTO.CommandSeq == nil || *wDTO.CommandSeq != 1 {
+		t.Fatalf("WireApp offline fallback create: queued=%v command_seq=%v, want true & 1", wDTO.Queued, wDTO.CommandSeq)
+	}
+	var cmdCount int64
+	if err := fx.coreStore.DB().Table("commands").Where("device_id = ? AND type = ?", compDevID, routinesapi.CommandTypeRoutineCreate).Count(&cmdCount).Error; err != nil {
+		t.Fatalf("count persisted commands: %v", err)
+	}
+	if cmdCount != 1 {
+		t.Fatalf("expected 1 persisted routine.create command on %s, got %d", compDevID, cmdCount)
+	}
+}
+
+// TestBugbot4_ApplyFirePreservesRunnerStateAndRetriesTransientFailures verifies defect #4:
+//   - appliers.applyFire re-reads the persisted routine_runs row after RunFire and NEVER
+//     clobbers RunFire's RunID or terminal status (e.g. no_changes).
+//   - When ClaimFire sees an existing non-terminal or transiently failed row, applyFire
+//     allows retry execution instead of falsely acking, while deduping truly terminal rows.
+func TestBugbot4_ApplyFirePreservesRunnerStateAndRetriesTransientFailures(t *testing.T) {
+	ctx := context.Background()
+	fx := setupCloudFixture(t, fixtureOpts{online: true, withLease: true, withCommands: true})
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+
+	// Seed a routine row for applyFire.
+	routineID := storeroutines.NewULID()
+	if err := fx.routinesStore.Routines().Put(acmeCtx, storeroutines.Routine{
+		ID:          routineID,
+		AccountID:   acmeAccountID,
+		BotID:       atlasBotID,
+		Name:        "Applier Fire Test",
+		Instruction: "Run checks",
+		Enabled:     true,
+		Retry:       "none",
+		Version:     1,
+	}); err != nil {
+		t.Fatalf("seed routine: %v", err)
+	}
+
+	// Case A: RunFire writes RunID + terminal status "no_changes" -> must be preserved!
+	wantRunID := "01JRUNNER00000000000000001"
+	runnerA := &recordingFireRunner{
+		fn: func(runCtx context.Context, cmd cloudsched.RoutineFireCommand) error {
+			row, err := fx.routinesStore.Runs().Get(runCtx, cmd.FireID)
+			if err != nil {
+				return err
+			}
+			rid := wantRunID
+			row.RunID = &rid
+			row.Status = string(fire.StatusNoChanges)
+			return fx.routinesStore.Runs().Put(runCtx, row)
+		},
+	}
+
+	regA := newFakeApplierRegistry()
+	if err := routinesapi.RegisterAppliers(regA, routinesapi.ApplierConfig{
+		Routines:   fx.routinesStore.Routines(),
+		Triggers:   fx.routinesStore.Triggers(),
+		Runs:       fx.routinesStore.Runs(),
+		Workflows:  fx.prodcapStore.RoutineWorkflows(),
+		Steps:      fx.prodcapStore.RoutineSteps(),
+		StepRuns:   fx.prodcapStore.RoutineStepRuns(),
+		Tx:         fx.routinesStore,
+		FireRunner: runnerA,
+		Clock:      fx.clock,
+	}); err != nil {
+		t.Fatalf("RegisterAppliers A: %v", err)
+	}
+
+	fireIDA := fire.FireID(routineID, routineID, fx.clock.Now(), "ev-preserve")
+	payloadA, _ := json.Marshal(cloudsched.RoutineFireCommand{
+		FireID:      fireIDA,
+		RoutineID:   routineID,
+		TriggerID:   routineID,
+		BotID:       atlasBotID,
+		TriggerKind: fire.TriggerManual,
+		ScheduledAt: fx.clock.Now(),
+		EventID:     "ev-preserve",
+	})
+	resA, err := regA.handlers[routinesapi.CommandTypeRoutineFire](acmeCtx, ports.Command{
+		DeviceID:  acmeDeviceID,
+		AccountID: acmeAccountID,
+		Type:      routinesapi.CommandTypeRoutineFire,
+		Payload:   payloadA,
+	})
+	if err != nil || resA.Rejected {
+		t.Fatalf("applyFire A failed: res=%+v err=%v", resA, err)
+	}
+	gotRowA, err := fx.routinesStore.Runs().Get(acmeCtx, fireIDA)
+	if err != nil {
+		t.Fatalf("get persisted run A: %v", err)
+	}
+	if gotRowA.RunID == nil || *gotRowA.RunID != wantRunID {
+		t.Fatalf("applyFire clobbered RunID: got %v, want %q", gotRowA.RunID, wantRunID)
+	}
+	if gotRowA.Status != string(fire.StatusNoChanges) {
+		t.Fatalf("applyFire clobbered Status: got %q, want %q", gotRowA.Status, fire.StatusNoChanges)
+	}
+
+	// Case B: Transient RunFire error marks failed & returns error; retry executes and succeeds;
+	//         subsequent redelivery after terminal done dedupes without re-running!
+	wantRetryRunID := "01JRUNNER00000000000000002"
+	attempts := 0
+	runnerB := &recordingFireRunner{
+		fn: func(runCtx context.Context, cmd cloudsched.RoutineFireCommand) error {
+			attempts++
+			if attempts == 1 {
+				return errors.New("transient llm outage")
+			}
+			row, err := fx.routinesStore.Runs().Get(runCtx, cmd.FireID)
+			if err != nil {
+				return err
+			}
+			rid := wantRetryRunID
+			row.RunID = &rid
+			row.Status = string(fire.StatusDone)
+			return fx.routinesStore.Runs().Put(runCtx, row)
+		},
+	}
+
+	regB := newFakeApplierRegistry()
+	if err := routinesapi.RegisterAppliers(regB, routinesapi.ApplierConfig{
+		Routines:   fx.routinesStore.Routines(),
+		Triggers:   fx.routinesStore.Triggers(),
+		Runs:       fx.routinesStore.Runs(),
+		Workflows:  fx.prodcapStore.RoutineWorkflows(),
+		Steps:      fx.prodcapStore.RoutineSteps(),
+		StepRuns:   fx.prodcapStore.RoutineStepRuns(),
+		Tx:         fx.routinesStore,
+		FireRunner: runnerB,
+		Clock:      fx.clock,
+	}); err != nil {
+		t.Fatalf("RegisterAppliers B: %v", err)
+	}
+
+	fireIDB := fire.FireID(routineID, routineID, fx.clock.Now(), "ev-retry")
+	payloadB, _ := json.Marshal(cloudsched.RoutineFireCommand{
+		FireID:      fireIDB,
+		RoutineID:   routineID,
+		TriggerID:   routineID,
+		BotID:       atlasBotID,
+		TriggerKind: fire.TriggerManual,
+		ScheduledAt: fx.clock.Now(),
+		EventID:     "ev-retry",
+	})
+	cmdB := ports.Command{
+		DeviceID:  acmeDeviceID,
+		AccountID: acmeAccountID,
+		Type:      routinesapi.CommandTypeRoutineFire,
+		Payload:   payloadB,
+	}
+
+	// Attempt 1: transient failure -> must return error (NOT ack) and record failed.
+	if _, err := regB.handlers[routinesapi.CommandTypeRoutineFire](acmeCtx, cmdB); err == nil {
+		t.Fatalf("expected transient error on attempt 1, got nil")
+	}
+	failedRow, err := fx.routinesStore.Runs().Get(acmeCtx, fireIDB)
+	if err != nil || failedRow.Status != string(fire.StatusFailed) {
+		t.Fatalf("after transient failure: row=%+v err=%v, want status=failed", failedRow, err)
+	}
+
+	// Attempt 2: retry with SAME fire_id -> MUST execute RunFire (not falsely ack duplicate) and succeed!
+	resB2, err := regB.handlers[routinesapi.CommandTypeRoutineFire](acmeCtx, cmdB)
+	if err != nil || resB2.Rejected {
+		t.Fatalf("attempt 2 retry failed: res=%+v err=%v", resB2, err)
+	}
+	if runnerB.Calls() != 2 {
+		t.Fatalf("expected RunFire to be called twice (fail + retry), got %d", runnerB.Calls())
+	}
+	doneRow, err := fx.routinesStore.Runs().Get(acmeCtx, fireIDB)
+	if err != nil {
+		t.Fatalf("get done row B: %v", err)
+	}
+	if doneRow.RunID == nil || *doneRow.RunID != wantRetryRunID || doneRow.Status != string(fire.StatusDone) {
+		t.Fatalf("after retry: got run_id=%v status=%q, want run_id=%q status=done", doneRow.RunID, doneRow.Status, wantRetryRunID)
+	}
+
+	// Attempt 3: redelivery AFTER terminal done -> MUST dedupe cleanly without invoking RunFire again!
+	resB3, err := regB.handlers[routinesapi.CommandTypeRoutineFire](acmeCtx, cmdB)
+	if err != nil || resB3.Rejected {
+		t.Fatalf("attempt 3 duplicate failed: res=%+v err=%v", resB3, err)
+	}
+	if runnerB.Calls() != 2 {
+		t.Fatalf("terminal duplicate re-invoked RunFire: calls=%d, want 2", runnerB.Calls())
+	}
+}
+
+// TestBugbot5_LocalRunRoutineNowPreservesRunnerRunIDAndStatus verifies defect #5:
+// Local-mode Handler.RunRoutineNow re-reads the updated routine_runs row after
+// h.fireRunner.RunFire instead of clobbering it back to dispatched with RunID=nil.
+func TestBugbot5_LocalRunRoutineNowPreservesRunnerRunIDAndStatus(t *testing.T) {
+	ctx := context.Background()
+	fx := setupCloudFixture(t, fixtureOpts{online: true})
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+
+	wantRunID := "01JLOCALRUN000000000000001"
+	localRunner := &recordingFireRunner{
+		fn: func(runCtx context.Context, cmd cloudsched.RoutineFireCommand) error {
+			row, err := fx.routinesStore.Runs().Get(runCtx, cmd.FireID)
+			if err != nil {
+				return err
+			}
+			rid := wantRunID
+			row.RunID = &rid
+			row.Status = string(fire.StatusDone)
+			return fx.routinesStore.Runs().Put(runCtx, row)
+		},
+	}
+
+	localH, err := routinesapi.NewLocalHandler(routinesapi.LocalConfig{
+		Routines:   fx.routinesStore.Routines(),
+		Triggers:   fx.routinesStore.Triggers(),
+		Runs:       fx.routinesStore.Runs(),
+		Bots:       fx.botsStore.Bots(),
+		Workflows:  fx.prodcapStore.RoutineWorkflows(),
+		Steps:      fx.prodcapStore.RoutineSteps(),
+		StepRuns:   fx.prodcapStore.RoutineStepRuns(),
+		Tx:         fx.routinesStore,
+		FireRunner: localRunner,
+		Clock:      fx.clock,
+	})
+	if err != nil {
+		t.Fatalf("NewLocalHandler: %v", err)
+	}
+
+	// Create routine via local handler.
+	createReq := httptest.NewRequest(http.MethodPost, "/api/v1/bots/"+atlasBotID+"/routines",
+		strings.NewReader(`{"name":"Local Runner Check","instruction":"Do work"}`))
+	createReq = createReq.WithContext(acmeCtx)
+	createRec := httptest.NewRecorder()
+	localH.CreateRoutine(createRec, createReq, atlasBotID, gen.CreateRoutineParams{})
+	if createRec.Code != http.StatusOK {
+		t.Fatalf("local create: expected 200, got %d (%s)", createRec.Code, createRec.Body.String())
+	}
+	routineID := *mustDecodeJSON[gen.Routine](t, createRec).Id
+
+	// Trigger manual run via local handler.
+	runReq := httptest.NewRequest(http.MethodPost, "/api/v1/routines/"+routineID+"/run", strings.NewReader(`{}`))
+	runReq = runReq.WithContext(acmeCtx)
+	runRec := httptest.NewRecorder()
+	localH.RunRoutineNow(runRec, runReq, routineID, gen.RunRoutineNowParams{})
+	if runRec.Code != http.StatusOK {
+		t.Fatalf("local RunRoutineNow: expected 200, got %d (%s)", runRec.Code, runRec.Body.String())
+	}
+	runDTO := mustDecodeJSON[gen.Routine](t, runRec)
+	if runDTO.RunId == nil || *runDTO.RunId != wantRunID {
+		t.Fatalf("local RunRoutineNow response run_id = %v, want %q", runDTO.RunId, wantRunID)
+	}
+	if runDTO.Status == nil || *runDTO.Status != string(fire.StatusDone) {
+		t.Fatalf("local RunRoutineNow response status = %v, want %q", runDTO.Status, fire.StatusDone)
+	}
+
+	// Verify persisted DB row was NOT clobbered either!
+	persisted, err := fx.routinesStore.Runs().Get(acmeCtx, *runDTO.FireId)
+	if err != nil {
+		t.Fatalf("get persisted local run: %v", err)
+	}
+	if persisted.RunID == nil || *persisted.RunID != wantRunID {
+		t.Fatalf("persisted local run RunID = %v, want %q", persisted.RunID, wantRunID)
+	}
+	if persisted.Status != string(fire.StatusDone) {
+		t.Fatalf("persisted local run Status = %q, want %q", persisted.Status, fire.StatusDone)
+	}
+}
+
+// TestBugbot6_UpdateRoutineAndApplierPreserveStepIDsUnderFK verifies defect #6:
+// With SQLite PRAGMA foreign_keys = ON, UpdateRoutine and appliers.applyUpdate
+// update preserved step IDs in place inside ONE single transaction (never deleting
+// preserved steps referenced by routine_step_runs.step_id) and cleanly delete
+// dependent routine_step_runs for removed steps inside the same transaction.
+func TestBugbot6_UpdateRoutineAndApplierPreserveStepIDsUnderFK(t *testing.T) {
+	ctx := context.Background()
+	fx := setupCloudFixture(t, fixtureOpts{online: true, withLease: true, withCommands: true})
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+	ownerTok := mintToken(t, "owner@acme.test", "acme")
+
+	// Enable SQLite FK enforcement so any FK violation fails immediately!
+	if err := fx.coreStore.DB().Exec("PRAGMA foreign_keys = ON").Error; err != nil {
+		t.Fatalf("enable PRAGMA foreign_keys: %v", err)
+	}
+
+	// 1. Create a 2-step DAG routine.
+	createRec := fx.do(t, http.MethodPost, "/api/v1/bots/"+atlasBotID+"/routines", ownerTok, map[string]any{
+		"name":          "FK Protected DAG",
+		"workflow_mode": "dag",
+		"steps": []map[string]any{
+			{"step_key": "fetch", "title": "Fetch v1", "depends_on": []string{}},
+			{"step_key": "summarize", "title": "Summarize v1", "depends_on": []string{"fetch"}},
+		},
+	}, nil, true)
+	if createRec.Code != http.StatusOK {
+		t.Fatalf("create DAG: expected 200, got %d (%s)", createRec.Code, createRec.Body.String())
+	}
+	dagDTO := mustDecodeJSON[gen.Routine](t, createRec)
+	dagID := *dagDTO.Id
+	if dagDTO.Steps == nil || len(*dagDTO.Steps) != 2 {
+		t.Fatalf("expected 2 steps, got %+v", dagDTO.Steps)
+	}
+	stepFetchID := *(*dagDTO.Steps)[0].Id
+	stepSumID := *(*dagDTO.Steps)[1].Id
+
+	// 2. Seed a routine_runs row and routine_step_runs referencing BOTH stepFetchID and stepSumID.
+	fireID := fire.FireID(dagID, dagID, fx.clock.Now(), "ev-fk")
+	if _, err := fx.routinesStore.Runs().ClaimFire(acmeCtx, storeroutines.RoutineRun{
+		FireID:      fireID,
+		AccountID:   acmeAccountID,
+		RoutineID:   dagID,
+		TriggerID:   dagID,
+		ScheduledAt: fx.clock.Now(),
+		Status:      string(fire.StatusDone),
+		CreatedAt:   fx.clock.Now(),
+	}); err != nil {
+		t.Fatalf("seed routine_run: %v", err)
+	}
+	srFetchID := storeroutines.NewULID()
+	srSumID := storeroutines.NewULID()
+	for _, sr := range []prodcapstore.RoutineStepRun{
+		{ID: srFetchID, AccountID: acmeAccountID, FireID: fireID, RoutineID: dagID, StepID: stepFetchID, Status: string(portprodcap.StepRunDone), Attempt: 1},
+		{ID: srSumID, AccountID: acmeAccountID, FireID: fireID, RoutineID: dagID, StepID: stepSumID, Status: string(portprodcap.StepRunDone), Attempt: 1},
+	} {
+		if err := fx.prodcapStore.RoutineStepRuns().Put(acmeCtx, sr); err != nil {
+			t.Fatalf("seed step run %s: %v", sr.ID, err)
+		}
+	}
+
+	// 3. PATCH updating step "fetch" in place (preserving stepFetchID), removing "summarize",
+	//    and adding "brief" — MUST succeed under PRAGMA foreign_keys = ON!
+	patch1 := fx.do(t, http.MethodPatch, "/api/v1/routines/"+dagID, ownerTok, map[string]any{
+		"steps": []map[string]any{
+			{"id": stepFetchID, "step_key": "fetch", "title": "Fetch v2", "depends_on": []string{}},
+			{"step_key": "brief", "title": "Brief v1", "depends_on": []string{"fetch"}},
+		},
+	}, nil, true)
+	if patch1.Code != http.StatusOK {
+		t.Fatalf("PATCH preserved+removed steps under FK: expected 200, got %d (%s)", patch1.Code, patch1.Body.String())
+	}
+	patchedDTO := mustDecodeJSON[gen.Routine](t, patch1)
+	if patchedDTO.Steps == nil || len(*patchedDTO.Steps) != 2 {
+		t.Fatalf("expected 2 steps after patch, got %+v", patchedDTO.Steps)
+	}
+	if *(*patchedDTO.Steps)[0].Id != stepFetchID || *(*patchedDTO.Steps)[0].Title != "Fetch v2" {
+		t.Fatalf("preserved step was not updated in place: got %+v", (*patchedDTO.Steps)[0])
+	}
+	stepBriefID := *(*patchedDTO.Steps)[1].Id
+
+	// Historical routine_step_runs for preserved stepFetchID MUST still exist!
+	if _, err := fx.prodcapStore.RoutineStepRuns().Get(acmeCtx, srFetchID); err != nil {
+		t.Fatalf("historical step run for preserved step was deleted or lost: %v", err)
+	}
+	// Removed step's routine_step_runs MUST be cleanly deleted.
+	if _, err := fx.prodcapStore.RoutineStepRuns().Get(acmeCtx, srSumID); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("expected removed step's step_run to be deleted, got err=%v", err)
+	}
+
+	// 4. PATCH swapping step_keys between preserved stepFetchID and stepBriefID (UNIQUE key swap!).
+	swapPatch := fx.do(t, http.MethodPatch, "/api/v1/routines/"+dagID, ownerTok, map[string]any{
+		"steps": []map[string]any{
+			{"id": stepFetchID, "step_key": "brief", "title": "Swapped To Brief", "depends_on": []string{}},
+			{"id": stepBriefID, "step_key": "fetch", "title": "Swapped To Fetch", "depends_on": []string{"brief"}},
+		},
+	}, nil, true)
+	if swapPatch.Code != http.StatusOK {
+		t.Fatalf("PATCH swapping step_keys under FK+UNIQUE: expected 200, got %d (%s)", swapPatch.Code, swapPatch.Body.String())
+	}
+
+	// 5. Bot-side appliers.applyUpdate with preserved step ID under PRAGMA foreign_keys = ON!
+	reg := newFakeApplierRegistry()
+	if err := routinesapi.RegisterAppliers(reg, routinesapi.ApplierConfig{
+		Routines:  fx.routinesStore.Routines(),
+		Triggers:  fx.routinesStore.Triggers(),
+		Runs:      fx.routinesStore.Runs(),
+		Workflows: fx.prodcapStore.RoutineWorkflows(),
+		Steps:     fx.prodcapStore.RoutineSteps(),
+		StepRuns:  fx.prodcapStore.RoutineStepRuns(),
+		Tx:        fx.routinesStore,
+		Clock:     fx.clock,
+	}); err != nil {
+		t.Fatalf("RegisterAppliers: %v", err)
+	}
+	curRoutine, err := fx.routinesStore.Routines().Get(acmeCtx, dagID)
+	if err != nil {
+		t.Fatalf("get routine for applier update: %v", err)
+	}
+	curRoutine.Version++
+	syncPayload, _ := json.Marshal(routinesapi.RoutineSyncPayload{
+		Routine:      curRoutine,
+		WorkflowMode: portprodcap.WorkflowModeDAG,
+		Steps: []prodcapstore.RoutineStep{
+			{
+				ID:           stepFetchID,
+				AccountID:    acmeAccountID,
+				RoutineID:    dagID,
+				StepKey:      "brief",
+				Title:        "Applier Updated In Place",
+				StepOrder:    0,
+				DependsOn:    "[]",
+				ToolOrPrompt: `{"kind":"prompt","prompt":"run"}`,
+				TimeoutSec:   60,
+				RetryPolicy:  "{}",
+				OnFailure:    string(portprodcap.StepFailureAbort),
+			},
+		},
+	})
+	apRes, apErr := reg.handlers[routinesapi.CommandTypeRoutineUpdate](acmeCtx, ports.Command{
+		DeviceID:  acmeDeviceID,
+		AccountID: acmeAccountID,
+		Type:      routinesapi.CommandTypeRoutineUpdate,
+		Payload:   syncPayload,
+	})
+	if apErr != nil || apRes.Rejected {
+		t.Fatalf("appliers.applyUpdate under FK failed: res=%+v err=%v", apRes, apErr)
+	}
+	if _, err := fx.prodcapStore.RoutineStepRuns().Get(acmeCtx, srFetchID); err != nil {
+		t.Fatalf("appliers.applyUpdate lost historical step run for preserved step: %v", err)
+	}
+}
+
+// TestBugbot7_DeleteRoutineCascadesAllChildTablesAtomically verifies defect #7:
+// DeleteRoutine (and appliers.applyDelete) delete routine_step_runs, routine_steps,
+// webhook_endpoints, routine_items, routine_triggers, routine_runs, and routines
+// all inside ONE single transaction in child-first FK order under PRAGMA foreign_keys = ON.
+func TestBugbot7_DeleteRoutineCascadesAllChildTablesAtomically(t *testing.T) {
+	ctx := context.Background()
+	fx := setupCloudFixture(t, fixtureOpts{online: true, withLease: true, withCommands: true})
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+	ownerTok := mintToken(t, "owner@acme.test", "acme")
+
+	// Create Postgres-compatible webhook_endpoints table with FK -> routines(id) and enable FKs!
+	if err := fx.coreStore.DB().Exec(`
+		CREATE TABLE IF NOT EXISTS webhook_endpoints (
+			id char(26) PRIMARY KEY,
+			account_id char(26) NOT NULL,
+			routine_id char(26) NOT NULL REFERENCES routines(id),
+			secret_hash text NOT NULL,
+			created_at timestamp NOT NULL
+		)
+	`).Error; err != nil {
+		t.Fatalf("create webhook_endpoints table: %v", err)
+	}
+	if err := fx.coreStore.DB().Exec("PRAGMA foreign_keys = ON").Error; err != nil {
+		t.Fatalf("enable PRAGMA foreign_keys: %v", err)
+	}
+
+	// Re-create handler after webhook_endpoints table exists so txCoordinator binds Webhooks repo.
+	h, err := routinesapi.NewHandler(routinesapi.Config{
+		Routines:  fx.routinesStore.Routines(),
+		Triggers:  fx.routinesStore.Triggers(),
+		Runs:      fx.routinesStore.Runs(),
+		Items:     fx.routinesStore.Items(),
+		Webhooks:  fx.routinesStore.Webhooks(),
+		Bots:      fx.botsStore.Bots(),
+		Workflows: fx.prodcapStore.RoutineWorkflows(),
+		Steps:     fx.prodcapStore.RoutineSteps(),
+		StepRuns:  fx.prodcapStore.RoutineStepRuns(),
+		Tx:        fx.routinesStore,
+		Commands:  fx.commands,
+		Leases: routinesapi.LeaseResolverFunc(func(_ context.Context, _ string) (routinesapi.DeviceLease, error) {
+			if fx.leaseErr != nil {
+				return routinesapi.DeviceLease{}, fx.leaseErr
+			}
+			return fx.lease, nil
+		}),
+		Enforcer: fx.enforcer,
+		Auditor:  fx.auditor,
+		Clock:    fx.clock,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler with webhooks/items: %v", err)
+	}
+
+	ownerPrin := authzenforcer.Principal{Subject: authzenforcer.SubjectForUser(acmeOwnerID), AccountID: acmeAccountID}
+	authCtx := ports.WithAccount(authzenforcer.WithPrincipal(ctx, ownerPrin), acmeAccountID)
+
+	// Helper to create a fully populated routine across ALL 7 tables.
+	seedFullRoutine := func(name string) (string, string, string) {
+		createReq := httptest.NewRequest(http.MethodPost, "/api/v1/bots/"+atlasBotID+"/routines", strings.NewReader(fmt.Sprintf(`{
+			"name": %q,
+			"workflow_mode": "dag",
+			"triggers": [{"kind": "manual", "spec": {}}],
+			"steps": [{"step_key": "s1", "title": "Step 1", "depends_on": []}]
+		}`, name)))
+		createReq = createReq.WithContext(authCtx)
+		createRec := httptest.NewRecorder()
+		h.CreateRoutine(createRec, createReq, atlasBotID, gen.CreateRoutineParams{})
+		if createRec.Code != http.StatusOK {
+			t.Fatalf("create full routine: expected 200, got %d (%s)", createRec.Code, createRec.Body.String())
+		}
+		dto := mustDecodeJSON[gen.Routine](t, createRec)
+		rid := *dto.Id
+		stepID := *(*dto.Steps)[0].Id
+
+		// Seed routine_runs + routine_step_runs + routine_items + webhook_endpoints.
+		fid := fire.FireID(rid, rid, fx.clock.Now(), "ev-"+name)
+		if _, err := fx.routinesStore.Runs().ClaimFire(acmeCtx, storeroutines.RoutineRun{
+			FireID:      fid,
+			AccountID:   acmeAccountID,
+			RoutineID:   rid,
+			TriggerID:   rid,
+			ScheduledAt: fx.clock.Now(),
+			Status:      string(fire.StatusDone),
+			CreatedAt:   fx.clock.Now(),
+		}); err != nil {
+			t.Fatalf("seed run: %v", err)
+		}
+		if err := fx.prodcapStore.RoutineStepRuns().Put(acmeCtx, prodcapstore.RoutineStepRun{
+			ID:        storeroutines.NewULID(),
+			AccountID: acmeAccountID,
+			FireID:    fid,
+			RoutineID: rid,
+			StepID:    stepID,
+			Status:    string(portprodcap.StepRunDone),
+			Attempt:   1,
+		}); err != nil {
+			t.Fatalf("seed step run: %v", err)
+		}
+		if err := fx.routinesStore.Items().Put(acmeCtx, storeroutines.RoutineItem{
+			RoutineID: rid,
+			ItemKey:   "msg:42",
+			AccountID: acmeAccountID,
+			SeenAt:    fx.clock.Now(),
+		}); err != nil {
+			t.Fatalf("seed routine item: %v", err)
+		}
+		whID := storeroutines.NewULID()
+		if err := fx.routinesStore.Webhooks().Put(acmeCtx, storeroutines.WebhookEndpoint{
+			ID:         whID,
+			AccountID:  acmeAccountID,
+			RoutineID:  rid,
+			SecretHash: "sha256:test-secret-hash",
+			CreatedAt:  fx.clock.Now(),
+		}); err != nil {
+			t.Fatalf("seed webhook endpoint: %v", err)
+		}
+		return rid, fid, whID
+	}
+
+	assertAllDeleted := func(rid string) {
+		t.Helper()
+		checks := []struct {
+			table string
+			col   string
+		}{
+			{"routine_step_runs", "routine_id"},
+			{"routine_steps", "routine_id"},
+			{"webhook_endpoints", "routine_id"},
+			{"routine_items", "routine_id"},
+			{"routine_triggers", "routine_id"},
+			{"routine_runs", "routine_id"},
+			{"routines", "id"},
+		}
+		for _, c := range checks {
+			var cnt int64
+			if err := fx.coreStore.DB().Table(c.table).Where(c.col+" = ?", rid).Count(&cnt).Error; err != nil {
+				t.Fatalf("count %s: %v", c.table, err)
+			}
+			if cnt != 0 {
+				t.Fatalf("table %s still has %d rows for deleted routine %s", c.table, cnt, rid)
+			}
+		}
+	}
+
+	// 1. Delete via HTTP Handler.DeleteRoutine.
+	rid1, _, _ := seedFullRoutine("Delete HTTP")
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/v1/routines/"+rid1, nil)
+	delReq = delReq.WithContext(authCtx)
+	delRec := httptest.NewRecorder()
+	h.DeleteRoutine(delRec, delReq, rid1, gen.DeleteRoutineParams{})
+	if delRec.Code != http.StatusNoContent {
+		t.Fatalf("DeleteRoutine with webhooks+items+steps+runs: expected 204, got %d (%s)", delRec.Code, delRec.Body.String())
+	}
+	assertAllDeleted(rid1)
+
+	// 2. Delete via bot-side appliers.applyDelete.
+	rid2, _, _ := seedFullRoutine("Delete Applier")
+	reg := newFakeApplierRegistry()
+	if err := routinesapi.RegisterAppliers(reg, routinesapi.ApplierConfig{
+		Routines:  fx.routinesStore.Routines(),
+		Triggers:  fx.routinesStore.Triggers(),
+		Runs:      fx.routinesStore.Runs(),
+		Items:     fx.routinesStore.Items(),
+		Webhooks:  fx.routinesStore.Webhooks(),
+		Workflows: fx.prodcapStore.RoutineWorkflows(),
+		Steps:     fx.prodcapStore.RoutineSteps(),
+		StepRuns:  fx.prodcapStore.RoutineStepRuns(),
+		Tx:        fx.routinesStore,
+		Clock:     fx.clock,
+	}); err != nil {
+		t.Fatalf("RegisterAppliers: %v", err)
+	}
+	delPayload, _ := json.Marshal(routinesapi.RoutineDeletePayload{RoutineID: rid2, BotID: atlasBotID})
+	apRes, apErr := reg.handlers[routinesapi.CommandTypeRoutineDelete](acmeCtx, ports.Command{
+		DeviceID:  acmeDeviceID,
+		AccountID: acmeAccountID,
+		Type:      routinesapi.CommandTypeRoutineDelete,
+		Payload:   delPayload,
+	})
+	if apErr != nil || apRes.Rejected {
+		t.Fatalf("appliers.applyDelete with webhooks+items+steps+runs failed: res=%+v err=%v", apRes, apErr)
+	}
+	assertAllDeleted(rid2)
+	_ = ownerTok
 }
