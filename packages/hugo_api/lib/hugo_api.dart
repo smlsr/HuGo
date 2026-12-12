@@ -62,6 +62,7 @@ export 'package:hugo_api/src/model/device.dart';
 export 'package:hugo_api/src/model/fleet_report.dart';
 export 'package:hugo_api/src/model/fleet_service_row.dart';
 export 'package:hugo_api/src/model/health_info.dart';
+export 'package:hugo_api/src/model/inference_model.dart';
 export 'package:hugo_api/src/model/list_approvals200_response.dart';
 export 'package:hugo_api/src/model/list_audit_events200_response.dart';
 export 'package:hugo_api/src/model/list_bots200_response.dart';
