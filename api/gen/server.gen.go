@@ -35472,11 +35472,19 @@ type SaveTeachDraftResponse200Headers struct {
 	XRateLimitRemaining *int
 }
 
+// SaveTeachDraftResponse202Headers the declared response headers of an HTTP 202 response for SaveTeachDraft
+type SaveTeachDraftResponse202Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
 type SaveTeachDraftResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *TeachSession
+	// JSON202 the response for an HTTP 202 `application/json` response
+	JSON202 *TeachSession
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -35497,11 +35505,18 @@ type SaveTeachDraftResponse struct {
 	ApplicationproblemJSON503 *Unavailable
 	// Headers200 the parsed response headers for an HTTP 200 response
 	Headers200 *SaveTeachDraftResponse200Headers
+	// Headers202 the parsed response headers for an HTTP 202 response
+	Headers202 *SaveTeachDraftResponse202Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r SaveTeachDraftResponse) GetJSON200() *TeachSession {
 	return r.JSON200
+}
+
+// GetJSON202 returns the response for an HTTP 202 `application/json` response
+func (r SaveTeachDraftResponse) GetJSON202() *TeachSession {
+	return r.JSON202
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
@@ -56521,6 +56536,13 @@ func ParseSaveTeachDraftResponse(rsp *http.Response) (*SaveTeachDraftResponse, e
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 202:
+		var dest TeachSession
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON202 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
 		var dest BadRequest
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -56604,6 +56626,23 @@ func ParseSaveTeachDraftResponse(rsp *http.Response) (*SaveTeachDraftResponse, e
 			headers.XRateLimitRemaining = &value
 		}
 		response.Headers200 = &headers
+	case rsp.StatusCode == 202:
+		var headers SaveTeachDraftResponse202Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers202 = &headers
 	}
 
 	return response, nil
@@ -95757,6 +95796,46 @@ func (response SaveTeachDraft200JSONResponse) VisitSaveTeachDraftResponse(w http
 	return err
 }
 
+type SaveTeachDraft202ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type SaveTeachDraft202JSONResponse struct {
+	Body    TeachSession
+	Headers SaveTeachDraft202ResponseHeaders
+}
+
+func (response SaveTeachDraft202JSONResponse) VisitSaveTeachDraftResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type SaveTeachDraft400ApplicationProblemPlusJSONResponse struct {
 	BadRequestApplicationProblemPlusJSONResponse
 }
@@ -103604,28 +103683,29 @@ var swaggerSpec = []string{
 	"NsZzTxvP1fPOmtxLsweqpFZ99oCxADDNFteHIY4DifrKbOunRVUOQcG3tFF/wGQf/R8tNEpS+pks1K18",
 	"ZZHCyjp811AVq83SWbNMiAfVHlgwi6/wBLZqFysKKMU2fNFl+RWm8s8LIGn7RZX4xNh1JjSTs65VJc/7",
 	"gbp6FJgS9zg1rTc1g63QJnVUzSpWUltrK7N+3gp8YEAs//W6MvL+cCqa4CvLIKPpqJlXTWQbAO1ZliXN",
-	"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",
+	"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",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

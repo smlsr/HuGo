@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -36,35 +37,34 @@ import (
 	"github.com/hugo-ai/hugo/internal/httpx"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	"github.com/hugo-ai/hugo/internal/store/bots"
+	"github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/devices"
 	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
+	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
 const (
-	// LogEvent is the canonical structured log event for API-TEACH.
+	// LogEvent is the structured log event name for API-TEACH handlers.
 	LogEvent = "api.api_teach"
 
-	// AuthzObject is the Casbin object for all teach operations.
+	// AuthzObject is the Casbin object declared on all four Teach operations
+	// in api/openapi/paths/teach.yaml.
 	AuthzObject = "teach"
 
-	// AuthzActRead is the Casbin action for getTeachDraft.
-	AuthzActRead = "read"
-
-	// AuthzActWrite is the Casbin action for start/stop/save teach operations.
+	// AuthzActRead and AuthzActWrite are the Casbin actions declared on Teach operations.
+	AuthzActRead  = "read"
 	AuthzActWrite = "write"
 
-	// StatusRecording through StatusExpired are the canonical TeachSession
-	// lifecycle states defined in docs/spec/DOMAIN-FLOWS.md F6.
+	// Teach session lifecycle states (DOMAIN-FLOWS.md F6).
 	StatusRecording = "recording"
 	StatusCompiling = "compiling"
 	StatusDrafted   = "drafted"
 	StatusSaved     = "saved"
 	StatusExpired   = "expired"
 
-	// TargetModeBotBrowser and TargetModeExtension are the supported recording
-	// capture targets for startTeachSession.
+	// Valid recording target modes for startTeachSession.
 	TargetModeBotBrowser = "bot_browser"
 	TargetModeExtension  = "extension"
 
@@ -82,18 +82,95 @@ const (
 	maxForwardedBody     = 2 << 20
 	maxBlobArtifactBytes = 2 << 20
 
-	skillSourceTeach = "teach"
+	maxCacheEntries = 4096
+	cacheTTL        = 24 * time.Hour
+
+	skillSourceTeach        = "teach"
+	bundleManifestVersion   = 1
+	bundleManifestMediaType = "application/vnd.hugo.skill-bundle+json"
 )
 
-var teachSecretTokenRE = regexp.MustCompile(`(?i)\b(?:sk-[a-z0-9_-]{8,}|gh[pou]_[a-z0-9]{12,}|xox[baprs]-[a-z0-9-]{8,}|akia[0-9a-z]{16}|aiza[0-9a-z_-]{20,})\b`)
+var (
+	// teachSecretTokenRE redacts API credentials and token formats beyond
+	// app.ScrubText and telemetry.ScrubString so secrets never reach
+	// transcripts, events, URLs, drafts, or logs.
+	teachSecretTokenRE = regexp.MustCompile(`(?i)\b(?:hugo_sk_[a-z0-9_-]{6,}|hugo_[a-z0-9_-]{4,}|(?:sk|rk|pk)[-_](?:proj[-_]|live[-_]|test[-_]|ant[-_])?[a-z0-9_-]{8,}|gh[pousr]_[a-z0-9]{10,}|github_pat_[a-z0-9_]{16,}|xox[baprs]-[a-z0-9-]{8,}|akia[0-9a-z]{16}|aiza[0-9a-z_-]{20,})\b`)
+	teachJWTRE         = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*`)
 
-// scrubTeachText applies app.ScrubText and additionally redacts common API
-// credential prefixes so secrets never reach transcripts, events, or drafts.
+	errCrossTenantSkill = errors.New("teach: cross-tenant skill_id collision")
+)
+
+// scrubTeachText applies app.ScrubText, telemetry.ScrubString, and extended
+// credential token redaction so secrets never reach transcripts, events, or drafts.
 func scrubTeachText(s string) string {
 	if s == "" {
 		return ""
 	}
-	return teachSecretTokenRE.ReplaceAllString(app.ScrubText(s), "[REDACTED]")
+	out := app.ScrubText(s)
+	out = telemetry.ScrubString(out, false)
+	out = teachJWTRE.ReplaceAllString(out, telemetry.RedactedPlaceholder)
+	out = teachSecretTokenRE.ReplaceAllString(out, telemetry.RedactedPlaceholder)
+	return out
+}
+
+// scrubTeachURL removes userinfo, query strings, and fragments from a URL and
+// scrubs any residual secret tokens in the remaining scheme/host/path.
+func scrubTeachURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return scrubTeachText(raw)
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
+	u.RawFragment = ""
+	return scrubTeachText(u.String())
+}
+
+func scrubTeachDraft(d *gen.TeachDraft) {
+	if d == nil {
+		return
+	}
+	if d.Name != nil {
+		s := scrubTeachText(*d.Name)
+		d.Name = &s
+	}
+	if d.Description != nil {
+		s := scrubTeachText(*d.Description)
+		d.Description = &s
+	}
+	if d.SkillMd != nil {
+		s := scrubTeachText(*d.SkillMd)
+		d.SkillMd = &s
+	}
+	if d.ReplayYaml != nil {
+		s := scrubTeachText(*d.ReplayYaml)
+		d.ReplayYaml = &s
+	}
+}
+
+func scrubTeachSession(s *gen.TeachSession) {
+	if s == nil {
+		return
+	}
+	if s.Goal != nil {
+		g := scrubTeachText(*s.Goal)
+		s.Goal = &g
+	}
+	if s.StartUrl != nil {
+		u := scrubTeachURL(*s.StartUrl)
+		if u == "" {
+			s.StartUrl = nil
+		} else {
+			s.StartUrl = &u
+		}
+	}
+	scrubTeachDraft(s.Draft)
 }
 
 // TeachEvent captures one scrubbed interaction event recorded during a teach
@@ -108,12 +185,35 @@ type TeachEvent struct {
 	Timestamp string `json:"timestamp,omitempty"`
 }
 
-// teachArtifact is stored as a content-addressed blob under events_ref so both
-// the scrubbed events and the compiled draft survive across cloud replicas.
+// teachArtifact is stored as a content-addressed blob under events_ref so
+// session metadata (cap, mode, start_url, device_id), scrubbed events, and
+// compiled drafts survive across cloud replicas.
 type teachArtifact struct {
-	Version int            `json:"version"`
-	Events  []TeachEvent   `json:"events,omitempty"`
-	Draft   gen.TeachDraft `json:"draft"`
+	Version            int             `json:"version"`
+	MaxDurationSeconds int             `json:"max_duration_seconds,omitempty"`
+	TargetMode         string          `json:"target_mode,omitempty"`
+	StartURL           string          `json:"start_url,omitempty"`
+	DeviceID           string          `json:"device_id,omitempty"`
+	Events             []TeachEvent    `json:"events,omitempty"`
+	Draft              *gen.TeachDraft `json:"draft,omitempty"`
+}
+
+// skillBundleManifest mirrors internal/skills/store's canonical multi-file
+// bundle manifest so saved teach skills store both SKILL.md and replay.yaml.
+type skillBundleManifest struct {
+	Version int                       `json:"version"`
+	Digest  string                    `json:"digest"`
+	Files   []skillBundleManifestFile `json:"files"`
+}
+
+type skillBundleManifestFile struct {
+	Path        string `json:"path"`
+	BlobSHA     string `json:"blob_sha"`
+	SHA256      string `json:"sha256"`
+	Mode        uint32 `json:"mode"`
+	Size        int64  `json:"size"`
+	ContentType string `json:"content_type"`
+	Executable  bool   `json:"executable"`
 }
 
 // Config configures a cloud Teach API Handler.
@@ -122,6 +222,7 @@ type Config struct {
 	Skills         ports.SkillRepo[mcpskills.Skill]
 	SkillRevisions ports.Repo[mcpskills.SkillRevision]
 	Bots           ports.BotRepo[bots.Bot]
+	Computers      ports.ComputerRepo[computers.Computer]
 	BotLeases      ports.BotLeaseRepo[devices.BotLease]
 	Devices        ports.DeviceRepo[devices.Device]
 	Blobs          ports.Blobs
@@ -129,7 +230,7 @@ type Config struct {
 	Forwarder      ports.Forwarder
 	Bus            ports.Bus
 	Tx             ports.Tx
-	Enforcer       *enforcer.Enforcer
+	Enforcer       app.Enforcer
 	Auditor        enforcer.AuditRecorder
 	Clock          ports.Clock
 	Logger         *slog.Logger
@@ -138,13 +239,16 @@ type Config struct {
 
 type idempotencyKey struct {
 	accountID string
+	subject   string
 	op        string
 	key       string
 }
 
 type idempotencyEntry struct {
 	payloadHash string
+	statusCode  int
 	session     gen.TeachSession
+	updatedAt   time.Time
 }
 
 type sessionMetaKey struct {
@@ -158,6 +262,8 @@ type sessionMeta struct {
 	startURL           string
 	deviceID           string
 	draft              *gen.TeachDraft
+	events             []TeachEvent
+	updatedAt          time.Time
 }
 
 // Handler implements the four Teach strict-server OpenAPI operations for
@@ -168,6 +274,7 @@ type Handler struct {
 	skills         ports.SkillRepo[mcpskills.Skill]
 	skillRevisions ports.Repo[mcpskills.SkillRevision]
 	bots           ports.BotRepo[bots.Bot]
+	computers      ports.ComputerRepo[computers.Computer]
 	botLeases      ports.BotLeaseRepo[devices.BotLease]
 	devices        ports.DeviceRepo[devices.Device]
 	blobs          ports.Blobs
@@ -175,11 +282,14 @@ type Handler struct {
 	forwarder      ports.Forwarder
 	bus            ports.Bus
 	tx             ports.Tx
-	enforcer       *enforcer.Enforcer
+	enforcer       app.Enforcer
 	auditor        enforcer.AuditRecorder
 	clock          ports.Clock
 	logger         *slog.Logger
 	tracer         trace.Tracer
+	app            *app.App
+
+	eventSeq atomic.Int64
 
 	mu   sync.RWMutex
 	idem map[idempotencyKey]idempotencyEntry
@@ -208,6 +318,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		skills:         cfg.Skills,
 		skillRevisions: cfg.SkillRevisions,
 		bots:           cfg.Bots,
+		computers:      cfg.Computers,
 		botLeases:      cfg.BotLeases,
 		devices:        cfg.Devices,
 		blobs:          cfg.Blobs,
@@ -225,13 +336,123 @@ func NewHandler(cfg Config) (*Handler, error) {
 	}, nil
 }
 
+// --- Lazy Dependency Resolution (supports WireApp registration order independence) ---
+
+func (h *Handler) getEnforcer() app.Enforcer {
+	if h.enforcer != nil {
+		return h.enforcer
+	}
+	if h.app != nil {
+		if h.app.Enforcer != nil {
+			return h.app.Enforcer
+		}
+		if h.app.Repos != nil {
+			if raw, ok := h.app.Repos.Lookup("authz.enforcer"); ok {
+				if e, ok := raw.(app.Enforcer); ok && e != nil {
+					return e
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (h *Handler) getForwarder() ports.Forwarder {
+	if h.forwarder != nil {
+		return h.forwarder
+	}
+	if h.app != nil {
+		return h.app.Forwarder
+	}
+	return nil
+}
+
+func (h *Handler) getCommands() ports.Commands {
+	if h.app != nil && h.app.Commands != nil {
+		return h.app.Commands
+	}
+	return h.commands
+}
+
+func (h *Handler) getBlobs() ports.Blobs {
+	if h.blobs != nil {
+		return h.blobs
+	}
+	if h.app != nil {
+		return h.app.Blobs
+	}
+	return nil
+}
+
+func (h *Handler) getBus() ports.Bus {
+	if h.bus != nil {
+		return h.bus
+	}
+	if h.app != nil {
+		return h.app.Bus
+	}
+	return nil
+}
+
+func (h *Handler) getTx() ports.Tx {
+	if h.tx != nil {
+		return h.tx
+	}
+	if h.app != nil {
+		return h.app.Tx
+	}
+	return nil
+}
+
+func (h *Handler) getComputers() ports.ComputerRepo[computers.Computer] {
+	if h.computers != nil {
+		return h.computers
+	}
+	if h.app != nil && h.app.Repos != nil {
+		if raw, ok := h.app.Repos.Lookup("computers"); ok {
+			if r, ok := raw.(ports.ComputerRepo[computers.Computer]); ok {
+				return r
+			}
+		}
+	}
+	return nil
+}
+
+func (h *Handler) getBotLeases() ports.BotLeaseRepo[devices.BotLease] {
+	if h.botLeases != nil {
+		return h.botLeases
+	}
+	if h.app != nil && h.app.Repos != nil {
+		if raw, ok := h.app.Repos.Lookup("bot_leases"); ok {
+			if r, ok := raw.(ports.BotLeaseRepo[devices.BotLease]); ok {
+				return r
+			}
+		}
+	}
+	return nil
+}
+
+func (h *Handler) getDevices() ports.DeviceRepo[devices.Device] {
+	if h.devices != nil {
+		return h.devices
+	}
+	if h.app != nil && h.app.Repos != nil {
+		if raw, ok := h.app.Repos.Lookup("devices"); ok {
+			if r, ok := raw.(ports.DeviceRepo[devices.Device]); ok {
+				return r
+			}
+		}
+	}
+	return nil
+}
+
 // StartTeachSession implements POST /api/v1/bots/{botId}/teach/sessions.
 func (h *Handler) StartTeachSession(ctx context.Context, req gen.StartTeachSessionRequestObject) (gen.StartTeachSessionResponseObject, error) {
 	ctx, span := h.tracer.Start(ctx, "teach.start_session",
 		trace.WithAttributes(attribute.String("teach.operation", "startTeachSession")))
 	defer span.End()
 
-	accountID, principal, authProb := h.authorize(ctx, AuthzActWrite)
+	accountID, principal, authProb := h.authorize(ctx, "startTeachSession", AuthzActWrite)
 	if authProb != nil {
 		h.logOp(ctx, accountID, req.BotId, authOutcome(authProb.Status))
 		return startProblemResponse(authProb), nil
@@ -259,13 +480,13 @@ func (h *Handler) StartTeachSession(ctx context.Context, req gen.StartTeachSessi
 		"start_url":            parsed.startURL,
 		"device_id":            parsed.deviceID,
 	})
-	if cached, hit, conflict := h.checkIdempotency(accountID, "startTeachSession", idemKey, payloadHash); conflict {
+	if entry, hit, conflict := h.checkIdempotency(accountID, principal.Subject, "startTeachSession", idemKey, payloadHash); conflict {
 		h.logOp(ctx, accountID, botID, "idempotency_conflict")
 		return startProblemResponse(problemWith(ctx, http.StatusConflict, httpx.CodeConflict, "Idempotency-Key reused with different request payload")), nil
 	} else if hit {
-		h.logOp(ctx, accountID, botID, "idempotent_replay")
+		h.logOp(ctx, accountID, derefStr(entry.session.BotId), "idempotent_replay")
 		return gen.StartTeachSession200JSONResponse{
-			Body:    cached,
+			Body:    entry.session,
 			Headers: gen.StartTeachSession200ResponseHeaders{XHugoVersion: strPtr(buildinfo.FullVersion())},
 		}, nil
 	}
@@ -277,7 +498,7 @@ func (h *Handler) StartTeachSession(ctx context.Context, req gen.StartTeachSessi
 		botRow, err = h.bots.Get(ctx, botID)
 		if err != nil {
 			if errors.Is(err, ports.ErrNotFound) {
-				h.recordCrossTenantRefusal(ctx, principal, AuthzActWrite)
+				h.recordAuthzRefusal(ctx, principal, "startTeachSession", AuthzActWrite, "cross_tenant_or_missing", http.StatusNotFound)
 				h.logOp(ctx, accountID, botID, "not_found")
 				return startProblemResponse(problemWith(ctx, http.StatusNotFound, httpx.CodeNotFound, "bot not found")), nil
 			}
@@ -286,163 +507,147 @@ func (h *Handler) StartTeachSession(ctx context.Context, req gen.StartTeachSessi
 		}
 	}
 
-	// Validate explicit device_id belongs to caller's tenant when DeviceRepo is wired.
-	if parsed.deviceID != "" && h.devices != nil {
-		if _, err := h.devices.Get(ctx, parsed.deviceID); err != nil {
-			if errors.Is(err, ports.ErrNotFound) {
-				h.recordCrossTenantRefusal(ctx, principal, AuthzActWrite)
-				h.logOp(ctx, accountID, botID, "device_not_found")
-				return startProblemResponse(problemWith(ctx, http.StatusNotFound, httpx.CodeNotFound, "device not found")), nil
-			}
-			h.logOp(ctx, accountID, botID, "store_error")
-			return startProblemResponse(problemWith(ctx, http.StatusInternalServerError, httpx.CodeInternal, "failed to load device")), nil
-		}
-	}
-
-	deviceID := h.resolveDeviceID(ctx, botID, parsed.deviceID, botRow.ComputerID)
-
-	// Per DOMAIN-FLOWS.md F4, live teach operations forward through the device
-	// tunnel when a Forwarder is configured and return 503 bot_offline if offline.
-	if h.forwarder != nil {
-		if deviceID == "" {
-			h.logOp(ctx, accountID, botID, "bot_offline")
-			return startProblemResponse(problemWith(ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, "target bot has no active online device")), nil
-		}
-		fwdPayload := map[string]any{
-			"goal":                 parsed.goal,
-			"max_duration_seconds": parsed.maxDurationSeconds,
-			"target_mode":          parsed.targetMode,
-		}
-		if parsed.startURL != "" {
-			fwdPayload["start_url"] = parsed.startURL
-		}
-		if deviceID != "" {
-			fwdPayload["device_id"] = deviceID
-		}
-		session, prob := h.forwardTeachRequest(
-			ctx,
-			principal,
-			deviceID,
-			http.MethodPost,
-			"/api/v1/bots/"+url.PathEscape(botID)+"/teach/sessions",
-			idemKey,
-			fwdPayload,
-		)
-		if prob != nil {
+	// Validate explicit device_id belongs to caller's tenant and is not revoked.
+	if parsed.deviceID != "" {
+		if prob := h.validateExplicitDevice(ctx, principal, "startTeachSession", parsed.deviceID); prob != nil {
 			h.logOp(ctx, accountID, botID, prob.Code)
 			return startProblemResponse(prob), nil
 		}
-		// Enforce bot_id consistency before mirroring into the cloud store.
-		sessionID := derefStr(session.Id)
-		if sessionID == "" || len(sessionID) > maxULIDLen {
-			sessionID = mcpskills.NewULID()
-			session.Id = strPtr(sessionID)
-		}
-		if derefStr(session.BotId) != "" && derefStr(session.BotId) != botID {
-			h.logOp(ctx, accountID, botID, "forward_mismatch")
-			return startProblemResponse(problemWith(ctx, http.StatusInternalServerError, httpx.CodeInternal, "forwarded teach session bot_id mismatch")), nil
-		}
-		session.BotId = strPtr(botID)
-		if derefStr(session.Goal) == "" {
-			session.Goal = strPtr(parsed.goal)
-		}
-		if derefStr(session.Status) == "" {
-			session.Status = strPtr(StatusRecording)
-		}
-		startedAt := h.now()
-		if session.StartedAt != nil && !session.StartedAt.IsZero() {
-			startedAt = session.StartedAt.UTC()
-		} else {
-			session.StartedAt = &startedAt
-		}
-		session.DeviceId = strPtrIfNotEmpty(deviceID)
-		session.MaxDurationSeconds = intPtr(parsed.maxDurationSeconds)
-		session.TargetMode = strPtr(parsed.targetMode)
-		session.StartUrl = strPtrIfNotEmpty(parsed.startURL)
-
-		row := mcpskills.TeachRecording{
-			ID:        sessionID,
-			AccountID: accountID,
-			BotID:     botID,
-			Goal:      derefStr(session.Goal),
-			Status:    derefStr(session.Status),
-			EventsRef: session.EventsRef,
-			SkillID:   session.SkillId,
-			StartedAt: startedAt,
-			StoppedAt: session.StoppedAt,
-		}
-		if err := h.recordings.Put(ctx, row); err != nil {
-			h.logOp(ctx, accountID, botID, "store_error")
-			return startProblemResponse(mapStoreErr(ctx, err)), nil
-		}
-		h.saveMeta(accountID, sessionID, sessionMeta{
-			maxDurationSeconds: parsed.maxDurationSeconds,
-			targetMode:         parsed.targetMode,
-			startURL:           parsed.startURL,
-			deviceID:           deviceID,
-			draft:              session.Draft,
-		})
-		h.recordIdempotency(accountID, "startTeachSession", idemKey, payloadHash, session)
-		h.logOp(ctx, accountID, botID, "ok")
-		return gen.StartTeachSession200JSONResponse{
-			Body:    session,
-			Headers: gen.StartTeachSession200ResponseHeaders{XHugoVersion: strPtr(buildinfo.FullVersion())},
-		}, nil
 	}
 
-	// Cloud-persisted path (when no live tunnel forwarder is attached).
+	// Reject concurrent active recording sessions on the same bot (auto-expiring
+	// any recording whose duration cap has already elapsed).
 	now := h.now()
-	sessionID := mcpskills.NewULID()
+	if prob := h.checkConcurrentRecording(ctx, accountID, botID, now); prob != nil {
+		h.logOp(ctx, accountID, botID, prob.Code)
+		return startProblemResponse(prob), nil
+	}
+
+	// Per DOMAIN-FLOWS.md F4 & F6, live teach start MUST forward through an
+	// active device tunnel and return 503 bot_offline whenever offline or unset.
+	fwd := h.getForwarder()
+	deviceID, devErr := h.resolveOnlineDeviceID(ctx, botID, parsed.deviceID, "", botRow.ComputerID)
+	if devErr != nil {
+		h.logOp(ctx, accountID, botID, "store_error")
+		return startProblemResponse(problemWith(ctx, http.StatusInternalServerError, httpx.CodeInternal, "failed to resolve bot device")), nil
+	}
+	if fwd == nil || deviceID == "" {
+		h.logOp(ctx, accountID, botID, "bot_offline")
+		return startProblemResponse(problemWith(ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, "target bot is offline")), nil
+	}
+
+	fwdPayload := map[string]any{
+		"goal":                 parsed.goal,
+		"max_duration_seconds": parsed.maxDurationSeconds,
+		"target_mode":          parsed.targetMode,
+	}
+	if parsed.startURL != "" {
+		fwdPayload["start_url"] = parsed.startURL
+	}
+	if deviceID != "" {
+		fwdPayload["device_id"] = deviceID
+	}
+
+	session, prob := h.forwardTeachRequest(
+		ctx,
+		fwd,
+		principal,
+		deviceID,
+		http.MethodPost,
+		"/api/v1/bots/"+url.PathEscape(botID)+"/teach/sessions",
+		idemKey,
+		fwdPayload,
+	)
+	if prob != nil {
+		h.logOp(ctx, accountID, botID, prob.Code)
+		return startProblemResponse(prob), nil
+	}
+
+	// Scrub all forwarded text/draft fields before persisting, caching, or returning.
+	scrubTeachSession(&session)
+
+	// Enforce bot_id consistency before mirroring into the cloud store.
+	sessionID := derefStr(session.Id)
+	if sessionID == "" || len(sessionID) > maxULIDLen {
+		sessionID = mcpskills.NewULID()
+		session.Id = strPtr(sessionID)
+	}
+	if derefStr(session.BotId) != "" && derefStr(session.BotId) != botID {
+		h.logOp(ctx, accountID, botID, "forward_mismatch")
+		return startProblemResponse(problemWith(ctx, http.StatusInternalServerError, httpx.CodeInternal, "forwarded teach session bot_id mismatch")), nil
+	}
+	session.BotId = strPtr(botID)
+	if derefStr(session.Goal) == "" {
+		session.Goal = strPtr(parsed.goal)
+	}
+	if derefStr(session.Status) == "" {
+		session.Status = strPtr(StatusRecording)
+	}
+	startedAt := now
+	if session.StartedAt != nil && !session.StartedAt.IsZero() {
+		startedAt = session.StartedAt.UTC()
+	} else {
+		session.StartedAt = &startedAt
+	}
+	maxDur := clampDurationSeconds(parsed.maxDurationSeconds)
+	if session.MaxDurationSeconds != nil && *session.MaxDurationSeconds > 0 && *session.MaxDurationSeconds < maxDur {
+		maxDur = *session.MaxDurationSeconds
+	}
+	session.DeviceId = strPtrIfNotEmpty(deviceID)
+	session.MaxDurationSeconds = intPtr(maxDur)
+	session.TargetMode = strPtr(parsed.targetMode)
+	session.StartUrl = strPtrIfNotEmpty(parsed.startURL)
+
+	meta := sessionMeta{
+		maxDurationSeconds: maxDur,
+		targetMode:         parsed.targetMode,
+		startURL:           parsed.startURL,
+		deviceID:           deviceID,
+		draft:              cloneTeachDraft(session.Draft),
+		updatedAt:          now,
+	}
+
+	eventsRef := session.EventsRef
+	if blobs := h.getBlobs(); blobs != nil {
+		if ref, bErr := storeTeachArtifact(ctx, blobs, teachArtifact{
+			Version:            1,
+			MaxDurationSeconds: maxDur,
+			TargetMode:         parsed.targetMode,
+			StartURL:           parsed.startURL,
+			DeviceID:           deviceID,
+			Draft:              session.Draft,
+		}); bErr == nil && ref != "" {
+			eventsRef = &ref
+			session.EventsRef = &ref
+		}
+	}
+
 	row := mcpskills.TeachRecording{
 		ID:        sessionID,
 		AccountID: accountID,
 		BotID:     botID,
-		Goal:      parsed.goal,
-		Status:    StatusRecording,
-		StartedAt: now,
+		Goal:      scrubTeachText(derefStr(session.Goal)),
+		Status:    derefStr(session.Status),
+		EventsRef: eventsRef,
+		SkillID:   session.SkillId,
+		StartedAt: startedAt,
+		StoppedAt: session.StoppedAt,
 	}
 	if err := h.recordings.Put(ctx, row); err != nil {
 		h.logOp(ctx, accountID, botID, "store_error")
 		return startProblemResponse(mapStoreErr(ctx, err)), nil
 	}
 
-	var commandID string
-	var queued bool
-	if h.commands != nil && deviceID != "" {
-		cmdPayload, _ := json.Marshal(StartSessionCommand{
-			IdempotencyKey:     idemKey,
-			SessionID:          sessionID,
-			BotID:              botID,
-			Goal:               parsed.goal,
-			MaxDurationSeconds: parsed.maxDurationSeconds,
-			TargetMode:         parsed.targetMode,
-			StartURL:           parsed.startURL,
-		})
-		if cmd, err := h.commands.Enqueue(ctx, deviceID, CmdTeachSessionStart, cmdPayload); err == nil {
-			commandID = formatCommandID(cmd)
-			queued = true
-		}
-	}
-
-	meta := sessionMeta{
-		maxDurationSeconds: parsed.maxDurationSeconds,
-		targetMode:         parsed.targetMode,
-		startURL:           parsed.startURL,
-		deviceID:           deviceID,
-	}
 	h.saveMeta(accountID, sessionID, meta)
-
-	resp := recordingToSession(row, &meta, nil, commandID, queued)
-	h.recordIdempotency(accountID, "startTeachSession", idemKey, payloadHash, resp)
-	h.publishTeachEvent(ctx, accountID, "teach.session.started", map[string]any{
-		"session_id": sessionID,
-		"bot_id":     botID,
-		"status":     StatusRecording,
+	h.recordIdempotency(accountID, principal.Subject, "startTeachSession", idemKey, payloadHash, http.StatusOK, session)
+	h.publishAsyncEvent(ctx, accountID, deviceID, botID, gen.TeachStartedEvent{
+		SessionID:  sessionID,
+		ComputerID: derefStr(botRow.ComputerID),
+		Goal:       row.Goal,
 	})
 	h.logOp(ctx, accountID, botID, "ok")
-
 	return gen.StartTeachSession200JSONResponse{
-		Body:    resp,
+		Body:    cloneTeachSession(session),
 		Headers: gen.StartTeachSession200ResponseHeaders{XHugoVersion: strPtr(buildinfo.FullVersion())},
 	}, nil
 }
@@ -453,7 +658,7 @@ func (h *Handler) StopTeachSession(ctx context.Context, req gen.StopTeachSession
 		trace.WithAttributes(attribute.String("teach.operation", "stopTeachSession")))
 	defer span.End()
 
-	accountID, principal, authProb := h.authorize(ctx, AuthzActWrite)
+	accountID, principal, authProb := h.authorize(ctx, "stopTeachSession", AuthzActWrite)
 	if authProb != nil {
 		h.logOp(ctx, accountID, "", authOutcome(authProb.Status))
 		return stopProblemResponse(authProb), nil
@@ -480,13 +685,13 @@ func (h *Handler) StopTeachSession(ctx context.Context, req gen.StopTeachSession
 		"reason":     parsed.reason,
 		"compile":    parsed.compile,
 	})
-	if cached, hit, conflict := h.checkIdempotency(accountID, "stopTeachSession", idemKey, payloadHash); conflict {
+	if entry, hit, conflict := h.checkIdempotency(accountID, principal.Subject, "stopTeachSession", idemKey, payloadHash); conflict {
 		h.logOp(ctx, accountID, "", "idempotency_conflict")
 		return stopProblemResponse(problemWith(ctx, http.StatusConflict, httpx.CodeConflict, "Idempotency-Key reused with different request payload")), nil
 	} else if hit {
-		h.logOp(ctx, accountID, derefStr(cached.BotId), "idempotent_replay")
+		h.logOp(ctx, accountID, derefStr(entry.session.BotId), "idempotent_replay")
 		return gen.StopTeachSession200JSONResponse{
-			Body:    cached,
+			Body:    entry.session,
 			Headers: gen.StopTeachSession200ResponseHeaders{XHugoVersion: strPtr(buildinfo.FullVersion())},
 		}, nil
 	}
@@ -494,7 +699,7 @@ func (h *Handler) StopTeachSession(ctx context.Context, req gen.StopTeachSession
 	rec, err := h.recordings.Get(ctx, sessionID)
 	if err != nil {
 		if errors.Is(err, ports.ErrNotFound) {
-			h.recordCrossTenantRefusal(ctx, principal, AuthzActWrite)
+			h.recordAuthzRefusal(ctx, principal, "stopTeachSession", AuthzActWrite, "cross_tenant_or_missing", http.StatusNotFound)
 			h.logOp(ctx, accountID, "", "not_found")
 			return stopProblemResponse(problemWith(ctx, http.StatusNotFound, httpx.CodeNotFound, "teach session not found")), nil
 		}
@@ -503,17 +708,52 @@ func (h *Handler) StopTeachSession(ctx context.Context, req gen.StopTeachSession
 	}
 
 	now := h.now()
-	meta, hasMeta := h.loadMeta(accountID, sessionID)
-	capDur := MaxSessionDuration
-	if hasMeta && meta.maxDurationSeconds > 0 {
-		capDur = time.Duration(meta.maxDurationSeconds) * time.Second
+	meta, _ := h.loadSessionState(ctx, accountID, rec)
+	capDur := durationCapFromMeta(meta)
+
+	var botComputerID *string
+	if h.bots != nil && rec.BotID != "" {
+		if botRow, bErr := h.bots.Get(ctx, rec.BotID); bErr == nil {
+			botComputerID = botRow.ComputerID
+		}
 	}
 
-	// Enforce 10-minute cap when stopping an expired recording session.
+	fwd := h.getForwarder()
+	deviceID, devErr := h.resolveOnlineDeviceID(ctx, rec.BotID, "", meta.deviceID, botComputerID)
+	if devErr != nil {
+		h.logOp(ctx, accountID, rec.BotID, "store_error")
+		return stopProblemResponse(problemWith(ctx, http.StatusInternalServerError, httpx.CodeInternal, "failed to resolve bot device")), nil
+	}
+
+	// Enforce recording duration cap; still forward stop to hugod when online so
+	// the bot-side recorder halts cleanly before transitioning cloud state to expired.
 	if rec.Status == StatusRecording && now.Sub(rec.StartedAt) > capDur {
+		if fwd != nil && deviceID != "" {
+			_, _ = h.forwardTeachRequest(
+				ctx,
+				fwd,
+				principal,
+				deviceID,
+				http.MethodPost,
+				"/api/v1/teach/sessions/"+url.PathEscape(sessionID)+"/stop",
+				"",
+				map[string]any{
+					"reason":  "timeout",
+					"compile": false,
+				},
+			)
+		}
 		rec.Status = StatusExpired
 		rec.StoppedAt = &now
-		_ = h.recordings.Put(ctx, rec)
+		if putErr := h.recordings.Put(ctx, rec); putErr != nil {
+			h.logOp(ctx, accountID, rec.BotID, "store_error")
+			return stopProblemResponse(mapStoreErr(ctx, putErr)), nil
+		}
+		h.publishAsyncEvent(ctx, accountID, deviceID, rec.BotID, gen.TeachStoppedEvent{
+			SessionID: sessionID,
+			Reason:    "timeout",
+			Status:    StatusExpired,
+		})
 		h.logOp(ctx, accountID, rec.BotID, "session_expired")
 		return stopProblemResponse(problemWith(ctx, http.StatusConflict, httpx.CodeConflict, "teach session exceeded maximum recording duration and expired")), nil
 	}
@@ -522,110 +762,96 @@ func (h *Handler) StopTeachSession(ctx context.Context, req gen.StopTeachSession
 		return stopProblemResponse(problemWith(ctx, http.StatusConflict, httpx.CodeConflict, "teach session is already in terminal state "+rec.Status)), nil
 	}
 
-	deviceID := h.resolveDeviceID(ctx, rec.BotID, meta.deviceID, nil)
-
-	// Per DOMAIN-FLOWS.md F4, live teach stop forwards through the tunnel when
-	// a Forwarder is configured and returns 503 bot_offline if offline.
-	if h.forwarder != nil {
-		if deviceID == "" {
-			h.logOp(ctx, accountID, rec.BotID, "bot_offline")
-			return stopProblemResponse(problemWith(ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, "target bot has no active online device")), nil
-		}
-		fwdPayload := map[string]any{
-			"reason":  parsed.reason,
-			"compile": parsed.compile,
-		}
-		if len(parsed.events) > 0 {
-			fwdPayload["events"] = parsed.events
-		}
-		if parsed.eventsRef != "" {
-			fwdPayload["events_ref"] = parsed.eventsRef
-		}
-		session, prob := h.forwardTeachRequest(
-			ctx,
-			principal,
-			deviceID,
-			http.MethodPost,
-			"/api/v1/teach/sessions/"+url.PathEscape(sessionID)+"/stop",
-			idemKey,
-			fwdPayload,
-		)
-		if prob != nil {
-			h.logOp(ctx, accountID, rec.BotID, prob.Code)
-			return stopProblemResponse(prob), nil
-		}
-		if derefStr(session.Id) != "" && derefStr(session.Id) != sessionID {
-			h.logOp(ctx, accountID, rec.BotID, "forward_mismatch")
-			return stopProblemResponse(problemWith(ctx, http.StatusInternalServerError, httpx.CodeInternal, "forwarded teach session id mismatch")), nil
-		}
-		session.Id = strPtr(sessionID)
-		session.BotId = strPtr(rec.BotID)
-		if derefStr(session.Goal) == "" {
-			session.Goal = strPtr(rec.Goal)
-		}
-		if derefStr(session.Status) == "" {
-			session.Status = strPtr(StatusDrafted)
-		}
-		stoppedAt := now
-		if session.StoppedAt != nil && !session.StoppedAt.IsZero() {
-			stoppedAt = session.StoppedAt.UTC()
-		} else {
-			session.StoppedAt = &stoppedAt
-		}
-		rec.Status = derefStr(session.Status)
-		rec.StoppedAt = &stoppedAt
-		if session.EventsRef != nil && strings.TrimSpace(*session.EventsRef) != "" {
-			rec.EventsRef = session.EventsRef
-		}
-		if session.Draft != nil {
-			meta.draft = session.Draft
-			if rec.EventsRef == nil && h.blobs != nil {
-				if ref, bErr := h.storeArtifact(ctx, parsed.events, *session.Draft); bErr == nil {
-					rec.EventsRef = &ref
-					session.EventsRef = &ref
-				}
-			}
-		}
-		if err := h.recordings.Put(ctx, rec); err != nil {
-			h.logOp(ctx, accountID, rec.BotID, "store_error")
-			return stopProblemResponse(mapStoreErr(ctx, err)), nil
-		}
-		h.saveMeta(accountID, sessionID, meta)
-		h.recordIdempotency(accountID, "stopTeachSession", idemKey, payloadHash, session)
-		h.logOp(ctx, accountID, rec.BotID, "ok")
-		return gen.StopTeachSession200JSONResponse{
-			Body:    session,
-			Headers: gen.StopTeachSession200ResponseHeaders{XHugoVersion: strPtr(buildinfo.FullVersion())},
-		}, nil
+	// Per DOMAIN-FLOWS.md F4 & F6, live teach stop MUST forward through the tunnel
+	// and return 503 bot_offline whenever offline or unset.
+	if fwd == nil || deviceID == "" {
+		h.logOp(ctx, accountID, rec.BotID, "bot_offline")
+		return stopProblemResponse(problemWith(ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, "target bot is offline")), nil
 	}
 
-	// Local cloud compilation pass (recording -> compiling -> drafted | expired).
-	var compiled *gen.TeachDraft
-	switch {
-	case parsed.reason == "cancelled":
-		rec.Status = StatusExpired
-	case !parsed.compile:
-		rec.Status = StatusCompiling
-	default:
-		draft := compileDraft(rec.Goal, parsed.events, now)
-		compiled = &draft
-		rec.Status = StatusDrafted
+	fwdPayload := map[string]any{
+		"reason":  parsed.reason,
+		"compile": parsed.compile,
 	}
-	rec.StoppedAt = &now
-
+	if len(parsed.events) > 0 {
+		fwdPayload["events"] = parsed.events
+	}
 	if parsed.eventsRef != "" {
-		ref := parsed.eventsRef
-		rec.EventsRef = &ref
-	} else if compiled != nil && h.blobs != nil {
-		if ref, bErr := h.storeArtifact(ctx, parsed.events, *compiled); bErr == nil {
+		fwdPayload["events_ref"] = parsed.eventsRef
+	}
+	session, prob := h.forwardTeachRequest(
+		ctx,
+		fwd,
+		principal,
+		deviceID,
+		http.MethodPost,
+		"/api/v1/teach/sessions/"+url.PathEscape(sessionID)+"/stop",
+		idemKey,
+		fwdPayload,
+	)
+	if prob != nil {
+		h.logOp(ctx, accountID, rec.BotID, prob.Code)
+		return stopProblemResponse(prob), nil
+	}
+
+	// Scrub all forwarded fields (including compiled draft) before storing or caching.
+	scrubTeachSession(&session)
+
+	if derefStr(session.Id) != "" && derefStr(session.Id) != sessionID {
+		h.logOp(ctx, accountID, rec.BotID, "forward_mismatch")
+		return stopProblemResponse(problemWith(ctx, http.StatusInternalServerError, httpx.CodeInternal, "forwarded teach session id mismatch")), nil
+	}
+	session.Id = strPtr(sessionID)
+	session.BotId = strPtr(rec.BotID)
+	if derefStr(session.Goal) == "" {
+		session.Goal = strPtr(scrubTeachText(rec.Goal))
+	}
+	if derefStr(session.Status) == "" {
+		session.Status = strPtr(StatusDrafted)
+	}
+	stoppedAt := now
+	if session.StoppedAt != nil && !session.StoppedAt.IsZero() {
+		stoppedAt = session.StoppedAt.UTC()
+	} else {
+		session.StoppedAt = &stoppedAt
+	}
+	if meta.maxDurationSeconds > 0 {
+		session.MaxDurationSeconds = intPtr(meta.maxDurationSeconds)
+	}
+	if meta.targetMode != "" {
+		session.TargetMode = strPtr(meta.targetMode)
+	}
+	if meta.startURL != "" {
+		session.StartUrl = strPtr(meta.startURL)
+	}
+	session.DeviceId = strPtrIfNotEmpty(deviceID)
+
+	rec.Status = derefStr(session.Status)
+	rec.StoppedAt = &stoppedAt
+	if session.EventsRef != nil && strings.TrimSpace(*session.EventsRef) != "" {
+		rec.EventsRef = session.EventsRef
+	}
+	if session.Draft != nil {
+		meta.draft = cloneTeachDraft(session.Draft)
+	}
+	if len(parsed.events) > 0 {
+		meta.events = append([]TeachEvent(nil), parsed.events...)
+	}
+	meta.deviceID = deviceID
+	meta.updatedAt = now
+
+	if blobs := h.getBlobs(); blobs != nil {
+		if ref, bErr := storeTeachArtifact(ctx, blobs, teachArtifact{
+			Version:            1,
+			MaxDurationSeconds: meta.maxDurationSeconds,
+			TargetMode:         meta.targetMode,
+			StartURL:           meta.startURL,
+			DeviceID:           meta.deviceID,
+			Events:             meta.events,
+			Draft:              meta.draft,
+		}); bErr == nil && ref != "" {
 			rec.EventsRef = &ref
-		}
-	} else if len(parsed.events) > 0 && h.blobs != nil {
-		if raw, mErr := json.Marshal(parsed.events); mErr == nil {
-			if info, bErr := h.blobs.Put(ctx, bytes.NewReader(raw), "application/json"); bErr == nil {
-				s := "sha256:" + info.SHA256
-				rec.EventsRef = &s
-			}
+			session.EventsRef = &ref
 		}
 	}
 
@@ -634,20 +860,37 @@ func (h *Handler) StopTeachSession(ctx context.Context, req gen.StopTeachSession
 		return stopProblemResponse(mapStoreErr(ctx, err)), nil
 	}
 
-	meta.draft = compiled
 	h.saveMeta(accountID, sessionID, meta)
+	h.recordIdempotency(accountID, principal.Subject, "stopTeachSession", idemKey, payloadHash, http.StatusOK, session)
 
-	resp := recordingToSession(rec, &meta, compiled, "", false)
-	h.recordIdempotency(accountID, "stopTeachSession", idemKey, payloadHash, resp)
-	h.publishTeachEvent(ctx, accountID, "teach.session.stopped", map[string]any{
-		"session_id": sessionID,
-		"bot_id":     rec.BotID,
-		"status":     rec.Status,
+	var evCountPtr *int32
+	if session.Draft != nil && session.Draft.StepsCount != nil {
+		c := int32(*session.Draft.StepsCount)
+		evCountPtr = &c
+	} else if len(parsed.events) > 0 {
+		c := int32(len(parsed.events))
+		evCountPtr = &c
+	}
+	h.publishAsyncEvent(ctx, accountID, deviceID, rec.BotID, gen.TeachStoppedEvent{
+		SessionID:  sessionID,
+		EventCount: evCountPtr,
+		Reason:     parsed.reason,
+		Status:     rec.Status,
 	})
-	h.logOp(ctx, accountID, rec.BotID, "ok")
+	if rec.Status == StatusDrafted {
+		var draftDigest string
+		if session.Draft != nil {
+			draftDigest, _ = computeSkillBundleDigest(derefStr(session.Draft.SkillMd), derefStr(session.Draft.ReplayYaml))
+		}
+		h.publishAsyncEvent(ctx, accountID, deviceID, rec.BotID, gen.TeachDraftedEvent{
+			SessionID: sessionID,
+			Digest:    draftDigest,
+		})
+	}
 
+	h.logOp(ctx, accountID, rec.BotID, "ok")
 	return gen.StopTeachSession200JSONResponse{
-		Body:    resp,
+		Body:    cloneTeachSession(session),
 		Headers: gen.StopTeachSession200ResponseHeaders{XHugoVersion: strPtr(buildinfo.FullVersion())},
 	}, nil
 }
@@ -660,7 +903,7 @@ func (h *Handler) GetTeachDraft(ctx context.Context, req gen.GetTeachDraftReques
 		trace.WithAttributes(attribute.String("teach.operation", "getTeachDraft")))
 	defer span.End()
 
-	accountID, principal, authProb := h.authorize(ctx, AuthzActRead)
+	accountID, principal, authProb := h.authorize(ctx, "getTeachDraft", AuthzActRead)
 	if authProb != nil {
 		h.logOp(ctx, accountID, "", authOutcome(authProb.Status))
 		return getDraftProblemResponse(authProb), nil
@@ -676,7 +919,7 @@ func (h *Handler) GetTeachDraft(ctx context.Context, req gen.GetTeachDraftReques
 	rec, err := h.recordings.Get(ctx, sessionID)
 	if err != nil {
 		if errors.Is(err, ports.ErrNotFound) {
-			h.recordCrossTenantRefusal(ctx, principal, AuthzActRead)
+			h.recordAuthzRefusal(ctx, principal, "getTeachDraft", AuthzActRead, "cross_tenant_or_missing", http.StatusNotFound)
 			h.logOp(ctx, accountID, "", "not_found")
 			return getDraftProblemResponse(problemWith(ctx, http.StatusNotFound, httpx.CodeNotFound, "teach session not found")), nil
 		}
@@ -685,23 +928,24 @@ func (h *Handler) GetTeachDraft(ctx context.Context, req gen.GetTeachDraftReques
 	}
 
 	now := h.now()
-	meta, hasMeta := h.loadMeta(accountID, sessionID)
-	capDur := MaxSessionDuration
-	if hasMeta && meta.maxDurationSeconds > 0 {
-		capDur = time.Duration(meta.maxDurationSeconds) * time.Second
-	}
+	meta, hasMeta := h.loadSessionState(ctx, accountID, rec)
+	capDur := durationCapFromMeta(meta)
 	if rec.Status == StatusRecording && now.Sub(rec.StartedAt) > capDur {
 		rec.Status = StatusExpired
 		rec.StoppedAt = &now
-		_ = h.recordings.Put(ctx, rec)
+		if putErr := h.recordings.Put(ctx, rec); putErr != nil {
+			h.logOp(ctx, accountID, rec.BotID, "store_error")
+			return getDraftProblemResponse(mapStoreErr(ctx, putErr)), nil
+		}
 	}
 
-	draft := h.resolveDraft(ctx, accountID, rec, meta)
+	draft := h.resolveDraft(ctx, rec, meta)
 	var metaPtr *sessionMeta
 	if hasMeta {
 		metaPtr = &meta
 	}
 	resp := recordingToSession(rec, metaPtr, draft, "", false)
+	scrubTeachSession(&resp)
 	h.logOp(ctx, accountID, rec.BotID, "ok")
 
 	return gen.GetTeachDraft200JSONResponse{
@@ -712,14 +956,15 @@ func (h *Handler) GetTeachDraft(ctx context.Context, req gen.GetTeachDraftReques
 
 // SaveTeachDraft implements POST /api/v1/teach/sessions/{sessionId}/save.
 // Per DOMAIN-FLOWS.md F4, saving a draft into a skill is a config write: the
-// cloud writes the skill and updated recording rows and enqueues a durable
-// teach.draft.save command so offline bots apply it on reconnect.
+// cloud atomically writes the skill, revision, updated recording, and enqueues
+// a durable teach.draft.save command so offline bots apply it on reconnect
+// (returning 202 Accepted when queued).
 func (h *Handler) SaveTeachDraft(ctx context.Context, req gen.SaveTeachDraftRequestObject) (gen.SaveTeachDraftResponseObject, error) {
 	ctx, span := h.tracer.Start(ctx, "teach.save_draft",
 		trace.WithAttributes(attribute.String("teach.operation", "saveTeachDraft")))
 	defer span.End()
 
-	accountID, principal, authProb := h.authorize(ctx, AuthzActWrite)
+	accountID, principal, authProb := h.authorize(ctx, "saveTeachDraft", AuthzActWrite)
 	if authProb != nil {
 		h.logOp(ctx, accountID, "", authOutcome(authProb.Status))
 		return saveProblemResponse(authProb), nil
@@ -750,13 +995,19 @@ func (h *Handler) SaveTeachDraft(ctx context.Context, req gen.SaveTeachDraftRequ
 		"skill_id":    parsed.skillID,
 		"device_id":   parsed.deviceID,
 	})
-	if cached, hit, conflict := h.checkIdempotency(accountID, "saveTeachDraft", idemKey, payloadHash); conflict {
+	if entry, hit, conflict := h.checkIdempotency(accountID, principal.Subject, "saveTeachDraft", idemKey, payloadHash); conflict {
 		h.logOp(ctx, accountID, "", "idempotency_conflict")
 		return saveProblemResponse(problemWith(ctx, http.StatusConflict, httpx.CodeConflict, "Idempotency-Key reused with different request payload")), nil
 	} else if hit {
-		h.logOp(ctx, accountID, derefStr(cached.BotId), "idempotent_replay")
+		h.logOp(ctx, accountID, derefStr(entry.session.BotId), "idempotent_replay")
+		if entry.statusCode == http.StatusAccepted {
+			return gen.SaveTeachDraft202JSONResponse{
+				Body:    entry.session,
+				Headers: gen.SaveTeachDraft202ResponseHeaders{XHugoVersion: strPtr(buildinfo.FullVersion())},
+			}, nil
+		}
 		return gen.SaveTeachDraft200JSONResponse{
-			Body:    cached,
+			Body:    entry.session,
 			Headers: gen.SaveTeachDraft200ResponseHeaders{XHugoVersion: strPtr(buildinfo.FullVersion())},
 		}, nil
 	}
@@ -764,7 +1015,7 @@ func (h *Handler) SaveTeachDraft(ctx context.Context, req gen.SaveTeachDraftRequ
 	rec, err := h.recordings.Get(ctx, sessionID)
 	if err != nil {
 		if errors.Is(err, ports.ErrNotFound) {
-			h.recordCrossTenantRefusal(ctx, principal, AuthzActWrite)
+			h.recordAuthzRefusal(ctx, principal, "saveTeachDraft", AuthzActWrite, "cross_tenant_or_missing", http.StatusNotFound)
 			h.logOp(ctx, accountID, "", "not_found")
 			return saveProblemResponse(problemWith(ctx, http.StatusNotFound, httpx.CodeNotFound, "teach session not found")), nil
 		}
@@ -772,30 +1023,35 @@ func (h *Handler) SaveTeachDraft(ctx context.Context, req gen.SaveTeachDraftRequ
 		return saveProblemResponse(problemWith(ctx, http.StatusInternalServerError, httpx.CodeInternal, "failed to load teach session")), nil
 	}
 
-	if rec.Status == StatusExpired {
+	switch rec.Status {
+	case StatusExpired:
 		h.logOp(ctx, accountID, rec.BotID, "session_expired")
 		return saveProblemResponse(problemWith(ctx, http.StatusConflict, httpx.CodeConflict, "cannot save an expired teach session")), nil
-	}
-	if rec.Status == StatusRecording {
+	case StatusRecording:
 		h.logOp(ctx, accountID, rec.BotID, "session_recording")
 		return saveProblemResponse(problemWith(ctx, http.StatusConflict, httpx.CodeConflict, "teach session must be stopped before saving")), nil
+	case StatusCompiling:
+		h.logOp(ctx, accountID, rec.BotID, "session_compiling")
+		return saveProblemResponse(problemWith(ctx, http.StatusConflict, httpx.CodeConflict, "teach session draft is still compiling")), nil
 	}
 
-	if parsed.deviceID != "" && h.devices != nil {
-		if _, err := h.devices.Get(ctx, parsed.deviceID); err != nil {
-			if errors.Is(err, ports.ErrNotFound) {
-				h.recordCrossTenantRefusal(ctx, principal, AuthzActWrite)
-				h.logOp(ctx, accountID, rec.BotID, "device_not_found")
-				return saveProblemResponse(problemWith(ctx, http.StatusNotFound, httpx.CodeNotFound, "device not found")), nil
-			}
-			h.logOp(ctx, accountID, rec.BotID, "store_error")
-			return saveProblemResponse(problemWith(ctx, http.StatusInternalServerError, httpx.CodeInternal, "failed to load device")), nil
+	if parsed.deviceID != "" {
+		if prob := h.validateExplicitDevice(ctx, principal, "saveTeachDraft", parsed.deviceID); prob != nil {
+			h.logOp(ctx, accountID, rec.BotID, prob.Code)
+			return saveProblemResponse(prob), nil
+		}
+	}
+
+	var botComputerID *string
+	if h.bots != nil && rec.BotID != "" {
+		if botRow, bErr := h.bots.Get(ctx, rec.BotID); bErr == nil {
+			botComputerID = botRow.ComputerID
 		}
 	}
 
 	now := h.now()
-	meta, hasMeta := h.loadMeta(accountID, sessionID)
-	existingDraft := h.resolveDraft(ctx, accountID, rec, meta)
+	meta, hasMeta := h.loadSessionState(ctx, accountID, rec)
+	existingDraft := h.resolveDraft(ctx, rec, meta)
 
 	description := parsed.description
 	if description == "" {
@@ -806,27 +1062,28 @@ func (h *Handler) SaveTeachDraft(ctx context.Context, req gen.SaveTeachDraftRequ
 		skillMD = derefStr(existingDraft.SkillMd)
 	}
 	if skillMD == "" {
-		skillMD = renderSkillMD(parsed.name, description, nil)
+		skillMD = renderSkillMD(parsed.name, description, meta.events)
 	}
 	replayYAML := parsed.replayYAML
 	if replayYAML == "" && existingDraft != nil {
 		replayYAML = derefStr(existingDraft.ReplayYaml)
 	}
 	if replayYAML == "" {
-		replayYAML = renderReplayYAML(description, nil)
+		replayYAML = renderReplayYAML(description, meta.events)
 	}
 
 	// Scrub any accidental secret-like values before persisting or queueing.
+	cleanName := scrubTeachText(parsed.name)
 	description = scrubTeachText(description)
 	skillMD = scrubTeachText(skillMD)
 	replayYAML = scrubTeachText(replayYAML)
 
-	stepsCount := 0
-	if existingDraft != nil && existingDraft.StepsCount != nil {
+	stepsCount := len(meta.events)
+	if existingDraft != nil && existingDraft.StepsCount != nil && *existingDraft.StepsCount > stepsCount {
 		stepsCount = *existingDraft.StepsCount
 	}
 	savedDraft := gen.TeachDraft{
-		Name:        strPtr(parsed.name),
+		Name:        strPtr(cleanName),
 		Description: strPtr(description),
 		SkillMd:     strPtr(skillMD),
 		ReplayYaml:  strPtr(replayYAML),
@@ -834,17 +1091,11 @@ func (h *Handler) SaveTeachDraft(ctx context.Context, req gen.SaveTeachDraftRequ
 		CompiledAt:  &now,
 	}
 
-	bundleBytes, _ := json.Marshal(map[string]string{
-		"SKILL.md":    skillMD,
-		"replay.yaml": replayYAML,
-	})
-	digestSum := sha256.Sum256(bundleBytes)
-	digest := "sha256:" + hex.EncodeToString(digestSum[:])
-	contentRef := digest
-	if h.blobs != nil {
-		if info, bErr := h.blobs.Put(ctx, bytes.NewReader(bundleBytes), "application/json"); bErr == nil {
-			contentRef = "sha256:" + info.SHA256
-		}
+	blobs := h.getBlobs()
+	digest, contentRef, bErr := storeSkillBundle(ctx, blobs, skillMD, replayYAML)
+	if bErr != nil {
+		h.logOp(ctx, accountID, rec.BotID, "blob_error")
+		return saveProblemResponse(problemWith(ctx, http.StatusInternalServerError, httpx.CodeInternal, "failed to store skill bundle")), nil
 	}
 
 	skillID := parsed.skillID
@@ -861,29 +1112,65 @@ func (h *Handler) SaveTeachDraft(ctx context.Context, req gen.SaveTeachDraftRequ
 		botIDPtr = &b
 	}
 
-	author := "system"
-	if principal != nil && principal.Subject != "" {
-		author = principal.Subject
+	author := principal.Subject
+	if author == "" {
+		author = "system"
 	}
 
-	deviceID := h.resolveDeviceID(ctx, rec.BotID, firstNonEmpty(parsed.deviceID, meta.deviceID), nil)
+	// Resolve target device preserving paired/last-known unrevoked device even
+	// when its online lease has expired so offline bots drain teach.draft.save
+	// upon reconnect (DOMAIN-FLOWS.md F4).
+	deviceID, _, devErr := h.resolveTargetDeviceID(ctx, rec.BotID, parsed.deviceID, meta.deviceID, botComputerID)
+	if devErr != nil {
+		h.logOp(ctx, accountID, rec.BotID, "store_error")
+		return saveProblemResponse(problemWith(ctx, http.StatusInternalServerError, httpx.CodeInternal, "failed to resolve target device")), nil
+	}
 
+	meta.draft = cloneTeachDraft(&savedDraft)
+	if deviceID != "" {
+		meta.deviceID = deviceID
+	}
+	meta.updatedAt = now
+	if blobs != nil {
+		if ref, artErr := storeTeachArtifact(ctx, blobs, teachArtifact{
+			Version:            1,
+			MaxDurationSeconds: meta.maxDurationSeconds,
+			TargetMode:         meta.targetMode,
+			StartURL:           meta.startURL,
+			DeviceID:           meta.deviceID,
+			Events:             meta.events,
+			Draft:              &savedDraft,
+		}); artErr == nil && ref != "" {
+			rec.EventsRef = &ref
+		}
+	}
+
+	cmds := h.getCommands()
 	var (
-		commandID string
-		queued    bool
+		commandID     string
+		queued        bool
+		savedRevision = 1
 	)
 
 	persistFn := func(txCtx context.Context) error {
 		if h.skills != nil {
 			revision := 1
-			if existing, gErr := h.skills.Get(txCtx, skillID); gErr == nil {
+			existedInTenant := false
+			existing, gErr := h.skills.Get(txCtx, skillID)
+			if gErr == nil {
 				revision = existing.Revision + 1
+				existedInTenant = true
+			} else if !errors.Is(gErr, ports.ErrNotFound) {
+				// Never swallow transient storage errors as revision 1.
+				return gErr
 			}
+			savedRevision = revision
+
 			skillRow := mcpskills.Skill{
 				ID:          skillID,
 				AccountID:   accountID,
 				BotID:       botIDPtr,
-				Name:        parsed.name,
+				Name:        cleanName,
 				Description: description,
 				Source:      skillSourceTeach,
 				Revision:    revision,
@@ -891,8 +1178,13 @@ func (h *Handler) SaveTeachDraft(ctx context.Context, req gen.SaveTeachDraftRequ
 				ContentRef:  contentRef,
 				Enabled:     parsed.enabled,
 			}
-			if err := h.skills.Put(txCtx, skillRow); err != nil {
-				return err
+			if putErr := h.skills.Put(txCtx, skillRow); putErr != nil {
+				// Distinguish a cross-tenant PK collision from an in-tenant conflict
+				// so another tenant's skill_id never leaks via a 409 oracle.
+				if parsed.skillID != "" && !existedInTenant && errors.Is(putErr, ports.ErrConflict) {
+					return errCrossTenantSkill
+				}
+				return putErr
 			}
 			if h.skillRevisions != nil {
 				revRow := mcpskills.SkillRevision{
@@ -918,48 +1210,49 @@ func (h *Handler) SaveTeachDraft(ctx context.Context, req gen.SaveTeachDraftRequ
 		if err := h.recordings.Put(txCtx, rec); err != nil {
 			return err
 		}
+
+		if cmds != nil && deviceID != "" {
+			cmdPayload, _ := json.Marshal(SaveDraftCommand{
+				IdempotencyKey: idemKey,
+				SessionID:      sessionID,
+				BotID:          rec.BotID,
+				SkillID:        skillID,
+				Name:           cleanName,
+				Description:    description,
+				SkillMD:        skillMD,
+				ReplayYAML:     replayYAML,
+				StepsCount:     stepsCount,
+				Digest:         digest,
+				ContentRef:     contentRef,
+				Scope:          parsed.scope,
+				Enabled:        parsed.enabled,
+				Author:         author,
+			})
+			cmd, enqErr := cmds.Enqueue(txCtx, deviceID, CmdTeachDraftSave, cmdPayload)
+			if enqErr != nil {
+				return enqErr
+			}
+			commandID = formatCommandID(cmd)
+			queued = true
+		}
 		return nil
 	}
 
-	if h.tx != nil {
-		err = h.tx.InTx(ctx, persistFn)
+	if tx := h.getTx(); tx != nil {
+		err = tx.InTx(ctx, persistFn)
 	} else {
 		err = persistFn(ctx)
 	}
 	if err != nil {
+		if errors.Is(err, errCrossTenantSkill) {
+			h.recordAuthzRefusal(ctx, principal, "saveTeachDraft", AuthzActWrite, "cross_tenant_skill", http.StatusNotFound)
+			h.logOp(ctx, accountID, rec.BotID, "not_found")
+			return saveProblemResponse(problemWith(ctx, http.StatusNotFound, httpx.CodeNotFound, "skill not found")), nil
+		}
 		h.logOp(ctx, accountID, rec.BotID, "save_error")
 		return saveProblemResponse(mapStoreErr(ctx, err)), nil
 	}
 
-	if h.commands != nil && deviceID != "" {
-		cmdPayload, _ := json.Marshal(SaveDraftCommand{
-			IdempotencyKey: idemKey,
-			SessionID:      sessionID,
-			BotID:          rec.BotID,
-			SkillID:        skillID,
-			Name:           parsed.name,
-			Description:    description,
-			SkillMD:        skillMD,
-			ReplayYAML:     replayYAML,
-			Digest:         digest,
-			ContentRef:     contentRef,
-			Scope:          parsed.scope,
-			Enabled:        parsed.enabled,
-			Author:         author,
-		})
-		cmd, enqErr := h.commands.Enqueue(ctx, deviceID, CmdTeachDraftSave, cmdPayload)
-		if enqErr != nil {
-			h.logOp(ctx, accountID, rec.BotID, "enqueue_error")
-			return saveProblemResponse(mapStoreErr(ctx, enqErr)), nil
-		}
-		commandID = formatCommandID(cmd)
-		queued = true
-	}
-
-	meta.draft = &savedDraft
-	if deviceID != "" {
-		meta.deviceID = deviceID
-	}
 	h.saveMeta(accountID, sessionID, meta)
 
 	var metaPtr *sessionMeta
@@ -967,61 +1260,95 @@ func (h *Handler) SaveTeachDraft(ctx context.Context, req gen.SaveTeachDraftRequ
 		metaPtr = &meta
 	}
 	resp := recordingToSession(rec, metaPtr, &savedDraft, commandID, queued)
-	h.recordIdempotency(accountID, "saveTeachDraft", idemKey, payloadHash, resp)
-	h.publishTeachEvent(ctx, accountID, "teach.draft.saved", map[string]any{
-		"session_id": sessionID,
-		"bot_id":     rec.BotID,
-		"skill_id":   skillID,
-		"queued":     queued,
+
+	statusCode := http.StatusOK
+	if queued {
+		statusCode = http.StatusAccepted
+	}
+	h.recordIdempotency(accountID, principal.Subject, "saveTeachDraft", idemKey, payloadHash, statusCode, resp)
+	h.publishAsyncEvent(ctx, accountID, deviceID, rec.BotID, gen.SkillSavedEvent{
+		ID:       skillID,
+		Revision: int32(savedRevision),
+		Digest:   digest,
+		Name:     cleanName,
+		Source:   skillSourceTeach,
 	})
 	h.logOp(ctx, accountID, rec.BotID, "ok")
 
+	if queued {
+		return gen.SaveTeachDraft202JSONResponse{
+			Body:    cloneTeachSession(resp),
+			Headers: gen.SaveTeachDraft202ResponseHeaders{XHugoVersion: strPtr(buildinfo.FullVersion())},
+		}, nil
+	}
 	return gen.SaveTeachDraft200JSONResponse{
-		Body:    resp,
+		Body:    cloneTeachSession(resp),
 		Headers: gen.SaveTeachDraft200ResponseHeaders{XHugoVersion: strPtr(buildinfo.FullVersion())},
 	}, nil
 }
 
-// --- Authorization, Forwarding, Persistence, and Compilation Helpers ---
+// --- Authorization, Device Resolution, Forwarding, Persistence, and Compilation Helpers ---
 
-func (h *Handler) authorize(ctx context.Context, act string) (string, *enforcer.Principal, *gen.Problem) {
-	if p, ok := enforcer.PrincipalFromContext(ctx); ok && strings.TrimSpace(p.AccountID) != "" {
-		if h.enforcer != nil {
-			allowed, err := h.enforcer.Enforce(ctx, p.Subject, p.Domain(), AuthzObject, act)
-			if err != nil {
-				prob := problemWith(ctx, http.StatusInternalServerError, httpx.CodeInternal, "authorization check failed")
-				return p.AccountID, &p, prob
-			}
-			if !allowed {
-				prob := problemWith(ctx, http.StatusForbidden, httpx.CodeForbidden, "forbidden")
-				return p.AccountID, &p, prob
-			}
+// authorize enforces fail-closed authentication, tenant scoping, and Casbin
+// authorization on every Teach operation.
+func (h *Handler) authorize(ctx context.Context, opID, act string) (string, *enforcer.Principal, *gen.Problem) {
+	p, ok := enforcer.PrincipalFromContext(ctx)
+	if !ok || strings.TrimSpace(p.Subject) == "" {
+		return "", nil, problemWith(ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, "authentication required")
+	}
+
+	acct := strings.TrimSpace(p.AccountID)
+	if acct == "" {
+		// Tenant-scoped teach routes require a concrete tenant account (reject
+		// platform operators or unscoped principals fail-closed with 403).
+		h.recordAuthzRefusal(ctx, &p, opID, act, "missing_tenant_scope", http.StatusForbidden)
+		return "", &p, problemWith(ctx, http.StatusForbidden, httpx.CodeForbidden, "forbidden")
+	}
+
+	// Reject cross-tenant account context mismatches as 404 without leaking existence.
+	if ctxAcct, hasCtx := ports.AccountFromContext(ctx); hasCtx {
+		if trimmed := strings.TrimSpace(ctxAcct); trimmed != "" && !strings.EqualFold(trimmed, acct) {
+			h.recordAuthzRefusal(ctx, &p, opID, act, "cross_tenant", http.StatusNotFound)
+			return acct, &p, problemWith(ctx, http.StatusNotFound, httpx.CodeNotFound, "resource not found")
 		}
-		return p.AccountID, &p, nil
 	}
 
-	acct, err := ports.RequireAccount(ctx)
-	if err != nil || strings.TrimSpace(acct) == "" {
-		prob := problemWith(ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, "authentication required")
-		return "", nil, prob
+	enf := h.getEnforcer()
+	if enf == nil {
+		return acct, &p, problemWith(ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, "authorization service unavailable")
 	}
-	return acct, nil, nil
+
+	allowed, err := enf.Enforce(ctx, p.Subject, p.Domain(), AuthzObject, act)
+	if err != nil {
+		return acct, &p, problemWith(ctx, http.StatusInternalServerError, httpx.CodeInternal, "authorization check failed")
+	}
+	if !allowed {
+		h.recordAuthzRefusal(ctx, &p, opID, act, "policy_denied", http.StatusForbidden)
+		return acct, &p, problemWith(ctx, http.StatusForbidden, httpx.CodeForbidden, "forbidden")
+	}
+	return acct, &p, nil
 }
 
-func (h *Handler) recordCrossTenantRefusal(ctx context.Context, principal *enforcer.Principal, act string) {
+func (h *Handler) recordAuthzRefusal(ctx context.Context, principal *enforcer.Principal, opID, act, reason string, status int) {
 	if h.auditor == nil {
 		return
 	}
 	actor := "anonymous"
 	accountID := ""
 	if principal != nil {
-		actor = principal.Subject
-		accountID = principal.AccountID
-	} else if acct, ok := ports.AccountFromContext(ctx); ok {
-		accountID = acct
+		if sub := strings.TrimSpace(principal.Subject); sub != "" {
+			actor = sanitizeAuditActor(sub)
+		}
+		accountID = strings.TrimSpace(principal.AccountID)
 	}
 	if accountID == "" {
-		return
+		if acct, ok := ports.AccountFromContext(ctx); ok {
+			accountID = strings.TrimSpace(acct)
+		}
+	}
+	outcome := "deny"
+	if status == http.StatusNotFound {
+		outcome = "denied_cross_tenant"
 	}
 	_ = h.auditor.RecordAuthzRefusal(ctx, enforcer.RefusalAuditEvent{
 		At:        h.now(),
@@ -1029,41 +1356,215 @@ func (h *Handler) recordCrossTenantRefusal(ctx context.Context, principal *enfor
 		Actor:     actor,
 		Obj:       AuthzObject,
 		Act:       act,
-		Target:    "",
-		Outcome:   "denied_cross_tenant",
-		Reason:    "cross_tenant_or_missing",
-		Status:    http.StatusNotFound,
+		Operation: opID,
+		Target:    AuthzObject, // Generic object class only — never target resource or tenant name.
+		Outcome:   outcome,
+		Reason:    reason,
+		Status:    status,
 	})
 }
 
-func (h *Handler) resolveDeviceID(ctx context.Context, botID, explicitDeviceID string, computerID *string) string {
-	if strings.TrimSpace(explicitDeviceID) != "" {
-		return strings.TrimSpace(explicitDeviceID)
+func sanitizeAuditActor(sub string) string {
+	s := strings.TrimSpace(sub)
+	if s == "" || strings.Contains(s, "@") {
+		return "redacted_actor"
 	}
-	if h.botLeases != nil && botID != "" {
-		if l, err := h.botLeases.Get(ctx, botID); err == nil {
-			if strings.TrimSpace(l.DeviceID) != "" && (l.ExpiresAt.IsZero() || l.ExpiresAt.After(h.now())) {
-				return strings.TrimSpace(l.DeviceID)
-			}
+	return s
+}
+
+func (h *Handler) validateExplicitDevice(ctx context.Context, principal *enforcer.Principal, opID, deviceID string) *gen.Problem {
+	devRepo := h.getDevices()
+	if devRepo == nil || strings.TrimSpace(deviceID) == "" {
+		return nil
+	}
+	dev, err := devRepo.Get(ctx, strings.TrimSpace(deviceID))
+	if err != nil {
+		if errors.Is(err, ports.ErrNotFound) {
+			h.recordAuthzRefusal(ctx, principal, opID, AuthzActWrite, "cross_tenant_or_missing_device", http.StatusNotFound)
+			return problemWith(ctx, http.StatusNotFound, httpx.CodeNotFound, "device not found")
 		}
+		return problemWith(ctx, http.StatusInternalServerError, httpx.CodeInternal, "failed to load device")
 	}
-	if h.devices != nil {
-		if page, err := h.devices.List(ctx, ports.ListOpts{Limit: 10}); err == nil {
-			for _, d := range page.Items {
-				if d.RevokedAt == nil && strings.TrimSpace(d.ID) != "" {
-					return strings.TrimSpace(d.ID)
+	if dev.RevokedAt != nil {
+		return problemWith(ctx, http.StatusConflict, httpx.CodeConflict, "target device is revoked")
+	}
+	return nil
+}
+
+func (h *Handler) isDeviceUnrevoked(ctx context.Context, deviceID string) (bool, error) {
+	deviceID = strings.TrimSpace(deviceID)
+	if deviceID == "" {
+		return false, nil
+	}
+	devRepo := h.getDevices()
+	if devRepo == nil {
+		return true, nil
+	}
+	dev, err := devRepo.Get(ctx, deviceID)
+	if err != nil {
+		if errors.Is(err, ports.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return dev.RevokedAt == nil, nil
+}
+
+func (h *Handler) deviceFromComputer(ctx context.Context, computerID *string) (string, error) {
+	if computerID == nil || strings.TrimSpace(*computerID) == "" {
+		return "", nil
+	}
+	compRepo := h.getComputers()
+	if compRepo == nil {
+		return "", nil
+	}
+	comp, err := compRepo.Get(ctx, strings.TrimSpace(*computerID))
+	if err != nil {
+		if errors.Is(err, ports.ErrNotFound) {
+			return "", nil
+		}
+		return "", err
+	}
+	if comp.DeviceID == nil || strings.TrimSpace(*comp.DeviceID) == "" {
+		return "", nil
+	}
+	devID := strings.TrimSpace(*comp.DeviceID)
+	ok, err := h.isDeviceUnrevoked(ctx, devID)
+	if err != nil || !ok {
+		return "", err
+	}
+	return devID, nil
+}
+
+// resolveOnlineDeviceID resolves an active, unrevoked device for live teach
+// operations (start/stop): explicit device -> unexpired bot_lease ->
+// bot's computer.device_id -> last-known session device. Never falls back to
+// unrelated tenant devices or a raw computer ID.
+func (h *Handler) resolveOnlineDeviceID(ctx context.Context, botID, explicitDeviceID, fallbackDeviceID string, computerID *string) (string, error) {
+	if devID := strings.TrimSpace(explicitDeviceID); devID != "" {
+		ok, err := h.isDeviceUnrevoked(ctx, devID)
+		if err != nil || !ok {
+			return "", err
+		}
+		return devID, nil
+	}
+	if leaseRepo := h.getBotLeases(); leaseRepo != nil && strings.TrimSpace(botID) != "" {
+		l, err := leaseRepo.Get(ctx, strings.TrimSpace(botID))
+		if err == nil {
+			devID := strings.TrimSpace(l.DeviceID)
+			if devID != "" && (l.ExpiresAt.IsZero() || l.ExpiresAt.After(h.now())) {
+				ok, dErr := h.isDeviceUnrevoked(ctx, devID)
+				if dErr != nil {
+					return "", dErr
+				}
+				if ok {
+					return devID, nil
 				}
 			}
+		} else if !errors.Is(err, ports.ErrNotFound) {
+			return "", err
 		}
 	}
-	if computerID != nil && strings.TrimSpace(*computerID) != "" {
-		return strings.TrimSpace(*computerID)
+	if devID, err := h.deviceFromComputer(ctx, computerID); err != nil || devID != "" {
+		return devID, err
 	}
-	return ""
+	if devID := strings.TrimSpace(fallbackDeviceID); devID != "" {
+		ok, err := h.isDeviceUnrevoked(ctx, devID)
+		if err != nil || !ok {
+			return "", err
+		}
+		return devID, nil
+	}
+	return "", nil
+}
+
+// resolveTargetDeviceID resolves the bot's paired/last-known unrevoked device
+// for offline-queueable config writes (SaveTeachDraft), preserving the bot's
+// device_id even when its online lease has expired so the bot drains
+// teach.draft.save on reconnect. Never falls back to unrelated tenant devices
+// or a raw computer ID.
+func (h *Handler) resolveTargetDeviceID(ctx context.Context, botID, explicitDeviceID, fallbackDeviceID string, computerID *string) (deviceID string, onlineLease bool, err error) {
+	if devID := strings.TrimSpace(explicitDeviceID); devID != "" {
+		ok, dErr := h.isDeviceUnrevoked(ctx, devID)
+		if dErr != nil || !ok {
+			return "", false, dErr
+		}
+		return devID, false, nil
+	}
+	if leaseRepo := h.getBotLeases(); leaseRepo != nil && strings.TrimSpace(botID) != "" {
+		l, lErr := leaseRepo.Get(ctx, strings.TrimSpace(botID))
+		if lErr == nil {
+			devID := strings.TrimSpace(l.DeviceID)
+			if devID != "" {
+				ok, dErr := h.isDeviceUnrevoked(ctx, devID)
+				if dErr != nil {
+					return "", false, dErr
+				}
+				if ok {
+					online := l.ExpiresAt.IsZero() || l.ExpiresAt.After(h.now())
+					return devID, online, nil
+				}
+			}
+		} else if !errors.Is(lErr, ports.ErrNotFound) {
+			return "", false, lErr
+		}
+	}
+	if devID, cErr := h.deviceFromComputer(ctx, computerID); cErr != nil || devID != "" {
+		return devID, false, cErr
+	}
+	if devID := strings.TrimSpace(fallbackDeviceID); devID != "" {
+		ok, dErr := h.isDeviceUnrevoked(ctx, devID)
+		if dErr != nil || !ok {
+			return "", false, dErr
+		}
+		return devID, false, nil
+	}
+	return "", false, nil
+}
+
+// checkConcurrentRecording rejects starting a new recording on a bot that
+// already has an active (non-expired) recording session.
+func (h *Handler) checkConcurrentRecording(ctx context.Context, accountID, botID string, now time.Time) *gen.Problem {
+	cursor := ""
+	for {
+		page, err := h.recordings.List(ctx, ports.ListOpts{
+			Limit:  100,
+			Cursor: cursor,
+			Filter: map[string]string{
+				"bot_id": botID,
+				"status": StatusRecording,
+			},
+		})
+		if err != nil {
+			return problemWith(ctx, http.StatusInternalServerError, httpx.CodeInternal, "failed to check active teach sessions")
+		}
+		for _, existing := range page.Items {
+			if existing.BotID != botID || existing.Status != StatusRecording {
+				continue
+			}
+			meta, _ := h.loadSessionState(ctx, accountID, existing)
+			capDur := durationCapFromMeta(meta)
+			if now.Sub(existing.StartedAt) > capDur {
+				existing.Status = StatusExpired
+				existing.StoppedAt = &now
+				if putErr := h.recordings.Put(ctx, existing); putErr != nil {
+					return mapStoreErr(ctx, putErr)
+				}
+				continue
+			}
+			return problemWith(ctx, http.StatusConflict, httpx.CodeConflict, "bot already has an active teach recording session")
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	return nil
 }
 
 func (h *Handler) forwardTeachRequest(
 	ctx context.Context,
+	fwd ports.Forwarder,
 	principal *enforcer.Principal,
 	deviceID, method, path, idemKey string,
 	payload map[string]any,
@@ -1090,7 +1591,7 @@ func (h *Handler) forwardTeachRequest(
 	}
 
 	rec := httptest.NewRecorder()
-	if err := h.forwarder.Forward(rec, req, deviceID); err != nil {
+	if err := fwd.Forward(rec, req, deviceID); err != nil {
 		if errors.Is(err, ports.ErrBotOffline) {
 			return gen.TeachSession{}, problemWith(ctx, http.StatusServiceUnavailable, httpx.CodeBotOffline, "target bot is offline")
 		}
@@ -1130,13 +1631,14 @@ func (h *Handler) forwardTeachRequest(
 		}
 		status := resp.StatusCode
 		code := httpx.CodeUnavailable
-		if status == http.StatusNotFound {
+		switch status {
+		case http.StatusNotFound:
 			code = httpx.CodeNotFound
-		} else if status == http.StatusConflict {
+		case http.StatusConflict:
 			code = httpx.CodeConflict
-		} else if status == http.StatusUnprocessableEntity {
+		case http.StatusUnprocessableEntity:
 			code = httpx.CodeValidationFailed
-		} else if status == http.StatusForbidden {
+		case http.StatusForbidden:
 			code = httpx.CodeForbidden
 		}
 		return gen.TeachSession{}, problemWith(ctx, status, code, "forwarded teach operation failed")
@@ -1149,57 +1651,148 @@ func (h *Handler) forwardTeachRequest(
 	return session, nil
 }
 
-func (h *Handler) storeArtifact(ctx context.Context, events []TeachEvent, draft gen.TeachDraft) (string, error) {
-	if h.blobs == nil {
+func storeTeachArtifact(ctx context.Context, blobs ports.Blobs, art teachArtifact) (string, error) {
+	if blobs == nil {
 		return "", nil
 	}
-	raw, err := json.Marshal(teachArtifact{
-		Version: 1,
-		Events:  events,
-		Draft:   draft,
-	})
+	if art.Version == 0 {
+		art.Version = 1
+	}
+	art.StartURL = scrubTeachURL(art.StartURL)
+	if art.Draft != nil {
+		cp := cloneTeachDraft(art.Draft)
+		scrubTeachDraft(cp)
+		art.Draft = cp
+	}
+	raw, err := json.Marshal(art)
 	if err != nil {
 		return "", err
 	}
-	info, err := h.blobs.Put(ctx, bytes.NewReader(raw), "application/json")
+	info, err := blobs.Put(ctx, bytes.NewReader(raw), "application/json")
 	if err != nil {
 		return "", err
 	}
 	return "sha256:" + info.SHA256, nil
 }
 
-func (h *Handler) loadArtifactDraft(ctx context.Context, ref string) *gen.TeachDraft {
-	if h.blobs == nil || strings.TrimSpace(ref) == "" {
-		return nil
+func loadTeachArtifact(ctx context.Context, blobs ports.Blobs, ref string) (*teachArtifact, bool) {
+	if blobs == nil || strings.TrimSpace(ref) == "" {
+		return nil, false
 	}
 	sha := strings.TrimPrefix(strings.TrimSpace(ref), "sha256:")
-	rc, _, err := h.blobs.Get(ctx, sha)
+	rc, _, err := blobs.Get(ctx, sha)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	defer func() { _ = rc.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(rc, maxBlobArtifactBytes))
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	var art teachArtifact
 	if err := json.Unmarshal(raw, &art); err != nil {
-		return nil
+		return nil, false
 	}
-	if art.Draft.Name == nil && art.Draft.SkillMd == nil && art.Draft.ReplayYaml == nil {
-		return nil
+	if art.Version == 0 && art.Draft == nil && art.MaxDurationSeconds == 0 && len(art.Events) == 0 && art.DeviceID == "" {
+		return nil, false
 	}
-	return &art.Draft
+	if art.Draft != nil {
+		scrubTeachDraft(art.Draft)
+	}
+	art.StartURL = scrubTeachURL(art.StartURL)
+	return &art, true
 }
 
-func (h *Handler) resolveDraft(ctx context.Context, accountID string, rec mcpskills.TeachRecording, meta sessionMeta) *gen.TeachDraft {
+func computeSkillBundleDigest(skillMD, replayYAML string) (string, []byte) {
+	mdSum := sha256.Sum256([]byte(skillMD))
+	rySum := sha256.Sum256([]byte(replayYAML))
+	canonical := fmt.Sprintf("SKILL.md:%x\nreplay.yaml:%x\n", mdSum, rySum)
+	bundleSum := sha256.Sum256([]byte(canonical))
+	return "sha256:" + hex.EncodeToString(bundleSum[:]), []byte(canonical)
+}
+
+// storeSkillBundle persists both SKILL.md and replay.yaml as content-addressed
+// blobs plus a canonical bundle manifest matching internal/skills/store.
+func storeSkillBundle(ctx context.Context, blobs ports.Blobs, skillMD, replayYAML string) (digest, contentRef string, err error) {
+	digest, _ = computeSkillBundleDigest(skillMD, replayYAML)
+	if blobs == nil {
+		return digest, digest, nil
+	}
+
+	mdBytes := []byte(skillMD)
+	mdInfo, err := blobs.Put(ctx, bytes.NewReader(mdBytes), "text/markdown; charset=utf-8")
+	if err != nil {
+		return "", "", err
+	}
+	ryBytes := []byte(replayYAML)
+	ryInfo, err := blobs.Put(ctx, bytes.NewReader(ryBytes), "application/yaml; charset=utf-8")
+	if err != nil {
+		return "", "", err
+	}
+
+	manifestBytes, err := json.Marshal(skillBundleManifest{
+		Version: bundleManifestVersion,
+		Digest:  digest,
+		Files: []skillBundleManifestFile{
+			{
+				Path:        "SKILL.md",
+				BlobSHA:     mdInfo.SHA256,
+				SHA256:      mdInfo.SHA256,
+				Mode:        0o644,
+				Size:        int64(len(mdBytes)),
+				ContentType: "text/markdown; charset=utf-8",
+				Executable:  false,
+			},
+			{
+				Path:        "replay.yaml",
+				BlobSHA:     ryInfo.SHA256,
+				SHA256:      ryInfo.SHA256,
+				Mode:        0o644,
+				Size:        int64(len(ryBytes)),
+				ContentType: "application/yaml; charset=utf-8",
+				Executable:  false,
+			},
+		},
+	})
+	if err != nil {
+		return "", "", err
+	}
+	manifestInfo, err := blobs.Put(ctx, bytes.NewReader(manifestBytes), bundleManifestMediaType)
+	if err != nil {
+		return "", "", err
+	}
+	return digest, "sha256:" + manifestInfo.SHA256, nil
+}
+
+func (h *Handler) loadSessionState(ctx context.Context, accountID string, rec mcpskills.TeachRecording) (sessionMeta, bool) {
+	if m, ok := h.loadMeta(accountID, rec.ID); ok {
+		return m, true
+	}
+	if rec.EventsRef != nil {
+		if art, ok := loadTeachArtifact(ctx, h.getBlobs(), *rec.EventsRef); ok {
+			m := sessionMeta{
+				maxDurationSeconds: clampDurationSecondsOrZero(art.MaxDurationSeconds),
+				targetMode:         art.TargetMode,
+				startURL:           art.StartURL,
+				deviceID:           art.DeviceID,
+				draft:              cloneTeachDraft(art.Draft),
+				events:             append([]TeachEvent(nil), art.Events...),
+				updatedAt:          h.now(),
+			}
+			h.saveMeta(accountID, rec.ID, m)
+			return m, true
+		}
+	}
+	return sessionMeta{}, false
+}
+
+func (h *Handler) resolveDraft(ctx context.Context, rec mcpskills.TeachRecording, meta sessionMeta) *gen.TeachDraft {
 	if meta.draft != nil {
-		cp := *meta.draft
-		return &cp
+		return cloneTeachDraft(meta.draft)
 	}
 	if rec.EventsRef != nil && strings.TrimSpace(*rec.EventsRef) != "" {
-		if fromBlob := h.loadArtifactDraft(ctx, *rec.EventsRef); fromBlob != nil {
-			return fromBlob
+		if art, ok := loadTeachArtifact(ctx, h.getBlobs(), *rec.EventsRef); ok && art.Draft != nil {
+			return cloneTeachDraft(art.Draft)
 		}
 	}
 	if rec.Status == StatusDrafted || rec.Status == StatusSaved {
@@ -1207,11 +1800,34 @@ func (h *Handler) resolveDraft(ctx context.Context, accountID string, rec mcpski
 		if rec.StoppedAt != nil && !rec.StoppedAt.IsZero() {
 			ts = *rec.StoppedAt
 		}
-		d := compileDraft(rec.Goal, nil, ts)
+		d := compileDraft(rec.Goal, meta.events, ts)
 		return &d
 	}
-	_ = accountID
 	return nil
+}
+
+func clampDurationSeconds(sec int) int {
+	if sec <= 0 || sec > MaxSessionDurationSeconds {
+		return MaxSessionDurationSeconds
+	}
+	return sec
+}
+
+func clampDurationSecondsOrZero(sec int) int {
+	if sec <= 0 {
+		return 0
+	}
+	if sec > MaxSessionDurationSeconds {
+		return MaxSessionDurationSeconds
+	}
+	return sec
+}
+
+func durationCapFromMeta(meta sessionMeta) time.Duration {
+	if meta.maxDurationSeconds > 0 && meta.maxDurationSeconds <= MaxSessionDurationSeconds {
+		return time.Duration(meta.maxDurationSeconds) * time.Second
+	}
+	return MaxSessionDuration
 }
 
 func (h *Handler) now() time.Time {
@@ -1219,62 +1835,207 @@ func (h *Handler) now() time.Time {
 }
 
 func (h *Handler) saveMeta(accountID, sessionID string, m sessionMeta) {
+	now := h.now()
+	m.updatedAt = now
+	m.draft = cloneTeachDraft(m.draft)
+	if len(m.events) > 0 {
+		m.events = append([]TeachEvent(nil), m.events...)
+	}
 	h.mu.Lock()
+	evictMetaMapLocked(h.meta, now)
 	h.meta[sessionMetaKey{accountID: accountID, sessionID: sessionID}] = m
 	h.mu.Unlock()
 }
 
 func (h *Handler) loadMeta(accountID, sessionID string) (sessionMeta, bool) {
+	now := h.now()
 	h.mu.RLock()
 	m, ok := h.meta[sessionMetaKey{accountID: accountID, sessionID: sessionID}]
 	h.mu.RUnlock()
-	return m, ok
+	if !ok || (!m.updatedAt.IsZero() && now.Sub(m.updatedAt) > cacheTTL) {
+		return sessionMeta{}, false
+	}
+	m.draft = cloneTeachDraft(m.draft)
+	if len(m.events) > 0 {
+		m.events = append([]TeachEvent(nil), m.events...)
+	}
+	return m, true
 }
 
-func (h *Handler) checkIdempotency(accountID, op, key, payloadHash string) (gen.TeachSession, bool, bool) {
+func (h *Handler) checkIdempotency(accountID, subject, op, key, payloadHash string) (idempotencyEntry, bool, bool) {
 	if key == "" {
-		return gen.TeachSession{}, false, false
+		return idempotencyEntry{}, false, false
 	}
+	now := h.now()
 	h.mu.RLock()
-	entry, ok := h.idem[idempotencyKey{accountID: accountID, op: op, key: key}]
+	entry, ok := h.idem[idempotencyKey{accountID: accountID, subject: subject, op: op, key: key}]
 	h.mu.RUnlock()
-	if !ok {
-		return gen.TeachSession{}, false, false
+	if !ok || (!entry.updatedAt.IsZero() && now.Sub(entry.updatedAt) > cacheTTL) {
+		return idempotencyEntry{}, false, false
 	}
 	if entry.payloadHash != payloadHash {
-		return gen.TeachSession{}, false, true
+		return idempotencyEntry{}, false, true
 	}
-	return entry.session, true, false
+	entry.session = cloneTeachSession(entry.session)
+	return entry, true, false
 }
 
-func (h *Handler) recordIdempotency(accountID, op, key, payloadHash string, session gen.TeachSession) {
+func (h *Handler) recordIdempotency(accountID, subject, op, key, payloadHash string, statusCode int, session gen.TeachSession) {
 	if key == "" {
 		return
 	}
+	now := h.now()
 	h.mu.Lock()
-	h.idem[idempotencyKey{accountID: accountID, op: op, key: key}] = idempotencyEntry{
+	evictIdemMapLocked(h.idem, now)
+	h.idem[idempotencyKey{accountID: accountID, subject: subject, op: op, key: key}] = idempotencyEntry{
 		payloadHash: payloadHash,
-		session:     session,
+		statusCode:  statusCode,
+		session:     cloneTeachSession(session),
+		updatedAt:   now,
 	}
 	h.mu.Unlock()
 }
 
-func (h *Handler) publishTeachEvent(ctx context.Context, accountID, topic string, payload map[string]any) {
-	if h.bus == nil {
+func evictIdemMapLocked(m map[idempotencyKey]idempotencyEntry, now time.Time) {
+	if len(m) < maxCacheEntries {
 		return
 	}
-	env := map[string]any{
-		"id":         mcpskills.NewULID(),
-		"account_id": accountID,
-		"topic":      topic,
-		"time":       h.now().Format(time.RFC3339Nano),
-		"payload":    payload,
+	for k, v := range m {
+		if !v.updatedAt.IsZero() && now.Sub(v.updatedAt) > cacheTTL {
+			delete(m, k)
+		}
 	}
-	raw, err := json.Marshal(env)
+	for len(m) >= maxCacheEntries {
+		var oldestKey idempotencyKey
+		var oldestTime time.Time
+		first := true
+		for k, v := range m {
+			if first || v.updatedAt.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = v.updatedAt
+				first = false
+			}
+		}
+		if first {
+			break
+		}
+		delete(m, oldestKey)
+	}
+}
+
+func evictMetaMapLocked(m map[sessionMetaKey]sessionMeta, now time.Time) {
+	if len(m) < maxCacheEntries {
+		return
+	}
+	for k, v := range m {
+		if !v.updatedAt.IsZero() && now.Sub(v.updatedAt) > cacheTTL {
+			delete(m, k)
+		}
+	}
+	for len(m) >= maxCacheEntries {
+		var oldestKey sessionMetaKey
+		var oldestTime time.Time
+		first := true
+		for k, v := range m {
+			if first || v.updatedAt.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = v.updatedAt
+				first = false
+			}
+		}
+		if first {
+			break
+		}
+		delete(m, oldestKey)
+	}
+}
+
+func cloneStrPtr(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	return &cp
+}
+
+func cloneIntPtr(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	return &cp
+}
+
+func cloneBoolPtr(p *bool) *bool {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	return &cp
+}
+
+func cloneTimePtr(p *time.Time) *time.Time {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	return &cp
+}
+
+func cloneTeachDraft(d *gen.TeachDraft) *gen.TeachDraft {
+	if d == nil {
+		return nil
+	}
+	return &gen.TeachDraft{
+		Name:        cloneStrPtr(d.Name),
+		Description: cloneStrPtr(d.Description),
+		SkillMd:     cloneStrPtr(d.SkillMd),
+		ReplayYaml:  cloneStrPtr(d.ReplayYaml),
+		StepsCount:  cloneIntPtr(d.StepsCount),
+		CompiledAt:  cloneTimePtr(d.CompiledAt),
+	}
+}
+
+func cloneTeachSession(s gen.TeachSession) gen.TeachSession {
+	return gen.TeachSession{
+		Id:                 cloneStrPtr(s.Id),
+		BotId:              cloneStrPtr(s.BotId),
+		Goal:               cloneStrPtr(s.Goal),
+		Status:             cloneStrPtr(s.Status),
+		EventsRef:          cloneStrPtr(s.EventsRef),
+		SkillId:            cloneStrPtr(s.SkillId),
+		StartedAt:          cloneTimePtr(s.StartedAt),
+		StoppedAt:          cloneTimePtr(s.StoppedAt),
+		MaxDurationSeconds: cloneIntPtr(s.MaxDurationSeconds),
+		TargetMode:         cloneStrPtr(s.TargetMode),
+		StartUrl:           cloneStrPtr(s.StartUrl),
+		DeviceId:           cloneStrPtr(s.DeviceId),
+		CommandId:          cloneStrPtr(s.CommandId),
+		Queued:             cloneBoolPtr(s.Queued),
+		Draft:              cloneTeachDraft(s.Draft),
+	}
+}
+
+// publishAsyncEvent publishes a canonical AsyncAPI event encoded with
+// gen.EncodeEventEnvelope to the configured ports.Bus.
+func (h *Handler) publishAsyncEvent(ctx context.Context, accountID, deviceID, botID string, ev gen.HugoEvent) {
+	bus := h.getBus()
+	if bus == nil || ev == nil {
+		return
+	}
+	env := gen.EventEnvelope{
+		Type:      ev.Type(),
+		AccountID: accountID,
+		DeviceID:  deviceID,
+		Seq:       h.eventSeq.Add(1),
+		At:        h.now(),
+		BotID:     botID,
+	}
+	raw, err := gen.EncodeEventEnvelope(env, ev)
 	if err != nil {
 		return
 	}
-	_ = h.bus.Publish(ctx, topic, raw)
+	_ = bus.Publish(ctx, ev.Type(), raw)
 }
 
 func formatCommandID(cmd ports.Command) string {
@@ -1363,7 +2124,7 @@ func parseStartRequest(body *gen.StartTeachSessionJSONRequestBody) (parsedStartR
 			if errMsg := validateHTTPURL(uStr); errMsg != "" {
 				return out, &httpx.FieldError{Field: "/start_url", Message: errMsg}
 			}
-			out.startURL = uStr
+			out.startURL = scrubTeachURL(uStr)
 		}
 	}
 
@@ -1465,7 +2226,7 @@ func parseStopRequest(body *gen.StopTeachSessionJSONRequestBody) (parsedStopRequ
 				if !isStr {
 					return out, &httpx.FieldError{Field: fmt.Sprintf("/events/%d/url", i), Message: "event url must be a string"}
 				}
-				ev.URL = scrubTeachText(strings.TrimSpace(s))
+				ev.URL = scrubTeachURL(strings.TrimSpace(s))
 			}
 			if v, ok := obj["selector"]; ok && v != nil {
 				s, isStr := v.(string)
@@ -1536,6 +2297,9 @@ func parseSaveRequest(body *gen.SaveTeachDraftJSONRequestBody) (parsedSaveReques
 	if errMsg := validateSkillName(name); errMsg != "" {
 		return out, &httpx.FieldError{Field: "/name", Message: errMsg}
 	}
+	if scrubTeachText(name) != name {
+		return out, &httpx.FieldError{Field: "/name", Message: "name must not contain credential or secret values"}
+	}
 	out.name = name
 
 	if rawDesc, exists := m["description"]; exists && rawDesc != nil {
@@ -1547,7 +2311,7 @@ func parseSaveRequest(body *gen.SaveTeachDraftJSONRequestBody) (parsedSaveReques
 		if len(desc) > maxDescriptionLen {
 			return out, &httpx.FieldError{Field: "/description", Message: fmt.Sprintf("description must be at most %d characters", maxDescriptionLen)}
 		}
-		out.description = desc
+		out.description = scrubTeachText(desc)
 	}
 
 	if rawMD, exists := m["skill_md"]; exists && rawMD != nil {
@@ -1558,7 +2322,7 @@ func parseSaveRequest(body *gen.SaveTeachDraftJSONRequestBody) (parsedSaveReques
 		if len(md) > maxDraftContentBytes {
 			return out, &httpx.FieldError{Field: "/skill_md", Message: fmt.Sprintf("skill_md must be at most %d bytes", maxDraftContentBytes)}
 		}
-		out.skillMD = md
+		out.skillMD = scrubTeachText(md)
 	}
 
 	if rawReplay, exists := m["replay_yaml"]; exists && rawReplay != nil {
@@ -1569,7 +2333,7 @@ func parseSaveRequest(body *gen.SaveTeachDraftJSONRequestBody) (parsedSaveReques
 		if len(ry) > maxDraftContentBytes {
 			return out, &httpx.FieldError{Field: "/replay_yaml", Message: fmt.Sprintf("replay_yaml must be at most %d bytes", maxDraftContentBytes)}
 		}
-		out.replayYAML = ry
+		out.replayYAML = scrubTeachText(ry)
 	}
 
 	if rawEnabled, exists := m["enabled"]; exists && rawEnabled != nil {
@@ -1709,7 +2473,7 @@ func renderReplayYAML(goal string, events []TeachEvent) string {
 			fmt.Fprintf(&b, "    target: %q\n", scrubTeachText(ev.Target))
 		}
 		if ev.URL != "" {
-			fmt.Fprintf(&b, "    url: %q\n", scrubTeachText(ev.URL))
+			fmt.Fprintf(&b, "    url: %q\n", scrubTeachURL(ev.URL))
 		}
 		if ev.Selector != "" {
 			fmt.Fprintf(&b, "    selector: %q\n", scrubTeachText(ev.Selector))
@@ -1728,7 +2492,7 @@ func renderReplayYAML(goal string, events []TeachEvent) string {
 // docs/spec/DOMAIN-FLOWS.md F6.
 func renderSkillMD(name, goal string, events []TeachEvent) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# %s\n\n", name)
+	fmt.Fprintf(&b, "# %s\n\n", scrubTeachText(name))
 	fmt.Fprintf(&b, "## Purpose\n%s\n\n", scrubTeachText(goal))
 	b.WriteString("## Preconditions\n- Bot has access to the configured browser backend and required site grants.\n\n")
 	b.WriteString("## Inputs\n- None required beyond the goal context.\n\n")
@@ -1777,13 +2541,13 @@ func recordingToSession(rec mcpskills.TeachRecording, meta *sessionMeta, draft *
 	out := gen.TeachSession{
 		Id:        strPtr(rec.ID),
 		BotId:     strPtr(rec.BotID),
-		Goal:      strPtr(rec.Goal),
+		Goal:      strPtr(scrubTeachText(rec.Goal)),
 		Status:    strPtr(rec.Status),
-		EventsRef: rec.EventsRef,
-		SkillId:   rec.SkillID,
+		EventsRef: cloneStrPtr(rec.EventsRef),
+		SkillId:   cloneStrPtr(rec.SkillID),
 		StartedAt: &started,
-		StoppedAt: rec.StoppedAt,
-		Draft:     draft,
+		StoppedAt: cloneTimePtr(rec.StoppedAt),
+		Draft:     cloneTeachDraft(draft),
 	}
 	if meta != nil {
 		if meta.maxDurationSeconds > 0 {
@@ -1793,7 +2557,7 @@ func recordingToSession(rec mcpskills.TeachRecording, meta *sessionMeta, draft *
 			out.TargetMode = strPtr(meta.targetMode)
 		}
 		if meta.startURL != "" {
-			out.StartUrl = strPtr(meta.startURL)
+			out.StartUrl = strPtr(scrubTeachURL(meta.startURL))
 		}
 		if meta.deviceID != "" {
 			out.DeviceId = strPtr(meta.deviceID)
@@ -1951,6 +2715,10 @@ func authOutcome(status int) string {
 		return "unauthenticated"
 	case http.StatusForbidden:
 		return "forbidden"
+	case http.StatusNotFound:
+		return "cross_tenant_not_found"
+	case http.StatusServiceUnavailable:
+		return "authz_unavailable"
 	default:
 		return "auth_error"
 	}
@@ -2113,6 +2881,8 @@ func (s *teachServer) SaveTeachDraft(w http.ResponseWriter, r *http.Request, ses
 
 // WireApp wires the Cloud Teach API handlers onto hugo-cloud's API App from
 // cmd/hugo-cloud/wire.go whenever teach repositories (or core.store) are present.
+// Runtime ports (Enforcer, Forwarder, Commands, Blobs, Bus) are resolved lazily
+// from a so registration order in cmd/hugo-cloud/wire.go cannot cause nil ports.
 func WireApp(a *app.App) {
 	if a == nil || a.Config.Role != app.RoleAPI || a.Repos == nil {
 		return
@@ -2123,9 +2893,10 @@ func WireApp(a *app.App) {
 		skillRepo  ports.SkillRepo[mcpskills.Skill]
 		revRepo    ports.Repo[mcpskills.SkillRevision]
 		botRepo    ports.BotRepo[bots.Bot]
+		compRepo   ports.ComputerRepo[computers.Computer]
 		leaseRepo  ports.BotLeaseRepo[devices.BotLease]
 		deviceRepo ports.DeviceRepo[devices.Device]
-		commands   = a.Commands
+		commands   ports.Commands
 		tx         = a.Tx
 		auditor    enforcer.AuditRecorder
 	)
@@ -2148,6 +2919,11 @@ func WireApp(a *app.App) {
 	if raw, ok := a.Repos.Lookup("bots"); ok {
 		if r, ok := raw.(ports.BotRepo[bots.Bot]); ok {
 			botRepo = r
+		}
+	}
+	if raw, ok := a.Repos.Lookup("computers"); ok {
+		if r, ok := raw.(ports.ComputerRepo[computers.Computer]); ok {
+			compRepo = r
 		}
 	}
 	if raw, ok := a.Repos.Lookup("bot_leases"); ok {
@@ -2195,7 +2971,17 @@ func WireApp(a *app.App) {
 				}
 			}
 
-			if leaseRepo == nil || deviceRepo == nil || commands == nil {
+			if compRepo == nil {
+				d := computers.DialectPostgres
+				if isSQLite {
+					d = computers.DialectSQLite
+				}
+				if compStore, err := computers.NewStore(gdb, d, computers.WithLogger(a.Logger)); err == nil {
+					compRepo = compStore.Computers()
+				}
+			}
+
+			if leaseRepo == nil || deviceRepo == nil || (!isSQLite && a.Commands == nil) {
 				d := devices.DialectPostgres
 				if isSQLite {
 					d = devices.DialectSQLite
@@ -2207,7 +2993,11 @@ func WireApp(a *app.App) {
 					if deviceRepo == nil {
 						deviceRepo = ds.Devices
 					}
-					if commands == nil {
+					// On PostgreSQL, wire the durable commands table fallback when
+					// a.Commands is unset. On single-connection SQLite tests, callers
+					// supply a.Commands (e.g., MemoryCommands) to avoid nested-tx lock
+					// across independent store context keys.
+					if !isSQLite && a.Commands == nil {
 						commands = lease.NewCommandAdapter(ds.Commands)
 					}
 				}
@@ -2223,46 +3013,26 @@ func WireApp(a *app.App) {
 		return
 	}
 
-	var enf *enforcer.Enforcer
-	if rawEnf, ok := a.Repos.Lookup("authz.enforcer"); ok {
-		if e, ok := rawEnf.(*enforcer.Enforcer); ok {
-			enf = e
-		}
-	}
-	if enf == nil && a.Enforcer != nil {
-		if e, ok := a.Enforcer.(*enforcer.Enforcer); ok {
-			enf = e
-		}
-	}
-
 	handler, err := NewHandler(Config{
 		Recordings:     recRepo,
 		Skills:         skillRepo,
 		SkillRevisions: revRepo,
 		Bots:           botRepo,
+		Computers:      compRepo,
 		BotLeases:      leaseRepo,
 		Devices:        deviceRepo,
-		Blobs:          a.Blobs,
 		Commands:       commands,
-		Forwarder:      a.Forwarder,
-		Bus:            a.Bus,
 		Tx:             tx,
-		Enforcer:       enf,
 		Auditor:        auditor,
 		Clock:          a.Clock,
 		Logger:         a.Logger,
 	})
 	if err != nil {
-		if a.Logger != nil {
-			a.Logger.LogAttrs(context.Background(), slog.LevelError, LogEvent,
-				slog.String("account_id", ""),
-				slog.String("bot_id", ""),
-				slog.String("run_id", ""),
-				slog.String("outcome", "wire_failed"),
-			)
-		}
 		return
 	}
+	// Attach app reference so Enforcer, Forwarder, Commands, Blobs, and Bus
+	// resolve lazily even when registered after teachapi.WireApp.
+	handler.app = a
 
 	srv := newTeachServer(a.Server, handler, a)
 	if a.Server != nil {
@@ -2271,4 +3041,5 @@ func WireApp(a *app.App) {
 		a.APIMiddlewares = append(a.APIMiddlewares, srv.resolveMiddleware)
 	}
 	a.Server = srv
+	a.Repos.Register("teach.handler", handler)
 }

@@ -301,7 +301,7 @@ cases:
       description: Export weekly open invoices from billing portal
       enabled: true
       scope: bot
-    expected_statuses: [200]
+    expected_statuses: [200, 202]
     expected_json:
       status: saved
 
@@ -317,7 +317,7 @@ cases:
     body:
       name: admin-taught-skill
       enabled: true
-    expected_statuses: [200]
+    expected_statuses: [200, 202]
 
   - id: teach-save-member-allow
     name: AC-1 saveTeachDraft allowed for acme member
@@ -331,7 +331,7 @@ cases:
     body:
       name: member-taught-skill
       enabled: true
-    expected_statuses: [200]
+    expected_statuses: [200, 202]
 
   - id: teach-save-viewer-deny
     name: saveTeachDraft denied 403 for acme viewer

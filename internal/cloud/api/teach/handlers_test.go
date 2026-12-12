@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -27,12 +28,13 @@ import (
 	"github.com/hugo-ai/hugo/cmd/hugo/dev"
 	"github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
+	botapi "github.com/hugo-ai/hugo/internal/bot/api"
 	"github.com/hugo-ai/hugo/internal/cloud/api/teach"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
-	"github.com/hugo-ai/hugo/internal/cloud/lease"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	"github.com/hugo-ai/hugo/internal/store/bots"
+	"github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/devices"
 	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
@@ -89,13 +91,18 @@ type teachTestEnv struct {
 	coreStore  *corestore.Store
 	mcpStore   *mcpskills.Store
 	botsStore  *bots.Store
+	compStore  *computers.Store
 	devStore   *devices.Store
+	localStore *mcpskills.Store
+	localBlobs *fakes.MemoryBlobs
+	localSvc   *teach.LocalService
 	enforcer   *enforcer.Enforcer
 	auditor    *enforcer.MemoryAuditRecorder
 	blobs      *fakes.MemoryBlobs
 	bus        *fakes.MemoryBus
 	clock      *fakes.FakeClock
-	commands   ports.Commands
+	commands   *fakes.MemoryCommands
+	forwarder  ports.Forwarder
 	logBuf     *syncBuffer
 	logger     *slog.Logger
 	handler    *teach.Handler
@@ -104,7 +111,12 @@ type teachTestEnv struct {
 	specRouter routers.Router
 }
 
-func setupTeachTestEnv(t *testing.T, forwarder ports.Forwarder) *teachTestEnv {
+func setupTeachTestEnv(t *testing.T, customForwarder ports.Forwarder) *teachTestEnv {
+	t.Helper()
+	return setupTeachTestEnvOpts(t, customForwarder, customForwarder != nil, nil)
+}
+
+func setupTeachTestEnvOpts(t *testing.T, customForwarder ports.Forwarder, useCustomForwarder bool, customCommands ports.Commands) *teachTestEnv {
 	t.Helper()
 	ctx := context.Background()
 
@@ -151,6 +163,10 @@ func setupTeachTestEnv(t *testing.T, forwarder ports.Forwarder) *teachTestEnv {
 	bs, err := bots.New(cs.DB(), bots.DialectSQLite, bots.WithClock(clk), bots.WithLogger(logger))
 	if err != nil {
 		t.Fatalf("bots.New: %v", err)
+	}
+	compStore, err := computers.NewStore(cs.DB(), computers.DialectSQLite, computers.WithLogger(logger))
+	if err != nil {
+		t.Fatalf("computers.NewStore: %v", err)
 	}
 	ds, err := devices.NewStore(cs.DB(), devices.DialectSQLite, devices.WithClock(clk), devices.WithLogger(logger))
 	if err != nil {
@@ -240,6 +256,53 @@ func setupTeachTestEnv(t *testing.T, forwarder ports.Forwarder) *teachTestEnv {
 		t.Fatalf("seed globex bot: %v", err)
 	}
 
+	// Build an isolated local hugod store + LocalHandler for default online forwarding.
+	localDBPath := filepath.Join(t.TempDir(), "hugod_default_local.db")
+	localRunner, err := migrate.OpenBot(ctx, localDBPath)
+	if err != nil {
+		t.Fatalf("migrate.OpenBot local: %v", err)
+	}
+	if _, err := localRunner.Up(ctx); err != nil {
+		_ = localRunner.Close()
+		t.Fatalf("migrate.OpenBot local Up: %v", err)
+	}
+	_ = localRunner.Close()
+	localStore, err := mcpskills.Open(ctx, mcpskills.DialectSQLite, localDBPath, mcpskills.WithClock(clk), mcpskills.WithLogger(logger))
+	if err != nil {
+		t.Fatalf("mcpskills.Open local: %v", err)
+	}
+	t.Cleanup(func() { _ = localStore.Close() })
+	localBlobs := fakes.NewMemoryBlobs(clk)
+	localSvc, err := teach.NewLocalService(teach.LocalConfig{
+		Recordings:       localStore.TeachRecordings(),
+		Skills:           localStore.Skills(),
+		SkillRevisions:   localStore.SkillRevisions(),
+		Blobs:            localBlobs,
+		Tx:               localStore,
+		Enforcer:         enf,
+		DefaultAccountID: acmeAccountID,
+		Clock:            clk,
+		Logger:           logger,
+	})
+	if err != nil {
+		t.Fatalf("teach.NewLocalService: %v", err)
+	}
+	localHandler, err := teach.NewLocalHandler(localSvc)
+	if err != nil {
+		t.Fatalf("teach.NewLocalHandler: %v", err)
+	}
+	localRouter := chi.NewRouter()
+	localRouter.Use(botapi.WithTunnelTransport)
+	localRouter.Use(teach.TunnelAccountMiddleware)
+	gen.HandlerFromMux(teach.WrapLocalServer(gen.Unimplemented{}, localHandler), localRouter)
+
+	fwd := customForwarder
+	if !useCustomForwarder {
+		defaultFwd := fakes.NewFakeForwarder()
+		defaultFwd.RegisterDevice(acmeDeviceID, localRouter)
+		fwd = defaultFwd
+	}
+
 	authn, err := enforcer.NewJWTAuthenticator(enforcer.JWTAuthenticatorConfig{
 		SigningKey: testSigningKeyHex,
 		Env:        "local",
@@ -268,18 +331,23 @@ func setupTeachTestEnv(t *testing.T, forwarder ports.Forwarder) *teachTestEnv {
 
 	blobs := fakes.NewMemoryBlobs(clk)
 	bus := fakes.NewMemoryBus(clk)
-	cmds := lease.NewCommandAdapter(ds.Commands)
+	memCmds := fakes.NewMemoryCommands(clk)
+	var cmdsPort ports.Commands = memCmds
+	if customCommands != nil {
+		cmdsPort = customCommands
+	}
 
 	h, err := teach.NewHandler(teach.Config{
 		Recordings:     ms.TeachRecordings(),
 		Skills:         ms.Skills(),
 		SkillRevisions: ms.SkillRevisions(),
 		Bots:           bs.Bots(),
+		Computers:      compStore.Computers(),
 		BotLeases:      ds.BotLeases,
 		Devices:        ds.Devices,
 		Blobs:          blobs,
-		Commands:       cmds,
-		Forwarder:      forwarder,
+		Commands:       cmdsPort,
+		Forwarder:      fwd,
 		Bus:            bus,
 		Tx:             ms,
 		Enforcer:       enf,
@@ -307,13 +375,18 @@ func setupTeachTestEnv(t *testing.T, forwarder ports.Forwarder) *teachTestEnv {
 		coreStore:  cs,
 		mcpStore:   ms,
 		botsStore:  bs,
+		compStore:  compStore,
 		devStore:   ds,
+		localStore: localStore,
+		localBlobs: localBlobs,
+		localSvc:   localSvc,
 		enforcer:   enf,
 		auditor:    auditor,
 		blobs:      blobs,
 		bus:        bus,
 		clock:      clk,
-		commands:   cmds,
+		commands:   memCmds,
+		forwarder:  fwd,
 		logBuf:     logBuf,
 		logger:     logger,
 		handler:    h,
@@ -574,8 +647,8 @@ func TestAC1_TeachAllFourOperationsMatchOpenAPI(t *testing.T) {
 	saveRec := env.doJSON(t, http.MethodPost, savePath, ownerTok, saveBody, map[string]string{
 		"Idempotency-Key": "ac1-save-1",
 	})
-	if saveRec.Code != http.StatusOK {
-		t.Fatalf("saveTeachDraft status = %d, want 200; body=%s", saveRec.Code, saveRec.Body.String())
+	if saveRec.Code != http.StatusAccepted {
+		t.Fatalf("saveTeachDraft status = %d, want 202; body=%s", saveRec.Code, saveRec.Body.String())
 	}
 	env.assertOpenAPIResponse(t, http.MethodPost, savePath, saveBody, saveRec)
 
@@ -960,6 +1033,13 @@ func TestAC6_VerifyStartTeachSessionSideEffectAndWireApp(t *testing.T) {
 	}
 
 	now := clk.Now().UTC()
+	sqlDB, err := cs.DB().DB()
+	if err != nil {
+		t.Fatalf("cs.DB().DB(): %v", err)
+	}
+	if err := devices.MigrateSQLiteCloudTables(ctx, sqlDB); err != nil {
+		t.Fatalf("devices.MigrateSQLiteCloudTables: %v", err)
+	}
 	if err := cs.Accounts().Put(ctx, corestore.Account{ID: acmeAccountID, Name: "Acme Robotics", Slug: "acme", PlanID: "pro", CreatedAt: now}); err != nil {
 		t.Fatalf("seed account: %v", err)
 	}
@@ -971,10 +1051,25 @@ func TestAC6_VerifyStartTeachSessionSideEffectAndWireApp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bots.New: %v", err)
 	}
-	if err := bs.Bots().Put(ports.WithAccount(ctx, acmeAccountID), bots.Bot{
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+	if err := bs.Bots().Put(acmeCtx, bots.Bot{
 		ID: acmeBotAtlasID, AccountID: acmeAccountID, Name: "atlas", Placement: "host", ApprovalMode: "ask", MemoryOn: true, CreatedAt: now, Version: 1,
 	}); err != nil {
 		t.Fatalf("seed bot: %v", err)
+	}
+	ds, err := devices.NewStore(cs.DB(), devices.DialectSQLite, devices.WithClock(clk))
+	if err != nil {
+		t.Fatalf("devices.NewStore: %v", err)
+	}
+	if err := ds.Devices.Put(acmeCtx, devices.Device{
+		ID: acmeDeviceID, AccountID: acmeAccountID, Name: "atlas-host", Kind: devices.DeviceKindDesktop, PublicKey: []byte("pk-atlas"), LastSeenAt: &now, CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed device: %v", err)
+	}
+	if err := ds.BotLeases.Put(acmeCtx, devices.BotLease{
+		BotID: acmeBotAtlasID, AccountID: acmeAccountID, DeviceID: acmeDeviceID, Fence: 1, ExpiresAt: now.Add(time.Hour),
+	}); err != nil {
+		t.Fatalf("seed bot lease: %v", err)
 	}
 
 	secrets := fakes.NewMemorySecrets()
@@ -1012,6 +1107,52 @@ func TestAC6_VerifyStartTeachSessionSideEffectAndWireApp(t *testing.T) {
 	if _, err := enf.AddGroupingPolicy(ctx, enforcer.SubjectForUser(acmeOwnerID), "role:owner", enforcer.DomainForAccount(acmeAccountID)); err != nil {
 		t.Fatalf("AddGroupingPolicy: %v", err)
 	}
+
+	// Attach Forwarder, Blobs, Commands, and Bus AFTER teach.WireApp to verify
+	// lazy resolution on cloudApp.
+	localDBPath := filepath.Join(t.TempDir(), "wireapp_local.db")
+	localRunner, err := migrate.OpenBot(ctx, localDBPath)
+	if err != nil {
+		t.Fatalf("migrate.OpenBot local: %v", err)
+	}
+	if _, err := localRunner.Up(ctx); err != nil {
+		_ = localRunner.Close()
+		t.Fatalf("migrate.OpenBot local Up: %v", err)
+	}
+	_ = localRunner.Close()
+	localStore, err := mcpskills.Open(ctx, mcpskills.DialectSQLite, localDBPath, mcpskills.WithClock(clk))
+	if err != nil {
+		t.Fatalf("mcpskills.Open local: %v", err)
+	}
+	t.Cleanup(func() { _ = localStore.Close() })
+	localSvc, err := teach.NewLocalService(teach.LocalConfig{
+		Recordings:       localStore.TeachRecordings(),
+		Skills:           localStore.Skills(),
+		SkillRevisions:   localStore.SkillRevisions(),
+		Blobs:            fakes.NewMemoryBlobs(clk),
+		Tx:               localStore,
+		Enforcer:         enf,
+		DefaultAccountID: acmeAccountID,
+		Clock:            clk,
+	})
+	if err != nil {
+		t.Fatalf("NewLocalService: %v", err)
+	}
+	localHandler, err := teach.NewLocalHandler(localSvc)
+	if err != nil {
+		t.Fatalf("NewLocalHandler: %v", err)
+	}
+	localRouter := chi.NewRouter()
+	localRouter.Use(botapi.WithTunnelTransport)
+	localRouter.Use(teach.TunnelAccountMiddleware)
+	gen.HandlerFromMux(teach.WrapLocalServer(gen.Unimplemented{}, localHandler), localRouter)
+
+	fwd := fakes.NewFakeForwarder()
+	fwd.RegisterDevice(acmeDeviceID, localRouter)
+	cloudApp.Forwarder = fwd
+	cloudApp.Blobs = fakes.NewMemoryBlobs(clk)
+	cloudApp.Commands = fakes.NewMemoryCommands(clk)
+	cloudApp.Bus = fakes.NewMemoryBus(clk)
 
 	ownerTok := mintToken(t, "owner@acme.test", "acme")
 	reqBody, _ := json.Marshal(map[string]any{"goal": "Verify weekly invoice triage"})
@@ -1056,7 +1197,7 @@ func TestAC6_VerifyStartTeachSessionSideEffectAndWireApp(t *testing.T) {
 //   - Live start/stop forwarded over tunnel return 503 bot_offline when bot is offline.
 //   - Live start/stop forwarded over tunnel to hugod LocalHandler succeed when online.
 //   - getTeachDraft continues to work from cloud copy while bot is offline.
-//   - saveTeachDraft writes cloud rows and enqueues teach.draft.save while bot is offline.
+//   - saveTeachDraft writes cloud rows and enqueues teach.draft.save while bot is offline (202 Accepted).
 //   - Bot-side command appliers (RegisterAppliers) apply start/stop/save idempotently
 //     and reject malformed/cross-tenant/conflicting commands.
 //   - 10-minute recording cap transitions expired sessions cleanly.
@@ -1107,24 +1248,22 @@ func TestAC7_OfflineForward503OfflineQueueAndBotAppliers(t *testing.T) {
 			t.Fatalf("offline getTeachDraft status = %d, want 200; body=%s", draftRec.Code, draftRec.Body.String())
 		}
 
-		// 4. saveTeachDraft persists skill + enqueues teach.draft.save while bot is offline -> 200 OK queued=true.
-		saveRec := env.doJSON(t, http.MethodPost, "/api/v1/teach/sessions/"+draftSessionID+"/save", ownerTok, map[string]any{
-			"name": "offline-saved-invoice-skill",
-		}, map[string]string{"Idempotency-Key": "offline-save-1"})
-		if saveRec.Code != http.StatusOK {
-			t.Fatalf("offline saveTeachDraft status = %d, want 200; body=%s", saveRec.Code, saveRec.Body.String())
+		// 4. saveTeachDraft persists skill + enqueues teach.draft.save while bot is offline -> 202 Accepted queued=true.
+		savePath := "/api/v1/teach/sessions/" + draftSessionID + "/save"
+		saveBody := map[string]any{"name": "offline-saved-invoice-skill"}
+		saveRec := env.doJSON(t, http.MethodPost, savePath, ownerTok, saveBody, map[string]string{"Idempotency-Key": "offline-save-1"})
+		if saveRec.Code != http.StatusAccepted {
+			t.Fatalf("offline saveTeachDraft status = %d, want 202; body=%s", saveRec.Code, saveRec.Body.String())
 		}
+		env.assertOpenAPIResponse(t, http.MethodPost, savePath, saveBody, saveRec)
 		var saved gen.TeachSession
 		_ = json.Unmarshal(saveRec.Body.Bytes(), &saved)
 		if saved.CommandId == nil || *saved.CommandId == "" || saved.Queued == nil || !*saved.Queued {
 			t.Fatalf("expected queued=true and non-empty command_id on offline save, got %+v", saved)
 		}
 
-		// Verify durable command was enqueued in devices.CommandRepo.
-		pending, err := env.devStore.Commands.ListPending(ctx, acmeDeviceID, 10)
-		if err != nil {
-			t.Fatalf("ListPending commands: %v", err)
-		}
+		// Verify durable command was enqueued in ports.Commands.
+		pending := env.commands.List(acmeAccountID, acmeDeviceID)
 		if len(pending) != 1 || pending[0].Type != teach.CmdTeachDraftSave {
 			t.Fatalf("expected 1 pending %s command, got %+v", teach.CmdTeachDraftSave, pending)
 		}
@@ -1132,59 +1271,7 @@ func TestAC7_OfflineForward503OfflineQueueAndBotAppliers(t *testing.T) {
 
 	t.Run("online_tunnel_forward_to_hugod_local_handler_and_appliers", func(t *testing.T) {
 		ctx := context.Background()
-		// Spin up an isolated SQLite DB for hugod's local store.
-		localDBPath := filepath.Join(t.TempDir(), "hugod_local.db")
-		localRunner, err := migrate.OpenBot(ctx, localDBPath)
-		if err != nil {
-			t.Fatalf("migrate.OpenBot local: %v", err)
-		}
-		if _, err := localRunner.Up(ctx); err != nil {
-			_ = localRunner.Close()
-			t.Fatalf("migrate.OpenBot local Up: %v", err)
-		}
-		_ = localRunner.Close()
-
-		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC))
-		localStore, err := mcpskills.Open(ctx, mcpskills.DialectSQLite, localDBPath, mcpskills.WithClock(clk))
-		if err != nil {
-			t.Fatalf("mcpskills.Open local: %v", err)
-		}
-		t.Cleanup(func() { _ = localStore.Close() })
-
-		localBlobs := fakes.NewMemoryBlobs(clk)
-		localSvc, err := teach.NewLocalService(teach.LocalConfig{
-			Recordings:     localStore.TeachRecordings(),
-			Skills:         localStore.Skills(),
-			SkillRevisions: localStore.SkillRevisions(),
-			Blobs:          localBlobs,
-			Tx:             localStore,
-			Clock:          clk,
-		})
-		if err != nil {
-			t.Fatalf("NewLocalService: %v", err)
-		}
-		localHandler, err := teach.NewLocalHandler(localSvc)
-		if err != nil {
-			t.Fatalf("NewLocalHandler: %v", err)
-		}
-
-		// Mount hugod local router with TunnelAccountMiddleware.
-		localRouter := chi.NewRouter()
-		localRouter.Use(teach.TunnelAccountMiddleware)
-		gen.HandlerFromMux(teach.WrapLocalServer(gen.Unimplemented{}, localHandler), localRouter)
-
-		// Connect cloud Forwarder directly to hugod's localRouter.
-		onlineFwd := funcForwarder{
-			fn: func(w http.ResponseWriter, r *http.Request, deviceID string) error {
-				if deviceID != acmeDeviceID {
-					return ports.ErrBotOffline
-				}
-				localRouter.ServeHTTP(w, r)
-				return nil
-			},
-		}
-
-		env := setupTeachTestEnv(t, onlineFwd)
+		env := setupTeachTestEnv(t, nil)
 		ownerTok := mintToken(t, "owner@acme.test", "acme")
 
 		// Start via cloud -> forwarded to hugod -> mirrored in cloud DB.
@@ -1221,27 +1308,21 @@ func TestAC7_OfflineForward503OfflineQueueAndBotAppliers(t *testing.T) {
 		saveRec := env.doJSON(t, http.MethodPost, "/api/v1/teach/sessions/"+sessionID+"/save", ownerTok, map[string]any{
 			"name": "submit-expense-report",
 		}, map[string]string{"Idempotency-Key": "online-save-1"})
-		if saveRec.Code != http.StatusOK {
-			t.Fatalf("save status=%d body=%s", saveRec.Code, saveRec.Body.String())
+		if saveRec.Code != http.StatusAccepted {
+			t.Fatalf("save status=%d want 202; body=%s", saveRec.Code, saveRec.Body.String())
 		}
 
 		appliers := fakes.NewMemoryAppliers()
-		if err := teach.RegisterAppliers(appliers, localSvc); err != nil {
+		if err := teach.RegisterAppliers(appliers, env.localSvc); err != nil {
 			t.Fatalf("RegisterAppliers: %v", err)
 		}
 
 		acmeCtx := ports.WithAccount(ctx, acmeAccountID)
-		pending, err := env.devStore.Commands.ListPending(acmeCtx, acmeDeviceID, 10)
-		if err != nil || len(pending) == 0 {
-			t.Fatalf("expected pending command, got len=%d err=%v", len(pending), err)
+		pending := env.commands.List(acmeAccountID, acmeDeviceID)
+		if len(pending) == 0 {
+			t.Fatalf("expected pending command, got len=%d", len(pending))
 		}
-		saveCmd := ports.Command{
-			AccountID: pending[0].AccountID,
-			DeviceID:  pending[0].DeviceID,
-			CSeq:      pending[0].CSeq,
-			Type:      pending[0].Type,
-			Payload:   []byte(pending[0].Payload),
-		}
+		saveCmd := pending[0]
 		res, err := appliers.Apply(acmeCtx, saveCmd)
 		if err != nil || res.Rejected {
 			t.Fatalf("apply %s failed: res=%+v err=%v", saveCmd.Type, res, err)
@@ -1259,10 +1340,21 @@ func TestAC7_OfflineForward503OfflineQueueAndBotAppliers(t *testing.T) {
 			t.Fatalf("expected account_mismatch rejection, got res=%+v err=%v", badAcctRes, err)
 		}
 
-		// Local hugod skill row materialized.
-		skillsPage, err := localStore.Skills().List(acmeCtx, ports.ListOpts{Limit: 10})
+		// Local hugod skill row materialized AND both SKILL.md and replay.yaml stored!
+		skillsPage, err := env.localStore.Skills().List(acmeCtx, ports.ListOpts{Limit: 10})
 		if err != nil || len(skillsPage.Items) != 1 || skillsPage.Items[0].Name != "submit-expense-report" {
 			t.Fatalf("expected local saved skill, got %+v err=%v", skillsPage.Items, err)
+		}
+		revs, err := env.localStore.SkillRevisions().ListBySkill(acmeCtx, skillsPage.Items[0].ID, ports.ListOpts{Limit: 10})
+		if err != nil || len(revs.Items) != 1 {
+			t.Fatalf("expected 1 local skill revision, got %+v err=%v", revs.Items, err)
+		}
+		files := readSkillBundleFiles(t, env.localBlobs, acmeCtx, revs.Items[0].ContentRef)
+		if files["SKILL.md"] == "" || files["replay.yaml"] == "" {
+			t.Fatalf("expected both SKILL.md and replay.yaml in local bundle, got %+v", files)
+		}
+		if !strings.Contains(files["replay.yaml"], "Submit Expense") {
+			t.Fatalf("expected compiled step in local bundle replay.yaml, got %q", files["replay.yaml"])
 		}
 	})
 
@@ -1301,6 +1393,838 @@ func TestAC7_OfflineForward503OfflineQueueAndBotAppliers(t *testing.T) {
 		_ = json.Unmarshal(draftRec.Body.Bytes(), &expSess)
 		if expSess.Status == nil || *expSess.Status != teach.StatusExpired {
 			t.Fatalf("expected status=expired after 10m cap, got %v", expSess.Status)
+		}
+	})
+}
+
+type failingCommands struct {
+	err error
+}
+
+func readBlobBytes(t *testing.T, blobs ports.Blobs, ctx context.Context, ref string) []byte {
+	t.Helper()
+	sha := strings.TrimPrefix(strings.TrimSpace(ref), "sha256:")
+	rc, _, err := blobs.Get(ctx, sha)
+	if err != nil {
+		t.Fatalf("blobs.Get(%q): %v", ref, err)
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatalf("io.ReadAll(%q): %v", ref, err)
+	}
+	return data
+}
+
+func readSkillBundleFiles(t *testing.T, blobs ports.Blobs, ctx context.Context, contentRef string) map[string]string {
+	t.Helper()
+	bundleBytes := readBlobBytes(t, blobs, ctx, contentRef)
+	var manifest struct {
+		Files []struct {
+			Path    string `json:"path"`
+			BlobSHA string `json:"blob_sha"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(bundleBytes, &manifest); err != nil {
+		t.Fatalf("decode skill bundle manifest: %v", err)
+	}
+	out := make(map[string]string, len(manifest.Files))
+	for _, f := range manifest.Files {
+		out[f.Path] = string(readBlobBytes(t, blobs, ctx, f.BlobSHA))
+	}
+	return out
+}
+
+func (f failingCommands) Enqueue(context.Context, string, string, json.RawMessage) (ports.Command, error) {
+	return ports.Command{}, f.err
+}
+
+type transientSkillRepo struct {
+	ports.SkillRepo[mcpskills.Skill]
+	getErr error
+}
+
+func (r transientSkillRepo) Get(ctx context.Context, id string) (mcpskills.Skill, error) {
+	if r.getErr != nil {
+		return mcpskills.Skill{}, r.getErr
+	}
+	return r.SkillRepo.Get(ctx, id)
+}
+
+// TestBugbotFindings_CloudHandlers covers Round 1 Bugbot findings #1 through #9.
+func TestBugbotFindings_CloudHandlers(t *testing.T) {
+	t.Run("finding1_fail_closed_authz_nil_enforcer_missing_principal_platform_op_and_audit", func(t *testing.T) {
+		env := setupTeachTestEnv(t, nil)
+		ctx := context.Background()
+
+		// Handler without Enforcer fails closed with 503.
+		hNoEnf, err := teach.NewHandler(teach.Config{
+			Recordings:     env.mcpStore.TeachRecordings(),
+			Skills:         env.mcpStore.Skills(),
+			SkillRevisions: env.mcpStore.SkillRevisions(),
+			Bots:           env.botsStore.Bots(),
+			Forwarder:      env.forwarder,
+			Auditor:        env.auditor,
+			Clock:          env.clock,
+		})
+		if err != nil {
+			t.Fatalf("NewHandler: %v", err)
+		}
+		ownerCtx := enforcer.WithPrincipal(ports.WithAccount(ctx, acmeAccountID), enforcer.Principal{
+			Subject:   enforcer.SubjectForUser(acmeOwnerID),
+			AccountID: acmeAccountID,
+		})
+		resp, err := hNoEnf.GetTeachDraft(ownerCtx, gen.GetTeachDraftRequestObject{SessionId: "01J00000000000000000000999"})
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if _, ok := resp.(gen.GetTeachDraft503ApplicationProblemPlusJSONResponse); !ok {
+			t.Fatalf("nil enforcer returned %T, want 503", resp)
+		}
+
+		// Missing principal fails closed with 401.
+		resp401, err := env.handler.GetTeachDraft(ports.WithAccount(ctx, acmeAccountID), gen.GetTeachDraftRequestObject{SessionId: "01J00000000000000000000999"})
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if _, ok := resp401.(gen.GetTeachDraft401ApplicationProblemPlusJSONResponse); !ok {
+			t.Fatalf("missing principal returned %T, want 401", resp401)
+		}
+
+		// Platform operator with empty AccountID fails closed with 403 and records refusal audit.
+		beforeAudits := len(env.auditor.Events())
+		platCtx := enforcer.WithPrincipal(ctx, enforcer.Principal{
+			Subject: enforcer.SubjectForUser(acmeOwnerID),
+		})
+		respPlat, err := env.handler.GetTeachDraft(platCtx, gen.GetTeachDraftRequestObject{SessionId: "01J00000000000000000000999"})
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if _, ok := respPlat.(gen.GetTeachDraft403ApplicationProblemPlusJSONResponse); !ok {
+			t.Fatalf("platform operator empty AccountID returned %T, want 403", respPlat)
+		}
+		if len(env.auditor.Events()) <= beforeAudits {
+			t.Fatalf("expected refusal audit for empty-account platform operator")
+		}
+
+		// Direct handler Casbin deny (approver) returns 403 and records refusal audit.
+		beforeDeny := len(env.auditor.Events())
+		approverCtx := enforcer.WithPrincipal(ports.WithAccount(ctx, acmeAccountID), enforcer.Principal{
+			Subject:   enforcer.SubjectForUser(acmeApproverID),
+			AccountID: acmeAccountID,
+		})
+		resp403, err := env.handler.GetTeachDraft(approverCtx, gen.GetTeachDraftRequestObject{SessionId: "01J00000000000000000000999"})
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if _, ok := resp403.(gen.GetTeachDraft403ApplicationProblemPlusJSONResponse); !ok {
+			t.Fatalf("approver direct handler call returned %T, want 403", resp403)
+		}
+		if len(env.auditor.Events()) <= beforeDeny {
+			t.Fatalf("expected refusal audit on direct Casbin deny")
+		}
+	})
+
+	t.Run("finding2_cross_tenant_skill_id_404_not_409_and_transient_skills_get_error", func(t *testing.T) {
+		env := setupTeachTestEnv(t, nil)
+		ctx := context.Background()
+		now := env.clock.Now().UTC()
+
+		// Seed a Globex skill with known ID.
+		globexSkillID := mcpskills.NewULID()
+		if err := env.mcpStore.Skills().Put(ports.WithAccount(ctx, globexAccountID), mcpskills.Skill{
+			ID: globexSkillID, AccountID: globexAccountID, Name: "globex-secret-skill", Description: "Globex private", Source: "teach", Revision: 1, Digest: "sha256:00", ContentRef: "blob:globex", Enabled: true,
+		}); err != nil {
+			t.Fatalf("seed globex skill: %v", err)
+		}
+
+		// Seed a drafted Acme teach session.
+		draftID := mcpskills.NewULID()
+		if err := env.mcpStore.TeachRecordings().Put(ports.WithAccount(ctx, acmeAccountID), mcpskills.TeachRecording{
+			ID: draftID, AccountID: acmeAccountID, BotID: acmeBotAtlasID, Goal: "Acme save test", Status: teach.StatusDrafted, StartedAt: now.Add(-time.Minute), StoppedAt: &now,
+		}); err != nil {
+			t.Fatalf("seed acme draft: %v", err)
+		}
+
+		beforeAudits := len(env.auditor.Events())
+		ownerTok := mintToken(t, "owner@acme.test", "acme")
+		saveRec := env.doJSON(t, http.MethodPost, "/api/v1/teach/sessions/"+draftID+"/save", ownerTok, map[string]any{
+			"name":     "overwrite-attempt",
+			"skill_id": globexSkillID,
+		}, nil)
+		if saveRec.Code != http.StatusNotFound {
+			t.Fatalf("cross-tenant skill_id save status = %d, want 404 (not 409 oracle); body=%s", saveRec.Code, saveRec.Body.String())
+		}
+		if len(env.auditor.Events()) <= beforeAudits {
+			t.Fatalf("expected cross-tenant refusal audit for skill_id collision")
+		}
+
+		// Transient error from skills.Get must return 500 rather than silently overwriting revision 1.
+		hTransient, err := teach.NewHandler(teach.Config{
+			Recordings:     env.mcpStore.TeachRecordings(),
+			Skills:         transientSkillRepo{SkillRepo: env.mcpStore.Skills(), getErr: errors.New("db timeout")},
+			SkillRevisions: env.mcpStore.SkillRevisions(),
+			Bots:           env.botsStore.Bots(),
+			Computers:      env.compStore.Computers(),
+			BotLeases:      env.devStore.BotLeases,
+			Devices:        env.devStore.Devices,
+			Blobs:          env.blobs,
+			Commands:       env.commands,
+			Forwarder:      env.forwarder,
+			Tx:             env.mcpStore,
+			Enforcer:       env.enforcer,
+			Auditor:        env.auditor,
+			Clock:          env.clock,
+		})
+		if err != nil {
+			t.Fatalf("NewHandler transient: %v", err)
+		}
+		ownerCtx := enforcer.WithPrincipal(ports.WithAccount(ctx, acmeAccountID), enforcer.Principal{
+			Subject:   enforcer.SubjectForUser(acmeOwnerID),
+			AccountID: acmeAccountID,
+		})
+		rawBody := gen.SaveTeachDraftJSONRequestBody{
+			"name":     "transient-check",
+			"skill_id": mcpskills.NewULID(),
+		}
+		resp, err := hTransient.SaveTeachDraft(ownerCtx, gen.SaveTeachDraftRequestObject{SessionId: draftID, Body: &rawBody})
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if _, ok := resp.(gen.SaveTeachDraft500ApplicationProblemPlusJSONResponse); !ok {
+			t.Fatalf("transient skills.Get error returned %T, want 500", resp)
+		}
+	})
+
+	t.Run("finding3_idempotency_scoped_per_principal_and_deep_copied", func(t *testing.T) {
+		env := setupTeachTestEnv(t, nil)
+		ctx := ports.WithAccount(context.Background(), acmeAccountID)
+		now := env.clock.Now().UTC()
+
+		// Seed two bots so owner and admin can each start a session with the SAME Idempotency-Key.
+		secondBotID := mcpskills.NewULID()
+		if err := env.botsStore.Bots().Put(ctx, bots.Bot{
+			ID: secondBotID, AccountID: acmeAccountID, Name: "atlas-2", Placement: "host", ApprovalMode: "ask", MemoryOn: true, CreatedAt: now, Version: 1,
+		}); err != nil {
+			t.Fatalf("seed second bot: %v", err)
+		}
+		if err := env.devStore.BotLeases.Put(ctx, devices.BotLease{
+			BotID: secondBotID, AccountID: acmeAccountID, DeviceID: acmeDeviceID, Fence: 1, ExpiresAt: now.Add(time.Hour),
+		}); err != nil {
+			t.Fatalf("seed second bot lease: %v", err)
+		}
+
+		ownerTok := mintToken(t, "owner@acme.test", "acme")
+		adminTok := mintToken(t, "admin@acme.test", "acme")
+
+		rOwner := env.doJSON(t, http.MethodPost, "/api/v1/bots/"+acmeBotAtlasID+"/teach/sessions", ownerTok, map[string]any{"goal": "Owner goal"}, map[string]string{"Idempotency-Key": "shared-key-1"})
+		if rOwner.Code != http.StatusOK {
+			t.Fatalf("owner start status=%d body=%s", rOwner.Code, rOwner.Body.String())
+		}
+		// Admin using the exact same Idempotency-Key on a different bot/payload MUST NOT collide with owner's entry!
+		rAdmin := env.doJSON(t, http.MethodPost, "/api/v1/bots/"+secondBotID+"/teach/sessions", adminTok, map[string]any{"goal": "Admin goal"}, map[string]string{"Idempotency-Key": "shared-key-1"})
+		if rAdmin.Code != http.StatusOK {
+			t.Fatalf("admin start with same Idempotency-Key status=%d, want 200 (principal-scoped); body=%s", rAdmin.Code, rAdmin.Body.String())
+		}
+		var sOwner, sAdmin gen.TeachSession
+		_ = json.Unmarshal(rOwner.Body.Bytes(), &sOwner)
+		_ = json.Unmarshal(rAdmin.Body.Bytes(), &sAdmin)
+		if *sOwner.Id == *sAdmin.Id {
+			t.Fatalf("principals shared idempotency response id=%s", *sOwner.Id)
+		}
+	})
+
+	t.Run("finding4_device_resolution_computer_device_no_unrelated_fallback_and_revoked_409", func(t *testing.T) {
+		env := setupTeachTestEnv(t, nil)
+		ctx := ports.WithAccount(context.Background(), acmeAccountID)
+		now := env.clock.Now().UTC()
+
+		// 1. Bot with NO lease and NO computer MUST fail 503 bot_offline (never route to acmeDeviceID!).
+		unpairedBotID := mcpskills.NewULID()
+		if err := env.botsStore.Bots().Put(ctx, bots.Bot{
+			ID: unpairedBotID, AccountID: acmeAccountID, Name: "unpaired", Placement: "host", ApprovalMode: "ask", MemoryOn: true, CreatedAt: now, Version: 1,
+		}); err != nil {
+			t.Fatalf("seed unpaired bot: %v", err)
+		}
+		ownerTok := mintToken(t, "owner@acme.test", "acme")
+		unpairedRec := env.doJSON(t, http.MethodPost, "/api/v1/bots/"+unpairedBotID+"/teach/sessions", ownerTok, map[string]any{"goal": "Should not route to unrelated device"}, nil)
+		if unpairedRec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("unpaired bot start status=%d, want 503 bot_offline; body=%s", unpairedRec.Code, unpairedRec.Body.String())
+		}
+
+		// 2. Bot with ComputerID resolves computers.Get -> comp.DeviceID (NOT raw computerID!).
+		compID := mcpskills.NewULID()
+		compBotID := mcpskills.NewULID()
+		devIDCopy := acmeDeviceID
+		if err := env.compStore.Computers().Put(ctx, computers.Computer{
+			ID: compID, AccountID: acmeAccountID, DeviceID: &devIDCopy, Name: "desk-1", Provider: "host", Size: "small", State: "running", Role: "host", CreatedAt: now,
+		}); err != nil {
+			t.Fatalf("seed computer: %v", err)
+		}
+		if err := env.botsStore.Bots().Put(ctx, bots.Bot{
+			ID: compBotID, AccountID: acmeAccountID, Name: "computer-backed", ComputerID: &compID, Placement: "host", ApprovalMode: "ask", MemoryOn: true, CreatedAt: now, Version: 1,
+		}); err != nil {
+			t.Fatalf("seed computer-backed bot: %v", err)
+		}
+		compRec := env.doJSON(t, http.MethodPost, "/api/v1/bots/"+compBotID+"/teach/sessions", ownerTok, map[string]any{"goal": "Computer device resolution"}, nil)
+		if compRec.Code != http.StatusOK {
+			t.Fatalf("computer-backed bot start status=%d, want 200; body=%s", compRec.Code, compRec.Body.String())
+		}
+
+		// 3. Explicit revoked device_id returns 409 Conflict.
+		revokedDevID := mcpskills.NewULID()
+		revokedAt := now.Add(-time.Minute)
+		if err := env.devStore.Devices.Put(ctx, devices.Device{
+			ID: revokedDevID, AccountID: acmeAccountID, Name: "revoked-host", Kind: devices.DeviceKindDesktop, PublicKey: []byte("pk-revoked"), RevokedAt: &revokedAt, CreatedAt: now,
+		}); err != nil {
+			t.Fatalf("seed revoked device: %v", err)
+		}
+		revRec := env.doJSON(t, http.MethodPost, "/api/v1/bots/"+unpairedBotID+"/teach/sessions", ownerTok, map[string]any{
+			"goal":      "Attempt revoked device",
+			"device_id": revokedDevID,
+		}, nil)
+		if revRec.Code != http.StatusConflict {
+			t.Fatalf("revoked device_id status=%d, want 409; body=%s", revRec.Code, revRec.Body.String())
+		}
+	})
+
+	t.Run("finding5_nil_forwarder_returns_503_and_concurrent_recording_returns_409", func(t *testing.T) {
+		// Nil forwarder MUST return 503 bot_offline on Start and Stop.
+		envNilFwd := setupTeachTestEnvOpts(t, nil, true, nil)
+		ownerTok := mintToken(t, "owner@acme.test", "acme")
+		rNilStart := envNilFwd.doJSON(t, http.MethodPost, "/api/v1/bots/"+acmeBotAtlasID+"/teach/sessions", ownerTok, map[string]any{"goal": "Offline nil forwarder"}, nil)
+		if rNilStart.Code != http.StatusServiceUnavailable {
+			t.Fatalf("nil forwarder start status=%d, want 503; body=%s", rNilStart.Code, rNilStart.Body.String())
+		}
+
+		// Concurrent active recording on the same bot MUST return 409 Conflict.
+		env := setupTeachTestEnv(t, nil)
+		r1 := env.doJSON(t, http.MethodPost, "/api/v1/bots/"+acmeBotAtlasID+"/teach/sessions", ownerTok, map[string]any{"goal": "First active session"}, nil)
+		if r1.Code != http.StatusOK {
+			t.Fatalf("first start status=%d body=%s", r1.Code, r1.Body.String())
+		}
+		r2 := env.doJSON(t, http.MethodPost, "/api/v1/bots/"+acmeBotAtlasID+"/teach/sessions", ownerTok, map[string]any{"goal": "Concurrent second session"}, nil)
+		if r2.Code != http.StatusConflict {
+			t.Fatalf("concurrent start on same bot status=%d, want 409; body=%s", r2.Code, r2.Body.String())
+		}
+	})
+
+	t.Run("finding6_compiling_409_atomic_rollback_on_enqueue_fail_and_expired_lease_queues_202", func(t *testing.T) {
+		// 1. Enqueue failure rolls back skill, skill_revision, and teach_recording status inside InTx!
+		envFail := setupTeachTestEnvOpts(t, nil, false, failingCommands{err: errors.New("queue unavailable")})
+		ctx := ports.WithAccount(context.Background(), acmeAccountID)
+		now := envFail.clock.Now().UTC()
+		draftID := mcpskills.NewULID()
+		if err := envFail.mcpStore.TeachRecordings().Put(ctx, mcpskills.TeachRecording{
+			ID: draftID, AccountID: acmeAccountID, BotID: acmeBotAtlasID, Goal: "Rollback check", Status: teach.StatusDrafted, StartedAt: now.Add(-time.Minute), StoppedAt: &now,
+		}); err != nil {
+			t.Fatalf("seed draft: %v", err)
+		}
+		ownerTok := mintToken(t, "owner@acme.test", "acme")
+		failRec := envFail.doJSON(t, http.MethodPost, "/api/v1/teach/sessions/"+draftID+"/save", ownerTok, map[string]any{"name": "should-rollback"}, nil)
+		if failRec.Code != http.StatusInternalServerError {
+			t.Fatalf("enqueue failure status=%d, want 500; body=%s", failRec.Code, failRec.Body.String())
+		}
+		// Recording MUST still be drafted (NOT saved), and 0 skills persisted!
+		recAfter, err := envFail.mcpStore.TeachRecordings().Get(ctx, draftID)
+		if err != nil {
+			t.Fatalf("get recording after rollback: %v", err)
+		}
+		if recAfter.Status != teach.StatusDrafted {
+			t.Fatalf("recording status=%q after enqueue failure, want %q (tx rollback)", recAfter.Status, teach.StatusDrafted)
+		}
+		skillsAfter, err := envFail.mcpStore.Skills().List(ctx, ports.ListOpts{Limit: 10})
+		if err != nil || len(skillsAfter.Items) != 0 {
+			t.Fatalf("expected 0 skills after rollback, got %+v err=%v", skillsAfter.Items, err)
+		}
+
+		// 2. StatusCompiling rejects SaveTeachDraft with 409.
+		env := setupTeachTestEnv(t, nil)
+		compilingID := mcpskills.NewULID()
+		_ = env.mcpStore.TeachRecordings().Put(ctx, mcpskills.TeachRecording{
+			ID: compilingID, AccountID: acmeAccountID, BotID: acmeBotAtlasID, Goal: "Still compiling", Status: teach.StatusCompiling, StartedAt: now.Add(-time.Minute),
+		})
+		compSaveRec := env.doJSON(t, http.MethodPost, "/api/v1/teach/sessions/"+compilingID+"/save", ownerTok, map[string]any{"name": "compiling-skill"}, nil)
+		if compSaveRec.Code != http.StatusConflict {
+			t.Fatalf("save from StatusCompiling status=%d, want 409; body=%s", compSaveRec.Code, compSaveRec.Body.String())
+		}
+
+		// 3. Expired lease still preserves unrevoked device_id for offline command queueing and returns 202 Accepted!
+		_ = env.devStore.BotLeases.Put(ctx, devices.BotLease{
+			BotID: acmeBotAtlasID, AccountID: acmeAccountID, DeviceID: acmeDeviceID, Fence: 2, ExpiresAt: now.Add(-5 * time.Minute),
+		})
+		expiredLeaseDraftID := mcpskills.NewULID()
+		_ = env.mcpStore.TeachRecordings().Put(ctx, mcpskills.TeachRecording{
+			ID: expiredLeaseDraftID, AccountID: acmeAccountID, BotID: acmeBotAtlasID, Goal: "Expired lease save", Status: teach.StatusDrafted, StartedAt: now.Add(-2 * time.Minute), StoppedAt: &now,
+		})
+		saveExpRec := env.doJSON(t, http.MethodPost, "/api/v1/teach/sessions/"+expiredLeaseDraftID+"/save", ownerTok, map[string]any{"name": "expired-lease-skill"}, nil)
+		if saveExpRec.Code != http.StatusAccepted {
+			t.Fatalf("save with expired lease status=%d, want 202 Accepted; body=%s", saveExpRec.Code, saveExpRec.Body.String())
+		}
+		pending := env.commands.List(acmeAccountID, acmeDeviceID)
+		if len(pending) != 1 || pending[0].Type != teach.CmdTeachDraftSave {
+			t.Fatalf("expected 1 queued teach.draft.save command for expired-lease device, got %+v", pending)
+		}
+	})
+
+	t.Run("finding7_cold_replica_preserves_cap_and_forwards_stop_on_timeout", func(t *testing.T) {
+		env := setupTeachTestEnv(t, nil)
+		var stopForwarded int
+		innerFwd := env.forwarder
+		spyFwd := funcForwarder{
+			fn: func(w http.ResponseWriter, r *http.Request, deviceID string) error {
+				if strings.HasSuffix(r.URL.Path, "/stop") {
+					stopForwarded++
+				}
+				return innerFwd.Forward(w, r, deviceID)
+			},
+		}
+
+		// Start with custom 60s max_duration_seconds on replica 1.
+		ownerTok := mintToken(t, "owner@acme.test", "acme")
+		startRec := env.doJSON(t, http.MethodPost, "/api/v1/bots/"+acmeBotAtlasID+"/teach/sessions", ownerTok, map[string]any{
+			"goal":                 "Short 60s cap",
+			"max_duration_seconds": 60,
+		}, nil)
+		if startRec.Code != http.StatusOK {
+			t.Fatalf("start status=%d body=%s", startRec.Code, startRec.Body.String())
+		}
+		var started gen.TeachSession
+		_ = json.Unmarshal(startRec.Body.Bytes(), &started)
+		sessionID := *started.Id
+
+		// Construct a brand-new cold replica Handler sharing Recordings + Blobs (empty replica-local meta!).
+		replica2, err := teach.NewHandler(teach.Config{
+			Recordings:     env.mcpStore.TeachRecordings(),
+			Skills:         env.mcpStore.Skills(),
+			SkillRevisions: env.mcpStore.SkillRevisions(),
+			Bots:           env.botsStore.Bots(),
+			Computers:      env.compStore.Computers(),
+			BotLeases:      env.devStore.BotLeases,
+			Devices:        env.devStore.Devices,
+			Blobs:          env.blobs,
+			Commands:       env.commands,
+			Forwarder:      spyFwd,
+			Bus:            env.bus,
+			Tx:             env.mcpStore,
+			Enforcer:       env.enforcer,
+			Auditor:        env.auditor,
+			Clock:          env.clock,
+		})
+		if err != nil {
+			t.Fatalf("NewHandler replica2: %v", err)
+		}
+
+		// Advance clock 90s (> 60s custom cap, < 10m default cap).
+		env.clock.Advance(90 * time.Second)
+		ownerCtx := enforcer.WithPrincipal(ports.WithAccount(context.Background(), acmeAccountID), enforcer.Principal{
+			Subject:   enforcer.SubjectForUser(acmeOwnerID),
+			AccountID: acmeAccountID,
+		})
+		stopBody := gen.StopTeachSessionJSONRequestBody{"reason": "completed"}
+		resp, err := replica2.StopTeachSession(ownerCtx, gen.StopTeachSessionRequestObject{SessionId: sessionID, Body: &stopBody})
+		if err != nil {
+			t.Fatalf("replica2 StopTeachSession err: %v", err)
+		}
+		if _, ok := resp.(gen.StopTeachSession409ApplicationProblemPlusJSONResponse); !ok {
+			t.Fatalf("cold replica stop past 60s cap returned %T, want 409", resp)
+		}
+		if stopForwarded != 1 {
+			t.Fatalf("expected timeout stop forwarded to hugod to halt recorder, got stopForwarded=%d", stopForwarded)
+		}
+	})
+
+	t.Run("finding8_secret_scrubbing_forwarded_draft_start_url_and_secret_name_422", func(t *testing.T) {
+		// Inject a mock forwarder that returns an unsanitized draft containing secrets.
+		leakySecretJWT := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+		leakyFwd := funcForwarder{
+			fn: func(w http.ResponseWriter, r *http.Request, _ string) error {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				if strings.HasSuffix(r.URL.Path, "/stop") {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"id":     "01J00000000000000000000888",
+						"bot_id": acmeBotAtlasID,
+						"status": teach.StatusDrafted,
+						"goal":   "Use key hugo_sk_1234567890abcdef and ghs_1234567890abcdef1234",
+						"draft": map[string]any{
+							"name":        "draft-with-sk_live_1234567890abcdef",
+							"description": "token " + leakySecretJWT,
+							"skill_md":    "Use rk_live_1234567890abcdef and github_pat_1234567890abcdef123456",
+							"replay_yaml": "steps:\n  - note: ghr_1234567890abcdef1234\n",
+							"steps_count": 1,
+						},
+					})
+					return nil
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"id":        "01J00000000000000000000888",
+					"bot_id":    acmeBotAtlasID,
+					"status":    teach.StatusRecording,
+					"goal":      "Sync with hugo_sk_1234567890abcdef",
+					"start_url": "https://user:pass@app.acme.test/login?token=sk_live_1234567890abcdef#jwt=" + leakySecretJWT,
+				})
+				return nil
+			},
+		}
+		env := setupTeachTestEnv(t, leakyFwd)
+		ownerTok := mintToken(t, "owner@acme.test", "acme")
+
+		// Client start_url with embedded credentials is rejected 422, while query/fragment secrets
+		// and forwarded start_url credentials/query/fragment are stripped before persist/return.
+		startRec := env.doJSON(t, http.MethodPost, "/api/v1/bots/"+acmeBotAtlasID+"/teach/sessions", ownerTok, map[string]any{
+			"goal":      "Sync with hugo_sk_1234567890abcdef",
+			"start_url": "https://app.acme.test/login?token=sk_live_1234567890abcdef#jwt=" + leakySecretJWT,
+		}, nil)
+		if startRec.Code != http.StatusOK {
+			t.Fatalf("start status=%d body=%s", startRec.Code, startRec.Body.String())
+		}
+		for _, secret := range []string{"hugo_sk_1234567890abcdef", "sk_live_1234567890abcdef", "user:pass", leakySecretJWT} {
+			if strings.Contains(startRec.Body.String(), secret) {
+				t.Fatalf("start response leaked secret %q: %s", secret, startRec.Body.String())
+			}
+		}
+
+		var started gen.TeachSession
+		_ = json.Unmarshal(startRec.Body.Bytes(), &started)
+		stopRec := env.doJSON(t, http.MethodPost, "/api/v1/teach/sessions/"+*started.Id+"/stop", ownerTok, map[string]any{"reason": "completed"}, nil)
+		if stopRec.Code != http.StatusOK {
+			t.Fatalf("stop status=%d body=%s", stopRec.Code, stopRec.Body.String())
+		}
+		for _, secret := range []string{
+			"hugo_sk_1234567890abcdef",
+			"sk_live_1234567890abcdef",
+			"rk_live_1234567890abcdef",
+			"ghs_1234567890abcdef1234",
+			"ghr_1234567890abcdef1234",
+			"github_pat_1234567890abcdef123456",
+			leakySecretJWT,
+		} {
+			if strings.Contains(stopRec.Body.String(), secret) {
+				t.Fatalf("stop response leaked secret %q: %s", secret, stopRec.Body.String())
+			}
+		}
+
+		// Secret-bearing skill name MUST be rejected with 422 on /name.
+		badNameRec := env.doJSON(t, http.MethodPost, "/api/v1/teach/sessions/"+*started.Id+"/save", ownerTok, map[string]any{
+			"name": "my-skill-hugo_sk_1234567890abcdef",
+		}, nil)
+		if badNameRec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("secret-bearing name status=%d, want 422; body=%s", badNameRec.Code, badNameRec.Body.String())
+		}
+	})
+
+	t.Run("finding9_canonical_asyncapi_bus_events_encoded_via_EventEnvelope", func(t *testing.T) {
+		env := setupTeachTestEnv(t, nil)
+
+		ownerTok := mintToken(t, "owner@acme.test", "acme")
+		sRec := env.doJSON(t, http.MethodPost, "/api/v1/bots/"+acmeBotAtlasID+"/teach/sessions", ownerTok, map[string]any{"goal": "Event envelope check"}, nil)
+		if sRec.Code != http.StatusOK {
+			t.Fatalf("start status=%d body=%s", sRec.Code, sRec.Body.String())
+		}
+		var started gen.TeachSession
+		_ = json.Unmarshal(sRec.Body.Bytes(), &started)
+		stopRec := env.doJSON(t, http.MethodPost, "/api/v1/teach/sessions/"+*started.Id+"/stop", ownerTok, map[string]any{
+			"reason": "completed",
+			"events": []map[string]any{{"kind": "click", "target": "Run"}},
+		}, nil)
+		if stopRec.Code != http.StatusOK {
+			t.Fatalf("stop status=%d body=%s", stopRec.Code, stopRec.Body.String())
+		}
+		saveRec := env.doJSON(t, http.MethodPost, "/api/v1/teach/sessions/"+*started.Id+"/save", ownerTok, map[string]any{"name": "event-check-skill"}, nil)
+		if saveRec.Code != http.StatusAccepted {
+			t.Fatalf("save status=%d body=%s", saveRec.Code, saveRec.Body.String())
+		}
+
+		for _, topic := range []string{
+			string(gen.EventTypeTeachStarted),
+			string(gen.EventTypeTeachStopped),
+			string(gen.EventTypeTeachDrafted),
+			string(gen.EventTypeSkillSaved),
+		} {
+			msgs := env.bus.Published(topic)
+			if len(msgs) != 1 {
+				t.Fatalf("topic %s count = %d, want 1", topic, len(msgs))
+			}
+			ev, typed, err := gen.DecodeEventEnvelope(msgs[0].Payload)
+			if err != nil {
+				t.Fatalf("topic %s payload failed DecodeEventEnvelope: %v", topic, err)
+			}
+			if typed == nil || ev.Type != topic || ev.AccountID != acmeAccountID || ev.BotID != acmeBotAtlasID {
+				t.Fatalf("topic %s envelope mismatch: env=%+v typed=%T", topic, ev, typed)
+			}
+		}
+	})
+}
+
+// TestBugbotFindings_LocalAppliers covers Round 1 Bugbot findings #10 through #13.
+func TestBugbotFindings_LocalAppliers(t *testing.T) {
+	t.Run("finding10_local_save_preserves_skill_md_and_replay_yaml_compiled_steps", func(t *testing.T) {
+		env := setupTeachTestEnv(t, nil)
+		ctx := context.Background()
+
+		localHandler, err := teach.NewLocalHandler(env.localSvc)
+		if err != nil {
+			t.Fatalf("NewLocalHandler: %v", err)
+		}
+		localRouter := chi.NewRouter()
+		localRouter.Use(botapi.WithLoopbackTransport)
+		gen.HandlerFromMux(teach.WrapLocalServer(gen.Unimplemented{}, localHandler), localRouter)
+
+		// Start -> Stop with 2 deterministic events -> Save (omitting skill_md/replay_yaml overrides).
+		doLocal := func(method, path string, body any, headers map[string]string) *httptest.ResponseRecorder {
+			var rdr io.Reader
+			if body != nil {
+				b, _ := json.Marshal(body)
+				rdr = bytes.NewReader(b)
+			}
+			req := httptest.NewRequest(method, path, rdr)
+			req.Header.Set("Content-Type", "application/json")
+			for k, v := range headers {
+				req.Header.Set(k, v)
+			}
+			rec := httptest.NewRecorder()
+			localRouter.ServeHTTP(rec, req)
+			return rec
+		}
+
+		startRec := doLocal(http.MethodPost, "/api/v1/bots/"+acmeBotAtlasID+"/teach/sessions", map[string]any{"goal": "Export ledger"}, nil)
+		if startRec.Code != http.StatusOK {
+			t.Fatalf("local start status=%d body=%s", startRec.Code, startRec.Body.String())
+		}
+		var started gen.TeachSession
+		_ = json.Unmarshal(startRec.Body.Bytes(), &started)
+		sessionID := *started.Id
+
+		stopRec := doLocal(http.MethodPost, "/api/v1/teach/sessions/"+sessionID+"/stop", map[string]any{
+			"reason": "completed",
+			"events": []map[string]any{
+				{"kind": "navigate", "url": "https://ledger.acme.test"},
+				{"kind": "click", "target": "Download CSV"},
+			},
+		}, nil)
+		if stopRec.Code != http.StatusOK {
+			t.Fatalf("local stop status=%d body=%s", stopRec.Code, stopRec.Body.String())
+		}
+
+		saveRec := doLocal(http.MethodPost, "/api/v1/teach/sessions/"+sessionID+"/save", map[string]any{
+			"name": "export-ledger-csv",
+		}, nil)
+		if saveRec.Code != http.StatusOK {
+			t.Fatalf("local save status=%d body=%s", saveRec.Code, saveRec.Body.String())
+		}
+		var saved gen.TeachSession
+		_ = json.Unmarshal(saveRec.Body.Bytes(), &saved)
+		if saved.Draft == nil || saved.Draft.ReplayYaml == nil || !strings.Contains(*saved.Draft.ReplayYaml, "Download CSV") {
+			t.Fatalf("local save lost compiled replay.yaml steps: %+v", saved.Draft)
+		}
+
+		acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+		revs, err := env.localStore.SkillRevisions().ListBySkill(acmeCtx, *saved.SkillId, ports.ListOpts{Limit: 10})
+		if err != nil || len(revs.Items) != 1 {
+			t.Fatalf("expected 1 local skill revision, got %+v err=%v", revs.Items, err)
+		}
+		files := readSkillBundleFiles(t, env.localBlobs, acmeCtx, revs.Items[0].ContentRef)
+		if !strings.Contains(files["replay.yaml"], "Download CSV") {
+			t.Fatalf("expected stored replay.yaml blob with compiled step, got %q", files["replay.yaml"])
+		}
+		if !strings.Contains(files["SKILL.md"], "Download CSV") || !strings.Contains(files["SKILL.md"], "## Safety and Limits") {
+			t.Fatalf("expected stored compiled SKILL.md blob, got %q", files["SKILL.md"])
+		}
+	})
+
+	t.Run("finding11_spoofed_headers_ignored_off_tunnel_and_casbin_enforced_fail_closed", func(t *testing.T) {
+		env := setupTeachTestEnv(t, nil)
+		localHandler, err := teach.NewLocalHandler(env.localSvc)
+		if err != nil {
+			t.Fatalf("NewLocalHandler: %v", err)
+		}
+
+		// 1. Loopback transport MUST ignore spoofed X-Hugo-Account / X-Hugo-Actor!
+		loopbackRouter := chi.NewRouter()
+		loopbackRouter.Use(botapi.WithLoopbackTransport)
+		loopbackRouter.Use(teach.TunnelAccountMiddleware)
+		gen.HandlerFromMux(teach.WrapLocalServer(gen.Unimplemented{}, localHandler), loopbackRouter)
+
+		b, _ := json.Marshal(map[string]any{"goal": "Loopback spoof test"})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/bots/"+acmeBotAtlasID+"/teach/sessions", bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Hugo-Account", globexAccountID)
+		req.Header.Set("X-Hugo-Actor", enforcer.SubjectForUser(globexOwnerID))
+		rec := httptest.NewRecorder()
+		loopbackRouter.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("loopback start status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var started gen.TeachSession
+		_ = json.Unmarshal(rec.Body.Bytes(), &started)
+		// Session MUST be stored under DefaultAccountID (acmeAccountID), NOT spoofed globexAccountID!
+		if _, err := env.localStore.TeachRecordings().Get(ports.WithAccount(context.Background(), acmeAccountID), *started.Id); err != nil {
+			t.Fatalf("expected session in default acme account, got err=%v", err)
+		}
+		if _, err := env.localStore.TeachRecordings().Get(ports.WithAccount(context.Background(), globexAccountID), *started.Id); err == nil {
+			t.Fatalf("spoofed X-Hugo-Account wrote session into globex account!")
+		}
+
+		// 2. Tunnel transport MUST enforce Casbin (approver -> 403) and fail closed 503 when Enforcer is nil!
+		tunnelRouter := chi.NewRouter()
+		tunnelRouter.Use(botapi.WithTunnelTransport)
+		tunnelRouter.Use(teach.TunnelAccountMiddleware)
+		gen.HandlerFromMux(teach.WrapLocalServer(gen.Unimplemented{}, localHandler), tunnelRouter)
+
+		reqDenied := httptest.NewRequest(http.MethodGet, "/api/v1/teach/sessions/"+*started.Id+"/draft", nil)
+		reqDenied.Header.Set("X-Hugo-Account", acmeAccountID)
+		reqDenied.Header.Set("X-Hugo-Actor", enforcer.SubjectForUser(acmeApproverID))
+		recDenied := httptest.NewRecorder()
+		tunnelRouter.ServeHTTP(recDenied, reqDenied)
+		if recDenied.Code != http.StatusForbidden {
+			t.Fatalf("tunnel approver getTeachDraft status=%d, want 403; body=%s", recDenied.Code, recDenied.Body.String())
+		}
+
+		// Missing actor on tunnel -> 401!
+		reqNoActor := httptest.NewRequest(http.MethodGet, "/api/v1/teach/sessions/"+*started.Id+"/draft", nil)
+		reqNoActor.Header.Set("X-Hugo-Account", acmeAccountID)
+		recNoActor := httptest.NewRecorder()
+		tunnelRouter.ServeHTTP(recNoActor, reqNoActor)
+		if recNoActor.Code != http.StatusUnauthorized {
+			t.Fatalf("tunnel missing X-Hugo-Actor status=%d, want 401; body=%s", recNoActor.Code, recNoActor.Body.String())
+		}
+
+		// LocalService with nil Enforcer fails closed 503 on tunnel callers!
+		noEnfSvc, err := teach.NewLocalService(teach.LocalConfig{
+			Recordings:     env.localStore.TeachRecordings(),
+			Skills:         env.localStore.Skills(),
+			SkillRevisions: env.localStore.SkillRevisions(),
+			Blobs:          env.localBlobs,
+			Tx:             env.localStore,
+			Clock:          env.clock,
+		})
+		if err != nil {
+			t.Fatalf("NewLocalService noEnf: %v", err)
+		}
+		noEnfHandler, _ := teach.NewLocalHandler(noEnfSvc)
+		noEnfRouter := chi.NewRouter()
+		noEnfRouter.Use(botapi.WithTunnelTransport)
+		noEnfRouter.Use(teach.TunnelAccountMiddleware)
+		gen.HandlerFromMux(teach.WrapLocalServer(gen.Unimplemented{}, noEnfHandler), noEnfRouter)
+
+		reqNoEnf := httptest.NewRequest(http.MethodGet, "/api/v1/teach/sessions/"+*started.Id+"/draft", nil)
+		reqNoEnf.Header.Set("X-Hugo-Account", acmeAccountID)
+		reqNoEnf.Header.Set("X-Hugo-Actor", enforcer.SubjectForUser(acmeOwnerID))
+		recNoEnf := httptest.NewRecorder()
+		noEnfRouter.ServeHTTP(recNoEnf, reqNoEnf)
+		if recNoEnf.Code != http.StatusServiceUnavailable {
+			t.Fatalf("tunnel with nil local enforcer status=%d, want 503; body=%s", recNoEnf.Code, recNoEnf.Body.String())
+		}
+	})
+
+	t.Run("finding12_local_handler_enforces_max_duration_cap_and_concurrent_recording", func(t *testing.T) {
+		env := setupTeachTestEnv(t, nil)
+		localHandler, _ := teach.NewLocalHandler(env.localSvc)
+		localRouter := chi.NewRouter()
+		localRouter.Use(botapi.WithLoopbackTransport)
+		gen.HandlerFromMux(teach.WrapLocalServer(gen.Unimplemented{}, localHandler), localRouter)
+
+		doLocal := func(method, path string, body any) *httptest.ResponseRecorder {
+			b, _ := json.Marshal(body)
+			req := httptest.NewRequest(method, path, bytes.NewReader(b))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			localRouter.ServeHTTP(rec, req)
+			return rec
+		}
+
+		// Start with 60s max_duration_seconds.
+		r1 := doLocal(http.MethodPost, "/api/v1/bots/"+acmeBotAtlasID+"/teach/sessions", map[string]any{
+			"goal":                 "Local cap check",
+			"max_duration_seconds": 60,
+		})
+		if r1.Code != http.StatusOK {
+			t.Fatalf("local start status=%d body=%s", r1.Code, r1.Body.String())
+		}
+		var s1 gen.TeachSession
+		_ = json.Unmarshal(r1.Body.Bytes(), &s1)
+
+		// Concurrent recording on same bot -> 409 Conflict.
+		rConc := doLocal(http.MethodPost, "/api/v1/bots/"+acmeBotAtlasID+"/teach/sessions", map[string]any{"goal": "Concurrent local"})
+		if rConc.Code != http.StatusConflict {
+			t.Fatalf("concurrent local start status=%d, want 409; body=%s", rConc.Code, rConc.Body.String())
+		}
+
+		// Advance clock 65s -> local StopTeachSession returns 409 and marks expired!
+		env.clock.Advance(65 * time.Second)
+		rStop := doLocal(http.MethodPost, "/api/v1/teach/sessions/"+*s1.Id+"/stop", map[string]any{"reason": "completed"})
+		if rStop.Code != http.StatusConflict {
+			t.Fatalf("expired local stop status=%d, want 409; body=%s", rStop.Code, rStop.Body.String())
+		}
+		recRow, err := env.localStore.TeachRecordings().Get(ports.WithAccount(context.Background(), acmeAccountID), *s1.Id)
+		if err != nil || recRow.Status != teach.StatusExpired {
+			t.Fatalf("expected local recording status=expired, got %+v err=%v", recRow, err)
+		}
+	})
+
+	t.Run("finding13_local_http_idempotency_isolates_by_path_and_caller", func(t *testing.T) {
+		env := setupTeachTestEnv(t, nil)
+		localHandler, _ := teach.NewLocalHandler(env.localSvc)
+		tunnelRouter := chi.NewRouter()
+		tunnelRouter.Use(botapi.WithTunnelTransport)
+		tunnelRouter.Use(teach.TunnelAccountMiddleware)
+		gen.HandlerFromMux(teach.WrapLocalServer(gen.Unimplemented{}, localHandler), tunnelRouter)
+
+		doTunnel := func(method, path, actor, idemKey string, body any) *httptest.ResponseRecorder {
+			b, _ := json.Marshal(body)
+			req := httptest.NewRequest(method, path, bytes.NewReader(b))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Hugo-Account", acmeAccountID)
+			req.Header.Set("X-Hugo-Actor", actor)
+			if idemKey != "" {
+				req.Header.Set("Idempotency-Key", idemKey)
+			}
+			rec := httptest.NewRecorder()
+			tunnelRouter.ServeHTTP(rec, req)
+			return rec
+		}
+
+		// Seed two separate drafted sessions in localStore.
+		ctx := ports.WithAccount(context.Background(), acmeAccountID)
+		now := env.clock.Now().UTC()
+		s1ID := mcpskills.NewULID()
+		s2ID := mcpskills.NewULID()
+		_ = env.localStore.TeachRecordings().Put(ctx, mcpskills.TeachRecording{
+			ID: s1ID, AccountID: acmeAccountID, BotID: acmeBotAtlasID, Goal: "Session 1", Status: teach.StatusRecording, StartedAt: now,
+		})
+		_ = env.localStore.TeachRecordings().Put(ctx, mcpskills.TeachRecording{
+			ID: s2ID, AccountID: acmeAccountID, BotID: mcpskills.NewULID(), Goal: "Session 2", Status: teach.StatusRecording, StartedAt: now,
+		})
+
+		ownerSub := enforcer.SubjectForUser(acmeOwnerID)
+		adminSub := enforcer.SubjectForUser(acmeAdminID)
+
+		// Stop s1 with key "stop-k1".
+		r1 := doTunnel(http.MethodPost, "/api/v1/teach/sessions/"+s1ID+"/stop", ownerSub, "stop-k1", map[string]any{"reason": "completed"})
+		if r1.Code != http.StatusOK {
+			t.Fatalf("stop s1 status=%d body=%s", r1.Code, r1.Body.String())
+		}
+		// Stop DIFFERENT session s2 with SAME key "stop-k1" and SAME body -> MUST stop s2 (not replay s1)!
+		r2 := doTunnel(http.MethodPost, "/api/v1/teach/sessions/"+s2ID+"/stop", ownerSub, "stop-k1", map[string]any{"reason": "completed"})
+		if r2.Code != http.StatusOK {
+			t.Fatalf("stop s2 with same key status=%d body=%s", r2.Code, r2.Body.String())
+		}
+		var out1, out2 gen.TeachSession
+		_ = json.Unmarshal(r1.Body.Bytes(), &out1)
+		_ = json.Unmarshal(r2.Body.Bytes(), &out2)
+		if *out1.Id != s1ID || *out2.Id != s2ID {
+			t.Fatalf("path was ignored in local idempotency key: got %s and %s, want %s and %s", *out1.Id, *out2.Id, s1ID, s2ID)
+		}
+
+		// Different caller (admin) using same key on s1 with different payload MUST NOT hit owner's 409 idempotency entry (hits normal state machine 409 or independent key).
+		s3ID := mcpskills.NewULID()
+		_ = env.localStore.TeachRecordings().Put(ctx, mcpskills.TeachRecording{
+			ID: s3ID, AccountID: acmeAccountID, BotID: mcpskills.NewULID(), Goal: "Session 3", Status: teach.StatusRecording, StartedAt: now,
+		})
+		rAdmin := doTunnel(http.MethodPost, "/api/v1/teach/sessions/"+s3ID+"/stop", adminSub, "stop-k1", map[string]any{"reason": "cancelled"})
+		if rAdmin.Code != http.StatusOK {
+			t.Fatalf("admin stop s3 with same key status=%d body=%s", rAdmin.Code, rAdmin.Body.String())
 		}
 	})
 }

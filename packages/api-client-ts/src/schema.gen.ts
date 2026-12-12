@@ -6148,6 +6148,17 @@ export interface operations {
                     "application/json": components["schemas"]["TeachSession"];
                 };
             };
+            /** @description Teach draft saved in cloud and queued via durable command for an offline bot. */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeachSession"];
+                };
+            };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];

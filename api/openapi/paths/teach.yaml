@@ -347,6 +347,31 @@
                   started_at: '2026-12-12T10:00:00Z'
                   stopped_at: '2026-12-12T10:03:00Z'
                   command_id: '01J00000000000000000000040:1'
+                  queued: false
+      '202':
+        description: Teach draft saved in cloud and queued via durable command for an offline bot.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/TeachSession'
+            examples:
+              queuedSession:
+                summary: Saved teach session queued for offline bot drain
+                value:
+                  id: 01J00000000000000000000070
+                  bot_id: 01J00000000000000000000020
+                  goal: Export weekly open invoices from billing portal
+                  status: saved
+                  events_ref: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+                  skill_id: 01J00000000000000000000080
+                  started_at: '2026-12-12T10:00:00Z'
+                  stopped_at: '2026-12-12T10:03:00Z'
+                  command_id: '01J00000000000000000000040:1'
                   queued: true
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
