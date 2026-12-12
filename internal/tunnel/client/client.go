@@ -2107,6 +2107,7 @@ type DeviceFile struct {
 	DeviceID   string `json:"device_id"`
 	AccountID  string `json:"account_id,omitempty"`
 	CloudURL   string `json:"cloud_url"`
+	TunnelURL  string `json:"tunnel_url,omitempty"`
 	ServerName string `json:"server_name,omitempty"`
 }
 
@@ -2313,18 +2314,51 @@ func isUnlinkedOrRevokedSecret(val string) bool {
 	return v == "" || v == RevokedSecretSentinel
 }
 
-type deviceJWTClaims struct {
-	Issuer     string `json:"iss"`
-	Subject    string `json:"sub"`
-	AccountID  string `json:"acct"`
-	AccountAlt string `json:"account_id"`
-	DeviceID   string `json:"device_id"`
+type jwtAudience []string
+
+func (a *jwtAudience) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*a = nil
+		return nil
+	}
+	var single string
+	if err := json.Unmarshal(data, &single); err == nil {
+		if strings.TrimSpace(single) != "" {
+			*a = jwtAudience{strings.TrimSpace(single)}
+		}
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal(data, &list); err != nil {
+		return err
+	}
+	out := make([]string, 0, len(list))
+	for _, s := range list {
+		if strings.TrimSpace(s) != "" {
+			out = append(out, strings.TrimSpace(s))
+		}
+	}
+	*a = out
+	return nil
 }
 
-// parseCredentialClaims extracts non-secret routing claims (iss, device_id,
-// acct) from a device credential JWT payload so a hugod daemon linked via
-// `hugo link` (which persists keychain secrets without device.json) connects
-// automatically. Never logs or echoes the raw credential token.
+type deviceJWTClaims struct {
+	Issuer     string      `json:"iss"`
+	Subject    string      `json:"sub"`
+	Audience   jwtAudience `json:"aud"`
+	AccountID  string      `json:"acct"`
+	AccountAlt string      `json:"account_id"`
+	DeviceID   string      `json:"device_id"`
+	TunnelURL  string      `json:"tunnel_url"`
+	APIURL     string      `json:"api_url"`
+}
+
+// parseCredentialClaims extracts non-secret routing claims (iss, aud,
+// tunnel_url, api_url, device_id, acct) from a device credential JWT payload so
+// a hugod daemon linked via `hugo link` (which persists keychain secrets
+// without device.json) connects automatically. Never logs or echoes the raw
+// credential token.
 func parseCredentialClaims(token string) (deviceJWTClaims, bool) {
 	parts := strings.Split(strings.TrimSpace(token), ".")
 	if len(parts) != 3 || parts[1] == "" {
@@ -2344,13 +2378,13 @@ func parseCredentialClaims(token string) (deviceJWTClaims, bool) {
 	return claims, true
 }
 
-func isUsableIssuerURL(raw string) bool {
+func isUsableEndpointURL(raw string) bool {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return false
 	}
 	u, err := url.Parse(trimmed)
-	if err != nil || strings.TrimSpace(u.Host) == "" {
+	if err != nil || strings.TrimSpace(u.Host) == "" || strings.TrimSpace(u.Hostname()) == "" {
 		return false
 	}
 	switch strings.ToLower(u.Scheme) {
@@ -2359,6 +2393,55 @@ func isUsableIssuerURL(raw string) bool {
 	default:
 		return false
 	}
+}
+
+// ResolveIssuerTunnelURL maps a device credential JWT `iss` URL to the
+// corresponding hugo-cloud API tunnel base URL.
+//
+// In split-origin cloud deployments, hugo-cloud mints device credentials with
+// `iss` equal to HUGO_BASE_URL (`https://app.<zone>`), while `/api/v1/tunnel`
+// is served by the API ingress host (`https://api.<zone>`). Single-host origins
+// such as `https://hugo.localtest.me` and `https://hugoai.smldev.net` are
+// returned unchanged.
+func ResolveIssuerTunnelURL(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if !isUsableEndpointURL(trimmed) {
+		return "", false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", false
+	}
+	host := strings.ToLower(u.Hostname())
+	if strings.HasPrefix(host, "app.") {
+		zone := strings.TrimPrefix(host, "app.")
+		if strings.Contains(zone, ".") {
+			apiHost := "api." + zone
+			if port := u.Port(); port != "" {
+				u.Host = net.JoinHostPort(apiHost, port)
+			} else {
+				u.Host = apiHost
+			}
+		}
+	}
+	return u.String(), true
+}
+
+func endpointFromClaims(claims deviceJWTClaims) string {
+	for _, candidate := range []string{claims.TunnelURL, claims.APIURL} {
+		if isUsableEndpointURL(candidate) {
+			return strings.TrimSpace(candidate)
+		}
+	}
+	for _, aud := range claims.Audience {
+		if isUsableEndpointURL(aud) {
+			return strings.TrimSpace(aud)
+		}
+	}
+	if resolved, ok := ResolveIssuerTunnelURL(claims.Issuer); ok {
+		return resolved
+	}
+	return ""
 }
 
 func loadDeviceMetadata(a *app.App, credential string) (DeviceFile, bool, error) {
@@ -2375,8 +2458,15 @@ func loadDeviceMetadata(a *app.App, credential string) (DeviceFile, bool, error)
 		}
 	}
 
-	if envURL := strings.TrimSpace(os.Getenv("HUGO_TUNNEL_URL")); envURL != "" && meta.CloudURL == "" {
-		meta.CloudURL = envURL
+	if strings.TrimSpace(meta.TunnelURL) != "" {
+		meta.CloudURL = strings.TrimSpace(meta.TunnelURL)
+	}
+	if strings.TrimSpace(meta.CloudURL) == "" {
+		meta.CloudURL = firstNonEmpty(
+			os.Getenv("HUGO_TUNNEL_URL"),
+			os.Getenv("HUGO_CLOUD_URL"),
+			os.Getenv("HUGO_API_BASE_URL"),
+		)
 	}
 	if envID := strings.TrimSpace(os.Getenv("HUGO_DEVICE_ID")); envID != "" && meta.DeviceID == "" {
 		meta.DeviceID = envID
@@ -2393,8 +2483,8 @@ func loadDeviceMetadata(a *app.App, credential string) (DeviceFile, bool, error)
 		if strings.TrimSpace(meta.AccountID) == "" {
 			meta.AccountID = firstNonEmpty(claims.AccountID, claims.AccountAlt)
 		}
-		if strings.TrimSpace(meta.CloudURL) == "" && isUsableIssuerURL(claims.Issuer) {
-			meta.CloudURL = strings.TrimSpace(claims.Issuer)
+		if strings.TrimSpace(meta.CloudURL) == "" {
+			meta.CloudURL = endpointFromClaims(claims)
 		}
 	}
 

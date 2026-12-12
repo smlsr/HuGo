@@ -1219,6 +1219,8 @@ func TestAC4_BackoffKeepAliveLeaseRenewalSecretHygieneAndWire(t *testing.T) {
 	t.Run("wire_unlinked_and_linked_hugod", func(t *testing.T) {
 		// 1. Unlinked hugod: Wire is a clean no-op.
 		t.Setenv("HUGO_TUNNEL_URL", "")
+		t.Setenv("HUGO_CLOUD_URL", "")
+		t.Setenv("HUGO_API_BASE_URL", "")
 		t.Setenv("HUGO_DEVICE_ID", "")
 		unlinked, err := app.New(context.Background(), app.Config{
 			DataDir:          t.TempDir(),
@@ -1620,6 +1622,8 @@ func TestBugbot1_MultiSubscriberHooksAndOpenStream(t *testing.T) {
 func TestBugbot2_WireHugoLinkJWTAndRevokedTombstones(t *testing.T) {
 	t.Run("connects_from_hugo_link_jwt_without_device_json", func(t *testing.T) {
 		t.Setenv("HUGO_TUNNEL_URL", "")
+		t.Setenv("HUGO_CLOUD_URL", "")
+		t.Setenv("HUGO_API_BASE_URL", "")
 		t.Setenv("HUGO_DEVICE_ID", "")
 
 		dev, priv := newTestDevice(t, "dev_jwt_only", "acc_acme", false)
@@ -1982,4 +1986,363 @@ func TestBugbot6_KeepAlivePreservesRevokedErrorDetails(t *testing.T) {
 	if got := attempts.Load(); got != 1 {
 		t.Fatalf("dial attempts = %d, want 1", got)
 	}
+}
+
+// Bugbot Round 2 #1: Endpoint resolution honors explicit HUGO_CLOUD_URL and
+// HUGO_API_BASE_URL precedence over JWT iss, honors explicit JWT tunnel/API
+// claims (tunnel_url, api_url, URL aud), rewrites split-origin web issuers
+// https://app.<zone> -> https://api.<zone>, and keeps single-host origins
+// (https://hugo.localtest.me, https://hugoai.smldev.net) intact.
+func TestBugbotR2_IssuerAndEnvEndpointResolution(t *testing.T) {
+	t.Run("resolve_issuer_tunnel_url_mapping", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			issuer string
+			want   string
+			wantOK bool
+		}{
+			{
+				name:   "split_cloud_dev_zone",
+				issuer: "https://app.dev.hugo.example.com",
+				want:   "https://api.dev.hugo.example.com",
+				wantOK: true,
+			},
+			{
+				name:   "split_cloud_prod_zone",
+				issuer: "https://app.hugo.ai",
+				want:   "https://api.hugo.ai",
+				wantOK: true,
+			},
+			{
+				name:   "split_origin_with_port",
+				issuer: "https://app.localtest.me:8443",
+				want:   "https://api.localtest.me:8443",
+				wantOK: true,
+			},
+			{
+				name:   "single_host_localtest_me_intact",
+				issuer: "https://hugo.localtest.me",
+				want:   "https://hugo.localtest.me",
+				wantOK: true,
+			},
+			{
+				name:   "single_host_smldev_net_intact",
+				issuer: "https://hugoai.smldev.net",
+				want:   "https://hugoai.smldev.net",
+				wantOK: true,
+			},
+			{
+				name:   "single_label_app_localhost_intact",
+				issuer: "https://app.localhost:8443",
+				want:   "https://app.localhost:8443",
+				wantOK: true,
+			},
+			{
+				name:   "non_url_rejected",
+				issuer: "hugo-device",
+				want:   "",
+				wantOK: false,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got, ok := tunnelclient.ResolveIssuerTunnelURL(tc.issuer)
+				if ok != tc.wantOK || got != tc.want {
+					t.Fatalf("ResolveIssuerTunnelURL(%q) = (%q, %v), want (%q, %v)", tc.issuer, got, ok, tc.want, tc.wantOK)
+				}
+			})
+		}
+	})
+
+	wireAndAssertConnects := func(t *testing.T, dev storedevices.Device, priv ed25519.PrivateKey, jwtCred string, dataDir string) {
+		t.Helper()
+		secrets := fakes.NewMemorySecrets(map[string]string{
+			tunnelclient.DevicePrivateKeySecretRef: base64.RawURLEncoding.EncodeToString(priv.Seed()),
+			tunnelclient.DeviceCredentialSecretRef: jwtCred,
+		})
+		linked, err := app.New(context.Background(), app.Config{
+			DataDir:          dataDir,
+			ListenAddr:       "127.0.0.1:0",
+			Env:              "local",
+			DisableTelemetry: true,
+			Secrets:          secrets,
+			Registrars:       []func(*app.App) error{localapi.Wire, tunnelclient.Wire},
+		})
+		if err != nil {
+			t.Fatalf("app.New: %v", err)
+		}
+		t.Cleanup(func() { _ = linked.Close(context.Background()) })
+		if tunnelclient.FromApp(linked) == nil {
+			t.Fatal("expected non-nil wired tunnel client")
+		}
+	}
+
+	t.Run("env_HUGO_CLOUD_URL_overrides_jwt_issuer_and_HUGO_API_BASE_URL", func(t *testing.T) {
+		dev, priv := newTestDevice(t, "dev_env_cloud", "acc_acme", false)
+		verifier := devices.NewVerifier(devices.NewMemoryDeviceLookup(dev), nil)
+
+		connected := make(chan error, 1)
+		hub, _ := startTestHub(t, hubOptions{
+			verifier:   verifier,
+			serverName: "hugo.localtest.me",
+			onSession: func(_ context.Context, hs *hubSession) {
+				req, _ := http.NewRequest(http.MethodGet, "http://hugod.tunnel/healthz", nil)
+				resp, _ := hs.doHTTP(t, req)
+				if resp.StatusCode != http.StatusOK {
+					connected <- fmt.Errorf("status=%d", resp.StatusCode)
+					return
+				}
+				connected <- nil
+			},
+		})
+
+		t.Setenv("HUGO_TUNNEL_URL", "")
+		t.Setenv("HUGO_CLOUD_URL", hub.URL)
+		t.Setenv("HUGO_API_BASE_URL", "https://unused-api.invalid")
+		t.Setenv("HUGO_DEVICE_ID", "")
+
+		jwtCred := makeTestDeviceJWT(t, map[string]any{
+			"iss":       "https://app.unused.invalid",
+			"aud":       "hugo-device",
+			"acct":      dev.AccountID,
+			"device_id": dev.ID,
+		})
+		wireAndAssertConnects(t, dev, priv, jwtCred, t.TempDir())
+
+		select {
+		case err := <-connected:
+			if err != nil {
+				t.Fatalf("HUGO_CLOUD_URL session failed: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out connecting via HUGO_CLOUD_URL override")
+		}
+	})
+
+	t.Run("env_HUGO_API_BASE_URL_overrides_jwt_issuer", func(t *testing.T) {
+		dev, priv := newTestDevice(t, "dev_env_api", "acc_acme", false)
+		verifier := devices.NewVerifier(devices.NewMemoryDeviceLookup(dev), nil)
+
+		connected := make(chan error, 1)
+		hub, _ := startTestHub(t, hubOptions{
+			verifier:   verifier,
+			serverName: "hugo.localtest.me",
+			onSession: func(_ context.Context, hs *hubSession) {
+				req, _ := http.NewRequest(http.MethodGet, "http://hugod.tunnel/healthz", nil)
+				resp, _ := hs.doHTTP(t, req)
+				if resp.StatusCode != http.StatusOK {
+					connected <- fmt.Errorf("status=%d", resp.StatusCode)
+					return
+				}
+				connected <- nil
+			},
+		})
+
+		t.Setenv("HUGO_TUNNEL_URL", "")
+		t.Setenv("HUGO_CLOUD_URL", "")
+		t.Setenv("HUGO_API_BASE_URL", hub.URL)
+		t.Setenv("HUGO_DEVICE_ID", "")
+
+		jwtCred := makeTestDeviceJWT(t, map[string]any{
+			"iss":       "https://app.unused.invalid",
+			"aud":       "hugo-device",
+			"acct":      dev.AccountID,
+			"device_id": dev.ID,
+		})
+		wireAndAssertConnects(t, dev, priv, jwtCred, t.TempDir())
+
+		select {
+		case err := <-connected:
+			if err != nil {
+				t.Fatalf("HUGO_API_BASE_URL session failed: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out connecting via HUGO_API_BASE_URL override")
+		}
+	})
+
+	t.Run("jwt_explicit_api_url_and_array_aud_override_issuer", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			claims func(hubURL, devID, acctID string) map[string]any
+		}{
+			{
+				name: "api_url_claim",
+				claims: func(hubURL, devID, acctID string) map[string]any {
+					return map[string]any{
+						"iss":       "https://app.unused.invalid",
+						"aud":       "hugo-device",
+						"api_url":   hubURL,
+						"acct":      acctID,
+						"device_id": devID,
+					}
+				},
+			},
+			{
+				name: "tunnel_url_claim",
+				claims: func(hubURL, devID, acctID string) map[string]any {
+					return map[string]any{
+						"iss":        "https://app.unused.invalid",
+						"aud":        []string{"hugo-device"},
+						"tunnel_url": hubURL,
+						"acct":       acctID,
+						"device_id":  devID,
+					}
+				},
+			},
+			{
+				name: "url_audience_claim",
+				claims: func(hubURL, devID, acctID string) map[string]any {
+					return map[string]any{
+						"iss":       "https://app.unused.invalid",
+						"aud":       []string{"hugo-device", hubURL},
+						"acct":      acctID,
+						"device_id": devID,
+					}
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dev, priv := newTestDevice(t, "dev_claim_"+tc.name, "acc_acme", false)
+				verifier := devices.NewVerifier(devices.NewMemoryDeviceLookup(dev), nil)
+
+				connected := make(chan error, 1)
+				hub, _ := startTestHub(t, hubOptions{
+					verifier:   verifier,
+					serverName: "hugo.localtest.me",
+					onSession: func(_ context.Context, hs *hubSession) {
+						req, _ := http.NewRequest(http.MethodGet, "http://hugod.tunnel/healthz", nil)
+						resp, _ := hs.doHTTP(t, req)
+						if resp.StatusCode != http.StatusOK {
+							connected <- fmt.Errorf("status=%d", resp.StatusCode)
+							return
+						}
+						connected <- nil
+					},
+				})
+
+				t.Setenv("HUGO_TUNNEL_URL", "")
+				t.Setenv("HUGO_CLOUD_URL", "")
+				t.Setenv("HUGO_API_BASE_URL", "")
+				t.Setenv("HUGO_DEVICE_ID", "")
+
+				jwtCred := makeTestDeviceJWT(t, tc.claims(hub.URL, dev.ID, dev.AccountID))
+				wireAndAssertConnects(t, dev, priv, jwtCred, t.TempDir())
+
+				select {
+				case err := <-connected:
+					if err != nil {
+						t.Fatalf("%s session failed: %v", tc.name, err)
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatalf("timed out connecting via %s", tc.name)
+				}
+			})
+		}
+	})
+
+	t.Run("split_origin_app_zone_issuer_routes_to_api_zone_end_to_end", func(t *testing.T) {
+		dev, priv := newTestDevice(t, "dev_app_to_api", "acc_acme", false)
+		verifier := devices.NewVerifier(devices.NewMemoryDeviceLookup(dev), nil)
+
+		var seenHost atomic.Value
+		connected := make(chan error, 1)
+		tlsHub := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			seenHost.Store(r.Host)
+			ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+				Subprotocols: []string{tunnelclient.Subprotocol},
+			})
+			if err != nil {
+				return
+			}
+			defer func() { _ = ws.CloseNow() }()
+
+			ctx := r.Context()
+			nonce, err := devices.GenerateNonce()
+			if err != nil {
+				return
+			}
+			chPayload, _ := json.Marshal(tunnelclient.HandshakeChallenge{
+				Nonce:      base64.RawURLEncoding.EncodeToString(nonce),
+				ServerName: "api.localtest.me",
+			})
+			if err := ws.Write(ctx, websocket.MessageText, chPayload); err != nil {
+				return
+			}
+			_, respBytes, err := ws.Read(ctx)
+			if err != nil {
+				return
+			}
+			var chResp tunnelclient.HandshakeResponse
+			if err := json.Unmarshal(respBytes, &chResp); err != nil {
+				return
+			}
+			sig, err := base64.StdEncoding.DecodeString(chResp.Signature)
+			if err != nil {
+				return
+			}
+			if _, err := verifier.Verify(ctx, nonce, chResp.DeviceID, "api.localtest.me", sig); err != nil {
+				connected <- fmt.Errorf("verifier failed: %w", err)
+				return
+			}
+			okBytes, _ := json.Marshal(tunnelclient.HandshakeResult{OK: true})
+			if err := ws.Write(ctx, websocket.MessageText, okBytes); err != nil {
+				return
+			}
+			netConn := websocket.NetConn(ctx, ws, websocket.MessageBinary)
+			ycfg := yamux.DefaultConfig()
+			ycfg.EnableKeepAlive = false
+			ycfg.LogOutput = io.Discard
+			ymx, err := yamux.Client(netConn, ycfg)
+			if err != nil {
+				return
+			}
+			defer func() { _ = ymx.Close() }()
+			hs := &hubSession{Session: ymx, WS: ws, DeviceID: chResp.DeviceID, ServerName: "api.localtest.me"}
+			req, _ := http.NewRequest(http.MethodGet, "http://hugod.tunnel/healthz", nil)
+			resp, _ := hs.doHTTP(t, req)
+			if resp.StatusCode != http.StatusOK {
+				connected <- fmt.Errorf("GET /healthz status=%d", resp.StatusCode)
+				return
+			}
+			connected <- nil
+		}))
+		t.Cleanup(tlsHub.Close)
+
+		parsed, err := url.Parse(tlsHub.URL)
+		if err != nil {
+			t.Fatalf("parse tlsHub.URL: %v", err)
+		}
+		_, port, err := net.SplitHostPort(parsed.Host)
+		if err != nil {
+			t.Fatalf("split host port: %v", err)
+		}
+
+		t.Setenv("HUGO_TUNNEL_URL", "")
+		t.Setenv("HUGO_CLOUD_URL", "")
+		t.Setenv("HUGO_API_BASE_URL", "")
+		t.Setenv("HUGO_DEVICE_ID", "")
+
+		// Simulate hugo-cloud minting iss=HUGO_BASE_URL (https://app.<zone>).
+		jwtCred := makeTestDeviceJWT(t, map[string]any{
+			"iss":       "https://app.localtest.me:" + port,
+			"aud":       "hugo-device",
+			"acct":      dev.AccountID,
+			"device_id": dev.ID,
+		})
+		wireAndAssertConnects(t, dev, priv, jwtCred, t.TempDir())
+
+		select {
+		case err := <-connected:
+			if err != nil {
+				t.Fatalf("app.<zone> -> api.<zone> session failed: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out connecting via rewritten api.localtest.me host")
+		}
+		wantHost := "api.localtest.me:" + port
+		if got, _ := seenHost.Load().(string); got != wantHost {
+			t.Fatalf("dialed Host = %q, want %q", got, wantHost)
+		}
+	})
 }
