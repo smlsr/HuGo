@@ -1,0 +1,101 @@
+{
+  "version": "1",
+  "key_id": "hugo-dir-untrusted-2026",
+  "issued_at": "2026-01-01T00:00:00Z",
+  "expires_at": "2036-01-01T00:00:00Z",
+  "payload": {
+    "entries": [
+      {
+        "domain": "linear.app",
+        "vendor_name": "Linear",
+        "connector_kind": "top20",
+        "endpoint_url": "https://mcp.linear.app/mcp",
+        "transport": "streamable_http",
+        "auth_method": "oauth21",
+        "trust_tier": "verified_first_party",
+        "capabilities": [
+          "issues.read",
+          "issues.write",
+          "projects.read"
+        ],
+        "documentation_url": "https://linear.app/docs/mcp",
+        "ttl_seconds": 3600
+      },
+      {
+        "domain": "stripe.com",
+        "vendor_name": "Stripe",
+        "connector_kind": "top20",
+        "endpoint_url": "https://mcp.stripe.com",
+        "transport": "streamable_http",
+        "auth_method": "oauth21",
+        "trust_tier": "verified_first_party",
+        "capabilities": [
+          "invoices.read",
+          "customers.read"
+        ],
+        "documentation_url": "https://docs.stripe.com/mcp",
+        "ttl_seconds": 3600
+      },
+      {
+        "domain": "github.com",
+        "vendor_name": "GitHub",
+        "connector_kind": "top20",
+        "endpoint_url": "https://api.githubcopilot.com/mcp/",
+        "transport": "streamable_http",
+        "auth_method": "oauth21",
+        "trust_tier": "verified_first_party",
+        "capabilities": [
+          "repos.read",
+          "issues.read",
+          "pulls.read"
+        ],
+        "documentation_url": "https://docs.github.com/mcp",
+        "ttl_seconds": 3600
+      },
+      {
+        "domain": "notion.so",
+        "vendor_name": "Notion",
+        "connector_kind": "top20",
+        "endpoint_url": "https://mcp.notion.com/mcp",
+        "transport": "streamable_http",
+        "auth_method": "oauth21",
+        "trust_tier": "verified_vendor",
+        "capabilities": [
+          "pages.read",
+          "databases.query"
+        ],
+        "documentation_url": "https://developers.notion.com/mcp",
+        "ttl_seconds": 3600
+      },
+      {
+        "domain": "*.atlassian.net",
+        "vendor_name": "Atlassian",
+        "connector_kind": "top20",
+        "endpoint_url": "https://mcp.atlassian.com/v1/mcp",
+        "transport": "streamable_http",
+        "auth_method": "oauth21",
+        "trust_tier": "verified_vendor",
+        "capabilities": [
+          "jira.read",
+          "confluence.read"
+        ],
+        "documentation_url": "https://developer.atlassian.com/mcp",
+        "ttl_seconds": 3600
+      },
+      {
+        "domain": "community-crm.example.test",
+        "vendor_name": "Community CRM",
+        "connector_kind": "mcp",
+        "endpoint_url": "https://mcp.community-crm.example.test/mcp",
+        "transport": "streamable_http",
+        "auth_method": "oauth21",
+        "trust_tier": "community",
+        "capabilities": [
+          "contacts.read"
+        ],
+        "ttl_seconds": 1800
+      }
+    ]
+  },
+  "signature": "dl02ST8CuW7/GSZIzk3+ZJmxofnSUy+8XmvXMACRg3eJXwM7VOoO02ffZ+smoo194GRiHvWd7TKH4Fp+8OteAA=="
+}

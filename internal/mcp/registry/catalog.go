@@ -830,13 +830,18 @@ type RouteCheckRequest struct {
 }
 
 // RouteCheckDecision reports whether a digital MCP session may open or must
-// fall back to Browser MCP.
+// fall back to Browser MCP (or fail closed with no fallback).
 type RouteCheckDecision struct {
 	Allowed       bool
 	Reason        string
 	Domain        string
 	FallbackRoute string
-	Message       string
+	// NoFallback explicitly suppresses fallback routing (for example on a
+	// digital_only domain where Browser MCP fallback is forbidden) so Manager
+	// preserves an empty PolicyDeniedError.FallbackRoute instead of defaulting
+	// to FallbackRouteBrowserMCP.
+	NoFallback bool
+	Message    string
 }
 
 // IntegrationRouter enforces per-domain and per-connector routing policies
@@ -926,52 +931,121 @@ func (r *DomainPolicyRouter) CheckDigitalMCP(_ context.Context, req RouteCheckRe
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	for _, scopeAcct := range []string{req.AccountID, ""} {
+	scopes := policyScopes(req.AccountID)
+	type resolvedDomainMode struct {
+		mode         DomainPolicyMode
+		policyDomain string
+	}
+	effectiveModes := make(map[string]resolvedDomainMode, len(domains))
+	digitalOnlyDomain := ""
+	for _, domain := range domains {
+		if mode, polDomain, ok := r.effectiveDomainModeLocked(req.AccountID, domain); ok {
+			effectiveModes[domain] = resolvedDomainMode{mode: mode, policyDomain: polDomain}
+			if mode == DomainModeDigitalOnly && digitalOnlyDomain == "" {
+				digitalOnlyDomain = domain
+			}
+		}
+	}
+
+	denyConnectorDecision := func(blockedName, domain, policyDomain string, effectiveMode DomainPolicyMode) RouteCheckDecision {
+		if effectiveMode == DomainModeDigitalOnly {
+			dom := firstNonEmpty(domain, digitalOnlyDomain)
+			polDom := firstNonEmpty(policyDomain, dom)
+			return RouteCheckDecision{
+				Allowed:       false,
+				Reason:        "denied_connector",
+				Domain:        dom,
+				FallbackRoute: "",
+				NoFallback:    true,
+				Message:       fmt.Sprintf("connector %q is denied for digital_only domain %q; browser fallback is disabled", blockedName, polDom),
+			}
+		}
+		if policyDomain != "" {
+			return RouteCheckDecision{
+				Allowed:       false,
+				Reason:        "denied_connector",
+				Domain:        domain,
+				FallbackRoute: FallbackRouteBrowserMCP,
+				Message:       fmt.Sprintf("connector %q is denied for domain %q; use Browser MCP fallback", blockedName, policyDomain),
+			}
+		}
+		return RouteCheckDecision{
+			Allowed:       false,
+			Reason:        "denied_connector",
+			Domain:        domain,
+			FallbackRoute: FallbackRouteBrowserMCP,
+			Message:       fmt.Sprintf("connector %q is denied by integration policy; use Browser MCP fallback", blockedName),
+		}
+	}
+
+	for _, scopeAcct := range scopes {
 		if denied := r.deniedConnectors[scopeAcct]; denied != nil {
 			if connectorID != "" {
 				if _, blocked := denied[connectorID]; blocked {
-					return RouteCheckDecision{
-						Allowed:       false,
-						Reason:        "denied_connector",
-						Domain:        firstSliceValue(domains),
-						FallbackRoute: FallbackRouteBrowserMCP,
-						Message:       fmt.Sprintf("connector %q is denied by integration policy; use Browser MCP fallback", connectorID),
-					}, nil
+					if digitalOnlyDomain != "" {
+						return denyConnectorDecision(connectorID, digitalOnlyDomain, digitalOnlyDomain, DomainModeDigitalOnly), nil
+					}
+					return denyConnectorDecision(connectorID, firstSliceValue(domains), "", ""), nil
 				}
 			}
 			if serverName != "" {
 				if _, blocked := denied[serverName]; blocked {
-					return RouteCheckDecision{
-						Allowed:       false,
-						Reason:        "denied_connector",
-						Domain:        firstSliceValue(domains),
-						FallbackRoute: FallbackRouteBrowserMCP,
-						Message:       fmt.Sprintf("connector %q is denied by integration policy; use Browser MCP fallback", serverName),
-					}, nil
+					if digitalOnlyDomain != "" {
+						return denyConnectorDecision(serverName, digitalOnlyDomain, digitalOnlyDomain, DomainModeDigitalOnly), nil
+					}
+					return denyConnectorDecision(serverName, firstSliceValue(domains), "", ""), nil
 				}
 			}
 		}
+	}
 
+	// Evaluate effective domain mode first (using the same account-then-global,
+	// most-specific-non-empty-mode walk as effectiveDomainModeLocked) so an
+	// empty-mode child policy cannot mask a parent force_browser mode and mode
+	// resolution stays consistent across every check.
+	for _, domain := range domains {
+		if eff, ok := effectiveModes[domain]; ok && eff.mode == DomainModeForceBrowser {
+			if digitalOnlyDomain != "" {
+				return RouteCheckDecision{
+					Allowed:       false,
+					Reason:        "force_browser",
+					Domain:        domain,
+					FallbackRoute: "",
+					NoFallback:    true,
+					Message:       fmt.Sprintf("domain %q enforces force_browser policy, but browser fallback is disabled by digital_only domain %q", eff.policyDomain, digitalOnlyDomain),
+				}, nil
+			}
+			return RouteCheckDecision{
+				Allowed:       false,
+				Reason:        "force_browser",
+				Domain:        domain,
+				FallbackRoute: FallbackRouteBrowserMCP,
+				Message:       fmt.Sprintf("domain %q enforces force_browser policy; use Browser MCP fallback", eff.policyDomain),
+			}, nil
+		}
+	}
+
+	for _, scopeAcct := range scopes {
+		byDomain := r.policies[scopeAcct]
+		if len(byDomain) == 0 {
+			continue
+		}
 		for _, domain := range domains {
-			if pol, matched := matchDomainPolicy(r.policies[scopeAcct], domain); matched {
-				if pol.Mode == DomainModeForceBrowser {
-					return RouteCheckDecision{
-						Allowed:       false,
-						Reason:        "force_browser",
-						Domain:        domain,
-						FallbackRoute: FallbackRouteBrowserMCP,
-						Message:       fmt.Sprintf("domain %q enforces force_browser policy; use Browser MCP fallback", pol.Domain),
-					}, nil
+			for _, cand := range domainCandidateSuffixes(domain) {
+				pol, matched := byDomain[cand]
+				if !matched {
+					continue
 				}
 				for _, deniedID := range pol.DeniedConnectors {
 					if deniedID == "*" || (connectorID != "" && deniedID == connectorID) || (serverName != "" && deniedID == serverName) {
-						return RouteCheckDecision{
-							Allowed:       false,
-							Reason:        "denied_connector",
-							Domain:        domain,
-							FallbackRoute: FallbackRouteBrowserMCP,
-							Message:       fmt.Sprintf("connector %q is denied for domain %q; use Browser MCP fallback", firstNonEmpty(connectorID, serverName), pol.Domain),
-						}, nil
+						effMode := effectiveModes[domain].mode
+						if effMode == "" {
+							effMode = pol.Mode
+						}
+						if effMode != DomainModeDigitalOnly && digitalOnlyDomain != "" {
+							effMode = DomainModeDigitalOnly
+						}
+						return denyConnectorDecision(firstNonEmpty(connectorID, serverName), domain, pol.Domain, effMode), nil
 					}
 				}
 			}
@@ -979,6 +1053,33 @@ func (r *DomainPolicyRouter) CheckDigitalMCP(_ context.Context, req RouteCheckRe
 	}
 
 	return RouteCheckDecision{Allowed: true}, nil
+}
+
+// effectiveDomainModeLocked resolves the effective non-empty DomainPolicyMode
+// for domain by walking from most-specific to parent multi-label domains within
+// the account scope first, and only falling back to the global ("") scope if no
+// matching policy in the account scope specifies a non-empty Mode.
+func (r *DomainPolicyRouter) effectiveDomainModeLocked(accountID, domain string) (DomainPolicyMode, string, bool) {
+	candidates := domainCandidateSuffixes(domain)
+	for _, scopeAcct := range policyScopes(accountID) {
+		byDomain := r.policies[scopeAcct]
+		if len(byDomain) == 0 {
+			continue
+		}
+		for _, cand := range candidates {
+			if pol, ok := byDomain[cand]; ok && pol.Mode != "" {
+				return pol.Mode, pol.Domain, true
+			}
+		}
+	}
+	return "", "", false
+}
+
+func policyScopes(accountID string) []string {
+	if accountID == "" {
+		return []string{""}
+	}
+	return []string{accountID, ""}
 }
 
 func isVerifiedBuiltinBrowserPreset(source string, domains []string) bool {
@@ -1023,22 +1124,19 @@ func firstSliceValue(vals []string) string {
 	return vals[0]
 }
 
-func matchDomainPolicy(byDomain map[string]DomainPolicy, target string) (DomainPolicy, bool) {
-	if len(byDomain) == 0 || target == "" {
-		return DomainPolicy{}, false
+func domainCandidateSuffixes(target string) []string {
+	if target == "" {
+		return nil
 	}
-	if pol, ok := byDomain[target]; ok {
-		return pol, true
-	}
-	// Match parent domain suffixes (e.g. "api.github.com" matches "github.com").
 	parts := strings.Split(target, ".")
-	for i := 1; i < len(parts)-1; i++ {
-		parent := strings.Join(parts[i:], ".")
-		if pol, ok := byDomain[parent]; ok {
-			return pol, true
-		}
+	if len(parts) < 2 {
+		return []string{target}
 	}
-	return DomainPolicy{}, false
+	out := make([]string, 0, len(parts)-1)
+	for i := 0; i <= len(parts)-2; i++ {
+		out = append(out, strings.Join(parts[i:], "."))
+	}
+	return out
 }
 
 func headerNameForSecret(secretName string) string {

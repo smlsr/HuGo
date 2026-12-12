@@ -76,7 +76,8 @@ Non-secret configuration and public verification keys introduced in Wave 11..13 
 | --- | --- | --- | --- |
 | `HUGO_ENFORCE_CLIENT_VERSION` | Enable server-side `426` / WS `4426` minimum-version enforcement middleware | `false` (`true` in staging/prod) | `CAP-UPDATE-GATE` |
 | `HUGO_VERSION_POLICY_CACHE_TTL` | In-memory TTL for `client_version_policies` lookups | `30s` | `CAP-UPDATE-GATE` |
-| `HUGO_DIRECTORY_VERIFY_PUBKEY` | Ed25519 public key (base64) verifying signed Cloud Known Connector Directory feed | dev test pubkey | `CAP-MCP-DISCOVERY` |
+| `HUGO_DIRECTORY_SIGNING_KEY` | Ed25519 private signing seed (`provided`, optional in local/ci/dev via `/fake/discovery/directory.json`, `secret_id: hugo-directory-signing-key`) signing the Cloud Known Connector Directory feed (`scripts/secrets/manifest.yaml`) | none (offline fixture key locally) | `CAP-MCP-DISCOVERY` |
+| `HUGO_DIRECTORY_VERIFY_PUBKEY` | Ed25519 public key (hex/base64) verifying signed Cloud Known Connector Directory feed | dev test pubkey (`fixtures/data/discovery/directory-pubkey.json`) | `CAP-MCP-DISCOVERY` |
 | `HUGO_DISCOVERY_DNS_ENABLED` | Enable DNS `TXT`/`SRV` (`_mcp`, `_poppy`, `_agent`) integration discovery | `true` | `CAP-MCP-DISCOVERY` |
 | `HUGO_DISCOVERY_WELLKNOWN_TIMEOUT` | Hard timeout for `/.well-known` and `Link: rel="mcp"` probes | `5s` | `CAP-MCP-DISCOVERY` |
 | `HUGO_RESEARCH_MAX_SOURCES` | Max parallel sources gathered per Research Mode bundle | `40` | `CAP-RESEARCH-GATHERER` |
