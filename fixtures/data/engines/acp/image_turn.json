@@ -1,0 +1,24 @@
+{
+  "name": "image_turn",
+  "session_id": "sess_acp_image_01",
+  "require_image_block": true,
+  "updates": [
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "content": { "type": "text", "text": "Image inspected " }
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "content": { "type": "text", "text": "successfully." }
+    }
+  ],
+  "result": {
+    "stopReason": "end_turn",
+    "model": "claude-cli-sonnet",
+    "usage": {
+      "inputTokens": 30,
+      "outputTokens": 6,
+      "totalTokens": 36
+    }
+  }
+}

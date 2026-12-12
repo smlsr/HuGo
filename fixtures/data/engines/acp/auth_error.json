@@ -1,0 +1,8 @@
+{
+  "name": "auth_error",
+  "session_id": "sess_acp_auth_err",
+  "error": {
+    "code": -32001,
+    "message": "unauthenticated: CLI session expired for bearer sk-secret-fixture-token"
+  }
+}
