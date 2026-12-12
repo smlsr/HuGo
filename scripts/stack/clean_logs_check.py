@@ -75,31 +75,49 @@ class Record:
     raw: str
 
 
-def _resolve_project_via_cloud_context(
+@dataclass(frozen=True)
+class CloudContext:
+    project: str = ""
+    impersonate_sa: str = ""
+    impersonate_disabled: bool = False
+
+
+def _query_cloud_context(
     target_env: str,
     environ: Mapping[str, str],
     repo_root: Path,
-) -> str:
+    anchor_project: str = "",
+) -> CloudContext:
+    env_norm = target_env.strip().lower()
+    root = repo_root.resolve()
     sub_env = dict(environ)
     if "PATH" not in sub_env and "PATH" in os.environ:
         sub_env["PATH"] = os.environ["PATH"]
+    if anchor_project and not sub_env.get("PROJECT", "").strip():
+        sub_env["PROJECT"] = anchor_project
 
-    script = repo_root / "scripts" / "ready" / "cloud_context.py"
+    raw_env_file = sub_env.get("HUGO_ENV_FILE", "").strip() or sub_env.get("ENV_FILE", "").strip()
+    if raw_env_file:
+        env_file = str(Path(raw_env_file).expanduser().resolve())
+    else:
+        candidate = root / "config" / f"{env_norm}.env"
+        env_file = str(candidate.resolve()) if candidate.is_file() else ""
+
+    project = anchor_project
+    impersonate_sa = ""
+    impersonate_disabled = False
+
+    script = root / "scripts" / "ready" / "cloud_context.py"
     if not script.is_file():
         script = CLOUD_CONTEXT_SCRIPT
     if script.is_file():
-        env_file = sub_env.get("ENV_FILE", "").strip()
-        if not env_file:
-            candidate = repo_root / "config" / f"{target_env}.env"
-            if candidate.is_file():
-                env_file = str(candidate)
-        cmd = [sys.executable, str(script), str(repo_root), target_env]
+        cmd = [sys.executable, str(script.resolve()), str(root), env_norm]
         if env_file:
             cmd.append(env_file)
         try:
             proc = subprocess.run(
                 cmd,
-                cwd=str(repo_root),
+                cwd=str(root),
                 env=sub_env,
                 text=True,
                 stdout=subprocess.PIPE,
@@ -110,18 +128,21 @@ def _resolve_project_via_cloud_context(
             if proc.returncode == 0 and proc.stdout.strip():
                 ctx = json.loads(proc.stdout)
                 if isinstance(ctx, dict):
-                    proj = str(ctx.get("project") or "").strip()
-                    if proj:
-                        return proj
+                    ctx_project = str(ctx.get("project") or "").strip()
+                    if not project and ctx_project:
+                        project = ctx_project
+                    impersonate_disabled = bool(ctx.get("impersonate_disabled"))
+                    if not impersonate_disabled:
+                        impersonate_sa = str(ctx.get("impersonate_sa") or "").strip()
         except (OSError, ValueError, subprocess.TimeoutExpired):
             pass
 
-    if sub_env.get("READY_SKIP_GCLOUD_CONFIG", "0") != "1":
+    if not project and sub_env.get("READY_SKIP_GCLOUD_CONFIG", "0") != "1":
         gcloud_bin = resolve_gcloud_bin(sub_env)
         try:
             proc = subprocess.run(
                 [gcloud_bin, "config", "get-value", "project"],
-                cwd=str(repo_root),
+                cwd=str(root),
                 env=sub_env,
                 text=True,
                 stdout=subprocess.PIPE,
@@ -131,10 +152,38 @@ def _resolve_project_via_cloud_context(
             )
             val = proc.stdout.strip()
             if proc.returncode == 0 and val and val != "(unset)":
-                return val
+                project = val
         except (OSError, subprocess.TimeoutExpired):
             pass
-    return ""
+
+    return CloudContext(
+        project=project,
+        impersonate_sa="" if impersonate_disabled else impersonate_sa,
+        impersonate_disabled=impersonate_disabled,
+    )
+
+
+def resolve_cloud_context(
+    explicit: str | None = None,
+    env: Mapping[str, str] | None = None,
+    *,
+    target_env: str = "local",
+    repo_root: Path | None = None,
+    allow_cloud_context: bool = True,
+) -> CloudContext:
+    environ = os.environ if env is None else env
+    env_norm = (target_env or "local").strip().lower()
+    project = explicit.strip() if explicit and explicit.strip() else ""
+    if not project:
+        for key in GCP_PROJECT_ENV_VARS:
+            value = environ.get(key, "").strip()
+            if value:
+                project = value
+                break
+    if allow_cloud_context and env_norm and env_norm != "local":
+        root = (REPO_ROOT if repo_root is None else Path(repo_root)).resolve()
+        return _query_cloud_context(env_norm, environ, root, anchor_project=project)
+    return CloudContext(project=project)
 
 
 def resolve_gcp_project(
@@ -145,17 +194,13 @@ def resolve_gcp_project(
     repo_root: Path | None = None,
     allow_cloud_context: bool = True,
 ) -> str:
-    if explicit and explicit.strip():
-        return explicit.strip()
-    environ = os.environ if env is None else env
-    for key in GCP_PROJECT_ENV_VARS:
-        value = environ.get(key, "").strip()
-        if value:
-            return value
-    if allow_cloud_context and target_env and target_env.strip().lower() != "local":
-        root = REPO_ROOT if repo_root is None else repo_root
-        return _resolve_project_via_cloud_context(target_env.strip(), environ, root)
-    return ""
+    return resolve_cloud_context(
+        explicit,
+        env,
+        target_env=target_env,
+        repo_root=repo_root,
+        allow_cloud_context=allow_cloud_context,
+    ).project
 
 
 def resolve_gcloud_bin(env: Mapping[str, str] | None = None) -> str:
@@ -396,25 +441,41 @@ def extract_record_timestamp(mapping: Mapping[str, object]) -> dt.datetime | Non
     return None
 
 
-def _extract_otlp_log_message(log_record: Mapping[str, object], attrs: Mapping[str, object]) -> str:
+def _extract_otlp_text_message(log_record: Mapping[str, object], attrs: Mapping[str, object]) -> str | None:
+    """Return the human text message field from an OTLP LogRecord, or None if absent."""
     body_val = _extract_any_value(log_record.get("body"))
     if isinstance(body_val, str) and body_val.strip():
         return body_val.strip()
     if isinstance(body_val, dict):
-        for key in ("msg", "message", "detail", "error"):
+        for key in ("msg", "message", "detail"):
             candidate = body_val.get(key)
             if isinstance(candidate, str) and candidate.strip():
                 return candidate.strip()
-        if body_val:
-            return json.dumps(body_val, sort_keys=True)
-    elif body_val is not None and not isinstance(body_val, dict):
-        text = str(body_val).strip()
-        if text:
-            return text
-    for key in ("msg", "message", "error", "detail", "body"):
+    for key in ("msg", "message", "detail", "body"):
         candidate = attrs.get(key)
         if isinstance(candidate, str) and candidate.strip():
             return candidate.strip()
+    return None
+
+
+def _extract_otlp_log_message(log_record: Mapping[str, object], attrs: Mapping[str, object]) -> str:
+    text_msg = _extract_otlp_text_message(log_record, attrs)
+    if text_msg:
+        return text_msg
+    body_val = _extract_any_value(log_record.get("body"))
+    if isinstance(body_val, dict):
+        err_val = body_val.get("error")
+        if isinstance(err_val, str) and err_val.strip():
+            return err_val.strip()
+        if body_val:
+            return json.dumps(body_val, sort_keys=True)
+    elif body_val is not None:
+        text = str(body_val).strip()
+        if text:
+            return text
+    err_attr = attrs.get("error")
+    if isinstance(err_attr, str) and err_attr.strip():
+        return err_attr.strip()
     return json.dumps(log_record, sort_keys=True)
 
 
@@ -458,21 +519,35 @@ def extract_otlp_log_records(
                 severity, explicit = classify_mapping_severity(lr)
                 if not severity and not explicit:
                     severity, explicit = classify_mapping_severity(attrs)
-                message = _extract_otlp_log_message(lr, attrs)
                 if not severity and not explicit:
-                    severity = classify_plain_text_severity(message)
-                if not severity:
-                    continue
+                    text_msg = _extract_otlp_text_message(lr, attrs)
+                    if not text_msg:
+                        continue
+                    severity = classify_plain_text_severity(text_msg)
+                    if not severity:
+                        continue
+                    message = text_msg
+                else:
+                    if not severity:
+                        continue
+                    message = _extract_otlp_log_message(lr, attrs)
                 raw_str = json.dumps(lr, sort_keys=True)
                 records.append(Record(source=source, severity=severity, message=message, raw=raw_str))
     return records, scanned
 
 
-def _extract_mapping_message(payload: Mapping[str, object], raw: str) -> str:
+def _extract_mapping_text_message(payload: Mapping[str, object]) -> str | None:
+    """Return the human text message field from a structured JSON log mapping, or None if absent."""
     for key in ("msg", "message", "textPayload", "body", "detail"):
         value = payload.get(key)
         if key == "body" and isinstance(value, dict):
             value = _extract_any_value(value)
+            if isinstance(value, dict):
+                for sub_key in ("msg", "message", "detail"):
+                    sub_val = value.get(sub_key)
+                    if isinstance(sub_val, str) and sub_val.strip():
+                        return sub_val.strip()
+                continue
         if isinstance(value, str) and value.strip():
             return value.strip()
     nested = payload.get("jsonPayload")
@@ -481,7 +556,11 @@ def _extract_mapping_message(payload: Mapping[str, object], raw: str) -> str:
             value = nested.get(key)
             if isinstance(value, str) and value.strip():
                 return value.strip()
-    return raw.strip()
+    return None
+
+
+def _extract_mapping_message(payload: Mapping[str, object], raw: str) -> str:
+    return _extract_mapping_text_message(payload) or raw.strip()
 
 
 def extract_mapping_record(source: str, payload: dict[str, object], raw: str) -> Record | None:
@@ -491,7 +570,7 @@ def extract_mapping_record(source: str, payload: dict[str, object], raw: str) ->
     return Record(source=source, severity=severity, message=_extract_mapping_message(payload, raw), raw=raw.strip())
 
 
-def _parse_embedded_json_dict(line: str) -> dict[str, object] | None:
+def _parse_embedded_json_dict(line: str) -> tuple[dict[str, object] | None, str]:
     idx = line.find("{")
     while idx >= 0:
         try:
@@ -500,16 +579,16 @@ def _parse_embedded_json_dict(line: str) -> dict[str, object] | None:
             idx = line.find("{", idx + 1)
             continue
         if isinstance(payload, dict):
-            return payload
-        return None
-    return None
+            return payload, line[:idx].strip()
+        return None, ""
+    return None, ""
 
 
 def parse_line_records(source: str, line: str, *, cutoff: dt.datetime | None = None) -> list[Record]:
     line = line.rstrip()
     if not line.strip():
         return []
-    payload = _parse_embedded_json_dict(line)
+    payload, prefix = _parse_embedded_json_dict(line)
     if isinstance(payload, dict):
         if "resourceLogs" in payload:
             env_records, _ = extract_otlp_log_records(payload, default_source=source, cutoff=cutoff)
@@ -523,6 +602,18 @@ def parse_line_records(source: str, line: str, *, cutoff: dt.datetime | None = N
         if explicit:
             # Explicit non-WARN/ERROR level (info/debug/trace/severityNumber<13): never fall through to regex.
             return []
+        # Unassigned severity (DEFAULT/UNSPECIFIED/0/absent): inspect only extracted human text message
+        # (and any non-JSON line prefix), never raw serialized JSON keys/values.
+        text_msg = _extract_mapping_text_message(payload)
+        if text_msg:
+            msg_severity = classify_plain_text_severity(text_msg)
+            if msg_severity:
+                return [Record(source=source, severity=msg_severity, message=text_msg, raw=line.strip())]
+        if prefix:
+            prefix_severity = classify_plain_text_severity(prefix)
+            if prefix_severity:
+                return [Record(source=source, severity=prefix_severity, message=text_msg or prefix, raw=line.strip())]
+        return []
 
     severity = classify_plain_text_severity(line)
     if not severity:
@@ -614,10 +705,11 @@ def collect_otel_file_records(
             if record:
                 records.append(record)
         elif not explicit:
-            fallback_msg = _extract_mapping_message(payload, line)
-            fallback_sev = classify_plain_text_severity(fallback_msg)
-            if fallback_sev:
-                records.append(Record(source="otel:file", severity=fallback_sev, message=fallback_msg, raw=line.strip()))
+            fallback_msg = _extract_mapping_text_message(payload)
+            if fallback_msg:
+                fallback_sev = classify_plain_text_severity(fallback_msg)
+                if fallback_sev:
+                    records.append(Record(source="otel:file", severity=fallback_sev, message=fallback_msg, raw=line.strip()))
     return records, scanned
 
 
@@ -666,6 +758,8 @@ def collect_gcp_records(
     since_seconds: int,
     *,
     gcloud_bin: str | None = None,
+    impersonate_sa: str = "",
+    impersonate_disabled: bool = False,
 ) -> tuple[list[Record], int]:
     if not project:
         raise RuntimeError(
@@ -685,7 +779,13 @@ def collect_gcp_records(
         f"--limit={GCP_LOG_LIMIT}",
         "--format=json",
     ]
-    result = run(cmd, timeout=60)
+    run_env = os.environ.copy()
+    if impersonate_disabled:
+        run_env.pop("CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT", None)
+        run_env.pop("GOOGLE_IMPERSONATE_SERVICE_ACCOUNT", None)
+    elif impersonate_sa:
+        cmd.append(f"--impersonate-service-account={impersonate_sa}")
+    result = run(cmd, env=run_env, timeout=60)
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or result.stdout.strip() or "gcloud logging read failed")
     try:
@@ -819,11 +919,15 @@ def run_selftest() -> int:
     ):
         assert parse_line_records("docker:hugo-cloud-api", benign_line) == [], f"false positive on {benign_line!r}"
 
-    # 2b. Unassigned severities (DEFAULT / UNSPECIFIED / SEVERITY_NUMBER_UNSPECIFIED) MUST NOT suppress fallback.
+    # 2b. Unassigned severities (DEFAULT / UNSPECIFIED / SEVERITY_NUMBER_UNSPECIFIED) inspect ONLY extracted
+    # human text message (never raw serialized JSON keys/values) and store the extracted message in Record.message.
     default_err = parse_line_records("docker:hugo-cloud-api", '{"severity":"DEFAULT","msg":"ERROR upstream refused"}')
     unspec_warn = parse_line_records("docker:hugo-cloud-api", '{"severity":"UNSPECIFIED","msg":"WARN retry low"}')
-    assert len(default_err) == 1 and default_err[0].severity == "ERROR", default_err
-    assert len(unspec_warn) == 1 and unspec_warn[0].severity == "WARN", unspec_warn
+    assert len(default_err) == 1 and default_err[0].severity == "ERROR" and default_err[0].message == "ERROR upstream refused", default_err
+    assert len(unspec_warn) == 1 and unspec_warn[0].severity == "WARN" and unspec_warn[0].message == "WARN retry low", unspec_warn
+    assert parse_line_records("docker:hugo-cloud-api", '{"severity":"DEFAULT","msg":"usage.recorded","outcome":"error"}') == []
+    assert parse_line_records("docker:hugo-cloud-api", '{"severity":"DEFAULT","outcome":"error","route":"/errors"}') == []
+    assert parse_line_records("docker:hugo-cloud-api", '2026-12-12T16:00:00Z {"severity":"UNSPECIFIED","outcome":"error"}') == []
 
     # 3. OTLP ProtoJSON LogsData envelopes + flat JSON lines + --since-seconds filtering.
     ref_now = dt.datetime(2026, 12, 12, 16, 0, 0, tzinfo=dt.timezone.utc)
@@ -874,6 +978,12 @@ def run_selftest() -> int:
                                 "attributes": [{"key": "level", "value": {"stringValue": "warn"}}],
                             },
                             {
+                                "timeUnixNano": recent_ns,
+                                "severityNumber": 0,
+                                "severityText": "UNSPECIFIED",
+                                "attributes": [{"key": "outcome", "value": {"stringValue": "error"}}],
+                            },
+                            {
                                 "timeUnixNano": old_ns,
                                 "severityNumber": 17,
                                 "severityText": "ERROR",
@@ -911,10 +1021,14 @@ def run_selftest() -> int:
         otel_path = tmp / "logs.jsonl"
         flat_recent_warn = json.dumps({"ts": "2026-12-12T15:59:45Z", "level": "warn", "msg": "flat warning"})
         flat_default_err = json.dumps({"ts": "2026-12-12T15:59:48Z", "severity": "DEFAULT", "msg": "ERROR flat default crash"})
+        flat_default_no_msg = json.dumps({"ts": "2026-12-12T15:59:49Z", "severity": "DEFAULT", "outcome": "error"})
         flat_old_err = json.dumps({"ts": "2026-12-12T14:00:00Z", "level": "error", "msg": "stale flat error"})
         flat_info = json.dumps({"ts": "2026-12-12T15:59:50Z", "level": "info", "msg": "ok", "outcome": "error"})
         otel_path.write_text(
-            "\n".join([json.dumps(otlp_envelope), flat_recent_warn, flat_default_err, flat_old_err, flat_info]) + "\n",
+            "\n".join(
+                [json.dumps(otlp_envelope), flat_recent_warn, flat_default_err, flat_default_no_msg, flat_old_err, flat_info]
+            )
+            + "\n",
             encoding="utf-8",
         )
         otel_records, otel_scanned = collect_otel_file_records(
@@ -922,7 +1036,7 @@ def run_selftest() -> int:
             otel_log_file=otel_path,
             now=ref_now,
         )
-        assert otel_scanned == 8, f"expected 8 in-window records, got {otel_scanned}"
+        assert otel_scanned == 10, f"expected 10 in-window records, got {otel_scanned}"
         assert len(otel_records) == 6, f"expected 6 findings, got {otel_records}"
         assert {(r.source, r.severity, r.message) for r in otel_records} == {
             ("otel:hugo-cloud-api", "WARN", "slow query warning"),
@@ -933,30 +1047,67 @@ def run_selftest() -> int:
             ("otel:file", "ERROR", "ERROR flat default crash"),
         }
 
-        # 4. GCP project resolution across all supported env vars + cloud_context.py + gcloud config fallback.
+        # 4. GCP project + impersonation resolution across env vars, HUGO_ENV_FILE/ENV_FILE, cloud_context.py, and gcloud.
+        fake_repo = tmp / "fake-repo"
+        (fake_repo / "deploy" / "terraform" / "envs" / "ci").mkdir(parents=True)
+        (fake_repo / "deploy" / "terraform" / "envs" / "ci" / "backend.hcl").write_text(
+            'bucket = "hugo-ci-ctx01-hugo-tfstate"\n'
+            'impersonate_service_account = "ci-deployer@hugo-ci-ctx01.iam.gserviceaccount.com"\n',
+            encoding="utf-8",
+        )
         assert resolve_gcp_project("explicit-proj", {"PROJECT": "env-proj"}) == "explicit-proj"
         for env_key in GCP_PROJECT_ENV_VARS:
             assert (
-                resolve_gcp_project(None, {env_key: f"proj-{env_key.lower()}"}, target_env="ci")
+                resolve_gcp_project(
+                    None,
+                    {env_key: f"proj-{env_key.lower()}", "READY_SKIP_GCLOUD_CONFIG": "1"},
+                    target_env="ci",
+                    repo_root=fake_repo,
+                )
                 == f"proj-{env_key.lower()}"
             )
         assert "GCP_PROJECT" in GCP_PROJECT_ENV_VARS and "GCP_CI_PROJECT_ID" in GCP_PROJECT_ENV_VARS
 
-        fake_repo = tmp / "fake-repo"
-        (fake_repo / "deploy" / "terraform" / "envs" / "ci").mkdir(parents=True)
-        (fake_repo / "deploy" / "terraform" / "envs" / "ci" / "backend.hcl").write_text(
-            'bucket = "hugo-ci-ctx01-hugo-tfstate"\n',
-            encoding="utf-8",
+        ci_ctx = resolve_cloud_context(
+            None,
+            {"READY_SKIP_GCLOUD_CONFIG": "1"},
+            target_env="CI",
+            repo_root=fake_repo,
         )
-        assert (
-            resolve_gcp_project(
+        assert ci_ctx.project == "hugo-ci-ctx01", ci_ctx
+        assert ci_ctx.impersonate_sa == "ci-deployer@hugo-ci-ctx01.iam.gserviceaccount.com", ci_ctx
+        assert ci_ctx.impersonate_disabled is False, ci_ctx
+
+        no_imp_ctx = resolve_cloud_context(
+            None,
+            {"READY_SKIP_GCLOUD_CONFIG": "1", "NO_IMPERSONATE": "1"},
+            target_env="CI",
+            repo_root=fake_repo,
+        )
+        assert no_imp_ctx.project == "hugo-ci-ctx01", no_imp_ctx
+        assert no_imp_ctx.impersonate_disabled is True and no_imp_ctx.impersonate_sa == "", no_imp_ctx
+
+        # Relative HUGO_ENV_FILE wins over ENV_FILE and resolves against caller cwd before changing cwd to repo_root.
+        caller_dir = tmp / "caller-cwd"
+        caller_dir.mkdir()
+        (caller_dir / "hugo.env").write_text("PROJECT=hugo-rel-env1\n", encoding="utf-8")
+        (caller_dir / "fallback.env").write_text("PROJECT=hugo-fallback1\n", encoding="utf-8")
+        prev_cwd = os.getcwd()
+        os.chdir(caller_dir)
+        try:
+            rel_ctx = resolve_cloud_context(
                 None,
-                {"READY_SKIP_GCLOUD_CONFIG": "1"},
-                target_env="ci",
+                {
+                    "READY_SKIP_GCLOUD_CONFIG": "1",
+                    "HUGO_ENV_FILE": "hugo.env",
+                    "ENV_FILE": "fallback.env",
+                },
+                target_env="DEV",
                 repo_root=fake_repo,
             )
-            == "hugo-ci-ctx01"
-        )
+        finally:
+            os.chdir(prev_cwd)
+        assert rel_ctx.project == "hugo-rel-env1", rel_ctx
 
         (fake_repo / "config" / "env").mkdir(parents=True)
         (fake_repo / "config" / "env" / "dev.yaml").write_text(
@@ -967,7 +1118,7 @@ def run_selftest() -> int:
             resolve_gcp_project(
                 None,
                 {"READY_SKIP_GCLOUD_CONFIG": "1"},
-                target_env="dev",
+                target_env="DEV",
                 repo_root=fake_repo,
             )
             == "hugo-dev-yaml1"
@@ -992,13 +1143,15 @@ def run_selftest() -> int:
             == "hugo-gcloud-cfg1"
         )
 
-        # 5. GCLOUD_BIN override + server-side HuGo Cloud Logging filter + --limit=500.
+        # 5. GCLOUD_BIN override + server-side HuGo Cloud Logging filter + --limit=500 + impersonation passthrough.
         args_log = tmp / "gcloud-args.json"
+        env_log = tmp / "gcloud-env.json"
         mock_gcloud = tmp / "mock-gcloud"
         mock_gcloud.write_text(
             "#!/usr/bin/env python3\n"
-            "import json, pathlib, sys\n"
+            "import json, os, pathlib, sys\n"
             f"pathlib.Path({str(args_log)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n"
+            f"pathlib.Path({str(env_log)!r}).write_text(json.dumps({{'cloudsdk_imp': os.environ.get('CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT')}}), encoding='utf-8')\n"
             "print(json.dumps([\n"
             "  {'severity': 'WARNING', 'resource': {'labels': {'namespace_name': 'hugo', 'container_name': 'bifrost'}}, 'jsonPayload': {'message': 'bifrost retry'}},\n"
             "  {'severity': 'ERROR', 'resource': {'labels': {'namespace_name': 'kube-system', 'container_name': 'coredns'}}, 'textPayload': 'noise'}\n"
@@ -1007,15 +1160,37 @@ def run_selftest() -> int:
         )
         mock_gcloud.chmod(mock_gcloud.stat().st_mode | stat.S_IXUSR)
         prev_gcloud_bin = os.environ.get("GCLOUD_BIN")
+        prev_cloudsdk_imp = os.environ.get("CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT")
         os.environ["GCLOUD_BIN"] = str(mock_gcloud)
+        os.environ["CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT"] = "ambient@hugo-517401.iam.gserviceaccount.com"
         try:
-            gcp_records, gcp_scanned = collect_gcp_records("hugo-517401", 600)
+            gcp_records, gcp_scanned = collect_gcp_records(
+                "hugo-517401",
+                600,
+                impersonate_sa="sa@hugo-517401.iam.gserviceaccount.com",
+            )
+            invoked_args = json.loads(args_log.read_text(encoding="utf-8"))
+            assert "--impersonate-service-account=sa@hugo-517401.iam.gserviceaccount.com" in invoked_args, invoked_args
+
+            collect_gcp_records(
+                "hugo-517401",
+                600,
+                impersonate_sa="sa@hugo-517401.iam.gserviceaccount.com",
+                impersonate_disabled=True,
+            )
+            disabled_args = json.loads(args_log.read_text(encoding="utf-8"))
+            disabled_env = json.loads(env_log.read_text(encoding="utf-8"))
+            assert not any(arg.startswith("--impersonate-service-account=") for arg in disabled_args), disabled_args
+            assert disabled_env["cloudsdk_imp"] is None, disabled_env
         finally:
             if prev_gcloud_bin is None:
                 os.environ.pop("GCLOUD_BIN", None)
             else:
                 os.environ["GCLOUD_BIN"] = prev_gcloud_bin
-        invoked_args = json.loads(args_log.read_text(encoding="utf-8"))
+            if prev_cloudsdk_imp is None:
+                os.environ.pop("CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT", None)
+            else:
+                os.environ["CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT"] = prev_cloudsdk_imp
         assert invoked_args[0:2] == ["logging", "read"], invoked_args
         assert "--project=hugo-517401" in invoked_args, invoked_args
         assert f"--limit={GCP_LOG_LIMIT}" in invoked_args, invoked_args
@@ -1074,8 +1249,9 @@ def main(argv: list[str] | None = None) -> int:
     records: list[Record] = []
     scanned = 0
     sources: list[str] = []
-    env_name = str(args.env or "local").lower()
-    project = resolve_gcp_project(args.project, target_env=env_name)
+    env_name = str(args.env or "local").strip().lower()
+    cloud_ctx = resolve_cloud_context(args.project, target_env=env_name)
+    project = cloud_ctx.project
     verify_report_path = Path(args.verify_report) if args.verify_report else None
 
     try:
@@ -1087,7 +1263,12 @@ def main(argv: list[str] | None = None) -> int:
             scanned += docker_scanned + otel_scanned
             sources.extend(["docker-compose", ".local/otel/logs.jsonl"])
         else:
-            gcp_records, gcp_scanned = collect_gcp_records(project, args.since_seconds)
+            gcp_records, gcp_scanned = collect_gcp_records(
+                project,
+                args.since_seconds,
+                impersonate_sa=cloud_ctx.impersonate_sa,
+                impersonate_disabled=cloud_ctx.impersonate_disabled,
+            )
             records.extend(gcp_records)
             scanned += gcp_scanned
             sources.append(f"gcp:{project}")
