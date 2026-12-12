@@ -9,7 +9,7 @@ Every external dependency sits behind an interface in `pkg/ports` with an in-mem
 | `Blobs` (`blob.go`) | Put, Get, SignedUploadURL, Exists | CON-PORTS-CORE | GCS (SYNC-BLOBS) | map by sha256 |
 | `Bus`, `Clock` (`bus.go`) | Publish, Subscribe; Now, After | CON-PORTS-CORE | Redis pub/sub + Postgres NOTIFY; real clock | in-process; controllable clock |
 | `Commands`, `Appliers`, `Forwarder` (`remote.go`) | Enqueue; Register; Forward | CON-PORTS-CORE | cloud command queue, bot inbox, yamux forwarder (SYNC-COMMANDS, TUN-FORWARD) | in-memory log, registry, handler proxy |
-| `Driver` (`engine.go`) | Kind, Describe, Models, Stream | CON-PORTS-ENGINE | ENG-ANTHROPIC, ENG-OPENAI, ENG-GOOGLE, ENG-COMPAT, ENG-HUGOINF, ENG-ACP | scripted from `fixtures/data/llm` |
+| `Driver` (`engine.go`) | Kind, Describe, Models, Stream | CON-PORTS-ENGINE | ENG-ANTHROPIC, ENG-OPENAI, ENG-GOOGLE, ENG-COMPAT, ENG-HUGOINF, ENG-ACP, CAP-ENG-GROK | scripted from `fixtures/data/llm` |
 | `Provider` (`computer.go`) | ID, Describe, Create, Start, Stop, Destroy, State, Endpoint | CON-PORTS-COMPUTER | PROV-DOCKER, PROV-FLY, PROV-E2B | virtual machines with a fake clock |
 | `Box` (`box.go`) | Exec, Files, Browser, Screen, Input, Health | CON-PORTS-COMPUTER | `internal/boxproto` client (BOX-TRANSPORT) | virtual filesystem, scripted exec |
 | `MCPSession` (`mcp.go`) | Tools, Call, Resources, ReadResource, Prompts, Close | CON-PORTS-MCP | stdio, HTTP (MCP-STDIO, MCP-HTTP), gateway | four fixture tools |

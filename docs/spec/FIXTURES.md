@@ -4,7 +4,8 @@ No test calls a live vendor. Doubles live in `hugo-fakes`; data under `fixtures/
 
 | Area | Path | Contents |
 | --- | --- | --- |
-| LLM scripts | `fixtures/data/llm/*.yaml` | `default` (chat), `one-tool-call`, `three-step-browser`, `approval-send`, `injection-follow` keyed by last user message hash; usage 12 in / 7 out |
+| LLM scripts | `fixtures/data/llm/*.yaml` | `default` (chat), `one-tool-call`, `three-step-browser`, `approval-send`, `injection-follow` keyed by last user message hash; usage 12 in / 7 out; additive `xai.yaml` Grok catalog (`CAP-ENG-GROK`) |
+| xAI double | `/fake/xai` + `fixtures/data/engines/xai/` | deterministic xAI Grok HTTP double emitting `reasoning_content`, `prompt_tokens_details.cached_tokens`, `completion_tokens_details.reasoning_tokens`, 400 on `reasoning_effort` for `grok-4`, and `?error=401` / `?ratelimit=N` (`CAP-ENG-GROK`, CR-008) |
 | IdP | `fixtures/data/idp/users.yaml`, `tokens/` | one subject per persona with groups; recorded id_tokens: good, expired, wrong issuer, wrong audience, bad signature, unverified e-mail, unknown user, multi-account, no groups |
 | MCP | `/fake/mcp` + `fixtures/data/mcp/pastes/` | tools `echo`, `create_note`, `send_note`, `big_result`; 20 paste samples |
 | Engines | `fixtures/data/engines/<driver>/` | recorded HTTP exchanges per driver |

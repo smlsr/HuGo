@@ -72,7 +72,7 @@ Shell navigation: Roster · Approvals · Routines · Skills · Plugins · MCP ·
 | Clickable (test id) | Result |
 | --- | --- |
 | `panel-tab` | switches section |
-| `bot-model-pick` | saves the model role |
+| `bot-model-pick` | saves the model role (shows provider badges including `xAI` / Grok; filters `computer` role to vision-capable models such as `grok-4`, `grok-4-fast-*`, `grok-2-vision-1212`) |
 | `bot-mode-pick` | saves the approval mode |
 | `bot-placement-pick` | saves placement |
 | `bot-export` | downloads the export file |
@@ -238,13 +238,13 @@ Shell navigation: Roster · Approvals · Routines · Skills · Plugins · MCP ·
 ## S17 Models and inference
 
 - Route: `/models` · Clients: FW · Tickets: FL-MODELS, WEB-MODELS
-- Job: Set engines and keys, model roles, and see the HUGO Inference catalog and balance.
+- Job: Set engines and keys (including first-class xAI / Grok with `XAI_API_KEY` BYOK, provider badge `xAI`, capability pills for Vision/Tools/Reasoning/Structured Output, context windows, and pricing), model roles, and see the HUGO Inference catalog and balance.
 - Binds to: `listInferenceModels`, `getBalance`, `listApiKeys`, `createApiKey`, `revokeApiKey`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
-| `engine-add-key` | engine shows connected |
+| `engine-add-key` | engine shows connected (supports Anthropic, OpenAI, Google Gemini, xAI / Grok, and OpenAI-compatible providers) |
 | `apikey-create` | key shown once |
 | `apikey-revoke` | key listed revoked |
 

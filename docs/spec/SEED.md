@@ -24,6 +24,7 @@
 | `210-devices`, `220-computers` | one host and one companion device; companions `Atlas box` and `Research box` (one below the plan limit) | SEED-OPS |
 | `230-approvals`, `240-audit` | two open cards (send, pay), five answered; fifty audit rows with a valid chain | SEED-OPS |
 | `250-billing`, `260-registry` | price list, funded acme balance, zero globex balance, thirty days of usage; publisher `acme`, plugin `acme/acme-crm` (one revoked version) | SEED-OPS |
+| `255-xai-models` | first-class xAI Grok `price_list` rows (`xai/grok-4`, `xai/grok-4-fast-reasoning`, `xai/grok-4-fast-non-reasoning`, `xai/grok-code-fast-1`, `xai/grok-3`, `xai/grok-3-mini`, `xai/grok-2-vision-1212`) with USD-per-MTok micro pricing and enabled flags (CR-008 / D-050) | CAP-ENG-GROK |
 
 Edge cases cited by ACs: zero balance (globex) for 402; plan limit for `companion_limit`; multi-account token for the chooser; revoked plugin version; an open pay card.
 
