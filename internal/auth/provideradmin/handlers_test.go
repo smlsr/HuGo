@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -111,7 +112,29 @@ type testFixture struct {
 	logger        *slog.Logger
 }
 
+type fixtureOpts struct {
+	probeClient       *http.Client
+	probeTimeout      time.Duration
+	allowLoopbackHTTP bool
+	probeResolver     provideradmin.ProbeResolver
+}
+
 func setupCloudFixture(t *testing.T, probeClient *http.Client, probeTimeout time.Duration) *testFixture {
+	t.Helper()
+	return setupCloudFixtureWithOpts(t, fixtureOpts{
+		probeClient:       probeClient,
+		probeTimeout:      probeTimeout,
+		allowLoopbackHTTP: true,
+	})
+}
+
+func setupStrictCloudFixture(t *testing.T, opts fixtureOpts) *testFixture {
+	t.Helper()
+	opts.allowLoopbackHTTP = false
+	return setupCloudFixtureWithOpts(t, opts)
+}
+
+func setupCloudFixtureWithOpts(t *testing.T, opts fixtureOpts) *testFixture {
 	t.Helper()
 	ctx := context.Background()
 
@@ -203,11 +226,17 @@ func setupCloudFixture(t *testing.T, probeClient *http.Client, probeTimeout time
 				a.Logger = logger
 				a.Repos.Register("core.store", cs)
 				a.Repos.Register(provideradmin.RepoKeyAuditor, combinedAuditor)
-				if probeClient != nil {
-					a.Repos.Register(provideradmin.RepoKeyProbeHTTPClient, probeClient)
+				if opts.probeClient != nil {
+					a.Repos.Register(provideradmin.RepoKeyProbeHTTPClient, opts.probeClient)
 				}
-				if probeTimeout > 0 {
-					a.Repos.Register(provideradmin.RepoKeyProbeTimeout, probeTimeout)
+				if opts.probeTimeout > 0 {
+					a.Repos.Register(provideradmin.RepoKeyProbeTimeout, opts.probeTimeout)
+				}
+				if opts.allowLoopbackHTTP {
+					a.Repos.Register(provideradmin.RepoKeyAllowLoopbackHTTP, true)
+				}
+				if opts.probeResolver != nil {
+					a.Repos.Register(provideradmin.RepoKeyProbeResolver, opts.probeResolver)
 				}
 			},
 			authproviders.WireApp,
@@ -1559,4 +1588,513 @@ func (r *testSpecRouter) FindRoute(req *http.Request) (*routers.Route, map[strin
 		Method:    entry.method,
 		Operation: entry.operation,
 	}, params, nil
+}
+
+type staticProbeResolver struct {
+	mu      sync.Mutex
+	records map[string][]netip.Addr
+	calls   []string
+}
+
+func (r *staticProbeResolver) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, host)
+	if addrs, ok := r.records[strings.ToLower(strings.TrimSuffix(host, "."))]; ok {
+		return append([]netip.Addr(nil), addrs...), nil
+	}
+	return nil, context.DeadlineExceeded
+}
+
+func TestBugbotR1_HTTPSAndSSRFProbeGuards(t *testing.T) {
+	ownerTok := mintToken(t, "owner@acme.test", "acme")
+
+	t.Run("default_strict_rejects_http_issuer_and_redirect_uris_including_loopback", func(t *testing.T) {
+		fx := setupStrictCloudFixture(t, fixtureOpts{})
+
+		for _, tc := range []struct {
+			name        string
+			payload     map[string]any
+			wantPointer string
+		}{
+			{
+				name: "http_public_issuer",
+				payload: map[string]any{
+					"idp":           "okta",
+					"issuer":        "http://idp.example.com",
+					"client_id":     "cid",
+					"redirect_uris": []string{"https://hugo.localtest.me/auth/callback"},
+				},
+				wantPointer: "/issuer",
+			},
+			{
+				name: "http_loopback_ip_issuer_blocked_without_opt_in",
+				payload: map[string]any{
+					"idp":           "fake",
+					"issuer":        "http://127.0.0.1:9999",
+					"client_id":     "cid",
+					"redirect_uris": []string{"https://hugo.localtest.me/auth/callback"},
+				},
+				wantPointer: "/issuer",
+			},
+			{
+				name: "http_localhost_issuer_blocked_without_opt_in",
+				payload: map[string]any{
+					"idp":           "fake",
+					"issuer":        "http://localhost:9999",
+					"client_id":     "cid",
+					"redirect_uris": []string{"https://hugo.localtest.me/auth/callback"},
+				},
+				wantPointer: "/issuer",
+			},
+			{
+				name: "http_redirect_uri_blocked_without_opt_in",
+				payload: map[string]any{
+					"idp":           "okta",
+					"issuer":        "https://idp.example.com",
+					"client_id":     "cid",
+					"redirect_uris": []string{"https://hugo.localtest.me/cb", "http://127.0.0.1:9999/cb"},
+				},
+				wantPointer: "/redirect_uris/1",
+			},
+			{
+				name: "http_public_redirect_uri_blocked",
+				payload: map[string]any{
+					"idp":           "okta",
+					"issuer":        "https://idp.example.com",
+					"client_id":     "cid",
+					"redirect_uris": []string{"http://app.example.com/cb"},
+				},
+				wantPointer: "/redirect_uris/0",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := doReq(t, fx.app.Router, http.MethodPost, "/api/v1/oidc-providers", ownerTok, tc.payload, nil)
+				if rec.Code != http.StatusUnprocessableEntity {
+					t.Fatalf("status = %d, want 422; body=%s", rec.Code, rec.Body.String())
+				}
+				var prob httpx.Problem
+				if err := json.Unmarshal(rec.Body.Bytes(), &prob); err != nil {
+					t.Fatalf("decode problem: %v", err)
+				}
+				if prob.Code != httpx.CodeValidationFailed || prob.Pointer != tc.wantPointer {
+					t.Fatalf("problem = %+v, want code=%q pointer=%q", prob, httpx.CodeValidationFailed, tc.wantPointer)
+				}
+			})
+		}
+	})
+
+	t.Run("default_strict_blocks_loopback_private_metadata_cgnat_multicast_unspecified_and_dns_rebind", func(t *testing.T) {
+		var loopbackHits atomic.Int32
+		tlsLoopback := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			loopbackHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer tlsLoopback.Close()
+
+		resolver := &staticProbeResolver{
+			records: map[string][]netip.Addr{
+				"imds.rebind.example":    {netip.MustParseAddr("169.254.169.254")},
+				"private.rebind.example": {netip.MustParseAddr("10.0.0.5")},
+				"cgnat.rebind.example":   {netip.MustParseAddr("100.64.0.10")},
+				"loop.rebind.example":    {netip.MustParseAddr("127.0.0.1")},
+				"split.rebind.example":   {netip.MustParseAddr("93.184.216.34"), netip.MustParseAddr("169.254.169.254")},
+			},
+		}
+		fx := setupStrictCloudFixture(t, fixtureOpts{
+			probeClient:   tlsLoopback.Client(),
+			probeTimeout:  1500 * time.Millisecond,
+			probeResolver: resolver,
+		})
+
+		blockedIssuers := []string{
+			tlsLoopback.URL,
+			"https://169.254.169.254",
+			"https://10.0.0.1",
+			"https://172.16.0.1",
+			"https://192.168.1.1",
+			"https://100.64.0.1",
+			"https://[::ffff:169.254.169.254]",
+			"https://0.0.0.0",
+			"https://224.0.0.1",
+			"https://metadata.google.internal",
+			"https://2852039166",
+			"https://0xa9fea9fe",
+			"https://imds.rebind.example",
+			"https://private.rebind.example",
+			"https://cgnat.rebind.example",
+			"https://loop.rebind.example",
+			"https://split.rebind.example",
+		}
+
+		for i, iss := range blockedIssuers {
+			rec := doReq(t, fx.app.Router, http.MethodPost, "/api/v1/oidc-providers", ownerTok, map[string]any{
+				"idp":           "ssrf-" + string(rune('a'+i)),
+				"issuer":        iss,
+				"client_id":     "cid-ssrf",
+				"redirect_uris": []string{"https://hugo.localtest.me/auth/callback"},
+				"enabled":       false,
+			}, nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("create(%s) status = %d, want 200; body=%s", iss, rec.Code, rec.Body.String())
+			}
+			var created gen.OidcProvider
+			if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+				t.Fatalf("decode created: %v", err)
+			}
+
+			probeRec := doReq(t, fx.app.Router, http.MethodPost, "/api/v1/oidc-providers/"+*created.Id+":test", ownerTok, map[string]any{}, nil)
+			if probeRec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("test(%s) status = %d, want 503 upstream_unavailable; body=%s", iss, probeRec.Code, probeRec.Body.String())
+			}
+			var prob httpx.Problem
+			if err := json.Unmarshal(probeRec.Body.Bytes(), &prob); err != nil {
+				t.Fatalf("decode problem: %v", err)
+			}
+			if prob.Code != httpx.CodeUpstreamUnavailable {
+				t.Fatalf("test(%s) code = %q, want %q", iss, prob.Code, httpx.CodeUpstreamUnavailable)
+			}
+		}
+
+		if got := loopbackHits.Load(); got != 0 {
+			t.Fatalf("strict SSRF guard allowed %d requests to reach loopback TLS server, want 0", got)
+		}
+	})
+
+	t.Run("redirects_and_jwks_uri_to_metadata_or_private_or_downgrade_blocked_even_with_loopback_opt_in", func(t *testing.T) {
+		fx := setupCloudFixture(t, nil, 1500*time.Millisecond)
+
+		// Even with AllowLoopbackHTTP=true, non-loopback http:// must still be rejected.
+		nonLoopbackHTTP := doReq(t, fx.app.Router, http.MethodPost, "/api/v1/oidc-providers", ownerTok, map[string]any{
+			"idp":           "badhttp",
+			"issuer":        "http://idp.example.com",
+			"client_id":     "cid",
+			"redirect_uris": []string{"https://hugo.localtest.me/cb"},
+		}, nil)
+		if nonLoopbackHTTP.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("non-loopback http issuer status = %d, want 422", nonLoopbackHTTP.Code)
+		}
+
+		// 1. Discovery redirects to AWS/GCP cloud metadata IP.
+		redirMeta := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+		}))
+		defer redirMeta.Close()
+
+		// 2. Discovery redirects to RFC1918 private IP.
+		redirPrivate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://10.0.0.1/internal", http.StatusFound)
+		}))
+		defer redirPrivate.Close()
+
+		// 3. Discovery returns a malicious jwks_uri pointing at cloud metadata.
+		var badJWKSIssuer string
+		badJWKS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer":   badJWKSIssuer,
+				"jwks_uri": "http://169.254.169.254/latest/meta-data/iam/security-credentials/",
+			})
+		}))
+		defer badJWKS.Close()
+		badJWKSIssuer = badJWKS.URL
+
+		// 4. Discovery returns a malicious jwks_uri with embedded userinfo.
+		var userinfoJWKSIssuer string
+		userinfoJWKS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer":   userinfoJWKSIssuer,
+				"jwks_uri": "https://user:secret@127.0.0.1:443/jwks",
+			})
+		}))
+		defer userinfoJWKS.Close()
+		userinfoJWKSIssuer = userinfoJWKS.URL
+
+		// 5. HTTPS discovery downgrading via redirect to HTTP loopback.
+		httpTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer httpTarget.Close()
+		tlsDowngrade := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, httpTarget.URL+"/.well-known/openid-configuration", http.StatusFound)
+		}))
+		defer tlsDowngrade.Close()
+
+		fxTLS := setupCloudFixture(t, tlsDowngrade.Client(), 1500*time.Millisecond)
+
+		for idx, tc := range []struct {
+			name string
+			fx   *testFixture
+			url  string
+		}{
+			{"redirect_metadata", fx, redirMeta.URL},
+			{"redirect_private", fx, redirPrivate.URL},
+			{"jwks_metadata", fx, badJWKS.URL},
+			{"jwks_userinfo", fx, userinfoJWKS.URL},
+			{"https_to_http_downgrade", fxTLS, tlsDowngrade.URL},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				createRec := doReq(t, tc.fx.app.Router, http.MethodPost, "/api/v1/oidc-providers", ownerTok, map[string]any{
+					"idp":           "evil-" + string(rune('a'+idx)),
+					"issuer":        tc.url,
+					"client_id":     "cid-evil",
+					"redirect_uris": []string{"https://hugo.localtest.me/cb"},
+					"enabled":       false,
+				}, nil)
+				if createRec.Code != http.StatusOK {
+					t.Fatalf("create status = %d, want 200; body=%s", createRec.Code, createRec.Body.String())
+				}
+				var created gen.OidcProvider
+				if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
+					t.Fatalf("decode: %v", err)
+				}
+				probeRec := doReq(t, tc.fx.app.Router, http.MethodPost, "/api/v1/oidc-providers/"+*created.Id+":test", ownerTok, map[string]any{}, nil)
+				if probeRec.Code != http.StatusServiceUnavailable {
+					t.Fatalf("probe(%s) status = %d, want 503; body=%s", tc.name, probeRec.Code, probeRec.Body.String())
+				}
+				var prob httpx.Problem
+				if err := json.Unmarshal(probeRec.Body.Bytes(), &prob); err != nil {
+					t.Fatalf("decode problem: %v", err)
+				}
+				if prob.Code != httpx.CodeUpstreamUnavailable {
+					t.Fatalf("probe(%s) code = %q, want %q", tc.name, prob.Code, httpx.CodeUpstreamUnavailable)
+				}
+			})
+		}
+	})
+}
+
+func TestBugbotR1_IdempotencyScopedPerPrincipalAndStrictHeaderValidation(t *testing.T) {
+	fx := setupCloudFixture(t, nil, 0)
+	ownerTok := mintToken(t, "owner@acme.test", "acme")
+	adminTok := mintToken(t, "admin@acme.test", "acme")
+	memberTok := mintToken(t, "member@acme.test", "acme")
+
+	const sharedKey = "shared-principal-scoped-key-1"
+
+	// 1. owner@acme.test creates a provider with Idempotency-Key.
+	ownerPayload := map[string]any{
+		"idp":           "fake",
+		"issuer":        "https://idp-owner.example.test",
+		"client_id":     "owner-client",
+		"redirect_uris": []string{"https://hugo.localtest.me/cb"},
+		"enabled":       false,
+	}
+	ownerRec1 := doReq(t, fx.app.Router, http.MethodPost, "/api/v1/oidc-providers", ownerTok, ownerPayload, map[string]string{
+		httpx.HeaderIdempotencyKey: sharedKey,
+	})
+	if ownerRec1.Code != http.StatusOK {
+		t.Fatalf("owner create status = %d, want 200; body=%s", ownerRec1.Code, ownerRec1.Body.String())
+	}
+	var ownerProv1 gen.OidcProvider
+	if err := json.Unmarshal(ownerRec1.Body.Bytes(), &ownerProv1); err != nil {
+		t.Fatalf("decode owner provider: %v", err)
+	}
+
+	// 2. admin@acme.test (different principal, SAME acme tenant!) sends the SAME
+	// Idempotency-Key with a DIFFERENT payload -> must NOT replay owner's response
+	// and must NOT collide with 409 idempotency_key_reuse.
+	adminPayload := map[string]any{
+		"idp":           "okta",
+		"issuer":        "https://idp-admin.example.test",
+		"client_id":     "admin-client",
+		"redirect_uris": []string{"https://hugo.localtest.me/cb"},
+		"enabled":       false,
+	}
+	adminRec := doReq(t, fx.app.Router, http.MethodPost, "/api/v1/oidc-providers", adminTok, adminPayload, map[string]string{
+		httpx.HeaderIdempotencyKey: sharedKey,
+	})
+	if adminRec.Code != http.StatusOK {
+		t.Fatalf("admin create with same Idempotency-Key status = %d, want 200 (principal-scoped); body=%s", adminRec.Code, adminRec.Body.String())
+	}
+	var adminProv gen.OidcProvider
+	if err := json.Unmarshal(adminRec.Body.Bytes(), &adminProv); err != nil {
+		t.Fatalf("decode admin provider: %v", err)
+	}
+	if *adminProv.Id == *ownerProv1.Id || *adminProv.Idp != "okta" {
+		t.Fatalf("admin leaked/replayed owner idempotency record: owner=%+v admin=%+v", ownerProv1, adminProv)
+	}
+
+	// 3. owner@acme.test retrying same key+payload replays ownerProv1 cleanly.
+	ownerRec2 := doReq(t, fx.app.Router, http.MethodPost, "/api/v1/oidc-providers", ownerTok, ownerPayload, map[string]string{
+		httpx.HeaderIdempotencyKey: sharedKey,
+	})
+	if ownerRec2.Code != http.StatusOK {
+		t.Fatalf("owner replay status = %d, want 200", ownerRec2.Code)
+	}
+	var ownerProv2 gen.OidcProvider
+	if err := json.Unmarshal(ownerRec2.Body.Bytes(), &ownerProv2); err != nil {
+		t.Fatalf("decode owner replay: %v", err)
+	}
+	if *ownerProv2.Id != *ownerProv1.Id {
+		t.Fatalf("owner replay created new id %s, want %s", *ownerProv2.Id, *ownerProv1.Id)
+	}
+
+	// 4. owner@acme.test reusing same key with DIFFERENT payload gets 409 idempotency_key_reuse.
+	ownerConflict := doReq(t, fx.app.Router, http.MethodPost, "/api/v1/oidc-providers", ownerTok, adminPayload, map[string]string{
+		httpx.HeaderIdempotencyKey: sharedKey,
+	})
+	if ownerConflict.Code != http.StatusConflict {
+		t.Fatalf("owner conflict status = %d, want 409; body=%s", ownerConflict.Code, ownerConflict.Body.String())
+	}
+
+	// 5. member@acme.test sending owner's Idempotency-Key fails Casbin FIRST with 403.
+	memberRec := doReq(t, fx.app.Router, http.MethodPost, "/api/v1/oidc-providers", memberTok, ownerPayload, map[string]string{
+		httpx.HeaderIdempotencyKey: sharedKey,
+	})
+	if memberRec.Code != http.StatusForbidden {
+		t.Fatalf("member with owner's Idempotency-Key status = %d, want 403; body=%s", memberRec.Code, memberRec.Body.String())
+	}
+
+	// 6. Whitespace-only, empty, and duplicate Idempotency-Key headers MUST return 400 (never silently bypass).
+	for _, tc := range []struct {
+		name        string
+		values      []string
+		wantPointer string
+	}{
+		{"whitespace_only", []string{"   \t  "}, "/header/Idempotency-Key"},
+		{"empty_header_present", []string{""}, "/header/Idempotency-Key"},
+		{"multiple_headers", []string{"key-a", "key-b"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, _ := json.Marshal(map[string]any{
+				"idp":           "entra",
+				"issuer":        "https://idp-ws.example.test",
+				"client_id":     "ws-client",
+				"redirect_uris": []string{"https://hugo.localtest.me/cb"},
+			})
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/oidc-providers", bytes.NewReader(raw))
+			req.Header.Set("Authorization", "Bearer "+ownerTok)
+			req.Header.Set("Content-Type", "application/json")
+			for _, v := range tc.values {
+				req.Header.Add(httpx.HeaderIdempotencyKey, v)
+			}
+			rec := httptest.NewRecorder()
+			fx.app.Router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("%s status = %d, want 400; body=%s", tc.name, rec.Code, rec.Body.String())
+			}
+			var prob httpx.Problem
+			if err := json.Unmarshal(rec.Body.Bytes(), &prob); err != nil {
+				t.Fatalf("decode problem: %v", err)
+			}
+			if prob.Code != httpx.CodeInvalidRequest {
+				t.Fatalf("%s problem = %+v, want code=%q", tc.name, prob, httpx.CodeInvalidRequest)
+			}
+			if tc.wantPointer != "" && prob.Pointer != tc.wantPointer {
+				t.Fatalf("%s pointer = %q, want %q", tc.name, prob.Pointer, tc.wantPointer)
+			}
+		})
+	}
+}
+
+func TestBugbotR1_RejectEmbeddedURLUserinfo(t *testing.T) {
+	fx := setupCloudFixture(t, nil, 0)
+	ownerTok := mintToken(t, "owner@acme.test", "acme")
+
+	// 1. Create with embedded credentials in issuer -> 422 /issuer, secret never echoed.
+	const issuerSecret = "embedded-issuer-secret-xyz987"
+	recIssuer := doReq(t, fx.app.Router, http.MethodPost, "/api/v1/oidc-providers", ownerTok, map[string]any{
+		"idp":           "okta",
+		"issuer":        "https://admin:" + issuerSecret + "@idp.example.com",
+		"client_id":     "cid",
+		"redirect_uris": []string{"https://hugo.localtest.me/cb"},
+	}, nil)
+	if recIssuer.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("issuer userinfo status = %d, want 422; body=%s", recIssuer.Code, recIssuer.Body.String())
+	}
+	var probIssuer httpx.Problem
+	if err := json.Unmarshal(recIssuer.Body.Bytes(), &probIssuer); err != nil {
+		t.Fatalf("decode problem: %v", err)
+	}
+	if probIssuer.Code != httpx.CodeValidationFailed || probIssuer.Pointer != "/issuer" {
+		t.Fatalf("issuer userinfo problem = %+v, want 422 /issuer", probIssuer)
+	}
+	assertNoSecretLeak(t, "issuer userinfo response", recIssuer.Body.String(), issuerSecret)
+	assertNoSecretLeakInLogs(t, fx.logBuf.String(), issuerSecret)
+
+	// 2. Create with embedded credentials in redirect_uris[1] -> 422 /redirect_uris/1, secret never echoed.
+	const redirSecret = "embedded-redirect-secret-abc321"
+	recRedir := doReq(t, fx.app.Router, http.MethodPost, "/api/v1/oidc-providers", ownerTok, map[string]any{
+		"idp":       "okta",
+		"issuer":    "https://idp.example.com",
+		"client_id": "cid",
+		"redirect_uris": []string{
+			"https://hugo.localtest.me/cb",
+			"https://bot:" + redirSecret + "@app.example.com/cb",
+		},
+	}, nil)
+	if recRedir.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("redirect_uris userinfo status = %d, want 422; body=%s", recRedir.Code, recRedir.Body.String())
+	}
+	var probRedir httpx.Problem
+	if err := json.Unmarshal(recRedir.Body.Bytes(), &probRedir); err != nil {
+		t.Fatalf("decode problem: %v", err)
+	}
+	if probRedir.Code != httpx.CodeValidationFailed || probRedir.Pointer != "/redirect_uris/1" {
+		t.Fatalf("redirect_uris userinfo problem = %+v, want 422 /redirect_uris/1", probRedir)
+	}
+	assertNoSecretLeak(t, "redirect userinfo response", recRedir.Body.String(), redirSecret)
+	assertNoSecretLeakInLogs(t, fx.logBuf.String(), redirSecret)
+
+	// 3. PATCH attempting to inject userinfo into a valid record -> 422.
+	validCreate := doReq(t, fx.app.Router, http.MethodPost, "/api/v1/oidc-providers", ownerTok, map[string]any{
+		"idp":           "okta",
+		"issuer":        "https://idp.example.com",
+		"client_id":     "cid",
+		"redirect_uris": []string{"https://hugo.localtest.me/cb"},
+	}, nil)
+	if validCreate.Code != http.StatusOK {
+		t.Fatalf("valid create status = %d, want 200", validCreate.Code)
+	}
+	var created gen.OidcProvider
+	_ = json.Unmarshal(validCreate.Body.Bytes(), &created)
+
+	patchBad := doReq(t, fx.app.Router, http.MethodPatch, "/api/v1/oidc-providers/"+*created.Id, ownerTok, map[string]any{
+		"issuer": "https://user:patchsecret@idp.example.com",
+	}, nil)
+	if patchBad.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("patch issuer userinfo status = %d, want 422; body=%s", patchBad.Code, patchBad.Body.String())
+	}
+	assertNoSecretLeak(t, "patch userinfo response", patchBad.Body.String(), "patchsecret")
+
+	// 4. Pre-existing stored row with embedded issuer credentials -> testOidcProvider refuses with 422 /issuer and makes ZERO outbound requests.
+	var outboundHits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		outboundHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+	parsedTarget, _ := url.Parse(target.URL)
+	parsedTarget.User = url.UserPassword("leaked", "storedsecret")
+
+	storedID := "01J00000000000000000000999"
+	_, err := fx.providerStore.Put(ports.WithAccount(context.Background(), acmeAccountID), provider.Provider{
+		ID:           storedID,
+		Org:          acmeAccountID,
+		IDP:          "legacy",
+		Issuer:       parsedTarget.String(),
+		ClientID:     "cid",
+		RedirectURIs: []string{"https://hugo.localtest.me/cb"},
+		Enabled:      false,
+	})
+	if err != nil {
+		t.Fatalf("seed legacy provider with userinfo: %v", err)
+	}
+
+	probeRec := doReq(t, fx.app.Router, http.MethodPost, "/api/v1/oidc-providers/"+storedID+":test", ownerTok, map[string]any{}, nil)
+	if probeRec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("probe stored userinfo issuer status = %d, want 422; body=%s", probeRec.Code, probeRec.Body.String())
+	}
+	var probProbe httpx.Problem
+	_ = json.Unmarshal(probeRec.Body.Bytes(), &probProbe)
+	if probProbe.Code != httpx.CodeValidationFailed || probProbe.Pointer != "/issuer" {
+		t.Fatalf("probe userinfo problem = %+v, want 422 /issuer", probProbe)
+	}
+	if outboundHits.Load() != 0 {
+		t.Fatalf("probe made %d outbound requests with embedded credentials, want 0", outboundHits.Load())
+	}
+	assertNoSecretLeak(t, "probe userinfo response", probeRec.Body.String(), "storedsecret")
+	assertNoSecretLeakInLogs(t, fx.logBuf.String(), "storedsecret")
 }

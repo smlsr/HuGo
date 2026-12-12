@@ -7,12 +7,19 @@ package provideradmin
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -54,6 +61,55 @@ const (
 	// RepoKeyProbeTimeout is the optional App.Repos key for overriding the probe
 	// timeout duration in tests.
 	RepoKeyProbeTimeout = "auth.provider_probe_timeout"
+
+	// RepoKeyAllowLoopbackHTTP is the optional App.Repos key (bool) enabling
+	// loopback http:// issuers, redirect_uris, and loopback dials for local/test
+	// harnesses (defaults to false — strict HTTPS + public-IP SSRF guard).
+	RepoKeyAllowLoopbackHTTP = "auth.provider_allow_loopback_http"
+
+	// RepoKeyProbeResolver is the optional App.Repos key for injecting a
+	// ProbeResolver in deterministic SSRF/DNS tests.
+	RepoKeyProbeResolver = "auth.provider_probe_resolver"
+
+	maxProbeRedirects = 5
+)
+
+// ProbeResolver resolves hostnames to IP addresses for dial-time SSRF checks.
+type ProbeResolver interface {
+	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
+}
+
+var (
+	errSSRFBlocked = errors.New("provideradmin: outbound issuer probe blocked by SSRF guard")
+
+	blockedProbePrefixes = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),       // "this network"
+		netip.MustParsePrefix("100.64.0.0/10"),   // CGNAT (RFC 6598) & Alibaba IMDS
+		netip.MustParsePrefix("169.254.0.0/16"),  // IPv4 link-local & cloud IMDS (169.254.169.254)
+		netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments
+		netip.MustParsePrefix("192.0.2.0/24"),    // TEST-NET-1
+		netip.MustParsePrefix("198.18.0.0/15"),   // benchmarking
+		netip.MustParsePrefix("198.51.100.0/24"), // TEST-NET-2
+		netip.MustParsePrefix("203.0.113.0/24"),  // TEST-NET-3
+		netip.MustParsePrefix("240.0.0.0/4"),     // reserved & broadcast
+		netip.MustParsePrefix("::/128"),          // IPv6 unspecified
+		netip.MustParsePrefix("64:ff9b::/96"),    // NAT64 well-known prefix
+		netip.MustParsePrefix("64:ff9b:1::/48"),  // NAT64 local-use prefix
+		netip.MustParsePrefix("100::/64"),        // IPv6 discard
+		netip.MustParsePrefix("2001:db8::/32"),   // IPv6 documentation
+		netip.MustParsePrefix("2002::/16"),       // 6to4
+		netip.MustParsePrefix("fd00:ec2::254/128"),
+	}
+
+	blockedMetadataHosts = map[string]struct{}{
+		"metadata":                  {},
+		"metadata.google.internal":  {},
+		"metadata.goog":             {},
+		"metadata.azure.internal":   {},
+		"metadata.tencentyun.com":   {},
+		"instance-data":             {},
+		"instance-data.ec2.internal": {},
+	}
 )
 
 var forbiddenSecretKeys = map[string]struct{}{
@@ -83,12 +139,22 @@ type Config struct {
 	// Auditor records email-free 403/404 authorization refusal audit rows.
 	Auditor enforcer.AuditRecorder
 
-	// HTTPClient is used by ssokit's oidc.ProbeIssuer. Cloned with Timeout <= ProbeTimeout.
+	// HTTPClient is used by ssokit's oidc.ProbeIssuer. Cloned with Timeout <= ProbeTimeout
+	// and hardened with SSRF dial-time IP and redirect guards.
 	HTTPClient *http.Client
 
 	// ProbeTimeout bounds oidc.ProbeIssuer discovery and JWKS requests.
 	// Defaults to DefaultProbeTimeout (5s).
 	ProbeTimeout time.Duration
+
+	// AllowLoopbackHTTP permits http:// on loopback hosts (localhost, 127.0.0.1, ::1)
+	// and loopback IP dials for local/test fake IdP harnesses only.
+	// Defaults to false (strict HTTPS and public-IP SSRF guard).
+	AllowLoopbackHTTP bool
+
+	// ProbeResolver overrides DNS resolution for dial-time SSRF validation.
+	// Defaults to net.DefaultResolver.
+	ProbeResolver ProbeResolver
 
 	// MaxBodyBytes bounds JSON request body decoding (defaults to httpx.DefaultMaxBodyBytes).
 	MaxBodyBytes int64
@@ -110,17 +176,19 @@ type Config struct {
 // generated API request/response types, ssokit validation/probing, and
 // fail-closed Casbin authorization.
 type Handler struct {
-	store        provider.Store
-	enforcer     app.Enforcer
-	concreteEnf  *enforcer.Enforcer
-	localMode    bool
-	auditor      enforcer.AuditRecorder
-	httpClient   *http.Client
-	probeTimeout time.Duration
-	maxBodyBytes int64
-	idempotency  *httpx.IdempotencyMiddleware
-	clock        ports.Clock
-	logger       *slog.Logger
+	store             provider.Store
+	enforcer          app.Enforcer
+	concreteEnf       *enforcer.Enforcer
+	localMode         bool
+	auditor           enforcer.AuditRecorder
+	httpClient        *http.Client
+	probeTimeout      time.Duration
+	allowLoopbackHTTP bool
+	probeResolver     ProbeResolver
+	maxBodyBytes      int64
+	idempotency       *httpx.IdempotencyMiddleware
+	clock             ports.Clock
+	logger            *slog.Logger
 }
 
 // NewHandler validates cfg and returns a Handler.
@@ -149,6 +217,10 @@ func NewHandler(cfg Config) (*Handler, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
+	resolver := cfg.ProbeResolver
+	if resolver == nil {
+		resolver = net.DefaultResolver
+	}
 	idemRepo := cfg.IdempotencyRepo
 	if idemRepo == nil {
 		idemRepo = fakes.NewMemoryRepo[httpx.IdempotencyRecord](
@@ -165,17 +237,19 @@ func NewHandler(cfg Config) (*Handler, error) {
 	concreteEnf, _ := cfg.Enforcer.(*enforcer.Enforcer)
 
 	return &Handler{
-		store:        cfg.Store,
-		enforcer:     cfg.Enforcer,
-		concreteEnf:  concreteEnf,
-		localMode:    cfg.LocalMode,
-		auditor:      cfg.Auditor,
-		httpClient:   cfg.HTTPClient,
-		probeTimeout: timeout,
-		maxBodyBytes: maxBody,
-		idempotency:  idemMW,
-		clock:        clk,
-		logger:       logger,
+		store:             cfg.Store,
+		enforcer:          cfg.Enforcer,
+		concreteEnf:       concreteEnf,
+		localMode:         cfg.LocalMode,
+		auditor:           cfg.Auditor,
+		httpClient:        cfg.HTTPClient,
+		probeTimeout:      timeout,
+		allowLoopbackHTTP: cfg.AllowLoopbackHTTP,
+		probeResolver:     resolver,
+		maxBodyBytes:      maxBody,
+		idempotency:       idemMW,
+		clock:             clk,
+		logger:            logger,
 	}, nil
 }
 
@@ -247,12 +321,12 @@ func (h *Handler) ListOidcProviders(w http.ResponseWriter, r *http.Request, _ ge
 
 // CreateOidcProvider implements POST /api/v1/oidc-providers (`createOidcProvider`).
 func (h *Handler) CreateOidcProvider(w http.ResponseWriter, r *http.Request, _ gen.CreateOidcProviderParams) {
-	_, accountID, ok := h.authorize(w, r, "createOidcProvider")
+	principal, accountID, ok := h.authorize(w, r, "createOidcProvider")
 	if !ok {
 		return
 	}
 
-	h.withIdempotency(w, r, accountID, func(w http.ResponseWriter, r *http.Request) {
+	h.withIdempotency(w, r, principal, accountID, func(w http.ResponseWriter, r *http.Request) {
 		var req gen.OidcProviderCreateRequest
 		if !h.decodeJSONObject(w, r, &req, false) {
 			return
@@ -284,7 +358,7 @@ func (h *Handler) CreateOidcProvider(w http.ResponseWriter, r *http.Request, _ g
 			p.Enabled = *req.Enabled
 		}
 
-		p, err := normalizeAndValidate(p)
+		p, err := h.normalizeAndValidate(p)
 		if err != nil {
 			h.logOutcome(r.Context(), slog.LevelWarn, accountID, "create_validation_failed", slog.String("operation", "createOidcProvider"))
 			kit.WriteError(w, r, err)
@@ -317,7 +391,7 @@ func (h *Handler) UpdateOidcProvider(w http.ResponseWriter, r *http.Request, pro
 		return
 	}
 
-	h.withIdempotency(w, r, accountID, func(w http.ResponseWriter, r *http.Request) {
+	h.withIdempotency(w, r, principal, accountID, func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimSpace(providerId)
 		if id == "" {
 			h.rejectNotFoundOrCrossTenant(w, r, principal, "updateOidcProvider", "update_not_found")
@@ -365,7 +439,7 @@ func (h *Handler) UpdateOidcProvider(w http.ResponseWriter, r *http.Request, pro
 			existing.Enabled = *req.Enabled
 		}
 
-		existing, err = normalizeAndValidate(existing)
+		existing, err = h.normalizeAndValidate(existing)
 		if err != nil {
 			h.logOutcome(r.Context(), slog.LevelWarn, accountID, "update_validation_failed", slog.String("operation", "updateOidcProvider"))
 			kit.WriteError(w, r, err)
@@ -397,7 +471,7 @@ func (h *Handler) TestOidcProvider(w http.ResponseWriter, r *http.Request, provi
 		return
 	}
 
-	h.withIdempotency(w, r, accountID, func(w http.ResponseWriter, r *http.Request) {
+	h.withIdempotency(w, r, principal, accountID, func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimSpace(providerId)
 		if id == "" {
 			h.rejectNotFoundOrCrossTenant(w, r, principal, "testOidcProvider", "test_not_found")
@@ -425,12 +499,9 @@ func (h *Handler) TestOidcProvider(w http.ResponseWriter, r *http.Request, provi
 		}
 
 		existing = provider.Normalize(existing)
-		if !provider.IsHTTPURL(existing.Issuer) {
+		if err := validateIssuerURL(existing.Issuer, h.allowLoopbackHTTP); err != nil {
 			h.logOutcome(r.Context(), slog.LevelWarn, accountID, "probe_invalid_issuer", slog.String("operation", "testOidcProvider"))
-			kit.WriteError(w, r, &provider.FieldError{
-				Field:   "issuer",
-				Message: "issuer must be an absolute http(s) URL",
-			})
+			kit.WriteError(w, r, err)
 			return
 		}
 
@@ -548,13 +619,77 @@ func (h *Handler) authorize(w http.ResponseWriter, r *http.Request, opID string)
 	return principal, accountID, true
 }
 
-func (h *Handler) withIdempotency(w http.ResponseWriter, r *http.Request, accountID string, next http.HandlerFunc) {
+func (h *Handler) withIdempotency(
+	w http.ResponseWriter,
+	r *http.Request,
+	principal enforcer.Principal,
+	accountID string,
+	next http.HandlerFunc,
+) {
 	reqWithAcct := r.WithContext(ports.WithAccount(r.Context(), accountID))
-	if h.idempotency == nil || strings.TrimSpace(r.Header.Get(httpx.HeaderIdempotencyKey)) == "" {
+	vals := r.Header.Values(httpx.HeaderIdempotencyKey)
+	if h.idempotency == nil || len(vals) == 0 {
 		next.ServeHTTP(w, reqWithAcct)
 		return
 	}
-	h.idempotency.Middleware(next).ServeHTTP(w, reqWithAcct)
+	if len(vals) > 1 {
+		writeInvalidIdempotencyKey(w, r.Context())
+		return
+	}
+	rawKey := vals[0]
+	key, valid := parseIdempotencyKey(rawKey)
+	if !valid {
+		if rawKey == "" {
+			writeInvalidIdempotencyKey(w, r.Context())
+			return
+		}
+		h.idempotency.Middleware(next).ServeHTTP(w, reqWithAcct)
+		return
+	}
+
+	scoped := reqWithAcct.Clone(reqWithAcct.Context())
+	scoped.Header.Set(httpx.HeaderIdempotencyKey, scopeIdempotencyKey(accountID, principal.Subject, key))
+	h.idempotency.Middleware(next).ServeHTTP(w, scoped)
+}
+
+func writeInvalidIdempotencyKey(w http.ResponseWriter, ctx context.Context) {
+	httpx.ErrorContext(
+		w,
+		ctx,
+		http.StatusBadRequest,
+		httpx.CodeInvalidRequest,
+		httpx.Problem{
+			Status:  http.StatusBadRequest,
+			Code:    httpx.CodeInvalidRequest,
+			Detail:  "Idempotency-Key must be 1 to 128 printable ASCII characters",
+			Pointer: "/header/Idempotency-Key",
+		},
+	)
+}
+
+func parseIdempotencyKey(raw string) (string, bool) {
+	key := strings.TrimSpace(raw)
+	if key == "" || len(key) > httpx.MaxIdempotencyKeyLength {
+		return "", false
+	}
+	for i := 0; i < len(key); i++ {
+		if key[i] < 0x21 || key[i] > 0x7e {
+			return "", false
+		}
+	}
+	return key, true
+}
+
+func scopeIdempotencyKey(accountID, subject, key string) string {
+	sum := sha256.New()
+	_, _ = sum.Write([]byte("provideradmin:v1"))
+	_, _ = sum.Write([]byte{0})
+	_, _ = sum.Write([]byte(strings.TrimSpace(accountID)))
+	_, _ = sum.Write([]byte{0})
+	_, _ = sum.Write([]byte(strings.TrimSpace(subject)))
+	_, _ = sum.Write([]byte{0})
+	_, _ = sum.Write([]byte(key))
+	return "p:" + hex.EncodeToString(sum.Sum(nil))
 }
 
 func (h *Handler) decodeJSONObject(w http.ResponseWriter, r *http.Request, dst any, allowEmpty bool) bool {
@@ -653,10 +788,18 @@ func (h *Handler) rejectForbiddenFields(w http.ResponseWriter, r *http.Request, 
 	return true
 }
 
-func normalizeAndValidate(p provider.Provider) (provider.Provider, error) {
+func (h *Handler) normalizeAndValidate(p provider.Provider) (provider.Provider, error) {
 	p = provider.Normalize(p)
 	if err := provider.Validate(p); err != nil {
 		return provider.Provider{}, err
+	}
+	if err := validateIssuerURL(p.Issuer, h.allowLoopbackHTTP); err != nil {
+		return provider.Provider{}, err
+	}
+	for i, rawURI := range p.RedirectURIs {
+		if err := validateRedirectURI(rawURI, i, h.allowLoopbackHTTP); err != nil {
+			return provider.Provider{}, err
+		}
 	}
 	if p.SecretRef != "" {
 		parsedRef, err := ports.ParseSecretRef(p.SecretRef)
@@ -670,6 +813,78 @@ func normalizeAndValidate(p provider.Provider) (provider.Provider, error) {
 		p.SecretRef = parsedRef.String()
 	}
 	return p, nil
+}
+
+func validateIssuerURL(raw string, allowLoopbackHTTP bool) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || strings.TrimSpace(u.Hostname()) == "" {
+		return &provider.FieldError{
+			Field:   "issuer",
+			Message: "issuer must be a valid absolute https URL",
+		}
+	}
+	if u.User != nil {
+		return &provider.FieldError{
+			Field:   "issuer",
+			Message: "issuer must not contain embedded credentials",
+		}
+	}
+	if !isAllowedScheme(u.Scheme, u.Hostname(), allowLoopbackHTTP) {
+		return &provider.FieldError{
+			Field:   "issuer",
+			Message: "issuer must use https",
+		}
+	}
+	return nil
+}
+
+func validateRedirectURI(raw string, idx int, allowLoopbackHTTP bool) error {
+	field := fmt.Sprintf("redirect_uris/%d", idx)
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || strings.TrimSpace(u.Hostname()) == "" {
+		return &provider.FieldError{
+			Field:   field,
+			Message: "redirect URI must be a valid absolute https URL",
+		}
+	}
+	if u.User != nil {
+		return &provider.FieldError{
+			Field:   field,
+			Message: "redirect URI must not contain embedded credentials",
+		}
+	}
+	if !isAllowedScheme(u.Scheme, u.Hostname(), allowLoopbackHTTP) {
+		return &provider.FieldError{
+			Field:   field,
+			Message: "redirect URI must use https",
+		}
+	}
+	return nil
+}
+
+func isAllowedScheme(scheme, host string, allowLoopbackHTTP bool) bool {
+	switch strings.ToLower(strings.TrimSpace(scheme)) {
+	case "https":
+		return true
+	case "http":
+		return allowLoopbackHTTP && isLoopbackHost(host)
+	default:
+		return false
+	}
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if h == "" {
+		return false
+	}
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	if ip, err := netip.ParseAddr(h); err == nil {
+		return ip.WithZone("").Unmap().IsLoopback()
+	}
+	return false
 }
 
 func (h *Handler) writeStoreError(w http.ResponseWriter, r *http.Request, err error) {
@@ -739,14 +954,303 @@ func (h *Handler) recordRefusalAudit(ctx context.Context, principal enforcer.Pri
 }
 
 func (h *Handler) probeHTTPClient(timeout time.Duration) *http.Client {
-	if h.httpClient == nil {
-		return &http.Client{Timeout: timeout}
+	var c http.Client
+	if h.httpClient != nil {
+		c = *h.httpClient
 	}
-	cloned := *h.httpClient
-	if cloned.Timeout <= 0 || cloned.Timeout > timeout {
-		cloned.Timeout = timeout
+	if c.Timeout <= 0 || c.Timeout > timeout {
+		c.Timeout = timeout
 	}
-	return &cloned
+
+	resolver := h.probeResolver
+	if resolver == nil {
+		resolver = net.DefaultResolver
+	}
+
+	var baseTransport http.RoundTripper
+	switch tr := c.Transport.(type) {
+	case nil:
+		cloned := http.DefaultTransport.(*http.Transport).Clone()
+		cloned.Proxy = nil
+		cloned.Dial = nil
+		cloned.DialTLS = nil
+		cloned.DialContext = safeProbeDialContext(cloned.DialContext, resolver, h.allowLoopbackHTTP)
+		baseTransport = cloned
+	case *http.Transport:
+		cloned := tr.Clone()
+		cloned.Proxy = nil
+		cloned.Dial = nil
+		cloned.DialTLS = nil
+		cloned.DialContext = safeProbeDialContext(cloned.DialContext, resolver, h.allowLoopbackHTTP)
+		if cloned.DialTLSContext != nil {
+			cloned.DialTLSContext = safeProbeDialTLSContext(cloned.DialTLSContext, resolver, h.allowLoopbackHTTP)
+		}
+		baseTransport = cloned
+	default:
+		baseTransport = tr
+	}
+
+	c.Transport = &probeSSRFRoundTripper{
+		base:              baseTransport,
+		resolver:          resolver,
+		allowLoopbackHTTP: h.allowLoopbackHTTP,
+	}
+
+	callerRedirect := c.CheckRedirect
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= maxProbeRedirects {
+			return errSSRFBlocked
+		}
+		if len(via) > 0 && strings.EqualFold(via[0].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+			return errSSRFBlocked
+		}
+		if err := validateProbeURL(req.URL, h.allowLoopbackHTTP); err != nil {
+			return err
+		}
+		if err := resolveAndCheckHost(req.Context(), req.URL.Hostname(), resolver, h.allowLoopbackHTTP); err != nil {
+			return err
+		}
+		if callerRedirect != nil {
+			return callerRedirect(req, via)
+		}
+		return nil
+	}
+
+	return &c
+}
+
+type probeSSRFRoundTripper struct {
+	base              http.RoundTripper
+	resolver          ProbeResolver
+	allowLoopbackHTTP bool
+}
+
+func (rt *probeSSRFRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req == nil || req.URL == nil {
+		return nil, errSSRFBlocked
+	}
+	if err := validateProbeURL(req.URL, rt.allowLoopbackHTTP); err != nil {
+		return nil, err
+	}
+	// If the underlying transport is not *http.Transport (so DialContext isn't
+	// invoked by us), enforce DNS resolution checks here before forwarding.
+	if _, isHTTPTransport := rt.base.(*http.Transport); !isHTTPTransport {
+		if err := resolveAndCheckHost(req.Context(), req.URL.Hostname(), rt.resolver, rt.allowLoopbackHTTP); err != nil {
+			return nil, err
+		}
+	}
+	return rt.base.RoundTrip(req)
+}
+
+func validateProbeURL(u *url.URL, allowLoopbackHTTP bool) error {
+	if u == nil || u.Host == "" || strings.TrimSpace(u.Hostname()) == "" {
+		return errSSRFBlocked
+	}
+	if u.User != nil {
+		return errSSRFBlocked
+	}
+	host := u.Hostname()
+	if !isAllowedScheme(u.Scheme, host, allowLoopbackHTTP) {
+		return errSSRFBlocked
+	}
+	if isBlockedProbeHost(host, allowLoopbackHTTP) {
+		return errSSRFBlocked
+	}
+	if ip, ok := parseHostIP(host); ok {
+		if isBlockedProbeIP(ip, allowLoopbackHTTP) {
+			return errSSRFBlocked
+		}
+	}
+	return nil
+}
+
+func isBlockedProbeHost(host string, allowLoopbackHTTP bool) bool {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if h == "" {
+		return true
+	}
+	if _, blocked := blockedMetadataHosts[h]; blocked {
+		return true
+	}
+	if strings.HasSuffix(h, ".internal") || strings.HasSuffix(h, ".local") {
+		return true
+	}
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return !allowLoopbackHTTP
+	}
+	return false
+}
+
+func isBlockedProbeIP(addr netip.Addr, allowLoopbackHTTP bool) bool {
+	if !addr.IsValid() {
+		return true
+	}
+	ip := addr.WithZone("").Unmap()
+	if ip.IsLoopback() {
+		return !allowLoopbackHTTP
+	}
+	if ip.IsPrivate() ||
+		ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() ||
+		ip.IsInterfaceLocalMulticast() ||
+		ip.IsMulticast() ||
+		ip.IsUnspecified() {
+		return true
+	}
+	for _, pfx := range blockedProbePrefixes {
+		if pfx.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseHostIP(host string) (netip.Addr, bool) {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr, true
+	}
+	if i := strings.IndexByte(host, '%'); i > 0 {
+		if addr, err := netip.ParseAddr(host[:i]); err == nil {
+			return addr, true
+		}
+	}
+	return parseLegacyIPv4(host)
+}
+
+func parseLegacyIPv4(host string) (netip.Addr, bool) {
+	if host == "" || strings.ContainsAny(host, ":[] ") {
+		return netip.Addr{}, false
+	}
+	parts := strings.Split(host, ".")
+	if len(parts) < 1 || len(parts) > 4 {
+		return netip.Addr{}, false
+	}
+	vals := make([]uint64, len(parts))
+	for i, part := range parts {
+		if part == "" {
+			return netip.Addr{}, false
+		}
+		v, err := strconv.ParseUint(part, 0, 64)
+		if err != nil {
+			return netip.Addr{}, false
+		}
+		vals[i] = v
+	}
+	var combined uint32
+	switch len(vals) {
+	case 1:
+		if vals[0] > 0xffffffff {
+			return netip.Addr{}, false
+		}
+		combined = uint32(vals[0])
+	case 2:
+		if vals[0] > 0xff || vals[1] > 0xffffff {
+			return netip.Addr{}, false
+		}
+		combined = uint32(vals[0]<<24 | vals[1])
+	case 3:
+		if vals[0] > 0xff || vals[1] > 0xff || vals[2] > 0xffff {
+			return netip.Addr{}, false
+		}
+		combined = uint32(vals[0]<<24 | vals[1]<<16 | vals[2])
+	case 4:
+		if vals[0] > 0xff || vals[1] > 0xff || vals[2] > 0xff || vals[3] > 0xff {
+			return netip.Addr{}, false
+		}
+		combined = uint32(vals[0]<<24 | vals[1]<<16 | vals[2]<<8 | vals[3])
+	}
+	return netip.AddrFrom4([4]byte{
+		byte(combined >> 24),
+		byte(combined >> 16),
+		byte(combined >> 8),
+		byte(combined),
+	}), true
+}
+
+func resolveAndCheckHost(ctx context.Context, host string, resolver ProbeResolver, allowLoopbackHTTP bool) error {
+	if isBlockedProbeHost(host, allowLoopbackHTTP) {
+		return errSSRFBlocked
+	}
+	if ip, ok := parseHostIP(host); ok {
+		if isBlockedProbeIP(ip, allowLoopbackHTTP) {
+			return errSSRFBlocked
+		}
+		return nil
+	}
+	if resolver == nil {
+		resolver = net.DefaultResolver
+	}
+	ips, err := resolver.LookupNetIP(ctx, "ip", host)
+	if err != nil || len(ips) == 0 {
+		return errSSRFBlocked
+	}
+	for _, ip := range ips {
+		if isBlockedProbeIP(ip, allowLoopbackHTTP) {
+			return errSSRFBlocked
+		}
+	}
+	return nil
+}
+
+func safeProbeDialContext(
+	baseDial func(ctx context.Context, network, addr string) (net.Conn, error),
+	resolver ProbeResolver,
+	allowLoopbackHTTP bool,
+) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	if baseDial == nil {
+		d := &net.Dialer{Timeout: DefaultProbeTimeout}
+		baseDial = d.DialContext
+	}
+	if resolver == nil {
+		resolver = net.DefaultResolver
+	}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil || isBlockedProbeHost(host, allowLoopbackHTTP) {
+			return nil, errSSRFBlocked
+		}
+		if ip, ok := parseHostIP(host); ok {
+			if isBlockedProbeIP(ip, allowLoopbackHTTP) {
+				return nil, errSSRFBlocked
+			}
+			return baseDial(ctx, network, net.JoinHostPort(ip.WithZone("").Unmap().String(), port))
+		}
+		ips, err := resolver.LookupNetIP(ctx, "ip", host)
+		if err != nil || len(ips) == 0 {
+			return nil, errSSRFBlocked
+		}
+		for _, ip := range ips {
+			if isBlockedProbeIP(ip, allowLoopbackHTTP) {
+				return nil, errSSRFBlocked
+			}
+		}
+		var dialErr error
+		for _, ip := range ips {
+			conn, cErr := baseDial(ctx, network, net.JoinHostPort(ip.WithZone("").Unmap().String(), port))
+			if cErr == nil {
+				return conn, nil
+			}
+			dialErr = cErr
+		}
+		return nil, dialErr
+	}
+}
+
+func safeProbeDialTLSContext(
+	baseDialTLS func(ctx context.Context, network, addr string) (net.Conn, error),
+	resolver ProbeResolver,
+	allowLoopbackHTTP bool,
+) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, errSSRFBlocked
+		}
+		if err := resolveAndCheckHost(ctx, host, resolver, allowLoopbackHTTP); err != nil {
+			return nil, err
+		}
+		return baseDialTLS(ctx, network, addr)
+	}
 }
 
 func (h *Handler) logOutcome(ctx context.Context, level slog.Level, accountID, outcome string, extra ...slog.Attr) {
@@ -848,6 +1352,8 @@ func (s *providerAdminServer) resolve() {
 		auditor := resolveAppAuditor(s.app)
 		httpClient := resolveAppProbeClient(s.app)
 		probeTimeout := resolveAppProbeTimeout(s.app)
+		allowLoopbackHTTP := resolveAppAllowLoopbackHTTP(s.app)
+		probeResolver := resolveAppProbeResolver(s.app)
 
 		var idemRepo ports.Repo[httpx.IdempotencyRecord]
 		if s.app.Repos != nil {
@@ -857,16 +1363,18 @@ func (s *providerAdminServer) resolve() {
 		// Cloud WireApp NEVER sets LocalMode=true: if Enforcer is nil, NewHandler
 		// returns an error and s.handler stays nil so every request fails closed.
 		h, err := NewHandler(Config{
-			Store:           s.store,
-			Enforcer:        enf,
-			LocalMode:       false,
-			Auditor:         auditor,
-			HTTPClient:      httpClient,
-			ProbeTimeout:    probeTimeout,
-			MaxBodyBytes:    s.app.Config.MaxBodyBytes,
-			IdempotencyRepo: idemRepo,
-			Clock:           s.app.Clock,
-			Logger:          s.app.Logger,
+			Store:             s.store,
+			Enforcer:          enf,
+			LocalMode:         false,
+			Auditor:           auditor,
+			HTTPClient:        httpClient,
+			ProbeTimeout:      probeTimeout,
+			AllowLoopbackHTTP: allowLoopbackHTTP,
+			ProbeResolver:     probeResolver,
+			MaxBodyBytes:      s.app.Config.MaxBodyBytes,
+			IdempotencyRepo:   idemRepo,
+			Clock:             s.app.Clock,
+			Logger:            s.app.Logger,
 		})
 		if err != nil {
 			if s.app.Logger != nil {
@@ -1007,4 +1515,28 @@ func resolveAppProbeTimeout(a *app.App) time.Duration {
 		}
 	}
 	return 0
+}
+
+func resolveAppAllowLoopbackHTTP(a *app.App) bool {
+	if a == nil || a.Repos == nil {
+		return false
+	}
+	if raw, ok := a.Repos.Lookup(RepoKeyAllowLoopbackHTTP); ok {
+		if allow, ok := raw.(bool); ok {
+			return allow
+		}
+	}
+	return false
+}
+
+func resolveAppProbeResolver(a *app.App) ProbeResolver {
+	if a == nil || a.Repos == nil {
+		return nil
+	}
+	if raw, ok := a.Repos.Lookup(RepoKeyProbeResolver); ok {
+		if r, ok := raw.(ProbeResolver); ok && r != nil {
+			return r
+		}
+	}
+	return nil
 }
