@@ -1000,37 +1000,44 @@ func (s *Server) UpdateBot(w http.ResponseWriter, r *http.Request, botId string,
 		return
 	}
 
-	// Resolve and verify tenant ownership FIRST so cross-tenant or non-existent
-	// botId always returns 404 not_found rather than leaking 403/422 validation
-	// or model-policy details.
-	initial, found := s.loadBotOrNotFound(w, r, accountID, botId, "bot", "write")
-	if !found {
-		return
-	}
-
-	raw, rawBody, ok := s.decodeObjectBody(w, r)
+	rawBody, ok := s.readOptionalBody(w, r)
 	if !ok {
 		return
 	}
 
-	// Evaluate CR-010 model policy BEFORE idempotency lookup whenever
-	// default_selection is provided (including explicit null -> cloud default).
-	if selRaw, hasSel := raw["default_selection"]; hasSel {
-		effectiveSel := modelselect.ModelSelection{Mode: modelselect.SelectionModeCloud}
-		if !isJSONNull(selRaw) {
-			parsedSel, serr := parseModelSelection(selRaw, "/default_selection")
-			if serr != nil {
-				httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, serr)
-				return
-			}
-			effectiveSel = parsedSel
-		}
-		if !s.enforceModelSelectionPolicy(w, r, accountID, initial.ID, effectiveSel) {
+	s.withIdempotency(w, r, accountID, principal.Subject, rawBody, func(rw http.ResponseWriter) {
+		// Resolve and verify tenant ownership FIRST inside the idempotency
+		// callback so cached replays and cross-endpoint key-reuse checks work
+		// even after renames/deletes, while fresh calls against cross-tenant or
+		// missing botIds always return 404 not_found before 400/403/422 checks.
+		initial, found := s.loadBotOrNotFound(rw, r, accountID, botId, "bot", "write")
+		if !found {
 			return
 		}
-	}
 
-	s.withIdempotency(w, r, accountID, principal.Subject, rawBody, func(rw http.ResponseWriter) {
+		raw, ok := s.decodeObjectBytes(rw, ctx, rawBody)
+		if !ok {
+			return
+		}
+
+		// Evaluate CR-010 model policy whenever default_selection is provided
+		// (including explicit null -> cloud default). 403 policy denials are
+		// excluded from idempotency caching.
+		if selRaw, hasSel := raw["default_selection"]; hasSel {
+			effectiveSel := modelselect.ModelSelection{Mode: modelselect.SelectionModeCloud}
+			if !isJSONNull(selRaw) {
+				parsedSel, serr := parseModelSelection(selRaw, "/default_selection")
+				if serr != nil {
+					httpx.ErrorContext(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, serr)
+					return
+				}
+				effectiveSel = parsedSel
+			}
+			if !s.enforceModelSelectionPolicy(rw, r, accountID, initial.ID, effectiveSel) {
+				return
+			}
+		}
+
 		unlock := s.lockBot(accountID, initial.ID)
 		defer unlock()
 
@@ -2928,36 +2935,35 @@ func (s *Server) decodeObjectBody(w http.ResponseWriter, r *http.Request) (map[s
 		httpx.ErrorContext(w, ctx, http.StatusBadRequest, httpx.CodeInvalidRequest, errors.New("request body is required"))
 		return nil, nil, false
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
-	if err != nil {
-		if httpx.IsBodyTooLarge(err) {
-			httpx.ErrorContext(w, ctx, http.StatusRequestEntityTooLarge, httpx.CodePayloadTooLarge, err)
-			return nil, nil, false
-		}
-		httpx.ErrorContext(w, ctx, http.StatusBadRequest, httpx.CodeInvalidRequest, errors.New("unable to read request body"))
+	body, ok := s.readOptionalBody(w, r)
+	if !ok {
 		return nil, nil, false
 	}
-	if int64(len(body)) > maxBodyBytes {
-		httpx.ErrorContext(w, ctx, http.StatusRequestEntityTooLarge, httpx.CodePayloadTooLarge, errors.New("request body exceeds maximum allowed size"))
+	obj, ok := s.decodeObjectBytes(w, ctx, body)
+	if !ok {
 		return nil, nil, false
 	}
+	return obj, body, true
+}
+
+func (s *Server) decodeObjectBytes(w http.ResponseWriter, ctx context.Context, body []byte) (map[string]json.RawMessage, bool) {
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 {
 		httpx.ErrorContext(w, ctx, http.StatusBadRequest, httpx.CodeInvalidRequest, errors.New("request body must be a JSON object"))
-		return nil, nil, false
+		return nil, false
 	}
 	var obj map[string]json.RawMessage
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	if err := dec.Decode(&obj); err != nil || obj == nil {
 		httpx.ErrorContext(w, ctx, http.StatusBadRequest, httpx.CodeInvalidRequest, errors.New("request body must be a valid JSON object"))
-		return nil, nil, false
+		return nil, false
 	}
 	var extra any
 	if err := dec.Decode(&extra); err != io.EOF {
 		httpx.ErrorContext(w, ctx, http.StatusBadRequest, httpx.CodeInvalidRequest, errors.New("unexpected trailing tokens in request body"))
-		return nil, nil, false
+		return nil, false
 	}
-	return obj, body, true
+	return obj, true
 }
 
 func decodeJSONObject(raw json.RawMessage) (map[string]json.RawMessage, error) {

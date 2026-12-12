@@ -1475,3 +1475,86 @@ func TestBugbotR2_04_UpdateBotCrossTenant404BeforeValidationOrPolicy(t *testing.
 		t.Fatalf("structured log leaked unverified raw URL path as bot_id:\n%s", fx.logBuf.String())
 	}
 }
+
+// TestBugbotR3_UpdateBotIdempotencyAfterRenameDeleteAndMissingBotReuse verifies
+// Round 3 Bugbot's UpdateBot ordering fix:
+//   - withIdempotency wraps loadBotOrNotFound so retrying PATCH /api/v1/bots/{name}
+//     with the same Idempotency-Key after renaming (or deleting) the bot replays
+//     the cached 200 instead of returning 404.
+//   - Reusing an Idempotency-Key from another endpoint against a missing botId
+//     returns 409 idempotency_key_reuse (not 404), and invalid keys return 400.
+//   - Fresh uncached calls against cross-tenant/missing botIds still return 404
+//     before body/default_selection 422 or CR-010 403 checks.
+func TestBugbotR3_UpdateBotIdempotencyAfterRenameDeleteAndMissingBotReuse(t *testing.T) {
+	fx := setupSeededCloudApp(t, nil)
+	ownerTok := mintToken(t, "owner@acme.test", "acme")
+
+	// 1. Rename "Atlas" via its name slug using Idempotency-Key -> 200 OK.
+	const renameKey = "idem-r3-rename-atlas"
+	renameHeaders := map[string]string{httpx.HeaderIdempotencyKey: renameKey}
+	r1, b1 := doJSON(t, fx.server, http.MethodPatch, "/api/v1/bots/atlas", ownerTok, renameHeaders,
+		map[string]any{"name": "Atlas Renamed"})
+	if r1.StatusCode != http.StatusOK {
+		t.Fatalf("initial rename via /bots/atlas status=%d want 200; body=%s", r1.StatusCode, string(b1))
+	}
+	// Confirm the old name slug "atlas" no longer resolves.
+	rGone, bGone := doJSON(t, fx.server, http.MethodGet, "/api/v1/bots/atlas", ownerTok, nil, nil)
+	if rGone.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET /bots/atlas after rename status=%d want 404; body=%s", rGone.StatusCode, string(bGone))
+	}
+
+	// 2. Retry the exact same PATCH /api/v1/bots/atlas with the same key AFTER
+	//    the name "atlas" no longer resolves -> must replay cached 200 (not 404!).
+	rReplayAfterRename, bReplayAfterRename := doJSON(t, fx.server, http.MethodPatch, "/api/v1/bots/atlas", ownerTok, renameHeaders,
+		map[string]any{"name": "Atlas Renamed"})
+	if rReplayAfterRename.StatusCode != http.StatusOK || !bytes.Equal(b1, bReplayAfterRename) {
+		t.Fatalf("retry after rename status=%d want 200 replay; got=%s want=%s", rReplayAfterRename.StatusCode, string(bReplayAfterRename), string(b1))
+	}
+
+	// 3. Delete the bot and retry the same key -> still replays cached 200!
+	rDel, bDel := doJSON(t, fx.server, http.MethodDelete, "/api/v1/bots/"+acmeAtlasBotID, ownerTok, nil, nil)
+	if rDel.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete Atlas status=%d want 204; body=%s", rDel.StatusCode, string(bDel))
+	}
+	rReplayAfterDelete, bReplayAfterDelete := doJSON(t, fx.server, http.MethodPatch, "/api/v1/bots/atlas", ownerTok, renameHeaders,
+		map[string]any{"name": "Atlas Renamed"})
+	if rReplayAfterDelete.StatusCode != http.StatusOK || !bytes.Equal(b1, bReplayAfterDelete) {
+		t.Fatalf("retry after delete status=%d want 200 replay; got=%s want=%s", rReplayAfterDelete.StatusCode, string(bReplayAfterDelete), string(b1))
+	}
+
+	// 4. Cross-endpoint Idempotency-Key reuse against a missing botId -> 409 (not 404!).
+	const createKey = "idem-r3-create-then-missing-patch"
+	rCreate, bCreate := doJSON(t, fx.server, http.MethodPost, "/api/v1/bots", ownerTok,
+		map[string]string{httpx.HeaderIdempotencyKey: createKey},
+		map[string]any{"name": "Origin Bot"})
+	if rCreate.StatusCode != http.StatusOK {
+		t.Fatalf("create origin bot status=%d want 200; body=%s", rCreate.StatusCode, string(bCreate))
+	}
+	rReuseMissing, bReuseMissing := doJSON(t, fx.server, http.MethodPatch, "/api/v1/bots/01J000000000000000M1SS1NG1", ownerTok,
+		map[string]string{httpx.HeaderIdempotencyKey: createKey},
+		map[string]any{"name": "Missing Target"})
+	if rReuseMissing.StatusCode != http.StatusConflict {
+		t.Fatalf("cross-endpoint reuse against missing botId status=%d want 409; body=%s", rReuseMissing.StatusCode, string(bReuseMissing))
+	}
+	var prob httpx.Problem
+	_ = json.Unmarshal(bReuseMissing, &prob)
+	if prob.Code != httpx.CodeIdempotencyKeyReuse {
+		t.Fatalf("cross-endpoint reuse code=%q want %q", prob.Code, httpx.CodeIdempotencyKeyReuse)
+	}
+
+	// 5. Invalid Idempotency-Key (>128 bytes) against missing botId -> 400 (not 404!).
+	rBadKey, bBadKey := doJSON(t, fx.server, http.MethodPatch, "/api/v1/bots/01J000000000000000M1SS1NG1", ownerTok,
+		map[string]string{httpx.HeaderIdempotencyKey: strings.Repeat("x", httpx.MaxIdempotencyKeyLength+1)},
+		map[string]any{"name": "Bad Key"})
+	if rBadKey.StatusCode != http.StatusBadRequest {
+		t.Fatalf("oversized key against missing botId status=%d want 400; body=%s", rBadKey.StatusCode, string(bBadKey))
+	}
+
+	// 6. Fresh uncached key against cross-tenant botId with malformed JSON / invalid default_selection -> 404!
+	rCrossFresh, bCrossFresh := doJSON(t, fx.server, http.MethodPatch, "/api/v1/bots/"+globexBotID, ownerTok,
+		map[string]string{httpx.HeaderIdempotencyKey: "idem-r3-fresh-cross-tenant"},
+		map[string]any{"default_selection": map[string]any{"mode": "bogus"}})
+	if rCrossFresh.StatusCode != http.StatusNotFound {
+		t.Fatalf("fresh cross-tenant UpdateBot status=%d want 404; body=%s", rCrossFresh.StatusCode, string(bCrossFresh))
+	}
+}
