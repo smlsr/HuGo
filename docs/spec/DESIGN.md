@@ -387,7 +387,7 @@ Rules the loop must hold:
 
 | Tool | Purpose |
 | --- | --- |
-| `shell`, `read_file`, `write_file`, `list_dir` | Run on the bot's computer through the provider (section 9) |
+| `shell`, `read_file`, `write_file`, `list_dir` | Run on the bot's computer through the provider (section 9). Implemented in `internal/tools/fs/{shell,files}.go` (`RUN-TOOLS-FS`): `Toolset.Register` wires `shell` (`ports.Box.Exec` with bounded timeout, streaming one `ActivityEvent` per output chunk to an `ActivitySink`/`BusActivitySink`, exit code + scrubbed stdout/stderr in `ShellResult`, untrusted source `"shell"`) and `read_file`/`write_file`/`list_dir` (`ports.Box.Files` strictly confined to the bot workspace under `ports.BoxHomeDir`, rejecting `..`, absolute escapes, and workspace-escaping or dangling symlinks with `ports.ErrPathEscape`, tagging `read_file`/`list_dir` untrusted source `"file"`, and redacting secrets before results or activity events leave the tool) |
 | `browser_*` | Navigate, snapshot (accessibility tree), click, type, extract, screenshot (section 10) |
 | `computer_*` | Pointer, keyboard and screenshot for non-browser desktop apps |
 | `memory_read`, `memory_write` | Section 16 |
