@@ -185,6 +185,7 @@ Class | Method | HTTP request | Description
 [*OidcApi*](doc/OidcApi.md) | [**updateOidcProvider**](doc/OidcApi.md#updateoidcprovider) | **PATCH** /api/v1/oidc-providers/{providerId} | Update oidc provider
 [*PlatformApi*](doc/PlatformApi.md) | [**createPlatformAdmin**](doc/PlatformApi.md#createplatformadmin) | **POST** /api/v1/platform/admins | Create or promote a Platform Admin
 [*PlatformApi*](doc/PlatformApi.md) | [**createPlatformSecret**](doc/PlatformApi.md#createplatformsecret) | **POST** /api/v1/platform/secrets | Create or replace a Platform secret ref
+[*PlatformApi*](doc/PlatformApi.md) | [**getClientVersionPolicy**](doc/PlatformApi.md#getclientversionpolicy) | **GET** /api/v1/client/version-policy | Get client version policy
 [*PlatformApi*](doc/PlatformApi.md) | [**getFleetDetail**](doc/PlatformApi.md#getfleetdetail) | **GET** /api/v1/admin/fleet | Get fleet detail
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformBifrostConfig**](doc/PlatformApi.md#getplatformbifrostconfig) | **GET** /api/v1/platform/bifrost/config | Get Platform Bifrost config
 [*PlatformApi*](doc/PlatformApi.md) | [**getPlatformBifrostStatus**](doc/PlatformApi.md#getplatformbifroststatus) | **GET** /api/v1/platform/bifrost/status | Get Platform Bifrost router status
@@ -195,11 +196,14 @@ Class | Method | HTTP request | Description
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformAdmins**](doc/PlatformApi.md#listplatformadmins) | **GET** /api/v1/platform/admins | List Platform Admins
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformBifrostProviders**](doc/PlatformApi.md#listplatformbifrostproviders) | **GET** /api/v1/platform/bifrost/providers | List Platform Bifrost provider pools
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlatformSecrets**](doc/PlatformApi.md#listplatformsecrets) | **GET** /api/v1/platform/secrets | List Platform secret metadata
+[*PlatformApi*](doc/PlatformApi.md) | [**putClientVersionPolicy**](doc/PlatformApi.md#putclientversionpolicy) | **PUT** /api/v1/admin/client-version-policies/{platform} | Put client version policy
+[*PlatformApi*](doc/PlatformApi.md) | [**putKnownDirectoryEntry**](doc/PlatformApi.md#putknowndirectoryentry) | **PUT** /api/v1/admin/integrations/directory/{entryId} | Put known connector directory entry
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlan**](doc/PlatformApi.md#putplan) | **PUT** /api/v1/admin/plans/{planId} | Put plan
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformBifrostConfig**](doc/PlatformApi.md#putplatformbifrostconfig) | **PUT** /api/v1/platform/bifrost/config | Put Platform Bifrost config
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformBifrostProviderSecret**](doc/PlatformApi.md#putplatformbifrostprovidersecret) | **PUT** /api/v1/platform/bifrost/providers/{providerId}/secret | Put Platform Bifrost provider secret ref
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformMaintenance**](doc/PlatformApi.md#putplatformmaintenance) | **PUT** /api/v1/platform/maintenance | Update Platform maintenance state
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlatformOtelConfig**](doc/PlatformApi.md#putplatformotelconfig) | **PUT** /api/v1/platform/otel/config | Put Platform OTel Collector config
+[*PlatformApi*](doc/PlatformApi.md) | [**putPriceListEntry**](doc/PlatformApi.md#putpricelistentry) | **PUT** /api/v1/operator/price-list | Put versioned SKU price list entry
 [*PlatformApi*](doc/PlatformApi.md) | [**reloadPlatformBifrostConfig**](doc/PlatformApi.md#reloadplatformbifrostconfig) | **POST** /api/v1/platform/bifrost/reload | Reload Platform Bifrost config
 [*PlatformApi*](doc/PlatformApi.md) | [**reloadPlatformOtelConfig**](doc/PlatformApi.md#reloadplatformotelconfig) | **POST** /api/v1/platform/otel/reload | Reload Platform OTel Collector config
 [*PlatformApi*](doc/PlatformApi.md) | [**removePlatformAdmin**](doc/PlatformApi.md#removeplatformadmin) | **DELETE** /api/v1/platform/admins/{adminId} | Remove a Platform Admin
@@ -303,6 +307,8 @@ Class | Method | HTTP request | Description
  - [ChannelMember](doc/ChannelMember.md)
  - [ChooserAccount](doc/ChooserAccount.md)
  - [ChooserChallenge](doc/ChooserChallenge.md)
+ - [ClientPlatform](doc/ClientPlatform.md)
+ - [ClientVersionPolicy](doc/ClientVersionPolicy.md)
  - [Computer](doc/Computer.md)
  - [ComputerBrowserRestartResponse](doc/ComputerBrowserRestartResponse.md)
  - [ComputerControl](doc/ComputerControl.md)
@@ -332,6 +338,7 @@ Class | Method | HTTP request | Description
  - [FleetServiceRow](doc/FleetServiceRow.md)
  - [HealthInfo](doc/HealthInfo.md)
  - [KillComputerProcessRequest](doc/KillComputerProcessRequest.md)
+ - [KnownDirectoryEntry](doc/KnownDirectoryEntry.md)
  - [ListApprovals200Response](doc/ListApprovals200Response.md)
  - [ListAuditEvents200Response](doc/ListAuditEvents200Response.md)
  - [ListBots200Response](doc/ListBots200Response.md)
@@ -389,10 +396,15 @@ Class | Method | HTTP request | Description
  - [PolicyTestAction](doc/PolicyTestAction.md)
  - [PolicyTestInput](doc/PolicyTestInput.md)
  - [PolicyTestResult](doc/PolicyTestResult.md)
+ - [PriceListEntry](doc/PriceListEntry.md)
  - [Problem](doc/Problem.md)
  - [PushToken](doc/PushToken.md)
+ - [PutClientVersionPolicyRequest](doc/PutClientVersionPolicyRequest.md)
  - [PutCredentialGrantsRequest](doc/PutCredentialGrantsRequest.md)
  - [PutEntitlementOverridesRequest](doc/PutEntitlementOverridesRequest.md)
+ - [PutKnownDirectoryEntryRequest](doc/PutKnownDirectoryEntryRequest.md)
+ - [PutPlanRequest](doc/PutPlanRequest.md)
+ - [PutPriceListEntryRequest](doc/PutPriceListEntryRequest.md)
  - [RefreshSessionRequest](doc/RefreshSessionRequest.md)
  - [RegisterPushTokenRequest](doc/RegisterPushTokenRequest.md)
  - [RegistryPlugin](doc/RegistryPlugin.md)

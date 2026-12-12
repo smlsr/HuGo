@@ -3058,7 +3058,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get fleet detail */
+        /**
+         * Get fleet detail
+         * @description Returns the full unredacted fleet health, build identity, schema version,
+         *     heartbeat agents (`runnerd`), and version-parity report across all
+         *     configured fleet services for platform operators.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform, act: read}`).
+         *     - Unlike public `GET /api/v1/healthz`, internal service details and error
+         *       messages are never redacted for authorized platform operators.
+         */
         get: operations["getFleetDetail"];
         put?: never;
         post?: never;
@@ -3075,7 +3084,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List plans */
+        /**
+         * List plans
+         * @description Returns a cursor-paginated list of global subscription plans and their
+         *     entitlement definitions ordered deterministically by `id`.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform, act: read}`).
+         */
         get: operations["listPlans"];
         put?: never;
         post?: never;
@@ -3093,8 +3108,120 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Put plan */
+        /**
+         * Put plan
+         * @description Creates or updates a global subscription plan (`plans`) with its display
+         *     name and entitlement map, recording a hash-chained `audit_events` row.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+         *     - Supports `Idempotency-Key` header deduplication and conflict detection.
+         */
         put: operations["putPlan"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/client/version-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get client version policy
+         * @description Returns the active runtime client version policy for the requested
+         *     platform (`macos`, `windows`, `linux`, `ios`, `android`, `web`, `hugod`)
+         *     including `min_supported_version`, `recommended_version`, `force_update`,
+         *     and upgrade URLs (`VERSIONING.md#V11`, `D-051`).
+         *
+         *     - Intentionally public (`security: []`) so clients can inspect upgrade
+         *       requirements before authentication or after receiving `426 Upgrade Required`.
+         *     - Always returns `Cache-Control: no-store`.
+         */
+        get: operations["getClientVersionPolicy"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/client-version-policies/{platform}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put client version policy
+         * @description Creates or updates the global force-update version policy for a client or
+         *     daemon platform (`client_version_policies`) without rebuilding binaries,
+         *     and writes a hash-chained `audit_events` row (`VERSIONING.md#V11`, `D-051`).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+         *     - Supports `Idempotency-Key` header deduplication.
+         */
+        put: operations["putClientVersionPolicy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/integrations/directory/{entryId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put known connector directory entry
+         * @description Creates or updates a curated entry in the global signed Known Connectors
+         *     Directory (`known_connector_directory`) used by the multi-protocol
+         *     integration discovery engine (`CR-009`, `D-058`).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+         *     - Writes a hash-chained `audit_events` row and supports `Idempotency-Key`.
+         */
+        put: operations["putKnownDirectoryEntry"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/operator/price-list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put versioned SKU price list entry
+         * @description Publishes a new versioned rate-card window in `price_list` for an LLM
+         *     model or non-LLM SKU (`CR-012`, `D-074`). When an active row already
+         *     exists for `model`, the prior rate-card window is archived with its
+         *     `effective_to` closed at the new `effective_from` timestamp, and the new
+         *     active row is stored with per-bucket micro-dollar rates and `markup_bps`
+         *     without mutating any historical `usage_ledger` rows.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: platform, act: admin}`).
+         *     - Writes a hash-chained `audit_events` row and supports `Idempotency-Key`.
+         */
+        put: operations["putPriceListEntry"];
         post?: never;
         delete?: never;
         options?: never;
@@ -5281,9 +5408,154 @@ export interface components {
         };
         /** @description Projection of table `plans` (secret and tenant columns never returned). */
         Plan: {
-            id?: string;
+            id: string;
+            name: string;
+            entitlements: {
+                [key: string]: unknown;
+            };
+        };
+        /** @description Request payload for creating or updating a subscription plan (`PUT /api/v1/admin/plans/{planId}`). */
+        PutPlanRequest: {
             name?: string;
-            entitlements?: unknown;
+            entitlements?: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * @description HuGo client or runtime platform governed by `client_version_policies` (`D-051`).
+         * @enum {string}
+         */
+        ClientPlatform: "macos" | "windows" | "linux" | "ios" | "android" | "web" | "hugod";
+        /** @description Runtime per-platform client version policy returned by `GET /api/v1/client/version-policy` and `PUT /api/v1/admin/client-version-policies/{platform}`. */
+        ClientVersionPolicy: {
+            platform: components["schemas"]["ClientPlatform"];
+            min_supported_version: string;
+            recommended_version: string;
+            force_update: boolean;
+            update_url: string;
+            release_notes_url?: string;
+            message?: string;
+            updated_by?: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Request payload for updating a client version policy (`PUT /api/v1/admin/client-version-policies/{platform}`). */
+        PutClientVersionPolicyRequest: {
+            min_supported_version?: string;
+            recommended_version?: string;
+            force_update?: boolean;
+            update_url?: string;
+            release_notes_url?: string;
+            message?: string;
+        };
+        /** @description Curated entry in the global signed Known Connectors Directory (`known_connector_directory`). */
+        KnownDirectoryEntry: {
+            id: string;
+            domain_pattern: string;
+            vendor_name: string;
+            /** @enum {string} */
+            connector_kind: "mcp" | "openapi" | "a2a" | "top20";
+            endpoint_url: string;
+            /** @enum {string} */
+            transport: "streamable_http" | "sse" | "stdio";
+            /** @enum {string} */
+            auth_method: "oauth21" | "api_key" | "oidc" | "none";
+            /** @enum {string} */
+            trust_tier: "verified_first_party" | "verified_vendor" | "community";
+            capabilities: string[];
+            signature: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Request payload for creating or updating a signed Known Connectors Directory entry (`PUT /api/v1/admin/integrations/directory/{entryId}`). */
+        PutKnownDirectoryEntryRequest: {
+            domain_pattern?: string;
+            vendor_name?: string;
+            connector_kind?: string;
+            endpoint_url?: string;
+            transport?: string;
+            auth_method?: string;
+            trust_tier?: string;
+            capabilities?: string[];
+            signature?: string;
+        };
+        /** @description Versioned global SKU rate-card entry in `price_list` (`0008_billing` + `0017_usage_metering_tags`, `CR-012`). */
+        PriceListEntry: {
+            model: string;
+            /** @enum {string} */
+            sku_kind: "llm" | "router" | "embedding" | "multimodal" | "computer" | "browser" | "mcp" | "routine" | "storage";
+            provider: string;
+            upstream_model: string;
+            /** @enum {string} */
+            unit_kind: "token" | "second" | "minute" | "execution" | "gb_month" | "gb_egress" | "image";
+            /** Format: int64 */
+            unit_price_micros: number;
+            /** Format: int64 */
+            input_per_mtok_micros: number;
+            /** Format: int64 */
+            output_per_mtok_micros: number;
+            /** Format: int64 */
+            cache_read_per_mtok_micros: number;
+            /** Format: int64 */
+            cache_write_per_mtok_micros: number;
+            /** Format: int64 */
+            reasoning_per_mtok_micros: number;
+            /** Format: int64 */
+            embedding_per_mtok_micros: number;
+            /** Format: int64 */
+            audio_in_per_min_micros: number;
+            /** Format: int64 */
+            audio_out_per_min_micros: number;
+            /** Format: int64 */
+            image_per_unit_micros: number;
+            markup_bps: number;
+            rate_card_version: string;
+            /** Format: date-time */
+            effective_from: string;
+            /** Format: date-time */
+            effective_to?: string;
+            enabled: boolean;
+            previous_rate_card_version?: string;
+            /** Format: date-time */
+            previous_effective_to?: string;
+            archived_model_key?: string;
+        };
+        /** @description Request payload for publishing a new versioned SKU rate-card window (`PUT /api/v1/operator/price-list`). */
+        PutPriceListEntryRequest: {
+            model?: string;
+            sku_kind?: string;
+            provider?: string;
+            upstream_model?: string;
+            unit_kind?: string;
+            /** Format: int64 */
+            unit_price_micros?: number;
+            /** Format: int64 */
+            input_per_mtok_micros?: number;
+            /** Format: int64 */
+            output_per_mtok_micros?: number;
+            /** Format: int64 */
+            cache_read_per_mtok_micros?: number;
+            /** Format: int64 */
+            cache_write_per_mtok_micros?: number;
+            /** Format: int64 */
+            reasoning_per_mtok_micros?: number;
+            /** Format: int64 */
+            embedding_per_mtok_micros?: number;
+            /** Format: int64 */
+            audio_in_per_min_micros?: number;
+            /** Format: int64 */
+            audio_out_per_min_micros?: number;
+            /** Format: int64 */
+            image_per_unit_micros?: number;
+            markup_bps?: number;
+            rate_card_version?: string;
+            /** Format: date-time */
+            effective_from?: string;
+            /** Format: date-time */
+            effective_to?: string;
+            enabled?: boolean;
         };
         /** @description Tunnel: fields are completed by the owning ticket before code (rule 18). */
         Tunnel: {
@@ -14042,12 +14314,59 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache operator fleet diagnostics. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["Plan"];
+                    /**
+                     * @example {
+                     *       "status": "ok",
+                     *       "service": "hugo-cloud-api",
+                     *       "mode": "live",
+                     *       "checkedAt": "2026-12-12T15:00:00Z",
+                     *       "version": "0.1.0.184.9d6463c87",
+                     *       "baseVersion": "0.1.0",
+                     *       "build": "184",
+                     *       "hash": "9d6463c87ba2689428e5228e939e458c44136826",
+                     *       "shortHash": "9d6463c87",
+                     *       "buildDate": "2026-12-12T14:00:00Z",
+                     *       "go": "go1.26.12",
+                     *       "startedAt": "2026-12-12T14:05:00Z",
+                     *       "uptimeSec": "3300",
+                     *       "schemaVersion": "0017",
+                     *       "allUp": true,
+                     *       "allVersionMatch": true,
+                     *       "totalServices": 1,
+                     *       "upServices": 1,
+                     *       "matchedServices": 1,
+                     *       "services": [
+                     *         {
+                     *           "service": "hugo-cloud-api",
+                     *           "program": "Platform",
+                     *           "module": "API",
+                     *           "kind": "gateway",
+                     *           "status": "ok",
+                     *           "version": "0.1.0.184.9d6463c87",
+                     *           "baseVersion": "0.1.0",
+                     *           "build": "184",
+                     *           "hash": "9d6463c87ba2689428e5228e939e458c44136826",
+                     *           "shortHash": "9d6463c87",
+                     *           "buildDate": "2026-12-12T14:00:00Z",
+                     *           "go": "go1.26.12",
+                     *           "startedAt": "2026-12-12T14:05:00Z",
+                     *           "uptimeSec": "3300",
+                     *           "latencyMs": 0,
+                     *           "versionMatch": true
+                     *         }
+                     *       ],
+                     *       "runnerd": []
+                     *     }
+                     */
+                    "application/json": components["schemas"]["FleetReport"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -14077,13 +14396,36 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Optional RFC 8288 next-page link header when additional pages exist. */
+                    Link?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "id": "free",
+                     *           "name": "Free",
+                     *           "entitlements": {
+                     *             "max_bots": 2,
+                     *             "max_companions": 0
+                     *           }
+                     *         },
+                     *         {
+                     *           "id": "pro",
+                     *           "name": "Pro",
+                     *           "entitlements": {
+                     *             "max_bots": 10,
+                     *             "max_companions": 3
+                     *           }
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
@@ -14110,16 +14452,27 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /**
+                 * @description Stable plan identifier (e.g. `free`, `pro`, `enterprise`).
+                 * @example pro
+                 */
                 planId: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                /**
+                 * @example {
+                 *       "name": "Pro",
+                 *       "entitlements": {
+                 *         "max_bots": 10,
+                 *         "max_companions": 3,
+                 *         "cloud_inference": true
+                 *       }
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutPlanRequest"];
             };
         };
         responses: {
@@ -14127,12 +14480,317 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "pro",
+                     *       "name": "Pro",
+                     *       "entitlements": {
+                     *         "max_bots": 10,
+                     *         "max_companions": 3,
+                     *         "cloud_inference": true
+                     *       }
+                     *     }
+                     */
                     "application/json": components["schemas"]["Plan"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getClientVersionPolicy: {
+        parameters: {
+            query: {
+                /**
+                 * @description Client or daemon platform identifier.
+                 * @example web
+                 */
+                platform: components["schemas"]["ClientPlatform"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so outdated clients immediately observe updated policies. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "platform": "web",
+                     *       "min_supported_version": "0.1.0",
+                     *       "recommended_version": "0.1.0",
+                     *       "force_update": false,
+                     *       "update_url": "https://hugo.localtest.me/",
+                     *       "release_notes_url": "https://hugo.localtest.me/releases/0.1.0",
+                     *       "message": "Update available for HuGo Web.",
+                     *       "updated_at": "2026-12-12T15:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ClientVersionPolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putClientVersionPolicy: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Client or daemon platform identifier.
+                 * @example web
+                 */
+                platform: components["schemas"]["ClientPlatform"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "min_supported_version": "0.2.0",
+                 *       "recommended_version": "0.2.1",
+                 *       "force_update": true,
+                 *       "update_url": "https://hugo.localtest.me/",
+                 *       "release_notes_url": "https://hugo.localtest.me/releases/0.2.1",
+                 *       "message": "Security update required."
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutClientVersionPolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "platform": "web",
+                     *       "min_supported_version": "0.2.0",
+                     *       "recommended_version": "0.2.1",
+                     *       "force_update": true,
+                     *       "update_url": "https://hugo.localtest.me/",
+                     *       "release_notes_url": "https://hugo.localtest.me/releases/0.2.1",
+                     *       "message": "Security update required.",
+                     *       "updated_by": "user:01J0000000000000000000OPER",
+                     *       "updated_at": "2026-12-12T15:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ClientVersionPolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putKnownDirectoryEntry: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /**
+                 * @description Stable directory entry identifier (e.g. `dir_github`).
+                 * @example dir_github
+                 */
+                entryId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "domain_pattern": "github.com",
+                 *       "vendor_name": "GitHub",
+                 *       "connector_kind": "mcp",
+                 *       "endpoint_url": "https://api.githubcopilot.com/mcp/",
+                 *       "transport": "streamable_http",
+                 *       "auth_method": "oauth21",
+                 *       "trust_tier": "verified_first_party",
+                 *       "capabilities": [
+                 *         "issues",
+                 *         "pull_requests"
+                 *       ],
+                 *       "signature": "ed25519:sig_github_v1"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutKnownDirectoryEntryRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "dir_github",
+                     *       "domain_pattern": "github.com",
+                     *       "vendor_name": "GitHub",
+                     *       "connector_kind": "mcp",
+                     *       "endpoint_url": "https://api.githubcopilot.com/mcp/",
+                     *       "transport": "streamable_http",
+                     *       "auth_method": "oauth21",
+                     *       "trust_tier": "verified_first_party",
+                     *       "capabilities": [
+                     *         "issues",
+                     *         "pull_requests"
+                     *       ],
+                     *       "signature": "ed25519:sig_github_v1",
+                     *       "updated_at": "2026-12-12T15:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["KnownDirectoryEntry"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putPriceListEntry: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "model": "gpt-5",
+                 *       "sku_kind": "llm",
+                 *       "provider": "openai",
+                 *       "upstream_model": "openai/gpt-5",
+                 *       "unit_kind": "token",
+                 *       "unit_price_micros": 0,
+                 *       "input_per_mtok_micros": 2600000,
+                 *       "output_per_mtok_micros": 10500000,
+                 *       "cache_read_per_mtok_micros": 260000,
+                 *       "cache_write_per_mtok_micros": 0,
+                 *       "reasoning_per_mtok_micros": 10500000,
+                 *       "embedding_per_mtok_micros": 0,
+                 *       "audio_in_per_min_micros": 0,
+                 *       "audio_out_per_min_micros": 0,
+                 *       "image_per_unit_micros": 0,
+                 *       "markup_bps": 1000,
+                 *       "rate_card_version": "2026-12-v2",
+                 *       "effective_from": "2026-12-12T15:00:00Z",
+                 *       "enabled": true
+                 *     }
+                 */
+                "application/json": components["schemas"]["PutPriceListEntryRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "model": "gpt-5",
+                     *       "sku_kind": "llm",
+                     *       "provider": "openai",
+                     *       "upstream_model": "openai/gpt-5",
+                     *       "unit_kind": "token",
+                     *       "unit_price_micros": 0,
+                     *       "input_per_mtok_micros": 2600000,
+                     *       "output_per_mtok_micros": 10500000,
+                     *       "cache_read_per_mtok_micros": 260000,
+                     *       "cache_write_per_mtok_micros": 0,
+                     *       "reasoning_per_mtok_micros": 10500000,
+                     *       "embedding_per_mtok_micros": 0,
+                     *       "audio_in_per_min_micros": 0,
+                     *       "audio_out_per_min_micros": 0,
+                     *       "image_per_unit_micros": 0,
+                     *       "markup_bps": 1000,
+                     *       "rate_card_version": "2026-12-v2",
+                     *       "effective_from": "2026-12-12T15:00:00Z",
+                     *       "enabled": true,
+                     *       "previous_rate_card_version": "v1",
+                     *       "previous_effective_to": "2026-12-12T15:00:00Z",
+                     *       "archived_model_key": "gpt-5@v1"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PriceListEntry"];
                 };
             };
             400: components["responses"]["BadRequest"];
