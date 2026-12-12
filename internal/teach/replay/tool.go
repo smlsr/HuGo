@@ -202,16 +202,10 @@ func (t *Toolset) SkillUse(ctx context.Context, req SkillUseRequest) (*SkillUseR
 	var runTarget actions.Target
 	hasBrowser := false
 	if req.Target != nil {
-		runTarget = *req.Target
+		runTarget = backfillTargetIdentity(*req.Target, acct, req.BotID, req.ConversationID, req.RunID, req.Origin)
 		hasBrowser = t.hasBrowserTarget(runTarget)
 	} else if t != nil && t.runner != nil && t.runner.hasBrowserRouter {
-		runTarget = actions.Target{
-			AccountID:      acct,
-			BotID:          req.BotID,
-			ConversationID: req.ConversationID,
-			RunID:          req.RunID,
-			Origin:         req.Origin,
-		}
+		runTarget = backfillTargetIdentity(actions.Target{}, acct, req.BotID, req.ConversationID, req.RunID, req.Origin)
 		hasBrowser = t.hasBrowserTarget(runTarget)
 	}
 
@@ -354,13 +348,12 @@ func (t *Toolset) TestSkill(ctx context.Context, req TestSkillRequest) (*RunResu
 		return nil, err
 	}
 
-	// Evaluate browser availability BEFORE backfilling req.Target.AccountID so
-	// an empty Target on a non-router runner is not misclassified as router-backed.
-	hasBrowser := t.hasBrowserTarget(req.Target)
+	runTarget := backfillTargetIdentity(req.Target, acct, req.BotID, req.ConversationID, req.RunID, firstNonEmpty(req.Origin, "user"))
+	hasBrowser := t.hasBrowserTarget(runTarget)
 
 	req.AccountID = acct
-	req.Target.AccountID = acct
-	req.Target.Mode = ports.PolicyModeAsk
+	runTarget.AccountID = acct
+	runTarget.Mode = ports.PolicyModeAsk
 
 	runReq := RunRequest{
 		AccountID:      acct,
@@ -369,7 +362,7 @@ func (t *Toolset) TestSkill(ctx context.Context, req TestSkillRequest) (*RunResu
 		RunID:          req.RunID,
 		Origin:         firstNonEmpty(req.Origin, "user"),
 		Skill:          sk,
-		Target:         req.Target,
+		Target:         runTarget,
 		Params:         req.Params,
 		SecretParams:   req.SecretParams,
 		KnownSecrets:   req.KnownSecrets,
@@ -452,17 +445,37 @@ func (t *Toolset) SkillUseHandler() loop.ToolHandler {
 
 		scrub := t.scrubberForRequest(args.Params, nil, nil)
 
+		ctxAcct, _ := ports.AccountFromContext(ctx)
+		effectiveAcct := firstNonEmpty(tcAcct, ctxAcct)
+		effectiveMode := args.Mode
+
 		var targetPtr *actions.Target
 		if t.resolveTarget != nil {
-			if tgt, err := t.resolveTarget(ctx, tc); err == nil && t.hasBrowserTarget(tgt) {
-				targetPtr = &tgt
-			} else if err != nil && args.Mode == ModeFast {
-				scrubbedErr := scrub(err.Error())
-				return loop.ToolResult{
-					Content: scrubbedErr,
-					IsError: true,
-					Summary: "skill_use failed to resolve browser target",
-				}, wrapScrubbedError(err, scrubbedErr)
+			tgt, err := t.resolveTarget(ctx, tc)
+			if err != nil {
+				if args.Mode == ModeFast {
+					scrubbedErr := scrub(err.Error())
+					return loop.ToolResult{
+						Content: scrubbedErr,
+						IsError: true,
+						Summary: "skill_use failed to resolve browser target",
+					}, wrapScrubbedError(err, scrubbedErr)
+				}
+				if effectiveMode == "" || effectiveMode == ModeAuto {
+					effectiveMode = ModeGuided
+				}
+			} else {
+				resolved := backfillTargetIdentity(tgt, effectiveAcct, tc.BotID, tc.ConversationID, tc.RunID, tc.Origin)
+				if tgtAcct := strings.TrimSpace(tgt.AccountID); tgtAcct != "" && effectiveAcct != "" && tgtAcct != effectiveAcct {
+					return loop.ToolResult{
+						Content: "skill not found",
+						IsError: true,
+						Summary: "skill_use tenant mismatch",
+					}, ports.ErrNotFound
+				}
+				if t.hasBrowserTarget(resolved) {
+					targetPtr = &resolved
+				}
 			}
 		}
 
@@ -480,7 +493,7 @@ func (t *Toolset) SkillUseHandler() loop.ToolHandler {
 			RunID:          tc.RunID,
 			Origin:         tc.Origin,
 			Name:           args.Name,
-			Mode:           args.Mode,
+			Mode:           effectiveMode,
 			Params:         args.Params,
 			Target:         targetPtr,
 			ForceAsk:       IsForceAsk(ctx),
@@ -566,6 +579,15 @@ func (t *Toolset) resolveSkill(direct *loader.Skill, name string) (*loader.Skill
 		return nil, fmt.Errorf("%w: %q", loader.ErrSkillNotFound, trimmed)
 	}
 	return sk, nil
+}
+
+func backfillTargetIdentity(tgt actions.Target, accountID, botID, conversationID, runID, origin string) actions.Target {
+	tgt.AccountID = firstNonEmpty(tgt.AccountID, accountID)
+	tgt.BotID = firstNonEmpty(tgt.BotID, botID)
+	tgt.ConversationID = firstNonEmpty(tgt.ConversationID, conversationID)
+	tgt.RunID = firstNonEmpty(tgt.RunID, runID)
+	tgt.Origin = firstNonEmpty(tgt.Origin, origin)
+	return tgt
 }
 
 func (t *Toolset) hasBrowserTarget(tgt actions.Target) bool {

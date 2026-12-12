@@ -4110,3 +4110,192 @@ func TestToolRound2_2_ResolveGuidedErrorDoesNotBreakGuidedSkillUseCalls(t *testi
 		t.Fatalf("ModeFast must fail closed BEFORE dispatching any browser clicks")
 	}
 }
+
+// --- Round 3 Incremental Bugbot Regression Test (tool.go router target backfill) ---
+
+type recordingPolicySpy struct {
+	inner ports.Policy
+	mu    sync.Mutex
+	reqs  []ports.PolicyRequest
+}
+
+func (p *recordingPolicySpy) Decide(ctx context.Context, req ports.PolicyRequest) (ports.PolicyDecision, error) {
+	p.mu.Lock()
+	p.reqs = append(p.reqs, req)
+	p.mu.Unlock()
+	return p.inner.Decide(ctx, req)
+}
+
+func (p *recordingPolicySpy) Requests() []ports.PolicyRequest {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]ports.PolicyRequest, len(p.reqs))
+	copy(out, p.reqs)
+	return out
+}
+
+func TestToolRound3_RouterTargetBackfillPreservesModeAndTainted(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), testAcctAcme)
+	crmSkill := loadCompiledCRMFixtureSkill(t)
+	idx := loader.NewIndex()
+	if err := idx.Add(crmSkill); err != nil {
+		t.Fatalf("idx.Add: %v", err)
+	}
+
+	sess := newFakeCRMSession("Export")
+	router := &stubReplayRouter{
+		decision: ports.RouteDecision{
+			BackendKind: ports.BrowserBackendPlaywrightMCP,
+			Tier:        ports.BrowserTierStateless,
+			Mode:        ports.BrowserRoutingModeAuto,
+		},
+	}
+	backend := &stubReplayBackend{kind: ports.BrowserBackendPlaywrightMCP, sess: sess}
+
+	memAudit := actions.NewMemoryAuditRecorder()
+	polSpy := &recordingPolicySpy{inner: replay.NewForceAskPolicy(polengine.New())}
+	appr := &recordingApprovals{answer: ports.ApprovalAnswer{Kind: ports.ApprovalAllowOnce, Allowed: true}}
+	actSvc := actions.NewService(actions.Config{
+		Router:       router,
+		Backends:     map[ports.BrowserBackendKind]ports.BrowserBackend{ports.BrowserBackendPlaywrightMCP: backend},
+		Policy:       polSpy,
+		Approvals:    appr,
+		Audit:        memAudit,
+		TaintTracker: taint.New(),
+	})
+	runner, err := replay.NewRunner(replay.RunnerConfig{
+		Actions:             actSvc,
+		Policy:              polSpy,
+		Approvals:           appr,
+		Audit:               memAudit,
+		ActionsUsesForceAsk: true,
+		HasBrowserRouter:    true,
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+
+	// 1. Router-backed TestSkill with zero-value Target + request/ctx AccountID/BotID
+	// must resolve as fast replay (both ModeAuto and ModeFast) instead of ErrNoBrowserTarget / ModeGuided.
+	tsBase, err := replay.NewToolset(replay.ToolConfig{Index: idx, Runner: runner})
+	if err != nil {
+		t.Fatalf("NewToolset(base): %v", err)
+	}
+	for _, mode := range []replay.Mode{replay.ModeAuto, replay.ModeFast} {
+		resTest, err := tsBase.TestSkill(ctx, replay.TestSkillRequest{
+			AccountID:      testAcctAcme,
+			BotID:          testBotAtlas,
+			ConversationID: testConvID,
+			RunID:          testRunID,
+			Skill:          crmSkill,
+			Mode:           mode,
+			// Zero-value Target: relies on ctx/request AccountID & BotID with HasBrowserRouter=true.
+			Target: actions.Target{},
+		})
+		if err != nil {
+			t.Fatalf("TestSkill(%s, zero-value Target, HasBrowserRouter=true) failed: %v", mode, err)
+		}
+		if !resTest.Completed || resTest.Mode != replay.ModeFast || !resTest.ForceAsk {
+			t.Fatalf("TestSkill(%s) expected completed fast ForceAsk replay, got %+v", mode, resTest)
+		}
+	}
+
+	// 2. Router-backed SkillUse with partial non-nil Target (no AccountID/BotID on Target,
+	// relying on top-level req.BotID + ctx account) must run fast replay in ModeAuto and ModeFast
+	// while preserving Mode/Tainted from the partial Target.
+	for _, mode := range []replay.Mode{replay.ModeAuto, replay.ModeFast} {
+		resUse, err := tsBase.SkillUse(ctx, replay.SkillUseRequest{
+			BotID:          testBotAtlas,
+			ConversationID: testConvID,
+			RunID:          testRunID,
+			Name:           "crm-leads-export",
+			Mode:           mode,
+			Target:         &actions.Target{Mode: ports.PolicyModeFull, Tainted: true},
+		})
+		if err != nil {
+			t.Fatalf("SkillUse(%s, partial Target, HasBrowserRouter=true) failed: %v", mode, err)
+		}
+		if resUse.Mode != replay.ModeFast || resUse.Replay == nil || !resUse.Replay.Completed {
+			t.Fatalf("SkillUse(%s) expected completed fast replay, got %+v", mode, resUse)
+		}
+	}
+
+	// 3. SkillUseHandler where ResolveTarget returns Mode + Tainted while relying on
+	// loop.ToolContext / ctx for AccountID and BotID MUST NOT drop targetPtr to nil or
+	// lose Mode / Tainted when invoking fast replay.
+	reqsBefore := len(polSpy.Requests())
+	tsHandler, err := replay.NewToolset(replay.ToolConfig{
+		Index:  idx,
+		Runner: runner,
+		ResolveTarget: func(_ context.Context, _ loop.ToolContext) (actions.Target, error) {
+			return actions.Target{
+				Mode:    ports.PolicyModeAsk,
+				Tainted: true,
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewToolset(handler): %v", err)
+	}
+	out, err := tsHandler.SkillUseHandler()(context.Background(), loop.ToolContext{
+		AccountID:      testAcctAcme,
+		BotID:          testBotAtlas,
+		ConversationID: testConvID,
+		RunID:          testRunID,
+		Origin:         "user",
+		Call: ports.ToolCall{
+			ID:        "tc_r3_preserve",
+			Name:      replay.SkillUseToolName,
+			Arguments: json.RawMessage(`{"name":"crm-leads-export"}`),
+		},
+	})
+	if err != nil {
+		t.Fatalf("SkillUseHandler(router-backed Mode+Tainted) failed: %v", err)
+	}
+	if out.Metadata["mode"] != string(replay.ModeFast) {
+		t.Fatalf("expected ModeFast, got metadata=%+v", out.Metadata)
+	}
+	newReqs := polSpy.Requests()[reqsBefore:]
+	if len(newReqs) == 0 {
+		t.Fatal("expected policy.Decide requests during fast replay")
+	}
+	sawModeAsk := false
+	sawTainted := false
+	for _, pr := range newReqs {
+		if pr.Mode == ports.PolicyModeAsk {
+			sawModeAsk = true
+		}
+		if pr.Tainted {
+			sawTainted = true
+		}
+	}
+	if !sawModeAsk || !sawTainted {
+		t.Fatalf("ResolveTarget Mode=ask and Tainted=true were lost! sawModeAsk=%v sawTainted=%v reqs=%+v", sawModeAsk, sawTainted, newReqs)
+	}
+
+	// 4. When ResolveTarget explicitly returns an error on a router-backed Runner in ModeAuto,
+	// SkillUseHandler degrades cleanly to ModeGuided instead of overriding the error.
+	tsErrTarget, err := replay.NewToolset(replay.ToolConfig{
+		Index:  idx,
+		Runner: runner,
+		ResolveTarget: func(_ context.Context, _ loop.ToolContext) (actions.Target, error) {
+			return actions.Target{}, actions.ErrNoBrowserTarget
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewToolset(errTarget): %v", err)
+	}
+	outDegraded, err := tsErrTarget.SkillUseHandler()(ctx, loop.ToolContext{
+		AccountID: testAcctAcme,
+		BotID:     testBotAtlas,
+		RunID:     testRunID,
+		Call: ports.ToolCall{
+			ID:        "tc_r3_err_degrade",
+			Name:      replay.SkillUseToolName,
+			Arguments: json.RawMessage(`{"name":"crm-leads-export"}`),
+		},
+	})
+	if err != nil || outDegraded.Metadata["mode"] != string(replay.ModeGuided) {
+		t.Fatalf("expected ModeAuto with ResolveTarget error to degrade to ModeGuided; got out=%+v err=%v", outDegraded, err)
+	}
+}
