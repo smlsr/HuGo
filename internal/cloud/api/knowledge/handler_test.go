@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1163,4 +1164,504 @@ func TestAC4_WireAppComposesOnCloudAppAndStructuredLogsOmitSecrets(t *testing.T)
 			t.Fatalf("structured logs leaked forbidden string %q:\n%s", forbidden, logs)
 		}
 	}
+}
+
+type countingUnrelatedTx struct {
+	inner ports.Tx
+	calls atomic.Int64
+}
+
+func (c *countingUnrelatedTx) InTx(ctx context.Context, fn func(context.Context) error) error {
+	c.calls.Add(1)
+	if c.inner != nil {
+		return c.inner.InTx(ctx, fn)
+	}
+	return fn(ctx)
+}
+
+// TestRegression_WireAppBindsMatchingCapabilitiesTx verifies Round 1 Bugbot #1:
+// WireApp must bind the matching *capabilities.Store transaction runner instead
+// of an unrelated store's a.Tx (e.g. corestore / mcpskills), avoiding SQLite
+// single-connection deadlocks and cross-connection non-atomic writes.
+func TestRegression_WireAppBindsMatchingCapabilitiesTx(t *testing.T) {
+	runWiredMutations := func(t *testing.T, router http.Handler, owner authzenforcer.Principal, keyPrefix string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		putRaw, _ := json.Marshal(map[string]any{
+			"layer":    "global_knowledge",
+			"key":      keyPrefix + "/proposal",
+			"content":  "v1 proposed content",
+			"status":   "proposed",
+			"base_rev": 0,
+		})
+		putReq := httptest.NewRequestWithContext(ctx, http.MethodPut, "/api/v1/knowledge", bytes.NewReader(putRaw))
+		putReq.Header.Set("Content-Type", "application/json")
+		putReq = putReq.WithContext(authzenforcer.WithPrincipal(putReq.Context(), owner))
+		putRec := httptest.NewRecorder()
+		router.ServeHTTP(putRec, putReq)
+		if putRec.Code != http.StatusOK {
+			t.Fatalf("wired put status = %d, want 200; body=%s", putRec.Code, putRec.Body.String())
+		}
+		var created gen.KnowledgeEntry
+		if err := json.Unmarshal(putRec.Body.Bytes(), &created); err != nil {
+			t.Fatalf("unmarshal put: %v", err)
+		}
+
+		appRaw, _ := json.Marshal(map[string]any{"expected_rev": created.Rev})
+		appReq := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/knowledge/"+created.Id+"/approve", bytes.NewReader(appRaw))
+		appReq.Header.Set("Content-Type", "application/json")
+		appReq = appReq.WithContext(authzenforcer.WithPrincipal(appReq.Context(), owner))
+		appRec := httptest.NewRecorder()
+		router.ServeHTTP(appRec, appReq)
+		if appRec.Code != http.StatusOK {
+			t.Fatalf("wired approve status = %d, want 200; body=%s", appRec.Code, appRec.Body.String())
+		}
+		var approved gen.KnowledgeEntry
+		if err := json.Unmarshal(appRec.Body.Bytes(), &approved); err != nil {
+			t.Fatalf("unmarshal approve: %v", err)
+		}
+
+		undoRaw, _ := json.Marshal(map[string]any{"target_rev": 1, "expected_rev": approved.Rev})
+		undoReq := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/knowledge/"+created.Id+"/undo", bytes.NewReader(undoRaw))
+		undoReq.Header.Set("Content-Type", "application/json")
+		undoReq = undoReq.WithContext(authzenforcer.WithPrincipal(undoReq.Context(), owner))
+		undoRec := httptest.NewRecorder()
+		router.ServeHTTP(undoRec, undoReq)
+		if undoRec.Code != http.StatusOK {
+			t.Fatalf("wired undo status = %d, want 200; body=%s", undoRec.Code, undoRec.Body.String())
+		}
+	}
+
+	t.Run("unrelated_tx_with_registered_cap_repo", func(t *testing.T) {
+		f := newTestFixture(t)
+		unrelatedTx := &countingUnrelatedTx{inner: f.coreStore}
+		a := &cloudapp.App{
+			Config:   cloudapp.Config{Role: cloudapp.RoleAPI, MaxBodyBytes: httpx.DefaultMaxBodyBytes},
+			Logger:   slog.New(slog.DiscardHandler),
+			Clock:    f.clock,
+			Repos:    cloudapp.NewRepos(),
+			Tx:       unrelatedTx,
+			Bus:      f.bus,
+			Enforcer: f.enforcer,
+		}
+		a.Repos.Register("core.store", f.coreStore)
+		a.Repos.Register(capabilities.RepoNameKnowledgeEntries, f.capStore.Knowledge())
+		cloudknowledge.WireApp(a)
+
+		r := chi.NewRouter()
+		gen.HandlerFromMuxWithBaseURL(a.Server, r, "")
+		runWiredMutations(t, r, principalFor(acmeOwnerID, acmeAccountID, "acme"), "tx/reg")
+
+		if got := unrelatedTx.calls.Load(); got != 0 {
+			t.Fatalf("unrelated a.Tx was invoked %d times, want 0", got)
+		}
+	})
+
+	t.Run("unrelated_tx_without_registered_cap_repo", func(t *testing.T) {
+		f := newTestFixture(t)
+		unrelatedTx := &countingUnrelatedTx{inner: f.coreStore}
+		a := &cloudapp.App{
+			Config:   cloudapp.Config{Role: cloudapp.RoleAPI, MaxBodyBytes: httpx.DefaultMaxBodyBytes},
+			Logger:   slog.New(slog.DiscardHandler),
+			Clock:    f.clock,
+			Repos:    cloudapp.NewRepos(),
+			Tx:       unrelatedTx,
+			Bus:      f.bus,
+			Enforcer: f.enforcer,
+		}
+		a.Repos.Register("core.store", f.coreStore)
+		cloudknowledge.WireApp(a)
+
+		r := chi.NewRouter()
+		gen.HandlerFromMuxWithBaseURL(a.Server, r, "")
+		runWiredMutations(t, r, principalFor(acmeOwnerID, acmeAccountID, "acme"), "tx/unreg")
+
+		if got := unrelatedTx.calls.Load(); got != 0 {
+			t.Fatalf("unrelated a.Tx was invoked %d times, want 0", got)
+		}
+	})
+
+	t.Run("registered_cap_repo_without_core_store_ignores_unrelated_tx", func(t *testing.T) {
+		f := newTestFixture(t)
+		unrelatedTx := &countingUnrelatedTx{inner: f.coreStore}
+		a := &cloudapp.App{
+			Config:   cloudapp.Config{Role: cloudapp.RoleAPI, MaxBodyBytes: httpx.DefaultMaxBodyBytes},
+			Logger:   slog.New(slog.DiscardHandler),
+			Clock:    f.clock,
+			Repos:    cloudapp.NewRepos(),
+			Tx:       unrelatedTx,
+			Bus:      f.bus,
+			Enforcer: f.enforcer,
+		}
+		a.Repos.Register(capabilities.RepoNameKnowledgeEntries, f.capStore.Knowledge())
+		cloudknowledge.WireApp(a)
+
+		r := chi.NewRouter()
+		gen.HandlerFromMuxWithBaseURL(a.Server, r, "")
+		runWiredMutations(t, r, principalFor(acmeOwnerID, acmeAccountID, "acme"), "tx/nocore")
+
+		if got := unrelatedTx.calls.Load(); got != 0 {
+			t.Fatalf("unrelated a.Tx was invoked %d times, want 0", got)
+		}
+	})
+
+	t.Run("matching_cap_store_tx_reused", func(t *testing.T) {
+		f := newTestFixture(t)
+		a := &cloudapp.App{
+			Config:   cloudapp.Config{Role: cloudapp.RoleAPI, MaxBodyBytes: httpx.DefaultMaxBodyBytes},
+			Logger:   slog.New(slog.DiscardHandler),
+			Clock:    f.clock,
+			Repos:    cloudapp.NewRepos(),
+			Tx:       f.capStore,
+			Bus:      f.bus,
+			Enforcer: f.enforcer,
+		}
+		a.Repos.Register(capabilities.RepoNameKnowledgeEntries, f.capStore.Knowledge())
+		cloudknowledge.WireApp(a)
+
+		r := chi.NewRouter()
+		gen.HandlerFromMuxWithBaseURL(a.Server, r, "")
+		runWiredMutations(t, r, principalFor(acmeOwnerID, acmeAccountID, "acme"), "tx/match")
+	})
+}
+
+// TestRegression_NonULIDPrincipalOmitsInvalidApprovedBy verifies Round 1 Bugbot #2:
+// API key (`key:...`) and other non-ULID principals without a user ULID must
+// never persist truncated or `"unknown"` strings into `knowledge_entries.approved_by`;
+// valid user ULIDs are resolved and persisted, otherwise `approved_by` stays nil/omitted
+// so responses always satisfy the OpenAPI ULID schema.
+func TestRegression_NonULIDPrincipalOmitsInvalidApprovedBy(t *testing.T) {
+	f := newTestFixture(t)
+	ctx := context.Background()
+	acctCtx := ports.WithAccount(ctx, acmeAccountID)
+
+	apiKeyOnly := authzenforcer.Principal{
+		Subject:     "key:01J000000000000000000KEY01",
+		AccountID:   acmeAccountID,
+		AccountSlug: "acme",
+	}
+	apiKeyWithUser := authzenforcer.Principal{
+		Subject:     "key:01J000000000000000000KEY02",
+		UserID:      acmeAdminID,
+		AccountID:   acmeAccountID,
+		AccountSlug: "acme",
+	}
+	servicePrincipal := authzenforcer.Principal{
+		Subject:     "service:ci-automation",
+		AccountID:   acmeAccountID,
+		AccountSlug: "acme",
+	}
+
+	for _, sub := range []string{apiKeyOnly.Subject, apiKeyWithUser.Subject, servicePrincipal.Subject} {
+		if _, err := f.enforcer.AddGroupingPolicy(ctx, sub, "role:admin", authzenforcer.DomainForAccount(acmeAccountID)); err != nil {
+			t.Fatalf("AddGroupingPolicy(%s): %v", sub, err)
+		}
+	}
+
+	// 1. API key without UserID writes active global_knowledge entry -> approved_by omitted and NULL in DB.
+	putRec := f.doValidated(http.MethodPut, "/api/v1/knowledge", &apiKeyOnly, map[string]any{
+		"layer":    "global_knowledge",
+		"key":      "apikey/global-rule",
+		"content":  "API key authored rule",
+		"base_rev": 0,
+	}, nil, true)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("apiKeyOnly put status = %d, want 200; body=%s", putRec.Code, putRec.Body.String())
+	}
+	putEntry := decodeJSON[gen.KnowledgeEntry](t, putRec)
+	if putEntry.ApprovedBy != nil {
+		t.Fatalf("expected nil approved_by for apiKeyOnly PUT, got %q", *putEntry.ApprovedBy)
+	}
+	if putEntry.UpdatedBy != "system:"+apiKeyOnly.Subject {
+		t.Fatalf("updated_by = %q, want %q", putEntry.UpdatedBy, "system:"+apiKeyOnly.Subject)
+	}
+	dbPut, err := f.capStore.Knowledge().Get(acctCtx, putEntry.Id)
+	if err != nil {
+		t.Fatalf("DB Get putEntry: %v", err)
+	}
+	if dbPut.ApprovedBy != nil {
+		t.Fatalf("persisted DB approved_by = %q, want nil", *dbPut.ApprovedBy)
+	}
+
+	// 2. API key without UserID approves seeded proposal -> status active, approved_by nil/omitted, event emitted.
+	f.bus.Reset()
+	appRec := f.doValidated(http.MethodPost, "/api/v1/knowledge/"+seededProposalEntryID+"/approve", &apiKeyOnly, map[string]any{
+		"expected_rev": 1,
+	}, nil, true)
+	if appRec.Code != http.StatusOK {
+		t.Fatalf("apiKeyOnly approve status = %d, want 200; body=%s", appRec.Code, appRec.Body.String())
+	}
+	approved := decodeJSON[gen.KnowledgeEntry](t, appRec)
+	if approved.Status != gen.Active || approved.ApprovedBy != nil {
+		t.Fatalf("unexpected approved entry: status=%s approved_by=%v", approved.Status, approved.ApprovedBy)
+	}
+	dbApproved, err := f.capStore.Knowledge().Get(acctCtx, seededProposalEntryID)
+	if err != nil {
+		t.Fatalf("DB Get approved: %v", err)
+	}
+	if dbApproved.ApprovedBy != nil {
+		t.Fatalf("persisted DB approved_by after API-key approve = %q, want nil", *dbApproved.ApprovedBy)
+	}
+	evs := f.bus.Events()
+	if len(evs) != 1 {
+		t.Fatalf("expected 1 approved event, got %d", len(evs))
+	}
+	appEv, ok := evs[0].Event.(*gen.KnowledgeApprovedEvent)
+	if !ok {
+		t.Fatalf("event type = %T, want *gen.KnowledgeApprovedEvent", evs[0].Event)
+	}
+	if appEv.ApprovedBy != "" {
+		t.Fatalf("expected empty approved_by in KnowledgeApprovedEvent for non-ULID key, got %q", appEv.ApprovedBy)
+	}
+	if appEv.Actor != "system:"+apiKeyOnly.Subject {
+		t.Fatalf("event actor = %q, want %q", appEv.Actor, "system:"+apiKeyOnly.Subject)
+	}
+
+	// 3. API key without UserID rejects a proposal -> succeeds without char(26) truncation failure.
+	propRec := f.doValidated(http.MethodPut, "/api/v1/knowledge", &apiKeyOnly, map[string]any{
+		"layer":    "global_knowledge",
+		"key":      "apikey/reject-me",
+		"content":  "Pending proposal",
+		"status":   "proposed",
+		"base_rev": 0,
+	}, nil, true)
+	if propRec.Code != http.StatusOK {
+		t.Fatalf("create proposal status = %d, want 200; body=%s", propRec.Code, propRec.Body.String())
+	}
+	propEntry := decodeJSON[gen.KnowledgeEntry](t, propRec)
+	rejRec := f.doValidated(http.MethodPost, "/api/v1/knowledge/"+propEntry.Id+"/reject", &apiKeyOnly, map[string]any{
+		"expected_rev": propEntry.Rev,
+		"reason":       "Outdated policy",
+	}, nil, true)
+	if rejRec.Code != http.StatusOK {
+		t.Fatalf("apiKeyOnly reject status = %d, want 200; body=%s", rejRec.Code, rejRec.Body.String())
+	}
+	rejected := decodeJSON[gen.KnowledgeEntry](t, rejRec)
+	if rejected.Status != gen.Rejected || rejected.ApprovedBy != nil {
+		t.Fatalf("unexpected rejected entry: status=%s approved_by=%v", rejected.Status, rejected.ApprovedBy)
+	}
+
+	// 4. Non-ULID service principal leaves approved_by nil (never writes "unknown").
+	svcRec := f.doValidated(http.MethodPut, "/api/v1/knowledge", &servicePrincipal, map[string]any{
+		"layer":    "task_knowledge",
+		"scope_id": "routine/ci-sync",
+		"key":      "service/note",
+		"content":  "Service authored note",
+		"base_rev": 0,
+	}, nil, true)
+	if svcRec.Code != http.StatusOK {
+		t.Fatalf("servicePrincipal put status = %d, want 200; body=%s", svcRec.Code, svcRec.Body.String())
+	}
+	svcEntry := decodeJSON[gen.KnowledgeEntry](t, svcRec)
+	if svcEntry.ApprovedBy != nil {
+		t.Fatalf("expected nil approved_by for non-ULID service principal, got %q", *svcEntry.ApprovedBy)
+	}
+
+	// 5. API key WITH valid UserID ULID persists that valid ULID into approved_by on PUT and approve.
+	prop2Rec := f.doValidated(http.MethodPut, "/api/v1/knowledge", &apiKeyOnly, map[string]any{
+		"layer":    "global_knowledge",
+		"key":      "apikey/approve-with-user",
+		"content":  "Proposal to approve by user-backed key",
+		"status":   "proposed",
+		"base_rev": 0,
+	}, nil, true)
+	if prop2Rec.Code != http.StatusOK {
+		t.Fatalf("create prop2 status = %d, want 200; body=%s", prop2Rec.Code, prop2Rec.Body.String())
+	}
+	prop2 := decodeJSON[gen.KnowledgeEntry](t, prop2Rec)
+	app2Rec := f.doValidated(http.MethodPost, "/api/v1/knowledge/"+prop2.Id+"/approve", &apiKeyWithUser, map[string]any{
+		"expected_rev": prop2.Rev,
+	}, nil, true)
+	if app2Rec.Code != http.StatusOK {
+		t.Fatalf("apiKeyWithUser approve status = %d, want 200; body=%s", app2Rec.Code, app2Rec.Body.String())
+	}
+	approved2 := decodeJSON[gen.KnowledgeEntry](t, app2Rec)
+	if approved2.ApprovedBy == nil || *approved2.ApprovedBy != acmeAdminID {
+		t.Fatalf("expected approved_by=%q for user-backed key, got %v", acmeAdminID, approved2.ApprovedBy)
+	}
+}
+
+// TestRegression_PutKnowledgeEntryForwardsBotIDOnNonAgentLayers verifies Round 1 Bugbot #3:
+// PutKnowledgeEntry forwards body.BotId as SourceBotID on task_knowledge and
+// global_knowledge so source_bot_id is persisted, returned in HTTP responses,
+// emitted in AsyncAPI events, and logged.
+func TestRegression_PutKnowledgeEntryForwardsBotIDOnNonAgentLayers(t *testing.T) {
+	f := newTestFixture(t)
+	owner := principalFor(acmeOwnerID, acmeAccountID, "acme")
+
+	cases := []struct {
+		name      string
+		body      map[string]any
+		wantEvent string
+	}{
+		{
+			name: "task_knowledge_active",
+			body: map[string]any{
+				"layer":    "task_knowledge",
+				"scope_id": "routine/nightly-sync",
+				"key":      "bot-origin/task-tip",
+				"content":  "Batch webhook retries by 50.",
+				"bot_id":   atlasBotID,
+				"run_id":   runID1,
+				"base_rev": 0,
+			},
+			wantEvent: "knowledge.updated",
+		},
+		{
+			name: "global_knowledge_active",
+			body: map[string]any{
+				"layer":    "global_knowledge",
+				"key":      "bot-origin/global-active",
+				"content":  "Escalate P1 within 15 minutes.",
+				"bot_id":   atlasBotID,
+				"run_id":   runID1,
+				"base_rev": 0,
+			},
+			wantEvent: "knowledge.updated",
+		},
+		{
+			name: "global_knowledge_proposed",
+			body: map[string]any{
+				"layer":    "global_knowledge",
+				"key":      "bot-origin/global-proposed",
+				"content":  "Prefer RFC 9457 problem payloads.",
+				"status":   "proposed",
+				"bot_id":   atlasBotID,
+				"run_id":   runID1,
+				"base_rev": 0,
+			},
+			wantEvent: "knowledge.proposed",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f.bus.Reset()
+			beforeLogs := f.logBuf.String()
+
+			rec := f.doValidated(http.MethodPut, "/api/v1/knowledge", &owner, tc.body, nil, true)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PUT status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+			}
+			putEntry := decodeJSON[gen.KnowledgeEntry](t, rec)
+			if putEntry.SourceBotId == nil || *putEntry.SourceBotId != atlasBotID {
+				t.Fatalf("PUT response source_bot_id = %v, want %q", putEntry.SourceBotId, atlasBotID)
+			}
+			if putEntry.SourceRunId == nil || *putEntry.SourceRunId != runID1 {
+				t.Fatalf("PUT response source_run_id = %v, want %q", putEntry.SourceRunId, runID1)
+			}
+
+			// Verify persisted row via GET.
+			getRec := f.doValidated(http.MethodGet, "/api/v1/knowledge/"+putEntry.Id, &owner, nil, nil, true)
+			if getRec.Code != http.StatusOK {
+				t.Fatalf("GET status = %d, want 200; body=%s", getRec.Code, getRec.Body.String())
+			}
+			gotEntry := decodeJSON[gen.KnowledgeEntry](t, getRec)
+			if gotEntry.SourceBotId == nil || *gotEntry.SourceBotId != atlasBotID {
+				t.Fatalf("GET persisted source_bot_id = %v, want %q", gotEntry.SourceBotId, atlasBotID)
+			}
+
+			// Verify emitted AsyncAPI event carries bot_id in envelope and payload.
+			evs := f.bus.Events()
+			if len(evs) != 1 {
+				t.Fatalf("expected 1 event, got %d", len(evs))
+			}
+			if evs[0].Envelope.Type != tc.wantEvent {
+				t.Fatalf("event type = %q, want %q", evs[0].Envelope.Type, tc.wantEvent)
+			}
+			if evs[0].Envelope.BotID != atlasBotID {
+				t.Fatalf("envelope bot_id = %q, want %q", evs[0].Envelope.BotID, atlasBotID)
+			}
+			switch payload := evs[0].Event.(type) {
+			case *gen.KnowledgeUpdatedEvent:
+				if payload.BotID != atlasBotID {
+					t.Fatalf("KnowledgeUpdatedEvent.BotID = %q, want %q", payload.BotID, atlasBotID)
+				}
+			case *gen.KnowledgeProposedEvent:
+				if payload.BotID != atlasBotID {
+					t.Fatalf("KnowledgeProposedEvent.BotID = %q, want %q", payload.BotID, atlasBotID)
+				}
+			default:
+				t.Fatalf("unexpected event payload type %T", evs[0].Event)
+			}
+
+			// Verify structured log line includes bot_id.
+			newLogs := strings.TrimPrefix(f.logBuf.String(), beforeLogs)
+			wantLogFragment := fmt.Sprintf(`"bot_id":"%s"`, atlasBotID)
+			if !strings.Contains(newLogs, wantLogFragment) {
+				t.Fatalf("expected structured log to contain %s, got:\n%s", wantLogFragment, newLogs)
+			}
+		})
+	}
+}
+
+// TestRegression_ConflictResponsesReportAccuratePointerAndStatusDetail verifies
+// Round 1 Bugbot #4: conflict responses emit `/expected_rev` on approve/reject/undo,
+// `/base_rev` on put, and `/status` with accurate status detail when approving or
+// rejecting a non-proposed entry (even when expected_rev == current rev).
+func TestRegression_ConflictResponsesReportAccuratePointerAndStatusDetail(t *testing.T) {
+	f := newTestFixture(t)
+	owner := principalFor(acmeOwnerID, acmeAccountID, "acme")
+
+	assertProblem := func(t *testing.T, rec *httptest.ResponseRecorder, wantPointer, wantDetailSubstr string) {
+		t.Helper()
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("status = %d, want 409; body=%s", rec.Code, rec.Body.String())
+		}
+		var prob httpx.Problem
+		if err := json.Unmarshal(rec.Body.Bytes(), &prob); err != nil {
+			t.Fatalf("unmarshal problem: %v; body=%s", err, rec.Body.String())
+		}
+		if prob.Pointer != wantPointer {
+			t.Fatalf("problem.pointer = %q, want %q; detail=%q", prob.Pointer, wantPointer, prob.Detail)
+		}
+		if !strings.Contains(prob.Detail, wantDetailSubstr) {
+			t.Fatalf("problem.detail = %q, want substring %q", prob.Detail, wantDetailSubstr)
+		}
+	}
+
+	// 1. putKnowledgeEntry stale base_rev -> /base_rev (seededGlobalEntryID is at rev 2).
+	putConflict := f.doValidated(http.MethodPut, "/api/v1/knowledge", &owner, map[string]any{
+		"entry_id": seededGlobalEntryID,
+		"layer":    "global_knowledge",
+		"key":      "brand/reporting-rules",
+		"content":  "Stale overwrite",
+		"base_rev": 1,
+	}, nil, true)
+	assertProblem(t, putConflict, "/base_rev", "expected rev 1, current rev is 2")
+
+	// 2. undoKnowledgeEntry stale expected_rev -> /expected_rev (seededGlobalEntryID is at rev 2).
+	undoConflict := f.doValidated(http.MethodPost, "/api/v1/knowledge/"+seededGlobalEntryID+"/undo", &owner, map[string]any{
+		"target_rev":   1,
+		"expected_rev": 1,
+	}, nil, true)
+	assertProblem(t, undoConflict, "/expected_rev", "expected rev 1, current rev is 2")
+
+	// 3. approveKnowledgeProposal on proposed entry with stale expected_rev -> /expected_rev.
+	appRevConflict := f.doValidated(http.MethodPost, "/api/v1/knowledge/"+seededProposalEntryID+"/approve", &owner, map[string]any{
+		"expected_rev": 99,
+	}, nil, true)
+	assertProblem(t, appRevConflict, "/expected_rev", "expected rev 99, current rev is 1")
+
+	// 4. rejectKnowledgeProposal on proposed entry with stale expected_rev -> /expected_rev.
+	rejRevConflict := f.doValidated(http.MethodPost, "/api/v1/knowledge/"+seededProposalEntryID+"/reject", &owner, map[string]any{
+		"expected_rev": 99,
+		"reason":       "wrong rev",
+	}, nil, true)
+	assertProblem(t, rejRevConflict, "/expected_rev", "expected rev 99, current rev is 1")
+
+	// 5. approveKnowledgeProposal on active entry with MATCHING expected_rev == cur.Rev (2) -> /status.
+	appStatusConflict := f.doValidated(http.MethodPost, "/api/v1/knowledge/"+seededGlobalEntryID+"/approve", &owner, map[string]any{
+		"expected_rev": 2,
+	}, nil, true)
+	assertProblem(t, appStatusConflict, "/status", `entry status is "active", expected "proposed"`)
+
+	// 6. rejectKnowledgeProposal on active entry with MATCHING expected_rev == cur.Rev (2) -> /status.
+	rejStatusConflict := f.doValidated(http.MethodPost, "/api/v1/knowledge/"+seededGlobalEntryID+"/reject", &owner, map[string]any{
+		"expected_rev": 2,
+		"reason":       "already active",
+	}, nil, true)
+	assertProblem(t, rejStatusConflict, "/status", `entry status is "active", expected "proposed"`)
 }

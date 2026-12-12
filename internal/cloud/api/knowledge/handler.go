@@ -521,22 +521,19 @@ func (h *Handler) handlePutKnowledgeEntry(
 		}
 	}
 
-	actor := kcore.Actor{
-		Kind:  kcore.ActorPerson,
-		ID:    actorIDFromPrincipal(principal),
-		RunID: runID,
-	}
+	actor := actorFromPrincipal(principal, runID)
 	res, err := h.service.Write(ctx, kcore.WriteRequest{
-		EntryID: entryID,
-		Layer:   layer,
-		ScopeID: scopeID,
-		Key:     key,
-		Title:   title,
-		Content: body.Content,
-		Summary: summary,
-		BaseRev: body.BaseRev,
-		Status:  status,
-		Actor:   actor,
+		EntryID:     entryID,
+		Layer:       layer,
+		ScopeID:     scopeID,
+		Key:         key,
+		Title:       title,
+		Content:     body.Content,
+		Summary:     summary,
+		BaseRev:     body.BaseRev,
+		Status:      status,
+		SourceBotID: botID,
+		Actor:       actor,
 	})
 	if err != nil {
 		span.RecordError(err)
@@ -782,10 +779,7 @@ func (h *Handler) handleUndoKnowledgeEntry(
 		UndoRevisionID: revisionID,
 		ExpectedRev:    expectedRev,
 		ArchiveOnRev1:  archiveOnRev1,
-		Actor: kcore.Actor{
-			Kind: kcore.ActorPerson,
-			ID:   actorIDFromPrincipal(principal),
-		},
+		Actor:          actorFromPrincipal(principal, ""),
 	})
 	if err != nil {
 		span.RecordError(err)
@@ -853,7 +847,11 @@ func (h *Handler) handleApproveKnowledgeProposal(
 	botID := derefString(cur.SourceBotID)
 	runID := derefString(cur.SourceRunID)
 
-	if cur.Status != ports.KnowledgeStatusProposed || cur.Rev != body.ExpectedRev {
+	if cur.Status != ports.KnowledgeStatusProposed {
+		h.writeStatusConflict(w, r.WithContext(ctx), accountID, botID, runID, "approveKnowledgeProposal", cur.Status, ports.KnowledgeStatusProposed)
+		return
+	}
+	if cur.Rev != body.ExpectedRev {
 		h.writeDomainError(w, r.WithContext(ctx), accountID, botID, runID, "approveKnowledgeProposal", &kcore.ConflictError{
 			EntryID:    cur.ID,
 			Layer:      cur.Layer,
@@ -865,21 +863,41 @@ func (h *Handler) handleApproveKnowledgeProposal(
 		return
 	}
 
-	approverID := reviewerIDFromPrincipal(principal)
 	target := fmt.Sprintf("knowledge:%s/%s/%s#%s", cur.Layer, cur.ScopeID, cur.Key, cur.ID)
 	if !h.recordGovernanceAudit(w, r.WithContext(ctx), principal, accountID, botID, runID, "approveKnowledgeProposal", "knowledge.approve", target, "allowed") {
 		return
 	}
 
-	res, err := h.service.ApproveProposal(ctx, kcore.ApproveRequest{
-		EntryID:     cur.ID,
-		ApproverID:  approverID,
-		ExpectedRev: body.ExpectedRev,
-		Actor: kcore.Actor{
-			Kind: kcore.ActorPerson,
-			ID:   approverID,
-		},
-	})
+	var res kcore.WriteResult
+	approverULID := userULIDFromPrincipal(principal)
+	actorLabel := approverULID
+	if approverULID != "" {
+		res, err = h.service.ApproveProposal(ctx, kcore.ApproveRequest{
+			EntryID:     cur.ID,
+			ApproverID:  approverULID,
+			ExpectedRev: body.ExpectedRev,
+			Actor: kcore.Actor{
+				Kind: kcore.ActorPerson,
+				ID:   approverULID,
+			},
+		})
+	} else {
+		actor := actorFromPrincipal(principal, runID)
+		actorLabel = actor.Label()
+		res, err = h.service.Write(ctx, kcore.WriteRequest{
+			EntryID:     cur.ID,
+			Layer:       cur.Layer,
+			ScopeID:     cur.ScopeID,
+			Key:         cur.Key,
+			Title:       cur.Title,
+			Content:     cur.Content,
+			Summary:     "proposal approved",
+			BaseRev:     body.ExpectedRev,
+			Status:      ports.KnowledgeStatusActive,
+			SourceBotID: botID,
+			Actor:       actor,
+		})
+	}
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "approve_error")
@@ -887,7 +905,7 @@ func (h *Handler) handleApproveKnowledgeProposal(
 		return
 	}
 
-	h.publishApproved(ctx, accountID, res.Entry, res.RevisionID, res.LearningUpdate.Summary, approverID)
+	h.publishApproved(ctx, accountID, res.Entry, res.RevisionID, res.LearningUpdate.Summary, actorLabel, approverULID)
 
 	w.Header().Set("Cache-Control", "no-store")
 	span.SetAttributes(attribute.Int64("rev", res.Entry.Rev))
@@ -955,7 +973,11 @@ func (h *Handler) handleRejectKnowledgeProposal(
 	botID := derefString(cur.SourceBotID)
 	runID := derefString(cur.SourceRunID)
 
-	if cur.Status != ports.KnowledgeStatusProposed || cur.Rev != body.ExpectedRev {
+	if cur.Status != ports.KnowledgeStatusProposed {
+		h.writeStatusConflict(w, r.WithContext(ctx), accountID, botID, runID, "rejectKnowledgeProposal", cur.Status, ports.KnowledgeStatusProposed)
+		return
+	}
+	if cur.Rev != body.ExpectedRev {
 		h.writeDomainError(w, r.WithContext(ctx), accountID, botID, runID, "rejectKnowledgeProposal", &kcore.ConflictError{
 			EntryID:    cur.ID,
 			Layer:      cur.Layer,
@@ -967,22 +989,46 @@ func (h *Handler) handleRejectKnowledgeProposal(
 		return
 	}
 
-	reviewerID := reviewerIDFromPrincipal(principal)
 	target := fmt.Sprintf("knowledge:%s/%s/%s#%s", cur.Layer, cur.ScopeID, cur.Key, cur.ID)
 	if !h.recordGovernanceAudit(w, r.WithContext(ctx), principal, accountID, botID, runID, "rejectKnowledgeProposal", "knowledge.reject", target, "rejected") {
 		return
 	}
 
-	res, err := h.service.RejectProposal(ctx, kcore.RejectRequest{
-		EntryID:     cur.ID,
-		ReviewerID:  reviewerID,
-		ExpectedRev: body.ExpectedRev,
-		Reason:      reason,
-		Actor: kcore.Actor{
-			Kind: kcore.ActorPerson,
-			ID:   reviewerID,
-		},
-	})
+	var res kcore.WriteResult
+	reviewerULID := userULIDFromPrincipal(principal)
+	actorLabel := reviewerULID
+	if reviewerULID != "" {
+		res, err = h.service.RejectProposal(ctx, kcore.RejectRequest{
+			EntryID:     cur.ID,
+			ReviewerID:  reviewerULID,
+			ExpectedRev: body.ExpectedRev,
+			Reason:      reason,
+			Actor: kcore.Actor{
+				Kind: kcore.ActorPerson,
+				ID:   reviewerULID,
+			},
+		})
+	} else {
+		actor := actorFromPrincipal(principal, runID)
+		actorLabel = actor.Label()
+		summary := "proposal rejected"
+		if reason != "" {
+			summary = "proposal rejected: " + reason
+		}
+		res, err = h.service.Write(ctx, kcore.WriteRequest{
+			EntryID:     cur.ID,
+			Layer:       cur.Layer,
+			ScopeID:     cur.ScopeID,
+			Key:         cur.Key,
+			Title:       cur.Title,
+			Content:     cur.Content,
+			Summary:     summary,
+			BaseRev:     body.ExpectedRev,
+			Status:      ports.KnowledgeStatusRejected,
+			SourceBotID: botID,
+			Actor:       actor,
+		})
+	}
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "reject_error")
@@ -990,7 +1036,7 @@ func (h *Handler) handleRejectKnowledgeProposal(
 		return
 	}
 
-	h.publishUpdated(ctx, accountID, res.Entry, res.RevisionID, res.LearningUpdate.Summary, reviewerID)
+	h.publishUpdated(ctx, accountID, res.Entry, res.RevisionID, res.LearningUpdate.Summary, actorLabel)
 
 	w.Header().Set("Cache-Control", "no-store")
 	span.SetAttributes(attribute.Int64("rev", res.Entry.Rev))
@@ -1084,10 +1130,7 @@ func (h *Handler) handlePromoteKnowledgeEntry(
 		SourceID:      src.ID,
 		TargetLayer:   targetLayer,
 		TargetScopeID: targetScopeID,
-		Actor: kcore.Actor{
-			Kind: kcore.ActorPerson,
-			ID:   actorIDFromPrincipal(principal),
-		},
+		Actor:         actorFromPrincipal(principal, ""),
 	})
 	if err != nil {
 		span.RecordError(err)
@@ -1482,11 +1525,18 @@ func (h *Handler) publishProposed(ctx context.Context, accountID string, entry p
 	h.publishEnvelope(ctx, accountID, ev.BotID, ev.RunID, now, ev)
 }
 
-func (h *Handler) publishApproved(ctx context.Context, accountID string, entry ports.KnowledgeEntry, revisionID, summary, approverID string) {
+func (h *Handler) publishApproved(ctx context.Context, accountID string, entry ports.KnowledgeEntry, revisionID, summary, actor, approverULID string) {
 	now := h.nowUTC()
-	approvedBy := approverID
-	if entry.ApprovedBy != nil && strings.TrimSpace(*entry.ApprovedBy) != "" {
-		approvedBy = strings.TrimSpace(*entry.ApprovedBy)
+	approvedBy := ""
+	if entry.ApprovedBy != nil {
+		if v := strings.TrimSpace(*entry.ApprovedBy); reULID.MatchString(v) {
+			approvedBy = v
+		}
+	}
+	if approvedBy == "" {
+		if v := strings.TrimSpace(approverULID); reULID.MatchString(v) {
+			approvedBy = v
+		}
 	}
 	ev := gen.KnowledgeApprovedEvent{
 		EntryID:    entry.ID,
@@ -1496,9 +1546,9 @@ func (h *Handler) publishApproved(ctx context.Context, accountID string, entry p
 		Rev:        entry.Rev,
 		Status:     string(entry.Status),
 		Summary:    h.service.Scrub(strings.TrimSpace(summary)),
-		Actor:      sanitizeActorString(approverID),
+		Actor:      sanitizeActorString(actor),
 		ApprovedAt: now.Format(time.RFC3339Nano),
-		ApprovedBy: sanitizeActorString(approvedBy),
+		ApprovedBy: approvedBy,
 		BotID:      derefString(entry.SourceBotID),
 		RevisionID: revisionID,
 		RunID:      derefString(entry.SourceRunID),
@@ -1626,15 +1676,47 @@ func (h *Handler) writeValidationError(w http.ResponseWriter, r *http.Request, a
 	})
 }
 
+func conflictPointerForOperation(operation string) string {
+	switch operation {
+	case "approveKnowledgeProposal", "rejectKnowledgeProposal", "undoKnowledgeEntry":
+		return "/expected_rev"
+	case "putKnowledgeEntry":
+		return "/base_rev"
+	default:
+		return ""
+	}
+}
+
+func (h *Handler) writeStatusConflict(
+	w http.ResponseWriter,
+	r *http.Request,
+	accountID, botID, runID, operation string,
+	currentStatus, requiredStatus ports.KnowledgeStatus,
+) {
+	h.logEvent(r.Context(), slog.LevelInfo, accountID, botID, runID, operation, "conflict")
+	httpx.ErrorContext(w, r.Context(), http.StatusConflict, httpx.CodeConflict, httpx.Problem{
+		Status:  http.StatusConflict,
+		Code:    httpx.CodeConflict,
+		Detail:  fmt.Sprintf("knowledge status conflict: entry status is %q, expected %q", currentStatus, requiredStatus),
+		Pointer: "/status",
+	})
+}
+
 func (h *Handler) writeDomainError(w http.ResponseWriter, r *http.Request, accountID, botID, runID, operation string, err error) {
 	var ce *kcore.ConflictError
 	if errors.As(err, &ce) && ce != nil {
 		h.logEvent(r.Context(), slog.LevelInfo, accountID, botID, runID, operation, "conflict")
+		pointer := conflictPointerForOperation(operation)
+		detail := fmt.Sprintf("knowledge revision conflict: expected rev %d, current rev is %d", ce.BaseRev, ce.CurrentRev)
+		if (operation == "approveKnowledgeProposal" || operation == "rejectKnowledgeProposal") && ce.BaseRev == ce.CurrentRev {
+			pointer = "/status"
+			detail = fmt.Sprintf("knowledge status conflict: entry is not in %q status", ports.KnowledgeStatusProposed)
+		}
 		httpx.ErrorContext(w, r.Context(), http.StatusConflict, httpx.CodeConflict, httpx.Problem{
 			Status:  http.StatusConflict,
 			Code:    httpx.CodeConflict,
-			Detail:  fmt.Sprintf("knowledge revision conflict: expected rev %d, current rev is %d", ce.BaseRev, ce.CurrentRev),
-			Pointer: "/base_rev",
+			Detail:  detail,
+			Pointer: pointer,
 		})
 		return
 	}
@@ -1644,7 +1726,12 @@ func (h *Handler) writeDomainError(w http.ResponseWriter, r *http.Request, accou
 		httpx.ErrorContext(w, r.Context(), http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
 	case errors.Is(err, kcore.ErrConflict), errors.Is(err, ports.ErrConflict):
 		h.logEvent(r.Context(), slog.LevelInfo, accountID, botID, runID, operation, "conflict")
-		httpx.ErrorContext(w, r.Context(), http.StatusConflict, httpx.CodeConflict, errors.New("knowledge revision conflict"))
+		httpx.ErrorContext(w, r.Context(), http.StatusConflict, httpx.CodeConflict, httpx.Problem{
+			Status:  http.StatusConflict,
+			Code:    httpx.CodeConflict,
+			Detail:  "knowledge revision conflict",
+			Pointer: conflictPointerForOperation(operation),
+		})
 	case errors.Is(err, kcore.ErrNotFound), errors.Is(err, ports.ErrNotFound):
 		h.logEvent(r.Context(), slog.LevelInfo, accountID, botID, runID, operation, "not_found")
 		httpx.ErrorContext(w, r.Context(), http.StatusNotFound, httpx.CodeNotFound, errors.New("resource not found"))
@@ -1712,30 +1799,53 @@ func sanitizeActorString(raw string) string {
 	return c
 }
 
-func actorIDFromPrincipal(p authzenforcer.Principal) string {
-	for _, candidate := range []string{p.UserID, strings.TrimPrefix(strings.TrimSpace(p.Subject), "user:"), p.Subject} {
-		c := strings.TrimSpace(candidate)
-		if c != "" && !strings.Contains(c, "@") {
-			if len(c) > maxIdentifierLen {
-				c = c[:maxIdentifierLen]
-			}
+func userULIDFromPrincipal(p authzenforcer.Principal) string {
+	candidates := []string{strings.TrimSpace(p.UserID)}
+	sub := strings.TrimSpace(p.Subject)
+	if strings.HasPrefix(sub, authzenforcer.UserSubjectPrefix) {
+		candidates = append(candidates, strings.TrimSpace(strings.TrimPrefix(sub, authzenforcer.UserSubjectPrefix)))
+	}
+	candidates = append(candidates, sub)
+	for _, c := range candidates {
+		if reULID.MatchString(c) {
 			return c
+		}
+	}
+	return ""
+}
+
+func actorIDFromPrincipal(p authzenforcer.Principal) string {
+	if uid := userULIDFromPrincipal(p); uid != "" {
+		return uid
+	}
+	for _, candidate := range []string{strings.TrimSpace(p.UserID), strings.TrimSpace(p.Subject)} {
+		if candidate != "" && !strings.Contains(candidate, "@") {
+			return candidate
 		}
 	}
 	return "unknown"
 }
 
-func reviewerIDFromPrincipal(p authzenforcer.Principal) string {
-	id := actorIDFromPrincipal(p)
-	id = strings.ReplaceAll(id, " ", "")
-	if id == "" {
-		return "unknown"
+func actorFromPrincipal(p authzenforcer.Principal, runID string) kcore.Actor {
+	if uid := userULIDFromPrincipal(p); uid != "" {
+		return kcore.Actor{
+			Kind:  kcore.ActorPerson,
+			ID:    uid,
+			RunID: runID,
+		}
 	}
-	return id
+	// Non-ULID principals (e.g. org API keys `key:...` without a user ULID) use
+	// ActorSystem so kcore.Service.Write leaves `approved_by` nil instead of
+	// persisting a non-ULID string into the ULID-constrained column/schema.
+	return kcore.Actor{
+		Kind:  kcore.ActorSystem,
+		ID:    actorIDFromPrincipal(p),
+		RunID: runID,
+	}
 }
 
 func actorLabelFromPrincipal(p authzenforcer.Principal) string {
-	return "person:" + actorIDFromPrincipal(p)
+	return actorFromPrincipal(p, "").Label()
 }
 
 func derefString(p *string) string {
@@ -1767,9 +1877,10 @@ func toGenKnowledgeEntry(e ports.KnowledgeEntry, scrub func(string) string) gen.
 		v := strings.TrimSpace(*e.SourceBotID)
 		out.SourceBotId = &v
 	}
-	if e.ApprovedBy != nil && strings.TrimSpace(*e.ApprovedBy) != "" {
-		v := sanitizeActorString(*e.ApprovedBy)
-		out.ApprovedBy = &v
+	if e.ApprovedBy != nil {
+		if v := strings.TrimSpace(*e.ApprovedBy); reULID.MatchString(v) {
+			out.ApprovedBy = &v
+		}
 	}
 	return out
 }
@@ -1900,33 +2011,45 @@ func WireApp(a *app.App) {
 	}
 
 	var (
-		repo           ports.KnowledgeRepo
-		tx             = a.Tx
-		auditSink      AuditSink
-		refusalAuditor authzenforcer.AuditRecorder
+		repo              ports.KnowledgeRepo
+		tx                ports.Tx
+		registeredCapRepo *capabilities.KnowledgeRepo
+		auditSink         AuditSink
+		refusalAuditor    authzenforcer.AuditRecorder
 	)
 
 	if rawRepo, ok := a.Repos.Lookup(capabilities.RepoNameKnowledgeEntries); ok && rawRepo != nil {
 		if kr, ok := rawRepo.(ports.KnowledgeRepo); ok {
 			repo = kr
+			if capRepo, ok := kr.(*capabilities.KnowledgeRepo); ok {
+				registeredCapRepo = capRepo
+				if capStore, ok := a.Tx.(*capabilities.Store); ok && capStore != nil && capStore.Knowledge() == capRepo {
+					tx = capStore
+				}
+			} else if repoTx, ok := kr.(ports.Tx); ok {
+				tx = repoTx
+			}
 		}
 	}
 
 	if rawCore, ok := a.Repos.Lookup("core.store"); ok && rawCore != nil {
 		if cStore, ok := rawCore.(*corestore.Store); ok && cStore != nil && cStore.DB() != nil {
-			if repo == nil {
+			// Always pair capabilities.KnowledgeRepo with its own *capabilities.Store
+			// transaction runner (matching its internal tx context key) rather than
+			// binding an unrelated store's a.Tx (e.g. mcpskills or corestore).
+			if repo == nil || (registeredCapRepo != nil && tx == nil) {
 				dialect := capabilities.DialectPostgres
 				if cStore.Dialect() == corestore.DialectSQLite {
 					dialect = capabilities.DialectSQLite
 				}
 				if capStore, err := capabilities.NewFromGORM(cStore.DB(), dialect, capabilities.WithClock(a.Clock), capabilities.WithLogger(a.Logger)); err == nil {
 					repo = capStore.Knowledge()
-					if tx == nil {
-						tx = capStore
-					}
+					tx = capStore
 				} else {
 					logWireError(a.Logger, "wire_capabilities_store_failed")
-					return
+					if repo == nil {
+						return
+					}
 				}
 			}
 			if appStore, appErr := approvals.OpenGORM(cStore.DB(), approvals.WithLogger(a.Logger), approvals.WithClock(a.Clock)); appErr == nil {
