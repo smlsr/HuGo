@@ -360,6 +360,9 @@ func validateBotDoesNotWeakenOrgLockedRules(
 			if offlineFallbackWeakensLocked(orgRule.OfflineFallback, botPolicy.OfflineFallback) {
 				return fieldErr("/offline_fallback", fmt.Sprintf("bot policy offline_fallback %q weakens locked org rule %q (%q)", botPolicy.OfflineFallback, orgRule.DomainPattern, orgRule.OfflineFallback))
 			}
+			if backendOrderWeakensLocked(orgRule.BackendOrder, botPolicy.BackendOrder) {
+				return fieldErr("/backend_order", fmt.Sprintf("bot policy backend_order weakens locked org rule %q", orgRule.DomainPattern))
+			}
 		}
 
 		for idx, botRule := range botRules {
@@ -421,11 +424,14 @@ func offlineStrictness(f ports.BrowserOfflineFallback) int {
 	}
 }
 
-// backendOrderWeakensLocked reports whether a bot rule introduces a backend kind
-// outside the locked org rule's explicit allowlist.
+// backendOrderWeakensLocked reports whether a bot rule omits or widens a locked
+// org rule's explicit backend allowlist.
 func backendOrderWeakensLocked(orgOrder, botOrder []ports.BrowserBackendKind) bool {
-	if len(orgOrder) == 0 || len(botOrder) == 0 {
+	if len(orgOrder) == 0 {
 		return false
+	}
+	if len(botOrder) == 0 {
+		return true
 	}
 	allowed := make(map[ports.BrowserBackendKind]bool, len(orgOrder))
 	for _, k := range orgOrder {
@@ -461,7 +467,7 @@ func splitDomainPattern(pattern string) (host, pathPart string) {
 }
 
 // domainPatternsOverlap reports whether two domain routing patterns could match
-// at least one common host (conservative overlap check for locked org rule enforcement).
+// at least one common host and path.
 func domainPatternsOverlap(a, b string) bool {
 	ha, pa := splitDomainPattern(a)
 	hb, pb := splitDomainPattern(b)
@@ -474,55 +480,160 @@ func domainPatternsOverlap(a, b string) bool {
 	return pathPatternsOverlap(pa, pb)
 }
 
-func hostPatternsOverlap(a, b string) bool {
-	if a == b || a == "*" || b == "*" || a == "*.*" || b == "*.*" {
-		return true
+type globTokKind uint8
+
+const (
+	globTokStar globTokKind = iota
+	globTokAny
+	globTokLit
+	globTokClass
+)
+
+type globToken struct {
+	kind  globTokKind
+	lit   byte
+	class string
+}
+
+// tokenizeHostPattern converts a normalized host routing pattern into single-character
+// and zero-or-more (`*`) glob tokens. Leading `*.` and `.` subdomain prefixes expand
+// to `[any, star, '.']` so they require at least one leading subdomain character
+// while preserving any additional wildcards in the remainder (e.g. `*.corp-*.internal`).
+func tokenizeHostPattern(p string) []globToken {
+	if p == "*" || p == "*.*" {
+		return []globToken{{kind: globTokAny}, {kind: globTokStar}}
 	}
-	// Match concrete sample hosts generated from each pattern against the other pattern.
-	for _, sample := range sampleHostsForPattern(a) {
-		if matchHostPattern(b, sample) {
-			return true
+
+	var toks []globToken
+	i := 0
+	switch {
+	case strings.HasPrefix(p, "*."):
+		toks = append(toks, globToken{kind: globTokAny}, globToken{kind: globTokStar}, globToken{kind: globTokLit, lit: '.'})
+		i = 2
+	case strings.HasPrefix(p, "."):
+		toks = append(toks, globToken{kind: globTokAny}, globToken{kind: globTokStar}, globToken{kind: globTokLit, lit: '.'})
+		i = 1
+	}
+
+	for i < len(p) {
+		switch p[i] {
+		case '*':
+			if len(toks) == 0 || toks[len(toks)-1].kind != globTokStar {
+				toks = append(toks, globToken{kind: globTokStar})
+			}
+			i++
+		case '?':
+			toks = append(toks, globToken{kind: globTokAny})
+			i++
+		case '[':
+			end := findBracketEnd(p, i)
+			if end > i {
+				toks = append(toks, globToken{kind: globTokClass, class: p[i : end+1]})
+				i = end + 1
+			} else {
+				toks = append(toks, globToken{kind: globTokLit, lit: p[i]})
+				i++
+			}
+		default:
+			toks = append(toks, globToken{kind: globTokLit, lit: p[i]})
+			i++
 		}
 	}
-	for _, sample := range sampleHostsForPattern(b) {
-		if matchHostPattern(a, sample) {
+	return toks
+}
+
+func findBracketEnd(s string, start int) int {
+	j := start + 1
+	if j < len(s) && (s[j] == '^' || s[j] == '!') {
+		j++
+	}
+	if j < len(s) && s[j] == ']' {
+		j++
+	}
+	for j < len(s) {
+		if s[j] == ']' {
+			return j
+		}
+		j++
+	}
+	return -1
+}
+
+func singleTokensOverlap(a, b globToken) bool {
+	if a.kind == globTokAny || b.kind == globTokAny {
+		return true
+	}
+	if a.kind == globTokLit && b.kind == globTokLit {
+		return a.lit == b.lit
+	}
+	if a.kind == globTokLit && b.kind == globTokClass {
+		ok, err := path.Match(b.class, string(a.lit))
+		return err == nil && ok
+	}
+	if b.kind == globTokLit && a.kind == globTokClass {
+		ok, err := path.Match(a.class, string(b.lit))
+		return err == nil && ok
+	}
+	for c := byte(0x21); c < 0x7f; c++ {
+		if c == '/' {
+			continue
+		}
+		s := string(c)
+		okA, errA := path.Match(a.class, s)
+		if errA != nil || !okA {
+			continue
+		}
+		okB, errB := path.Match(b.class, s)
+		if errB == nil && okB {
 			return true
 		}
 	}
 	return false
 }
 
-func sampleHostsForPattern(pattern string) []string {
-	switch {
-	case strings.HasPrefix(pattern, "*."):
-		base := pattern[2:]
-		return []string{"a." + base, "sub.a." + base}
-	case strings.HasPrefix(pattern, "."):
-		base := pattern[1:]
-		return []string{"a." + base, "sub.a." + base}
-	case strings.ContainsAny(pattern, "*?"):
-		concrete := strings.ReplaceAll(strings.ReplaceAll(pattern, "*", "x"), "?", "x")
-		return []string{concrete}
-	default:
-		return []string{pattern}
+// hostPatternsOverlap uses O(len(a)*len(b)) dynamic programming to determine
+// whether there exists any host string matched by both glob patterns a and b.
+func hostPatternsOverlap(a, b string) bool {
+	if a == b || a == "*" || b == "*" || a == "*.*" || b == "*.*" {
+		return true
 	}
-}
+	ta := tokenizeHostPattern(a)
+	tb := tokenizeHostPattern(b)
+	m, n := len(ta), len(tb)
 
-func matchHostPattern(pattern, host string) bool {
-	switch {
-	case pattern == "*" || pattern == "*.*":
-		return host != ""
-	case strings.HasPrefix(pattern, "*."):
-		suffix := pattern[1:]
-		return strings.HasSuffix(host, suffix) && len(host) > len(suffix)
-	case strings.HasPrefix(pattern, "."):
-		return strings.HasSuffix(host, pattern) && len(host) > len(pattern)
-	case strings.ContainsAny(pattern, "*?["):
-		ok, err := path.Match(pattern, host)
-		return err == nil && ok
-	default:
-		return host == pattern
+	cols := n + 1
+	dp := make([]bool, (m+1)*cols)
+	dp[m*cols+n] = true
+
+	for i := m; i >= 0; i-- {
+		for j := n; j >= 0; j-- {
+			if i == m && j == n {
+				continue
+			}
+			var ok bool
+			if i < m && ta[i].kind == globTokStar {
+				if dp[(i+1)*cols+j] {
+					ok = true
+				} else if j < n && dp[i*cols+(j+1)] {
+					ok = true
+				}
+			}
+			if !ok && j < n && tb[j].kind == globTokStar {
+				if dp[i*cols+(j+1)] {
+					ok = true
+				} else if i < m && dp[(i+1)*cols+j] {
+					ok = true
+				}
+			}
+			if !ok && i < m && j < n && ta[i].kind != globTokStar && tb[j].kind != globTokStar {
+				if singleTokensOverlap(ta[i], tb[j]) && dp[(i+1)*cols+(j+1)] {
+					ok = true
+				}
+			}
+			dp[i*cols+j] = ok
+		}
 	}
+	return dp[0]
 }
 
 func pathPatternsOverlap(a, b string) bool {

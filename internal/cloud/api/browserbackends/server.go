@@ -2,10 +2,11 @@
 // backends and hierarchical org/bot browser routing policies (ticket CAP-BRW-API,
 // CR-007, D-045..D-047).
 //
-// Handlers enforce Casbin RBAC via internal/authz/enforcer, enforce strict
-// tenant isolation (404 not_found across tenants with zero existence leaks),
-// envelope-encrypt write-only BYOK secrets via KMS without ever returning
-// plaintext secrets, and append tamper-evident audit_events rows on mutations.
+// Handlers enforce Casbin RBAC via internal/authz/enforcer (or hugod localapi
+// authorization on local installs), enforce strict tenant isolation (404
+// not_found across tenants with zero existence leaks), envelope-encrypt
+// write-only BYOK secrets via KMS without ever returning plaintext secrets, and
+// fail closed on tamper-evident audit_events appends for every mutation.
 package browserbackends
 
 import (
@@ -19,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hugo-ai/hugo/api/gen"
@@ -39,6 +41,20 @@ const (
 	LogEvent = "api.cap_brw_api"
 )
 
+var (
+	// errBackendInUse indicates a browser backend still has active or waiting-signin
+	// browser_sessions rows and cannot be deleted yet (HTTP 409 conflict).
+	errBackendInUse = errors.New("browserbackends: backend has active browser sessions")
+
+	// errKMSUnavailable indicates the KMS envelope cipher is missing or failed to
+	// seal a write-only BYOK secret (HTTP 503 service unavailable, never cached).
+	errKMSUnavailable = errors.New("browserbackends: kms envelope cipher unavailable")
+
+	// errAuditFailed indicates persisting a required mutation audit row failed
+	// (fail closed with HTTP 500 internal server error).
+	errAuditFailed = errors.New("browserbackends: audit record persistence failed")
+)
+
 // AuditEntry captures a non-secret mutation audit event for browser backend and
 // routing mutations. Plaintext secrets must never appear in any field.
 type AuditEntry struct {
@@ -56,6 +72,43 @@ type AuditEntry struct {
 type AuditRecorder interface {
 	Record(ctx context.Context, entry AuditEntry) error
 }
+
+// separateTxAuditor is an optional marker interface implemented by audit writers
+// that manage their own database transaction (such as approvals.AuditChain) and
+// therefore must run outside brwstore.Store.InTx to avoid SQLite MaxOpenConns(1)
+// self-deadlock while still failing closed before any 2xx response is sent.
+type separateTxAuditor interface {
+	requiresSeparateTx() bool
+}
+
+// BrowserSessionStore abstracts tenant-scoped browser_sessions queries and
+// terminal-session cleanup during backend deletion.
+type BrowserSessionStore interface {
+	List(ctx context.Context, opts ports.ListOpts) (ports.Page[brwstore.BrowserSessionRecord], error)
+	Delete(ctx context.Context, id string) error
+}
+
+// BotLookup verifies tenant-scoped bot existence and ownership across both
+// hugo-cloud (`botsstore.Bot`) and hugod (`botapp.BotRecord`).
+type BotLookup interface {
+	LookupBot(ctx context.Context, botID string) (accountID string, deleted bool, err error)
+}
+
+type cloudBotLookupAdapter struct {
+	repo ports.BotRepo[botsstore.Bot]
+}
+
+func (a cloudBotLookupAdapter) LookupBot(ctx context.Context, botID string) (string, bool, error) {
+	b, err := a.repo.Get(ctx, botID)
+	if err != nil {
+		return "", false, err
+	}
+	return b.AccountID, b.DeletedAt != nil, nil
+}
+
+// LocalAuthorizer authorizes requests in hugod local/tunnel mode without
+// bypassing tunnel scope checks or trusting spoofed account headers.
+type LocalAuthorizer func(ctx context.Context, obj, act string) (accountID string, actor string, status int, err error)
 
 // ProbeResult is the non-secret outcome returned by a HealthProber.
 type ProbeResult struct {
@@ -81,21 +134,25 @@ func (f HealthProberFunc) Probe(ctx context.Context, cfg ports.BrowserBackendCon
 
 // Config configures a browserbackends API Server.
 type Config struct {
-	Backends     ports.BrowserBackendConfigRepo
-	Routing      ports.BrowserRoutingRepo
-	Router       ports.BrowserRouter
-	Bots         ports.BotRepo[botsstore.Bot]
-	Tx           ports.Tx
-	Cipher       brwstore.EnvelopeCipher
-	Prober       HealthProber
-	Idempotency  ports.Repo[httpx.IdempotencyRecord]
-	Enforcer     *enforcer.Enforcer
-	AppEnforcer  app.Enforcer
-	AuthzAuditor enforcer.AuditRecorder
-	Audit        AuditRecorder
-	DisableAuthz bool
-	Clock        ports.Clock
-	Logger       *slog.Logger
+	Backends       ports.BrowserBackendConfigRepo
+	Routing        ports.BrowserRoutingRepo
+	Sessions       BrowserSessionStore
+	Router         ports.BrowserRouter
+	RouterResolver func() ports.BrowserRouter
+	Bots           ports.BotRepo[botsstore.Bot]
+	BotLookup      BotLookup
+	Tx             ports.Tx
+	Cipher         brwstore.EnvelopeCipher
+	Prober         HealthProber
+	Idempotency    ports.Repo[httpx.IdempotencyRecord]
+	Enforcer       *enforcer.Enforcer
+	AppEnforcer    app.Enforcer
+	AuthzAuditor   enforcer.AuditRecorder
+	LocalAuthz     LocalAuthorizer
+	Audit          AuditRecorder
+	DisableAuthz   bool
+	Clock          ports.Clock
+	Logger         *slog.Logger
 }
 
 // Server implements the 12 browser backend and browser routing operations of
@@ -103,24 +160,33 @@ type Config struct {
 type Server struct {
 	gen.ServerInterface
 
-	backends     ports.BrowserBackendConfigRepo
-	routing      ports.BrowserRoutingRepo
-	router       ports.BrowserRouter
-	bots         ports.BotRepo[botsstore.Bot]
-	tx           ports.Tx
-	cipher       brwstore.EnvelopeCipher
-	prober       HealthProber
-	idempotency  *httpx.IdempotencyMiddleware
+	backends       ports.BrowserBackendConfigRepo
+	routing        ports.BrowserRoutingRepo
+	sessions       BrowserSessionStore
+	router         ports.BrowserRouter
+	routerResolver func() ports.BrowserRouter
+	defaultRouter  ports.BrowserRouter
+	bots           ports.BotRepo[botsstore.Bot]
+	botLookup      BotLookup
+	tx             ports.Tx
+	cipher         brwstore.EnvelopeCipher
+	prober         HealthProber
+
+	idemMu      sync.Mutex
+	idemRepo    ports.Repo[httpx.IdempotencyRecord]
+	idempotency *httpx.IdempotencyMiddleware
+
 	enforcer     *enforcer.Enforcer
 	appEnforcer  app.Enforcer
 	authzAuditor enforcer.AuditRecorder
+	localAuthz   LocalAuthorizer
 	audit        AuditRecorder
 	disableAuthz bool
 	clock        ports.Clock
 	logger       *slog.Logger
 
 	// Optional lazy reference wired by WireApp so late-registered ports on
-	// app.App (Enforcer, Auditor, Bots, Router, Idempotency) resolve at request time.
+	// app.App (Enforcer, Auditor, Bots, Router, Sessions, Idempotency) resolve at request time.
 	cloudApp *app.App
 }
 
@@ -144,10 +210,7 @@ func NewServer(cfg Config) (*Server, error) {
 	if appEnf == nil && cfg.Enforcer != nil {
 		appEnf = cfg.Enforcer
 	}
-	router := cfg.Router
-	if router == nil {
-		router = browserfake.NewRouter(cfg.Routing, cfg.Backends)
-	}
+	defaultRouter := browserfake.NewRouter(cfg.Routing, cfg.Backends)
 	prober := cfg.Prober
 	if prober == nil {
 		prober = defaultHealthProber{}
@@ -161,19 +224,30 @@ func NewServer(cfg Config) (*Server, error) {
 		})
 	}
 
+	botLookup := cfg.BotLookup
+	if botLookup == nil && cfg.Bots != nil {
+		botLookup = cloudBotLookupAdapter{repo: cfg.Bots}
+	}
+
 	return &Server{
 		ServerInterface: gen.Unimplemented{},
 		backends:        cfg.Backends,
 		routing:         cfg.Routing,
-		router:          router,
+		sessions:        cfg.Sessions,
+		router:          cfg.Router,
+		routerResolver:  cfg.RouterResolver,
+		defaultRouter:   defaultRouter,
 		bots:            cfg.Bots,
+		botLookup:       botLookup,
 		tx:              cfg.Tx,
 		cipher:          cfg.Cipher,
 		prober:          prober,
+		idemRepo:        cfg.Idempotency,
 		idempotency:     idemMW,
 		enforcer:        cfg.Enforcer,
 		appEnforcer:     appEnf,
 		authzAuditor:    cfg.AuthzAuditor,
+		localAuthz:      cfg.LocalAuthz,
 		audit:           cfg.Audit,
 		disableAuthz:    cfg.DisableAuthz,
 		clock:           clk,
@@ -181,7 +255,8 @@ func NewServer(cfg Config) (*Server, error) {
 	}, nil
 }
 
-// NewLocalServer constructs a Server with Casbin disabled for local hugod reuse.
+// NewLocalServer constructs a Server with Casbin disabled for unit tests or
+// local helpers that explicitly opt out of cloud Casbin enforcement.
 func NewLocalServer(cfg Config) (*Server, error) {
 	cfg.DisableAuthz = true
 	return NewServer(cfg)
@@ -196,18 +271,65 @@ func WrapServer(base gen.ServerInterface, srv *Server) gen.ServerInterface {
 		}
 		return base
 	}
-	if base == nil {
-		base = gen.Unimplemented{}
-	}
-	return &wrappedServer{
-		ServerInterface: base,
-		srv:             srv,
-	}
+	w := newWrappedServer(base, srv, nil)
+	w.resolve()
+	return w
 }
 
 type wrappedServer struct {
 	gen.ServerInterface
-	srv *Server
+	srv      *Server
+	base     gen.ServerInterface
+	cloudApp *app.App
+	once     sync.Once
+}
+
+func newWrappedServer(base gen.ServerInterface, srv *Server, a *app.App) *wrappedServer {
+	if prev, ok := base.(*wrappedServer); ok {
+		base = prev.base
+		if a == nil {
+			a = prev.cloudApp
+		}
+	}
+	return &wrappedServer{
+		srv:      srv,
+		base:     base,
+		cloudApp: a,
+	}
+}
+
+// resolve binds the delegated ServerInterface lazily after all registrations
+// finish so setting a.Server never shadows an a.StrictServer configured via
+// app.WithStrictServer or a later registration.
+func (w *wrappedServer) resolve() {
+	w.once.Do(func() {
+		switch {
+		case w.base != nil:
+			w.ServerInterface = w.base
+		case w.cloudApp != nil && w.cloudApp.StrictServer != nil:
+			w.ServerInterface = gen.NewStrictHandlerWithOptions(
+				w.cloudApp.StrictServer,
+				w.cloudApp.StrictMiddlewares,
+				gen.StrictHTTPServerOptions{
+					RequestErrorHandlerFunc: func(rw http.ResponseWriter, r *http.Request, err error) {
+						httpx.ErrorContext(rw, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, err)
+					},
+					ResponseErrorHandlerFunc: func(rw http.ResponseWriter, r *http.Request, err error) {
+						httpx.FromError(rw, r, err)
+					},
+				},
+			)
+		default:
+			w.ServerInterface = gen.Unimplemented{}
+		}
+	})
+}
+
+func (w *wrappedServer) resolveMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		w.resolve()
+		next.ServeHTTP(rw, r)
+	})
 }
 
 func (w *wrappedServer) ListBrowserBackends(rw http.ResponseWriter, r *http.Request, p gen.ListBrowserBackendsParams) {
@@ -259,6 +381,7 @@ func WireApp(a *app.App) {
 	var (
 		backendsRepo ports.BrowserBackendConfigRepo
 		routingRepo  ports.BrowserRoutingRepo
+		sessionsRepo BrowserSessionStore
 		router       ports.BrowserRouter
 		botsRepo     ports.BotRepo[botsstore.Bot]
 		txRunner     ports.Tx
@@ -276,6 +399,11 @@ func WireApp(a *app.App) {
 			routingRepo = r
 		}
 	}
+	if raw, ok := a.Repos.Lookup("browser_sessions"); ok {
+		if r, ok := raw.(BrowserSessionStore); ok {
+			sessionsRepo = r
+		}
+	}
 	if raw, ok := a.Repos.Lookup("browser_router"); ok {
 		if r, ok := raw.(ports.BrowserRouter); ok {
 			router = r
@@ -284,6 +412,27 @@ func WireApp(a *app.App) {
 	if raw, ok := a.Repos.Lookup("bots.bots"); ok {
 		if r, ok := raw.(ports.BotRepo[botsstore.Bot]); ok {
 			botsRepo = r
+		}
+	}
+	if raw, ok := a.Repos.Lookup("browser_backends.store"); ok {
+		if st, ok := raw.(*brwstore.Store); ok && st != nil {
+			txRunner = st
+			if backendsRepo == nil {
+				backendsRepo = st.Backends()
+			}
+			if routingRepo == nil {
+				routingRepo = st.Routing()
+			}
+			if sessionsRepo == nil {
+				sessionsRepo = st.Sessions()
+			}
+		}
+	}
+	if txRunner == nil {
+		if raw, ok := a.Repos.Lookup("browser_backends.tx"); ok {
+			if t, ok := raw.(ports.Tx); ok {
+				txRunner = t
+			}
 		}
 	}
 	if raw, ok := a.Repos.Lookup("browser_backends.cipher"); ok {
@@ -302,7 +451,15 @@ func WireApp(a *app.App) {
 				brwDialect = brwstore.DialectSQLite
 			}
 
-			if backendsRepo == nil || routingRepo == nil {
+			_, isBrwBackends := backendsRepo.(*brwstore.BackendConfigRepo)
+			_, isBrwRouting := routingRepo.(*brwstore.RoutingRepo)
+			_, isBrwSessions := sessionsRepo.(*brwstore.BrowserSessionRepo)
+
+			// Ensure txRunner and sessionsRepo are always wired from a matching
+			// brwstore.Store (sharing the same txContextKey pointer) even when
+			// browser_backends and browser_routing were pre-registered on a.Repos
+			// without registering browser_backends.store or browser_backends.tx.
+			if backendsRepo == nil || routingRepo == nil || sessionsRepo == nil || txRunner == nil {
 				opts := []brwstore.StoreOption{
 					brwstore.WithClock(a.Clock),
 					brwstore.WithLogger(a.Logger),
@@ -318,16 +475,21 @@ func WireApp(a *app.App) {
 				if _, exists := a.Repos.Lookup("browser_backends.store"); !exists {
 					a.Repos.Register("browser_backends.store", store)
 				}
-				if backendsRepo == nil {
+				if backendsRepo == nil || (txRunner == nil && isBrwBackends) {
 					backendsRepo = store.Backends()
 					a.Repos.Register("browser_backends", backendsRepo)
 				}
-				if routingRepo == nil {
+				if routingRepo == nil || (txRunner == nil && isBrwRouting) {
 					routingRepo = store.Routing()
 					a.Repos.Register("browser_routing", routingRepo)
 				}
+				if sessionsRepo == nil || (txRunner == nil && isBrwSessions) {
+					sessionsRepo = store.Sessions()
+					a.Repos.Register("browser_sessions", sessionsRepo)
+				}
 				if txRunner == nil {
 					txRunner = store
+					a.Repos.Register("browser_backends.tx", store)
 				}
 			}
 
@@ -335,6 +497,9 @@ func WireApp(a *app.App) {
 				auditRec = &approvalsAuditAdapter{chain: appStore.AuditChain()}
 			}
 		}
+	}
+	if txRunner == nil && a.Tx != nil {
+		txRunner = a.Tx
 	}
 
 	if backendsRepo == nil || routingRepo == nil {
@@ -344,6 +509,7 @@ func WireApp(a *app.App) {
 	srv, err := NewServer(Config{
 		Backends:    backendsRepo,
 		Routing:     routingRepo,
+		Sessions:    sessionsRepo,
 		Router:      router,
 		Bots:        botsRepo,
 		Tx:          txRunner,
@@ -358,7 +524,15 @@ func WireApp(a *app.App) {
 		return
 	}
 	srv.cloudApp = a
-	a.Server = WrapServer(a.Server, srv)
+
+	wrapped := newWrappedServer(a.Server, srv, a)
+	if a.Server != nil {
+		wrapped.resolve()
+	} else {
+		a.APIMiddlewares = append(a.APIMiddlewares, wrapped.resolveMiddleware)
+	}
+	a.Server = wrapped
+	a.Repos.Register("api.browser_backends", srv)
 }
 
 func resolveEnvelopeCipher(a *app.App) brwstore.EnvelopeCipher {
@@ -382,6 +556,8 @@ func resolveEnvelopeCipher(a *app.App) brwstore.EnvelopeCipher {
 type approvalsAuditAdapter struct {
 	chain *approvals.AuditChain
 }
+
+func (*approvalsAuditAdapter) requiresSeparateTx() bool { return true }
 
 func (a *approvalsAuditAdapter) Record(ctx context.Context, entry AuditEntry) error {
 	if a == nil || a.chain == nil {
@@ -503,14 +679,36 @@ func (s *Server) resolveAuthzAuditor() enforcer.AuditRecorder {
 	return nil
 }
 
-func (s *Server) resolveBotsRepo() ports.BotRepo[botsstore.Bot] {
+func (s *Server) resolveBotLookup() BotLookup {
+	if s.botLookup != nil {
+		return s.botLookup
+	}
 	if s.bots != nil {
-		return s.bots
+		return cloudBotLookupAdapter{repo: s.bots}
 	}
 	if s.cloudApp != nil && s.cloudApp.Repos != nil {
 		if raw, ok := s.cloudApp.Repos.Lookup("bots.bots"); ok {
-			if r, ok := raw.(ports.BotRepo[botsstore.Bot]); ok {
+			if r, ok := raw.(ports.BotRepo[botsstore.Bot]); ok && r != nil {
+				return cloudBotLookupAdapter{repo: r}
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Server) resolveSessions() BrowserSessionStore {
+	if s.sessions != nil {
+		return s.sessions
+	}
+	if s.cloudApp != nil && s.cloudApp.Repos != nil {
+		if raw, ok := s.cloudApp.Repos.Lookup("browser_sessions"); ok {
+			if r, ok := raw.(BrowserSessionStore); ok && r != nil {
 				return r
+			}
+		}
+		if raw, ok := s.cloudApp.Repos.Lookup("browser_backends.store"); ok {
+			if st, ok := raw.(*brwstore.Store); ok && st != nil {
+				return st.Sessions()
 			}
 		}
 	}
@@ -518,6 +716,14 @@ func (s *Server) resolveBotsRepo() ports.BotRepo[botsstore.Bot] {
 }
 
 func (s *Server) resolveRouter() ports.BrowserRouter {
+	if s.router != nil {
+		return s.router
+	}
+	if s.routerResolver != nil {
+		if r := s.routerResolver(); r != nil {
+			return r
+		}
+	}
 	if s.cloudApp != nil && s.cloudApp.Repos != nil {
 		if raw, ok := s.cloudApp.Repos.Lookup("browser_router"); ok {
 			if r, ok := raw.(ports.BrowserRouter); ok && r != nil {
@@ -525,18 +731,26 @@ func (s *Server) resolveRouter() ports.BrowserRouter {
 			}
 		}
 	}
-	return s.router
+	return s.defaultRouter
 }
 
+// resolveIdempotency caches the constructed *httpx.IdempotencyMiddleware so
+// concurrent duplicate Idempotency-Key requests always share one inflight
+// singleflight map even when Repos.Idempotency is wired lazily on app.App.
 func (s *Server) resolveIdempotency() *httpx.IdempotencyMiddleware {
+	s.idemMu.Lock()
+	defer s.idemMu.Unlock()
+
 	if s.idempotency != nil {
 		return s.idempotency
 	}
 	if s.cloudApp != nil && s.cloudApp.Repos != nil && s.cloudApp.Repos.Idempotency != nil {
-		return httpx.NewIdempotencyMiddleware(httpx.IdempotencyConfig{
-			Repo:  s.cloudApp.Repos.Idempotency,
+		s.idemRepo = s.cloudApp.Repos.Idempotency
+		s.idempotency = httpx.NewIdempotencyMiddleware(httpx.IdempotencyConfig{
+			Repo:  s.idemRepo,
 			Clock: s.clock,
 		})
+		return s.idempotency
 	}
 	return nil
 }
@@ -545,6 +759,24 @@ func (s *Server) resolveIdempotency() *httpx.IdempotencyMiddleware {
 
 func (s *Server) requireAccountAndAuthz(w http.ResponseWriter, r *http.Request, obj, act string) (string, enforcer.Principal, bool) {
 	ctx := r.Context()
+
+	if s.localAuthz != nil {
+		acct, actor, status, err := s.localAuthz(ctx, obj, act)
+		if err != nil {
+			switch status {
+			case http.StatusUnauthorized:
+				w.Header().Set("WWW-Authenticate", `Bearer realm="hugod"`)
+				httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("authentication required"))
+			case http.StatusForbidden:
+				httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("permission denied"))
+			default:
+				httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("authorization check failed"))
+			}
+			return "", enforcer.Principal{}, false
+		}
+		return acct, enforcer.Principal{Subject: actor, AccountID: acct}, true
+	}
+
 	accountID, err := ports.RequireAccount(ctx)
 	if err != nil {
 		httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("authentication required"))
@@ -610,15 +842,64 @@ func (s *Server) recordAuthzRefusal(ctx context.Context, principal enforcer.Prin
 	})
 }
 
-func (s *Server) recordAudit(ctx context.Context, accountID string, principal enforcer.Principal, botID, action, kind, target, outcome string) {
+func (s *Server) auditRequiresSeparateTx() bool {
 	if s.audit == nil {
-		return
+		return false
 	}
+	sep, ok := s.audit.(separateTxAuditor)
+	return ok && sep.requiresSeparateTx()
+}
+
+func (s *Server) recordAuditEntry(ctx context.Context, entry AuditEntry) error {
+	if s.audit == nil {
+		return nil
+	}
+	if strings.TrimSpace(entry.Actor) == "" {
+		entry.Actor = "local"
+	}
+	if entry.At.IsZero() {
+		entry.At = s.clock.Now().UTC()
+	}
+	if err := s.audit.Record(ports.WithAccount(ctx, entry.AccountID), entry); err != nil {
+		return fmt.Errorf("%w: %v", errAuditFailed, err)
+	}
+	return nil
+}
+
+// mutateAndAudit executes mutate inside s.inTx and persists the returned
+// AuditEntry fail-closed. Tx-compatible AuditRecorders execute inside the same
+// transaction so an audit error rolls back the mutation atomically; separate-tx
+// AuditRecorders (such as approvals.AuditChain on SQLite MaxOpenConns(1))
+// execute immediately after commit and still fail closed before any 2xx response.
+func (s *Server) mutateAndAudit(ctx context.Context, mutate func(txCtx context.Context) (AuditEntry, error)) error {
+	var entry AuditEntry
+	separateTx := s.auditRequiresSeparateTx()
+	err := s.inTx(ctx, func(txCtx context.Context) error {
+		var merr error
+		entry, merr = mutate(txCtx)
+		if merr != nil {
+			return merr
+		}
+		if !separateTx {
+			return s.recordAuditEntry(txCtx, entry)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if separateTx {
+		return s.recordAuditEntry(ctx, entry)
+	}
+	return nil
+}
+
+func (s *Server) buildAuditEntry(accountID string, principal enforcer.Principal, botID, action, kind, target, outcome string) AuditEntry {
 	actor := strings.TrimSpace(principal.Subject)
 	if actor == "" {
 		actor = "local"
 	}
-	_ = s.audit.Record(ports.WithAccount(ctx, accountID), AuditEntry{
+	return AuditEntry{
 		AccountID: accountID,
 		Actor:     actor,
 		BotID:     botID,
@@ -627,7 +908,7 @@ func (s *Server) recordAudit(ctx context.Context, accountID string, principal en
 		Target:    target,
 		Outcome:   outcome,
 		At:        s.clock.Now().UTC(),
-	})
+	}
 }
 
 func (s *Server) withIdempotency(w http.ResponseWriter, r *http.Request, fn func(http.ResponseWriter, *http.Request)) {
@@ -651,12 +932,12 @@ func (s *Server) ensureBotOwned(w http.ResponseWriter, r *http.Request, accountI
 		httpx.ErrorContext(w, r.Context(), http.StatusNotFound, httpx.CodeNotFound, errors.New("bot not found"))
 		return false
 	}
-	botsRepo := s.resolveBotsRepo()
-	if botsRepo == nil {
+	lookup := s.resolveBotLookup()
+	if lookup == nil {
 		return true
 	}
 	ctx := ports.WithAccount(r.Context(), accountID)
-	bot, err := botsRepo.Get(ctx, botID)
+	botAcct, deleted, err := lookup.LookupBot(ctx, botID)
 	if err != nil {
 		if errors.Is(err, ports.ErrNotFound) {
 			httpx.ErrorContext(w, r.Context(), http.StatusNotFound, httpx.CodeNotFound, errors.New("bot not found"))
@@ -665,11 +946,7 @@ func (s *Server) ensureBotOwned(w http.ResponseWriter, r *http.Request, accountI
 		s.writeStoreError(w, r, accountID, botID, "load_bot", err)
 		return false
 	}
-	if bot.AccountID != "" && bot.AccountID != accountID {
-		httpx.ErrorContext(w, r.Context(), http.StatusNotFound, httpx.CodeNotFound, errors.New("bot not found"))
-		return false
-	}
-	if bot.DeletedAt != nil {
+	if (botAcct != "" && botAcct != accountID) || deleted {
 		httpx.ErrorContext(w, r.Context(), http.StatusNotFound, httpx.CodeNotFound, errors.New("bot not found"))
 		return false
 	}
@@ -725,8 +1002,19 @@ func (s *Server) writeValidationError(w http.ResponseWriter, r *http.Request, er
 
 func (s *Server) writeStoreError(w http.ResponseWriter, r *http.Request, accountID, targetID, op string, err error) {
 	ctx := r.Context()
+	var fe *httpx.FieldError
+	if errors.As(err, &fe) {
+		httpx.ErrorContext(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, fe)
+		return
+	}
 	s.logOutcome(ctx, accountID, targetID, op+"_error")
 	switch {
+	case errors.Is(err, errBackendInUse):
+		httpx.ErrorContext(w, ctx, http.StatusConflict, httpx.CodeConflict, errors.New("browser backend has active browser sessions; close them before deleting"))
+	case errors.Is(err, errKMSUnavailable):
+		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("secret encryption service unavailable"))
+	case errors.Is(err, errAuditFailed):
+		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("audit logging failed"))
 	case errors.Is(err, ports.ErrNotFound):
 		httpx.ErrorContext(w, ctx, http.StatusNotFound, httpx.CodeNotFound, errors.New("resource not found"))
 	case errors.Is(err, ports.ErrConflict):
@@ -771,19 +1059,24 @@ func (s *Server) storeEncryptedSecret(ctx context.Context, accountID, backendID 
 		return s.backends.SetEncryptedSecret(ctx, backendID, nil)
 	}
 	// If the backing repo natively supports KMS envelope encryption via SetSecretPlaintext
-	// and no explicit cipher override was injected on Server, delegate to it.
+	// and no explicit cipher override was injected on Server, delegate to it while
+	// mapping missing-cipher configuration errors to 503 (never cacheable 422).
 	if s.cipher == nil {
 		type plaintextSetter interface {
 			SetSecretPlaintext(ctx context.Context, id string, plaintext []byte) error
 		}
 		if ps, ok := s.backends.(plaintextSetter); ok {
-			return ps.SetSecretPlaintext(ctx, backendID, plaintext)
+			err := ps.SetSecretPlaintext(ctx, backendID, plaintext)
+			if err != nil && strings.Contains(strings.ToLower(err.Error()), "cipher not configured") {
+				return errKMSUnavailable
+			}
+			return err
 		}
-		return errors.New("kms envelope cipher is not configured")
+		return errKMSUnavailable
 	}
 	ct, err := s.cipher.Seal(ctx, accountID, "browser_backends.secret_enc:"+backendID, plaintext)
 	if err != nil {
-		return errors.New("encrypt browser backend secret failed")
+		return errKMSUnavailable
 	}
 	return s.backends.SetEncryptedSecret(ctx, backendID, ct)
 }
