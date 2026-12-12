@@ -1005,6 +1005,16 @@ func (r *DomainPolicyRouter) CheckDigitalMCP(_ context.Context, req RouteCheckRe
 	// resolution stays consistent across every check.
 	for _, domain := range domains {
 		if eff, ok := effectiveModes[domain]; ok && eff.mode == DomainModeForceBrowser {
+			if digitalOnlyDomain != "" {
+				return RouteCheckDecision{
+					Allowed:       false,
+					Reason:        "force_browser",
+					Domain:        domain,
+					FallbackRoute: "",
+					NoFallback:    true,
+					Message:       fmt.Sprintf("domain %q enforces force_browser policy, but browser fallback is disabled by digital_only domain %q", eff.policyDomain, digitalOnlyDomain),
+				}, nil
+			}
 			return RouteCheckDecision{
 				Allowed:       false,
 				Reason:        "force_browser",

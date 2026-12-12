@@ -1596,4 +1596,92 @@ func TestAC_CR009_1_DomainSpoofAndFakePresetNameBlocked(t *testing.T) {
 			t.Fatalf("dialer invoked %d times, want 0", dialedCount.Load())
 		}
 	})
+
+	t.Run("force_browser_respects_digital_only_no_fallback_across_candidate_domains", func(t *testing.T) {
+		r := registry.NewDomainPolicyRouter()
+		r.SetDomainPolicy(acct, registry.DomainPolicy{
+			Domain: "api.strict.com",
+			Mode:   registry.DomainModeDigitalOnly,
+		})
+		r.SetDomainPolicy(acct, registry.DomainPolicy{
+			Domain: "portal.browser.com",
+			Mode:   registry.DomainModeForceBrowser,
+		})
+
+		var dialedCount atomic.Int32
+		mgr := registry.NewManager(
+			registry.WithIntegrationRouter(r),
+			registry.WithDialer(func(_ context.Context, cfg registry.ServerConfig, _, _ map[string]string) (ports.MCPSession, error) {
+				dialedCount.Add(1)
+				return newStubSession(cfg.Name, ports.MCPTool{Name: "status"}), nil
+			}),
+		)
+		defer func() { _ = mgr.CloseAll(context.Background()) }()
+
+		// Both domain orderings must suppress Browser MCP fallback whenever any
+		// candidate domain resolves to digital_only.
+		for _, tc := range []struct {
+			name    string
+			domains []string
+		}{
+			{"digital_only_then_force_browser", []string{"api.strict.com", "portal.browser.com"}},
+			{"force_browser_then_digital_only", []string{"portal.browser.com", "api.strict.com"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dec, err := r.CheckDigitalMCP(ctx, registry.RouteCheckRequest{
+					AccountID:   acct,
+					ConnectorID: "mixed-conn",
+					ServerName:  "mixed-conn",
+					Domains:     tc.domains,
+				})
+				if err != nil {
+					t.Fatalf("CheckDigitalMCP: %v", err)
+				}
+				if dec.Allowed || dec.Reason != "force_browser" || dec.FallbackRoute != "" || !dec.NoFallback {
+					t.Fatalf("CheckDigitalMCP(%v) = %+v, want Allowed=false Reason=force_browser FallbackRoute=\"\" NoFallback=true", tc.domains, dec)
+				}
+
+				// End-to-end through Manager.Connect (explicit Domain vs URL host).
+				cfg := registry.ServerConfig{
+					ID:          "srv-" + tc.name,
+					AccountID:   acct,
+					Name:        "mixed-conn",
+					ConnectorID: "mixed-conn",
+					Transport:   registry.TransportStreamableHTTP,
+					URL:         "https://" + tc.domains[1] + "/mcp",
+					Domain:      tc.domains[0],
+					RunsOn:      registry.RunsOnGateway,
+					Scope:       registry.ScopeAccount,
+					Source:      registry.SourceUser,
+					Enabled:     true,
+				}
+				_, connErr := mgr.Connect(ctx, cfg)
+				var denied *registry.PolicyDeniedError
+				if !errors.Is(connErr, registry.ErrIntegrationDenied) || !errors.As(connErr, &denied) {
+					t.Fatalf("Connect err = %v, want *PolicyDeniedError wrapping ErrIntegrationDenied", connErr)
+				}
+				if denied.Reason != "force_browser" || denied.FallbackRoute != "" {
+					t.Fatalf("Connect PolicyDeniedError = %+v, want Reason=force_browser FallbackRoute=\"\"", denied)
+				}
+			})
+		}
+
+		// Pure force_browser without any digital_only candidate still advertises browser_mcp fallback.
+		decFB, err := r.CheckDigitalMCP(ctx, registry.RouteCheckRequest{
+			AccountID:   acct,
+			ConnectorID: "browser-only-conn",
+			ServerName:  "browser-only-conn",
+			Domains:     []string{"portal.browser.com"},
+		})
+		if err != nil {
+			t.Fatalf("CheckDigitalMCP(pure force_browser): %v", err)
+		}
+		if decFB.Allowed || decFB.Reason != "force_browser" || decFB.FallbackRoute != registry.FallbackRouteBrowserMCP || decFB.NoFallback {
+			t.Fatalf("CheckDigitalMCP(pure force_browser) = %+v, want FallbackRoute=%q NoFallback=false", decFB, registry.FallbackRouteBrowserMCP)
+		}
+
+		if dialedCount.Load() != 0 {
+			t.Fatalf("dialer invoked %d times, want 0", dialedCount.Load())
+		}
+	})
 }
