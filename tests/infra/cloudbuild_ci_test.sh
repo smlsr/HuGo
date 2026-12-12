@@ -586,6 +586,21 @@ import os, re, subprocess, sys, textwrap, yaml
 fast_path, work_dir = sys.argv[1], sys.argv[2]
 wf = yaml.safe_load(open(fast_path, encoding="utf-8"))
 
+# Check workflow-level and job-level env/if context validity across fast.yml and cache-warm.yml:
+# GitHub Actions rejects `secrets.*` and `runner.*` inside workflow-level env or job-level env/if.
+disallowed_re = re.compile(r"\b(?:secrets|runner)\.")
+for k, v in (wf.get("env") or {}).items():
+    assert not disallowed_re.search(str(v)), f"fast.yml workflow env.{k} uses disallowed secrets/runner context: {v}"
+for jid, job in (wf.get("jobs") or {}).items():
+    assert not disallowed_re.search(str(job.get("if", ""))), f"fast.yml jobs.{jid}.if uses disallowed secrets/runner context: {job.get('if')}"
+    for k, v in (job.get("env") or {}).items():
+        assert not disallowed_re.search(str(v)), f"fast.yml jobs.{jid}.env.{k} uses disallowed secrets/runner context: {v}"
+
+cache_warm_path = os.path.join(os.path.dirname(fast_path), "cache-warm.yml")
+cw = yaml.safe_load(open(cache_warm_path, encoding="utf-8"))
+cw_if = str((cw.get("jobs") or {}).get("warm-go-cache", {}).get("if", ""))
+assert "vars.HUGO_CI_BACKEND == 'github'" in cw_if, f"cache-warm.yml warm-go-cache must be gated behind vars.HUGO_CI_BACKEND == 'github': {cw_if!r}"
+
 # Check cloud-build job wiring.
 cb_job = wf["jobs"]["cloud-build"]
 assert cb_job["runs-on"] == "ubuntu-slim"
@@ -598,12 +613,15 @@ auth_step = next(s for s in cb_job["steps"] if str(s.get("uses", "")).startswith
 assert "secrets.GCP_SA" in str((auth_step.get("with") or {}).get("credentials_json", "")), "auth step must use secrets.GCP_SA"
 run_step = next(s for s in cb_job["steps"] if "scripts/ci/cloudbuild-run.sh" in str(s.get("run", "")) and "--cancel-from-state" not in str(s.get("run", "")))
 assert "PR_BODY" in (run_step.get("env") or {}), "cloud-build Run step must pass PR_BODY env for breaking OpenAPI checks"
+assert "RUNNER_TEMP" in str(run_step.get("run", "")), "cloud-build Run step must compute state file from RUNNER_TEMP inside run:"
 cancel_steps = [s for s in cb_job["steps"] if str(s.get("if", "")).strip() == "cancelled()"]
 assert cancel_steps and "--cancel-from-state" in str(cancel_steps[0].get("run", "")), "missing if: cancelled() cancel step"
+assert "RUNNER_TEMP" in str(cancel_steps[0].get("run", "")), "cloud-build Cancel step must compute state file from RUNNER_TEMP inside run:"
 
 # Extract plan step python script and verify ci_backend resolution across all 4 matrix cases.
 plan_steps = wf["jobs"]["plan"]["steps"]
 plan_step = next(s for s in plan_steps if s.get("name") == "Resolve base ref, affected segments, shard matrix, and HUGO_SKIP_CI")
+assert "secrets.GCP_SA" in str((plan_step.get("env") or {}).get("HAS_GCP_SA", "")), "plan step env must set HAS_GCP_SA from secrets.GCP_SA"
 m = re.search(r"<<'PYEOF'\n(.*?)\n\s*PYEOF", plan_step["run"], re.DOTALL)
 assert m, "could not extract python block from fast.yml plan step"
 py_path = os.path.join(work_dir, "plan_routing.py")
@@ -1292,6 +1310,47 @@ EOF
     bash "$ADOPT_SH" --dir "$no_cb_dir" --project "hugo-517401" >/dev/null
   assert_eq "$(wc -l < "${state}/tf_calls.log" | tr -d '[:space:]')" "0" "non-cloudbuild env makes zero terraform calls"
   assert_eq "$(wc -l < "${state}/calls.log" | tr -d '[:space:]')" "0" "non-cloudbuild env makes zero gcloud calls"
+
+  # 4. Auto-loaded tfvars files (terraform.tfvars, terraform.tfvars.json, *.auto.tfvars, *.auto.tfvars.json)
+  #    suppress import when cloudbuild_create_bucket/cloudbuild_create_worker_sa is false, while comments are ignored
+  #    and later lexical *.auto.tfvars[.json] overrides earlier files.
+  local tfvars_dir="${work}/env-tfvars"
+  mkdir -p "$tfvars_dir"
+  cp "${tf_dir}/main.tf" "${tfvars_dir}/main.tf"
+  : > "${state}/tf_state"
+  : > "${state}/tf_calls.log"
+  : > "${state}/calls.log"
+
+  cat > "${tfvars_dir}/terraform.tfvars" <<'EOF'
+# commented-out line should be ignored: cloudbuild_create_worker_sa = true
+cloudbuild_create_bucket = false
+EOF
+  cat > "${tfvars_dir}/10-override.auto.tfvars.json" <<'EOF'
+{
+  "cloudbuild_create_worker_sa": false
+}
+EOF
+
+  PATH="${fake_bin}:$PATH" FAKE_GCLOUD_STATE="$state" \
+    bash "$ADOPT_SH" --dir "$tfvars_dir" --project "hugo-517401" >/dev/null
+  assert_eq "$(wc -l < "${state}/tf_calls.log" | tr -d '[:space:]')" "0" "tfvars false skips terraform import for both bucket and SA"
+  assert_eq "$(wc -l < "${state}/calls.log" | tr -d '[:space:]')" "0" "tfvars false skips gcloud checks for both bucket and SA"
+
+  # Later lexical *.auto.tfvars re-enabling worker_sa causes ONLY worker_sa to be imported.
+  cat > "${tfvars_dir}/20-enable-sa.auto.tfvars" <<'EOF'
+cloudbuild_create_worker_sa = true // inline comment
+EOF
+  PATH="${fake_bin}:$PATH" FAKE_GCLOUD_STATE="$state" \
+    bash "$ADOPT_SH" --dir "$tfvars_dir" --project "hugo-517401" >/dev/null
+  local tf_calls_partial
+  tf_calls_partial="$(cat "${state}/tf_calls.log")"
+  assert_not_contains "$tf_calls_partial" "ci_cache[0]" "bucket remains skipped via terraform.tfvars false"
+  assert_contains "$tf_calls_partial" "import -input=false module.cloudbuild.google_service_account.worker[0]" "lexical *.auto.tfvars override enables SA adoption"
+
+  # 5. Verify make/cloud/deploy.mk wires adopt-cloudbuild.sh into cloud-up no_impersonate=1 path.
+  local deploy_mk
+  deploy_mk="$(cat "${ROOT}/make/cloud/deploy.mk")"
+  assert_contains "$deploy_mk" "scripts/cloud/adopt-cloudbuild.sh" "make/cloud/deploy.mk invokes adopt-cloudbuild.sh in cloud-up"
 }
 
 run_test test_AC1_cloudbuild_config_bootstrap_submit_artifacts_and_fail_closed

@@ -95,7 +95,6 @@ jobs:
       INPUT_HUGO_SKIP_CI: ${{ inputs.hugo_skip_ci }}
       INPUT_CI_BACKEND: ${{ inputs.ci_backend }}
       VAR_CI_BACKEND: ${{ vars.HUGO_CI_BACKEND }}
-      HAS_GCP_SA: ${{ secrets.GCP_SA != '' }}
       PR_BODY: ${{ github.event.pull_request.body }}
       PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -121,6 +120,8 @@ jobs:
 
       - name: Resolve base ref, affected segments, shard matrix, and HUGO_SKIP_CI
         id: plan
+        env:
+          HAS_GCP_SA: ${{ secrets.GCP_SA != '' }}
         run: |
           set -euo pipefail
 
@@ -371,7 +372,6 @@ jobs:
       HUGO_CLOUDBUILD_REGION: ${{ vars.HUGO_CLOUDBUILD_REGION || 'us-central1' }}
       HUGO_CLOUDBUILD_BUCKET: ${{ vars.HUGO_CLOUDBUILD_BUCKET || '' }}
       HUGO_CLOUDBUILD_SA: ${{ vars.HUGO_CLOUDBUILD_SA || '' }}
-      CLOUDBUILD_STATE_FILE: ${{ runner.temp }}/hugo-cloudbuild-state.env
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -402,6 +402,7 @@ jobs:
           BUILD_DATE: ${{ needs.plan.outputs.build_date }}
         run: |
           set -euo pipefail
+          CLOUDBUILD_STATE_FILE="${RUNNER_TEMP}/hugo-cloudbuild-state.env"
           bash scripts/ci/cloudbuild-run.sh \
             --state-file "$CLOUDBUILD_STATE_FILE" \
             --artifacts-dir "test-results"
@@ -410,6 +411,7 @@ jobs:
         if: cancelled()
         run: |
           set -euo pipefail
+          CLOUDBUILD_STATE_FILE="${RUNNER_TEMP}/hugo-cloudbuild-state.env"
           bash scripts/ci/cloudbuild-run.sh --cancel-from-state "$CLOUDBUILD_STATE_FILE"
 
       - name: Upload Cloud Build JUnit and summary artifacts

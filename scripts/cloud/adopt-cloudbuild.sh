@@ -67,13 +67,80 @@ gcloud_check() {
   "$GCLOUD_BIN" "$@" >/dev/null 2>&1
 }
 
+resolve_tf_bool() {
+  local var_name="$1"
+  local env_key="TF_VAR_${var_name}"
+  local env_val="${!env_key:-}"
+  if [ -n "$env_val" ]; then
+    case "$(printf '%s' "$env_val" | tr '[:upper:]' '[:lower:]')" in
+      false|0) printf 'false\n'; return 0 ;;
+      true|1) printf 'true\n'; return 0 ;;
+    esac
+  fi
+
+  python3 - "$ENV_DIR" "$var_name" <<'PYEOF'
+import glob, json, os, re, sys
+
+env_dir, var_name = sys.argv[1], sys.argv[2]
+
+def parse_hcl_bool(path, key):
+    try:
+        raw = open(path, "r", encoding="utf-8", errors="replace").read()
+    except OSError:
+        return None
+    # Strip /* ... */ block comments first, then line comments (# or //).
+    raw = re.sub(r"/\*.*?\*/", "", raw, flags=re.DOTALL)
+    val = None
+    pat = re.compile(r"^\s*" + re.escape(key) + r"\s*=\s*(true|false)\b", re.IGNORECASE)
+    for line in raw.splitlines():
+        line = re.split(r"(?:#|//)", line, maxsplit=1)[0]
+        m = pat.match(line)
+        if m:
+            val = m.group(1).lower()
+    return val
+
+def parse_json_bool(path, key):
+    try:
+        data = json.load(open(path, "r", encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if isinstance(data, dict) and key in data:
+        v = data[key]
+        if isinstance(v, bool):
+            return "true" if v else "false"
+        if isinstance(v, str) and v.lower() in ("true", "false"):
+            return v.lower()
+    return None
+
+# Follow Terraform auto-loaded tfvars precedence (lowest to highest):
+# terraform.tfvars -> terraform.tfvars.json -> *.auto.tfvars / *.auto.tfvars.json (lexical).
+candidates = []
+for fixed in ("terraform.tfvars", "terraform.tfvars.json"):
+    p = os.path.join(env_dir, fixed)
+    if os.path.isfile(p):
+        candidates.append(p)
+auto_files = sorted(
+    glob.glob(os.path.join(env_dir, "*.auto.tfvars"))
+    + glob.glob(os.path.join(env_dir, "*.auto.tfvars.json"))
+)
+candidates.extend(auto_files)
+
+result = "true"
+for path in candidates:
+    parsed = parse_json_bool(path, var_name) if path.endswith(".json") else parse_hcl_bool(path, var_name)
+    if parsed is not None:
+        result = parsed
+print(result)
+PYEOF
+}
+
 NEED_BUCKET_CHECK=1
-if [ "${TF_VAR_cloudbuild_create_bucket:-true}" = "false" ]; then
+if [ "$(resolve_tf_bool cloudbuild_create_bucket)" = "false" ]; then
   NEED_BUCKET_CHECK=0
 fi
 
 NEED_SA_CHECK=1
-if [ "${TF_VAR_cloudbuild_create_worker_sa:-true}" = "false" ]; then
+if [ "$(resolve_tf_bool cloudbuild_create_worker_sa)" = "false" ]; then
   NEED_SA_CHECK=0
 fi
 
