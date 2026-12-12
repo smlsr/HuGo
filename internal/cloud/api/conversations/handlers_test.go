@@ -2099,8 +2099,11 @@ func TestOfflineQueueRealDevicesStoreSingleConnSQLiteAndCompensation(t *testing.
 		if _, err := env.botsStore.Conversations().Get(acmeCtx, compConvID); !errors.Is(err, ports.ErrNotFound) {
 			t.Fatalf("expected conversation %s to be compensated/deleted, got err=%v", compConvID, err)
 		}
+		if sel, found, err := env.handler.ActiveSelections().GetActiveSelection(acmeCtx, compConvID); err != nil || found {
+			t.Fatalf("expected active_selection cleared for rolled-back new conversation %s, got found=%v sel=%+v err=%v", compConvID, found, sel, err)
+		}
 
-		// Failing Enqueue on existing conversation ID restores priorConv instead of leaving mutated metadata.
+		// Failing Enqueue on existing conversation ID without prior active_selection restores priorConv and clears leaked active_selection.
 		origConv, err := env.botsStore.Conversations().Get(acmeCtx, seededAcmeConv)
 		if err != nil {
 			t.Fatalf("get seededAcmeConv before failing upsert: %v", err)
@@ -2113,6 +2116,11 @@ func TestOfflineQueueRealDevicesStoreSingleConnSQLiteAndCompensation(t *testing.
 			"id":    seededAcmeConv,
 			"kind":  "direct",
 			"title": "Mutated Title That Must Roll Back",
+			"selection": map[string]any{
+				"mode":             "manual",
+				"model_ref":        "cloud:google/gemini-4-neon",
+				"reasoning_effort": "low",
+			},
 		}, nil)
 		if resp.StatusCode != http.StatusInternalServerError {
 			t.Fatalf("failing enqueue existing conv status=%d want 500 body=%s", resp.StatusCode, raw)
@@ -2128,8 +2136,11 @@ func TestOfflineQueueRealDevicesStoreSingleConnSQLiteAndCompensation(t *testing.
 		if gotTitle != origTitle {
 			t.Fatalf("existing conversation title not restored: got %q want %q", gotTitle, origTitle)
 		}
+		if sel, found, err := env.handler.ActiveSelections().GetActiveSelection(acmeCtx, seededAcmeConv); err != nil || found {
+			t.Fatalf("expected active_selection cleared when prior selection was unset on %s, got found=%v sel=%+v err=%v", seededAcmeConv, found, sel, err)
+		}
 
-		// Failing Enqueue on offline SendMessage -> 500 + deleted message/run + restored staged selection.
+		// Failing Enqueue on offline SendMessage -> 500 + deleted message/run + cleared active_selection + restored staged selection.
 		msgsBefore, _ := env.botsStore.Messages().List(acmeCtx, ports.ListOpts{Filter: map[string]string{"conversation_id": seededAcmeConv}, Limit: 50})
 		runsBefore, _ := env.botsStore.Runs().List(acmeCtx, ports.ListOpts{Filter: map[string]string{"conversation_id": seededAcmeConv}, Limit: 50})
 
@@ -2145,8 +2156,38 @@ func TestOfflineQueueRealDevicesStoreSingleConnSQLiteAndCompensation(t *testing.
 			t.Fatalf("expected message & run rows compensated on enqueue failure: msgs %d->%d runs %d->%d",
 				len(msgsBefore.Items), len(msgsAfter.Items), len(runsBefore.Items), len(runsAfter.Items))
 		}
+		if sel, found, err := env.handler.ActiveSelections().GetActiveSelection(acmeCtx, seededAcmeConv); err != nil || found {
+			t.Fatalf("expected active_selection cleared after sendMessage rollback on %s, got found=%v sel=%+v err=%v", seededAcmeConv, found, sel, err)
+		}
 		if active := env.staged.ActiveCount(acmeAccountID); active != 2 {
 			t.Fatalf("expected both staged prompts restored after enqueue failure, got ActiveCount=%d want 2", active)
+		}
+
+		// Failing Enqueue when prior active_selection existed restores the prior selection instead of deleting it.
+		priorSel := modelselect.ModelSelection{
+			Mode:            modelselect.SelectionModeManual,
+			ModelRef:        "cloud:anthropic/claude-opus",
+			ReasoningEffort: modelselect.ReasoningEffortHigh,
+		}
+		if err := env.handler.ActiveSelections().SetActiveSelection(acmeCtx, seededAcmeConv, priorSel); err != nil {
+			t.Fatalf("seed prior active_selection: %v", err)
+		}
+		resp, raw = env.doJSON(t, http.MethodPost, "/api/v1/bots/"+atlasBotID+"/conversations", ownerTok, map[string]any{
+			"id":    seededAcmeConv,
+			"kind":  "direct",
+			"title": "Mutated Title With Prior Selection",
+			"selection": map[string]any{
+				"mode":             "manual",
+				"model_ref":        "cloud:google/gemini-4-neon",
+				"reasoning_effort": "low",
+			},
+		}, nil)
+		if resp.StatusCode != http.StatusInternalServerError {
+			t.Fatalf("failing enqueue with prior selection status=%d want 500 body=%s", resp.StatusCode, raw)
+		}
+		restoredSel, found, err := env.handler.ActiveSelections().GetActiveSelection(acmeCtx, seededAcmeConv)
+		if err != nil || !found || restoredSel != priorSel {
+			t.Fatalf("expected prior active_selection restored, got found=%v sel=%+v want %+v err=%v", found, restoredSel, priorSel, err)
 		}
 	})
 

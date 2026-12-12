@@ -101,6 +101,7 @@ func (p RunSelectionPin) IsZero() bool {
 type ActiveSelectionStore interface {
 	GetActiveSelection(ctx context.Context, conversationID string) (modelselect.ModelSelection, bool, error)
 	SetActiveSelection(ctx context.Context, conversationID string, sel modelselect.ModelSelection) error
+	DeleteActiveSelection(ctx context.Context, conversationID string) error
 }
 
 // RunSelectionStore persists CR-010 pinned run selection metadata scoped by
@@ -150,6 +151,20 @@ func (s *MemorySelectionStore) SetActiveSelection(ctx context.Context, conversat
 		s.convSel[acct] = make(map[string]modelselect.ModelSelection)
 	}
 	s.convSel[acct][conversationID] = sel
+	return nil
+}
+
+// DeleteActiveSelection removes active_selection for conversationID in the caller's account.
+func (s *MemorySelectionStore) DeleteActiveSelection(ctx context.Context, conversationID string) error {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if m := s.convSel[acct]; m != nil {
+		delete(m, conversationID)
+	}
 	return nil
 }
 
@@ -524,16 +539,21 @@ func (h *Handler) CreateConversation(w http.ResponseWriter, r *http.Request, bot
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
 			if cErr := h.inTx(cleanupCtx, func(txCtx context.Context) error {
+				var dbErr error
 				if existedBefore {
-					if err := h.conversations.Put(txCtx, priorConv); err != nil {
-						return err
-					}
-					if hadPriorActiveSel && h.activeSelections != nil {
-						return h.activeSelections.SetActiveSelection(txCtx, rec.ID, priorActiveSel)
-					}
-					return nil
+					dbErr = h.conversations.Put(txCtx, priorConv)
+				} else {
+					dbErr = h.conversations.Delete(txCtx, rec.ID)
 				}
-				return h.conversations.Delete(txCtx, rec.ID)
+				var selErr error
+				if selResult.HasActiveSelection && h.activeSelections != nil {
+					if existedBefore && hadPriorActiveSel {
+						selErr = h.activeSelections.SetActiveSelection(txCtx, rec.ID, priorActiveSel)
+					} else {
+						selErr = h.activeSelections.DeleteActiveSelection(txCtx, rec.ID)
+					}
+				}
+				return errors.Join(dbErr, selErr)
 			}); cErr != nil {
 				h.logEvent(cleanupCtx, slog.LevelError, principal.AccountID, bot.ID, "", "enqueue_cleanup_failed", "createConversation", http.StatusInternalServerError)
 			}
@@ -974,6 +994,15 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request, conversati
 	// transaction and would deadlock single-conn SQLite if nested) or
 	// dispatching a live tunnel forward (so hugod's synced run transitions never
 	// get clobbered back to queued/fence=0 and child FK rows find the run).
+	var hadPriorActiveSel bool
+	var priorActiveSel modelselect.ModelSelection
+	if hasActiveSel && h.activeSelections != nil {
+		if prevSel, found, sErr := h.activeSelections.GetActiveSelection(ctx, conv.ID); sErr == nil && found {
+			hadPriorActiveSel = true
+			priorActiveSel = prevSel
+		}
+	}
+
 	var cmdID string
 	queued := plan.mode == remoteDeliveryQueue
 	persist := func(txCtx context.Context) error {
@@ -1009,9 +1038,18 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request, conversati
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
 			if cErr := h.inTx(cleanupCtx, func(txCtx context.Context) error {
+				var selErr error
+				if hasActiveSel && h.activeSelections != nil {
+					if hadPriorActiveSel {
+						selErr = h.activeSelections.SetActiveSelection(txCtx, conv.ID, priorActiveSel)
+					} else {
+						selErr = h.activeSelections.DeleteActiveSelection(txCtx, conv.ID)
+					}
+				}
 				return errors.Join(
 					h.messages.Delete(txCtx, msgRec.ID),
 					h.runs.Delete(txCtx, runRec.ID),
+					selErr,
 				)
 			}); cErr != nil {
 				h.logEvent(cleanupCtx, slog.LevelError, principal.AccountID, bot.ID, runID, "enqueue_cleanup_failed", "sendMessage", http.StatusInternalServerError)
