@@ -618,7 +618,9 @@ func (r *Registry) RemoveIfMatch(deviceID, sessionID string) bool {
 	return true
 }
 
-// RemoveDevice atomically removes and returns the active session for deviceID.
+// RemoveDevice atomically removes and returns the active session for deviceID,
+// marking it evicted under r.mu so ServeHTTP observes eviction ownership
+// atomically if RemoveIfMatch loses the race.
 func (r *Registry) RemoveDevice(deviceID string) (*Session, bool) {
 	if deviceID == "" {
 		return nil, false
@@ -630,13 +632,15 @@ func (r *Registry) RemoveDevice(deviceID string) (*Session, bool) {
 	if !ok || cur == nil {
 		return nil, false
 	}
+	cur.markEvicted()
 	delete(r.byDevice, deviceID)
 	r.deleteFromAccountLocked(cur.accountID, deviceID)
 	return cur, true
 }
 
 // RemoveAccountDevice atomically removes and returns the active session for
-// deviceID only when it belongs to accountID (strict tenant isolation).
+// deviceID only when it belongs to accountID (strict tenant isolation),
+// marking it evicted under r.mu.
 func (r *Registry) RemoveAccountDevice(accountID, deviceID string) (*Session, bool) {
 	if accountID == "" || deviceID == "" {
 		return nil, false
@@ -652,13 +656,14 @@ func (r *Registry) RemoveAccountDevice(accountID, deviceID string) (*Session, bo
 	if !ok || cur == nil {
 		return nil, false
 	}
+	cur.markEvicted()
 	delete(r.byDevice, deviceID)
 	r.deleteFromAccountLocked(accountID, deviceID)
 	return cur, true
 }
 
 // RemoveMatching atomically removes and returns all active sessions matching
-// predicate.
+// predicate, marking each removed session evicted under r.mu.
 func (r *Registry) RemoveMatching(match func(SessionInfo) bool) []*Session {
 	if match == nil {
 		return nil
@@ -672,6 +677,7 @@ func (r *Registry) RemoveMatching(match func(SessionInfo) bool) []*Session {
 			continue
 		}
 		if match(sess.Snapshot()) {
+			sess.markEvicted()
 			matched = append(matched, sess)
 			delete(r.byDevice, devID)
 			r.deleteFromAccountLocked(sess.accountID, devID)
@@ -680,7 +686,8 @@ func (r *Registry) RemoveMatching(match func(SessionInfo) bool) []*Session {
 	return matched
 }
 
-// DrainAll atomically removes and returns every active session in the registry.
+// DrainAll atomically removes and returns every active session in the registry,
+// marking each drained session evicted under r.mu.
 func (r *Registry) DrainAll() []*Session {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -688,6 +695,7 @@ func (r *Registry) DrainAll() []*Session {
 	out := make([]*Session, 0, len(r.byDevice))
 	for _, sess := range r.byDevice {
 		if sess != nil {
+			sess.markEvicted()
 			out = append(out, sess)
 		}
 	}

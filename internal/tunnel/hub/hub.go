@@ -521,11 +521,11 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	err = writeJSONFrame(readyCtx, ws, ready)
 	cancelReady()
 	if err != nil {
-		h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
+		removed := h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
 		h.recordSessionGauge(ctx)
-		h.logEvent(ctx, slog.LevelWarn, verified.AccountID, verified.DeviceID, "handshake_failed", "ready_write_failed")
-		_ = sess.CloseWithCode(CloseCodeUnauthorized, "handshake_failed")
-		if !sess.isSuperseded() {
+		if removed {
+			h.logEvent(ctx, slog.LevelWarn, verified.AccountID, verified.DeviceID, "handshake_failed", "ready_write_failed")
+			_ = sess.CloseWithCode(CloseCodeUnauthorized, "handshake_failed")
 			h.releasePredecessorChainOffline(context.WithoutCancel(ctx), sess, "disconnected", "ready_write_failed")
 		}
 		return
@@ -539,30 +539,30 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ymx, err := yamux.Client(netConn, h.yamuxConfig())
 	if err != nil {
 		cancelConn()
-		h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
+		removed := h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
 		h.recordSessionGauge(ctx)
-		h.logEvent(ctx, slog.LevelError, verified.AccountID, verified.DeviceID, "yamux_failed", "yamux_init_failed")
-		_ = sess.CloseWithCode(websocket.StatusInternalError, "yamux_init_failed")
-		if !sess.isSuperseded() {
+		if removed {
+			h.logEvent(ctx, slog.LevelError, verified.AccountID, verified.DeviceID, "yamux_failed", "yamux_init_failed")
+			_ = sess.CloseWithCode(websocket.StatusInternalError, "yamux_init_failed")
 			h.releasePredecessorChainOffline(context.WithoutCancel(ctx), sess, "disconnected", "yamux_init_failed")
 		}
 		return
 	}
 	if !sess.activate(ymx, cancelConn) {
-		h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
+		removed := h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
 		h.recordSessionGauge(ctx)
-		if !sess.isSuperseded() {
+		if removed {
 			h.releasePredecessorChainOffline(context.WithoutCancel(ctx), sess, "disconnected", "activation_aborted")
 		}
 		return
 	}
 
 	if !h.announceOnline(ctx, sess) {
-		h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
-		_ = sess.Close()
+		removed := h.sessions.RemoveIfMatch(sess.DeviceID(), sess.ID())
 		h.recordSessionGauge(context.WithoutCancel(ctx))
-		if !sess.isSuperseded() {
-			h.releasePredecessorChainOffline(context.WithoutCancel(ctx), sess, "evicted", "evicted_before_online")
+		if removed {
+			_ = sess.Close()
+			h.releasePredecessorChainOffline(context.WithoutCancel(ctx), sess, "disconnected", "closed_before_online")
 		}
 		return
 	}
@@ -904,9 +904,6 @@ func (h *Hub) announceOnline(ctx context.Context, sess *Session) bool {
 	sess.eventMu.Lock()
 	if sess.closed.Load() || sess.isEvicted() || sess.isSuperseded() || sess.announcedOffline {
 		sess.eventMu.Unlock()
-		if !sess.isSuperseded() {
-			h.releasePredecessorChainOffline(context.WithoutCancel(ctx), sess, "evicted", "evicted_before_online")
-		}
 		return false
 	}
 	sess.announcedOnline = true
