@@ -126,3 +126,13 @@ Deterministic Agent Client Protocol (ACP) JSON-RPC 2.0 NDJSON fixtures driven by
   - Local BYOK and Ollama/vLLM runs under `hosted_by = byok` and `hosted_by = local` asserting `billed_cost_micros = 0` and zero `credit_balances` debit while recording `estimated_provider_cost_micros` for BYOK.
   - Fly/E2B compute runtime windows (`seconds`), Browserbase/Kernel cloud stealth vs. BYOK browser sessions, cloud routine DAG steps, GCS blob storage/egress bytes, monthly `usage_budgets` threshold + `402 budget_exceeded` hard-stop cases, and multi-kind nightly reconciliation drift (`<= 1%` pass vs. `> 1%` alert).
   - Concrete fixture files shipped by `CAP-BIL-METER`: `fixtures/data/billing/price_list.json` (15 global SKUs covering OpenAI, Anthropic, Google, xAI, `hugo/router-fast`, embeddings, multimodal audio/image, Fly/E2B compute, Browserbase/Kernel browser, routine DAG steps, GCS egress/standard storage, and MCP gateway calls) and `fixtures/data/billing/usage_vectors.json` (14 per-bucket normalization/costing vectors + 2 reconciliation drift vectors verified in `internal/billing/meter`).
+
+## Fake Google / Gmail OIDC IdP (`fixtures/data/idp/google_users.yaml`, `CAP-AUTH-GMAIL-JIT`, `CR-017`)
+
+Mounted at `/fake/idp/google` via append-only `cmd/hugo-fakes/wire.go` (`cmd/hugo-fakes/idpgoogle/`) serving standard OIDC discovery (`/.well-known/openid-configuration`), deterministic RS256 JWKS (`/jwks`), PKCE S256 `/authorize`, single-use code `/token`, and `/userinfo` with Google claims (`email`, `email_verified`, `name`, `picture`, `locale`, `hd`):
+
+- `owner@acme.test` (`email_verified: true`) — existing seeded verified user bound to `acme` without duplicating workspace (`provisioned: false`).
+- `newgoogle@gmail.test` (`email_verified: true`) — net-new verified Gmail persona triggering atomic JIT user + personal `free` workspace + `owner` grant + Casbin + `identities` creation (`provisioned: true`).
+- `unverified@gmail.test` (`email_verified: false`) — unverified Gmail persona refused with canonical `401 invalid_credentials` and zero PII/token logging.
+- `disallowed@blocked.test` (`email_verified: true`) — disallowed-domain persona for `allowed_email_domains` refusal verification.
+- `multi@acme.test` (`email_verified: true`) — multi-account persona for `202` account chooser verification.

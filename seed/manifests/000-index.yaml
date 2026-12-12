@@ -23,3 +23,6 @@ manifests:
   - file: 255-xai-models.yaml
     owner: CAP-ENG-GROK
     description: Curated xAI Grok model pricing catalog in price_list (D-050).
+  - file: 281-google-oidc-preset.yaml
+    owner: CAP-AUTH-GMAIL-JIT
+    description: Seeded Google/Gmail ssokit OIDC provider preset with verified-email JIT enabled (CR-017).

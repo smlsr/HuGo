@@ -5,6 +5,7 @@ import (
 
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/browsermcp"
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/idp"
+	"github.com/hugo-ai/hugo/cmd/hugo-fakes/idpgoogle"
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/integrations"
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/llm"
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/mcp"
@@ -34,6 +35,12 @@ func registerFakes(mux *http.ServeMux, fixturesDir string) error {
 		return err
 	}
 	mountFake(mux, "idp", idpHandler)
+
+	googleIDPHandler, err := idpgoogle.NewHandlerFromDir(fixturesDir)
+	if err != nil {
+		return err
+	}
+	mountFake(mux, "idp/google", googleIDPHandler)
 
 	mountFake(mux, "providers", providers.NewDefaultHandler())
 

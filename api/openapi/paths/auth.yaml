@@ -537,7 +537,7 @@
       so login screens render provider buttons before a session exists.
       Never returns client secrets, `secret_ref`, or tenant-private settings.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-AUTH-GMAIL-JIT
     security: []
     x-public-reason: lists enabled login providers including Google/Gmail before sign-in
