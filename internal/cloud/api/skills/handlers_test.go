@@ -1495,12 +1495,12 @@ func TestAC7_LocalHandlerBotAppliersAndWireCloud(t *testing.T) {
 	}
 
 	// Unimplemented planned route still returns 501.
-	planReq := httptest.NewRequest(http.MethodGet, "/api/v1/computers", nil)
+	planReq := httptest.NewRequest(http.MethodGet, "/api/v1/channels", nil)
 	planReq.Header.Set("Authorization", "Bearer "+ownerTok)
 	planRec := httptest.NewRecorder()
 	cloudApp.Router.ServeHTTP(planRec, planReq)
 	if planRec.Code != http.StatusNotImplemented {
-		t.Fatalf("WireCloud GET /api/v1/computers = %d, want 501; body=%s", planRec.Code, planRec.Body.String())
+		t.Fatalf("WireCloud GET /api/v1/channels = %d, want 501; body=%s", planRec.Code, planRec.Body.String())
 	}
 }
 

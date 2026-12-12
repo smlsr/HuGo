@@ -4,8 +4,17 @@
     tags:
     - computers
     summary: List computers
+    description: |
+      Returns cursor-paginated computers scoped to the authenticated caller's
+      active tenant account from the cloud database copy (works offline while
+      paired bot devices are disconnected).
+
+      - Enforced by the shared Casbin enforcer (`x-authz: {obj: computer, act: read}`).
+      - Supports opaque cursor pagination with RFC 8288 `Link` headers and
+        optional filtering by `name`, `provider`, `state`, `role`, `region`,
+        `device_id`, and `always_on`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-COMPUTERS
     security:
     - session: []
@@ -16,12 +25,58 @@
     parameters:
     - $ref: '../hugo.v1.yaml#/components/parameters/Cursor'
     - $ref: '../hugo.v1.yaml#/components/parameters/Limit'
+    - name: name
+      in: query
+      required: false
+      description: Filter computers by exact display name.
+      schema:
+        type: string
+    - name: provider
+      in: query
+      required: false
+      description: Filter computers by provider (`docker`, `e2b`, `fly`, or `host`).
+      schema:
+        type: string
+    - name: state
+      in: query
+      required: false
+      description: Filter computers by lifecycle state (`creating`, `running`, `stopped`, `paused`, `gone`, `error`).
+      schema:
+        type: string
+    - name: role
+      in: query
+      required: false
+      description: Filter computers by computer role (`primary`, `additional`, `host`, `own_provider`, `byok_companion`).
+      schema:
+        type: string
+    - name: region
+      in: query
+      required: false
+      description: Filter computers by deployment region.
+      schema:
+        type: string
+    - name: device_id
+      in: query
+      required: false
+      description: Filter computers bound to a specific paired device ULID.
+      schema:
+        type: string
+    - name: always_on
+      in: query
+      required: false
+      description: Filter computers by always-on flag (`true` or `false`).
+      schema:
+        type: boolean
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
         content:
@@ -37,8 +92,23 @@
                     $ref: '../hugo.v1.yaml#/components/schemas/Computer'
                 next_cursor:
                   type: string
-            example:
-              items: []
+            examples:
+              acmeComputers:
+                summary: Companion computers in Acme Robotics
+                value:
+                  items:
+                  - id: 01J00000000000000000003001
+                    name: atlas-box
+                    provider: docker
+                    provider_ref: docker://atlas-box-01
+                    size: standard
+                    region: us-east-1
+                    state: running
+                    role: primary
+                    always_on: false
+                    device_id: 01J00000000000000000000201
+                    last_active_at: '2026-04-01T12:00:00Z'
+                    created_at: '2026-04-01T10:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -62,8 +132,30 @@
     tags:
     - computers
     summary: Create computer
+    description: |
+      Provisions or registers a named companion computer in the authenticated
+      caller's account after enforcing Casbin (`computer:write`) and account
+      entitlement limits (`allowed_providers`, `allowed_sizes`, `max_companions`,
+      `max_always_on`, and per-member sub-allocations).
+
+      Request body fields:
+      - `name` (string, required, 1..128 chars, unique within account)
+      - `provider` (string, required: `docker`, `e2b`, `fly`, or `host`)
+      - `size` (string, optional, default `standard`: `small`, `standard`, `large`)
+      - `region` (string, optional)
+      - `role` (string, optional, default `primary`: `primary`, `additional`, `host`, `own_provider`, `byok_companion`)
+      - `always_on` (boolean, optional, default `false`)
+      - `device_id` (string, optional ULID of paired device)
+      - `provider_ref` (string, optional external provider reference)
+      - `own_provider` (boolean, optional, marks BYOK/own-provider companion)
+      - `image` (string, optional container/VM image override)
+
+      Supports `Idempotency-Key` for safe retries. Persists the computer row in
+      the cloud store, provisions via the configured provider when available,
+      writes a hash-chained audit entry, emits `computer.state`, and enqueues a
+      `computer.create` command to paired bot devices.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-COMPUTERS
     security:
     - session: []
@@ -80,20 +172,40 @@
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            name: atlas-box
+            provider: e2b
+            size: standard
+            region: us-east-1
+            role: primary
+            always_on: false
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Computer'
-            example: {}
+            example:
+              id: 01J00000000000000000003001
+              name: atlas-box
+              provider: e2b
+              provider_ref: e2b://sbx_01
+              size: standard
+              region: us-east-1
+              state: running
+              role: primary
+              always_on: false
+              created_at: '2026-04-01T10:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -118,8 +230,16 @@
     tags:
     - computers
     summary: Get computer
+    description: |
+      Returns a single computer scoped to the authenticated caller's account
+      from the cloud database copy (works offline while paired bot devices are
+      disconnected).
+
+      - Enforced by Casbin (`x-authz: {obj: computer, act: read}`).
+      - Unknown or cross-tenant `computerId` values return `404 not_found`
+        without leaking whether the ID exists in another tenant.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-COMPUTERS
     security:
     - session: []
@@ -131,21 +251,39 @@
     - name: computerId
       in: path
       required: true
+      description: Computer ULID.
       schema:
         type: string
+      example: 01J00000000000000000003001
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Computer'
-            example: {}
+            example:
+              id: 01J00000000000000000003001
+              name: atlas-box
+              provider: docker
+              provider_ref: docker://atlas-box-01
+              size: standard
+              region: us-east-1
+              state: running
+              role: primary
+              always_on: false
+              device_id: 01J00000000000000000000201
+              last_active_at: '2026-04-01T12:00:00Z'
+              created_at: '2026-04-01T10:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -169,8 +307,18 @@
     tags:
     - computers
     summary: Update computer
+    description: |
+      Updates mutable attributes of an existing computer (`name`, `size`,
+      `region`, `role`, `always_on`, `device_id`) after verifying tenant
+      ownership (`404 not_found` for cross-tenant or unknown IDs before `403`
+      or `422`), Casbin (`computer:write`), and entitlement rules (`allowed_sizes`
+      when changing size, `max_always_on` when enabling `always_on`).
+
+      Supports `Idempotency-Key`, writes a hash-chained audit entry, notifies
+      the lifecycle manager when `always_on` changes, and enqueues an ordered
+      `computer.update` command for paired bot devices.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-COMPUTERS
     security:
     - session: []
@@ -182,8 +330,10 @@
     - name: computerId
       in: path
       required: true
+      description: Computer ULID.
       schema:
         type: string
+      example: 01J00000000000000000003001
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
@@ -192,20 +342,36 @@
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            name: atlas-box-renamed
+            always_on: true
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Computer'
-            example: {}
+            example:
+              id: 01J00000000000000000003001
+              name: atlas-box-renamed
+              provider: docker
+              provider_ref: docker://atlas-box-01
+              size: standard
+              region: us-east-1
+              state: running
+              role: primary
+              always_on: true
+              created_at: '2026-04-01T10:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -229,8 +395,18 @@
     tags:
     - computers
     summary: Delete computer
+    description: |
+      Destroys a companion computer via its configured provider (when present),
+      deletes its row from the cloud store, writes a hash-chained audit entry,
+      emits `computer.state` (`gone`), and enqueues an ordered `computer.delete`
+      command for paired bot devices.
+
+      - Enforced by Casbin (`x-authz: {obj: computer, act: admin}`).
+      - Cross-tenant or unknown `computerId` values return `404 not_found`
+        before permission refusal (`403`) to prevent cross-tenant existence leaks.
+      - Supports `Idempotency-Key`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-COMPUTERS
     security:
     - session: []
@@ -242,12 +418,23 @@
     - name: computerId
       in: path
       required: true
+      description: Computer ULID.
       schema:
         type: string
+      example: 01J00000000000000000003001
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     responses:
       '204':
         description: Deleted
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -272,8 +459,18 @@
     tags:
     - computers
     summary: Wake computer
+    description: |
+      Starts or resumes a stopped/paused computer (idempotent if already
+      `running`). Checks monthly included computer hours when applicable,
+      invokes the configured lifecycle manager / provider or forwards live over
+      the device tunnel, persists `state = running` and `last_active_at`, emits
+      `computer.state`, and writes a hash-chained audit entry.
+
+      When the computer is managed by a disconnected paired bot device, enqueues
+      an ordered `computer.wake` command (`202 Accepted`) unless `forward: true`
+      was explicitly requested (which returns `503 bot_offline`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-COMPUTERS
     security:
     - session: []
@@ -285,8 +482,10 @@
     - name: computerId
       in: path
       required: true
+      description: Computer ULID.
       schema:
         type: string
+      example: 01J00000000000000000003001
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
@@ -295,20 +494,61 @@
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            reason: user_open_screen
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Computer'
-            example: {}
+            example:
+              id: 01J00000000000000000003001
+              name: atlas-box
+              provider: e2b
+              provider_ref: e2b://sbx_01
+              size: standard
+              region: us-east-1
+              state: running
+              role: primary
+              always_on: false
+              last_active_at: '2026-04-01T12:05:00Z'
+              created_at: '2026-04-01T10:00:00Z'
+      '202':
+        description: Accepted — wake command queued for offline paired bot device.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/Computer'
+            example:
+              id: 01J00000000000000000003001
+              name: atlas-box
+              provider: docker
+              size: standard
+              state: stopped
+              role: primary
+              always_on: false
+              device_id: 01J00000000000000000000201
+              created_at: '2026-04-01T10:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -333,8 +573,17 @@
     tags:
     - computers
     summary: Sleep computer
+    description: |
+      Stops or pauses a running computer (idempotent if already `stopped` or
+      `paused`). Invokes the configured lifecycle manager / provider or forwards
+      live over the device tunnel, persists `state = stopped`, emits
+      `computer.state`, and writes a hash-chained audit entry.
+
+      When the computer is managed by a disconnected paired bot device, enqueues
+      an ordered `computer.sleep` command (`202 Accepted`) unless `forward: true`
+      was explicitly requested (which returns `503 bot_offline`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-COMPUTERS
     security:
     - session: []
@@ -346,8 +595,10 @@
     - name: computerId
       in: path
       required: true
+      description: Computer ULID.
       schema:
         type: string
+      example: 01J00000000000000000003001
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
@@ -356,20 +607,61 @@
           schema:
             type: object
             additionalProperties: true
-          example: {}
+          example:
+            reason: user_requested
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/Computer'
-            example: {}
+            example:
+              id: 01J00000000000000000003001
+              name: atlas-box
+              provider: e2b
+              provider_ref: e2b://sbx_01
+              size: standard
+              region: us-east-1
+              state: stopped
+              role: primary
+              always_on: false
+              last_active_at: '2026-04-01T12:05:00Z'
+              created_at: '2026-04-01T10:00:00Z'
+      '202':
+        description: Accepted — sleep command queued for offline paired bot device.
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/Computer'
+            example:
+              id: 01J00000000000000000003001
+              name: atlas-box
+              provider: docker
+              size: standard
+              state: running
+              role: primary
+              always_on: false
+              device_id: 01J00000000000000000000201
+              created_at: '2026-04-01T10:00:00Z'
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
