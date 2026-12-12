@@ -2736,6 +2736,22 @@ func (s *Service) resolveSnapshotBrowserID(target Target) string {
 	return snapshotBrowserKey(logicalID)
 }
 
+// routerBlankFallbackURL is an RFC 2606 non-routable placeholder used solely
+// when s.router.Resolve rejects "about:blank" because ports.IsSensitiveBrowserURL
+// blocks the "about:" prefix, allowing org/bot routing policy, offline checks
+// (ErrHostOfflineLocalOnly), and preAttachedSessionAllowed to still run.
+const routerBlankFallbackURL = "https://blank.invalid/"
+
+func (s *Service) resolveRouterURL(ctx context.Context, req ports.RouteRequest) (ports.RouteDecision, error) {
+	dec, err := s.router.Resolve(ctx, req)
+	if err != nil && isAboutBlank(req.URL) && errors.Is(err, ports.ErrSiteBlocked) {
+		fallbackReq := req
+		fallbackReq.URL = routerBlankFallbackURL
+		return s.router.Resolve(ctx, fallbackReq)
+	}
+	return dec, err
+}
+
 func (s *Service) planExecutionTarget(ctx context.Context, target Target, actionURL string) (executionPlan, error) {
 	return s.planExecutionTargetWithOptions(ctx, target, actionURL, planOptions{})
 }
@@ -2747,31 +2763,61 @@ func (s *Service) planExecutionTargetWithOptions(
 	opts planOptions,
 ) (executionPlan, error) {
 	cachedSess, cachedKind := s.findAnyCachedSessionWithKind(target.browserID())
-	hasExisting := target.BrowserSession != nil || (!opts.requireBrowserSession && target.CDPSession != nil) || cachedSess != nil
+	var existingSess ports.BrowserSession
+	if target.BrowserSession != nil {
+		existingSess = target.BrowserSession
+	} else if cachedSess != nil {
+		existingSess = cachedSess
+	}
+	hasExistingBrowserSession := existingSess != nil
+	hasExisting := hasExistingBrowserSession || (!opts.requireBrowserSession && target.CDPSession != nil)
+	canAllowBlockedLiveTab := opts.allowBlockedLiveTab && hasExistingBrowserSession
 
-	// Resolve effective live routeURL when actionURL is omitted (or about:blank
-	// unless preserveAboutBlank explicitly preserves an about:blank destination).
-	// Validate it against the sensitive-site blocklist and disallowed schemes
-	// BEFORE calling s.router.Resolve or touching any session handle, unless
-	// allowBlockedLiveTab permits list/close cleanup of an active blocked tab.
+	// Resolve effective live routeURL when actionURL is omitted or about:blank,
+	// and validate it against the sensitive-site blocklist and disallowed schemes
+	// BEFORE calling s.router.Resolve or touching any session handle.
+	// - preserveAboutBlank (explicit Tabs new/switch to about:blank): keep
+	//   "about:blank" for s.router.Resolve / policy / audit while still failing
+	//   closed if the live active tab is on a blocked site or disallowed scheme.
+	// - canAllowBlockedLiveTab (Tabs list or blocked-tab close on an existing
+	//   BrowserSession with omitted CurrentURL): read the BrowserSession's active
+	//   tab directly (never letting stale actions.CachedURL / CDPSession erase a
+	//   non-blocked BrowserSession tab) and substitute "about:blank" when blocked
+	//   so s.router.Resolve still enforces backend/offline policy.
 	routeURL := strings.TrimSpace(actionURL)
-	if routeURL == "" {
-		if live := s.resolveLiveBrowserURL(ctx, target, nil, nil); live != "" && !isAboutBlank(live) {
-			if opts.allowBlockedLiveTab && (isBlockedBrowserURL(live) || isDisallowedRedirectScheme(live)) {
-				routeURL = ""
-			} else {
+	if opts.preserveAboutBlank && isAboutBlank(routeURL) {
+		var live string
+		if opts.requireBrowserSession && existingSess != nil {
+			live = activeBrowserSessionURL(ctx, existingSess)
+		}
+		if live == "" {
+			live = s.resolveLiveBrowserURL(ctx, target, nil, nil)
+		}
+		if live != "" && (isBlockedBrowserURL(live) || isDisallowedRedirectScheme(live)) {
+			return executionPlan{
+				routeMeta:    fallbackRouteMeta(target),
+				refBrowserID: s.resolveSnapshotBrowserID(target),
+				resolvedURL:  live,
+			}, ports.ErrSiteBlocked
+		}
+		routeURL = "about:blank"
+	} else if canAllowBlockedLiveTab && routeURL == "" {
+		sessLive := activeBrowserSessionURL(ctx, existingSess)
+		switch {
+		case sessLive != "" && (isBlockedBrowserURL(sessLive) || isDisallowedRedirectScheme(sessLive)):
+			routeURL = "about:blank"
+		case sessLive != "" && !isAboutBlank(sessLive):
+			routeURL = sessLive
+		case isAboutBlank(sessLive):
+			routeURL = "about:blank"
+		default:
+			if live := s.resolveLiveBrowserURL(ctx, target, nil, nil); live != "" && !isAboutBlank(live) {
 				routeURL = live
 			}
 		}
-	} else if isAboutBlank(routeURL) {
-		if opts.preserveAboutBlank {
-			routeURL = ""
-		} else if live := s.resolveLiveBrowserURL(ctx, target, nil, nil); live != "" && !isAboutBlank(live) {
-			if opts.allowBlockedLiveTab && (isBlockedBrowserURL(live) || isDisallowedRedirectScheme(live)) {
-				routeURL = ""
-			} else {
-				routeURL = live
-			}
+	} else if routeURL == "" || isAboutBlank(routeURL) {
+		if live := s.resolveLiveBrowserURL(ctx, target, nil, nil); live != "" && !isAboutBlank(live) {
+			routeURL = live
 		} else {
 			routeURL = ""
 		}
@@ -2785,9 +2831,9 @@ func (s *Service) planExecutionTargetWithOptions(
 	}
 
 	// Resolve routing policy whenever target.RouteDecision is given or s.router
-	// is configured with a real non-blank route URL (or when opening a new
-	// session). Never synthesize RouteRequest.PreferredBackend from a pre-attached
-	// handle and never call s.router.Resolve with an empty URL on blank sessions.
+	// is configured with a non-empty route URL (or when opening a new session).
+	// Never synthesize RouteRequest.PreferredBackend from a pre-attached handle
+	// and never call s.router.Resolve with an empty URL on blank sessions.
 	var resolvedDec *ports.RouteDecision
 	explicitDecision := target.RouteDecision != nil
 	if explicitDecision {
@@ -2799,7 +2845,7 @@ func (s *Service) planExecutionTargetWithOptions(
 			if target.HostOnline != nil {
 				hostOnline = *target.HostOnline
 			}
-			dec, err := s.router.Resolve(ctx, ports.RouteRequest{
+			routeReq := ports.RouteRequest{
 				AccountID:        resolveAccountID(ctx, target.AccountID),
 				BotID:            strings.TrimSpace(target.BotID),
 				URL:              routeURL,
@@ -2807,20 +2853,21 @@ func (s *Service) planExecutionTargetWithOptions(
 				Placement:        strings.TrimSpace(target.Placement),
 				HostOnline:       hostOnline,
 				PreferredBackend: target.PreferredBackend,
-			})
-			if err != nil {
-				if opts.allowBlockedLiveTab && errors.Is(err, ports.ErrSiteBlocked) && hasExisting {
-					routeURL = ""
-				} else {
-					return executionPlan{
-						routeMeta:    fallbackRouteMeta(target),
-						refBrowserID: s.resolveSnapshotBrowserID(target),
-						resolvedURL:  routeURL,
-					}, err
-				}
-			} else {
-				resolvedDec = &dec
 			}
+			dec, err := s.resolveRouterURL(ctx, routeReq)
+			if err != nil && canAllowBlockedLiveTab && errors.Is(err, ports.ErrSiteBlocked) && !isAboutBlank(routeURL) {
+				routeURL = "about:blank"
+				routeReq.URL = routeURL
+				dec, err = s.resolveRouterURL(ctx, routeReq)
+			}
+			if err != nil {
+				return executionPlan{
+					routeMeta:    fallbackRouteMeta(target),
+					refBrowserID: s.resolveSnapshotBrowserID(target),
+					resolvedURL:  routeURL,
+				}, err
+			}
+			resolvedDec = &dec
 		} else if !hasExisting {
 			return executionPlan{
 				routeMeta:    fallbackRouteMeta(target),

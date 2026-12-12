@@ -4850,4 +4850,260 @@ func TestBRWExtractBugbotRound4Regressions(t *testing.T) {
 			t.Fatalf("Tabs(close active router-blocked tab) = (%+v, %v), want [tab-crm]", closeRtr.Tabs, err)
 		}
 	})
+
+	// Round 5 tight scoping & fail-closed guarantees on preserveAboutBlank and
+	// allowBlockedLiveTab.
+	t.Run("3_Round5TightScopingAndFailClosedRouting", func(t *testing.T) {
+		// 3a. CurrentURL == "about:blank" with omitted req.URL (new) or missing
+		// switch destination MUST NOT enable preserveAboutBlank.
+		polRestricted := &siteAwarePolicy{
+			denySites: map[string]bool{"restricted.acme.test": true},
+		}
+		ftsRestricted := newFakeBrowserTabSession(t, "https://restricted.acme.test/admin", []ports.BrowserTab{
+			{ID: "tab-restricted", URL: "https://restricted.acme.test/admin", Title: "Admin", Active: true},
+		})
+		svcRestricted := extract.NewService(extract.Config{
+			Policy: polRestricted,
+			Audit:  actions.NewMemoryAuditRecorder(),
+			Router: browserfake.NewRouter(nil, nil),
+		})
+		if _, err := svcRestricted.Tabs(ctx, extract.Target{
+			AccountID:      "acct_acme",
+			BotID:          "bot_atlas",
+			RunID:          "run_r5_3a_new",
+			CurrentURL:     "about:blank",
+			BrowserSession: ftsRestricted,
+		}, extract.TabsRequest{Action: "new", URL: ""}); !errors.Is(err, extract.ErrPolicyDenied) {
+			t.Fatalf("Tabs(new URL=\"\", CurrentURL=\"about:blank\" on restricted tab) err = %v, want ErrPolicyDenied", err)
+		}
+		if _, err := svcRestricted.Tabs(ctx, extract.Target{
+			AccountID:      "acct_acme",
+			BotID:          "bot_atlas",
+			RunID:          "run_r5_3a_switch",
+			CurrentURL:     "about:blank",
+			BrowserSession: ftsRestricted,
+		}, extract.TabsRequest{Action: "switch", TabID: "tab-missing"}); !errors.Is(err, extract.ErrPolicyDenied) {
+			t.Fatalf("Tabs(switch missing tab, CurrentURL=\"about:blank\" on restricted tab) err = %v, want ErrPolicyDenied", err)
+		}
+
+		// 3b. preserveAboutBlank keeps routing active via s.router.Resolve:
+		// (i) !hasExisting opens a new backend session cleanly (no ErrInvalidInput),
+		// (ii) host offline + local_only fails closed with ErrHostOfflineLocalOnly,
+		// (iii) incompatible pre-attached session is NOT reused,
+		// (iv) blocked live active tab fails closed with ErrSiteBlocked.
+		pwNewBackend := &stubBackend{
+			kind: ports.BrowserBackendPlaywrightMCP,
+			openFn: func(context.Context, ports.BrowserOpenRequest) (ports.BrowserSession, error) {
+				return newFakeBrowserTabSession(t, "https://crm.acme.test/leads", []ports.BrowserTab{
+					{ID: "t1", URL: "about:blank", Title: "Blank", Active: true},
+				}), nil
+			},
+		}
+		svcFreshBlank := extract.NewService(extract.Config{
+			Policy: &stubPolicy{outcome: ports.PolicyOutcomeAllow},
+			Audit:  actions.NewMemoryAuditRecorder(),
+			Router: browserfake.NewRouter(nil, nil),
+			Backends: map[ports.BrowserBackendKind]ports.BrowserBackend{
+				ports.BrowserBackendPlaywrightMCP: pwNewBackend,
+			},
+		})
+		if _, err := svcFreshBlank.Tabs(ctx, extract.Target{
+			AccountID: "acct_acme",
+			BotID:     "bot_atlas",
+			RunID:     "run_r5_3b_fresh",
+			BrowserID: "br-r5-fresh",
+		}, extract.TabsRequest{Action: "new", URL: "about:blank"}); err != nil {
+			t.Fatalf("Tabs(new about:blank without existing session) err = %v, want nil", err)
+		}
+		if pwNewBackend.openCalls.Load() != 1 {
+			t.Fatalf("expected 1 backend Open call on fresh about:blank tab, got %d", pwNewBackend.openCalls.Load())
+		}
+
+		localOnlyRepo := browserfake.NewRoutingRepo()
+		if err := localOnlyRepo.PutOrgPolicy(ctx, ports.BrowserRoutingPolicy{
+			ID:              "org-local-only",
+			Mode:            ports.BrowserRoutingModeLocalOnly,
+			OfflineFallback: ports.BrowserOfflineFailHostOffline,
+		}, 0); err != nil {
+			t.Fatalf("PutOrgPolicy(local_only): %v", err)
+		}
+		hostOffline := false
+		svcOffline := extract.NewService(extract.Config{
+			Policy: &stubPolicy{outcome: ports.PolicyOutcomeAllow},
+			Audit:  actions.NewMemoryAuditRecorder(),
+			Router: browserfake.NewRouter(localOnlyRepo, nil),
+		})
+		if _, err := svcOffline.Tabs(ctx, extract.Target{
+			AccountID:      "acct_acme",
+			BotID:          "bot_atlas",
+			RunID:          "run_r5_3b_offline",
+			HostOnline:     &hostOffline,
+			BrowserSession: ftsRestricted,
+		}, extract.TabsRequest{Action: "new", URL: "about:blank"}); !errors.Is(err, ports.ErrHostOfflineLocalOnly) {
+			t.Fatalf("Tabs(new about:blank while host offline local_only) err = %v, want ErrHostOfflineLocalOnly", err)
+		}
+
+		stealthRepo := browserfake.NewRoutingRepo()
+		if err := stealthRepo.PutOrgPolicy(ctx, ports.BrowserRoutingPolicy{
+			ID:              "org-stealth",
+			Mode:            ports.BrowserRoutingModeCloudStealth,
+			OfflineFallback: ports.BrowserOfflineQueueAndNotify,
+		}, 0); err != nil {
+			t.Fatalf("PutOrgPolicy(cloud_stealth): %v", err)
+		}
+		bbBackend := &stubBackend{
+			kind: ports.BrowserBackendBrowserbaseMCP,
+			openFn: func(context.Context, ports.BrowserOpenRequest) (ports.BrowserSession, error) {
+				return newFakeBrowserTabSession(t, "https://crm.acme.test/leads", []ports.BrowserTab{
+					{ID: "t-bb", URL: "about:blank", Title: "Blank", Active: true},
+				}), nil
+			},
+		}
+		svcStealth := extract.NewService(extract.Config{
+			Policy: &stubPolicy{outcome: ports.PolicyOutcomeAllow},
+			Audit:  actions.NewMemoryAuditRecorder(),
+			Router: browserfake.NewRouter(stealthRepo, nil),
+			Backends: map[ports.BrowserBackendKind]ports.BrowserBackend{
+				ports.BrowserBackendBrowserbaseMCP: bbBackend,
+			},
+		})
+		incompatPersist := &customIDSession{
+			BrowserSession: ftsRestricted,
+			id:             "persist-r5-incompat",
+			kind:           ports.BrowserBackendPlaywrightPersistentMCP,
+		}
+		if _, err := svcStealth.Tabs(ctx, extract.Target{
+			AccountID:      "acct_acme",
+			BotID:          "bot_atlas",
+			RunID:          "run_r5_3b_incompat",
+			BrowserID:      "br-r5-incompat",
+			BrowserSession: incompatPersist,
+		}, extract.TabsRequest{Action: "new", URL: "about:blank"}); err != nil {
+			t.Fatalf("Tabs(new about:blank with incompatible pre-attached session) err = %v", err)
+		}
+		if bbBackend.openCalls.Load() != 1 {
+			t.Fatalf("expected BrowserbaseMCP open=1 instead of reusing incompatible persistent session, got %d", bbBackend.openCalls.Load())
+		}
+
+		ftsBankActive := newFakeBrowserTabSession(t, "https://crm.acme.test/leads", []ports.BrowserTab{
+			{ID: "tab-bank", URL: "https://bank.chase.com/accounts", Title: "Chase", Active: true},
+			{ID: "tab-crm", URL: "https://crm.acme.test/leads", Title: "CRM", Active: false},
+			{ID: "tab-blank", URL: "about:blank", Title: "Blank", Active: false},
+		})
+		svcDefault := extract.NewService(extract.Config{
+			Policy: &stubPolicy{outcome: ports.PolicyOutcomeAllow},
+			Audit:  actions.NewMemoryAuditRecorder(),
+			Router: browserfake.NewRouter(nil, nil),
+		})
+		if _, err := svcDefault.Tabs(ctx, extract.Target{
+			AccountID:      "acct_acme",
+			BotID:          "bot_atlas",
+			RunID:          "run_r5_3b_blocked_active",
+			BrowserSession: ftsBankActive,
+		}, extract.TabsRequest{Action: "new", URL: "about:blank"}); !errors.Is(err, extract.ErrSiteBlocked) {
+			t.Fatalf("Tabs(new about:blank while active tab is blocked bank) err = %v, want ErrSiteBlocked", err)
+		}
+
+		// 3c. allowBlockedLiveTab scoping:
+		// (i) !hasExistingBrowserSession MUST NOT suppress a blocked URL from actions.CachedURL.
+		actSvc := actions.NewService(actions.Config{
+			Policy: &stubPolicy{outcome: ports.PolicyOutcomeAllow},
+			Audit:  actions.NewMemoryAuditRecorder(),
+		})
+		actSvc.RecordSnapshot("br-r5-stale", snapshot.Snapshot{URL: "https://bank.chase.com/accounts", Title: "Chase"})
+		svcWithActions := extract.NewService(extract.Config{
+			Actions: actSvc,
+			Policy:  polRestricted,
+			Audit:   actions.NewMemoryAuditRecorder(),
+			Router:  browserfake.NewRouter(nil, nil),
+		})
+		if _, err := svcWithActions.Tabs(ctx, extract.Target{
+			AccountID: "acct_acme",
+			BotID:     "bot_atlas",
+			RunID:     "run_r5_3c_no_existing",
+			BrowserID: "br-r5-stale",
+		}, extract.TabsRequest{Action: "list"}); !errors.Is(err, extract.ErrSiteBlocked) {
+			t.Fatalf("Tabs(list without existing BrowserSession + stale blocked CachedURL) err = %v, want ErrSiteBlocked", err)
+		}
+
+		// (ii) Existing BrowserSession on a non-blocked tab (restricted.acme.test)
+		// MUST NOT have its live tab URL erased by a stale blocked actions.CachedURL.
+		if _, err := svcWithActions.Tabs(ctx, extract.Target{
+			AccountID:      "acct_acme",
+			BotID:          "bot_atlas",
+			RunID:          "run_r5_3c_stale_cache_does_not_erase",
+			BrowserID:      "br-r5-stale",
+			BrowserSession: ftsRestricted,
+		}, extract.TabsRequest{Action: "list"}); !errors.Is(err, extract.ErrPolicyDenied) {
+			t.Fatalf("Tabs(list on restricted BrowserSession + stale blocked CachedURL) err = %v, want ErrPolicyDenied (live tab URL must not be erased)", err)
+		}
+
+		// (iii) Closing an UNBLOCKED tab (tab-crm or tab-blank) while active tab is
+		// blocked MUST fail closed with ErrSiteBlocked.
+		for _, unblockedID := range []string{"tab-crm", "tab-blank"} {
+			if _, err := svcDefault.Tabs(ctx, extract.Target{
+				AccountID:      "acct_acme",
+				BotID:          "bot_atlas",
+				RunID:          "run_r5_3c_close_" + unblockedID,
+				BrowserSession: ftsBankActive,
+			}, extract.TabsRequest{Action: "close", TabID: unblockedID}); !errors.Is(err, extract.ErrSiteBlocked) {
+				t.Fatalf("Tabs(close unblocked %s while active tab is blocked) err = %v, want ErrSiteBlocked", unblockedID, err)
+			}
+		}
+
+		// (iv) Tabs(list) and Tabs(close blocked tab) STILL run s.router.Resolve on
+		// about:blank so ErrHostOfflineLocalOnly and preAttachedSessionAllowed apply.
+		if _, err := svcOffline.Tabs(ctx, extract.Target{
+			AccountID:      "acct_acme",
+			BotID:          "bot_atlas",
+			RunID:          "run_r5_3c_list_offline",
+			HostOnline:     &hostOffline,
+			BrowserSession: ftsBankActive,
+		}, extract.TabsRequest{Action: "list"}); !errors.Is(err, ports.ErrHostOfflineLocalOnly) {
+			t.Fatalf("Tabs(list on blocked tab while host offline local_only) err = %v, want ErrHostOfflineLocalOnly", err)
+		}
+		if _, err := svcOffline.Tabs(ctx, extract.Target{
+			AccountID:      "acct_acme",
+			BotID:          "bot_atlas",
+			RunID:          "run_r5_3c_close_offline",
+			HostOnline:     &hostOffline,
+			BrowserSession: ftsBankActive,
+		}, extract.TabsRequest{Action: "close", TabID: "tab-bank"}); !errors.Is(err, ports.ErrHostOfflineLocalOnly) {
+			t.Fatalf("Tabs(close blocked tab while host offline local_only) err = %v, want ErrHostOfflineLocalOnly", err)
+		}
+
+		bbListBackend := &stubBackend{
+			kind: ports.BrowserBackendBrowserbaseMCP,
+			openFn: func(context.Context, ports.BrowserOpenRequest) (ports.BrowserSession, error) {
+				return newFakeBrowserTabSession(t, "https://crm.acme.test/leads", []ports.BrowserTab{
+					{ID: "t-bb-safe", URL: "https://crm.acme.test/leads", Title: "CRM", Active: true},
+				}), nil
+			},
+		}
+		svcStealthList := extract.NewService(extract.Config{
+			Policy: &stubPolicy{outcome: ports.PolicyOutcomeAllow},
+			Audit:  actions.NewMemoryAuditRecorder(),
+			Router: browserfake.NewRouter(stealthRepo, nil),
+			Backends: map[ports.BrowserBackendKind]ports.BrowserBackend{
+				ports.BrowserBackendBrowserbaseMCP: bbListBackend,
+			},
+		})
+		incompatBlockedPersist := &customIDSession{
+			BrowserSession: ftsBankActive,
+			id:             "persist-r5-blocked",
+			kind:           ports.BrowserBackendPlaywrightPersistentMCP,
+		}
+		if _, err := svcStealthList.Tabs(ctx, extract.Target{
+			AccountID:      "acct_acme",
+			BotID:          "bot_atlas",
+			RunID:          "run_r5_3c_list_incompat",
+			BrowserID:      "br-r5-list-incompat",
+			BrowserSession: incompatBlockedPersist,
+		}, extract.TabsRequest{Action: "list"}); err != nil {
+			t.Fatalf("Tabs(list on blocked tab with incompatible pre-attached session) err = %v", err)
+		}
+		if bbListBackend.openCalls.Load() != 1 {
+			t.Fatalf("expected BrowserbaseMCP open=1 on blocked-tab list instead of reusing incompatible persistent session, got %d", bbListBackend.openCalls.Load())
+		}
+	})
 }

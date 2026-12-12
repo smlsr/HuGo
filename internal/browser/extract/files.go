@@ -1307,6 +1307,7 @@ func (s *Service) Tabs(ctx context.Context, target Target, req TabsRequest) (Tab
 		policyURL = newURL
 	}
 
+	var switchDestURL string
 	if op == "switch" {
 		destURL, found := s.preResolveSwitchTabURL(ctx, target, tabCtrl, tabID)
 		if found && destURL != "" {
@@ -1321,6 +1322,7 @@ func (s *Service) Tabs(ctx context.Context, target Target, req TabsRequest) (Tab
 				s.recordToolMetric(ctx, "blocked")
 				return TabsResult{}, ErrSiteBlocked
 			}
+			switchDestURL = destURL
 			policyURL = destURL
 		}
 	}
@@ -1341,11 +1343,19 @@ func (s *Service) Tabs(ctx context.Context, target Target, req TabsRequest) (Tab
 		browserID = firstNonEmpty(tabCtrl.ID(), target.browserID())
 	} else {
 		var planErr error
-		preserveAboutBlank := (op == "new" || op == "switch") && isAboutBlank(policyURL)
+		preserveAboutBlank := (op == "new" && isAboutBlank(newURL)) || (op == "switch" && isAboutBlank(switchDestURL))
+		allowBlockedLiveTab := false
+		if currentURL == "" {
+			if op == "list" {
+				allowBlockedLiveTab = true
+			} else if op == "close" {
+				allowBlockedLiveTab = s.closeTargetIsBlocked(ctx, target, tabID)
+			}
+		}
 		planOpts := planOptions{
 			requireBrowserSession: true,
 			preserveAboutBlank:    preserveAboutBlank,
-			allowBlockedLiveTab:   (op == "list" || op == "close") && (currentURL == "" || isAboutBlank(currentURL)),
+			allowBlockedLiveTab:   allowBlockedLiveTab,
 		}
 		plan, planErr = s.planExecutionTargetWithOptions(ctx, target, policyURL, planOpts)
 		if planErr != nil {
@@ -1366,7 +1376,7 @@ func (s *Service) Tabs(ctx context.Context, target Target, req TabsRequest) (Tab
 		}
 		routeMeta = plan.routeMeta
 		browserID = plan.refBrowserID
-		if plan.resolvedURL != "" && !preserveAboutBlank {
+		if plan.resolvedURL != "" {
 			policyURL = plan.resolvedURL
 		}
 	}
@@ -1484,6 +1494,75 @@ func (s *Service) preResolveSwitchTabURL(
 		}
 	}
 	return "", false
+}
+
+// closeTargetIsBlocked reports whether the tab targeted by a browser_tabs
+// "close" operation on an existing BrowserSession is itself on a blocked URL
+// (built-in sensitive/disallowed scheme or router ErrSiteBlocked). Closing an
+// unblocked tab while another active tab is blocked returns false so planning
+// fails closed with ErrSiteBlocked.
+func (s *Service) closeTargetIsBlocked(ctx context.Context, target Target, tabID string) bool {
+	sess := target.BrowserSession
+	if sess == nil {
+		sess = s.findAnyCachedSession(target.browserID())
+	}
+	if sess == nil {
+		return false
+	}
+	callCtx, cancel := s.deriveTimeout(ctx)
+	defer cancel()
+	rawTabs, err := sess.Tabs(callCtx)
+	if err != nil || len(rawTabs) == 0 {
+		return false
+	}
+	var targetURL string
+	if tabID != "" {
+		found := false
+		for _, t := range rawTabs {
+			if t.ID == tabID {
+				targetURL = strings.TrimSpace(t.URL)
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	} else {
+		for _, t := range rawTabs {
+			if t.Active {
+				targetURL = strings.TrimSpace(t.URL)
+				break
+			}
+		}
+		if targetURL == "" && len(rawTabs) == 1 {
+			targetURL = strings.TrimSpace(rawTabs[0].URL)
+		}
+	}
+	if targetURL == "" || isAboutBlank(targetURL) {
+		return false
+	}
+	if isBlockedBrowserURL(targetURL) || isDisallowedRedirectScheme(targetURL) {
+		return true
+	}
+	if s.router != nil && target.RouteDecision == nil {
+		hostOnline := true
+		if target.HostOnline != nil {
+			hostOnline = *target.HostOnline
+		}
+		if _, rErr := s.router.Resolve(ctx, ports.RouteRequest{
+			AccountID:        resolveAccountID(ctx, target.AccountID),
+			BotID:            strings.TrimSpace(target.BotID),
+			URL:              targetURL,
+			RunOrigin:        strings.TrimSpace(target.Origin),
+			Placement:        strings.TrimSpace(target.Placement),
+			HostOnline:       hostOnline,
+			PreferredBackend: target.PreferredBackend,
+		}); errors.Is(rErr, ports.ErrSiteBlocked) {
+			return true
+		}
+	}
+	return false
 }
 
 func collectBrowserAliasIDs(ids ...string) []string {
