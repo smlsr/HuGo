@@ -1237,3 +1237,241 @@ func TestAC7_OfflineQueueForwarder503AppliersAndLogHygiene(t *testing.T) {
 		}
 	}
 }
+
+type sequenceForwarder struct {
+	mu       sync.Mutex
+	statuses []int
+	calls    int
+}
+
+func (f *sequenceForwarder) Forward(w http.ResponseWriter, _ *http.Request, _ string) error {
+	f.mu.Lock()
+	idx := f.calls
+	f.calls++
+	status := http.StatusOK
+	if idx < len(f.statuses) {
+		status = f.statuses[idx]
+	}
+	f.mu.Unlock()
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(`{"attempt":` + string(rune('0'+idx+1)) + `}`))
+	return nil
+}
+
+func (f *sequenceForwarder) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+// TestBugbotR2_01_IdempotencyExcludesTransient408And429 verifies Round 2 Finding #1:
+// transient 408 Request Timeout and 429 Too Many Requests responses are never
+// cached in withIdempotency so retries with the same Idempotency-Key execute fresh.
+func TestBugbotR2_01_IdempotencyExcludesTransient408And429(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		transientStatus int
+		idemKey         string
+	}{
+		{"timeout_408", http.StatusRequestTimeout, "idem-transient-408"},
+		{"ratelimit_429", http.StatusTooManyRequests, "idem-transient-429"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := setupSeededCloudApp(t, nil)
+			seqFwd := &sequenceForwarder{statuses: []int{tc.transientStatus, http.StatusOK, http.StatusTeapot}}
+			fx.cloudApp.Forwarder = seqFwd
+			ownerTok := mintToken(t, "owner@acme.test", "acme")
+
+			headers := map[string]string{
+				httpx.HeaderIdempotencyKey: tc.idemKey,
+				botsapi.HeaderForwardMode:  "live",
+			}
+			body := map[string]any{"name": "Transient Retry Bot"}
+
+			// 1. First attempt hits transient 408/429 -> must NOT be cached.
+			r1, _ := doJSON(t, fx.server, http.MethodPost, "/api/v1/bots", ownerTok, headers, body)
+			if r1.StatusCode != tc.transientStatus {
+				t.Fatalf("attempt 1 status=%d want %d", r1.StatusCode, tc.transientStatus)
+			}
+
+			// 2. Retry with same Idempotency-Key executes fresh and gets 200 (cached).
+			r2, b2 := doJSON(t, fx.server, http.MethodPost, "/api/v1/bots", ownerTok, headers, body)
+			if r2.StatusCode != http.StatusOK {
+				t.Fatalf("attempt 2 after transient %d status=%d want 200; body=%s", tc.transientStatus, r2.StatusCode, string(b2))
+			}
+
+			// 3. Third request replays the cached 200 without invoking forwarder again.
+			r3, b3 := doJSON(t, fx.server, http.MethodPost, "/api/v1/bots", ownerTok, headers, body)
+			if r3.StatusCode != http.StatusOK || !bytes.Equal(b2, b3) {
+				t.Fatalf("attempt 3 replay mismatch: status=%d body=%s want %s", r3.StatusCode, string(b3), string(b2))
+			}
+			if got := seqFwd.callCount(); got != 2 {
+				t.Fatalf("forwarder callCount=%d want 2 (1 transient + 1 cached success)", got)
+			}
+		})
+	}
+}
+
+// TestBugbotR2_02_ExportBotUsesIdempotency verifies Round 2 Finding #2:
+// POST /api/v1/bots/{botId}/export enforces Idempotency-Key replay, key-reuse
+// conflict (409), and key length validation (400).
+func TestBugbotR2_02_ExportBotUsesIdempotency(t *testing.T) {
+	fx := setupSeededCloudApp(t, nil)
+	ownerTok := mintToken(t, "owner@acme.test", "acme")
+
+	// 1. Oversized Idempotency-Key -> 400 invalid_request.
+	badKey := strings.Repeat("e", httpx.MaxIdempotencyKeyLength+1)
+	rBad, bBad := doJSON(t, fx.server, http.MethodPost, "/api/v1/bots/"+acmeAtlasBotID+"/export", ownerTok,
+		map[string]string{httpx.HeaderIdempotencyKey: badKey},
+		map[string]any{"include_grants": true})
+	if rBad.StatusCode != http.StatusBadRequest {
+		t.Fatalf("oversized ExportBot Idempotency-Key status=%d want 400; body=%s", rBad.StatusCode, string(bBad))
+	}
+
+	// 2. First export with key caches the snapshot (including exported_at).
+	const exportKey = "idem-export-atlas-1"
+	r1, b1 := doJSON(t, fx.server, http.MethodPost, "/api/v1/bots/"+acmeAtlasBotID+"/export", ownerTok,
+		map[string]string{httpx.HeaderIdempotencyKey: exportKey},
+		map[string]any{"include_grants": true})
+	if r1.StatusCode != http.StatusOK {
+		t.Fatalf("ExportBot #1 status=%d want 200; body=%s", r1.StatusCode, string(b1))
+	}
+
+	// Advance clock and mutate Atlas so a non-replayed export would differ.
+	fx.clock.Advance(10 * time.Minute)
+	rPatch, bPatch := doJSON(t, fx.server, http.MethodPatch, "/api/v1/bots/"+acmeAtlasBotID, ownerTok, nil,
+		map[string]any{"name": "Atlas Mutated"})
+	if rPatch.StatusCode != http.StatusOK {
+		t.Fatalf("Patch Atlas status=%d body=%s", rPatch.StatusCode, string(bPatch))
+	}
+
+	// 3. Replay with same key and semantically equivalent JSON body returns exact cached snapshot.
+	r2, b2 := doJSON(t, fx.server, http.MethodPost, "/api/v1/bots/"+acmeAtlasBotID+"/export", ownerTok,
+		map[string]string{httpx.HeaderIdempotencyKey: exportKey},
+		`{  "include_grants" : true  }`)
+	if r2.StatusCode != http.StatusOK || !bytes.Equal(b1, b2) {
+		t.Fatalf("ExportBot replay mismatch: status=%d got=%s want=%s", r2.StatusCode, string(b2), string(b1))
+	}
+
+	// 4. Reusing exportKey with a different payload returns 409 idempotency_key_reuse.
+	rConflict, bConflict := doJSON(t, fx.server, http.MethodPost, "/api/v1/bots/"+acmeAtlasBotID+"/export", ownerTok,
+		map[string]string{httpx.HeaderIdempotencyKey: exportKey},
+		map[string]any{"include_grants": false})
+	if rConflict.StatusCode != http.StatusConflict {
+		t.Fatalf("ExportBot key reuse status=%d want 409; body=%s", rConflict.StatusCode, string(bConflict))
+	}
+	var prob httpx.Problem
+	_ = json.Unmarshal(bConflict, &prob)
+	if prob.Code != httpx.CodeIdempotencyKeyReuse {
+		t.Fatalf("ExportBot conflict code=%q want %q", prob.Code, httpx.CodeIdempotencyKeyReuse)
+	}
+}
+
+// TestBugbotR2_03_IdempotencyCrossEndpointVerbConflictAndCanonicalJSON verifies
+// Round 2 Finding #3:
+//   - Reusing an Idempotency-Key across different bot endpoints or HTTP verbs
+//     returns 409 idempotency_key_reuse.
+//   - Replaying semantically identical JSON with reordered keys/whitespace hits
+//     the cached response via httpx.HashRequest canonicalization.
+func TestBugbotR2_03_IdempotencyCrossEndpointVerbConflictAndCanonicalJSON(t *testing.T) {
+	fx := setupSeededCloudApp(t, nil)
+	ownerTok := mintToken(t, "owner@acme.test", "acme")
+
+	const key = "idem-r2-cross-endpoint-canonical"
+	headers := map[string]string{httpx.HeaderIdempotencyKey: key}
+
+	// 1. Create bot with compact JSON key order (name, placement, approval_mode).
+	r1, b1 := doJSON(t, fx.server, http.MethodPost, "/api/v1/bots", ownerTok, headers,
+		`{"name":"Canonical Bot","placement":"host","approval_mode":"ask"}`)
+	if r1.StatusCode != http.StatusOK {
+		t.Fatalf("create status=%d want 200; body=%s", r1.StatusCode, string(b1))
+	}
+
+	// 2. Replay with reordered JSON keys and whitespace -> exact 200 replay!
+	rReplay, bReplay := doJSON(t, fx.server, http.MethodPost, "/api/v1/bots", ownerTok, headers,
+		"{\n  \"approval_mode\": \"ask\",\n  \"placement\": \"host\",\n  \"name\": \"Canonical Bot\"\n}")
+	if rReplay.StatusCode != http.StatusOK || !bytes.Equal(b1, bReplay) {
+		t.Fatalf("canonical JSON replay mismatch: status=%d got=%s want=%s", rReplay.StatusCode, string(bReplay), string(b1))
+	}
+
+	// 3. Reusing the SAME key on a different endpoint (POST /api/v1/bots/import) -> 409!
+	rDiffPath, bDiffPath := doJSON(t, fx.server, http.MethodPost, "/api/v1/bots/import", ownerTok, headers,
+		`{"name":"Canonical Bot","placement":"host","approval_mode":"ask"}`)
+	if rDiffPath.StatusCode != http.StatusConflict {
+		t.Fatalf("different endpoint reuse status=%d want 409; body=%s", rDiffPath.StatusCode, string(bDiffPath))
+	}
+	var probPath httpx.Problem
+	_ = json.Unmarshal(bDiffPath, &probPath)
+	if probPath.Code != httpx.CodeIdempotencyKeyReuse {
+		t.Fatalf("different endpoint code=%q want %q", probPath.Code, httpx.CodeIdempotencyKeyReuse)
+	}
+
+	// 4. Reusing the SAME key with a different HTTP verb (PATCH /api/v1/bots/{id}) -> 409!
+	rDiffVerb, bDiffVerb := doJSON(t, fx.server, http.MethodPatch, "/api/v1/bots/"+acmeAtlasBotID, ownerTok, headers,
+		map[string]any{"name": "Atlas Rename"})
+	if rDiffVerb.StatusCode != http.StatusConflict {
+		t.Fatalf("different verb reuse status=%d want 409; body=%s", rDiffVerb.StatusCode, string(bDiffVerb))
+	}
+	var probVerb httpx.Problem
+	_ = json.Unmarshal(bDiffVerb, &probVerb)
+	if probVerb.Code != httpx.CodeIdempotencyKeyReuse {
+		t.Fatalf("different verb code=%q want %q", probVerb.Code, httpx.CodeIdempotencyKeyReuse)
+	}
+
+	// 5. Reusing the SAME key on ExportBot (POST /api/v1/bots/{id}/export) -> 409!
+	rDiffExport, bDiffExport := doJSON(t, fx.server, http.MethodPost, "/api/v1/bots/"+acmeAtlasBotID+"/export", ownerTok, headers, nil)
+	if rDiffExport.StatusCode != http.StatusConflict {
+		t.Fatalf("export reuse status=%d want 409; body=%s", rDiffExport.StatusCode, string(bDiffExport))
+	}
+}
+
+// TestBugbotR2_04_UpdateBotCrossTenant404BeforeValidationOrPolicy verifies Round 2 Finding #4:
+//   - PATCH /api/v1/bots/{botId} checks tenant ownership via loadBotOrNotFound BEFORE
+//     default_selection validation (422) or CR-010 policy checks (403).
+//   - Unverified raw URL path values never leak into structured api.api_bots bot_id logs.
+func TestBugbotR2_04_UpdateBotCrossTenant404BeforeValidationOrPolicy(t *testing.T) {
+	fx := setupSeededCloudApp(t, nil)
+	ownerTok := mintToken(t, "owner@acme.test", "acme")
+	acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+
+	// Configure strict profile_locked policy so any non-mandated default_selection would 403.
+	_ = fx.modelPolicies.Delete(acmeCtx, "pol-acme-default")
+	lockPol := modelselect.DefaultUnrestrictedPolicy(acmeAccountID)
+	lockPol.ID = "01J000000000000000P01R2404"
+	lockPol.LockMode = modelselect.LockModeProfileLocked
+	lockPol.LockedProfileID = "prof-acme-adaptive"
+	lockPol.Version = 1
+	if err := fx.modelPolicies.PutIfVersion(acmeCtx, lockPol, 0); err != nil {
+		t.Fatalf("PutIfVersion profile_locked: %v", err)
+	}
+
+	// 1. Cross-tenant botId with invalid default_selection -> 404 (NOT 422!).
+	rCross422, bCross422 := doJSON(t, fx.server, http.MethodPatch, "/api/v1/bots/"+globexBotID, ownerTok, nil, map[string]any{
+		"default_selection": map[string]any{"mode": "bogus"},
+	})
+	if rCross422.StatusCode != http.StatusNotFound {
+		t.Fatalf("cross-tenant UpdateBot invalid default_selection status=%d want 404; body=%s", rCross422.StatusCode, string(bCross422))
+	}
+
+	// 2. Cross-tenant botId with policy-violating default_selection -> 404 (NOT 403!).
+	rCross403, bCross403 := doJSON(t, fx.server, http.MethodPatch, "/api/v1/bots/"+globexBotID, ownerTok, nil, map[string]any{
+		"default_selection": nil,
+	})
+	if rCross403.StatusCode != http.StatusNotFound {
+		t.Fatalf("cross-tenant UpdateBot policy-violating default_selection status=%d want 404; body=%s", rCross403.StatusCode, string(bCross403))
+	}
+
+	// 3. Non-existent raw URL path probe -> 404 and raw probe string never logged as bot_id.
+	const rawProbe = "nonexistent-raw-path-probe-xyz"
+	rMiss, bMiss := doJSON(t, fx.server, http.MethodPatch, "/api/v1/bots/"+rawProbe, ownerTok, nil, map[string]any{
+		"default_selection": map[string]any{"mode": "manual", "model_ref": "cloud:anthropic/claude-sonnet-4-6"},
+	})
+	if rMiss.StatusCode != http.StatusNotFound {
+		t.Fatalf("non-existent UpdateBot status=%d want 404; body=%s", rMiss.StatusCode, string(bMiss))
+	}
+	if strings.Contains(fx.logBuf.String(), `"bot_id":"`+rawProbe+`"`) {
+		t.Fatalf("structured log leaked unverified raw URL path as bot_id:\n%s", fx.logBuf.String())
+	}
+}

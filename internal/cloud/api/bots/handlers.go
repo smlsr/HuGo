@@ -1000,6 +1000,14 @@ func (s *Server) UpdateBot(w http.ResponseWriter, r *http.Request, botId string,
 		return
 	}
 
+	// Resolve and verify tenant ownership FIRST so cross-tenant or non-existent
+	// botId always returns 404 not_found rather than leaking 403/422 validation
+	// or model-policy details.
+	initial, found := s.loadBotOrNotFound(w, r, accountID, botId, "bot", "write")
+	if !found {
+		return
+	}
+
 	raw, rawBody, ok := s.decodeObjectBody(w, r)
 	if !ok {
 		return
@@ -1017,18 +1025,12 @@ func (s *Server) UpdateBot(w http.ResponseWriter, r *http.Request, botId string,
 			}
 			effectiveSel = parsedSel
 		}
-		policyBotID := s.resolveBotIDBestEffort(ctx, accountID, botId)
-		if !s.enforceModelSelectionPolicy(w, r, accountID, policyBotID, effectiveSel) {
+		if !s.enforceModelSelectionPolicy(w, r, accountID, initial.ID, effectiveSel) {
 			return
 		}
 	}
 
 	s.withIdempotency(w, r, accountID, principal.Subject, rawBody, func(rw http.ResponseWriter) {
-		initial, found := s.loadBotOrNotFound(rw, r, accountID, botId, "bot", "write")
-		if !found {
-			return
-		}
-
 		unlock := s.lockBot(accountID, initial.ID)
 		defer unlock()
 
@@ -1518,37 +1520,44 @@ func (s *Server) SetBotPlacement(w http.ResponseWriter, r *http.Request, botId s
 // ExportBot handles POST /api/v1/bots/{botId}/export.
 func (s *Server) ExportBot(w http.ResponseWriter, r *http.Request, botId string, _ gen.ExportBotParams) {
 	ctx := r.Context()
-	accountID, _, ok := s.requireAccountAndAuthz(w, r, "bot", "read")
+	accountID, principal, ok := s.requireAccountAndAuthz(w, r, "bot", "read")
 	if !ok {
 		return
 	}
 
-	bot, found := s.loadBotOrNotFound(w, r, accountID, botId, "bot", "read")
-	if !found {
+	rawBody, ok := s.readOptionalBody(w, r)
+	if !ok {
 		return
 	}
 
-	allGrants, err := s.listBotGrants(ctx, bot.ID)
-	if err != nil {
-		s.writeStoreError(w, r, accountID, bot.ID, "export_bot", err)
-		return
-	}
-
-	// Exclude credential grants and strip any secret-like keys from models so
-	// exported bundles are strictly secret-free.
-	safeGrants := make([]botsstore.BotGrant, 0, len(allGrants))
-	for _, g := range allGrants {
-		if strings.EqualFold(strings.TrimSpace(g.Kind), "credential") || strings.EqualFold(strings.TrimSpace(g.Kind), "secret") {
-			continue
+	s.withIdempotency(w, r, accountID, principal.Subject, rawBody, func(rw http.ResponseWriter) {
+		bot, found := s.loadBotOrNotFound(rw, r, accountID, botId, "bot", "read")
+		if !found {
+			return
 		}
-		safeGrants = append(safeGrants, g)
-	}
-	exportBot := bot
-	exportBot.Models = scrubModelsJSON(bot.Models)
 
-	now := s.clock.Now().UTC()
-	s.logOutcome(ctx, accountID, bot.ID, "export_bot_ok")
-	s.writeJSON(w, http.StatusOK, s.toGenBot(exportBot, safeGrants, nil, &now))
+		allGrants, err := s.listBotGrants(ctx, bot.ID)
+		if err != nil {
+			s.writeStoreError(rw, r, accountID, bot.ID, "export_bot", err)
+			return
+		}
+
+		// Exclude credential grants and strip any secret-like keys from models so
+		// exported bundles are strictly secret-free.
+		safeGrants := make([]botsstore.BotGrant, 0, len(allGrants))
+		for _, g := range allGrants {
+			if strings.EqualFold(strings.TrimSpace(g.Kind), "credential") || strings.EqualFold(strings.TrimSpace(g.Kind), "secret") {
+				continue
+			}
+			safeGrants = append(safeGrants, g)
+		}
+		exportBot := bot
+		exportBot.Models = scrubModelsJSON(bot.Models)
+
+		now := s.clock.Now().UTC()
+		s.logOutcome(ctx, accountID, bot.ID, "export_bot_ok")
+		s.writeJSON(rw, http.StatusOK, s.toGenBot(exportBot, safeGrants, nil, &now))
+	})
 }
 
 // ---- Authorization & tenant lookup helpers ----
@@ -1620,20 +1629,6 @@ func (s *Server) recordAuthzRefusal(ctx context.Context, principal enforcer.Prin
 	})
 }
 
-func (s *Server) resolveBotIDBestEffort(ctx context.Context, accountID, botIDOrName string) string {
-	id := strings.TrimSpace(botIDOrName)
-	if id == "" {
-		return ""
-	}
-	if bot, err := s.bots.Get(ctx, id); err == nil && bot.DeletedAt == nil && (bot.AccountID == "" || bot.AccountID == accountID) {
-		return bot.ID
-	}
-	if resolved, ok, err := s.findUniqueBotByName(ctx, accountID, id); err == nil && ok {
-		return resolved.ID
-	}
-	return id
-}
-
 func (s *Server) loadBotOrNotFound(w http.ResponseWriter, r *http.Request, accountID, botID, obj, act string) (botsstore.Bot, bool) {
 	ctx := r.Context()
 	botID = strings.TrimSpace(botID)
@@ -1656,7 +1651,7 @@ func (s *Server) loadBotOrNotFound(w http.ResponseWriter, r *http.Request, accou
 	}
 
 	if !errors.Is(err, ports.ErrNotFound) {
-		s.writeStoreError(w, r, accountID, botID, "get_bot", err)
+		s.writeStoreError(w, r, accountID, "", "get_bot", err)
 		return botsstore.Bot{}, false
 	}
 
@@ -1664,7 +1659,7 @@ func (s *Server) loadBotOrNotFound(w http.ResponseWriter, r *http.Request, accou
 	// (e.g., `/api/v1/bots/atlas` resolves seeded bot "Atlas" in org acme).
 	// Cross-tenant lookups never see another tenant's rows and always get 404.
 	if resolved, ok, lerr := s.findUniqueBotByName(ctx, accountID, botID); lerr != nil {
-		s.writeStoreError(w, r, accountID, botID, "get_bot", lerr)
+		s.writeStoreError(w, r, accountID, "", "get_bot", lerr)
 		return botsstore.Bot{}, false
 	} else if ok {
 		return resolved, true
@@ -1738,14 +1733,19 @@ func (s *Server) withIdempotency(
 		fn(w)
 		return
 	}
-	idemKey := strings.TrimSpace(r.Header.Get(httpx.HeaderIdempotencyKey))
-	if idemKey == "" {
+	rawKey := r.Header.Get(httpx.HeaderIdempotencyKey)
+	if rawKey == "" {
 		fn(w)
 		return
 	}
-	if len(idemKey) > httpx.MaxIdempotencyKeyLength {
-		httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest,
-			fmt.Errorf("Idempotency-Key exceeds %d bytes", httpx.MaxIdempotencyKeyLength))
+	idemKey, valid := validateBotIdempotencyKey(rawKey)
+	if !valid {
+		httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, httpx.Problem{
+			Status:  http.StatusBadRequest,
+			Code:    httpx.CodeInvalidRequest,
+			Detail:  "Idempotency-Key must be 1 to 128 printable ASCII characters",
+			Pointer: "/header/Idempotency-Key",
+		})
 		return
 	}
 
@@ -1753,8 +1753,16 @@ func (s *Server) withIdempotency(
 	if scopedPrincipal == "" {
 		scopedPrincipal = "anonymous"
 	}
-	recordID := computeScopedIdempotencyID(accountID, scopedPrincipal, r.Method, r.URL.Path, idemKey)
-	reqHash := computeRequestHash(r.Method, r.URL.Path, r.URL.RawQuery, rawBody)
+	reqPath := r.URL.Path
+	if r.URL.RawQuery != "" {
+		reqPath += "?" + r.URL.Query().Encode()
+	}
+	// Scope storage key by (accountID, principalID, key) — omitting method and
+	// path so reusing the same Idempotency-Key across different bot endpoints or
+	// HTTP verbs hits the existing record and returns 409 idempotency_key_reuse,
+	// while preserving cross-principal isolation within the tenant.
+	recordID := computeScopedIdempotencyID(accountID, scopedPrincipal, idemKey)
+	reqHash := httpx.HashRequest(r.Method, reqPath, rawBody)
 
 	ctx := r.Context()
 	now := s.clock.Now().UTC()
@@ -1762,7 +1770,7 @@ func (s *Server) withIdempotency(
 	// Check existing persisted record first.
 	if existing, err := repo.Get(ctx, recordID); err == nil {
 		if existing.ExpiresAt.IsZero() || now.Before(existing.ExpiresAt) {
-			s.replayOrConflictIdempotency(w, r, existing, reqHash)
+			s.replayOrConflictIdempotency(w, r, existing, r.Method, reqPath, reqHash)
 			return
 		}
 		_ = repo.Delete(ctx, recordID)
@@ -1771,21 +1779,21 @@ func (s *Server) withIdempotency(
 		return
 	}
 
-	// Singleflight deduplication per (accountID, principalID, method, path, key).
+	// Singleflight deduplication per (accountID, principalID, key).
 	s.idemMu.Lock()
 	if call, busy := s.idemInflight[recordID]; busy {
 		s.idemMu.Unlock()
 		select {
 		case <-call.done:
 			if call.record != nil {
-				s.replayOrConflictIdempotency(w, r, *call.record, reqHash)
+				s.replayOrConflictIdempotency(w, r, *call.record, r.Method, reqPath, reqHash)
 				return
 			}
 			if existing, err := repo.Get(ctx, recordID); err == nil && (existing.ExpiresAt.IsZero() || s.clock.Now().UTC().Before(existing.ExpiresAt)) {
-				s.replayOrConflictIdempotency(w, r, existing, reqHash)
+				s.replayOrConflictIdempotency(w, r, existing, r.Method, reqPath, reqHash)
 				return
 			}
-			// Original leader returned an uncacheable response (e.g. 5xx/403); execute fresh.
+			// Original leader returned an uncacheable response (e.g. 401/403/408/429/5xx); execute fresh.
 			fn(w)
 			return
 		case <-ctx.Done():
@@ -1809,7 +1817,7 @@ func (s *Server) withIdempotency(
 		if existing.ExpiresAt.IsZero() || s.clock.Now().UTC().Before(existing.ExpiresAt) {
 			cp := httpx.CloneIdempotencyRecord(existing)
 			call.record = &cp
-			s.replayOrConflictIdempotency(w, r, existing, reqHash)
+			s.replayOrConflictIdempotency(w, r, existing, r.Method, reqPath, reqHash)
 			return
 		}
 		_ = repo.Delete(ctx, recordID)
@@ -1824,17 +1832,15 @@ func (s *Server) withIdempotency(
 	}
 	fn(rec)
 
-	// Persist ONLY cacheable non-authz, non-5xx responses (never cache 401/403/5xx).
-	if rec.status >= 200 && rec.status < 500 &&
-		rec.status != http.StatusUnauthorized &&
-		rec.status != http.StatusForbidden {
+	// Persist ONLY cacheable responses (never cache 401/403/408/429 or 5xx).
+	if isCacheableBotIdempotencyStatus(rec.status) {
 		createdAt := s.clock.Now().UTC()
 		stored := httpx.IdempotencyRecord{
 			ID:          recordID,
 			AccountID:   accountID,
 			Key:         idemKey,
 			Method:      r.Method,
-			Path:        r.URL.Path,
+			Path:        reqPath,
 			RequestHash: reqHash,
 			StatusCode:  rec.status,
 			Headers:     cloneCachedHeaders(rec.header),
@@ -1857,8 +1863,41 @@ func (s *Server) withIdempotency(
 	}
 }
 
-func (s *Server) replayOrConflictIdempotency(w http.ResponseWriter, r *http.Request, rec httpx.IdempotencyRecord, reqHash string) {
-	if rec.RequestHash != reqHash {
+func isCacheableBotIdempotencyStatus(status int) bool {
+	if status < http.StatusOK || status >= http.StatusInternalServerError {
+		return false
+	}
+	switch status {
+	case http.StatusUnauthorized,
+		http.StatusForbidden,
+		http.StatusRequestTimeout,
+		http.StatusTooManyRequests:
+		return false
+	default:
+		return true
+	}
+}
+
+func validateBotIdempotencyKey(raw string) (string, bool) {
+	key := strings.TrimSpace(raw)
+	if key == "" || len(key) > httpx.MaxIdempotencyKeyLength {
+		return "", false
+	}
+	for i := 0; i < len(key); i++ {
+		if key[i] < 0x21 || key[i] > 0x7e {
+			return "", false
+		}
+	}
+	return key, true
+}
+
+func (s *Server) replayOrConflictIdempotency(
+	w http.ResponseWriter,
+	r *http.Request,
+	rec httpx.IdempotencyRecord,
+	method, reqPath, reqHash string,
+) {
+	if rec.RequestHash != reqHash || rec.Method != method || rec.Path != reqPath {
 		httpx.ErrorContext(w, r.Context(), http.StatusConflict, httpx.CodeIdempotencyKeyReuse,
 			errors.New("Idempotency-Key was already used with a different request payload"))
 		return
@@ -1875,30 +1914,14 @@ func (s *Server) replayOrConflictIdempotency(w http.ResponseWriter, r *http.Requ
 	}
 }
 
-func computeScopedIdempotencyID(accountID, principalID, method, path, key string) string {
+func computeScopedIdempotencyID(accountID, principalID, key string) string {
 	h := sha256.New()
 	h.Write([]byte(accountID))
 	h.Write([]byte{0})
 	h.Write([]byte(principalID))
 	h.Write([]byte{0})
-	h.Write([]byte(strings.ToUpper(method)))
-	h.Write([]byte{0})
-	h.Write([]byte(path))
-	h.Write([]byte{0})
 	h.Write([]byte(key))
 	return "idem:" + hex.EncodeToString(h.Sum(nil))
-}
-
-func computeRequestHash(method, path, rawQuery string, body []byte) string {
-	h := sha256.New()
-	h.Write([]byte(strings.ToUpper(method)))
-	h.Write([]byte{0})
-	h.Write([]byte(path))
-	h.Write([]byte{0})
-	h.Write([]byte(rawQuery))
-	h.Write([]byte{0})
-	h.Write(body)
-	return hex.EncodeToString(h.Sum(nil))
 }
 
 type responseRecorder struct {
@@ -2874,6 +2897,30 @@ func (s *Server) publishConfigChanged(ctx context.Context, accountID, botID stri
 }
 
 // ---- Request decoding, validation & response projection ----
+
+func (s *Server) readOptionalBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	ctx := r.Context()
+	if r.Body == nil {
+		return nil, true
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
+	if err != nil {
+		if httpx.IsBodyTooLarge(err) {
+			httpx.ErrorContext(w, ctx, http.StatusRequestEntityTooLarge, httpx.CodePayloadTooLarge, err)
+			return nil, false
+		}
+		httpx.ErrorContext(w, ctx, http.StatusBadRequest, httpx.CodeInvalidRequest, errors.New("unable to read request body"))
+		return nil, false
+	}
+	if int64(len(body)) > maxBodyBytes {
+		httpx.ErrorContext(w, ctx, http.StatusRequestEntityTooLarge, httpx.CodePayloadTooLarge, errors.New("request body exceeds maximum allowed size"))
+		return nil, false
+	}
+	if len(bytes.TrimSpace(body)) == 0 {
+		return nil, true
+	}
+	return body, true
+}
 
 func (s *Server) decodeObjectBody(w http.ResponseWriter, r *http.Request) (map[string]json.RawMessage, []byte, bool) {
 	ctx := r.Context()
