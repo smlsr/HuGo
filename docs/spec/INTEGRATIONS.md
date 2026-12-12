@@ -19,3 +19,14 @@
 | Billing provider | `Billing` | provider adapter (A-06) | — | recorder |
 | GitHub (skill import) | HTTP | `internal/skills/importer` | — | recorded HTTP |
 | Google Cloud Monitoring/Trace/Logging | OTel collector exporters | collector config | services keep serving when the collector is down | file exporter |
+
+## Bifrost upstream adapter (`INFER-BIFROST`)
+
+`internal/cloud/inference/upstream` implements `ports.InferenceUpstream` (`BifrostClient`) and per-account virtual key lifecycle management (`VirtualKeyManager`) against Bifrost (`maximhq/bifrost:v2.9.0`).
+
+- **Inference forwarding (`BifrostClient.Do`)**: forwards validated `/v1/*` inference paths to `inference.bifrost_url`, attaches the account's virtual key in `inference.vk_header` (`x-bf-vk` by default), strips inbound `Authorization`, `Cookie`, and spoofed virtual-key headers, preserves `Traceparent`/`Tracestate`/`X-Hugo-Run`, and streams SSE responses directly without buffering. Non-streaming JSON responses are peeked for `id` and `usage` token counts without consuming the body returned to callers.
+- **Supported providers (including CR-008 xAI Grok)**: routes `<provider>/<model>` targets across `openai`, `anthropic`, `google`, `vertex`, and `xai` (e.g. `xai/grok-4`, `xai/grok-3-mini`), translating `AllowedModels` into per-provider `provider_configs` entries. (Compose/Terraform Bifrost config templates wire the `xai` provider block once `CAP-ENG-GROK` lands `/fake/xai`.)
+- **Governance API**: calls `/api/governance/virtual-keys` (`POST`, `GET`, `PUT /{id}`, `DELETE /{id}`) with HTTP Basic Auth (`admin:<BIFROST_ADMIN_KEY>` resolved via `ports.Secrets`, `env:BIFROST_ADMIN_KEY`). Budgets use Bifrost v2.9.0's plural `budgets` array (`[{"max_limit": <USD>, "reset_duration": "1M"}]`); `409 Conflict` on deterministic key creation is resolved idempotently by looking up the existing active key.
+- **Per-account virtual keys & encryption at rest (`VirtualKeyManager`)**: provisions keys on account creation (`Provision`), lazily mints on first call (`EnsureKey` with per-account mutex synchronization), syncs budget updates (`SyncBudget`), and rotates keys (`Rotate` writes the new encrypted key before revoking the old key). Plaintext keys are encrypted with `EnvelopeAADCipher` (random per-record 256-bit AES-GCM DEK wrapped by a `KeyWrapper` backed by `env:KMS_KEY_DATA`, with `account_id` bound as AAD) and persisted in `virtual_keys` via `internal/store/billing`. Virtual keys, admin keys, and KMS keys are never logged.
+- **Failure handling**: transport errors and upstream `502`/`503`/`504` responses return `ports.ErrUpstreamUnavailable` (mapped by `internal/httpx` to HTTP `502` `application/problem+json` with code `upstream_unavailable`). `VirtualKeyManager.DoWithReservation` reserves via `ports.BalanceLedger` before forwarding and releases the reservation (using `context.WithoutCancel`) whenever key minting or upstream forwarding fails.
+
