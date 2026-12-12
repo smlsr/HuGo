@@ -148,6 +148,7 @@ type Config struct {
 type Handler struct {
 	store         *memstore.FileStore
 	storeCfg      memstore.Config
+	writeMu       *sync.Mutex
 	bots          ports.BotRepo[bots.Bot]
 	memoryFiles   memstore.MemoryFileStore
 	journal       ports.MemoryJournalRepo[bots.MemoryJournal]
@@ -333,6 +334,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 	return &Handler{
 		store:         fileStore,
 		storeCfg:      storeCfg,
+		writeMu:       &sync.Mutex{},
 		bots:          cfg.Bots,
 		memoryFiles:   cfg.MemoryFiles,
 		journal:       cfg.Journal,
@@ -1572,6 +1574,122 @@ func (h *Handler) publishMemoryChanged(ctx context.Context, accountID, storageBo
 	}
 }
 
+func (h *Handler) lockWrites() func() {
+	if h == nil || h.writeMu == nil {
+		return func() {}
+	}
+	h.writeMu.Lock()
+	return h.writeMu.Unlock
+}
+
+func knowledgeCoordsFor(accountID, storageBotID string, isShared bool) (memstore.KnowledgeLayer, string) {
+	if isShared || storageBotID == accountID || storageBotID == memstore.SharedBotID {
+		return memstore.KnowledgeLayerGlobal, accountID
+	}
+	return memstore.KnowledgeLayerAgent, storageBotID
+}
+
+func (h *Handler) precheckKnowledgeWrite(
+	ctx context.Context,
+	accountID, storageBotID, canonical string,
+	isShared bool,
+	baseRev int64,
+) error {
+	if h.storeCfg.Knowledge == nil {
+		return nil
+	}
+	sqlRev := int64(0)
+	if row, err := h.memoryFiles.Get(ctx, bots.MemoryFileKey(storageBotID, canonical)); err == nil {
+		sqlRev = row.Rev
+	} else if !errors.Is(err, ports.ErrNotFound) {
+		return err
+	}
+	// If SQL itself does not match baseRev, let txMem.Write fail inside the
+	// transaction (preserving MemorySwitch/SQL ConflictError precedence) with
+	// zero SQL commit.
+	if sqlRev != baseRev {
+		return nil
+	}
+
+	layer, scopeID := knowledgeCoordsFor(accountID, storageBotID, isShared)
+	kEntry, err := h.storeCfg.Knowledge.GetEntry(ctx, layer, scopeID, canonical)
+	kRev := int64(0)
+	kContent := ""
+	if err == nil {
+		kRev = kEntry.Rev
+		kContent = kEntry.Content
+	} else if !errors.Is(err, ports.ErrNotFound) {
+		return err
+	}
+	if kRev != baseRev {
+		return &memstore.ConflictError{
+			BotID:          storageBotID,
+			Path:           canonical,
+			BaseRev:        baseRev,
+			CurrentRev:     kRev,
+			CurrentContent: scrubText(kContent),
+		}
+	}
+	return nil
+}
+
+func (h *Handler) precheckKnowledgeUndo(
+	ctx context.Context,
+	accountID, storageBotID string,
+	entry bots.MemoryJournal,
+	isShared bool,
+) error {
+	if h.storeCfg.Knowledge == nil {
+		return nil
+	}
+	sqlRev := int64(0)
+	if row, err := h.memoryFiles.Get(ctx, bots.MemoryFileKey(storageBotID, entry.Path)); err == nil {
+		sqlRev = row.Rev
+	} else if !errors.Is(err, ports.ErrNotFound) {
+		return err
+	}
+
+	layer, scopeID := knowledgeCoordsFor(accountID, storageBotID, isShared)
+	kEntry, err := h.storeCfg.Knowledge.GetEntry(ctx, layer, scopeID, entry.Path)
+	if entry.Before == nil {
+		if err != nil {
+			if errors.Is(err, ports.ErrNotFound) {
+				return nil
+			}
+			return err
+		}
+		if kEntry.Rev != sqlRev {
+			return &memstore.ConflictError{
+				BotID:          storageBotID,
+				Path:           entry.Path,
+				BaseRev:        sqlRev,
+				CurrentRev:     kEntry.Rev,
+				CurrentContent: scrubText(kEntry.Content),
+			}
+		}
+		return nil
+	}
+
+	kRev := int64(0)
+	kContent := ""
+	if err == nil {
+		kRev = kEntry.Rev
+		kContent = kEntry.Content
+	} else if !errors.Is(err, ports.ErrNotFound) {
+		return err
+	}
+	if kRev != sqlRev {
+		return &memstore.ConflictError{
+			BotID:          storageBotID,
+			Path:           entry.Path,
+			BaseRev:        sqlRev,
+			CurrentRev:     kRev,
+			CurrentContent: scrubText(kContent),
+		}
+	}
+	return nil
+}
+
 func (h *Handler) executeBotWrite(
 	ctx context.Context,
 	accountID string,
@@ -1581,7 +1699,13 @@ func (h *Handler) executeBotWrite(
 	runID string,
 	actor memstore.Actor,
 ) (scrubbed string, newRev int64, updatedAt time.Time, err error) {
+	unlock := h.lockWrites()
+	defer unlock()
+
 	if h.useSQLTx && h.sqlDB != nil {
+		if err := h.precheckKnowledgeWrite(ctx, accountID, bot.ID, canonical, false, baseRev); err != nil {
+			return "", 0, time.Time{}, err
+		}
 		var beforePtr *string
 		err = h.runInSharedSQLTx(ctx, accountID, func(txMem *memstore.FileStore, txBots *bots.Store, txDevs *devices.Store, txComps *computers.Store, txCmds ports.Commands) error {
 			if confErr := checkDataDirConfinement(h.storeCfg.DataDir, bot.ID, canonical, false); confErr != nil {
@@ -1682,6 +1806,9 @@ func (h *Handler) executeBotUndo(
 	journalID string,
 	actor memstore.Actor,
 ) (result gen.MemoryFile, err error) {
+	unlock := h.lockWrites()
+	defer unlock()
+
 	var preUndoRev int64
 	if h.useSQLTx && h.sqlDB != nil {
 		var (
@@ -1689,6 +1816,9 @@ func (h *Handler) executeBotUndo(
 			restoredContent *string
 		)
 		isShared := strings.HasPrefix(entry.Path, "shared/")
+		if err := h.precheckKnowledgeUndo(ctx, accountID, bot.ID, entry, isShared); err != nil {
+			return gen.MemoryFile{}, err
+		}
 		err = h.runInSharedSQLTx(ctx, accountID, func(txMem *memstore.FileStore, txBots *bots.Store, txDevs *devices.Store, txComps *computers.Store, txCmds ports.Commands) error {
 			if confErr := checkDataDirConfinement(h.storeCfg.DataDir, bot.ID, entry.Path, isShared); confErr != nil {
 				return confErr
@@ -1803,7 +1933,13 @@ func (h *Handler) executeSharedWrite(
 	runID string,
 	actor memstore.Actor,
 ) (scrubbed string, newRev int64, updatedAt time.Time, err error) {
+	unlock := h.lockWrites()
+	defer unlock()
+
 	if h.useSQLTx && h.sqlDB != nil {
+		if err := h.precheckKnowledgeWrite(ctx, accountID, accountID, canonical, true, baseRev); err != nil {
+			return "", 0, time.Time{}, err
+		}
 		var beforePtr *string
 		err = h.runInSharedSQLTx(ctx, accountID, func(txMem *memstore.FileStore, _ *bots.Store, txDevs *devices.Store, _ *computers.Store, txCmds ports.Commands) error {
 			if confErr := checkDataDirConfinement(h.storeCfg.DataDir, accountID, canonical, true); confErr != nil {

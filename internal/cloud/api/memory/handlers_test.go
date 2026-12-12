@@ -3842,7 +3842,21 @@ func TestBugbotR3_1_SharedSQLTxDefersNonTransactionalSideEffects(t *testing.T) {
 		t.Fatalf("expected DataDir file removed after committed undo, stat err=%v", err)
 	}
 
-	// 3. Shared write: abort command enqueue -> ZERO leaks -> retry succeeds 200!
+	// 3. Shared write: seed KnowledgeBridge in sync with shared/MEMORY.md rev=1,
+	//    abort command enqueue -> ZERO leaks -> retry succeeds 200 and advances KnowledgeBridge to rev=2!
+	if _, err := kBridge.PutEntryIfRev(acmeCtx, memstore.KnowledgeEntry{
+		AccountID: acmeAccountID,
+		Layer:     memstore.KnowledgeLayerGlobal,
+		ScopeID:   acmeAccountID,
+		Key:       "shared/MEMORY.md",
+		Title:     "shared/MEMORY.md",
+		Content:   "# Shared Acme Memory\n- Default region: us-east-1\n",
+		Status:    memstore.KnowledgeStatusActive,
+		Rev:       1,
+		UpdatedBy: "seed",
+	}, 0, nil, "seed"); err != nil {
+		t.Fatalf("seed KnowledgeBridge shared/MEMORY.md: %v", err)
+	}
 	doSharedWrite := func() *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPut, "/api/v1/memory/shared",
 			strings.NewReader(`{"path":"shared/MEMORY.md","content":"# R3 Shared r3-live-secret-9988","base_rev":1}`))
@@ -3861,8 +3875,8 @@ func TestBugbotR3_1_SharedSQLTxDefersNonTransactionalSideEffects(t *testing.T) {
 		t.Fatalf("expected 5xx on shared enqueue abort, got %d; body=%s", rec.Code, rec.Body.String())
 	}
 	sharedDiskPath := filepath.Join(dataDir, "shared", "MEMORY.md")
-	if _, err := kBridge.GetEntry(acmeCtx, memstore.KnowledgeLayerGlobal, acmeAccountID, "shared/MEMORY.md"); !errors.Is(err, ports.ErrNotFound) {
-		t.Fatalf("KnowledgeBridge leaked global entry on rolled-back shared tx: err=%v", err)
+	if kShared, err := kBridge.GetEntry(acmeCtx, memstore.KnowledgeLayerGlobal, acmeAccountID, "shared/MEMORY.md"); err != nil || kShared.Rev != 1 {
+		t.Fatalf("KnowledgeBridge mutated global entry on rolled-back shared tx: (%+v, %v)", kShared, err)
 	}
 	if len(evSink.events) != 2 {
 		t.Fatalf("Events leaked on rolled-back shared tx: got %d", len(evSink.events))
@@ -3876,6 +3890,9 @@ func TestBugbotR3_1_SharedSQLTxDefersNonTransactionalSideEffects(t *testing.T) {
 	}
 	if rec = doSharedWrite(); rec.Code != http.StatusOK {
 		t.Fatalf("retry shared write after rollback = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if kShared, err := kBridge.GetEntry(acmeCtx, memstore.KnowledgeLayerGlobal, acmeAccountID, "shared/MEMORY.md"); err != nil || kShared.Rev != 2 || kShared.Content != "# R3 Shared [secret:r3_key]" {
+		t.Fatalf("post-commit KnowledgeBridge shared entry = (%+v, %v), want rev=2 scrubbed", kShared, err)
 	}
 	if len(evSink.events) != 3 {
 		t.Fatalf("expected 3 events after committed shared write, got %d", len(evSink.events))
@@ -4026,5 +4043,321 @@ func TestBugbotR3_3_TunnelRoleMixedCaseAndDomainMismatchRejected(t *testing.T) {
 		`{"path":"shared/MEMORY.md","content":"blocked","base_rev":0}`,
 		"role:viewer", "memory:write"); rec.Code != http.StatusForbidden {
 		t.Fatalf("canonical role:viewer PUT shared = %d, want 403; body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// --- Round 4 Bugbot Regression Tests (Items 1–3) ---
+
+type gatingKnowledgeBridge struct {
+	inner    *memstore.MemoryKnowledgeBridge
+	gateOnce sync.Once
+	entered  chan struct{}
+	release  chan struct{}
+	revsMu   sync.Mutex
+	putRevs  []int64
+}
+
+func (g *gatingKnowledgeBridge) GetEntry(ctx context.Context, layer memstore.KnowledgeLayer, scopeID, key string) (memstore.KnowledgeEntry, error) {
+	return g.inner.GetEntry(ctx, layer, scopeID, key)
+}
+
+func (g *gatingKnowledgeBridge) PutEntryIfRev(ctx context.Context, entry memstore.KnowledgeEntry, baseRev int64, before *string, summary string) (memstore.KnowledgeEntry, error) {
+	g.gateOnce.Do(func() {
+		close(g.entered)
+		<-g.release
+	})
+	out, err := g.inner.PutEntryIfRev(ctx, entry, baseRev, before, summary)
+	if err == nil {
+		g.revsMu.Lock()
+		g.putRevs = append(g.putRevs, out.Rev)
+		g.revsMu.Unlock()
+	}
+	return out, err
+}
+
+func (g *gatingKnowledgeBridge) ListRevisions(ctx context.Context, layer memstore.KnowledgeLayer, scopeID, key string) ([]memstore.KnowledgeRevision, error) {
+	return g.inner.ListRevisions(ctx, layer, scopeID, key)
+}
+
+func (g *gatingKnowledgeBridge) ArchiveEntry(ctx context.Context, layer memstore.KnowledgeLayer, scopeID, key string, baseRev int64, before *string, actor, runID, summary string) error {
+	return g.inner.ArchiveEntry(ctx, layer, scopeID, key, baseRev, before, actor, runID, summary)
+}
+
+type revRecordingEventSink struct {
+	mu   sync.Mutex
+	revs []int64
+}
+
+func (s *revRecordingEventSink) Append(_ context.Context, req eventlog.AppendRequest) (gen.EventEnvelope, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ev, ok := req.Event.(gen.MemoryChangedEvent); ok {
+		s.revs = append(s.revs, ev.Rev)
+	}
+	return gen.EventEnvelope{Seq: int64(len(s.revs)), Type: "memory.changed"}, nil
+}
+
+// TestBugbotR4_1_ConcurrentMutationsSerializedAcrossSQLAndPostCommit verifies Round 4 Item 1:
+// Handler.writeMu serializes pre-check -> runInSharedSQLTx -> post-commit side effects so a
+// second concurrent write on the same file cannot overtake the first between SQL commit and
+// DataDir / KnowledgeBridge / Events updates (and never deadlocks SQLite single-conn pool).
+func TestBugbotR4_1_ConcurrentMutationsSerializedAcrossSQLAndPostCommit(t *testing.T) {
+	ownerPrincipal := authzenforcer.Principal{
+		Subject: authzenforcer.SubjectForUser(acmeOwnerID), UserID: acmeOwnerID, AccountID: acmeAccountID,
+	}
+	fx := newTestFixture(t)
+	acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+
+	dataDir := t.TempDir()
+	bridge := &gatingKnowledgeBridge{
+		inner:   memstore.NewMemoryKnowledgeBridge(nil),
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	evSink := &revRecordingEventSink{}
+
+	h, err := cloudmemory.NewHandler(cloudmemory.Config{
+		StoreConfig: &memstore.Config{
+			DataDir:   dataDir,
+			Knowledge: bridge,
+			Events:    evSink,
+		},
+		Bots:        fx.botsStore.Bots(),
+		MemoryFiles: fx.botsStore.MemoryFiles(),
+		Journal:     fx.botsStore.MemoryJournal(),
+		Tx:          fx.botsStore,
+		DB:          fx.coreStore.DB(),
+		Enforcer:    fx.enforcer,
+		Logger:      fx.logger,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+
+	write1Done := make(chan int, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/bots/"+atlasBotID+"/memory/file",
+			strings.NewReader(`{"path":"memory/r4-serial.md","content":"rev1 content","base_rev":0}`))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(req.Context(), acmeAccountID), ownerPrincipal))
+		w := httptest.NewRecorder()
+		h.WriteMemoryFile(w, req, atlasBotID, gen.WriteMemoryFileParams{})
+		write1Done <- w.Code
+	}()
+
+	// Wait until write #1 has committed SQL and paused inside post-commit KnowledgeBridge sync.
+	<-bridge.entered
+
+	write2Done := make(chan int, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/bots/"+atlasBotID+"/memory/file",
+			strings.NewReader(`{"path":"memory/r4-serial.md","content":"rev2 content","base_rev":1}`))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(req.Context(), acmeAccountID), ownerPrincipal))
+		w := httptest.NewRecorder()
+		h.WriteMemoryFile(w, req, atlasBotID, gen.WriteMemoryFileParams{})
+		write2Done <- w.Code
+	}()
+
+	// While write #1 is mid-post-commit, write #2 MUST stay blocked on writeMu!
+	select {
+	case code := <-write2Done:
+		t.Fatalf("write #2 overtook write #1 before post-commit finished (code=%d)", code)
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	close(bridge.release)
+
+	if code1 := <-write1Done; code1 != http.StatusOK {
+		t.Fatalf("write #1 status = %d, want 200", code1)
+	}
+	if code2 := <-write2Done; code2 != http.StatusOK {
+		t.Fatalf("write #2 status = %d, want 200", code2)
+	}
+
+	// Verify SQL, DataDir, KnowledgeBridge, and Events all converged cleanly in monotonic order [1, 2]!
+	sqlRow, err := fx.botsStore.MemoryFiles().Get(acmeCtx, bots.MemoryFileKey(atlasBotID, "memory/r4-serial.md"))
+	if err != nil || sqlRow.Rev != 2 || sqlRow.Content != "rev2 content" {
+		t.Fatalf("SQL row = (%+v, %v), want rev=2 rev2 content", sqlRow, err)
+	}
+	diskBytes, err := os.ReadFile(filepath.Join(dataDir, "bots", atlasBotID, "memory", "r4-serial.md"))
+	if err != nil || string(diskBytes) != "rev2 content" {
+		t.Fatalf("DataDir = (%q, %v), want rev2 content (must not be clobbered by write #1)", string(diskBytes), err)
+	}
+	kEntry, err := bridge.GetEntry(acmeCtx, memstore.KnowledgeLayerAgent, atlasBotID, "memory/r4-serial.md")
+	if err != nil || kEntry.Rev != 2 || kEntry.Content != "rev2 content" {
+		t.Fatalf("KnowledgeBridge = (%+v, %v), want rev=2 rev2 content", kEntry, err)
+	}
+	if len(bridge.putRevs) != 2 || bridge.putRevs[0] != 1 || bridge.putRevs[1] != 2 {
+		t.Fatalf("KnowledgeBridge put order = %v, want [1 2]", bridge.putRevs)
+	}
+	if len(evSink.revs) != 2 || evSink.revs[0] != 1 || evSink.revs[1] != 2 {
+		t.Fatalf("EventSink rev order = %v, want [1 2]", evSink.revs)
+	}
+}
+
+// TestBugbotR4_2_PreCommitKnowledgeBridgeConflictPreventsSQLCommit verifies Round 4 Item 2:
+// When KnowledgeBridge already holds a conflicting/diverged revision, bot write, shared write,
+// and bot undo all return 409 Conflict BEFORE running/committing SQL (zero SQL/command/disk/event mutations).
+func TestBugbotR4_2_PreCommitKnowledgeBridgeConflictPreventsSQLCommit(t *testing.T) {
+	ownerPrincipal := authzenforcer.Principal{
+		Subject: authzenforcer.SubjectForUser(acmeOwnerID), UserID: acmeOwnerID, AccountID: acmeAccountID,
+	}
+	fx := newTestFixture(t)
+	acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+
+	dataDir := t.TempDir()
+	kBridge := memstore.NewMemoryKnowledgeBridge(nil)
+	evSink := &recordingEventSink{}
+
+	h, err := cloudmemory.NewHandler(cloudmemory.Config{
+		StoreConfig: &memstore.Config{
+			DataDir:   dataDir,
+			Knowledge: kBridge,
+			Events:    evSink,
+		},
+		Bots:        fx.botsStore.Bots(),
+		MemoryFiles: fx.botsStore.MemoryFiles(),
+		Journal:     fx.botsStore.MemoryJournal(),
+		Tx:          fx.botsStore,
+		DB:          fx.coreStore.DB(),
+		Enforcer:    fx.enforcer,
+		Logger:      fx.logger,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+
+	// 1. Bot write: write rev 1 cleanly, then externally advance KnowledgeBridge to rev 2 (diverged!).
+	doBotWrite := func(path, content string, baseRev int64) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/bots/"+atlasBotID+"/memory/file",
+			strings.NewReader(fmt.Sprintf(`{"path":%q,"content":%q,"base_rev":%d}`, path, content, baseRev)))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(req.Context(), acmeAccountID), ownerPrincipal))
+		w := httptest.NewRecorder()
+		h.WriteMemoryFile(w, req, atlasBotID, gen.WriteMemoryFileParams{})
+		return w
+	}
+
+	if rec := doBotWrite("memory/r4-diverge.md", "v1", 0); rec.Code != http.StatusOK {
+		t.Fatalf("initial write = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if _, err := kBridge.PutEntryIfRev(acmeCtx, memstore.KnowledgeEntry{
+		AccountID: acmeAccountID, Layer: memstore.KnowledgeLayerAgent, ScopeID: atlasBotID,
+		Key: "memory/r4-diverge.md", Title: "memory/r4-diverge.md", Content: "external-v2",
+		Status: memstore.KnowledgeStatusActive, Rev: 2, UpdatedBy: "external",
+	}, 1, nil, "external"); err != nil {
+		t.Fatalf("advance KnowledgeBridge: %v", err)
+	}
+
+	// Now SQL is rev=1 while KnowledgeBridge is rev=2 -> base_rev=1 MUST fail 409 BEFORE SQL commits!
+	rec := doBotWrite("memory/r4-diverge.md", "would-corrupt-sql", 1)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("diverged KnowledgeBridge bot write = %d, want 409; body=%s", rec.Code, rec.Body.String())
+	}
+	sqlRow, err := fx.botsStore.MemoryFiles().Get(acmeCtx, bots.MemoryFileKey(atlasBotID, "memory/r4-diverge.md"))
+	if err != nil || sqlRow.Rev != 1 || sqlRow.Content != "v1" {
+		t.Fatalf("SQL must remain at rev=1 after pre-commit KnowledgeBridge 409: (%+v, %v)", sqlRow, err)
+	}
+	if len(evSink.events) != 1 {
+		t.Fatalf("Events must not receive write event on pre-commit 409; got %d", len(evSink.events))
+	}
+
+	// 2. Shared write: SQL seeded shared/MEMORY.md at rev=1 while KnowledgeBridge has rev=0 -> MUST fail 409 BEFORE SQL commits!
+	shReq := httptest.NewRequest(http.MethodPut, "/api/v1/memory/shared",
+		strings.NewReader(`{"path":"shared/MEMORY.md","content":"shared-conflict","base_rev":1}`))
+	shReq.Header.Set("Content-Type", "application/json")
+	shReq = shReq.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(shReq.Context(), acmeAccountID), ownerPrincipal))
+	shRec := httptest.NewRecorder()
+	h.PutSharedMemory(shRec, shReq, gen.PutSharedMemoryParams{})
+	if shRec.Code != http.StatusConflict {
+		t.Fatalf("diverged KnowledgeBridge shared write = %d, want 409; body=%s", shRec.Code, shRec.Body.String())
+	}
+	shRow, err := fx.botsStore.MemoryFiles().Get(acmeCtx, bots.MemoryFileKey(acmeAccountID, "shared/MEMORY.md"))
+	if err != nil || shRow.Rev != 1 {
+		t.Fatalf("SQL shared/MEMORY.md must remain rev=1 after pre-commit 409: (%+v, %v)", shRow, err)
+	}
+
+	// 3. Bot undo: write v1->v2 cleanly, diverge KnowledgeBridge to rev=3 -> Undo MUST fail 409 BEFORE SQL commits!
+	if rec := doBotWrite("memory/r4-undo.md", "u1", 0); rec.Code != http.StatusOK {
+		t.Fatalf("undo setup v1 = %d", rec.Code)
+	}
+	if rec := doBotWrite("memory/r4-undo.md", "u2", 1); rec.Code != http.StatusOK {
+		t.Fatalf("undo setup v2 = %d", rec.Code)
+	}
+	if _, err := kBridge.PutEntryIfRev(acmeCtx, memstore.KnowledgeEntry{
+		AccountID: acmeAccountID, Layer: memstore.KnowledgeLayerAgent, ScopeID: atlasBotID,
+		Key: "memory/r4-undo.md", Title: "memory/r4-undo.md", Content: "external-u3",
+		Status: memstore.KnowledgeStatusActive, Rev: 3, UpdatedBy: "external",
+	}, 2, nil, "external"); err != nil {
+		t.Fatalf("advance KnowledgeBridge for undo: %v", err)
+	}
+	jPage, _ := fx.botsStore.MemoryJournal().List(acmeCtx, ports.ListOpts{Limit: 100})
+	undoJID := ""
+	for _, j := range jPage.Items {
+		if j.BotID == atlasBotID && j.Path == "memory/r4-undo.md" && j.Before != nil {
+			undoJID = j.ID
+		}
+	}
+	if undoJID == "" {
+		t.Fatalf("expected restore journal row for memory/r4-undo.md")
+	}
+	uReq := httptest.NewRequest(http.MethodPost, "/api/v1/bots/"+atlasBotID+"/memory/undo",
+		strings.NewReader(fmt.Sprintf(`{"journal_id":%q}`, undoJID)))
+	uReq.Header.Set("Content-Type", "application/json")
+	uReq = uReq.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(uReq.Context(), acmeAccountID), ownerPrincipal))
+	uRec := httptest.NewRecorder()
+	h.UndoMemoryChange(uRec, uReq, atlasBotID, gen.UndoMemoryChangeParams{})
+	if uRec.Code != http.StatusConflict {
+		t.Fatalf("diverged KnowledgeBridge undo = %d, want 409; body=%s", uRec.Code, uRec.Body.String())
+	}
+	uRow, err := fx.botsStore.MemoryFiles().Get(acmeCtx, bots.MemoryFileKey(atlasBotID, "memory/r4-undo.md"))
+	if err != nil || uRow.Rev != 2 || uRow.Content != "u2" {
+		t.Fatalf("SQL memory/r4-undo.md must remain rev=2 after pre-commit undo 409: (%+v, %v)", uRow, err)
+	}
+}
+
+// TestBugbotR4_3_StrictAccountDomainHeaderFailsClosed verifies Round 4 Item 3:
+// Malformed or wildcard X-Hugo-Account domains ("*", "acct:*", "acct:", "account:*",
+// "account:") fail closed with 403 BEFORE LocalConfig.Authorizer.Can is ever called.
+func TestBugbotR4_3_StrictAccountDomainHeaderFailsClosed(t *testing.T) {
+	fx := newTestFixture(t)
+	spy := &allowAllSpyAuthorizer{}
+	lh, err := cloudmemory.NewLocalHandler(cloudmemory.LocalConfig{
+		Handler:          fx.handler,
+		Authorizer:       spy,
+		DefaultAccountID: acmeAccountID,
+		Logger:           fx.logger,
+	})
+	if err != nil {
+		t.Fatalf("NewLocalHandler: %v", err)
+	}
+
+	for _, badAcct := range []string{"*", "acct:*", "acct:", "acct:acct:*", "account:*", "account:"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/memory/shared", nil)
+		req.Header.Set(localapi.HeaderActor, "user:01J00000000000000000000003")
+		req.Header.Set(localapi.HeaderScopes, "memory:read")
+		req.Header.Set(localapi.HeaderAccount, badAcct)
+		req = req.WithContext(botapp.WithTransport(req.Context(), botapp.TransportTunnel))
+		rec := httptest.NewRecorder()
+		lh.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("X-Hugo-Account=%q status = %d, want 403; body=%s", badAcct, rec.Code, rec.Body.String())
+		}
+	}
+	if len(spy.seenDomains) != 0 {
+		t.Fatalf("allowAllSpyAuthorizer.Can must NEVER be called for malformed/wildcard domains; seen=%v", spy.seenDomains)
+	}
+
+	// Valid prefixed X-Hugo-Account ("acct:<acme>") normalizes cleanly and succeeds 200!
+	okReq := httptest.NewRequest(http.MethodGet, "/api/v1/memory/shared", nil)
+	okReq.Header.Set(localapi.HeaderActor, "user:01J00000000000000000000003")
+	okReq.Header.Set(localapi.HeaderScopes, "memory:read")
+	okReq.Header.Set(localapi.HeaderAccount, authzenforcer.DomainForAccount(acmeAccountID))
+	okReq = okReq.WithContext(botapp.WithTransport(okReq.Context(), botapp.TransportTunnel))
+	rec := httptest.NewRecorder()
+	lh.ServeHTTP(rec, okReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid prefixed X-Hugo-Account=%q status = %d, want 200; body=%s", authzenforcer.DomainForAccount(acmeAccountID), rec.Code, rec.Body.String())
 	}
 }

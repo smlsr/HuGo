@@ -637,6 +637,25 @@ func NewCasbinLocalAuthorizer(enforcer app.Enforcer) *CasbinLocalAuthorizer {
 	return &CasbinLocalAuthorizer{enforcer: enforcer}
 }
 
+// parseStrictAccountID normalizes a bare or prefixed Casbin tenant domain
+// ("<id>" or "acct:<id>") and fails closed on empty values, whitespace/control
+// characters, wildcards ("*", "acct:*", "account:*"), or repeated prefixes.
+func parseStrictAccountID(dom string) (string, bool) {
+	s := strings.TrimSpace(dom)
+	if strings.HasPrefix(s, authzenforcer.AccountDomainPrefix) {
+		s = strings.TrimSpace(strings.TrimPrefix(s, authzenforcer.AccountDomainPrefix))
+	}
+	if s == "" || s == authzenforcer.PlatformDomain || strings.HasPrefix(s, authzenforcer.AccountDomainPrefix) {
+		return "", false
+	}
+	for _, r := range s {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || r == '*' || r == ':' {
+			return "", false
+		}
+	}
+	return s, true
+}
+
 // Can evaluates (sub, dom, obj, act) through Casbin, normalizing bare account
 // IDs to Casbin's "acct:<id>" domain prefix and failing closed if unconfigured.
 // Local authorizers are strictly account-scoped and never grant PlatformDomain ("*").
@@ -645,24 +664,17 @@ func (a *CasbinLocalAuthorizer) Can(ctx context.Context, sub, dom, obj, act stri
 		return false, errAuthorizerUnavailable
 	}
 	sub = strings.TrimSpace(sub)
-	dom = strings.TrimSpace(dom)
-	if sub == "" || dom == "" || dom == authzenforcer.PlatformDomain {
+	acctID, ok := parseStrictAccountID(dom)
+	if sub == "" || !ok {
 		return false, nil
 	}
-	if !strings.HasPrefix(dom, authzenforcer.AccountDomainPrefix) {
-		dom = authzenforcer.DomainForAccount(dom)
-	}
-	return a.enforcer.Enforce(ctx, sub, dom, obj, act)
+	return a.enforcer.Enforce(ctx, sub, authzenforcer.DomainForAccount(acctID), obj, act)
 }
 
 func sameAccountDomain(dom, accountID string) bool {
-	dom = strings.TrimSpace(dom)
-	acct := strings.TrimSpace(accountID)
-	if dom == "" || acct == "" || dom == authzenforcer.PlatformDomain || acct == authzenforcer.PlatformDomain {
-		return false
-	}
-	return strings.TrimPrefix(dom, authzenforcer.AccountDomainPrefix) ==
-		strings.TrimPrefix(acct, authzenforcer.AccountDomainPrefix)
+	a, okA := parseStrictAccountID(dom)
+	b, okB := parseStrictAccountID(accountID)
+	return okA && okB && a == b
 }
 
 // hugodCasbinAuthorizer backs WireHugod's LocalHandler using real Casbin
@@ -681,15 +693,14 @@ func (a *hugodCasbinAuthorizer) Can(ctx context.Context, sub, dom, obj, act stri
 		return false, errAuthorizerUnavailable
 	}
 	sub = strings.TrimSpace(sub)
-	dom = strings.TrimSpace(dom)
-	// Local authorizers are strictly account-scoped and must reject PlatformDomain
-	// ("*") immediately before consulting Casbin or tunnel delegation.
-	if sub == "" || dom == "" || dom == authzenforcer.PlatformDomain {
+	// Local authorizers are strictly account-scoped and must reject empty,
+	// malformed, or wildcard/PlatformDomain domains before consulting Casbin
+	// or tunnel delegation.
+	acctID, okDom := parseStrictAccountID(dom)
+	if sub == "" || !okDom {
 		return false, nil
 	}
-	if !strings.HasPrefix(dom, authzenforcer.AccountDomainPrefix) {
-		dom = authzenforcer.DomainForAccount(dom)
-	}
+	dom = authzenforcer.DomainForAccount(acctID)
 
 	// Handle any case-variant role:* subject directly and never allow fallback
 	// to tunnel role:member delegation. Non-canonical casing (e.g. Role:viewer)
@@ -751,22 +762,21 @@ func (e localAuthorizerEnforcer) Enforce(ctx context.Context, sub, dom, obj, act
 	if isNilAuthorizer(e.authorizer) {
 		return false, errAuthorizerUnavailable
 	}
-	dom = strings.TrimSpace(dom)
 	// Local authorizers are strictly account-scoped and must never be asked to
-	// grant PlatformDomain ("*") cross-tenant access.
-	if dom == "" || dom == authzenforcer.PlatformDomain {
+	// grant empty, malformed, or PlatformDomain ("*") cross-tenant access.
+	acctID, ok := parseStrictAccountID(dom)
+	if !ok {
 		return false, nil
 	}
-	if approved, ok := localAuthzApprovalFromContext(ctx); ok {
-		normDom := strings.TrimPrefix(dom, authzenforcer.AccountDomainPrefix)
+	if approved, hasApproval := localAuthzApprovalFromContext(ctx); hasApproval {
 		if approved.sub == strings.TrimSpace(sub) &&
-			approved.accountID == normDom &&
+			approved.accountID == acctID &&
 			approved.obj == obj &&
 			approved.act == act {
 			return true, nil
 		}
 	}
-	return e.authorizer.Can(ctx, sub, dom, obj, act)
+	return e.authorizer.Can(ctx, sub, acctID, obj, act)
 }
 
 // LocalConfig configures a local hugod HTTP handler serving the 7 memory operations.
@@ -904,15 +914,20 @@ func (l *LocalHandler) authzMiddleware(next http.Handler) http.Handler {
 		if ident.IsOwner {
 			sub = "role:owner"
 		}
-		ctx := ports.WithAccount(authCtx, acct)
+		normAcct, okAcct := parseStrictAccountID(acct)
+		if !okAcct {
+			httpx.ErrorContext(w, req.Context(), http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
+			return
+		}
+		ctx := ports.WithAccount(authCtx, normAcct)
 		ctx = authzenforcer.WithPrincipal(ctx, authzenforcer.Principal{
 			Subject:   sub,
 			UserID:    ident.Actor,
-			AccountID: acct,
+			AccountID: normAcct,
 		})
 		ctx = withLocalAuthzApproval(ctx, localAuthzApproval{
 			sub:       sub,
-			accountID: acct,
+			accountID: normAcct,
 			obj:       obj,
 			act:       act,
 		})
@@ -1039,11 +1054,15 @@ func (l *LocalHandler) authorizeLocal(ctx context.Context, ident localapi.Identi
 	if l == nil || isNilAuthorizer(l.authorizer) {
 		return false, errAuthorizerUnavailable
 	}
+	acctID, okAcct := parseStrictAccountID(ident.AccountID)
+	if !okAcct {
+		return false, nil
+	}
 	sub := ident.Actor
 	if ident.IsOwner {
 		sub = "role:owner"
 	}
-	ok, err := l.authorizer.Can(ctx, sub, ident.AccountID, obj, act)
+	ok, err := l.authorizer.Can(ctx, sub, acctID, obj, act)
 	if err != nil || !ok {
 		return false, err
 	}

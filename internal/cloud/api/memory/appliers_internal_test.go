@@ -84,4 +84,45 @@ func TestBugbotR3_AuthorizerDomainAndActorInvariants(t *testing.T) {
 	if spy.called {
 		t.Fatalf("localAuthorizerEnforcer must not call Authorizer.Can for PlatformDomain")
 	}
+
+	// 7. Round 4 Item 3: parseStrictAccountID & all local authorizer entry points fail closed
+	//    on empty, whitespace, wildcard, and prefixed-empty/wildcard domains.
+	badDomains := []string{
+		"", "   ", "*",
+		"acct:", "acct: ", "acct:*", "acct: *", "acct:acct:*", "acct:acct:acme",
+		"account:", "account: ", "account:*", "acct:a b", "acme\tglobex",
+	}
+	casbinAuth := NewCasbinLocalAuthorizer(enf)
+	for _, badDom := range badDomains {
+		if id, ok := parseStrictAccountID(badDom); ok || id != "" {
+			t.Fatalf("parseStrictAccountID(%q) = (%q, %v), want (\"\", false)", badDom, id, ok)
+		}
+		if sameAccountDomain(badDom, badDom) || sameAccountDomain(badDom, "acme") {
+			t.Fatalf("sameAccountDomain(%q, ...) must be false", badDom)
+		}
+		if ok, err := casbinAuth.Can(tunnelCtx, "role:owner", badDom, "memory", "read"); err != nil || ok {
+			t.Fatalf("CasbinLocalAuthorizer.Can(%q) = (%v, %v), want (false, nil)", badDom, ok, err)
+		}
+		if ok, err := authz.Can(tunnelCtx, "role:owner", badDom, "memory", "read"); err != nil || ok {
+			t.Fatalf("hugodCasbinAuthorizer.Can(%q) = (%v, %v), want (false, nil)", badDom, ok, err)
+		}
+		spy.called = false
+		if ok, err := adapter.Enforce(tunnelCtx, "role:owner", badDom, "memory", "read"); err != nil || ok || spy.called {
+			t.Fatalf("localAuthorizerEnforcer.Enforce(%q) = (%v, %v, called=%v), want (false, nil, false)", badDom, ok, err, spy.called)
+		}
+	}
+	for _, valid := range []struct {
+		in   string
+		want string
+	}{
+		{"acme", "acme"},
+		{"  acme  ", "acme"},
+		{"acct:acme", "acme"},
+		{"acct: 01J0000000000000000000ACME ", "01J0000000000000000000ACME"},
+	} {
+		got, ok := parseStrictAccountID(valid.in)
+		if !ok || got != valid.want {
+			t.Fatalf("parseStrictAccountID(%q) = (%q, %v), want (%q, true)", valid.in, got, ok, valid.want)
+		}
+	}
 }
