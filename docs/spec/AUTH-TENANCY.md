@@ -64,6 +64,12 @@ Error mapping: `ErrInvalidToken`, `ErrUnknownUser`, `ErrNoActiveAccount`, `ErrBi
 | `bot` | `admin` | allow | allow | deny | deny | deny | deny | deleteBot |
 | `bot` | `read` | allow | allow | allow | allow | allow | deny | listBots, getBot, getBotGrants, exportBot |
 | `bot` | `write` | allow | allow | allow | deny | deny | deny | createBot, importBot, updateBot, putBotInstructions, putBotGrants, setBotPlacement |
+| `browser_backend` | `admin` | allow | allow | deny | deny | deny | deny | createBrowserBackend, updateBrowserBackend, deleteBrowserBackend (CR-007) |
+| `browser_backend` | `read` | allow | allow | allow | allow | deny | deny | listBrowserBackends, getBrowserBackend (CR-007) |
+| `browser_backend` | `write` | allow | allow | allow | deny | deny | deny | testBrowserBackend (CR-007) |
+| `browser_routing` | `admin` | allow | allow | deny | deny | deny | deny | putOrgBrowserRouting (CR-007) |
+| `browser_routing` | `read` | allow | allow | allow | allow | deny | deny | getOrgBrowserRouting, getBotBrowserRouting, previewBrowserRouting (CR-007) |
+| `browser_routing` | `write` | allow | allow | allow | deny | deny | deny | putBotBrowserRouting, deleteBotBrowserRouting (CR-007) |
 | `channel` | `read` | allow | allow | allow | allow | deny | deny | listChannels, getChannel |
 | `channel` | `write` | allow | allow | allow | deny | deny | deny | createChannel, updateChannel, putChannelMembers, sendChannelMessage |
 | `computer` | `admin` | allow | allow | deny | deny | deny | deny | deleteComputer |

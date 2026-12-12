@@ -12,6 +12,7 @@ Every external dependency sits behind an interface in `pkg/ports` with an in-mem
 | `Driver` (`engine.go`) | Kind, Describe, Models, Stream | CON-PORTS-ENGINE | ENG-ANTHROPIC, ENG-OPENAI, ENG-GOOGLE, ENG-COMPAT, ENG-HUGOINF, ENG-ACP, CAP-ENG-GROK | scripted from `fixtures/data/llm` |
 | `Provider` (`computer.go`) | ID, Describe, Create, Start, Stop, Destroy, State, Endpoint | CON-PORTS-COMPUTER | PROV-DOCKER, PROV-FLY, PROV-E2B | virtual machines with a fake clock |
 | `Box` (`box.go`) | Exec, Files, Browser, Screen, Input, Health | CON-PORTS-COMPUTER | `internal/boxproto` client (BOX-TRANSPORT) | virtual filesystem, scripted exec |
+| `BrowserBackend`, `BrowserRouter` (`browser_backend.go`) | Kind, Capabilities, Open, Close, Health; Route, Preview | CAP-BRW-PORTS | `box-chromedp` (BRW-SESSION), `playwright-mcp` / `playwright-persistent-mcp` (CAP-BRW-PLAYWRIGHT), `chrome-devtools-mcp` (CAP-BRW-DEVTOOLS), `browserbase-mcp` / `kernel-mcp` / `custom-mcp-browser` (CAP-BRW-CLOUD-MCP), router (CAP-BRW-ROUTER) | scripted a11y tree, mock Live View, offline-host simulation |
 | `MCPSession` (`mcp.go`) | Tools, Call, Resources, ReadResource, Prompts, Close | CON-PORTS-MCP | stdio, HTTP (MCP-STDIO, MCP-HTTP), gateway | four fixture tools |
 | `Push` (`push.go`) | Send | CON-PORTS-MISC | APNs, FCM, web push (MOB-PUSH) | recorder |
 | `Mail`, `InboundMailVerifier` (`mail.go`) | Send; Verify | CON-PORTS-MISC | provider adapter (RTN-WEBHOOK) | recorder |
@@ -66,4 +67,16 @@ Introduced alongside `CAP-DB-SCHEMA`, `CAP-SKILL-FILES`, `CAP-SKILL-EXEC`, `CAP-
 
 - **`internal/store/bots`** implements `ports.Tx` (`Store.InTx`, with panic rollback and nested SQL savepoints) and all `0003_bots` repository ports over both `DialectPostgres` and pure-Go `DialectSQLite` (`D-040`): `BotRepo` (`ports.BotRepo[Bot]` + `ports.VersionedRepo[Bot]` on `version`), `BotGrantRepo` (`ports.Repo[BotGrant]` + `ListByBot`/`ReplaceForBot`), `ChannelRepo` (`ports.ChannelRepo[Channel]` + `ports.VersionedRepo[Channel]` on `version`), `ChannelMemberRepo` (`ports.Repo[ChannelMember]` + `ListByChannel`/`ReplaceForChannel`/`DeleteMember`), `ConversationRepo` (`ports.ConversationRepo[Conversation]` + `ListByBot`/`ListByChannel`), `MessageRepo` (`ports.MessageRepo[Message]` + `ListByConversation`), `RunRepo` (`ports.RunRepo[Run]` + `ListByBot`/`ListByConversation`), `ToolCallRepo` (`ports.ToolCallRepo[ToolCall]` + `ListByRun`), `AssignmentRepo` (`ports.AssignmentRepo[Assignment]` + `ListByRoot`), `MemoryFileRepo` (`ports.MemoryFileRepo[MemoryFile]` + `ports.VersionedRepo[MemoryFile]` on `rev`, `GetFile`/`DeleteFile`/`ListByBot`, and `ForBot(botID)` returning `*BotMemoryFileRepo` keyed by bare `path`), and `MemoryJournalRepo` (`ports.MemoryJournalRepo[MemoryJournal]` + `ListByBotPath`).
 - Every repository enforces `ports.RequireAccount(ctx)`, keyset cursor pagination, allowlisted `ListOpts.Filter` keys (rejecting unknown keys with `ports.ErrInvalidInput`), and passes `pkg/ports/core/conformance` (`RunRepoSuite` and `RunVersionedRepoSuite`) on both Postgres 17 (`-tags db`) and pure-Go SQLite.
+
+## Multi-backend Browser MCP & routing contracts (`CR-007`, `CAP-BRW-PORTS`, `D-045`..`D-048`)
+
+- `pkg/ports/browser_backend.go` (lock folder `pkg/ports/browser/`) defines:
+  - `BrowserBackendKind` enum: `box-chromedp`, `playwright-mcp`, `playwright-persistent-mcp`, `chrome-devtools-mcp`, `browserbase-mcp`, `kernel-mcp`, `custom-mcp-browser`.
+  - `BrowserRoutingMode` enum: `auto`, `local_only`, `cloud_stateless`, `cloud_stealth`.
+  - `BrowserOfflineFallback` enum: `queue_and_notify`, `fail_host_offline`, `fallback_cloud_stealth` (the last is forbidden on `local_only` / private / corporate-VPN rules).
+  - `BrowserBackend` (`Kind`, `Capabilities`, `Open`, `Health`) and `BrowserSession` (`Navigate`, `Snapshot`, `Click`, `Type`, `Select`, `Press`, `Extract`, `Screenshot`, `Wait`, `Tabs`, `Upload`, `Download`, `LiveView`, `Close`), normalizing every MCP/CDP backend into HUGO's accessibility-tree ref model, sensitive-field masking, and untrusted-DOM taint metadata.
+  - `LiveViewHandoff` (`Mode: box_screencast | provider_live_view | local_host_window`, `URL`, `ExpiresAt`, `BackendKind`, `RemoteSessionID`).
+  - `BrowserRouter` (`Resolve(ctx, RouteRequest) (RouteDecision, error)`, `Preview(ctx, RouteRequest) (RouteDecision, error)`) and tenant-scoped repositories `BrowserBackendConfigRepo` and `BrowserRoutingRepo` (never returning decrypted secrets in DTO reads).
+  - Sentinel errors: `ErrBrowserBackendDisabled`, `ErrHostOfflineLocalOnly`, `ErrTabConsentRequired`, `ErrNonLoopbackDevToolsRefused`, `ErrSiteBlocked`, `ErrBackendUnavailable`.
+- `pkg/ports/browser/fake` provides deterministic in-memory fakes for all 6 backend kinds and `BrowserRouter`, plus `pkg/ports/browser/conformance` asserting snapshot ref stability, sensitive-input redaction, non-loopback rejection, and `local_only` non-downgrade.
 

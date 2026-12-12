@@ -54,3 +54,12 @@ The following event types will be added to `api/asyncapi/events.v1.yaml` and the
 - `assignment.created`, `assignment.updated`, `assignment.completed` (`CAP-A2A-API`): publisher `bot` or `cloud`; emitted across the A2A delegation lifecycle; min data `assignment_id`, `root_id`, `parent_id`, `depth`, `requester_bot_id`, `assignee_bot_id`, `mode`, `status`, `artifact_count`.
 - `knowledge.updated`, `knowledge.proposed`, `knowledge.approved` (`CAP-KNOWLEDGE-API`): publisher `bot` or `cloud`; emitted when an agent or user/admin updates, proposes, or approves a knowledge layer entry (`agent_knowledge`, `task_knowledge`, `global_knowledge`); min data `entry_id`, `layer`, `scope_id`, `key`, `rev`, `status`, `summary`, `run_id`, `actor`.
 - `credential.used`, `credential.rotated`, `credential.revoked` (`CAP-VAULT-API`): publisher `bot` or `cloud`; emitted on domain-verified credential use or vault lifecycle changes; min data `credential_id`, `name`, `kind`, `bot_id`, `target_origin`, `action` (strictly metadata, zero secret material).
+
+## Planned browser backend events (`CR-007`, `D-045`..`D-048`)
+
+These event types will be added to `api/asyncapi/events.v1.yaml` and promoted into the generated catalog table above when their owning Wave 12–13 tickets (`CAP-BRW-ROUTER`, `CAP-BRW-API`, `BRW-SIGNIN`) run `make gen` (documented as a bullet list until then to preserve strict generated-table parity with `api/gen/events_test.go`):
+
+- `browser.route.selected` (publisher: bot/router; min data: `bot_id`, `backend_kind`, `tier`, `routing_mode`, `rule_id`, `site_origin`) — emitted when `ports.BrowserRouter` binds a run to a concrete `BrowserBackend` (zero secrets or raw URLs with query tokens).
+- `browser.backend.failover` (publisher: bot/router; min data: `bot_id`, `from_backend`, `to_backend`, `reason`) — emitted when an ordered `backend_order[]` fails over (e.g., `browserbase-mcp` → `kernel-mcp` on 429/unavailable) or queues because a `local_only` host is offline.
+- `browser.backend.health` (publisher: cloud/bot; min data: `backend_id`, `backend_kind`, `health`) — emitted when a backend health probe transitions state.
+- `signin.requested` (additive fields in `BRW-SIGNIN`: `handoff_mode`, `backend_kind`, `live_view_available`) — extends the existing sign-in handoff event so `S07 Live computer` knows whether to open `box_screencast`, `provider_live_view`, or `local_host_window` (never putting the signed `live_view_url` token in the broadcast event payload; clients fetch it over authenticated `takeOverSignIn`).

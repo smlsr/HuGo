@@ -21,6 +21,7 @@
 | `110-bots` | atlas, scout, ledger, relay (acme); one bot (globex) | SEED-BOTS |
 | `120-conversations` | three conversations with tool activity; channel `ops` | SEED-BOTS |
 | `130-skills`, `140-routines`, `150-mcp`, `160-memory` | three skills; routines morning-brief and build-watch with history; MCP `fixture` and `fixture-oauth`; memory files and journal | SEED-BOTS |
+| `175-browser-backends` | `acme` org Browser MCP backends (`playwright-mcp` stateless enabled, `playwright-persistent-mcp` local profile enabled, `chrome-devtools-mcp` disabled by default with example allowlist, `browserbase-mcp` and `kernel-mcp` enabled pointing at `hugo-fakes` `/fake/browser-mcp/*`); org default `auto` routing policy; `atlas` bot override; three ordered domain rules (public research → `cloud_stateless`, `*.corp.acme.test` → `local_only` + `queue_and_notify` + `locked: true`, `*.strict-partner.test` → `cloud_stealth` preferring `["browserbase-mcp", "kernel-mcp"]`) (`CR-007`, `D-046`) | SEED-BOTS |
 | `210-devices`, `220-computers` | one host and one companion device; companions `Atlas box` and `Research box` (one below the plan limit) | SEED-OPS |
 | `230-approvals`, `240-audit` | two open cards (send, pay), five answered; fifty audit rows with a valid chain | SEED-OPS |
 | `250-billing`, `260-registry` | price list, funded acme balance, zero globex balance, thirty days of usage; publisher `acme`, plugin `acme/acme-crm` (one revoked version) | SEED-OPS |

@@ -8,7 +8,7 @@ HUGO is a Go AI bot platform. A local daemon (`hugod`) runs named bots on a pers
 
 ## What it is not
 
-Not a model lab (no training or hosting of our own foundation models). Not a web UI in a desktop shell. Not a CAPTCHA or bot-detection bypass tool. Not a general RPA suite for non-Linux companions in this release.
+Not a model lab (no training or hosting of our own foundation models). Not a web UI in a desktop shell. Not a CAPTCHA or bot-detection bypass tool (opt-in managed cloud browser backends such as Browserbase MCP and Kernel MCP provide org-governed remote hosting, sticky residential proxy egress, and human `request_sign_in` Live View takeover without custom CAPTCHA-solving or evasion exploits; `D-047`). Not a general RPA suite for non-Linux companions in this release.
 
 ## Golden record (the sentence that defines failure)
 
