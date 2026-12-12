@@ -3778,6 +3778,106 @@ export interface components {
         ScimResource: {
             [key: string]: unknown;
         };
+        /** @description RFC 7643 §3.1 SCIM 2.0 resource metadata. */
+        ScimMeta: {
+            /** @description SCIM resource type name (e.g. `User`). */
+            resourceType: string;
+            /**
+             * Format: date-time
+             * @description UTC creation timestamp.
+             */
+            created?: string;
+            /**
+             * Format: date-time
+             * @description UTC last-modified timestamp.
+             */
+            lastModified?: string;
+            /** @description Canonical SCIM resource location path. */
+            location?: string;
+        };
+        /** @description RFC 7643 §4.1.1 structured user name components. */
+        ScimName: {
+            formatted?: string;
+            givenName?: string;
+            familyName?: string;
+        };
+        /** @description RFC 7643 §4.1.2 multi-valued SCIM email address entry. */
+        ScimEmail: {
+            value: string;
+            type?: string;
+            primary?: boolean;
+        };
+        /** @description RFC 7643 §4.1 SCIM 2.0 User resource backed by `users` and `memberships` (AUTH-SCIM-USERS). */
+        ScimUser: {
+            /** @description SCIM schema URIs (`urn:ietf:params:scim:schemas:core:2.0:User`). */
+            schemas: string[];
+            /** @description Canonical user ULID. */
+            id: string;
+            /** @description Optional bound IdP subject identifier when set. */
+            externalId?: string;
+            /** @description Normalized lowercase user email identifier. */
+            userName: string;
+            /** @description Human-readable display name. */
+            displayName?: string;
+            name?: components["schemas"]["ScimName"];
+            emails?: components["schemas"]["ScimEmail"][];
+            /** @description Whether the user account is active (`status == "active"`). */
+            active: boolean;
+            meta?: components["schemas"]["ScimMeta"];
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description RFC 7644 §3.4.2 SCIM 2.0 ListResponse envelope for Users. */
+        ScimUserListResponse: {
+            /** @description SCIM list response schema URI (`urn:ietf:params:scim:api:messages:2.0:ListResponse`). */
+            schemas: string[];
+            totalResults: number;
+            startIndex: number;
+            itemsPerPage: number;
+            Resources: components["schemas"]["ScimUser"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description RFC 7643 §4.1 SCIM 2.0 User creation payload accepted by `POST /scim/v2/Users` (parsed via `ssokit/scim.Flatten`). */
+        ScimUserCreateRequest: {
+            schemas?: string[];
+            externalId?: string;
+            userName?: string;
+            displayName?: string;
+            name?: components["schemas"]["ScimName"];
+            emails?: components["schemas"]["ScimEmail"][];
+            active?: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Single RFC 7644 §3.5.2 SCIM PatchOp operation (`add`, `replace`, or `remove`, case-insensitive). */
+        ScimPatchOperation: {
+            /** @description Operation verb (`add`, `replace`, or `remove`, case-insensitive). */
+            op?: string;
+            /** @description Optional SCIM attribute path expression. */
+            path?: string;
+            /** @description Operation value (boolean, string, object, or array depending on `op` and `path`). */
+            value?: unknown;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description RFC 7644 §3.5.2 SCIM 2.0 PatchOp request envelope applied via `ssokit/scim.ApplyPatch`. */
+        ScimPatchOp: {
+            schemas?: string[];
+            Operations?: components["schemas"]["ScimPatchOperation"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description RFC 7644 §3.12 SCIM 2.0 error response (`application/scim+json`). */
+        ScimError: {
+            schemas: string[];
+            /** @description HTTP status code serialized as a string per RFC 7644 §3.12. */
+            status: string;
+            /** @description Optional SCIM error keyword (`invalidFilter`, `invalidSyntax`, `invalidValue`, `uniqueness`, `noTarget`). */
+            scimType?: string;
+            /** @description Human-readable error detail without secrets or leaked tenant existence. */
+            detail?: string;
+        };
         /** @description Authenticated caller identity and active tenant account context returned by `GET /api/v1/me`. */
         Me: {
             /** @description Canonical user ULID (or subject identifier when unresolved). */
@@ -5634,6 +5734,89 @@ export interface components {
                  *       "title": "Gone",
                  *       "status": 410,
                  *       "code": "link_expired"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Bad request (RFC 7644 SCIM error or RFC 9457 Problem) */
+        ScimBadRequest: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "schemas": [
+                 *         "urn:ietf:params:scim:api:messages:2.0:Error"
+                 *       ],
+                 *       "status": "400",
+                 *       "scimType": "invalidFilter",
+                 *       "detail": "unsupported filter expression"
+                 *     }
+                 */
+                "application/scim+json": components["schemas"]["ScimError"];
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Bad request",
+                 *       "status": 400,
+                 *       "code": "invalid_request"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Resource not found (RFC 7644 SCIM error or RFC 9457 Problem; identical for missing and cross-tenant resources) */
+        ScimNotFound: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "schemas": [
+                 *         "urn:ietf:params:scim:api:messages:2.0:Error"
+                 *       ],
+                 *       "status": "404",
+                 *       "detail": "resource not found"
+                 *     }
+                 */
+                "application/scim+json": components["schemas"]["ScimError"];
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Not found",
+                 *       "status": 404,
+                 *       "code": "not_found"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Conflict (RFC 7644 SCIM uniqueness error or RFC 9457 Problem) */
+        ScimConflict: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "schemas": [
+                 *         "urn:ietf:params:scim:api:messages:2.0:Error"
+                 *       ],
+                 *       "status": "409",
+                 *       "scimType": "uniqueness",
+                 *       "detail": "a user with that userName already exists"
+                 *     }
+                 */
+                "application/scim+json": components["schemas"]["ScimError"];
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Conflict",
+                 *       "status": 409,
+                 *       "code": "conflict"
                  *     }
                  */
                 "application/problem+json": components["schemas"]["Problem"];
@@ -15164,7 +15347,23 @@ export interface operations {
     };
     scimListUsers: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description Optional RFC 7644 §3.4.2.2 `eq` filter expression (e.g. `userName eq "dana@acme.test"`), parsed with `ssokit/scim.ParseEq`.
+                 * @example userName eq "dana@acme.test"
+                 */
+                filter?: string;
+                /**
+                 * @description 1-based RFC 7644 pagination index.
+                 * @example 1
+                 */
+                startIndex?: number;
+                /**
+                 * @description Maximum number of User resources to return per page (0 returns only `totalResults`).
+                 * @example 50
+                 */
+                count?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -15179,15 +15378,83 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["ScimResource"];
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+                     *       ],
+                     *       "totalResults": 1,
+                     *       "startIndex": 1,
+                     *       "itemsPerPage": 1,
+                     *       "Resources": [
+                     *         {
+                     *           "schemas": [
+                     *             "urn:ietf:params:scim:schemas:core:2.0:User"
+                     *           ],
+                     *           "id": "01J00000000000000000000010",
+                     *           "userName": "dana@acme.test",
+                     *           "displayName": "Dana Example",
+                     *           "emails": [
+                     *             {
+                     *               "value": "dana@acme.test",
+                     *               "type": "work",
+                     *               "primary": true
+                     *             }
+                     *           ],
+                     *           "active": true,
+                     *           "meta": {
+                     *             "resourceType": "User",
+                     *             "created": "2026-12-10T00:00:00Z",
+                     *             "lastModified": "2026-12-10T00:00:00Z",
+                     *             "location": "/scim/v2/Users/01J00000000000000000000010"
+                     *           }
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/scim+json": components["schemas"]["ScimUserListResponse"];
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+                     *       ],
+                     *       "totalResults": 1,
+                     *       "startIndex": 1,
+                     *       "itemsPerPage": 1,
+                     *       "Resources": [
+                     *         {
+                     *           "schemas": [
+                     *             "urn:ietf:params:scim:schemas:core:2.0:User"
+                     *           ],
+                     *           "id": "01J00000000000000000000010",
+                     *           "userName": "dana@acme.test",
+                     *           "displayName": "Dana Example",
+                     *           "emails": [
+                     *             {
+                     *               "value": "dana@acme.test",
+                     *               "type": "work",
+                     *               "primary": true
+                     *             }
+                     *           ],
+                     *           "active": true,
+                     *           "meta": {
+                     *             "resourceType": "User",
+                     *             "created": "2026-12-10T00:00:00Z",
+                     *             "lastModified": "2026-12-10T00:00:00Z",
+                     *             "location": "/scim/v2/Users/01J00000000000000000000010"
+                     *           }
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ScimUserListResponse"];
                 };
             };
-            400: components["responses"]["BadRequest"];
+            400: components["responses"]["ScimBadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
+            404: components["responses"]["ScimNotFound"];
+            409: components["responses"]["ScimConflict"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
@@ -15205,10 +15472,50 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                /**
+                 * @example {
+                 *       "schemas": [
+                 *         "urn:ietf:params:scim:schemas:core:2.0:User"
+                 *       ],
+                 *       "userName": "dana@acme.test",
+                 *       "displayName": "Dana Example",
+                 *       "name": {
+                 *         "givenName": "Dana",
+                 *         "familyName": "Example"
+                 *       },
+                 *       "emails": [
+                 *         {
+                 *           "value": "dana@acme.test",
+                 *           "type": "work",
+                 *           "primary": true
+                 *         }
+                 *       ],
+                 *       "active": true
+                 *     }
+                 */
+                "application/scim+json": components["schemas"]["ScimUserCreateRequest"];
+                /**
+                 * @example {
+                 *       "schemas": [
+                 *         "urn:ietf:params:scim:schemas:core:2.0:User"
+                 *       ],
+                 *       "userName": "dana@acme.test",
+                 *       "displayName": "Dana Example",
+                 *       "name": {
+                 *         "givenName": "Dana",
+                 *         "familyName": "Example"
+                 *       },
+                 *       "emails": [
+                 *         {
+                 *           "value": "dana@acme.test",
+                 *           "type": "work",
+                 *           "primary": true
+                 *         }
+                 *       ],
+                 *       "active": true
+                 *     }
+                 */
+                "application/json": components["schemas"]["ScimUserCreateRequest"];
             };
         };
         responses: {
@@ -15220,15 +15527,125 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["ScimResource"];
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:schemas:core:2.0:User"
+                     *       ],
+                     *       "id": "01J00000000000000000000010",
+                     *       "userName": "dana@acme.test",
+                     *       "displayName": "Dana Example",
+                     *       "emails": [
+                     *         {
+                     *           "value": "dana@acme.test",
+                     *           "type": "work",
+                     *           "primary": true
+                     *         }
+                     *       ],
+                     *       "active": true,
+                     *       "meta": {
+                     *         "resourceType": "User",
+                     *         "created": "2026-12-10T00:00:00Z",
+                     *         "lastModified": "2026-12-10T00:00:00Z",
+                     *         "location": "/scim/v2/Users/01J00000000000000000000010"
+                     *       }
+                     *     }
+                     */
+                    "application/scim+json": components["schemas"]["ScimUser"];
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:schemas:core:2.0:User"
+                     *       ],
+                     *       "id": "01J00000000000000000000010",
+                     *       "userName": "dana@acme.test",
+                     *       "displayName": "Dana Example",
+                     *       "emails": [
+                     *         {
+                     *           "value": "dana@acme.test",
+                     *           "type": "work",
+                     *           "primary": true
+                     *         }
+                     *       ],
+                     *       "active": true,
+                     *       "meta": {
+                     *         "resourceType": "User",
+                     *         "created": "2026-12-10T00:00:00Z",
+                     *         "lastModified": "2026-12-10T00:00:00Z",
+                     *         "location": "/scim/v2/Users/01J00000000000000000000010"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ScimUser"];
                 };
             };
-            400: components["responses"]["BadRequest"];
+            /** @description Created */
+            201: {
+                headers: {
+                    /** @description Canonical SCIM location of the newly created User resource. */
+                    Location?: string;
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:schemas:core:2.0:User"
+                     *       ],
+                     *       "id": "01J00000000000000000000010",
+                     *       "userName": "dana@acme.test",
+                     *       "displayName": "Dana Example",
+                     *       "emails": [
+                     *         {
+                     *           "value": "dana@acme.test",
+                     *           "type": "work",
+                     *           "primary": true
+                     *         }
+                     *       ],
+                     *       "active": true,
+                     *       "meta": {
+                     *         "resourceType": "User",
+                     *         "created": "2026-12-10T00:00:00Z",
+                     *         "lastModified": "2026-12-10T00:00:00Z",
+                     *         "location": "/scim/v2/Users/01J00000000000000000000010"
+                     *       }
+                     *     }
+                     */
+                    "application/scim+json": components["schemas"]["ScimUser"];
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:schemas:core:2.0:User"
+                     *       ],
+                     *       "id": "01J00000000000000000000010",
+                     *       "userName": "dana@acme.test",
+                     *       "displayName": "Dana Example",
+                     *       "emails": [
+                     *         {
+                     *           "value": "dana@acme.test",
+                     *           "type": "work",
+                     *           "primary": true
+                     *         }
+                     *       ],
+                     *       "active": true,
+                     *       "meta": {
+                     *         "resourceType": "User",
+                     *         "created": "2026-12-10T00:00:00Z",
+                     *         "lastModified": "2026-12-10T00:00:00Z",
+                     *         "location": "/scim/v2/Users/01J00000000000000000000010"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ScimUser"];
+                };
+            };
+            400: components["responses"]["ScimBadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
+            404: components["responses"]["ScimNotFound"];
+            409: components["responses"]["ScimConflict"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
@@ -15240,6 +15657,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @example 01J00000000000000000000010 */
                 id: string;
             };
             cookie?: never;
@@ -15254,15 +15672,63 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["ScimResource"];
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:schemas:core:2.0:User"
+                     *       ],
+                     *       "id": "01J00000000000000000000010",
+                     *       "userName": "dana@acme.test",
+                     *       "displayName": "Dana Example",
+                     *       "emails": [
+                     *         {
+                     *           "value": "dana@acme.test",
+                     *           "type": "work",
+                     *           "primary": true
+                     *         }
+                     *       ],
+                     *       "active": true,
+                     *       "meta": {
+                     *         "resourceType": "User",
+                     *         "created": "2026-12-10T00:00:00Z",
+                     *         "lastModified": "2026-12-10T00:00:00Z",
+                     *         "location": "/scim/v2/Users/01J00000000000000000000010"
+                     *       }
+                     *     }
+                     */
+                    "application/scim+json": components["schemas"]["ScimUser"];
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:schemas:core:2.0:User"
+                     *       ],
+                     *       "id": "01J00000000000000000000010",
+                     *       "userName": "dana@acme.test",
+                     *       "displayName": "Dana Example",
+                     *       "emails": [
+                     *         {
+                     *           "value": "dana@acme.test",
+                     *           "type": "work",
+                     *           "primary": true
+                     *         }
+                     *       ],
+                     *       "active": true,
+                     *       "meta": {
+                     *         "resourceType": "User",
+                     *         "created": "2026-12-10T00:00:00Z",
+                     *         "lastModified": "2026-12-10T00:00:00Z",
+                     *         "location": "/scim/v2/Users/01J00000000000000000000010"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ScimUser"];
                 };
             };
-            400: components["responses"]["BadRequest"];
+            400: components["responses"]["ScimBadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
+            404: components["responses"]["ScimNotFound"];
+            409: components["responses"]["ScimConflict"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
@@ -15276,6 +15742,7 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @example 01J00000000000000000000010 */
                 id: string;
             };
             cookie?: never;
@@ -15289,11 +15756,11 @@ export interface operations {
                 };
                 content?: never;
             };
-            400: components["responses"]["BadRequest"];
+            400: components["responses"]["ScimBadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
+            404: components["responses"]["ScimNotFound"];
+            409: components["responses"]["ScimConflict"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
@@ -15307,16 +15774,43 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @example 01J00000000000000000000010 */
                 id: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                /**
+                 * @example {
+                 *       "schemas": [
+                 *         "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+                 *       ],
+                 *       "Operations": [
+                 *         {
+                 *           "op": "replace",
+                 *           "path": "active",
+                 *           "value": false
+                 *         }
+                 *       ]
+                 *     }
+                 */
+                "application/scim+json": components["schemas"]["ScimPatchOp"];
+                /**
+                 * @example {
+                 *       "schemas": [
+                 *         "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+                 *       ],
+                 *       "Operations": [
+                 *         {
+                 *           "op": "replace",
+                 *           "path": "active",
+                 *           "value": false
+                 *         }
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["ScimPatchOp"];
             };
         };
         responses: {
@@ -15328,15 +15822,63 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["ScimResource"];
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:schemas:core:2.0:User"
+                     *       ],
+                     *       "id": "01J00000000000000000000010",
+                     *       "userName": "dana@acme.test",
+                     *       "displayName": "Dana Example",
+                     *       "emails": [
+                     *         {
+                     *           "value": "dana@acme.test",
+                     *           "type": "work",
+                     *           "primary": true
+                     *         }
+                     *       ],
+                     *       "active": false,
+                     *       "meta": {
+                     *         "resourceType": "User",
+                     *         "created": "2026-12-10T00:00:00Z",
+                     *         "lastModified": "2026-12-10T00:00:00Z",
+                     *         "location": "/scim/v2/Users/01J00000000000000000000010"
+                     *       }
+                     *     }
+                     */
+                    "application/scim+json": components["schemas"]["ScimUser"];
+                    /**
+                     * @example {
+                     *       "schemas": [
+                     *         "urn:ietf:params:scim:schemas:core:2.0:User"
+                     *       ],
+                     *       "id": "01J00000000000000000000010",
+                     *       "userName": "dana@acme.test",
+                     *       "displayName": "Dana Example",
+                     *       "emails": [
+                     *         {
+                     *           "value": "dana@acme.test",
+                     *           "type": "work",
+                     *           "primary": true
+                     *         }
+                     *       ],
+                     *       "active": false,
+                     *       "meta": {
+                     *         "resourceType": "User",
+                     *         "created": "2026-12-10T00:00:00Z",
+                     *         "lastModified": "2026-12-10T00:00:00Z",
+                     *         "location": "/scim/v2/Users/01J00000000000000000000010"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ScimUser"];
                 };
             };
-            400: components["responses"]["BadRequest"];
+            400: components["responses"]["ScimBadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
+            404: components["responses"]["ScimNotFound"];
+            409: components["responses"]["ScimConflict"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];

@@ -9,6 +9,7 @@ import (
 	provideradmin "github.com/hugo-ai/hugo/internal/auth/provideradmin"
 	authproviders "github.com/hugo-ai/hugo/internal/auth/providers"
 	authweb "github.com/hugo-ai/hugo/internal/auth/web"
+	scimusers "github.com/hugo-ai/hugo/internal/auth/scim/users"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
 	browserrouter "github.com/hugo-ai/hugo/internal/browser/router"
@@ -106,4 +107,5 @@ func init() {
 	register(cloudchannels.WireApp)
 	register(assignments.WireApp)
 	register(computerctl.WireApp)
+	register(scimusers.WireApp)
 }
