@@ -29,6 +29,8 @@ Composition roots: `cmd/hugo-cloud/wire.go`, `cmd/hugod/wire.go` (append-only, o
 - **Bus & Clock (`pkg/ports/bus.go`)**: `Bus` (`Publish`, `Subscribe`), `Subscription` (`Messages`, `Unsubscribe`), `BusMessage`, `Clock` (`Now`, `After`), and `RealClock`.
 - **Remote & Sync (`pkg/ports/remote.go`)**: `Commands` (`Enqueue`), `Appliers` (`Register`), `Forwarder` (`Forward`), `Command`, `CommandStatus`, `CommandResult`, `CommandApplier`, `ErrBotOffline`, and `ErrUnknownCommand`.
 - **Fakes & Conformance (`pkg/ports/core/`)**: Thread-safe in-memory fakes with a controllable clock live in `pkg/ports/core/fakes` (`FakeClock`, `MemoryTx`, `MemoryRepo[T]`, `MemoryFireClaimer[T]`, `MemoryBalanceLedger`, `MemorySecrets`, `MemoryBlobs`, `MemoryBus`, `MemoryCommands`, `MemoryAppliers`, `FakeForwarder`); reusable conformance suites live in `pkg/ports/core/conformance` (covering `Repo`, `Tx` commit/rollback/panic-rollback, `VersionedRepo`, `FireClaimer`, `BalanceLedger`, `Secrets`, `Blobs`, `Bus`, `Clock`, `Commands`, `Appliers`, and `Forwarder`) and run against all in-memory fakes in `go test ./pkg/ports/core/...`.
+- **Concrete store implementations**:
+  - `internal/store/billing` (`DB-BILLING`): GORM Postgres 17 + pure-Go SQLite (`modernc.org/sqlite`) implementations of `Tx`, `PriceListRepo`, `VirtualKeyRepo`, `CreditBalanceRepo`, `UsageLedgerRepo`, `InvoiceRepo`, and `BalanceLedger` verified against `pkg/ports/core/conformance` (`RunRepoSuite`, `RunBalanceLedgerSuite`) on both dialects.
 
 ## Engine and policy contracts (CON-PORTS-ENGINE)
 
