@@ -1,0 +1,114 @@
+schema_version: 1
+rank: 11
+id: google-workspace
+slug: google-workspace
+vendor_name: Google
+display_name: Google Workspace (Drive / Docs / Sheets)
+category: productivity
+description: Browse Google Drive, read Docs and Sheets, and share or delete files with strict approval defaults on external sharing and deletion.
+providers:
+  - Google Drive
+  - Google Docs
+  - Google Sheets
+domain_patterns:
+  - drive.google.com
+  - docs.google.com
+  - googleapis.com
+connector_kind: top20
+endpoint_url: https://mcp.hugo.internal/connectors/google-workspace
+fake_endpoint_path: /fake/integrations/google-workspace
+transport: streamable_http
+default_runs_on: gateway
+auth_method: oauth21
+trust_tier: verified_vendor
+official_docs_url: https://developers.google.com/workspace
+default_scopes:
+  - https://www.googleapis.com/auth/drive.readonly
+  - https://www.googleapis.com/auth/documents.readonly
+  - https://www.googleapis.com/auth/spreadsheets.readonly
+  - https://www.googleapis.com/auth/drive.file
+capabilities:
+  - list_files
+  - read_document
+  - read_sheet
+  - share_file
+  - delete_file
+required_secrets:
+  - name: GOOGLE_WORKSPACE_TOKEN
+    label: Google Workspace OAuth Token
+    help: Scoped Google Workspace OAuth 2.1 token stored as a HuGo secret reference.
+    recommended_scheme: gsm
+    required: true
+    header: Authorization
+    header_prefix: "Bearer "
+tools:
+  - name: list_files
+    title: List Drive Files
+    description: Search and list Google Drive files and folders visible to the authorized user.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: read_document
+    title: Read Google Doc
+    description: Extract structured text and outline headings from a Google Doc.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: read_sheet
+    title: Read Google Sheet
+    description: Read cell ranges and tab names from a Google Sheets spreadsheet.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: share_file
+    title: Share Drive File
+    description: Grant external or internal access permissions on a Google Drive file (always asks).
+    policy: ask
+    action_kind: send
+    annotations:
+      readOnlyHint: false
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: false
+  - name: delete_file
+    title: Delete Drive File
+    description: Trash or permanently delete a Google Drive file (always asks).
+    policy: ask
+    action_kind: delete
+    annotations:
+      readOnlyHint: false
+      destructiveHint: true
+      openWorldHint: true
+      idempotentHint: false
+policy_defaults:
+  list_files: allow
+  read_document: allow
+  read_sheet: allow
+  share_file: ask
+  delete_file: ask
+  send: ask
+  delete: ask
+setup_card:
+  cta_label: Connect Google Workspace
+  test_id: integration-top20-connect-google-workspace
+  hint: Connect Google Drive, Docs, and Sheets via OAuth 2.1. File reads run immediately; sharing and deletion always require approval.
+  auth_flow: oauth21
+  fields:
+    - key: GOOGLE_WORKSPACE_TOKEN
+      label: Google Workspace OAuth Token Reference
+      input_kind: secret_ref
+      placeholder: gsm:GOOGLE_WORKSPACE_TOKEN
+      required: true
+      help: Google OAuth 2.1 token stored as a HuGo secret reference.
