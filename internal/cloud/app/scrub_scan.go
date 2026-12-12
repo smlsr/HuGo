@@ -221,7 +221,7 @@ func valueBound(s string, at, v int, skip textSpan) (bound int, whole bool) {
 	}
 	if tok, quoted := quoteTokenAt(s, v, closeAt); quoted {
 		if closeTok, _, closed := closeQuote(s, tok.end, closeAt, tok); closed {
-			if field := quotedField(s, tok.end, closeTok.start); field < closeTok.start {
+			if field := quotedField(s, tok.end, closeTok, lineEnd); field < closeTok.start {
 				if cut := cutBeforeField(s, tok.end, field); cut > tok.end {
 					return cut, false
 				}
@@ -246,31 +246,51 @@ func valueBound(s string, at, v int, skip textSpan) (bound int, whole bool) {
 
 // cutBeforeField returns where a value in s[floor:field] that runs into the
 // field at field stops: before the whitespace ahead of the field, and
-// before the separator byte ahead of a field that starts with a word byte,
-// so the REDACTED replacing the value does not glue onto the field and hide
-// it from its scrubber's \b.
+// before the separator character ahead of a field that starts with a word
+// byte, so the REDACTED replacing the value does not glue onto the field and
+// hide it from its scrubber's ASCII \b. A multi-byte separator, or a quote
+// with its backslashes, is kept whole, so no UTF-8 sequence or quote token
+// is split.
 func cutBeforeField(s string, floor, field int) int {
 	cut := floor + len(strings.TrimRight(s[floor:field], scrubSpace))
 	if cut == field && cut > floor && isWordByte(s[field]) && !isWordByte(s[field-1]) {
 		cut--
+		for cut > floor && (s[cut]&0xC0 == 0x80 || s[cut-1] == '\\' && strings.IndexByte(`\"'`, s[cut]) >= 0) {
+			cut--
+		}
 	}
 	return cut
 }
 
 // quotedField returns the start of a secret key, secret flag, fs.PathError
-// operation or gsm: prefix in s[from:q], at from or after whitespace or a
-// separator, whose value opens with the quote at q, or q.
-func quotedField(s string, from, q int) int {
-	field := q
+// operation or gsm: prefix in s[from:q.start], at from, at its own dashes or
+// after an ASCII non-word byte, whose value opens with the quote q, or
+// q.start. q opens a value that its scrubber redacts only when the line goes
+// on after q (token="key="), not with q's own closer or a value an earlier
+// scrubber already redacted, and for an operation only when it opens an
+// operand that scrubFSOps redacts, closed and followed by ':'.
+func quotedField(s string, from int, q quoteToken, lineEnd int) int {
+	field := q.start
+	if q.end >= lineEnd || strings.HasPrefix(s[q.end:], s[q.start:q.end]) || strings.HasPrefix(s[q.end:], redacted) {
+		return field
+	}
 	for _, re := range [...]*regexp.Regexp{scrubAssignKeyRe, scrubFlagNameRe, scrubFSOpPrefixRe, scrubGSMPrefixRe} {
-		w := q
+		w := q.start
 		if re == scrubGSMPrefixRe {
-			w = from + len(strings.TrimRight(s[from:q], " \t"))
+			w = from + len(strings.TrimRight(s[from:w], " \t"))
 		}
-		if ms := re.FindAllStringIndex(s[from:w], -1); len(ms) > 0 && from+ms[len(ms)-1][1] == w {
-			if f := from + ms[len(ms)-1][0]; f == from || strings.IndexByte(scrubSpace+",;|&", s[f-1]) >= 0 {
-				field = min(field, f)
+		ms := re.FindAllStringIndex(s[from:w], -1)
+		if len(ms) == 0 || from+ms[len(ms)-1][1] != w {
+			continue
+		}
+		if f := from + ms[len(ms)-1][0]; f == from || s[f] == '-' || s[f-1] < 0x80 && !isWordByte(s[f-1]) {
+			if re == scrubFSOpPrefixRe {
+				c, _, closed := closeQuote(s, q.end, lineEnd, q)
+				if q.q != '"' || !closed || c.end >= len(s) || s[c.end] != ':' || isSafePath(s[q.end:c.start]) {
+					continue
+				}
 			}
+			field = min(field, f)
 		}
 	}
 	return field
@@ -282,24 +302,29 @@ func quotedField(s string, from, q int) int {
 // assignmentValue, flagValue, fsOperand) and runs past limit, or limit.
 // scrubFreeText runs those scrubbers in that order, so a value that ends by
 // limit hides the fields inside it from its own scrubber and the later ones
-// only: the scan goes on after that field's match, skipping only their
+// only: each pass goes on after its own last match in s with the gsm:
+// references replaced (maskGSMRefs), skipping only their
 // matches until the value ends. A field the scrubbers leave alone (an
 // errorLabel, a safe path, a flag before a flagNonValues word) hides
 // nothing.
 func nextSecretField(s string, from, limit int) int {
+	s = maskGSMRefs(s, from, limit)
 	passes := [...]*regexp.Regexp{scrubGSMPrefixRe, scrubBearerPrefixRe, scrubAssignKeyRe, scrubFlagNameRe, scrubFSOpPrefixRe}
 	// A gsm:, Bearer or operation prefix is at most this long, so its search
 	// stops that far past limit.
 	prefixLen := [...]int{len("gsm:"), len("bearer "), len(s), len(s), len("lstat ")}
 	// match[p] is pass p's next match, kept until the scan passes it; keys
 	// are searched for at every step, from where scrubAssignments resumes.
-	// hidden[p] is the end of the last value of pass p.
+	// hidden[p] is the end of the last value of pass p, pos[p] the end of
+	// its last match scanned.
 	var match [len(passes)][]int
 	var hidden [len(passes)]int
-	for i := from; i < limit; {
-		k, start := 0, i
+	var pos [len(passes)]int
+	for {
+		k, h := 0, from
 		for p, re := range passes {
-			start = max(start, hidden[p])
+			h = max(h, hidden[p])
+			start := max(h, pos[p])
 			if m := match[p]; m == nil || m[0] < start || re == scrubAssignKeyRe {
 				end := min(len(s), limit+prefixLen[p])
 				if m = re.FindStringSubmatchIndex(s[start:end]); m == nil {
@@ -319,7 +344,7 @@ func nextSecretField(s string, from, limit int) int {
 		}
 		switch k {
 		case 0:
-			valueEnd, _ = gsmRef(s, m[0], m[1])
+			return m[0]
 		case 1:
 			valueEnd = m[0] + len(scrubBearerAtRe.FindString(s[m[0]:]))
 			ok = valueEnd > m[0]
@@ -336,9 +361,33 @@ func nextSecretField(s string, from, limit int) int {
 		if ok {
 			hidden[k] = max(hidden[k], valueEnd)
 		}
-		i = m[1]
+		pos[k] = m[1]
 	}
-	return limit
+}
+
+// maskGSMRefs returns s with each gsm: reference from s[from:limit] on that
+// ends by limit overwritten with as many '0' bytes, as scrubGSM leaves it
+// for the scrubbers after it, up to the first one whose value runs past
+// limit (gsmRef), the only one left for nextSecretField to find.
+func maskGSMRefs(s string, from, limit int) string {
+	var b []byte
+	for i := from; i < limit; {
+		loc := scrubGSMPrefixRe.FindStringIndex(s[i:min(len(s), limit+len("gsm:"))])
+		if loc == nil {
+			break
+		}
+		at := i + loc[0]
+		end, _ := gsmRef(s, at, i+loc[1])
+		if end > limit {
+			break
+		}
+		b = append(b, s[len(b):end]...)
+		for j := at; j < end; j++ {
+			b[j] = '0'
+		}
+		i = end
+	}
+	return string(b) + s[len(b):]
 }
 
 // balancedEnd returns the index after the {...} or [...] value at v,
@@ -604,7 +653,9 @@ func scrubGSM(s string) string {
 // gsmRef returns the end of the gsm: reference whose prefix is s[at:me] and
 // what scrubGSM replaces s[at:end] with. A body after a quote that closes
 // the enclosing string runs to that quote's own closer, kept, or when it
-// has none, as far as a plain value.
+// has none, as far as a plain value. The more deeply escaped quotes that the
+// body leaves open are kept after the REDACTED, so the rest of the line
+// pairs as before.
 func gsmRef(s string, at, me int) (end int, repl string) {
 	w := me
 	for w < len(s) && (s[w] == ' ' || s[w] == '\t') {
@@ -622,6 +673,16 @@ func gsmRef(s string, at, me int) (end int, repl string) {
 		}
 		if stop > tok.end {
 			end, repl = stop, "gsm:"+s[me:tok.end]+redacted
+			kept := ""
+			for body := s[tok.end:stop]; ; {
+				depth, deeper := enclosingString(body, 0, len(body), textSpan{})
+				if !deeper {
+					break
+				}
+				q := strings.Repeat(`\`, 1<<depth-1) + `"`
+				body, kept = body+" "+q, q+kept
+			}
+			repl += kept
 		}
 	} else if bound, _ := valueBound(s, at, w, textSpan{}); w < bound {
 		_, quoted := quoteTokenAt(s, w, bound)

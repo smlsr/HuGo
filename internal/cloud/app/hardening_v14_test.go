@@ -390,8 +390,8 @@ func TestBugbotV14ScannerAndErrorScrub(t *testing.T) {
 			[]string{"eyJSecTok"}, []string{`"msg=gsm:REDACTED",Bearer REDACTED end`}},
 		{"v14_20_gsm_closer_keeps_separator_before_key", `"msg=gsm:",token="SecTok end`,
 			[]string{"SecTok"}, []string{`"msg=gsm:REDACTED",token="REDACTED`}},
-		{"v14_20_value_stops_before_gsm_ref", `"msg=gsm:",gsm:projects/p/secrets/SecRef end`,
-			[]string{"SecRef"}, []string{`"msg=gsm:"REDACTED end`}},
+		{"v14_20_value_stops_before_gsm_ref", `"msg=gsm:",gsm:'projects/p/secrets/a SecRef' end`,
+			[]string{"SecRef"}, []string{`"msg=gsm:REDACTED",gsm:REDACTED end`}},
 		{"v14_20_value_stops_before_quoted_gsm_ref", `"msg=gsm:",gsm:"projects/p/secrets/a SecRef"`,
 			[]string{"SecRef"}, []string{`"msg=gsm:REDACTED",gsm:REDACTED`}},
 		{"v14_20_separator_kept_only_before_word_field", `x="api_key="a,--password "SecPw" end`,
@@ -400,8 +400,8 @@ func TestBugbotV14ScannerAndErrorScrub(t *testing.T) {
 			[]string{"Sec1"}, []string{`dial open [REDACTED]:ptoken='REDACTED`}},
 		{"v14_20_field_at_quote_leaves_value_empty", `err api_key="open "sk_live_abcdefgh1234": err`,
 			[]string{"sk_live"}, []string{`err api_key="open "[REDACTED]": err`}},
-		{"v14_20_safe_path_hides_no_key", `x="api_key="open /etc/a,token="SecTok end: no" end`,
-			[]string{"SecTok"}, []string{`x="api_key="REDACTED,token="REDACTED" end`}},
+		{"v14_20_safe_path_hides_no_key", `x="api_key="open /tmp/token: "SecTok end" end`,
+			[]string{"SecTok"}, []string{`x="api_key="REDACTED/token: "REDACTED" end`}},
 		{"v14_20_flag_value_hides_no_earlier_key", `x="api_key="--password a,token="SecTok end" end`,
 			[]string{"SecTok"}, []string{`x="api_key="REDACTED,token="REDACTED" end`}},
 		{"v14_20_flag_value_hides_no_earlier_quoted_key", `x="api_key="--token 'a secret='Sec2 c" end`,
@@ -414,6 +414,38 @@ func TestBugbotV14ScannerAndErrorScrub(t *testing.T) {
 			[]string{"SecRef"}, []string{`"err gsm:"REDACTED" next="a b"`}},
 		{"v14_20_gsm_escaped_ref_runs_to_its_closer", `"err gsm:\"projects/p/secrets/my SecRef\""`,
 			[]string{"SecRef"}, []string{`"err gsm:REDACTED"`}},
+		{"v14_21_AC1_closer_at_line_end_opens_no_field", `err token="my_secret_key="`,
+			[]string{"my_secret"}, []string{`err token="REDACTED"`}},
+		{"v14_21_AC1_empty_value_opens_no_field", `err password="my_secret_key=""`,
+			[]string{"my_secret"}, []string{`err password="REDACTED""`}},
+		{"v14_21_AC1_safe_path_opens_no_fs_op", `err token="a open "/tmp/x": e`,
+			nil, []string{`err token="REDACTED"/tmp/x": e`}},
+		{"v14_21_AC1_operand_without_colon_opens_no_fs_op", `err token="a open "x y" e`,
+			nil, []string{`err token="REDACTED"x y" e`}},
+		{"v14_21_AC1_single_quote_opens_no_fs_op", `err token='a open 'x y': e`,
+			nil, []string{`err token='REDACTED'x y': e`}},
+		{"v14_21_AC2_safe_operand_hides_no_inner_fs_op", `x="api_key="open /a/open "SecOp tail": e" end`,
+			[]string{"SecOp"}, []string{`"[REDACTED]": e" end`}},
+		{"v14_21_AC1_field_after_colon", `err password="x:token="SecTok tail": err`,
+			[]string{"SecTok"}, []string{`err password="REDACTED:token="REDACTED": err`}},
+		{"v14_21_AC1_field_after_escaped_newline", `err password="x\ntoken="SecTok tail": err`,
+			[]string{"SecTok"}, []string{`err password="REDACTED\ntoken="REDACTED": err`}},
+		{"v14_21_AC1_flag_glued_to_text", `err password="x--token "SecTok tail": err`,
+			[]string{"SecTok"}, []string{`err password="REDACTED--token "REDACTED": err`}},
+		{"v14_21_AC1_key_after_letter_is_no_field", `err password="xémy_secret_key=": e`,
+			[]string{"my_secret"}, []string{`err password="REDACTED": e`}},
+		{"v14_21_AC1_cut_keeps_multibyte_separator", `x="token="éopen "sk_live_abcdefgh1234": e`,
+			[]string{"sk_live"}, []string{`x="token="éopen "[REDACTED]": e`}},
+		{"v14_21_AC2_flag_hides_no_key_inside_its_match", `x="api_key="--token = "SecTok end" end`,
+			[]string{"SecTok"}, []string{`x="api_key="REDACTED-token = "REDACTED" end`}},
+		{"v14_21_AC2_key_value_read_after_gsm_ref", `"err gsm:"token='gsm:'a b' " SecTail end`,
+			[]string{"SecTail"}, []string{`"err gsm:REDACTED"token='REDACTED`}},
+		{"v14_21_AC3_gsm_ref_keeps_unpaired_deeper_quote", `"err gsm:"a\"b" token=\"SecTok tail\" c" end`,
+			[]string{"SecTok"}, []string{`"err gsm:"REDACTED\"" token=\"REDACTED\" c" end`}},
+		{"v14_21_AC3_gsm_ref_keeps_each_unpaired_depth", `"err gsm:"a\"b\\\"c" token=\"SecTok tail\" c\\\" d" end`,
+			[]string{"SecTok"}, []string{`"err gsm:"REDACTED\"\\\"" token=\"REDACTED\" c\\\" d" end`}},
+		{"v14_21_AC3_cut_keeps_escaped_quote_whole", `"err gsm:"token=\"\"token=" end`,
+			nil, []string{`"err gsm:"REDACTED\"\"token="REDACTED`}},
 		{"v14_9_semicolon_inside_password_kept_in_userinfo", `postgres://u:pa;SemiPwTok@h/db`,
 			[]string{"SemiPwTok"}, []string{`postgres://u:REDACTED@h/db`}},
 		{"v14_10_deeper_quote_in_query_stays_in_url", `"https://host/cb?token=a\"QTailTok"`,
@@ -653,6 +685,41 @@ func TestValueBoundQuotePairing(t *testing.T) {
 		for i := range in {
 			ScrubText(in[:i])
 		}
+	}
+}
+
+// TestGSMRefQuotePairing checks AC3 on every combination: replacing the
+// gsm: references leaves the double quotes of the rest of the line paired as
+// before, so the scrubbers after scrubGSM read the same strings.
+func TestGSMRefQuotePairing(t *testing.T) {
+	pres := []string{`"err gsm:"`, `x="gsm:"`, `msg=\"gsm:\"`, `"a \"b gsm:"`, `"err gsm:\"`}
+	parts := []string{`a`, `\"`, `\\\"`, `"`, ` `, `token=`, `\"token=`, `SEC`, `,`, `\\"`}
+	sufs := []string{`"`, `" end`, `\"" end`, ` x\" y"`, `" a=\"b\"`}
+	n, fails := 0, 0
+	var gen func(body string, depth int)
+	gen = func(body string, depth int) {
+		for _, pre := range pres {
+			for _, suf := range sufs {
+				in := pre + body + suf
+				n++
+				d0, open0 := enclosingString(in, 0, len(in), textSpan{})
+				out := scrubGSM(in)
+				if d1, open1 := enclosingString(out, 0, len(out), textSpan{}); d1 != d0 || open1 != open0 {
+					if fails++; fails <= 20 {
+						t.Errorf("pairing changed: (%d, %v) -> (%d, %v)\n in: %q\nout: %q", d0, open0, d1, open1, in, out)
+					}
+				}
+			}
+		}
+		if depth > 0 {
+			for _, p := range parts {
+				gen(body+p, depth-1)
+			}
+		}
+	}
+	gen("", 3)
+	if fails > 20 {
+		t.Errorf("%d of %d combinations changed the pairing", fails, n)
 	}
 }
 
