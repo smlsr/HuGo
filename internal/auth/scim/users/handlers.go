@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"log/slog"
 	"net/http"
@@ -631,7 +632,9 @@ func (h *Handler) ScimPatchUser(w http.ResponseWriter, r *http.Request, id strin
 
 		emailChanged := newEmail != oldEmail
 		displayChanged := newDisplay != oldDisplay
-		deactivating := !newActive
+		explicitActive := patchExplicitlySetsActive(patchOp.Operations)
+		explicitDeactivate := explicitActive && hasActive && !newActive
+		deactivating := (oldActive && !newActive) || explicitDeactivate
 		reactivating := newActive && !oldActive
 
 		var otherTenantCount int64
@@ -716,8 +719,11 @@ func (h *Handler) ScimPatchUser(w http.ResponseWriter, r *http.Request, id strin
 			}
 		}
 
-		newStatus := statusActive
-		if !newActive {
+		newStatus := current.Status
+		switch {
+		case reactivating:
+			newStatus = statusActive
+		case deactivating:
 			newStatus = statusDisabled
 		}
 		var dispVal any
@@ -741,7 +747,7 @@ func (h *Handler) ScimPatchUser(w http.ResponseWriter, r *http.Request, id strin
 		}
 
 		auditAction := auditActionUserUpdated
-		if !newActive {
+		if deactivating {
 			if err := tx.Table("sessions").
 				Where("account_id = ? AND user_id = ? AND revoked_at IS NULL", p.AccountID, userID).
 				Update("revoked_at", now).Error; err != nil {
@@ -761,7 +767,7 @@ func (h *Handler) ScimPatchUser(w http.ResponseWriter, r *http.Request, id strin
 			if casbinRes.RowsAffected > 0 {
 				casbinChanged = true
 			}
-			if oldActive {
+			if oldActive || explicitDeactivate {
 				auditAction = auditActionUserDisabled
 			}
 		}
@@ -1083,12 +1089,27 @@ func (h *Handler) runTx(ctx context.Context, accountID string, fn func(tx *gorm.
 	})
 }
 
+// AccountAdvisoryLockKey returns the transaction-scoped PostgreSQL advisory
+// lock key (`pg_advisory_xact_lock`) for account-level owner/member mutations.
+// It uses the exact same FNV-1a `"hugo:accounts:acct:" + accountID` key as
+// `internal/cloud/api/accounts` (`RemoveMember` / `UpdateMemberRole`) so
+// concurrent SCIM and Accounts API owner removals serialize on one lock.
+func AccountAdvisoryLockKey(accountID string) int64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte("hugo:accounts:acct:"))
+	_, _ = h.Write([]byte(trimFixedID(accountID)))
+	return int64(h.Sum64())
+}
+
 func (h *Handler) ensureNotLastOwnerTx(tx *gorm.DB, accountID, userID string) error {
 	if h.isPostgres {
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "hugo:account_owners:"+accountID).Error; err != nil {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", AccountAdvisoryLockKey(accountID)).Error; err != nil {
 			return fmt.Errorf("scim/users: lock account owners: %w", err)
 		}
 	}
+
+	casbinTable := (corestore.CasbinRule{}).TableName()
+	domain := enforcer.DomainForAccount(accountID)
 
 	var targetOwnerCount int64
 	if err := tx.Table("grants").
@@ -1098,9 +1119,9 @@ func (h *Handler) ensureNotLastOwnerTx(tx *gorm.DB, accountID, userID string) er
 	}
 	if targetOwnerCount == 0 {
 		var casbinOwnerCount int64
-		if err := tx.Table((corestore.CasbinRule{}).TableName()).
-			Where("ptype = ? AND v0 = ? AND v1 = ? AND v2 = ?",
-				"g", enforcer.SubjectForUser(userID), casbinOwnerSub, enforcer.DomainForAccount(accountID)).
+		if err := tx.Table(casbinTable).
+			Where("ptype = ? AND v0 = ? AND LOWER(v1) = ? AND v2 = ?",
+				"g", enforcer.SubjectForUser(userID), casbinOwnerSub, domain).
 			Count(&casbinOwnerCount).Error; err != nil {
 			return fmt.Errorf("scim/users: check target owner casbin grouping: %w", err)
 		}
@@ -1110,12 +1131,15 @@ func (h *Handler) ensureNotLastOwnerTx(tx *gorm.DB, accountID, userID string) er
 	}
 
 	var otherActiveOwners int64
-	if err := tx.Table("grants AS g").
-		Joins("INNER JOIN memberships AS m ON m.account_id = g.account_id AND m.user_id = g.user_id").
-		Joins("INNER JOIN users AS u ON u.id = g.user_id").
-		Where("g.account_id = ? AND g.user_id <> ? AND LOWER(g.role) = ? AND LOWER(u.status) = ?",
-			accountID, userID, roleOwner, statusActive).
-		Distinct("g.user_id").
+	if err := tx.Table("memberships AS m").
+		Joins("INNER JOIN users AS u ON u.id = m.user_id").
+		Where("m.account_id = ? AND m.user_id <> ? AND LOWER(u.status) = ?", accountID, userID, statusActive).
+		Where(
+			"(EXISTS (SELECT 1 FROM grants AS g WHERE g.account_id = m.account_id AND g.user_id = m.user_id AND LOWER(g.role) = ?) "+
+				"OR EXISTS (SELECT 1 FROM "+casbinTable+" AS cr WHERE cr.ptype = ? AND cr.v0 = (CAST(? AS TEXT) || TRIM(m.user_id)) AND LOWER(cr.v1) = ? AND cr.v2 = ?))",
+			roleOwner, "g", enforcer.UserSubjectPrefix, casbinOwnerSub, domain,
+		).
+		Distinct("m.user_id").
 		Count(&otherActiveOwners).Error; err != nil {
 		return fmt.Errorf("scim/users: count other active owners: %w", err)
 	}
@@ -1454,6 +1478,40 @@ func lookupRawAttr(m map[string]any, name string) (any, bool) {
 		}
 	}
 	return nil, false
+}
+
+func patchExplicitlySetsActive(ops []scim.PatchOperation) bool {
+	for _, op := range ops {
+		kind := strings.ToLower(strings.TrimSpace(op.Op))
+		if kind != "add" && kind != "replace" {
+			continue
+		}
+		path := stripCoreUserURN(op.Path)
+		if strings.EqualFold(path, "active") {
+			return true
+		}
+		if path == "" {
+			obj, ok := op.Value.(map[string]any)
+			if !ok {
+				continue
+			}
+			for k, v := range obj {
+				if strings.EqualFold(stripCoreUserURN(k), "active") {
+					return true
+				}
+				if strings.EqualFold(strings.TrimSpace(k), scim.SchemaUser) {
+					if nested, ok := v.(map[string]any); ok {
+						for nk := range nested {
+							if strings.EqualFold(stripCoreUserURN(nk), "active") {
+								return true
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 func extractPatchedEmail(resMap map[string]any, flat map[string]string, oldEmail string) (string, error) {

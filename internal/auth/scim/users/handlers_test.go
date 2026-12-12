@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"log/slog"
 	"net/http"
@@ -2317,6 +2318,358 @@ func TestBugbotR1_5_Internal500ProblemJSONAndScimUsersYAMLHarness(t *testing.T) 
 			t.Fatalf("scim_users.yaml harness failed: total=%d passed=%d failed=%d", res.Total, res.PassCnt, res.FailCnt)
 		}
 	})
+}
+
+// ============================================================================
+// Round 2 Bugbot Regression Tests (Items 1 through 3)
+// ============================================================================
+
+// TestBugbotR2_1_NonActivatingPatchPreservesInactiveUsers verifies Round 2 Finding 1:
+// Unrelated PATCH operations (e.g. displayName or externalId) on users whose
+// status is `"invited"` or `"disabled"` MUST NOT run tenant deactivation
+// teardown (deleting memberships, grants, push_tokens, sessions, Casbin g) or
+// trigger false last-owner 409 conflicts, and MUST preserve the user's status;
+// explicit `active: false` still deactivates cleanly.
+func TestBugbotR2_1_NonActivatingPatchPreservesInactiveUsers(t *testing.T) {
+	t.Run("single_tenant_invited_and_disabled_displayName_patch_no_teardown", func(t *testing.T) {
+		for _, initialStatus := range []string{"invited", "disabled"} {
+			t.Run(initialStatus, func(t *testing.T) {
+				fx := setupFixture(t)
+				ctx := context.Background()
+				scimKey := mintSCIMAPIKey(t, fx, "owner@acme.test", "acme", []string{"scim:admin"})
+
+				// Create an inactive user in acme with grant, Casbin g, and an active session.
+				targetID := corestore.NewULID()
+				disp := "Before Patch"
+				if err := fx.store.Users().Put(ctx, corestore.User{
+					ID:          targetID,
+					Email:       initialStatus + "@acme.test",
+					DisplayName: &disp,
+					AuthType:    "sso",
+					Status:      initialStatus,
+					CreatedAt:   fx.clock.Now(),
+				}); err != nil {
+					t.Fatalf("seed user: %v", err)
+				}
+				acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+				if err := fx.store.Memberships().Put(acmeCtx, corestore.Membership{
+					ID:        corestore.NewULID(),
+					AccountID: acmeAccountID,
+					UserID:    targetID,
+					CreatedAt: fx.clock.Now(),
+				}); err != nil {
+					t.Fatalf("seed membership: %v", err)
+				}
+				if err := fx.store.Grants().Put(acmeCtx, corestore.Grant{
+					ID:        corestore.NewULID(),
+					AccountID: acmeAccountID,
+					UserID:    targetID,
+					Role:      "member",
+					ScopeType: directory.ScopeTypeAccount,
+					ScopeID:   acmeAccountID,
+					GrantedBy: "seed",
+					CreatedAt: fx.clock.Now(),
+				}); err != nil {
+					t.Fatalf("seed grant: %v", err)
+				}
+				if _, err := fx.enforcer.AddGroupingPolicy(ctx, enforcer.SubjectForUser(targetID), "role:member", enforcer.DomainForAccount(acmeAccountID)); err != nil {
+					t.Fatalf("seed casbin g: %v", err)
+				}
+				if err := fx.store.Sessions().Put(acmeCtx, corestore.Session{
+					ID:          corestore.NewULID(),
+					UserID:      targetID,
+					AccountID:   acmeAccountID,
+					RefreshHash: "sha256:inactive-" + initialStatus,
+					ExpiresAt:   fx.clock.Now().Add(24 * time.Hour),
+				}); err != nil {
+					t.Fatalf("seed session: %v", err)
+				}
+
+				// Unrelated displayName PATCH must preserve status, session, grant, and Casbin g.
+				rec := doRequest(t, fx.router, http.MethodPatch, "/scim/v2/Users/"+targetID, scimKey, kit.ContentTypeSCIMJSON, map[string]any{
+					"schemas":    []string{scim.SchemaPatchOp},
+					"Operations": []map[string]any{{"op": "replace", "path": "displayName", "value": "After Patch"}},
+				}, nil)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("displayName PATCH on %s user status = %d, want 200; body=%s", initialStatus, rec.Code, rec.Body.String())
+				}
+
+				uRow, err := fx.store.Users().Get(ctx, targetID)
+				if err != nil {
+					t.Fatalf("get user after displayName patch: %v", err)
+				}
+				if uRow.Status != initialStatus {
+					t.Errorf("users.status = %q, want %q preserved", uRow.Status, initialStatus)
+				}
+				if uRow.DisplayName == nil || *uRow.DisplayName != "After Patch" {
+					t.Errorf("display_name = %v, want After Patch", uRow.DisplayName)
+				}
+
+				var grantsCnt, sessCnt, casbinCnt int64
+				_ = fx.store.DB().Table("grants").Where("account_id = ? AND user_id = ?", acmeAccountID, targetID).Count(&grantsCnt).Error
+				_ = fx.store.DB().Table("sessions").Where("account_id = ? AND user_id = ? AND revoked_at IS NULL", acmeAccountID, targetID).Count(&sessCnt).Error
+				_ = fx.store.DB().Table((corestore.CasbinRule{}).TableName()).Where("ptype = ? AND v0 = ? AND v2 = ?", "g", enforcer.SubjectForUser(targetID), enforcer.DomainForAccount(acmeAccountID)).Count(&casbinCnt).Error
+				if grantsCnt != 1 || sessCnt != 1 || casbinCnt != 1 {
+					t.Errorf("unrelated PATCH tore down %s user state: grants=%d sess=%d casbin=%d (want 1,1,1)", initialStatus, grantsCnt, sessCnt, casbinCnt)
+				}
+
+				// Explicit PATCH active=false MUST still deactivate and tear down.
+				deact := doRequest(t, fx.router, http.MethodPatch, "/scim/v2/Users/"+targetID, scimKey, kit.ContentTypeSCIMJSON, map[string]any{
+					"schemas":    []string{scim.SchemaPatchOp},
+					"Operations": []map[string]any{{"op": "replace", "path": "active", "value": false}},
+				}, nil)
+				if deact.Code != http.StatusOK {
+					t.Fatalf("explicit active=false PATCH on %s user status = %d, want 200; body=%s", initialStatus, deact.Code, deact.Body.String())
+				}
+				uAfter, err := fx.store.Users().Get(ctx, targetID)
+				if err != nil {
+					t.Fatalf("get user after explicit deactivate: %v", err)
+				}
+				if uAfter.Status != "disabled" {
+					t.Errorf("users.status after explicit active=false = %q, want disabled", uAfter.Status)
+				}
+				_ = fx.store.DB().Table("grants").Where("account_id = ? AND user_id = ?", acmeAccountID, targetID).Count(&grantsCnt).Error
+				_ = fx.store.DB().Table("sessions").Where("account_id = ? AND user_id = ? AND revoked_at IS NULL", acmeAccountID, targetID).Count(&sessCnt).Error
+				_ = fx.store.DB().Table((corestore.CasbinRule{}).TableName()).Where("ptype = ? AND v0 = ? AND v2 = ?", "g", enforcer.SubjectForUser(targetID), enforcer.DomainForAccount(acmeAccountID)).Count(&casbinCnt).Error
+				if grantsCnt != 0 || sessCnt != 0 || casbinCnt != 0 {
+					t.Errorf("explicit active=false did not tear down state: grants=%d sess=%d casbin=%d (want 0,0,0)", grantsCnt, sessCnt, casbinCnt)
+				}
+			})
+		}
+	})
+
+	t.Run("invited_sole_owner_displayName_patch_does_not_false_409", func(t *testing.T) {
+		fx := setupFixture(t)
+		ctx := context.Background()
+		scimKey := mintSCIMAPIKey(t, fx, "owner@acme.test", "acme", []string{"scim:admin"})
+
+		// Mark sole owner acmeOwnerID as `"invited"` and send an unrelated displayName PATCH.
+		if err := fx.store.DB().Table("users").Where("id = ?", acmeOwnerID).Update("status", "invited").Error; err != nil {
+			t.Fatalf("set owner invited: %v", err)
+		}
+		rec := doRequest(t, fx.router, http.MethodPatch, "/scim/v2/Users/"+acmeOwnerID, scimKey, kit.ContentTypeSCIMJSON, map[string]any{
+			"schemas":    []string{scim.SchemaPatchOp},
+			"Operations": []map[string]any{{"op": "replace", "path": "displayName", "value": "Invited Owner"}},
+		}, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("displayName PATCH on invited sole owner status = %d, want 200 (must not false-409); body=%s", rec.Code, rec.Body.String())
+		}
+		ownerRow, err := fx.store.Users().Get(ctx, acmeOwnerID)
+		if err != nil {
+			t.Fatalf("get sole owner: %v", err)
+		}
+		if ownerRow.Status != "invited" {
+			t.Errorf("invited sole owner status = %q, want invited", ownerRow.Status)
+		}
+		var ownerGrants int64
+		_ = fx.store.DB().Table("grants").Where("account_id = ? AND user_id = ? AND role = ?", acmeAccountID, acmeOwnerID, "owner").Count(&ownerGrants).Error
+		if ownerGrants != 1 {
+			t.Errorf("invited sole owner grant count = %d, want 1", ownerGrants)
+		}
+	})
+
+	t.Run("multi_tenant_invited_externalId_patch_no_teardown_and_explicit_deactivate_tears_down_tenant", func(t *testing.T) {
+		fx := setupFixture(t)
+		ctx := context.Background()
+		acmeKey := mintSCIMAPIKey(t, fx, "owner@acme.test", "acme", []string{"scim:admin"})
+
+		userID := corestore.NewULID()
+		disp := "Invited Dual"
+		if err := fx.store.Users().Put(ctx, corestore.User{
+			ID:          userID,
+			Email:       "invited-dual@dual.test",
+			DisplayName: &disp,
+			AuthType:    "sso",
+			Status:      "invited",
+			CreatedAt:   fx.clock.Now(),
+		}); err != nil {
+			t.Fatalf("seed user: %v", err)
+		}
+		for _, acctID := range []string{acmeAccountID, globexAccountID} {
+			acctCtx := ports.WithAccount(ctx, acctID)
+			if err := fx.store.Memberships().Put(acctCtx, corestore.Membership{
+				ID:        corestore.NewULID(),
+				AccountID: acctID,
+				UserID:    userID,
+				CreatedAt: fx.clock.Now(),
+			}); err != nil {
+				t.Fatalf("seed membership %s: %v", acctID, err)
+			}
+			if err := fx.store.Grants().Put(acctCtx, corestore.Grant{
+				ID:        corestore.NewULID(),
+				AccountID: acctID,
+				UserID:    userID,
+				Role:      "member",
+				ScopeType: directory.ScopeTypeAccount,
+				ScopeID:   acctID,
+				GrantedBy: "seed",
+				CreatedAt: fx.clock.Now(),
+			}); err != nil {
+				t.Fatalf("seed grant %s: %v", acctID, err)
+			}
+			if _, err := fx.enforcer.AddGroupingPolicy(ctx, enforcer.SubjectForUser(userID), "role:member", enforcer.DomainForAccount(acctID)); err != nil {
+				t.Fatalf("seed casbin g %s: %v", acctID, err)
+			}
+			if err := fx.store.Sessions().Put(acctCtx, corestore.Session{
+				ID:          corestore.NewULID(),
+				UserID:      userID,
+				AccountID:   acctID,
+				RefreshHash: "sha256:dual-inv-" + acctID,
+				ExpiresAt:   fx.clock.Now().Add(24 * time.Hour),
+			}); err != nil {
+				t.Fatalf("seed session %s: %v", acctID, err)
+			}
+		}
+
+		// Unrelated externalId PATCH must NOT delete acme membership, grants, sessions, or Casbin g.
+		extRec := doRequest(t, fx.router, http.MethodPatch, "/scim/v2/Users/"+userID, acmeKey, kit.ContentTypeSCIMJSON, map[string]any{
+			"schemas":    []string{scim.SchemaPatchOp},
+			"Operations": []map[string]any{{"op": "replace", "path": "externalId", "value": "ext-dual-1"}},
+		}, nil)
+		if extRec.Code != http.StatusOK {
+			t.Fatalf("externalId PATCH on invited multi-tenant user status = %d, want 200; body=%s", extRec.Code, extRec.Body.String())
+		}
+		var acmeMem, acmeGrants, acmeSess, acmeCasbin int64
+		_ = fx.store.DB().Table("memberships").Where("account_id = ? AND user_id = ?", acmeAccountID, userID).Count(&acmeMem).Error
+		_ = fx.store.DB().Table("grants").Where("account_id = ? AND user_id = ?", acmeAccountID, userID).Count(&acmeGrants).Error
+		_ = fx.store.DB().Table("sessions").Where("account_id = ? AND user_id = ? AND revoked_at IS NULL", acmeAccountID, userID).Count(&acmeSess).Error
+		_ = fx.store.DB().Table((corestore.CasbinRule{}).TableName()).Where("ptype = ? AND v0 = ? AND v2 = ?", "g", enforcer.SubjectForUser(userID), enforcer.DomainForAccount(acmeAccountID)).Count(&acmeCasbin).Error
+		if acmeMem != 1 || acmeGrants != 1 || acmeSess != 1 || acmeCasbin != 1 {
+			t.Errorf("externalId PATCH tore down invited multi-tenant acme state: mem=%d grants=%d sess=%d casbin=%d (want 1,1,1,1)", acmeMem, acmeGrants, acmeSess, acmeCasbin)
+		}
+
+		// Explicit active=false on that multi-tenant invited user DOES tear down acme while preserving globex.
+		deactRec := doRequest(t, fx.router, http.MethodPatch, "/scim/v2/Users/"+userID, acmeKey, kit.ContentTypeSCIMJSON, map[string]any{
+			"schemas":    []string{scim.SchemaPatchOp},
+			"Operations": []map[string]any{{"op": "replace", "path": "active", "value": false}},
+		}, nil)
+		if deactRec.Code != http.StatusOK {
+			t.Fatalf("explicit active=false on invited multi-tenant user status = %d, want 200; body=%s", deactRec.Code, deactRec.Body.String())
+		}
+		var globexMem, globexGrants, globexSess int64
+		_ = fx.store.DB().Table("memberships").Where("account_id = ? AND user_id = ?", acmeAccountID, userID).Count(&acmeMem).Error
+		_ = fx.store.DB().Table("grants").Where("account_id = ? AND user_id = ?", acmeAccountID, userID).Count(&acmeGrants).Error
+		_ = fx.store.DB().Table("sessions").Where("account_id = ? AND user_id = ? AND revoked_at IS NULL", acmeAccountID, userID).Count(&acmeSess).Error
+		_ = fx.store.DB().Table("memberships").Where("account_id = ? AND user_id = ?", globexAccountID, userID).Count(&globexMem).Error
+		_ = fx.store.DB().Table("grants").Where("account_id = ? AND user_id = ?", globexAccountID, userID).Count(&globexGrants).Error
+		_ = fx.store.DB().Table("sessions").Where("account_id = ? AND user_id = ? AND revoked_at IS NULL", globexAccountID, userID).Count(&globexSess).Error
+		if acmeMem != 0 || acmeGrants != 0 || acmeSess != 0 {
+			t.Errorf("explicit active=false did not tear down acme: mem=%d grants=%d sess=%d", acmeMem, acmeGrants, acmeSess)
+		}
+		if globexMem != 1 || globexGrants != 1 || globexSess != 1 {
+			t.Errorf("explicit active=false damaged globex: mem=%d grants=%d sess=%d", globexMem, globexGrants, globexSess)
+		}
+		uRow, err := fx.store.Users().Get(ctx, userID)
+		if err != nil {
+			t.Fatalf("get user: %v", err)
+		}
+		if uRow.Status != "invited" {
+			t.Errorf("global users.status mutated to %q, want invited preserved for sibling tenant", uRow.Status)
+		}
+	})
+}
+
+// TestBugbotR2_2_EnsureNotLastOwnerCountsCasbinRulePeerOwners verifies Round 2 Finding 2:
+// `ensureNotLastOwnerTx` symmetrically counts distinct active peer owners across
+// BOTH `grants` AND `casbin_rule` (`g` groupings with `role:owner`), requiring an
+// active `memberships` row and `users.status = 'active'`.
+func TestBugbotR2_2_EnsureNotLastOwnerCountsCasbinRulePeerOwners(t *testing.T) {
+	fx := setupFixture(t)
+	ctx := context.Background()
+	scimKey := mintSCIMAPIKey(t, fx, "owner@acme.test", "acme", []string{"scim:admin"})
+
+	// Provision peer owner2 with membership + Casbin `role:owner` ONLY (NO row in `grants`), initially disabled.
+	peerID := corestore.NewULID()
+	if err := fx.store.Users().Put(ctx, corestore.User{
+		ID:        peerID,
+		Email:     "casbin-owner@acme.test",
+		AuthType:  "sso",
+		Status:    "disabled",
+		CreatedAt: fx.clock.Now(),
+	}); err != nil {
+		t.Fatalf("seed casbin-only peer user: %v", err)
+	}
+	if err := fx.store.Memberships().Put(ports.WithAccount(ctx, acmeAccountID), corestore.Membership{
+		ID:        corestore.NewULID(),
+		AccountID: acmeAccountID,
+		UserID:    peerID,
+		CreatedAt: fx.clock.Now(),
+	}); err != nil {
+		t.Fatalf("seed casbin-only peer membership: %v", err)
+	}
+	if _, err := fx.enforcer.AddGroupingPolicy(ctx, enforcer.SubjectForUser(peerID), "role:owner", enforcer.DomainForAccount(acmeAccountID)); err != nil {
+		t.Fatalf("seed casbin-only peer owner g: %v", err)
+	}
+
+	// 1. Disabled Casbin-only peer owner does NOT satisfy active peer owner requirement.
+	if rec := doRequest(t, fx.router, http.MethodDelete, "/scim/v2/Users/"+acmeOwnerID, scimKey, "", nil, nil); rec.Code != http.StatusConflict {
+		t.Fatalf("DELETE acmeOwnerID with disabled casbin-only peer status = %d, want 409; body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Activate Casbin-only peer owner; now deactivating acmeOwnerID succeeds because peerID is an active Casbin owner.
+	if err := fx.store.DB().Table("users").Where("id = ?", peerID).Update("status", "active").Error; err != nil {
+		t.Fatalf("activate casbin-only peer: %v", err)
+	}
+	deactPrimary := doRequest(t, fx.router, http.MethodPatch, "/scim/v2/Users/"+acmeOwnerID, scimKey, kit.ContentTypeSCIMJSON, map[string]any{
+		"schemas":    []string{scim.SchemaPatchOp},
+		"Operations": []map[string]any{{"op": "replace", "path": "active", "value": false}},
+	}, nil)
+	if deactPrimary.Code != http.StatusOK {
+		t.Fatalf("PATCH active=false on acmeOwnerID with active casbin-only peer status = %d, want 200; body=%s", deactPrimary.Code, deactPrimary.Body.String())
+	}
+
+	// 3. Now peerID is the sole active owner (via casbin_rule only): DELETE and PATCH active=false on peerID MUST fail 409 mutability!
+	delPeer := doRequest(t, fx.router, http.MethodDelete, "/scim/v2/Users/"+peerID, scimKey, "", nil, nil)
+	if delPeer.Code != http.StatusConflict {
+		t.Fatalf("DELETE sole remaining casbin-only owner status = %d, want 409; body=%s", delPeer.Code, delPeer.Body.String())
+	}
+	if scimErr := decodeSCIMError(t, delPeer); scimErr.ScimType == nil || *scimErr.ScimType != "mutability" {
+		t.Errorf("DELETE sole casbin-only owner scimType = %v, want mutability", scimErr.ScimType)
+	}
+	patchPeer := doRequest(t, fx.router, http.MethodPatch, "/scim/v2/Users/"+peerID, scimKey, kit.ContentTypeSCIMJSON, map[string]any{
+		"schemas":    []string{scim.SchemaPatchOp},
+		"Operations": []map[string]any{{"op": "replace", "path": "active", "value": false}},
+	}, nil)
+	if patchPeer.Code != http.StatusConflict {
+		t.Fatalf("PATCH active=false sole remaining casbin-only owner status = %d, want 409; body=%s", patchPeer.Code, patchPeer.Body.String())
+	}
+}
+
+// TestBugbotR2_3_PostgresAdvisoryLockKeyMatchesAccountsAPI verifies Round 2 Finding 3:
+// `ensureNotLastOwnerTx` acquires the exact FNV-1a `"hugo:accounts:acct:" + accountID`
+// transaction-scoped PostgreSQL advisory lock key used by `internal/cloud/api/accounts`
+// (`RemoveMember` / `UpdateMemberRole`).
+func TestBugbotR2_3_PostgresAdvisoryLockKeyMatchesAccountsAPI(t *testing.T) {
+	for _, raw := range []string{
+		acmeAccountID,
+		globexAccountID,
+		acmeAccountID + "   ",
+		"01J0000000000000000000TEST",
+	} {
+		h := fnv.New64a()
+		_, _ = h.Write([]byte("hugo:accounts:acct:"))
+		_, _ = h.Write([]byte(strings.TrimSpace(raw)))
+		want := int64(h.Sum64())
+		if got := scimusers.AccountAdvisoryLockKey(raw); got != want {
+			t.Errorf("AccountAdvisoryLockKey(%q) = %d, want %d (FNV-1a hugo:accounts:acct:)", raw, got, want)
+		}
+	}
+
+	srcPath := filepath.Join(repoRoot(t), "internal", "auth", "scim", "users", "handlers.go")
+	srcBytes, err := os.ReadFile(srcPath)
+	if err != nil {
+		t.Fatalf("read handlers.go: %v", err)
+	}
+	src := string(srcBytes)
+	if !strings.Contains(src, `SELECT pg_advisory_xact_lock(?)", AccountAdvisoryLockKey(accountID)`) {
+		t.Fatal("handlers.go ensureNotLastOwnerTx must acquire SELECT pg_advisory_xact_lock(?) with AccountAdvisoryLockKey(accountID)")
+	}
+	if strings.Contains(src, "hugo:account_owners:") {
+		t.Fatal("handlers.go must not use legacy hugo:account_owners: lock key; align with hugo:accounts:acct:")
+	}
+	if strings.Contains(src, "pg_advisory_lock(") {
+		t.Fatal("handlers.go must never use session-level pg_advisory_lock; use transaction-scoped pg_advisory_xact_lock")
+	}
 }
 
 func extString(ext map[string]any, key string) string {
