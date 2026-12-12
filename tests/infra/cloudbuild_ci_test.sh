@@ -920,6 +920,19 @@ PYEOF
   )"
   assert_contains "$cache_out" "HIT roundtrip" "GCS cache round-trip HIT"
   assert_eq "$(cat "${cache_dst}/sentinel.txt")" "warm-cache-payload" "restored GCS cache payload"
+
+  # Verify cloudbuild-worker.sh installs python3 before invoking python3 to parse plan.json
+  # (gcr.io/google.com/cloudsdktool/google-cloud-cli:slim omits /usr/bin/python3).
+  python3 - "$WORKER_SH" <<'PYEOF'
+import sys
+src = open(sys.argv[1], encoding="utf-8").read()
+apt_py_idx = src.find("installing python3 + python3-yaml")
+plan_py_idx = src.find('python3 - "$PLAN_JSON_PATH" "$PLAN_META_ENV"')
+assert apt_py_idx != -1 and plan_py_idx != -1 and apt_py_idx < plan_py_idx, (
+    f"python3 bootstrap ({apt_py_idx}) must precede plan.json python3 parse ({plan_py_idx})"
+)
+assert "procps" in src and "diffutils" in src, "worker must ensure procps and diffutils on slim image"
+PYEOF
 }
 
 # AC4: deploy/terraform/modules/cloudbuild passes terraform fmt, init -backend=false,

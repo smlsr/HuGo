@@ -103,6 +103,14 @@ else
   exit 2
 fi
 
+# Ensure system python3 + PyYAML exist before parsing plan.json (`google-cloud-cli:slim`
+# ships only a private bundled Python under /usr/lib/google-cloud-sdk, not /usr/bin/python3).
+if [ "$SKIP_TOOL_SETUP" != "1" ] && ! command -v python3 >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+  printf '[cloudbuild-worker] installing python3 + python3-yaml\n'
+  DEBIAN_FRONTEND=noninteractive apt-get update -qq
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3 python3-yaml
+fi
+
 # Parse top-level metadata and required kinds from plan.json.
 PLAN_META_ENV="${WORK_TMP}/plan-meta.env"
 python3 - "$PLAN_JSON_PATH" "$PLAN_META_ENV" <<'PYEOF'
@@ -355,12 +363,16 @@ setup_toolchains_and_caches() {
   # Install minimal OS build/runtime dependencies needed on google-cloud-cli:slim.
   if command -v apt-get >/dev/null 2>&1; then
     local apt_pkgs=()
+    command -v python3 >/dev/null 2>&1 || apt_pkgs+=(python3)
     command -v gcc >/dev/null 2>&1 || apt_pkgs+=(build-essential)
     command -v make >/dev/null 2>&1 || apt_pkgs+=(make)
     command -v git >/dev/null 2>&1 || apt_pkgs+=(git)
     command -v curl >/dev/null 2>&1 || apt_pkgs+=(curl ca-certificates)
     command -v jq >/dev/null 2>&1 || apt_pkgs+=(jq)
+    command -v ps >/dev/null 2>&1 || apt_pkgs+=(procps)
+    command -v diff >/dev/null 2>&1 || apt_pkgs+=(diffutils)
     command -v unzip >/dev/null 2>&1 || apt_pkgs+=(unzip)
+    command -v zip >/dev/null 2>&1 || apt_pkgs+=(zip)
     command -v xz >/dev/null 2>&1 || apt_pkgs+=(xz-utils)
     command -v zstd >/dev/null 2>&1 || apt_pkgs+=(zstd)
     command -v openssl >/dev/null 2>&1 || apt_pkgs+=(openssl)
@@ -377,6 +389,12 @@ setup_toolchains_and_caches() {
       DEBIAN_FRONTEND=noninteractive apt-get update -qq
       DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${apt_pkgs[@]}"
     fi
+  fi
+
+  # Re-apply git safe.directory now that git is guaranteed installed inside Cloud Build.
+  if [ "${HUGO_CLOUDBUILD:-0}" = "1" ] && command -v git >/dev/null 2>&1; then
+    git config --global --add safe.directory "$REPO_ROOT" 2>/dev/null || true
+    git config --global --add safe.directory '*' 2>/dev/null || true
   fi
 
   local ext
@@ -495,7 +513,8 @@ setup_toolchains_and_caches() {
       printf '[cloudbuild-worker] installing Flutter stable SDK\n'
       rm -rf "${CACHE_DIR}/tools/flutter"
       git clone --depth 1 --branch stable https://github.com/flutter/flutter.git "${CACHE_DIR}/tools/flutter" >/dev/null 2>&1
-      "${CACHE_DIR}/tools/flutter/bin/flutter" --version >/dev/null
+      git config --global --add safe.directory "${CACHE_DIR}/tools/flutter" 2>/dev/null || true
+      FLUTTER_SUPPRESS_ANALYTICS=true "${CACHE_DIR}/tools/flutter/bin/flutter" --suppress-analytics --version >/dev/null
     ) &
     install_pids+=($!)
   fi
@@ -516,7 +535,9 @@ setup_toolchains_and_caches() {
     fi
   fi
   if [ "$NEED_FLUTTER" -eq 1 ]; then
+    export FLUTTER_SUPPRESS_ANALYTICS=true
     export PATH="${CACHE_DIR}/tools/flutter/bin:${PATH}"
+    git config --global --add safe.directory "${CACHE_DIR}/tools/flutter" 2>/dev/null || true
   fi
 
   # Install cold-cache secondary tools (infra + OpenAPI, which depend on Go/Node) in parallel.
