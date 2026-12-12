@@ -150,7 +150,7 @@ func TestBugbotR2_01_SecretRefTranslationAndRealRegistryApplierEndToEnd(t *testi
 		"keychain:tenant/" + acmeAccountID + "/vault/mcp_api": "resolved-vault-secret",
 		"keychain:tenant/" + acmeAccountID + "/secret/oauth":  "resolved-secret-oauth",
 		"gsm:" + acmeAccountID + "/mcp_api":                   "resolved-tenant-gsm",
-		"keychain:local_desktop_pat":                          "resolved-local-keychain",
+		"keychain:mcp/servers/local_desktop_pat":              "resolved-local-keychain",
 	})
 	botRegMgr := registry.NewManager(
 		registry.WithSecrets(botSecrets),
@@ -188,7 +188,7 @@ func TestBugbotR2_01_SecretRefTranslationAndRealRegistryApplierEndToEnd(t *testi
 			"VAULT_TOK": "vault:mcp_api",
 			"SEC_TOK":   "secret:oauth",
 			"GSM_TOK":   "gsm:" + acmeAccountID + "/mcp_api",
-			"LOCAL_PAT": "keychain:local_desktop_pat",
+			"LOCAL_PAT": "keychain:mcp/servers/local_desktop_pat",
 		},
 	}, nil, false)
 	if createRec.Code != http.StatusOK {
@@ -224,7 +224,7 @@ func TestBugbotR2_01_SecretRefTranslationAndRealRegistryApplierEndToEnd(t *testi
 	if appliedCfg.Env["GSM_TOK"] != "gsm:"+acmeAccountID+"/mcp_api" {
 		t.Fatalf("expected tenant gsm env ref, got %q", appliedCfg.Env["GSM_TOK"])
 	}
-	if appliedCfg.Env["LOCAL_PAT"] != "keychain:local_desktop_pat" {
+	if appliedCfg.Env["LOCAL_PAT"] != "keychain:mcp/servers/local_desktop_pat" {
 		t.Fatalf("expected local keychain env ref, got %q", appliedCfg.Env["LOCAL_PAT"])
 	}
 
@@ -239,7 +239,7 @@ func TestBugbotR2_01_SecretRefTranslationAndRealRegistryApplierEndToEnd(t *testi
 		"headers": map[string]any{
 			"Authorization": "Bearer vault:mcp_api",
 			"X-Api-Key":     "gsm:" + acmeAccountID + "/mcp_api",
-			"X-Local-Token": "keychain:local_desktop_pat",
+			"X-Local-Token": "keychain:mcp/servers/local_desktop_pat",
 		},
 	}, nil, false)
 	if updRec.Code != http.StatusOK {
@@ -267,7 +267,7 @@ func TestBugbotR2_01_SecretRefTranslationAndRealRegistryApplierEndToEnd(t *testi
 	if updatedCfg.Headers["X-Api-Key"] != "gsm:"+acmeAccountID+"/mcp_api" {
 		t.Fatalf("expected tenant gsm header ref, got %q", updatedCfg.Headers["X-Api-Key"])
 	}
-	if updatedCfg.Headers["X-Local-Token"] != "keychain:local_desktop_pat" {
+	if updatedCfg.Headers["X-Local-Token"] != "keychain:mcp/servers/local_desktop_pat" {
 		t.Fatalf("expected local keychain header ref, got %q", updatedCfg.Headers["X-Local-Token"])
 	}
 
@@ -377,45 +377,82 @@ func TestBugbotR2_01_SecretRefTranslationAndRealRegistryApplierEndToEnd(t *testi
 }
 
 // TestBugbotR2_02_TestMcpServerPreservesCredentialsAndLiveSession verifies
-// Round 2 Finding #2:
+// Round 2 Finding #2 + Round 3 Finding #4:
 //   - TestMcpServer preserves and resolves tenant-scoped Authorization headers.
-//   - TestMcpServer probes under an isolated probe ID and closes it immediately
-//     WITHOUT closing, restarting, or overwriting any live session cached under
-//     the server's real ID in registry.Manager.
+//   - TestMcpServer probes inside a dedicated ephemeral registry.Manager so
+//     live sessions cached under the server's real ID on the shared
+//     RegistryManager are never closed, restarted, overwritten, or exposed to
+//     Name/Scope collisions or leaked tools.
 func TestBugbotR2_02_TestMcpServerPreservesCredentialsAndLiveSession(t *testing.T) {
 	st := setupTestStack(t)
 
 	var (
 		mu             sync.Mutex
-		dialedIDs      []string
-		dialedHeaders  []map[string]string
+		liveDialCalls  int
+		probeDialCalls int
+		probeHeaders   map[string]string
 		liveSession    = &trackingSession{tools: []ports.MCPTool{{Name: "live_read_issue", Description: "live"}}}
 		probeSession   = &trackingSession{tools: []ports.MCPTool{{Name: "probed_tool", Description: "probed"}}}
-		dialCallNumber int
 	)
 
-	if err := st.registryMgr.RegisterDialer(registry.TransportStreamableHTTP, func(_ context.Context, cfg registry.ServerConfig, _ map[string]string, headers map[string]string) (ports.MCPSession, error) {
+	if err := st.registryMgr.RegisterDialer(registry.TransportStreamableHTTP, func(_ context.Context, _ registry.ServerConfig, _ map[string]string, _ map[string]string) (ports.MCPSession, error) {
 		mu.Lock()
-		defer mu.Unlock()
-		dialCallNumber++
-		dialedIDs = append(dialedIDs, cfg.ID)
-		cp := make(map[string]string, len(headers))
-		for k, v := range headers {
-			cp[k] = v
-		}
-		dialedHeaders = append(dialedHeaders, cp)
-		if dialCallNumber == 1 {
-			return liveSession, nil
-		}
-		if headers["Authorization"] != "Bearer resolved-mcp-token-secret-do-not-log" {
-			return nil, errors.New("401 unauthorized: missing bearer token")
-		}
-		return probeSession, nil
+		liveDialCalls++
+		mu.Unlock()
+		return liveSession, nil
 	}); err != nil {
 		t.Fatalf("RegisterDialer: %v", err)
 	}
 
-	createRec := st.do(http.MethodPost, "/api/v1/mcp/servers", "owner@acme.test", "acme", map[string]any{
+	probeHandler := apimcp.NewHandler(apimcp.Config{
+		Servers:            st.mcpStore.MCPServers(),
+		GatewayConnections: st.mcpStore.MCPGatewayConnections(),
+		DomainPolicies:     st.prodStore.IntegrationDomainPolicies(),
+		Devices:            st.devStore.Devices,
+		BotLeases:          st.devStore.BotLeases,
+		Bots:               st.botStore.Bots(),
+		Tx:                 st.mcpStore,
+		Enforcer:           st.enforcer,
+		AuthzAuditor:       st.authzAuditor,
+		Commands:           st.commands,
+		RegistryManager:    st.registryMgr,
+		ProbeDialer: func(_ context.Context, _ registry.ServerConfig, _ map[string]string, headers map[string]string) (ports.MCPSession, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			probeDialCalls++
+			probeHeaders = make(map[string]string, len(headers))
+			for k, v := range headers {
+				probeHeaders[k] = v
+			}
+			if headers["Authorization"] != "Bearer resolved-mcp-token-secret-do-not-log" {
+				return nil, errors.New("401 unauthorized: missing bearer token")
+			}
+			return probeSession, nil
+		},
+		Secrets:         st.secrets,
+		Clock:           st.clock,
+		DefaultDeviceID: deviceIDOne,
+	})
+	probeMux := chi.NewRouter()
+	gen.HandlerWithOptions(apimcp.WrapServer(gen.Unimplemented{}, probeHandler), gen.ChiServerOptions{
+		BaseRouter:  probeMux,
+		Middlewares: []gen.MiddlewareFunc{st.middleware.Handler},
+	})
+	doProbe := func(method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+st.token("owner@acme.test", "acme"))
+		rec := httptest.NewRecorder()
+		probeMux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	createRec := doProbe(http.MethodPost, "/api/v1/mcp/servers", map[string]any{
 		"name":      "auth-remote-mcp",
 		"transport": "streamable_http",
 		"url":       "https://auth.example.com/mcp",
@@ -424,7 +461,7 @@ func TestBugbotR2_02_TestMcpServerPreservesCredentialsAndLiveSession(t *testing.
 		"headers": map[string]any{
 			"Authorization": "Bearer vault:mcp_api",
 		},
-	}, nil, false)
+	})
 	if createRec.Code != http.StatusOK {
 		t.Fatalf("CreateMcpServer failed: %d body=%s", createRec.Code, createRec.Body.String())
 	}
@@ -451,7 +488,7 @@ func TestBugbotR2_02_TestMcpServerPreservesCredentialsAndLiveSession(t *testing.
 		t.Fatalf("pre-connect live session: %v", err)
 	}
 
-	testRec := st.do(http.MethodPost, "/api/v1/mcp/servers/"+srvID+"/test", "owner@acme.test", "acme", map[string]any{}, nil, false)
+	testRec := doProbe(http.MethodPost, "/api/v1/mcp/servers/"+srvID+"/test", map[string]any{})
 	if testRec.Code != http.StatusOK {
 		t.Fatalf("TestMcpServer failed: %d body=%s", testRec.Code, testRec.Body.String())
 	}
@@ -465,13 +502,13 @@ func TestBugbotR2_02_TestMcpServerPreservesCredentialsAndLiveSession(t *testing.
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(dialedIDs) != 2 {
-		t.Fatalf("expected 2 dial calls (1 live + 1 probe), got %d: %v", len(dialedIDs), dialedIDs)
+	if liveDialCalls != 1 {
+		t.Fatalf("shared live registryMgr MUST NOT be dialed by TestMcpServer (liveDialCalls=%d, want 1)", liveDialCalls)
 	}
-	if dialedIDs[1] == srvID {
-		t.Fatalf("probe MUST NOT reuse live server ID %q", srvID)
+	if probeDialCalls != 1 {
+		t.Fatalf("expected 1 ephemeral probe dial call, got %d", probeDialCalls)
 	}
-	if got := dialedHeaders[1]["Authorization"]; got != "Bearer resolved-mcp-token-secret-do-not-log" {
+	if got := probeHeaders["Authorization"]; got != "Bearer resolved-mcp-token-secret-do-not-log" {
 		t.Fatalf("probe stripped or corrupted Authorization header: got %q", got)
 	}
 
@@ -491,13 +528,7 @@ func TestBugbotR2_02_TestMcpServerPreservesCredentialsAndLiveSession(t *testing.
 	}
 
 	if probeSession.closed.Load() != 1 {
-		t.Fatalf("expected ephemeral probe session to be closed once, got %d", probeSession.closed.Load())
-	}
-	if _, probeStillOpen, _ := st.registryMgr.Session(acctCtx, dialedIDs[1]); probeStillOpen {
-		t.Fatalf("ephemeral probe session %q leaked in registryMgr", dialedIDs[1])
-	}
-	if _, err := st.registryMgr.Get(acctCtx, dialedIDs[1]); !errors.Is(err, registry.ErrServerNotFound) {
-		t.Fatalf("expected ephemeral probe config %q to be removed, got err=%v", dialedIDs[1], err)
+		t.Fatalf("expected ephemeral probe session to be closed once via defer CloseAll, got %d", probeSession.closed.Load())
 	}
 }
 
@@ -1034,8 +1065,11 @@ func TestBugbotR2_05_DerivedDomainReDerivesAcrossURLUpdates(t *testing.T) {
 		AuthzAuditor:       st.authzAuditor,
 		Commands:           st.commands,
 		RegistryManager:    st.registryMgr,
-		Secrets:            st.secrets,
-		Clock:              st.clock,
+		ProbeDialer: func(context.Context, registry.ServerConfig, map[string]string, map[string]string) (ports.MCPSession, error) {
+			return mcpfake.New(), nil
+		},
+		Secrets: st.secrets,
+		Clock:   st.clock,
 	})
 	coldMux := chi.NewRouter()
 	gen.HandlerWithOptions(apimcp.WrapServer(gen.Unimplemented{}, coldHandler), gen.ChiServerOptions{

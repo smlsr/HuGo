@@ -903,8 +903,12 @@ func validateSecretKeyPath(key string) error {
 //   - vault:<key> or vault:<acct>/<key>
 //   - secret:<key> or secret:<acct>/<key>
 //   - gsm:<acct>/<key> (explicit tenant prefix REQUIRED; platform/unscoped gsm:<key> rejected)
-//   - keychain:<key> ONLY when allowLocalKeychain is true (local/host/computer
-//     bot servers), rejecting cross-tenant ULID prefixes and internal mcp/oauth/ paths.
+//   - keychain:tenant/<acct>/(vault|secret)/<name> or keychain:tenants/<acct>/(vault|secret)/<name>
+//     (already-translated tenant refs, accepted idempotently regardless of allowLocalKeychain
+//     so cloud/gateway command appliers can re-validate translated payloads safely)
+//   - keychain:mcp/servers/<name> or keychain:mcp/user/<name> ONLY when allowLocalKeychain
+//     is true (explicit MCP user keychain allowlist — never exposing hugod/, hugo/, engine/,
+//     mcp/oauth/, or bare root keys).
 //
 // Process-global env: refs, plaintext secrets, placeholders (${...}), path
 // traversal (., .., \, %2f, %2e, %5c), and cross-tenant prefixes are always rejected.
@@ -952,30 +956,44 @@ func validateTenantSecretRef(acct, raw string, allowLocalKeychain bool) (string,
 		return "gsm:" + acct + "/" + rest, nil
 
 	case "keychain":
-		if !allowLocalKeychain {
-			return "", errors.New("scheme \"keychain\" is only permitted for local host/computer MCP servers; use a tenant-scoped vault:, secret:, or gsm:<account_id>/ reference")
-		}
+		// 1. Check already-translated tenant-scoped refs FIRST (before allowLocalKeychain)
+		//    so cloud/gateway appliers re-validating translated configs succeed idempotently
+		//    while strictly rejecting cross-tenant account segments.
 		lowerKey := strings.ToLower(key)
-		if strings.HasPrefix(lowerKey, "mcp/oauth/") {
-			return "", errors.New("keychain reference cannot access internal mcp/oauth token paths")
-		}
 		if strings.HasPrefix(lowerKey, "tenant/") || strings.HasPrefix(lowerKey, "tenants/") {
+			if !strings.HasPrefix(key, "tenant/") && !strings.HasPrefix(key, "tenants/") {
+				return "", errors.New("tenant keychain reference must use lowercase tenant/ or tenants/ prefix")
+			}
 			_, afterPrefix, _ := strings.Cut(key, "/")
 			tenantSeg, rest, hasSlash := strings.Cut(afterPrefix, "/")
 			if !hasSlash || rest == "" || tenantSeg != acct {
 				return "", errors.New("tenant keychain reference must belong to the caller's tenant account")
 			}
+			subScheme, name, hasScheme := strings.Cut(rest, "/")
+			if !hasScheme || (subScheme != "vault" && subScheme != "secret") || name == "" {
+				return "", errors.New("tenant keychain reference must be scoped under vault/ or secret/")
+			}
 			return "keychain:" + key, nil
 		}
-		if seg, rest, hasSlash := strings.Cut(key, "/"); hasSlash {
-			if rest == "" {
-				return "", errors.New("secret name must not be empty")
-			}
-			if isValidULID(seg) && seg != acct {
-				return "", errors.New("keychain reference must belong to the caller's tenant account")
+
+		// 2. Local MCP user keychain refs are permitted ONLY on host/computer
+		//    placements and ONLY under explicit MCP-dedicated allowlisted prefixes.
+		if !allowLocalKeychain {
+			return "", errors.New("scheme \"keychain\" is only permitted for local host/computer MCP servers; use a tenant-scoped vault:, secret:, or gsm:<account_id>/ reference")
+		}
+		for _, allowedPrefix := range []string{"mcp/servers/", "mcp/user/"} {
+			if strings.HasPrefix(key, allowedPrefix) {
+				rest := strings.TrimPrefix(key, allowedPrefix)
+				if rest == "" {
+					return "", errors.New("secret name must not be empty")
+				}
+				if seg, _, hasSlash := strings.Cut(rest, "/"); hasSlash && isValidULID(seg) && seg != acct {
+					return "", errors.New("keychain reference must belong to the caller's tenant account")
+				}
+				return "keychain:" + key, nil
 			}
 		}
-		return "keychain:" + key, nil
+		return "", errors.New("local keychain reference must use an allowed prefix (keychain:mcp/servers/<name> or keychain:mcp/user/<name>)")
 
 	case "env":
 		return "", errors.New("scheme \"env\" is forbidden in tenant MCP configuration; use a tenant-scoped vault:, secret:, gsm:<account_id>/, or local keychain: reference")
@@ -1061,18 +1079,45 @@ func isBotHostedPlacement(runsOn registry.Placement) bool {
 // tenantScopedSecrets wraps a ports.Secrets backend so tenant MCP/OAuth
 // operations can NEVER access unscoped env:, platform gsm:, or cross-tenant
 // keychain: entries from the cloud process environment.
+//
+// When cloudMode is false (hugod / local mode), ONLY keychain:... candidates
+// are ever emitted so KeychainStore persists secrets rather than falling back
+// to volatile in-memory secretsenv on gsm: writes. When cloudMode is true,
+// gsm:tenants/... is tried first, falling back to keychain:... and
+// env:tenants/... on ports.ErrInvalidSecretRef.
 type tenantScopedSecrets struct {
-	inner ports.Secrets
+	inner     ports.Secrets
+	cloudMode bool
 }
 
-func wrapTenantSecrets(inner ports.Secrets) ports.Secrets {
+func wrapTenantSecrets(inner ports.Secrets, cloudMode bool) ports.Secrets {
 	if inner == nil {
 		return nil
 	}
 	if ts, ok := inner.(*tenantScopedSecrets); ok {
-		return ts
+		if ts.cloudMode == cloudMode {
+			return ts
+		}
+		return &tenantScopedSecrets{inner: ts.inner, cloudMode: cloudMode}
 	}
-	return &tenantScopedSecrets{inner: inner}
+	return &tenantScopedSecrets{inner: inner, cloudMode: cloudMode}
+}
+
+// readOnlySecrets exposes only Get on an underlying ports.Secrets store,
+// failing closed on Put so connectivity probes can never mutate secrets.
+type readOnlySecrets struct {
+	inner ports.Secrets
+}
+
+func (s readOnlySecrets) Get(ctx context.Context, ref string) (string, error) {
+	if s.inner == nil {
+		return "", errSecretsUnavailable
+	}
+	return s.inner.Get(ctx, ref)
+}
+
+func (s readOnlySecrets) Put(_ context.Context, _, _ string) error {
+	return fmt.Errorf("%w: secret store is read-only during connectivity probes", ports.ErrInvalidInput)
 }
 
 func (s *tenantScopedSecrets) candidateRefs(ctx context.Context, ref string) ([]string, bool) {
@@ -1094,9 +1139,13 @@ func (s *tenantScopedSecrets) candidateRefs(ctx context.Context, ref string) ([]
 		if err := validateSecretSegment(srvSeg); err != nil {
 			return nil, false
 		}
+		kc := "keychain:mcp/oauth/" + acct + "/" + srvSeg
+		if !s.cloudMode {
+			return []string{kc}, true
+		}
 		return []string{
 			"gsm:tenants/" + acct + "/mcp/oauth/" + srvSeg,
-			"keychain:mcp/oauth/" + acct + "/" + srvSeg,
+			kc,
 			"env:tenants/" + acct + "/mcp/oauth/" + srvSeg,
 		}, true
 	}
@@ -1111,32 +1160,49 @@ func (s *tenantScopedSecrets) candidateRefs(ctx context.Context, ref string) ([]
 			if !ok || (scheme != "vault" && scheme != "secret") || validateSecretKeyPath(name) != nil {
 				return nil, false
 			}
+			kc := "keychain:tenant/" + acct + "/" + scheme + "/" + name
+			if !s.cloudMode {
+				return []string{kc}, true
+			}
 			return []string{
 				"gsm:tenants/" + acct + "/" + scheme + "/" + name,
-				"keychain:tenant/" + acct + "/" + scheme + "/" + name,
+				kc,
 				"env:tenants/" + acct + "/" + scheme + "/" + name,
 			}, true
 		}
 	}
 
-	// 3. Tenant-scoped vault:, secret:, or gsm:<acct>/<name> belonging strictly to acct.
-	//    Never pass unsupported vault:/secret: or unscoped refs to s.inner.
-	if canon, err := validateTenantSecretRef(acct, trimmed, false); err == nil {
+	// 3. Tenant-scoped vault:, secret:, gsm:<acct>/<name>, or (in local mode only)
+	//    allowlisted local MCP user keychain prefixes (keychain:mcp/servers/...,
+	//    keychain:mcp/user/...).
+	if canon, err := validateTenantSecretRef(acct, trimmed, !s.cloudMode); err == nil {
 		scheme, rest, _ := strings.Cut(canon, ":")
-		name := strings.TrimPrefix(rest, acct+"/")
 		switch scheme {
 		case "vault", "secret":
+			name := strings.TrimPrefix(rest, acct+"/")
+			kc := "keychain:tenant/" + acct + "/" + scheme + "/" + name
+			if !s.cloudMode {
+				return []string{kc}, true
+			}
 			return []string{
 				"gsm:tenants/" + acct + "/" + scheme + "/" + name,
-				"keychain:tenant/" + acct + "/" + scheme + "/" + name,
+				kc,
 				"env:tenants/" + acct + "/" + scheme + "/" + name,
 			}, true
 		case "gsm":
+			if !s.cloudMode {
+				return nil, false
+			}
+			name := strings.TrimPrefix(rest, acct+"/")
 			return []string{
 				"gsm:tenants/" + acct + "/" + name,
 				"gsm:" + acct + "/" + name,
 				"env:tenants/" + acct + "/" + name,
 			}, true
+		case "keychain":
+			if !s.cloudMode {
+				return []string{canon}, true
+			}
 		}
 	}
 	return nil, false
@@ -1167,7 +1233,10 @@ func (s *tenantScopedSecrets) Get(ctx context.Context, ref string) (string, erro
 	return "", lastErr
 }
 
-const oauthStatePrefix = "h1."
+const (
+	oauthStatePrefix             = "h1."
+	oauthStateKeyDerivationLabel = "hugo.mcp.oauth.state.v1"
+)
 
 func defaultOAuthStateKey(configured []byte) []byte {
 	if len(configured) >= 16 {
@@ -1178,6 +1247,56 @@ func defaultOAuthStateKey(configured []byte) []byte {
 	var key [32]byte
 	_, _ = rand.Read(key[:])
 	return key[:]
+}
+
+func deriveOAuthStateKeyFromMaster(master string) []byte {
+	mac := hmac.New(sha256.New, []byte(master))
+	_, _ = mac.Write([]byte(oauthStateKeyDerivationLabel))
+	return mac.Sum(nil)
+}
+
+// deriveOAuthStateSigningKey resolves the shared multi-replica OAuth state
+// signing key from secrets under a bounded 2-second timeout:
+//  1. Explicit HUGO_MCP_OAUTH_STATE_KEY (env: / gsm:) when present (>=16 bytes).
+//  2. Deterministic HMAC-SHA256("hugo.mcp.oauth.state.v1") derived from an
+//     already-provisioned session secret (SESSION_HMAC_SECRET,
+//     HUGO_SESSION_SECRET, or SESSION_SIGNING_KEY) so multi-replica cloud pods
+//     share one key without requiring a new secret manifest entry.
+func deriveOAuthStateSigningKey(secrets ports.Secrets) []byte {
+	if secrets == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	for _, ref := range []string{"env:HUGO_MCP_OAUTH_STATE_KEY", "gsm:HUGO_MCP_OAUTH_STATE_KEY"} {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if v, err := secrets.Get(ctx, ref); err == nil {
+			if trimmed := strings.TrimSpace(v); len(trimmed) >= 16 {
+				return []byte(trimmed)
+			}
+		}
+	}
+	for _, ref := range []string{
+		"env:SESSION_HMAC_SECRET",
+		"gsm:SESSION_HMAC_SECRET",
+		"env:HUGO_SESSION_SECRET",
+		"gsm:HUGO_SESSION_SECRET",
+		"env:SESSION_SIGNING_KEY",
+		"gsm:SESSION_SIGNING_KEY",
+	} {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if v, err := secrets.Get(ctx, ref); err == nil {
+			if trimmed := strings.TrimSpace(v); trimmed != "" {
+				return deriveOAuthStateKeyFromMaster(trimmed)
+			}
+		}
+	}
+	return nil
 }
 
 func (h *Handler) sealOAuthState(acct, rawState string, expiresAt time.Time) string {
@@ -1199,11 +1318,12 @@ func (h *Handler) unsealOAuthState(sealed string) (acct, rawState string, ok boo
 	if len(parts) != 4 {
 		return "", "", false
 	}
-	acctBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	strictB64 := base64.RawURLEncoding.Strict()
+	acctBytes, err := strictB64.DecodeString(parts[0])
 	if err != nil {
 		return "", "", false
 	}
-	rawBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	rawBytes, err := strictB64.DecodeString(parts[1])
 	if err != nil || len(rawBytes) == 0 {
 		return "", "", false
 	}
@@ -1211,7 +1331,7 @@ func (h *Handler) unsealOAuthState(sealed string) (acct, rawState string, ok boo
 	if err != nil {
 		return "", "", false
 	}
-	gotMAC, err := base64.RawURLEncoding.DecodeString(parts[3])
+	gotMAC, err := strictB64.DecodeString(parts[3])
 	if err != nil || len(gotMAC) != sha256.Size {
 		return "", "", false
 	}
@@ -1284,7 +1404,7 @@ func (h *Handler) recordOAuthStateAccount(state, acct string, expiresAt time.Tim
 	h.oauthStateAcct[state] = oauthStateEntry{accountID: strings.TrimSpace(acct), expiresAt: expiresAt}
 }
 
-func (h *Handler) consumeOAuthStateAccount(state string) (string, bool) {
+func (h *Handler) peekOAuthStateAccount(state string) (string, bool) {
 	if strings.TrimSpace(state) == "" {
 		return "", false
 	}
@@ -1294,11 +1414,20 @@ func (h *Handler) consumeOAuthStateAccount(state string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	delete(h.oauthStateAcct, state)
 	if !entry.expiresAt.IsZero() && h.clock.Now().UTC().After(entry.expiresAt) {
+		delete(h.oauthStateAcct, state)
 		return "", false
 	}
 	return entry.accountID, true
+}
+
+func (h *Handler) deleteOAuthStateAccount(state string) {
+	if strings.TrimSpace(state) == "" {
+		return
+	}
+	h.metaMu.Lock()
+	delete(h.oauthStateAcct, state)
+	h.metaMu.Unlock()
 }
 
 func (s *tenantScopedSecrets) Put(ctx context.Context, ref, value string) error {

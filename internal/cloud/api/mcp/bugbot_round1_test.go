@@ -846,7 +846,10 @@ func TestBugbotR1_07_TestMcpServerCandidateDomainsToolsErrorAndBotHosted503(t *t
 		Servers:         st.mcpStore.MCPServers(),
 		Enforcer:        st.enforcer,
 		RegistryManager: failToolsMgr,
-		Clock:           st.clock,
+		ProbeDialer: func(context.Context, registry.ServerConfig, map[string]string, map[string]string) (ports.MCPSession, error) {
+			return failingToolsSession{}, nil
+		},
+		Clock: st.clock,
 	})
 	muxFailTools := chi.NewRouter()
 	gen.HandlerWithOptions(apimcp.WrapServer(gen.Unimplemented{}, hFailTools), gen.ChiServerOptions{

@@ -577,6 +577,9 @@ CREATE INDEX IF NOT EXISTS idx_bot_leases_account ON bot_leases (account_id);
 
 	idemRepo := fakes.NewMemoryRepo[httpx.IdempotencyRecord](func(r httpx.IdempotencyRecord) string { return r.Key })
 
+	probeDialer := func(context.Context, registry.ServerConfig, map[string]string, map[string]string) (ports.MCPSession, error) {
+		return mcpfake.New(), nil
+	}
 	handler := apimcp.NewHandler(apimcp.Config{
 		Servers:               mcpStore.MCPServers(),
 		GatewayConnections:    mcpStore.MCPGatewayConnections(),
@@ -594,6 +597,7 @@ CREATE INDEX IF NOT EXISTS idx_bot_leases_account ON bot_leases (account_id);
 		Commands:              commands,
 		Forwarder:             forwarder,
 		RegistryManager:       regMgr,
+		ProbeDialer:           probeDialer,
 		OAuthFlows:            flowMgr,
 		Secrets:               secrets,
 		Audit:                 audit,

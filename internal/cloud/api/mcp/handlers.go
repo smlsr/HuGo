@@ -28,6 +28,7 @@ import (
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/httpx"
+	mcphttp "github.com/hugo-ai/hugo/internal/mcp/http"
 	mcpoauth "github.com/hugo-ai/hugo/internal/mcp/oauth"
 	"github.com/hugo-ai/hugo/internal/mcp/paste"
 	"github.com/hugo-ai/hugo/internal/mcp/registry"
@@ -117,6 +118,7 @@ type Config struct {
 	Commands              ports.Commands
 	Forwarder             ports.Forwarder
 	RegistryManager       *registry.Manager
+	ProbeDialer           registry.Dialer
 	OAuthFlows            *mcpoauth.FlowManager
 	Secrets               ports.Secrets
 	Audit                 AuditRecorder
@@ -150,6 +152,7 @@ type Handler struct {
 	commands              ports.Commands
 	forwarder             ports.Forwarder
 	registryMgr           *registry.Manager
+	probeDialer           registry.Dialer
 	oauthFlows            *mcpoauth.FlowManager
 	secrets               ports.Secrets
 	audit                 AuditRecorder
@@ -220,7 +223,7 @@ func NewHandler(cfg Config) *Handler {
 		Clock: clk,
 	})
 
-	scopedSecrets := wrapTenantSecrets(cfg.Secrets)
+	scopedSecrets := wrapTenantSecrets(cfg.Secrets, !cfg.LocalMode)
 	oauthFlows := cfg.OAuthFlows
 	if oauthFlows == nil && scopedSecrets != nil {
 		probeHTTP := NewSSRFSafeHTTPClient(nil, cfg.AllowPrivateEndpoints)
@@ -258,6 +261,7 @@ func NewHandler(cfg Config) *Handler {
 		commands:              cfg.Commands,
 		forwarder:             cfg.Forwarder,
 		registryMgr:           cfg.RegistryManager,
+		probeDialer:           cfg.ProbeDialer,
 		oauthFlows:            oauthFlows,
 		secrets:               scopedSecrets,
 		audit:                 cfg.Audit,
@@ -488,12 +492,7 @@ func WireApp(a *app.App) {
 		}
 	}
 	if len(cfg.OAuthStateSigningKey) == 0 && cfg.Secrets != nil {
-		for _, ref := range []string{"env:HUGO_MCP_OAUTH_STATE_KEY", "gsm:HUGO_MCP_OAUTH_STATE_KEY"} {
-			if v, err := cfg.Secrets.Get(context.Background(), ref); err == nil && len(strings.TrimSpace(v)) >= 16 {
-				cfg.OAuthStateSigningKey = []byte(strings.TrimSpace(v))
-				break
-			}
-		}
+		cfg.OAuthStateSigningKey = deriveOAuthStateSigningKey(cfg.Secrets)
 	}
 	if raw, ok := a.Repos.Lookup("audit.writer"); ok {
 		if aud, ok := raw.(AuditRecorder); ok {
@@ -1271,7 +1270,8 @@ func (h *Handler) TestMcpServer(w http.ResponseWriter, r *http.Request, serverId
 		okResult := false
 		detail := "mcp runtime unavailable"
 
-		if h.registryMgr != nil {
+		canProbe := h.probeDialer != nil || cfg.Transport == registry.TransportStreamableHTTP || cfg.Transport == registry.TransportSSE
+		if canProbe {
 			probeCtx := r.Context()
 			if testReq.TimeoutMS != nil {
 				var cancel context.CancelFunc
@@ -1280,33 +1280,53 @@ func (h *Handler) TestMcpServer(w http.ResponseWriter, r *http.Request, serverId
 			}
 			// Preserve validated tenant Env/Headers (translated to ports.SecretRef
 			// format, never permitting platform env: or cross-tenant refs) and
-			// dial under an isolated ephemeral probe ID so live sessions cached
-			// under cfg.ID are never closed, restarted, or overwritten.
+			// probe inside a dedicated ephemeral registry.Manager wired with
+			// read-only secrets and the SSRF-safe HTTP client so the shared live
+			// h.registryMgr is never mutated, never suffers Name/Scope collisions,
+			// and never exposes probe tools to live bot runs.
 			probeCfg, tErr := translateServerConfigRefsForRegistry(acct, cfg, isBotHostedPlacement(cfg.RunsOn))
 			if tErr != nil {
 				okResult = false
 				health = string(registry.HealthUnhealthy)
 				detail = "invalid secret reference configuration"
 			} else {
-				unlockProbe := h.lockDomainPolicy(acct, "probe:"+cfg.ID)
-				defer unlockProbe()
-				probeCfg.ID = cfg.ID + ":probe"
 				probeCfg.Enabled = true
-				cleanupProbe := func() {
+				probeOpts := []registry.ManagerOption{
+					registry.WithClock(h.clock),
+					registry.WithLogger(h.logger),
+				}
+				var roSecrets ports.Secrets
+				if h.secrets != nil {
+					roSecrets = readOnlySecrets{inner: h.secrets}
+					probeOpts = append(probeOpts, registry.WithSecrets(roSecrets))
+				}
+				if h.probeDialer != nil {
+					probeOpts = append(probeOpts, registry.WithDialer(h.probeDialer))
+				} else {
+					probeHTTP := NewSSRFSafeHTTPClient(nil, h.allowPrivateEndpoints)
+					httpDialer := mcphttp.NewDialer(
+						mcphttp.WithHTTPClient(probeHTTP),
+						mcphttp.WithSecrets(roSecrets),
+						mcphttp.WithLogger(h.logger),
+					)
+					probeOpts = append(probeOpts,
+						registry.WithTransportDialer(registry.TransportStreamableHTTP, httpDialer),
+						registry.WithTransportDialer(registry.TransportSSE, httpDialer),
+					)
+				}
+				probeMgr := registry.NewManager(probeOpts...)
+				defer func() {
 					cleanupCtx, cancel := context.WithTimeout(ports.WithAccount(context.WithoutCancel(probeCtx), acct), 5*time.Second)
 					defer cancel()
-					_ = h.registryMgr.Delete(cleanupCtx, probeCfg.ID)
-					_ = h.registryMgr.Close(cleanupCtx, probeCfg.ID)
-				}
-				sess, cErr := h.registryMgr.Connect(probeCtx, probeCfg)
+					_ = probeMgr.CloseAll(cleanupCtx)
+				}()
+				sess, cErr := probeMgr.Connect(probeCtx, probeCfg)
 				if cErr != nil {
-					cleanupProbe()
 					okResult = false
 					health = string(registry.HealthUnhealthy)
 					detail = "connection failed"
 				} else {
 					listed, lErr := sess.Tools(probeCtx)
-					cleanupProbe()
 					if lErr != nil {
 						okResult = false
 						health = string(registry.HealthUnhealthy)
@@ -1811,8 +1831,7 @@ func (h *Handler) McpOAuthCallback(w http.ResponseWriter, r *http.Request, param
 		}
 		stateAcct = acctFromSeal
 		rawState = innerState
-		_, _ = h.consumeOAuthStateAccount(rawState)
-	} else if acctFromMem, ok := h.consumeOAuthStateAccount(state); ok && acctFromMem != "" {
+	} else if acctFromMem, ok := h.peekOAuthStateAccount(state); ok && acctFromMem != "" {
 		stateAcct = acctFromMem
 	} else {
 		stateAcct = ctxAcct
@@ -1828,6 +1847,7 @@ func (h *Handler) McpOAuthCallback(w http.ResponseWriter, r *http.Request, param
 		h.writeOAuthError(w, r, mcpoauth.ErrInvalidState)
 		return
 	}
+	h.deleteOAuthStateAccount(rawState)
 
 	cbCtx := ports.WithAccount(r.Context(), stateAcct)
 	res, err := h.oauthFlows.HandleCallback(cbCtx, mcpoauth.CallbackRequest{
