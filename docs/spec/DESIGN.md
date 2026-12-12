@@ -1956,6 +1956,8 @@ func (e *Engine) Decide(ctx context.Context, req Request) (Decision, error) {
 }
 ```
 
+Implementation (`POL-ENGINE`): `internal/policy/engine` (`engine.go`, `blocks.go`, `engine_test.go`) implements `ports.Policy` with optional `RuleProvider`, `SiteBlocker`, `TaintChecker`, `AutoReviewer`, and `AuditWriter` hooks, fail-closed context/provider/reviewer/audit handling, taint escalation that also guards Step 3 `allow` matches on sensitive mutations/exfiltration without weakening `deny`, and OTel instrumentation emitting `hugo.policy.decisions` (unit `1`, attributes `outcome`, `kind`, `step`).
+
 ### Approval cards
 
 A card states in plain words what will happen and where it goes: recipients, channel or page, subject or title, the words being written, the account used, and the amount for payments. Nothing is shown as JSON. Answers: **Allow once**, **Allow for this conversation**, **Always allow here** (saved as a rule the person can remove) and **Deny**. Cards do not block the chat; the person can keep talking and answer later. A waiting card raises a push notification and appears in an approvals inbox on every client. Inline card behavior follows OpenMausBot (`src/components/thread-approval.tsx`, `server/always-allow.ts`, `server/auto-approve.ts`).
