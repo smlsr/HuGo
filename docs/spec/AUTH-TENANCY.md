@@ -164,9 +164,15 @@ Fake IdP in `hugo-fakes` (`/fake/idp`, `cmd/hugo-fakes/idp/idp.go`) with one sub
 
 `hugo dev token --user <email> [--account acme] [--ttl 15m]` (`cmd/hugo/dev/token.go`) mints EdDSA session JWTs (`alg: EdDSA`, `kid`, `iss`, `aud: hugo-api`, `sub: user:<email>`, `acct`, `account`, `sid`, `email`, `env`, `token_use: test_session`, `iat`, `exp`) signed with `SESSION_SIGNING_KEY` (precedence: env > `config/<env>.env` > deterministic local fallback; see `D-008`). It refuses with exit `1` and zero token/email output whenever `HUGO_ENV` is not `local`, `ci`, or `dev`.
 
-## 7. Open item
+## 7. `ssokit` integration (`AUTH-SSOKIT-DEP`, G-001 resolved)
 
-`ssokit` was not attached to this pack and is not reachable from the build workspace. `HUGO/reference/ssokit/` holds a placeholder note. Before AUTH-SSOKIT-DEP starts: copy the kit unchanged into `HUGO/reference/ssokit/`, run `go test ./...` there, and confirm the eight `link.Directory` and four `provider.Store` method names match this page (GAP G-001).
+`github.com/ttec-digital-humanify/ssokit` is vendored unchanged in `HUGO/reference/ssokit/ssokit` (verified with `go test ./...`, including `portable_test.go`) and wired in root `go.mod` via `replace github.com/ttec-digital-humanify/ssokit => ./HUGO/reference/ssokit/ssokit` without editing `HUGO/**`.
+
+Verified kit interfaces implemented by downstream tickets:
+- `link.Directory` (8 methods, `AUTH-DIRECTORY`): `AccountBySubject`, `AccountsByLogin`, `Account`, `BindSubject`, `GroupRoles`, `ApplySync`, `TouchLogin`, `AppendEvent`.
+- `provider.Store` (4 methods, `AUTH-PROVIDER-STORE`): `List`, `Get`, `Put`, `Delete`.
+
+`internal/auth/kit/` wraps `ssokit` with `kit.New` (static issuers JSON/map and/or `provider.Store`, `oidc.Validator`, `oidc.Browser`, `link.Linker`), re-exports `Directory`, `ScopePolicy`, `ProviderStore`, `StateStore`, provides the `UnimplementedDirectory` skeleton, implements every §4 error mapping (`MapError`, `MapSCIMError`, `WriteError` with identical 401 `invalid_credentials` for all link refusals), and instruments `Start`, `Complete`, `Validate`, and `Link` with `hugo.auth.*` spans and `hugo.auth.logins` (`internal/telemetry`). `scripts/lint/authlibs.sh` fails on any third-party auth SDK import or direct `go-oidc`/`golang.org/x/oauth2` import outside `ssokit`.
 
 ## 8. Planned CR-009 Casbin policy rows & public operations (`D-051..D-058`)
 
