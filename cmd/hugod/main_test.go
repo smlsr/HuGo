@@ -142,7 +142,7 @@ func startTestHugodServer(t *testing.T) (socketPath, listenAddr, dataDir, instal
 	return socketPath, listenAddr, dataDir, tok, stop
 }
 
-func TestAC1_GetBotsOverUnixSocketWithInstallTokenReturns501(t *testing.T) {
+func TestAC1_GetBotsOverUnixSocketWithInstallTokenReturns200(t *testing.T) {
 	socketPath, _, _, token, stop := startTestHugodServer(t)
 	defer stop()
 
@@ -160,24 +160,73 @@ func TestAC1_GetBotsOverUnixSocketWithInstallTokenReturns501(t *testing.T) {
 	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(resp.Body)
 
-	if resp.StatusCode != http.StatusNotImplemented {
-		t.Fatalf("status = %d, want 501; body=%s", resp.StatusCode, string(body))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, string(body))
 	}
-	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/problem+json") {
-		t.Fatalf("Content-Type = %q, want application/problem+json", ct)
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Fatalf("Content-Type = %q, want application/json", ct)
+	}
+	if resp.Header.Get(buildinfo.HeaderVersion) == "" || resp.Header.Get(buildinfo.HeaderCommit) == "" {
+		t.Fatalf("missing version headers: version=%q commit=%q",
+			resp.Header.Get(buildinfo.HeaderVersion), resp.Header.Get(buildinfo.HeaderCommit))
+	}
+	var list struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatalf("decode bots JSON: %v (body=%s)", err, string(body))
+	}
+	if list.Items == nil || len(list.Items) != 0 {
+		t.Fatalf("initial bots list = %#v, want empty items slice", list.Items)
+	}
+
+	// Verify POST /api/v1/bots + GET /api/v1/bots work live on a real hugod boot.
+	createReq, err := http.NewRequest(http.MethodPost, "http://hugod.local/api/v1/bots", bytes.NewBufferString(`{"id":"atlas","name":"Atlas"}`))
+	if err != nil {
+		t.Fatalf("NewRequest POST /api/v1/bots: %v", err)
+	}
+	createReq.Header.Set("Authorization", "Bearer "+token)
+	createReq.Header.Set("Content-Type", "application/json")
+	createResp, err := client.Do(createReq)
+	if err != nil {
+		t.Fatalf("POST /api/v1/bots over Unix socket: %v", err)
+	}
+	createBody, _ := io.ReadAll(createResp.Body)
+	_ = createResp.Body.Close()
+	if createResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/v1/bots status = %d, want 200; body=%s", createResp.StatusCode, string(createBody))
+	}
+
+	// Still-planned operations continue returning 501 problem+json with x-ticket.
+	plannedReq, err := http.NewRequest(http.MethodGet, "http://hugod.local/api/v1/audit/events", nil)
+	if err != nil {
+		t.Fatalf("NewRequest GET /api/v1/audit/events: %v", err)
+	}
+	plannedReq.Header.Set("Authorization", "Bearer "+token)
+	plannedResp, err := client.Do(plannedReq)
+	if err != nil {
+		t.Fatalf("GET /api/v1/audit/events over Unix socket: %v", err)
+	}
+	plannedBody, _ := io.ReadAll(plannedResp.Body)
+	_ = plannedResp.Body.Close()
+	if plannedResp.StatusCode != http.StatusNotImplemented {
+		t.Fatalf("planned status = %d, want 501; body=%s", plannedResp.StatusCode, string(plannedBody))
+	}
+	if ct := plannedResp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/problem+json") {
+		t.Fatalf("planned Content-Type = %q, want application/problem+json", ct)
 	}
 	var problem map[string]any
-	if err := json.Unmarshal(body, &problem); err != nil {
+	if err := json.Unmarshal(plannedBody, &problem); err != nil {
 		t.Fatalf("decode problem+json: %v", err)
 	}
 	if problem["code"] != gen.CodeNotImplemented {
 		t.Fatalf("problem.code = %v, want %q", problem["code"], gen.CodeNotImplemented)
 	}
-	if problem["x-ticket"] != "API-BOTS" {
-		t.Fatalf("problem.x-ticket = %v, want API-BOTS (body=%s)", problem["x-ticket"], string(body))
+	if problem["x-ticket"] != "API-AUDIT" {
+		t.Fatalf("problem.x-ticket = %v, want API-AUDIT (body=%s)", problem["x-ticket"], string(plannedBody))
 	}
-	if xt := resp.Header.Get("X-Ticket"); xt != "API-BOTS" {
-		t.Fatalf("X-Ticket header = %q, want API-BOTS", xt)
+	if xt := plannedResp.Header.Get("X-Ticket"); xt != "API-AUDIT" {
+		t.Fatalf("X-Ticket header = %q, want API-AUDIT", xt)
 	}
 }
 

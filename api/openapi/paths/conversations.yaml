@@ -5,7 +5,7 @@
     - conversations
     summary: List conversations
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-CONVERSATIONS
     security:
     - session: []
@@ -68,7 +68,7 @@
     - conversations
     summary: Create conversation
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-CONVERSATIONS
     security:
     - session: []
@@ -129,7 +129,7 @@
     - conversations
     summary: Get conversation
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-CONVERSATIONS
     security:
     - session: []
@@ -181,7 +181,7 @@
     - conversations
     summary: List messages
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-CONVERSATIONS
     security:
     - session: []
@@ -244,7 +244,7 @@
     - conversations
     summary: Send message
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: API-CONVERSATIONS
     security:
     - session: []

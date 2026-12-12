@@ -160,21 +160,22 @@ func startCloudRole(t *testing.T, role string, extraEnv map[string]string, appOp
 }
 
 // TestAC1_PlannedBotsReturns501ProblemJSON covers INF-CLOUD-SKELETON AC-1:
-// Given hugo-cloud starts with --role api before API-BOTS lands,
-// GET /api/v1/bots returns 501 application/problem+json code=not_implemented with x-ticket=API-BOTS.
+// Given hugo-cloud starts with --role api, planned operations return 501
+// application/problem+json code=not_implemented with x-ticket, and unintercepted
+// cloud API routes (/api/v1/bots before API-BOTS lands) return 501 with version headers.
 func TestAC1_PlannedBotsReturns501ProblemJSON(t *testing.T) {
 	t.Chdir(t.TempDir())
 	api := startCloudRole(t, "api", map[string]string{"HUGO_ENV": "local"})
 
-	resp, err := http.Get(api.baseURL + "/api/v1/bots")
+	resp, err := http.Get(api.baseURL + "/api/v1/audit/events")
 	if err != nil {
-		t.Fatalf("GET /api/v1/bots: %v", err)
+		t.Fatalf("GET /api/v1/audit/events: %v", err)
 	}
 	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 
 	if resp.StatusCode != http.StatusNotImplemented {
-		t.Fatalf("GET /api/v1/bots status = %d, want 501 (body=%s)", resp.StatusCode, string(body))
+		t.Fatalf("GET /api/v1/audit/events status = %d, want 501 (body=%s)", resp.StatusCode, string(body))
 	}
 	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, httpx.ContentTypeProblemJSON) {
 		t.Errorf("Content-Type = %q, want %s", ct, httpx.ContentTypeProblemJSON)
@@ -185,8 +186,8 @@ func TestAC1_PlannedBotsReturns501ProblemJSON(t *testing.T) {
 	if got := resp.Header.Get(buildinfo.HeaderCommit); got != buildinfo.ShortHash() {
 		t.Errorf("X-Hugo-Commit = %q, want %q", got, buildinfo.ShortHash())
 	}
-	if got := resp.Header.Get("X-Ticket"); got != "API-BOTS" {
-		t.Errorf("X-Ticket = %q, want API-BOTS", got)
+	if got := resp.Header.Get("X-Ticket"); got != "API-AUDIT" {
+		t.Errorf("X-Ticket = %q, want API-AUDIT", got)
 	}
 	if got := resp.Header.Get(httpx.HeaderRequestID); got == "" {
 		t.Errorf("expected non-empty X-Request-Id header")
@@ -199,11 +200,24 @@ func TestAC1_PlannedBotsReturns501ProblemJSON(t *testing.T) {
 	if problem["code"] != "not_implemented" {
 		t.Errorf("problem.code = %v, want not_implemented", problem["code"])
 	}
-	if problem["x-ticket"] != "API-BOTS" {
-		t.Errorf("problem.x-ticket = %v, want API-BOTS", problem["x-ticket"])
+	if problem["x-ticket"] != "API-AUDIT" {
+		t.Errorf("problem.x-ticket = %v, want API-AUDIT", problem["x-ticket"])
 	}
 	if problem["status"] != float64(http.StatusNotImplemented) {
 		t.Errorf("problem.status = %v, want 501", problem["status"])
+	}
+
+	// Verify /api/v1/bots (implemented locally on hugod, unimplemented on cloud before API-BOTS) still answers 501 with version headers.
+	botsResp, err := http.Get(api.baseURL + "/api/v1/bots")
+	if err != nil {
+		t.Fatalf("GET /api/v1/bots: %v", err)
+	}
+	_ = botsResp.Body.Close()
+	if botsResp.StatusCode != http.StatusNotImplemented {
+		t.Fatalf("GET /api/v1/bots status = %d, want 501", botsResp.StatusCode)
+	}
+	if got := botsResp.Header.Get(buildinfo.HeaderVersion); got != buildinfo.FullVersion() {
+		t.Errorf("GET /api/v1/bots X-Hugo-Version = %q, want %q", got, buildinfo.FullVersion())
 	}
 
 	// Verify hub role answers /api/v1/tunnel with planned 501 TUN-HUB.

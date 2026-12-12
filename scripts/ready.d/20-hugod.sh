@@ -2,7 +2,8 @@
 # Reachability check for hugod (docs/spec/INFRA.md: hugod).
 # Verifies /healthz over both the Unix socket and loopback 127.0.0.1:7717,
 # /readyz SQLite schema readiness, token enforcement on /api/v1/* (401 without
-# or with wrong token, 501 planned with keychain install token), and
+# or with wrong token, 200 on local /api/v1/bots and 501 on still-planned
+# operations with keychain install token), and
 # `hugo --socket /run/hugo/hugod.sock version`.
 #
 # Emits one JSON check object conforming to ready.json's checks[] entry schema:
@@ -60,7 +61,7 @@ if [ -n "${HUGOD_PROBE_BIN:-}" ]; then
       exit 1
     fi
   fi
-  emit_check "hugod" "true" "200" "hugod socket (${SOCKET_PATH}) and loopback (${LISTEN_ADDR}) /healthz=200 (X-Hugo-Version=${EXPECTED_VERSION}), /api/v1/bots enforces 401/501" ""
+  emit_check "hugod" "true" "200" "hugod socket (${SOCKET_PATH}) and loopback (${LISTEN_ADDR}) /healthz=200 (X-Hugo-Version=${EXPECTED_VERSION}), /api/v1/bots enforces 401/200" ""
   exit 0
 fi
 
@@ -97,4 +98,4 @@ if ! cli_out="$(docker exec "$cid" /usr/local/bin/hugo --socket "$SOCKET_PATH" v
   exit 1
 fi
 
-emit_check "hugod" "true" "200" "hugod socket (${SOCKET_PATH}) and loopback (${LISTEN_ADDR}) /healthz=200 (X-Hugo-Version=${EXPECTED_VERSION}), /api/v1/* enforces 401/501, hugo --socket version matched" ""
+emit_check "hugod" "true" "200" "hugod socket (${SOCKET_PATH}) and loopback (${LISTEN_ADDR}) /healthz=200 (X-Hugo-Version=${EXPECTED_VERSION}), /api/v1/bots enforces 401/200, hugo --socket version matched" ""
