@@ -17,6 +17,8 @@ Precedence: flag > environment > `config/<env>.env` > default. Secrets come only
 | `BUILD_NUMBER`, `COMMIT_HASH`, `RELEASE_SHA`, `BUILD_DATE` | build env only (VERSIONING.md) | build | no |
 | `inference.bifrost_url` | `http://hugo-bifrost:8080` | cloud | no |
 | `inference.vk_header` | `x-bf-vk` (verified on `maximhq/bifrost:v2.9.0`, `D-021`) | cloud | no |
+| `inference.router_model` (`INFERENCE_ROUTER_MODEL`) | `hugo/router-fast` | cloud | no |
+| `inference.router_timeout_ms` (`INFERENCE_ROUTER_TIMEOUT_MS`) | `800` | cloud | no |
 | `inference.stage_ttl_seconds` (`INFERENCE_STAGE_TTL_SECONDS`) | `120` (clamped `30..300`) | cloud | no |
 | `inference.stage_max_bytes` (`INFERENCE_STAGE_MAX_BYTES`) | `1048576` (`1 MiB`) | cloud | no |
 | `BIFROST_ADMIN_KEY` | generated | cloud | yes |
@@ -84,15 +86,6 @@ Non-secret configuration and public verification keys introduced in Wave 11..13 
 | `HUGO_MFA_OTP_MAX_WINDOW_SEC` | Upper bound for opt-in scoped Mail/SMS OTP matcher lookback window | `120` | `CAP-MFA-BROKER` |
 | `HUGO_STORAGE_COMPANION_CAP_BYTES` | Default local cache cap for companion devices | `2147483648` (2 GiB) | `CAP-STORAGE-CORE` |
 | `HUGO_STORAGE_HOST_CAP_BYTES` | Default local cache cap for primary Desktop hosts | `10737418240` (10 GiB) | `CAP-STORAGE-CORE` |
-
-## Planned model selection & staging keys (`CR-010`, `D-065..D-069`)
-
-Non-secret configuration keys added to `config/local.env.example` when `CAP-MDL-SELECTOR` lands (kept separate from the active table above until wired):
-
-| Key | Default | Scope | Secret | Owner ticket |
-| --- | --- | --- | --- | --- |
-| `inference.router_model` (`INFERENCE_ROUTER_MODEL`) | `hugo/router-fast` | cloud | no | `CAP-MDL-SELECTOR` |
-| `inference.router_timeout_ms` (`INFERENCE_ROUTER_TIMEOUT_MS`) | `800` | cloud | no | `CAP-MDL-SELECTOR` |
 
 ## Planned usage metering & budget keys (`CR-012`, `D-070`..`D-073`)
 
