@@ -158,7 +158,7 @@ hugo/
 │   └── hugo/                         # CLI
 ├── internal/
 │   ├── agent/                        # run loop, context assembly, tool dispatch
-│   ├── engine/                       # model drivers: anthropic, openai, google, openaicompat, hugoinference, acp
+│   ├── engine/                       # model drivers: anthropic, openai, google, xai, openaicompat, hugoinference, acp
 │   ├── tools/                        # built-in tools: shell, files, browser, computer, memory, routines, delegate
 │   ├── mcp/                          # MCP host: registry, transports, oauth, permissions
 │   ├── skills/                       # SKILL.md loader, matcher, replay runner
@@ -302,8 +302,23 @@ type ModelInfo struct {
 | Anthropic | `engine/anthropic` | User API key | Native tool use and vision |
 | OpenAI | `engine/openai` | User API key | Responses API |
 | Google | `engine/google` | User API key |  |
+| xAI (Grok) | `engine/xai` | User API key (`XAI_API_KEY`) | First-class xAI API (`https://api.x.ai/v1`, `CAP-ENG-GROK`, CR-008 / D-050): wraps `openaicompat` with curated Grok catalog, capability-gated `reasoning_effort`, `reasoning_content` -> thinking deltas, cached/reasoning token usage, and structured outputs |
 | OpenAI-compatible | `engine/openaicompat` | Base URL + optional key | Ollama, LM Studio, vLLM, OpenRouter, Azure, Bedrock gateways |
 | Agent CLI | `engine/acp` | The CLI's own sign-in | Spawns Claude Code, Codex or another ACP agent; HUGO tools are exposed to it as an MCP server |
+
+#### Curated xAI Grok model catalog (`CR-008` / `D-050`, `CAP-ENG-GROK`)
+
+`internal/engine/xai` (`provider: xai`, `KindAPI`) enriches `/v1/models` discovery with curated capabilities and pricing (USD per 1M tokens) so `ENG-CATALOG` role validation (`main` requires `tool_calls`, `computer` requires `vision`) and `reasoning_effort` gating work deterministically without calling live vendor APIs in CI:
+
+| Model ID | Context window | Vision | Tool calls | Structured outputs | `reasoning_effort` param | Input / Output ($/MTok) | Cached input ($/MTok) | Typical roles |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `grok-4` | 256,000 | Yes | Yes | Yes | No (built-in reasoning; omit param) | $3.00 / $15.00 | $0.75 | `main`, `computer` |
+| `grok-4-fast-reasoning` | 2,000,000 | Yes | Yes | Yes | No (built-in reasoning; omit param) | $0.20 / $0.50 | $0.05 | `main`, `computer` |
+| `grok-4-fast-non-reasoning` | 2,000,000 | Yes | Yes | Yes | No | $0.20 / $0.50 | $0.05 | `main`, `computer`, `upkeep`, `approval` |
+| `grok-code-fast-1` | 256,000 | No | Yes | Yes | No (built-in reasoning; omit param) | $0.20 / $1.50 | $0.02 | `main` |
+| `grok-3` | 131,072 | No | Yes | Yes | No | $3.00 / $15.00 | $0.75 | `main` |
+| `grok-3-mini` | 131,072 | No | Yes | Yes | Yes (`low`, `high`; `medium` -> `high`) | $0.30 / $0.50 | $0.075 | `main`, `upkeep`, `approval` |
+| `grok-2-vision-1212` | 32,768 | Yes | Yes | Yes | No | $2.00 / $10.00 | — | `computer`, `main` |
 
 For the CLI driver, study OpenMausBot `server/drivers/acp/`, `server/drivers/claude-sdk.ts` and `docs/custom-engines.md`. Each provider's terms decide whether a consumer subscription may be driven this way; ship the driver behind a per-provider flag and confirm terms before enabling it in a paid product.
 
@@ -391,7 +406,7 @@ hugod / third-party client
 hugo-cloud inference proxy:  authn → entitlement + balance check → rate limit → forward → meter → ledger
    │  POST http://bifrost.internal:8080/v1/chat/completions         (x-bf-vk: account virtual key)
    ▼
-Bifrost:  virtual key budget + routing + failover → our model services, Anthropic, OpenAI, Bedrock, Vertex ...
+Bifrost:  virtual key budget + routing + failover → our model services, Anthropic, OpenAI, xAI (Grok), Bedrock, Vertex ...
 ```
 
 | Responsibility | Owner |

@@ -327,3 +327,4 @@ Every requirement with its source and disposition. R-001… are the owner's stat
 | R-321 | Providers beyond Docker, Fly, E2B | DESIGN.md | feature | deferred (00-FREEZE) | none; flagged to owner |
 | R-322 | Semantic memory provider | DESIGN.md | feature | deferred (00-FREEZE) | none; flagged to owner |
 | R-323 | Windows and macOS companion images | DESIGN.md | feature | deferred (00-FREEZE) | none; flagged to owner |
+| R-335 | First-class xAI Grok model provider (`provider: xai`, `api.x.ai/v1`, Bifrost `xai` route, `XAI_API_KEY` BYOK, curated Grok 4/3/2-vision catalog with capability/pricing metadata, reasoning/usage mapping, deterministic `/fake/xai` CI doubles, seed pricing, and Web/Flutter S17/S05 badges/selectors) | CR-008 (`D-050`) | feature | new | CAP-ENG-GROK, INFER-BIFROST (amended), INFER-PROXY (amended), WEB-MODELS (amended), FL-MODELS (amended), WEB-BOT-PANEL (amended), FL-BOT-PANEL (amended) |

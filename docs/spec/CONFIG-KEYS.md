@@ -19,6 +19,8 @@ Precedence: flag > environment > `config/<env>.env` > default. Secrets come only
 | `inference.vk_header` | `x-bf-vk` (verified on `maximhq/bifrost:v2.9.0`, `D-021`) | cloud | no |
 | `BIFROST_ADMIN_KEY` | generated | cloud | yes |
 | `BIFROST_LOCAL_DEV_VK` | bootstrapped into `config/local.env` by `scripts/stack/bifrost_bootstrap.sh` | local | yes |
+| `XAI_API_KEY` | none (faked locally via `/fake/xai`; optional BYOK or cloud Bifrost `xai` route, `hugo-xai-api-key`) | cloud / bot | yes |
+| `XAI_BASE_URL` | `https://api.x.ai/v1` (local/CI tests override to `/fake/xai`) | cloud / bot | no |
 | `engine.acp.<provider>.enabled` | `false` | bot | no |
 | `SEED_DEMO` | `1` in local and dev, else `0` | cloud | no |
 | `HUGO_BOX_TOKEN`, `HUGO_COMPUTER_ID`, `HUGO_COMPANION_LINK` | set at companion create | companion | yes |

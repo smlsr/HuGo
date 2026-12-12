@@ -7,6 +7,7 @@
 | HUGO Inference (via `hugo-cloud`) | `Driver` | `internal/engine/hugoinference` | `402 insufficient_credit` → `engine.ErrNoCredit` (no retry; run posts top-up card) | recorded HTTP (`fixtures/data/engines/hugoinference/`) |
 | Anthropic, OpenAI, Gemini APIs (own keys) | `Driver` | `internal/engine/*`, `internal/engine/registry` | engine shown `unavailable` with reason (`no_key`, `auth_failed`, `fetch_failed`) | recorded HTTP |
 | OpenAI-compatible (Ollama, vLLM, OpenRouter) | `Driver` | `internal/engine/openaicompat` | — | fake LLM |
+| xAI (Grok API, own key & Bifrost `xai` route) | `Driver` / `InferenceUpstream` | `internal/engine/xai` (direct `https://api.x.ai/v1`), Bifrost `providers.xai` (`INFER-BIFROST`) | engine shown `unavailable` with reason `no_key` when `XAI_API_KEY` missing; 502 `upstream_unavailable` via Bifrost | `/fake/xai`, `fixtures/data/engines/xai/`, `fixtures/data/llm/xai.yaml` |
 | Agent CLIs (ACP) | `Driver` | `internal/engine/acp`, per-provider flag off by default | hidden when off | fixture ACP agent |
 | Fly Machines, E2B, Docker | `Provider` | `internal/computer/*` | `ErrProviderUnavailable`, `ErrRateLimited` | hugo-fakes providers |
 | MCP servers | `MCPSession` | stdio, streamable HTTP, SSE, cloud gateway | one reconnect card | `/fake/mcp` |
