@@ -31,6 +31,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/netip"
 	"net/url"
 	"reflect"
@@ -42,6 +43,10 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/chromedp/cdproto/dom"
+	"github.com/chromedp/cdproto/page"
+	"github.com/chromedp/cdproto/runtime"
+	"github.com/chromedp/chromedp"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -255,8 +260,9 @@ type Service struct {
 	instruments        *telemetry.Instruments
 	logger             *slog.Logger
 
-	mu       sync.RWMutex
-	sessions map[string]ports.BrowserSession
+	mu                sync.RWMutex
+	sessions          map[string]ports.BrowserSession
+	sessionBrowserIDs map[string]string
 }
 
 // NewService constructs a browser extract Service from cfg.
@@ -270,10 +276,11 @@ func NewService(cfg Config) *Service {
 		snaps = cfg.Actions.Snapshots()
 	}
 	if snaps == nil {
-		snaps = snapshot.NewService(snapshot.Config{
-			Clock: clk,
-			Taint: cfg.TaintTracker,
-		})
+		snapCfg := snapshot.Config{Clock: clk}
+		if cfg.TaintTracker != nil {
+			snapCfg.Taint = cfg.TaintTracker
+		}
+		snaps = snapshot.NewService(snapCfg)
 	}
 	logger := cfg.Logger
 	if logger == nil && cfg.Telemetry != nil && cfg.Telemetry.Logger != nil {
@@ -359,6 +366,7 @@ func NewService(cfg Config) *Service {
 		instruments:        instruments,
 		logger:             logger,
 		sessions:           make(map[string]ports.BrowserSession),
+		sessionBrowserIDs:  make(map[string]string),
 	}
 }
 
@@ -475,34 +483,43 @@ func ParseSchema(raw json.RawMessage) (Schema, error) {
 		topMap[e.Key] = e.Value
 	}
 
-	// Form 3: explicit {"fields": [...]}
+	// Form 3: explicit {"fields": [...]} — ONLY when "fields" is a JSON array,
+	// so shorthand column maps like {"fields":"string","status":"string"} work.
 	if fieldsRaw, ok := topMap["fields"]; ok {
-		var fields []FieldSpec
-		if err := json.Unmarshal(fieldsRaw, &fields); err != nil {
-			return Schema{}, fmt.Errorf("%w: invalid fields array: %v", ErrInvalidSchema, err)
+		fieldsTrim := bytes.TrimSpace(fieldsRaw)
+		if len(fieldsTrim) > 0 && fieldsTrim[0] == '[' {
+			var fields []FieldSpec
+			if err := json.Unmarshal(fieldsTrim, &fields); err != nil {
+				return Schema{}, fmt.Errorf("%w: invalid fields array: %v", ErrInvalidSchema, err)
+			}
+			return validateSchema(Schema{Fields: fields})
 		}
-		return validateSchema(Schema{Fields: fields})
 	}
 
-	// Form 1: JSON Schema array {"type":"array","items":{...}}
+	topType := parseJSONStringValue(topMap["type"])
+
+	// Form 1: JSON Schema array {"type":"array","items":{...}} or {"items":{"properties":{...}}}.
+	// Shorthand column maps like {"items":"number"} or {"items":{"type":"number"}} fall through to Form 4.
 	if itemsRaw, ok := topMap["items"]; ok {
-		return parseObjectSchemaNode(itemsRaw)
+		itemsTrim := bytes.TrimSpace(itemsRaw)
+		if isStructuralItemsWrapper(topType, itemsTrim) {
+			return parseObjectSchemaNode(itemsTrim)
+		}
 	}
 
-	// Form 2: JSON Schema object {"properties":{...}}
-	if _, hasProps := topMap["properties"]; hasProps {
-		return parseObjectSchemaNode(trimmed)
+	// Form 2: JSON Schema object {"properties":{...}}.
+	// Shorthand column maps like {"properties":"string"} or {"properties":{"type":"string"}} fall through to Form 4.
+	if propsRaw, hasProps := topMap["properties"]; hasProps {
+		propsTrim := bytes.TrimSpace(propsRaw)
+		if isStructuralPropertiesWrapper(topType, propsTrim) {
+			return parseObjectSchemaNode(trimmed)
+		}
 	}
 
 	// Reject malformed JSON Schema declaring type=object/array without properties/items.
-	if typeRaw, hasType := topMap["type"]; hasType {
-		var typeName string
-		if json.Unmarshal(typeRaw, &typeName) == nil {
-			switch strings.ToLower(strings.TrimSpace(typeName)) {
-			case "object", "array":
-				return Schema{}, fmt.Errorf("%w: %s schema must declare properties or items", ErrInvalidSchema, typeName)
-			}
-		}
+	switch strings.ToLower(strings.TrimSpace(topType)) {
+	case "object", "array":
+		return Schema{}, fmt.Errorf("%w: %s schema must declare properties or items", ErrInvalidSchema, topType)
 	}
 
 	// Form 4: Flat field map {"lead":"string","status":"string","value":"number"}
@@ -512,6 +529,114 @@ func ParseSchema(raw json.RawMessage) (Schema, error) {
 		return Schema{}, err
 	}
 	return validateSchema(Schema{Fields: fields})
+}
+
+func parseJSONStringValue(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '"' {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(trimmed, &s); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(s)
+}
+
+func isStructuralItemsWrapper(topType string, itemsTrim []byte) bool {
+	if len(itemsTrim) == 0 || itemsTrim[0] != '{' {
+		return false
+	}
+	if strings.EqualFold(topType, "array") {
+		return true
+	}
+	entries, err := parseOrderedJSONObject(itemsTrim)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.Key == "properties" {
+			return true
+		}
+	}
+	return false
+}
+
+func isStructuralPropertiesWrapper(topType string, propsTrim []byte) bool {
+	if len(propsTrim) == 0 || propsTrim[0] != '{' {
+		return false
+	}
+	if strings.EqualFold(topType, "object") {
+		return true
+	}
+	entries, err := parseOrderedJSONObject(propsTrim)
+	if err != nil {
+		return false
+	}
+	// If the object looks like a single FieldSpec property descriptor (e.g.
+	// {"type":"string","header":"Properties"}), treat "properties" as a shorthand
+	// column name rather than a JSON Schema properties wrapper.
+	if looksLikeSingleFieldSpecObject(entries) {
+		return false
+	}
+	return true
+}
+
+func looksLikeSingleFieldSpecObject(entries []orderedKV) bool {
+	if len(entries) == 0 {
+		return false
+	}
+	hasType := false
+	for _, e := range entries {
+		switch e.Key {
+		case "type":
+			typ, err := parseSchemaTypeField(e.Value)
+			if err != nil || normalizeFieldType(typ) == "" {
+				return false
+			}
+			hasType = true
+		case "title", "header", "aliases", "column", "required", "description":
+		default:
+			return false
+		}
+	}
+	return hasType
+}
+
+func parseSchemaTypeField(raw json.RawMessage) (string, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return "", nil
+	}
+	switch trimmed[0] {
+	case '"':
+		var t string
+		if err := json.Unmarshal(trimmed, &t); err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(t), nil
+	case '[':
+		var types []string
+		if err := json.Unmarshal(trimmed, &types); err != nil {
+			return "", err
+		}
+		var nonNull []string
+		for _, item := range types {
+			norm := strings.ToLower(strings.TrimSpace(item))
+			if norm == "" || norm == "null" {
+				continue
+			}
+			if !slices.Contains(nonNull, norm) {
+				nonNull = append(nonNull, norm)
+			}
+		}
+		if len(nonNull) != 1 {
+			return "", fmt.Errorf("type array must contain exactly one non-null primitive type, got %v", types)
+		}
+		return nonNull[0], nil
+	default:
+		return "", fmt.Errorf("type must be a string or nullable type array")
+	}
 }
 
 func parseObjectSchemaNode(raw json.RawMessage) (Schema, error) {
@@ -573,20 +698,32 @@ func parsePropertyEntries(entries []orderedKV, reqSet map[string]bool) ([]FieldS
 				return nil, fmt.Errorf("%w: field %q type: %v", ErrInvalidSchema, name, err)
 			}
 			fs.Type = t
+		case '[':
+			t, err := parseSchemaTypeField(valTrim)
+			if err != nil {
+				return nil, fmt.Errorf("%w: field %q type: %v", ErrInvalidSchema, name, err)
+			}
+			fs.Type = t
 		case '{':
 			var spec struct {
-				Type     string   `json:"type"`
-				Title    string   `json:"title"`
-				Header   string   `json:"header"`
-				Aliases  []string `json:"aliases"`
-				Column   *int     `json:"column"`
-				Required *bool    `json:"required"`
+				Type     json.RawMessage `json:"type"`
+				Title    string          `json:"title"`
+				Header   string          `json:"header"`
+				Aliases  []string        `json:"aliases"`
+				Column   *int            `json:"column"`
+				Required *bool           `json:"required"`
 			}
 			if err := json.Unmarshal(valTrim, &spec); err != nil {
 				return nil, fmt.Errorf("%w: field %q spec: %v", ErrInvalidSchema, name, err)
 			}
-			if strings.TrimSpace(spec.Type) != "" {
-				fs.Type = spec.Type
+			if len(bytes.TrimSpace(spec.Type)) > 0 {
+				t, err := parseSchemaTypeField(spec.Type)
+				if err != nil {
+					return nil, fmt.Errorf("%w: field %q type: %v", ErrInvalidSchema, name, err)
+				}
+				if t != "" {
+					fs.Type = t
+				}
 			}
 			fs.Header = firstNonEmpty(spec.Header, spec.Title)
 			fs.Aliases = spec.Aliases
@@ -595,7 +732,7 @@ func parsePropertyEntries(entries []orderedKV, reqSet map[string]bool) ([]FieldS
 				fs.Required = *spec.Required
 			}
 		default:
-			return nil, fmt.Errorf("%w: field %q must be a type string or property object", ErrInvalidSchema, name)
+			return nil, fmt.Errorf("%w: field %q must be a type string, nullable type array, or property object", ErrInvalidSchema, name)
 		}
 		fields = append(fields, fs)
 	}
@@ -727,7 +864,7 @@ func (s *Service) Extract(ctx context.Context, target Target, req ExtractRequest
 	if initialURL == "" && req.Snapshot != nil {
 		initialURL = strings.TrimSpace(req.Snapshot.URL)
 	}
-	if initialURL != "" && isBlockedBrowserURL(initialURL) {
+	if initialURL != "" && (isBlockedBrowserURL(initialURL) || isDisallowedRedirectScheme(initialURL)) {
 		rm := fallbackRouteMeta(target)
 		blockedInfo := actions.BuildPageInfo(initialURL, nil, "", nil, false)
 		callArgs, _ := json.Marshal(map[string]any{
@@ -783,7 +920,7 @@ func (s *Service) Extract(ctx context.Context, target Target, req ExtractRequest
 
 	normRef := snapshot.NormalizeRef(req.Ref)
 	var refPtr *snapshot.RefTarget
-	if normRef != "" && req.Snapshot == nil {
+	if normRef != "" && req.Snapshot == nil && !plan.needsOpen {
 		rt, refErr := s.snapshots.ResolveRef(browserID, normRef)
 		if refErr != nil {
 			s.emitLog(ctx, target, ToolBrowserExtract, routeMeta, ports.ActionKindRead, "stale_ref")
@@ -813,6 +950,8 @@ func (s *Service) Extract(ctx context.Context, target Target, req ExtractRequest
 	}
 
 	var snap snapshot.Snapshot
+	var openedSess ports.BrowserSession
+	snapBrowserID := browserID
 	if req.Snapshot != nil {
 		snap = *req.Snapshot
 	} else {
@@ -824,6 +963,28 @@ func (s *Service) Extract(ctx context.Context, target Target, req ExtractRequest
 		}
 		routeMeta = effRoute
 		browserID = effBrowserID
+		snapBrowserID = effBrowserID
+		if plan.needsOpen && sess != nil {
+			openedSess = sess
+		}
+		switch {
+		case sess != nil:
+			snapBrowserID = snapshotBrowserKey(sess.ID())
+		case cdpRunner != nil:
+			snapBrowserID = snapshotBrowserKey(cdpRunner.ID())
+		}
+
+		// When plan.needsOpen opened a session, resolve normRef against the exact
+		// snapshot key of the acquired session (whose ID may differ from target.BrowserID).
+		if plan.needsOpen && normRef != "" && refPtr == nil {
+			rt, refErr := s.snapshots.ResolveRef(snapBrowserID, normRef)
+			if refErr != nil {
+				s.emitLog(ctx, target, ToolBrowserExtract, routeMeta, decision.Kind, "stale_ref")
+				s.recordToolMetric(ctx, "stale_ref")
+				return ExtractResult{}, refErr
+			}
+			refPtr = &rt
+		}
 
 		callCtx, cancel := s.deriveTimeout(ctx)
 		defer cancel()
@@ -847,16 +1008,31 @@ func (s *Service) Extract(ctx context.Context, target Target, req ExtractRequest
 			s.recordToolMetric(ctx, "error")
 			return ExtractResult{}, s.scrubError(snapErr)
 		}
-		if s.actions != nil {
-			s.actions.RecordSnapshot(browserID, snap)
-		}
 	}
 
+	// Enforce blocked-site / disallowed-scheme check BEFORE caching snapshot in actions.Service.
 	if snap.URL != "" && (isBlockedBrowserURL(snap.URL) || isDisallowedRedirectScheme(snap.URL)) {
-		s.snapshots.Refs(browserID).InvalidateAll()
+		for _, id := range collectBrowserAliasIDs(target.browserID(), browserID, snapBrowserID) {
+			s.snapshots.DeleteBrowser(id)
+			if s.actions != nil {
+				s.actions.ClearPageState(id)
+			}
+		}
+		if openedSess != nil {
+			s.evictAndCloseSession(target.browserID(), openedSess)
+		}
+		blockedInfo := actions.BuildPageInfo(snap.URL, nil, "", nil, false)
+		_, _, _ = s.recordBlockedSite(ctx, target, routeMeta, blockedInfo, call, ann)
 		s.emitLog(ctx, target, ToolBrowserExtract, routeMeta, decision.Kind, "blocked")
 		s.recordToolMetric(ctx, "blocked")
 		return ExtractResult{}, ErrSiteBlocked
+	}
+
+	if req.Snapshot == nil && s.actions != nil {
+		s.actions.RecordSnapshot(snapBrowserID, snap)
+		if tbID := target.browserID(); tbID != snapBrowserID {
+			s.actions.RecordSnapshot(tbID, snap)
+		}
 	}
 
 	maxRows := s.maxExtractRows
@@ -1417,6 +1593,24 @@ func parseKeyValuePairs(text string) map[string]string {
 	return out
 }
 
+func isValueControlRole(role string) bool {
+	switch role {
+	case "textbox", "searchbox", "combobox", "spinbutton", "listbox", "slider", "input", "textarea", "select":
+		return true
+	default:
+		return false
+	}
+}
+
+func isToggleControlRole(role string) bool {
+	switch role {
+	case "checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio":
+		return true
+	default:
+		return false
+	}
+}
+
 func nodeReadableText(n snapshot.Node) string {
 	if n.Sensitive {
 		return ""
@@ -1430,11 +1624,35 @@ func nodeReadableText(n snapshot.Node) string {
 	}) {
 		return ""
 	}
-	if name := strings.TrimSpace(n.Name); name != "" {
-		return name
+	role := strings.ToLower(strings.TrimSpace(n.Role))
+	if isToggleControlRole(role) {
+		if val := strings.TrimSpace(n.Value); val != "" {
+			return val
+		}
+		for _, st := range n.State {
+			switch strings.ToLower(strings.TrimSpace(st)) {
+			case "checked", "selected", "pressed", "on":
+				return "true"
+			case "unchecked", "not-checked", "off":
+				return "false"
+			}
+		}
+		return "false"
 	}
-	if val := strings.TrimSpace(n.Value); val != "" {
-		return val
+	if isValueControlRole(role) {
+		if val := strings.TrimSpace(n.Value); val != "" {
+			return val
+		}
+		if name := strings.TrimSpace(n.Name); name != "" {
+			return name
+		}
+	} else {
+		if name := strings.TrimSpace(n.Name); name != "" {
+			return name
+		}
+		if val := strings.TrimSpace(n.Value); val != "" {
+			return val
+		}
 	}
 	if len(n.Children) == 0 {
 		return ""
@@ -1511,7 +1729,10 @@ func parseFlexibleInt(raw string) (int64, bool) {
 	if iv, err := strconv.ParseInt(norm, 10, 64); err == nil {
 		return iv, true
 	}
-	if fv, err := strconv.ParseFloat(norm, 64); err == nil && fv == float64(int64(fv)) {
+	if fv, err := strconv.ParseFloat(norm, 64); err == nil &&
+		!math.IsNaN(fv) && !math.IsInf(fv, 0) &&
+		fv >= -9223372036854775808.0 && fv < 9223372036854775808.0 &&
+		fv == float64(int64(fv)) {
 		return int64(fv), true
 	}
 	return 0, false
@@ -1523,7 +1744,7 @@ func parseFlexibleFloat(raw string) (float64, bool) {
 		return 0, false
 	}
 	fv, err := strconv.ParseFloat(norm, 64)
-	if err != nil {
+	if err != nil || math.IsNaN(fv) || math.IsInf(fv, 0) {
 		return 0, false
 	}
 	return fv, true
@@ -1554,9 +1775,9 @@ func (s *Service) Screenshot(ctx context.Context, target Target, req ScreenshotR
 
 	format := strings.ToLower(strings.TrimSpace(req.Format))
 	switch format {
-	case "", "png", "jpeg":
+	case "", "png", "jpeg", "webp":
 	default:
-		return ScreenshotResult{}, fmt.Errorf("%w: unsupported screenshot format %q (allowed: png, jpeg)", ports.ErrInvalidInput, req.Format)
+		return ScreenshotResult{}, fmt.Errorf("%w: unsupported screenshot format %q (allowed: png, jpeg, webp)", ports.ErrInvalidInput, req.Format)
 	}
 
 	if err := s.requirePolicyAndAudit(); err != nil {
@@ -1566,32 +1787,35 @@ func (s *Service) Screenshot(ctx context.Context, target Target, req ScreenshotR
 		return ScreenshotResult{}, err
 	}
 
-	initialURL := strings.TrimSpace(target.CurrentURL)
-	if initialURL != "" && isBlockedBrowserURL(initialURL) {
+	normRef := snapshot.NormalizeRef(req.Ref)
+	callArgs, _ := json.Marshal(map[string]any{
+		"ref":       normRef,
+		"full_page": req.FullPage,
+	})
+	call := ports.ToolCall{
+		ID:        target.CallID,
+		Name:      ToolBrowserScreenshot,
+		Arguments: callArgs,
+	}
+	ann := &ports.ToolAnnotations{ReadOnlyHint: true}
+
+	// Inspect both caller-provided CurrentURL and the live browser/tab/CDP/cached URL
+	// before routing, policy evaluation, or capture so sensitive/disallowed pages
+	// always fail closed.
+	liveURL := s.resolveLiveBrowserURL(ctx, target, nil, nil)
+	if liveURL != "" && (isBlockedBrowserURL(liveURL) || isDisallowedRedirectScheme(liveURL)) {
 		rm := fallbackRouteMeta(target)
-		blockedInfo := actions.BuildPageInfo(initialURL, nil, "", nil, false)
-		callArgs, _ := json.Marshal(map[string]any{
-			"ref":       snapshot.NormalizeRef(req.Ref),
-			"full_page": req.FullPage,
-		})
-		call := ports.ToolCall{ID: target.CallID, Name: ToolBrowserScreenshot, Arguments: callArgs}
-		ann := &ports.ToolAnnotations{ReadOnlyHint: true}
+		blockedInfo := actions.BuildPageInfo(liveURL, nil, "", nil, false)
 		_, _, _ = s.recordBlockedSite(ctx, target, rm, blockedInfo, call, ann)
 		s.emitLog(ctx, target, ToolBrowserScreenshot, rm, ports.ActionKindRead, "blocked")
 		s.recordToolMetric(ctx, "blocked")
 		return ScreenshotResult{}, ErrSiteBlocked
 	}
 
-	plan, err := s.planExecutionTarget(ctx, target, initialURL)
+	plan, err := s.planExecutionTarget(ctx, target, liveURL)
 	if err != nil {
 		if errors.Is(err, ports.ErrSiteBlocked) {
-			blockedInfo := actions.BuildPageInfo(initialURL, nil, "", nil, false)
-			callArgs, _ := json.Marshal(map[string]any{
-				"ref":       snapshot.NormalizeRef(req.Ref),
-				"full_page": req.FullPage,
-			})
-			call := ports.ToolCall{ID: target.CallID, Name: ToolBrowserScreenshot, Arguments: callArgs}
-			ann := &ports.ToolAnnotations{ReadOnlyHint: true}
+			blockedInfo := actions.BuildPageInfo(liveURL, nil, "", nil, false)
 			_, _, _ = s.recordBlockedSite(ctx, target, plan.routeMeta, blockedInfo, call, ann)
 			s.emitLog(ctx, target, ToolBrowserScreenshot, plan.routeMeta, ports.ActionKindRead, "blocked")
 			s.recordToolMetric(ctx, "blocked")
@@ -1604,9 +1828,25 @@ func (s *Service) Screenshot(ctx context.Context, target Target, req ScreenshotR
 	routeMeta := plan.routeMeta
 	browserID := plan.refBrowserID
 
-	normRef := snapshot.NormalizeRef(req.Ref)
+	// If planning matched a cached/routed session not directly on target, inspect its
+	// live URL too before policy evaluation so PolicyRequest.Site/Target reflect it.
+	if plan.sess != nil && plan.sess != target.BrowserSession {
+		if sessURL := s.resolveLiveBrowserURL(ctx, target, plan.sess, nil); sessURL != "" {
+			if isBlockedBrowserURL(sessURL) || isDisallowedRedirectScheme(sessURL) {
+				blockedInfo := actions.BuildPageInfo(sessURL, nil, "", nil, false)
+				_, _, _ = s.recordBlockedSite(ctx, target, routeMeta, blockedInfo, call, ann)
+				s.emitLog(ctx, target, ToolBrowserScreenshot, routeMeta, ports.ActionKindRead, "blocked")
+				s.recordToolMetric(ctx, "blocked")
+				return ScreenshotResult{}, ErrSiteBlocked
+			}
+			if !isAboutBlank(sessURL) || liveURL == "" {
+				liveURL = sessURL
+			}
+		}
+	}
+
 	var refPtr *snapshot.RefTarget
-	if normRef != "" {
+	if normRef != "" && !plan.needsOpen {
 		rt, refErr := s.snapshots.ResolveRef(browserID, normRef)
 		if refErr != nil {
 			s.emitLog(ctx, target, ToolBrowserScreenshot, routeMeta, ports.ActionKindRead, "stale_ref")
@@ -1618,17 +1858,7 @@ func (s *Service) Screenshot(ctx context.Context, target Target, req ScreenshotR
 
 	effPolicy := resolveScreenshotPolicy(req.Policy, routeMeta.decision)
 
-	pageInfo := actions.BuildPageInfo(initialURL, refPtr, "", nil, false)
-	callArgs, _ := json.Marshal(map[string]any{
-		"ref":       normRef,
-		"full_page": req.FullPage,
-	})
-	call := ports.ToolCall{
-		ID:        target.CallID,
-		Name:      ToolBrowserScreenshot,
-		Arguments: callArgs,
-	}
-	ann := &ports.ToolAnnotations{ReadOnlyHint: true}
+	pageInfo := actions.BuildPageInfo(liveURL, refPtr, "", nil, false)
 
 	decision, auditID, err := s.authorizeAndAudit(ctx, target, routeMeta, pageInfo, call, ann, true)
 	if err != nil {
@@ -1638,21 +1868,87 @@ func (s *Service) Screenshot(ctx context.Context, target Target, req ScreenshotR
 	}
 
 	// Pre-check screenshot routing policy before opening a new remote session.
-	if err := s.snapshots.CheckScreenshotAllowed(browserID, effPolicy); err != nil {
-		s.emitLog(ctx, target, ToolBrowserScreenshot, routeMeta, decision.Kind, "denied")
-		s.recordToolMetric(ctx, "denied")
-		return ScreenshotResult{}, err
+	// When plan.needsOpen is true, only enforce browser-independent mode refusal
+	// (screenshot_mode=disabled) before opening so a session whose own ID already
+	// has a snapshot in snapshot.Service is checked against its real snapBrowserID
+	// immediately after acquireExecutionTarget.
+	if !plan.needsOpen {
+		if err := s.snapshots.CheckScreenshotAllowed(browserID, effPolicy); err != nil {
+			s.emitLog(ctx, target, ToolBrowserScreenshot, routeMeta, decision.Kind, "denied")
+			s.recordToolMetric(ctx, "denied")
+			return ScreenshotResult{}, err
+		}
+	} else if effPolicy != nil && effPolicy.ScreenshotMode == ports.BrowserScreenshotDisabled {
+		if err := s.snapshots.CheckScreenshotAllowed(browserID, effPolicy); err != nil {
+			s.emitLog(ctx, target, ToolBrowserScreenshot, routeMeta, decision.Kind, "denied")
+			s.recordToolMetric(ctx, "denied")
+			return ScreenshotResult{}, err
+		}
 	}
 
-	sess, cdpRunner, routeMeta, browserID, acqErr := s.acquireExecutionTarget(ctx, target, plan, initialURL)
+	sess, cdpRunner, routeMeta, effBrowserID, acqErr := s.acquireExecutionTarget(ctx, target, plan, liveURL)
 	if acqErr != nil {
 		s.emitLog(ctx, target, ToolBrowserScreenshot, routeMeta, decision.Kind, "error")
 		s.recordToolMetric(ctx, "error")
 		return ScreenshotResult{}, s.scrubError(acqErr)
 	}
+	var openedSess ports.BrowserSession
+	if plan.needsOpen && sess != nil {
+		openedSess = sess
+	}
+	snapBrowserID := effBrowserID
+	switch {
+	case sess != nil:
+		snapBrowserID = snapshotBrowserKey(sess.ID())
+	case cdpRunner != nil:
+		snapBrowserID = snapshotBrowserKey(cdpRunner.ID())
+	}
 
 	callCtx, cancel := s.deriveTimeout(ctx)
 	defer cancel()
+
+	// Re-check live URL after session acquisition (pre-capture) to catch redirects
+	// or newly opened sessions landing on a sensitive/disallowed URL.
+	preCaptureURL := s.resolveLiveBrowserURL(callCtx, target, sess, cdpRunner)
+	if preCaptureURL != "" && (isBlockedBrowserURL(preCaptureURL) || isDisallowedRedirectScheme(preCaptureURL)) {
+		for _, id := range collectBrowserAliasIDs(target.browserID(), browserID, snapBrowserID) {
+			s.snapshots.DeleteBrowser(id)
+			if s.actions != nil {
+				s.actions.ClearPageState(id)
+			}
+		}
+		if openedSess != nil {
+			s.evictAndCloseSession(target.browserID(), openedSess)
+		}
+		blockedInfo := actions.BuildPageInfo(preCaptureURL, nil, "", nil, false)
+		_, _, _ = s.recordBlockedSite(ctx, target, routeMeta, blockedInfo, call, ann)
+		s.emitLog(ctx, target, ToolBrowserScreenshot, routeMeta, decision.Kind, "blocked")
+		s.recordToolMetric(ctx, "blocked")
+		return ScreenshotResult{}, ErrSiteBlocked
+	}
+	if preCaptureURL != "" && !isAboutBlank(preCaptureURL) {
+		pageInfo = actions.BuildPageInfo(preCaptureURL, refPtr, "", nil, false)
+	}
+
+	// Resolve ref and re-check screenshot allowance against the exact snapshot key
+	// of the acquired session (critical when plan.needsOpen opened a session with
+	// its own ID or when a session reports an empty ID).
+	if normRef != "" && refPtr == nil {
+		rt, refErr := s.snapshots.ResolveRef(snapBrowserID, normRef)
+		if refErr != nil {
+			s.emitLog(ctx, target, ToolBrowserScreenshot, routeMeta, decision.Kind, "stale_ref")
+			s.recordToolMetric(ctx, "stale_ref")
+			return ScreenshotResult{}, refErr
+		}
+		refPtr = &rt
+	}
+	if plan.needsOpen || snapBrowserID != browserID {
+		if err := s.snapshots.CheckScreenshotAllowed(snapBrowserID, effPolicy); err != nil {
+			s.emitLog(ctx, target, ToolBrowserScreenshot, routeMeta, decision.Kind, "denied")
+			s.recordToolMetric(ctx, "denied")
+			return ScreenshotResult{}, err
+		}
+	}
 
 	dispatchRef := normRef
 	if refPtr != nil && strings.TrimSpace(refPtr.NativeRef) != "" {
@@ -1677,11 +1973,20 @@ func (s *Service) Screenshot(ctx context.Context, target Target, req ScreenshotR
 	case sess != nil:
 		shot, shotErr = s.snapshots.CaptureScreenshotBackend(callCtx, sess, shotOpts, snapCallOpts)
 	case cdpRunner != nil:
-		shot, shotErr = s.snapshots.CaptureScreenshotCDP(callCtx, cdpRunner, shotOpts, snapCallOpts)
+		adapter := &cdpScreenshotSession{
+			runner:    cdpRunner,
+			refTarget: refPtr,
+		}
+		shot, shotErr = s.snapshots.CaptureScreenshotBackend(callCtx, adapter, shotOpts, snapCallOpts)
 	default:
 		shotErr = ErrNoBrowserTarget
 	}
 	if shotErr != nil {
+		if snapshot.IsStaleRef(shotErr) {
+			s.emitLog(ctx, target, ToolBrowserScreenshot, routeMeta, decision.Kind, "stale_ref")
+			s.recordToolMetric(ctx, "stale_ref")
+			return ScreenshotResult{}, shotErr
+		}
 		outcome := "error"
 		var polErr *snapshot.ScreenshotPolicyError
 		if errors.As(shotErr, &polErr) || errors.Is(shotErr, ports.ErrScreenshotDisabled) {
@@ -1692,9 +1997,33 @@ func (s *Service) Screenshot(ctx context.Context, target Target, req ScreenshotR
 		return ScreenshotResult{}, s.scrubError(shotErr)
 	}
 
+	// Post-capture live URL check: if the page navigated to a sensitive or
+	// disallowed URL during capture, fail closed before returning any bytes.
+	postCaptureURL := s.resolveLiveBrowserURL(callCtx, target, sess, cdpRunner)
+	if postCaptureURL != "" && (isBlockedBrowserURL(postCaptureURL) || isDisallowedRedirectScheme(postCaptureURL)) {
+		s.snapshots.ReleaseScreenshotSlot(snapBrowserID)
+		for _, id := range collectBrowserAliasIDs(target.browserID(), browserID, snapBrowserID) {
+			s.snapshots.DeleteBrowser(id)
+			if s.actions != nil {
+				s.actions.ClearPageState(id)
+			}
+		}
+		if openedSess != nil {
+			s.evictAndCloseSession(target.browserID(), openedSess)
+		}
+		blockedInfo := actions.BuildPageInfo(postCaptureURL, nil, "", nil, false)
+		_, _, _ = s.recordBlockedSite(ctx, target, routeMeta, blockedInfo, call, ann)
+		s.emitLog(ctx, target, ToolBrowserScreenshot, routeMeta, decision.Kind, "blocked")
+		s.recordToolMetric(ctx, "blocked")
+		return ScreenshotResult{}, ErrSiteBlocked
+	}
+	if postCaptureURL != "" && !isAboutBlank(postCaptureURL) {
+		pageInfo = actions.BuildPageInfo(postCaptureURL, refPtr, "", nil, false)
+	}
+
 	// Never expose raw HTML or invalid/oversized payloads through browser_screenshot.
 	if err := validateScreenshotPayload(shot, s.maxScreenshotBytes); err != nil {
-		s.snapshots.ReleaseScreenshotSlot(browserID)
+		s.snapshots.ReleaseScreenshotSlot(snapBrowserID)
 		s.emitLog(ctx, target, ToolBrowserScreenshot, routeMeta, decision.Kind, "error")
 		s.recordToolMetric(ctx, "error")
 		return ScreenshotResult{}, err
@@ -1707,7 +2036,7 @@ func (s *Service) Screenshot(ctx context.Context, target Target, req ScreenshotR
 	if effPolicy != nil && effPolicy.MaxContextScreenshots > 0 {
 		limit = effPolicy.MaxContextScreenshots
 	}
-	count := s.snapshots.ScreenshotCount(browserID)
+	count := s.snapshots.ScreenshotCount(snapBrowserID)
 
 	res := ScreenshotResult{
 		OK:           true,
@@ -1813,7 +2142,7 @@ func (s *Service) RegisterTools(reg *loop.ToolRegistry, resolve TargetResolver) 
 		{
 			name:    ToolBrowserScreenshot,
 			desc:    "Capture an on-demand raster screenshot when permitted by routing policy (subject to snapshot_first, screenshot_mode, and context image caps).",
-			schema:  json.RawMessage(`{"type":"object","properties":{"ref":{"type":"string"},"full_page":{"type":"boolean"},"format":{"type":"string","enum":["png","jpeg"]}}}`),
+			schema:  json.RawMessage(`{"type":"object","properties":{"ref":{"type":"string"},"full_page":{"type":"boolean"},"format":{"type":"string","enum":["png","jpeg","webp"]}}}`),
 			ann:     &ports.ToolAnnotations{ReadOnlyHint: true},
 			kind:    ports.ActionKindRead,
 			replace: true,
@@ -1880,7 +2209,10 @@ func (s *Service) makeExtractHandler(resolve TargetResolver) loop.ToolHandler {
 		if err != nil {
 			return errorToolResult(ToolBrowserExtract, err), nil
 		}
-		payload, _ := json.Marshal(res)
+		payload, err := json.Marshal(res)
+		if err != nil {
+			return errorToolResult(ToolBrowserExtract, fmt.Errorf("marshal extract result: %w", err)), nil
+		}
 		return loop.ToolResult{
 			Content:   string(payload),
 			Untrusted: true,
@@ -1945,7 +2277,10 @@ func (s *Service) makeUploadHandler(resolve TargetResolver) loop.ToolHandler {
 		if err != nil {
 			return errorToolResult(ToolBrowserUpload, err), nil
 		}
-		payload, _ := json.Marshal(res)
+		payload, err := json.Marshal(res)
+		if err != nil {
+			return errorToolResult(ToolBrowserUpload, fmt.Errorf("marshal upload result: %w", err)), nil
+		}
 		return loop.ToolResult{
 			Content:   string(payload),
 			Untrusted: true,
@@ -1976,7 +2311,10 @@ func (s *Service) makeDownloadHandler(resolve TargetResolver) loop.ToolHandler {
 		if err != nil {
 			return errorToolResult(ToolBrowserDownload, err), nil
 		}
-		payload, _ := json.Marshal(res)
+		payload, err := json.Marshal(res)
+		if err != nil {
+			return errorToolResult(ToolBrowserDownload, fmt.Errorf("marshal download result: %w", err)), nil
+		}
 		return loop.ToolResult{
 			Content:   string(payload),
 			Untrusted: true,
@@ -2008,7 +2346,10 @@ func (s *Service) makeTabsHandler(resolve TargetResolver) loop.ToolHandler {
 		if err != nil {
 			return errorToolResult(ToolBrowserTabs, err), nil
 		}
-		payload, _ := json.Marshal(res)
+		payload, err := json.Marshal(res)
+		if err != nil {
+			return errorToolResult(ToolBrowserTabs, fmt.Errorf("marshal tabs result: %w", err)), nil
+		}
 		return loop.ToolResult{
 			Content:   string(payload),
 			Untrusted: true,
@@ -2299,87 +2640,63 @@ func (s *Service) recordAuditRow(
 	})
 }
 
+func snapshotBrowserKey(id string) string {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return "default"
+	}
+	return trimmed
+}
+
+func decisionAllowsBackend(dec ports.RouteDecision, kind ports.BrowserBackendKind) bool {
+	if dec.BackendKind == "" && len(dec.FallbackOrder) == 0 {
+		return true
+	}
+	if dec.BackendKind == kind {
+		return true
+	}
+	return slices.Contains(dec.FallbackOrder, kind)
+}
+
+func (s *Service) resolveSnapshotBrowserID(target Target) string {
+	switch {
+	case target.BrowserSession != nil:
+		return snapshotBrowserKey(target.BrowserSession.ID())
+	case target.CDPSession != nil:
+		return snapshotBrowserKey(target.CDPSession.ID())
+	}
+	logicalID := target.browserID()
+	s.mu.RLock()
+	aliased := s.sessionBrowserIDs[logicalID]
+	s.mu.RUnlock()
+	if aliased != "" {
+		return aliased
+	}
+	return snapshotBrowserKey(logicalID)
+}
+
 func (s *Service) planExecutionTarget(ctx context.Context, target Target, actionURL string) (executionPlan, error) {
-	if target.BrowserSession != nil {
-		kind := target.BrowserSession.BackendKind()
-		if kind == "" {
-			kind = ports.BrowserBackendPlaywrightMCP
-		}
-		rm := routeContext{
-			backendKind: kind,
-			tier:        kind.DefaultTier(),
-			routingMode: target.RoutingMode,
-			decision:    target.RouteDecision,
-		}
-		if target.RouteDecision != nil {
-			if target.RouteDecision.Tier != "" {
-				rm.tier = target.RouteDecision.Tier
-			}
-			if rm.routingMode == "" {
-				rm.routingMode = target.RouteDecision.Mode
-			}
-		}
-		if rm.routingMode == "" {
-			rm.routingMode = ports.BrowserRoutingModeAuto
-		}
-		return executionPlan{
-			sess:         target.BrowserSession,
-			routeMeta:    rm,
-			refBrowserID: firstNonEmpty(target.BrowserSession.ID(), target.browserID()),
-		}, nil
-	}
-
-	if target.CDPSession != nil {
-		rm := routeContext{
-			backendKind: ports.BrowserBackendBoxChromeDP,
-			tier:        ports.BrowserTierStateless,
-			routingMode: target.RoutingMode,
-			decision:    target.RouteDecision,
-		}
-		if rm.routingMode == "" {
-			rm.routingMode = ports.BrowserRoutingModeAuto
-		}
-		return executionPlan{
-			cdpRunner:    target.CDPSession,
-			routeMeta:    rm,
-			refBrowserID: firstNonEmpty(target.CDPSession.ID(), target.browserID()),
-		}, nil
-	}
-
+	// Always resolve routing policy when target.RouteDecision or s.router is
+	// configured, even when a session handle is pre-attached, so router policies
+	// (ErrHostOfflineLocalOnly, ErrSiteBlocked, ScreenshotMode, SnapshotFirst)
+	// are always enforced.
+	var resolvedDec *ports.RouteDecision
 	if target.RouteDecision != nil {
-		dec := *target.RouteDecision
-		rm := routeContext{
-			backendKind: dec.BackendKind,
-			tier:        dec.Tier,
-			routingMode: dec.Mode,
-			decision:    &dec,
-		}
-		if rm.tier == "" {
-			rm.tier = rm.backendKind.DefaultTier()
-		}
-		if sess := s.findCachedSession(target.browserID(), dec); sess != nil {
-			return executionPlan{
-				sess:         sess,
-				routeMeta:    rm,
-				refBrowserID: firstNonEmpty(sess.ID(), target.browserID()),
-			}, nil
-		}
-		return executionPlan{
-			routeMeta:    rm,
-			refBrowserID: target.browserID(),
-			needsOpen:    true,
-		}, nil
-	}
-
-	if s.router != nil {
+		cp := *target.RouteDecision
+		resolvedDec = &cp
+	} else if s.router != nil {
 		hostOnline := true
 		if target.HostOnline != nil {
 			hostOnline = *target.HostOnline
 		}
+		routeURL := actionURL
+		if isAboutBlank(routeURL) {
+			routeURL = ""
+		}
 		dec, err := s.router.Resolve(ctx, ports.RouteRequest{
 			AccountID:        resolveAccountID(ctx, target.AccountID),
 			BotID:            strings.TrimSpace(target.BotID),
-			URL:              actionURL,
+			URL:              routeURL,
 			RunOrigin:        strings.TrimSpace(target.Origin),
 			Placement:        strings.TrimSpace(target.Placement),
 			HostOnline:       hostOnline,
@@ -2388,9 +2705,73 @@ func (s *Service) planExecutionTarget(ctx context.Context, target Target, action
 		if err != nil {
 			return executionPlan{
 				routeMeta:    fallbackRouteMeta(target),
-				refBrowserID: target.browserID(),
+				refBrowserID: s.resolveSnapshotBrowserID(target),
 			}, err
 		}
+		resolvedDec = &dec
+	}
+
+	if target.BrowserSession != nil {
+		kind := target.BrowserSession.BackendKind()
+		if kind == "" {
+			kind = ports.BrowserBackendPlaywrightMCP
+		}
+		if resolvedDec == nil || decisionAllowsBackend(*resolvedDec, kind) {
+			rm := routeContext{
+				backendKind: kind,
+				tier:        kind.DefaultTier(),
+				routingMode: target.RoutingMode,
+				decision:    resolvedDec,
+			}
+			if resolvedDec != nil {
+				if resolvedDec.Tier != "" && kind == resolvedDec.BackendKind {
+					rm.tier = resolvedDec.Tier
+				}
+				if rm.routingMode == "" {
+					rm.routingMode = resolvedDec.Mode
+				}
+			}
+			if rm.routingMode == "" {
+				rm.routingMode = ports.BrowserRoutingModeAuto
+			}
+			return executionPlan{
+				sess:         target.BrowserSession,
+				routeMeta:    rm,
+				refBrowserID: snapshotBrowserKey(target.BrowserSession.ID()),
+			}, nil
+		}
+	}
+
+	if target.CDPSession != nil {
+		kind := ports.BrowserBackendBoxChromeDP
+		if resolvedDec == nil || decisionAllowsBackend(*resolvedDec, kind) {
+			rm := routeContext{
+				backendKind: kind,
+				tier:        ports.BrowserTierStateless,
+				routingMode: target.RoutingMode,
+				decision:    resolvedDec,
+			}
+			if resolvedDec != nil {
+				if resolvedDec.Tier != "" && kind == resolvedDec.BackendKind {
+					rm.tier = resolvedDec.Tier
+				}
+				if rm.routingMode == "" {
+					rm.routingMode = resolvedDec.Mode
+				}
+			}
+			if rm.routingMode == "" {
+				rm.routingMode = ports.BrowserRoutingModeAuto
+			}
+			return executionPlan{
+				cdpRunner:    target.CDPSession,
+				routeMeta:    rm,
+				refBrowserID: snapshotBrowserKey(target.CDPSession.ID()),
+			}, nil
+		}
+	}
+
+	if resolvedDec != nil {
+		dec := *resolvedDec
 		rm := routeContext{
 			backendKind: dec.BackendKind,
 			tier:        dec.Tier,
@@ -2400,23 +2781,29 @@ func (s *Service) planExecutionTarget(ctx context.Context, target Target, action
 		if rm.tier == "" {
 			rm.tier = rm.backendKind.DefaultTier()
 		}
-		if sess := s.findCachedSession(target.browserID(), dec); sess != nil {
+		if sess, cachedKind := s.findCachedSession(target.browserID(), dec); sess != nil {
+			if cachedKind != "" {
+				rm.backendKind = cachedKind
+				if cachedKind != dec.BackendKind || rm.tier == "" {
+					rm.tier = cachedKind.DefaultTier()
+				}
+			}
 			return executionPlan{
 				sess:         sess,
 				routeMeta:    rm,
-				refBrowserID: firstNonEmpty(sess.ID(), target.browserID()),
+				refBrowserID: snapshotBrowserKey(sess.ID()),
 			}, nil
 		}
 		return executionPlan{
 			routeMeta:    rm,
-			refBrowserID: target.browserID(),
+			refBrowserID: s.resolveSnapshotBrowserID(target),
 			needsOpen:    true,
 		}, nil
 	}
 
 	return executionPlan{
 		routeMeta:    fallbackRouteMeta(target),
-		refBrowserID: target.browserID(),
+		refBrowserID: s.resolveSnapshotBrowserID(target),
 	}, ErrNoBrowserTarget
 }
 
@@ -2455,12 +2842,19 @@ func (s *Service) acquireExecutionTarget(
 		if err != nil {
 			return nil, nil, plan.routeMeta, plan.refBrowserID, err
 		}
-		s.cacheSession(target.browserID(), dec.BackendKind, sess)
+		cacheKind := dec.BackendKind
+		if sess.BackendKind() != "" {
+			cacheKind = sess.BackendKind()
+		}
+		s.cacheSession(target.browserID(), cacheKind, sess)
 		rm := plan.routeMeta
 		if sess.BackendKind() != "" {
 			rm.backendKind = sess.BackendKind()
+			if rm.backendKind != dec.BackendKind || rm.tier == "" {
+				rm.tier = rm.backendKind.DefaultTier()
+			}
 		}
-		return sess, nil, rm, firstNonEmpty(sess.ID(), plan.refBrowserID), nil
+		return sess, nil, rm, snapshotBrowserKey(sess.ID()), nil
 	}
 
 	order := make([]ports.BrowserBackendKind, 0, 1+len(dec.FallbackOrder))
@@ -2496,10 +2890,10 @@ func (s *Service) acquireExecutionTarget(
 			s.cacheSession(target.browserID(), kind, sess)
 			rm := plan.routeMeta
 			rm.backendKind = kind
-			if rm.tier == "" {
+			if kind != dec.BackendKind || rm.tier == "" {
 				rm.tier = kind.DefaultTier()
 			}
-			return sess, nil, rm, firstNonEmpty(sess.ID(), plan.refBrowserID), nil
+			return sess, nil, rm, snapshotBrowserKey(sess.ID()), nil
 		}
 		lastErr = err
 		if dec.Mode == ports.BrowserRoutingModeLocalOnly {
@@ -2512,11 +2906,33 @@ func (s *Service) acquireExecutionTarget(
 	return nil, nil, plan.routeMeta, plan.refBrowserID, ErrNoBrowserTarget
 }
 
-func (s *Service) findCachedSession(browserID string, dec ports.RouteDecision) ports.BrowserSession {
+func (s *Service) findCachedSession(browserID string, dec ports.RouteDecision) (ports.BrowserSession, ports.BrowserBackendKind) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if sess, ok := s.sessions[browserID+"::"+string(dec.BackendKind)]; ok && sess != nil {
-		return sess
+	if dec.BackendKind != "" {
+		if sess, ok := s.sessions[browserID+"::"+string(dec.BackendKind)]; ok && sess != nil {
+			return sess, dec.BackendKind
+		}
+	}
+	for _, kind := range dec.FallbackOrder {
+		if kind == "" {
+			continue
+		}
+		if sess, ok := s.sessions[browserID+"::"+string(kind)]; ok && sess != nil {
+			return sess, kind
+		}
+	}
+	return nil, ""
+}
+
+func (s *Service) findAnyCachedSession(browserID string) ports.BrowserSession {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	prefix := browserID + "::"
+	for k, sess := range s.sessions {
+		if strings.HasPrefix(k, prefix) && sess != nil {
+			return sess
+		}
 	}
 	return nil
 }
@@ -2527,7 +2943,360 @@ func (s *Service) cacheSession(browserID string, kind ports.BrowserBackendKind, 
 	}
 	s.mu.Lock()
 	s.sessions[browserID+"::"+string(kind)] = sess
+	s.sessionBrowserIDs[browserID] = snapshotBrowserKey(sess.ID())
 	s.mu.Unlock()
+}
+
+func (s *Service) evictAndCloseSession(browserID string, sess ports.BrowserSession) {
+	if sess == nil {
+		return
+	}
+	s.mu.Lock()
+	for k, existing := range s.sessions {
+		if existing == sess {
+			delete(s.sessions, k)
+		}
+	}
+	if s.sessionBrowserIDs[browserID] == snapshotBrowserKey(sess.ID()) {
+		delete(s.sessionBrowserIDs, browserID)
+	}
+	s.mu.Unlock()
+	_ = sess.Close()
+}
+
+func (s *Service) resolveLiveBrowserURL(
+	ctx context.Context,
+	target Target,
+	sess ports.BrowserSession,
+	cdpRunner snapshot.CDPRunner,
+) string {
+	candidates := make([]string, 0, 6)
+	addCandidate := func(u string) {
+		u = strings.TrimSpace(u)
+		if u != "" {
+			candidates = append(candidates, u)
+		}
+	}
+
+	// 1. Live active tab from BrowserSession (acquired, pre-attached, or cached).
+	candidateSess := sess
+	if candidateSess == nil {
+		candidateSess = target.BrowserSession
+	}
+	if candidateSess == nil {
+		candidateSess = s.findAnyCachedSession(target.browserID())
+	}
+	if candidateSess != nil {
+		addCandidate(activeBrowserSessionURL(ctx, candidateSess))
+	}
+
+	// 2. Live active tab from TabController.
+	if target.TabSession != nil {
+		addCandidate(activeTabControllerURL(target.TabSession))
+	}
+
+	// 3. Live document URL from CDP runner (acquired or pre-attached).
+	candidateCDP := cdpRunner
+	if candidateCDP == nil {
+		candidateCDP = target.CDPSession
+	}
+	if candidateCDP != nil {
+		addCandidate(readCDPLiveURL(ctx, candidateCDP))
+	}
+
+	// 4. Last cached page URL from actions.Service.
+	if s.actions != nil {
+		var aliasSeed []string
+		aliasSeed = append(aliasSeed, target.browserID(), s.resolveSnapshotBrowserID(target))
+		if candidateSess != nil {
+			aliasSeed = append(aliasSeed, snapshotBrowserKey(candidateSess.ID()))
+		}
+		if candidateCDP != nil {
+			aliasSeed = append(aliasSeed, snapshotBrowserKey(candidateCDP.ID()))
+		}
+		for _, id := range collectBrowserAliasIDs(aliasSeed...) {
+			if u := s.actions.CachedURL(id); u != "" {
+				addCandidate(u)
+				break
+			}
+		}
+	}
+
+	// 5. Caller-provided target.CurrentURL.
+	addCandidate(target.CurrentURL)
+
+	// Fail closed: if ANY live or declared URL source is blocked or uses a
+	// disallowed scheme, surface it immediately so it cannot be masked by a
+	// spoofed or stale CurrentURL.
+	for _, u := range candidates {
+		if isBlockedBrowserURL(u) || isDisallowedRedirectScheme(u) {
+			return u
+		}
+	}
+	// Prefer the first non-about:blank URL in live priority order.
+	for _, u := range candidates {
+		if !isAboutBlank(u) {
+			return u
+		}
+	}
+	if len(candidates) > 0 {
+		return candidates[0]
+	}
+	return ""
+}
+
+func activeBrowserSessionURL(ctx context.Context, sess ports.BrowserSession) string {
+	if sess == nil {
+		return ""
+	}
+	tabs, err := sess.Tabs(ctx)
+	if err != nil || len(tabs) == 0 {
+		return ""
+	}
+	for _, tab := range tabs {
+		if tab.Active && strings.TrimSpace(tab.URL) != "" {
+			return strings.TrimSpace(tab.URL)
+		}
+	}
+	if len(tabs) == 1 {
+		return strings.TrimSpace(tabs[0].URL)
+	}
+	return ""
+}
+
+func activeTabControllerURL(ctrl TabController) string {
+	if ctrl == nil {
+		return ""
+	}
+	tabs := ctrl.Tabs()
+	for _, tab := range tabs {
+		if tab.Active && strings.TrimSpace(tab.URL) != "" {
+			return strings.TrimSpace(tab.URL)
+		}
+	}
+	if len(tabs) == 1 {
+		return strings.TrimSpace(tabs[0].URL)
+	}
+	return ""
+}
+
+func readCDPLiveURL(ctx context.Context, runner snapshot.CDPRunner) string {
+	if runner == nil {
+		return ""
+	}
+	var liveURL string
+	_ = runner.RunContext(ctx, chromedp.Func(func(tCtx context.Context, _ *chromedp.Target) error {
+		retByVal := true
+		silent := true
+		res, err := chromedp.Call(tCtx, runtime.Evaluate, runtime.EvaluateParams{
+			Expression:    `typeof location !== "undefined" ? (location.href || "") : ""`,
+			ReturnByValue: &retByVal,
+			Silent:        &silent,
+		})
+		if err != nil || res.Result == nil || len(res.Result.Value) == 0 {
+			return err
+		}
+		var u string
+		if err := json.Unmarshal(res.Result.Value, &u); err != nil {
+			return nil
+		}
+		liveURL = strings.TrimSpace(u)
+		return nil
+	}))
+	return liveURL
+}
+
+// cdpScreenshotSession adapts snapshot.CDPRunner to ports.BrowserSession so
+// snapshot.Service.CaptureScreenshotBackend enforces snapshot_first,
+// screenshot_mode, context budget, slot release, and taint while supporting
+// CDP element clipping (opts.Ref) and requested image format (png/jpeg/webp).
+type cdpScreenshotSession struct {
+	runner    snapshot.CDPRunner
+	refTarget *snapshot.RefTarget
+}
+
+func (a *cdpScreenshotSession) ID() string {
+	if a.runner == nil {
+		return ""
+	}
+	return a.runner.ID()
+}
+
+func (a *cdpScreenshotSession) BackendKind() ports.BrowserBackendKind {
+	return ports.BrowserBackendBoxChromeDP
+}
+
+func (a *cdpScreenshotSession) RemoteSessionID() string { return "" }
+func (a *cdpScreenshotSession) RemoteContextID() string { return "" }
+func (a *cdpScreenshotSession) Navigate(context.Context, string, ports.BrowserNavigateOpts) (ports.BrowserPageInfo, error) {
+	return ports.BrowserPageInfo{}, ports.ErrBackendUnavailable
+}
+func (a *cdpScreenshotSession) Snapshot(context.Context, ports.BrowserSnapshotOpts) (ports.BrowserSnapshot, error) {
+	return ports.BrowserSnapshot{}, ports.ErrBackendUnavailable
+}
+func (a *cdpScreenshotSession) Click(context.Context, string, ports.BrowserClickOpts) error {
+	return ports.ErrBackendUnavailable
+}
+func (a *cdpScreenshotSession) Type(context.Context, string, string, ports.BrowserTypeOpts) error {
+	return ports.ErrBackendUnavailable
+}
+func (a *cdpScreenshotSession) Select(context.Context, string, []string) error {
+	return ports.ErrBackendUnavailable
+}
+func (a *cdpScreenshotSession) Press(context.Context, string) error {
+	return ports.ErrBackendUnavailable
+}
+func (a *cdpScreenshotSession) Extract(context.Context, ports.BrowserExtractRequest) (ports.BrowserExtractResult, error) {
+	return ports.BrowserExtractResult{}, ports.ErrBackendUnavailable
+}
+func (a *cdpScreenshotSession) Wait(context.Context, ports.BrowserWaitOpts) error {
+	return ports.ErrBackendUnavailable
+}
+func (a *cdpScreenshotSession) Tabs(context.Context) ([]ports.BrowserTab, error) {
+	return nil, ports.ErrBackendUnavailable
+}
+func (a *cdpScreenshotSession) Upload(context.Context, ports.BrowserUploadRequest) error {
+	return ports.ErrBackendUnavailable
+}
+func (a *cdpScreenshotSession) Download(context.Context, ports.BrowserDownloadRequest) (ports.BrowserDownloadResult, error) {
+	return ports.BrowserDownloadResult{}, ports.ErrBackendUnavailable
+}
+func (a *cdpScreenshotSession) LiveView(context.Context) (ports.LiveViewHandoff, error) {
+	return ports.LiveViewHandoff{}, ports.ErrBackendUnavailable
+}
+func (a *cdpScreenshotSession) Close() error { return nil }
+
+func (a *cdpScreenshotSession) Screenshot(ctx context.Context, opts ports.BrowserScreenshotOpts) (ports.BrowserScreenshot, error) {
+	if a.runner == nil {
+		return ports.BrowserScreenshot{}, fmt.Errorf("%w: cdp browser session is required", ports.ErrInvalidInput)
+	}
+
+	cdpFormat := page.CaptureScreenshotFormatPng
+	mimeType := "image/png"
+	switch strings.ToLower(strings.TrimSpace(opts.Format)) {
+	case "", "png":
+		cdpFormat = page.CaptureScreenshotFormatPng
+		mimeType = "image/png"
+	case "jpeg":
+		cdpFormat = page.CaptureScreenshotFormatJpeg
+		mimeType = "image/jpeg"
+	case "webp":
+		cdpFormat = page.CaptureScreenshotFormatWebp
+		mimeType = "image/webp"
+	default:
+		return ports.BrowserScreenshot{}, fmt.Errorf("%w: unsupported screenshot format %q", ports.ErrInvalidInput, opts.Format)
+	}
+
+	params := page.CaptureScreenshotParams{
+		Format: cdpFormat,
+	}
+	if opts.FullPage {
+		beyond := true
+		params.CaptureBeyondViewport = &beyond
+	}
+
+	var res page.CaptureScreenshotResult
+	err := a.runner.RunContext(ctx, chromedp.Func(func(tCtx context.Context, _ *chromedp.Target) error {
+		if a.refTarget != nil {
+			if a.refTarget.BackendNodeID <= 0 {
+				return &snapshot.StaleRefError{
+					Code:    snapshot.StaleRefCode,
+					Ref:     a.refTarget.Ref,
+					Reason:  "missing_backend_node_id",
+					Message: fmt.Sprintf("%s: element [%s] has no live DOM backend node id; call browser_snapshot to refresh element refs", snapshot.StaleRefCode, a.refTarget.Ref),
+				}
+			}
+			_, _ = chromedp.Call(tCtx, dom.Enable, dom.EnableParams{})
+			boxRes, boxErr := chromedp.Call(tCtx, dom.GetBoxModel, dom.GetBoxModelParams{
+				BackendNodeID: a.refTarget.BackendNodeID,
+			})
+			if boxErr != nil {
+				if isCDPNodeMissingError(boxErr) {
+					return &snapshot.StaleRefError{
+						Code:    snapshot.StaleRefCode,
+						Ref:     a.refTarget.Ref,
+						Reason:  "node_gone",
+						Message: fmt.Sprintf("%s: element [%s] is no longer present in the DOM; call browser_snapshot to refresh element refs", snapshot.StaleRefCode, a.refTarget.Ref),
+					}
+				}
+				return fmt.Errorf("cdp: DOM.getBoxModel: %w", boxErr)
+			}
+			clip, ok := viewportFromBoxModel(boxRes.Model)
+			if !ok {
+				return &snapshot.StaleRefError{
+					Code:    snapshot.StaleRefCode,
+					Ref:     a.refTarget.Ref,
+					Reason:  "empty_box",
+					Message: fmt.Sprintf("%s: element [%s] has no visible layout box; call browser_snapshot to refresh element refs", snapshot.StaleRefCode, a.refTarget.Ref),
+				}
+			}
+			params.Clip = &clip
+			beyond := true
+			params.CaptureBeyondViewport = &beyond
+		}
+		var callErr error
+		res, callErr = chromedp.Call(tCtx, page.CaptureScreenshot, params)
+		return callErr
+	}))
+	if err != nil {
+		if snapshot.IsStaleRef(err) {
+			return ports.BrowserScreenshot{}, err
+		}
+		if a.refTarget != nil && isCDPNodeMissingError(err) {
+			return ports.BrowserScreenshot{}, &snapshot.StaleRefError{
+				Code:    snapshot.StaleRefCode,
+				Ref:     a.refTarget.Ref,
+				Reason:  "node_gone",
+				Message: fmt.Sprintf("%s: element [%s] is no longer present in the DOM; call browser_snapshot to refresh element refs", snapshot.StaleRefCode, a.refTarget.Ref),
+			}
+		}
+		return ports.BrowserScreenshot{}, fmt.Errorf("cdp: Page.captureScreenshot: %w", err)
+	}
+
+	return ports.BrowserScreenshot{
+		MIMEType: mimeType,
+		Data:     slices.Clone(res.Data),
+		Tainted:  true,
+	}, nil
+}
+
+func viewportFromBoxModel(model *dom.BoxModel) (page.Viewport, bool) {
+	if model == nil {
+		return page.Viewport{}, false
+	}
+	for _, q := range []dom.Quad{model.Border, model.Content, model.Padding, model.Margin} {
+		if len(q) < 8 {
+			continue
+		}
+		minX, maxX := q[0], q[0]
+		minY, maxY := q[1], q[1]
+		for i := 2; i < 8; i += 2 {
+			if q[i] < minX {
+				minX = q[i]
+			}
+			if q[i] > maxX {
+				maxX = q[i]
+			}
+			if q[i+1] < minY {
+				minY = q[i+1]
+			}
+			if q[i+1] > maxY {
+				maxY = q[i+1]
+			}
+		}
+		w := maxX - minX
+		h := maxY - minY
+		if w > 0 && h > 0 && !math.IsNaN(minX) && !math.IsNaN(minY) && !math.IsNaN(w) && !math.IsNaN(h) {
+			return page.Viewport{
+				X:      minX,
+				Y:      minY,
+				Width:  w,
+				Height: h,
+				Scale:  1,
+			}, true
+		}
+	}
+	return page.Viewport{}, false
 }
 
 func fallbackRouteMeta(target Target) routeContext {
@@ -2730,7 +3499,14 @@ func detectPolicyDecisionMetrics(p ports.Policy) (emitsMetrics bool, isTaintGuar
 	return walk(reflect.ValueOf(p), 0)
 }
 
+func isAboutBlank(rawURL string) bool {
+	return strings.EqualFold(strings.TrimSpace(rawURL), "about:blank")
+}
+
 func isBlockedBrowserURL(rawURL string) bool {
+	if isAboutBlank(rawURL) {
+		return false
+	}
 	if ports.IsSensitiveBrowserURL(rawURL) {
 		return true
 	}

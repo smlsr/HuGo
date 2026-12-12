@@ -222,6 +222,10 @@ func ConfineUploadPath(workspaceRoot, rawPath string) (absPath string, relPath s
 // When destPath is empty, the destination defaults to
 // `<workspaceRoot>/downloads/<sanitized-filename>`.
 func ConfineDownloadPath(workspaceRoot, destPath, fallbackFilename string) (absPath string, relPath string, err error) {
+	return planDownloadPath(workspaceRoot, destPath, fallbackFilename, true)
+}
+
+func planDownloadPath(workspaceRoot, destPath, fallbackFilename string, createParents bool) (absPath string, relPath string, err error) {
 	realRoot, err := ConfineWorkspaceRoot(workspaceRoot)
 	if err != nil {
 		return "", "", err
@@ -265,6 +269,19 @@ func ConfineDownloadPath(workspaceRoot, destPath, fallbackFilename string) (absP
 	}
 
 	parentRel := path.Dir(rel)
+	if !createParents {
+		// Non-mutating validation: verify deepest existing ancestor stays inside realRoot
+		// without creating any directories prior to policy/approval/audit checks.
+		if err := verifyExistingAncestorWithinRoot(realRoot, parentRel); err != nil {
+			return "", "", err
+		}
+		plannedAbs := filepath.Join(realRoot, filepath.FromSlash(rel))
+		if !isStrictlyWithinDir(plannedAbs, realRoot) {
+			return "", "", fmt.Errorf("%w: download destination escapes workspace", ErrPathEscape)
+		}
+		return plannedAbs, rel, nil
+	}
+
 	if parentRel != "." && parentRel != "" {
 		if err := root.MkdirAll(parentRel, 0o750); err != nil {
 			return "", "", fmt.Errorf("%w: create download directory %q: %v", ErrPathEscape, parentRel, err)
@@ -288,6 +305,32 @@ func ConfineDownloadPath(workspaceRoot, destPath, fallbackFilename string) (absP
 		return "", "", fmt.Errorf("%w: download destination escapes workspace", ErrPathEscape)
 	}
 	return finalAbs, filepath.ToSlash(finalRel), nil
+}
+
+func verifyExistingAncestorWithinRoot(realRoot, parentRel string) error {
+	if parentRel == "." || parentRel == "" {
+		return nil
+	}
+	cur := parentRel
+	for cur != "." && cur != "" && cur != "/" {
+		cand := filepath.Join(realRoot, filepath.FromSlash(cur))
+		if _, err := os.Lstat(cand); err == nil {
+			resolved, evalErr := filepath.EvalSymlinks(cand)
+			if evalErr != nil {
+				return fmt.Errorf("%w: resolve download ancestor directory %q: %v", ErrPathEscape, cur, evalErr)
+			}
+			if !isWithinOrEqualDir(resolved, realRoot) {
+				return fmt.Errorf("%w: download ancestor directory %q escapes workspace", ErrPathEscape, cur)
+			}
+			return nil
+		}
+		next := path.Dir(cur)
+		if next == cur {
+			break
+		}
+		cur = next
+	}
+	return nil
 }
 
 // WriteWorkspaceFile writes data safely into relPath inside workspaceRoot
@@ -390,20 +433,20 @@ func normalizeWorkspaceRelativePath(absRoot, realRoot, raw string) (string, erro
 			}
 		}
 		cleanAbs := filepath.Clean(trimmed)
-		switch {
-		case isStrictlyWithinDir(cleanAbs, realRoot):
-			rel, err := filepath.Rel(realRoot, cleanAbs)
-			if err != nil {
-				return "", fmt.Errorf("%w: absolute path outside workspace", ErrPathEscape)
+		rootCandidates := workspaceRootAliases(absRoot, realRoot)
+		matched := false
+		for _, base := range rootCandidates {
+			if isStrictlyWithinDir(cleanAbs, base) {
+				rel, err := filepath.Rel(base, cleanAbs)
+				if err != nil {
+					return "", fmt.Errorf("%w: absolute path outside workspace", ErrPathEscape)
+				}
+				relCandidate = filepath.ToSlash(rel)
+				matched = true
+				break
 			}
-			relCandidate = filepath.ToSlash(rel)
-		case absRoot != "" && isStrictlyWithinDir(cleanAbs, absRoot):
-			rel, err := filepath.Rel(absRoot, cleanAbs)
-			if err != nil {
-				return "", fmt.Errorf("%w: absolute path outside workspace", ErrPathEscape)
-			}
-			relCandidate = filepath.ToSlash(rel)
-		default:
+		}
+		if !matched {
 			return "", fmt.Errorf("%w: absolute path %q is outside workspace", ErrPathEscape, trimmed)
 		}
 	} else {
@@ -488,6 +531,26 @@ func isWithinOrEqualDir(candidate, dir string) bool {
 		return true
 	}
 	return isStrictlyWithinDir(c, d)
+}
+
+func workspaceRootAliases(absRoot, realRoot string) []string {
+	var out []string
+	add := func(p string) {
+		c := filepath.Clean(strings.TrimSpace(p))
+		if c != "" && c != "." && !slices.Contains(out, c) {
+			out = append(out, c)
+		}
+	}
+	add(realRoot)
+	if absRoot != "" {
+		add(absRoot)
+		// Handle symlinked ancestors of the configured root (e.g. /var -> /private/var
+		// on macOS combined with a symlinked workspace root).
+		if evalParent, err := filepath.EvalSymlinks(filepath.Dir(absRoot)); err == nil && evalParent != "" {
+			add(filepath.Join(evalParent, filepath.Base(absRoot)))
+		}
+	}
+	return out
 }
 
 func (s *Service) effectiveWorkspaceRoot(target Target) string {
@@ -648,12 +711,13 @@ func (s *Service) Upload(ctx context.Context, target Target, req UploadRequest) 
 
 	case cdpRunner != nil:
 		if upErr := cdpSetFileInputFiles(callCtx, cdpRunner, refTarget, confinedAbs); upErr != nil {
-			outcome := "error"
 			if snapshot.IsStaleRef(upErr) {
-				outcome = "stale_ref"
+				s.emitLog(ctx, target, ToolBrowserUpload, routeMeta, decision.Kind, "stale_ref")
+				s.recordToolMetric(ctx, "stale_ref")
+				return UploadResult{}, upErr
 			}
-			s.emitLog(ctx, target, ToolBrowserUpload, routeMeta, decision.Kind, outcome)
-			s.recordToolMetric(ctx, outcome)
+			s.emitLog(ctx, target, ToolBrowserUpload, routeMeta, decision.Kind, "error")
+			s.recordToolMetric(ctx, "error")
 			return UploadResult{}, s.scrubError(upErr)
 		}
 
@@ -692,24 +756,59 @@ func cdpSetFileInputFiles(ctx context.Context, runner snapshot.CDPRunner, rt sna
 			Message: fmt.Sprintf("%s: element [%s] has no live CDP node id; call browser_snapshot to refresh element refs", snapshot.StaleRefCode, rt.Ref),
 		}
 	}
-	return runner.RunContext(ctx, chromedp.Func(func(tCtx context.Context, _ *chromedp.Target) error {
+	err := runner.RunContext(ctx, chromedp.Func(func(tCtx context.Context, _ *chromedp.Target) error {
 		_, _ = chromedp.Call(tCtx, dom.Enable, dom.EnableParams{})
-		_, err := chromedp.Call(tCtx, dom.SetFileInputFiles, dom.SetFileInputFilesParams{
+		if _, sErr := chromedp.Call(tCtx, dom.SetFileInputFiles, dom.SetFileInputFilesParams{
 			Files:         slices.Clone(paths),
 			BackendNodeID: rt.BackendNodeID,
-		})
-		return err
+		}); sErr != nil {
+			if isCDPNodeMissingError(sErr) {
+				return &snapshot.StaleRefError{
+					Code:    snapshot.StaleRefCode,
+					Ref:     rt.Ref,
+					Reason:  "node_gone",
+					Message: fmt.Sprintf("%s: element [%s] is no longer present in the DOM; call browser_snapshot to refresh element refs", snapshot.StaleRefCode, rt.Ref),
+				}
+			}
+			return sErr
+		}
+		return nil
 	}))
+	if err != nil && !snapshot.IsStaleRef(err) && isCDPNodeMissingError(err) {
+		return &snapshot.StaleRefError{
+			Code:    snapshot.StaleRefCode,
+			Ref:     rt.Ref,
+			Reason:  "node_gone",
+			Message: fmt.Sprintf("%s: element [%s] is no longer present in the DOM; call browser_snapshot to refresh element refs", snapshot.StaleRefCode, rt.Ref),
+		}
+	}
+	return err
+}
+
+func isCDPNodeMissingError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ports.ErrUnknownElementRef) {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "could not find node") ||
+		strings.Contains(low, "no node with given id") ||
+		strings.Contains(low, "node is detached") ||
+		strings.Contains(low, "does not belong to the document") ||
+		strings.Contains(low, "-32000")
 }
 
 // --- browser_download ---
 
 // Download runs `browser_download(ref?, dest_path?, filename?)`, confining the
-// destination strictly inside the bot workspace BEFORE dispatch, enforcing
-// fail-closed policy.Decide + pre-dispatch audit, verifying that the resulting
-// file lands strictly within the workspace root (moving from DownloadStagingDir
-// when configured, and rejecting any unexpected outside-workspace path with
-// ports.ErrPathEscape), and recording browser taint.
+// destination strictly inside the bot workspace BEFORE dispatch (without
+// creating any directories until policy, approval, audit, and session checks
+// succeed), enforcing fail-closed policy.Decide + pre-dispatch audit, verifying
+// that the resulting file actually lands strictly within the workspace root
+// (moving from DownloadStagingDir when configured, and rejecting any unexpected
+// outside-workspace or missing path), and recording browser taint.
 func (s *Service) Download(ctx context.Context, target Target, req DownloadRequest) (DownloadResult, error) {
 	ctx, span := s.tracer.Start(ctx, "browser.extract.download")
 	defer span.End()
@@ -735,8 +834,10 @@ func (s *Service) Download(ctx context.Context, target Target, req DownloadReque
 		return DownloadResult{}, err
 	}
 
+	// Non-mutating validation before site/routing/ref/policy/audit checks:
+	// NEVER create workspace subdirectories before policy + approval + audit succeed.
 	fallbackName := firstNonEmpty(req.Filename, "download.bin")
-	destAbs, destRel, err := ConfineDownloadPath(realRoot, req.DestPath, fallbackName)
+	_, destRel, err := planDownloadPath(workspaceRoot, req.DestPath, fallbackName, false)
 	if err != nil {
 		if errors.Is(err, ErrPathEscape) {
 			pageInfo := actions.BuildPageInfo(target.CurrentURL, nil, "", nil, false)
@@ -791,6 +892,14 @@ func (s *Service) Download(ctx context.Context, target Target, req DownloadReque
 	routeMeta := plan.routeMeta
 	browserID := plan.refBrowserID
 
+	// Fail before policy/audit or directory creation when no ports.BrowserSession
+	// is available or planned (e.g. a CDP-only target without BrowserSession).
+	if plan.sess == nil && !plan.needsOpen {
+		s.emitLog(ctx, target, ToolBrowserDownload, routeMeta, ports.ActionKindChange, "error")
+		s.recordToolMetric(ctx, "error")
+		return DownloadResult{}, fmt.Errorf("%w: browser_download requires a ports.BrowserSession", ports.ErrBackendUnavailable)
+	}
+
 	var refPtr *snapshot.RefTarget
 	normRef := snapshot.NormalizeRef(req.Ref)
 	if normRef != "" {
@@ -838,7 +947,18 @@ func (s *Service) Download(ctx context.Context, target Target, req DownloadReque
 		return DownloadResult{}, s.scrubError(acqErr)
 	}
 	if sess == nil {
+		s.emitLog(ctx, target, ToolBrowserDownload, routeMeta, decision.Kind, "error")
+		s.recordToolMetric(ctx, "error")
 		return DownloadResult{}, fmt.Errorf("%w: browser_download requires a ports.BrowserSession", ports.ErrBackendUnavailable)
+	}
+
+	// Only create missing workspace parent directories AFTER policy, approval,
+	// audit, ref validation, and session acquisition have all succeeded.
+	destAbs, destRel, err := ConfineDownloadPath(workspaceRoot, req.DestPath, fallbackName)
+	if err != nil {
+		s.emitLog(ctx, target, ToolBrowserDownload, routeMeta, decision.Kind, outcomeLabel(err))
+		s.recordToolMetric(ctx, outcomeLabel(err))
+		return DownloadResult{}, err
 	}
 
 	callCtx, cancel := s.deriveTimeout(ctx)
@@ -866,7 +986,7 @@ func (s *Service) Download(ctx context.Context, target Target, req DownloadReque
 
 	// Verify the returned download path landed inside workspaceRoot (or safely
 	// move it from the explicitly configured DownloadStagingDir into destRel).
-	finalAbs, finalRel, verifiedSize, verifyErr := s.verifyAndLandDownload(realRoot, destAbs, destRel, dl)
+	finalAbs, finalRel, verifiedSize, verifyErr := s.verifyAndLandDownload(workspaceRoot, realRoot, destAbs, destRel, dl)
 	if verifyErr != nil {
 		s.emitLog(ctx, target, ToolBrowserDownload, routeMeta, decision.Kind, outcomeLabel(verifyErr))
 		s.recordToolMetric(ctx, outcomeLabel(verifyErr))
@@ -874,10 +994,7 @@ func (s *Service) Download(ctx context.Context, target Target, req DownloadReque
 	}
 
 	filename := SanitizeDownloadFilename(firstNonEmpty(dl.Filename, path.Base(finalRel)))
-	size := dl.Size
-	if verifiedSize >= 0 {
-		size = verifiedSize
-	}
+	size := verifiedSize
 
 	s.recordBrowserTaint(target, routeMeta.backendKind, ToolBrowserDownload)
 
@@ -906,6 +1023,7 @@ func (s *Service) Download(ctx context.Context, target Target, req DownloadReque
 }
 
 func (s *Service) verifyAndLandDownload(
+	workspaceRoot string,
 	realRoot string,
 	destAbs string,
 	destRel string,
@@ -916,73 +1034,150 @@ func (s *Service) verifyAndLandDownload(
 		reported = destAbs
 	}
 
-	// Reject NUL/control chars or backslashes in backend-reported paths.
-	if strings.ContainsRune(reported, '\x00') || strings.ContainsRune(reported, '\\') {
-		return "", "", -1, fmt.Errorf("%w: backend returned invalid download path", ErrPathEscape)
+	// Reject NUL/control chars, backslashes, drive prefixes, and `..` traversal
+	// segments strictly BEFORE any filepath.Clean normalization.
+	if err := validateRawReportedPath(reported); err != nil {
+		return "", "", -1, err
 	}
 
-	// Case 1: Backend reported a path inside the workspace root.
-	cleanReported := filepath.Clean(reported)
-	if isStrictlyWithinDir(cleanReported, realRoot) {
-		relFromRoot, relErr := filepath.Rel(realRoot, cleanReported)
-		if relErr != nil || relFromRoot == "." || relFromRoot == ".." || strings.HasPrefix(relFromRoot, ".."+string(filepath.Separator)) {
-			return "", "", -1, fmt.Errorf("%w: download path escapes workspace", ErrPathEscape)
-		}
-		slashRel := filepath.ToSlash(relFromRoot)
+	// Case 1: Backend reported a path inside the workspace root (configured or canonical).
+	if slashRel, matched, matchErr := resolveReportedPathUnderRoot(workspaceRoot, realRoot, reported); matchErr != nil {
+		return "", "", -1, matchErr
+	} else if matched {
 		root, openErr := os.OpenRoot(realRoot)
 		if openErr != nil {
 			return "", "", -1, fmt.Errorf("%w: open workspace root: %v", ErrPathEscape, openErr)
 		}
 		defer func() { _ = root.Close() }()
 
-		if fi, statErr := root.Lstat(slashRel); statErr == nil {
-			if fi.Mode()&os.ModeSymlink != 0 {
-				return "", "", -1, fmt.Errorf("%w: downloaded file %q is a symlink", ErrPathEscape, slashRel)
+		// Inspect every component inside realRoot BEFORE trusting the file.
+		if err := verifyComponentsConfined(root, realRoot, slashRel, false); err != nil {
+			return "", "", -1, err
+		}
+
+		fi, statErr := root.Lstat(slashRel)
+		if statErr != nil {
+			if errors.Is(statErr, os.ErrNotExist) {
+				return "", "", -1, fmt.Errorf("downloaded file %q not found inside workspace: %w", slashRel, os.ErrNotExist)
 			}
-			if !fi.Mode().IsRegular() {
-				return "", "", -1, fmt.Errorf("%w: downloaded target %q is not a regular file", ErrPathEscape, slashRel)
-			}
-			if s.maxDownloadBytes > 0 && fi.Size() > s.maxDownloadBytes {
-				return "", "", -1, fmt.Errorf("%w: downloaded file exceeds max %d bytes", ports.ErrInvalidInput, s.maxDownloadBytes)
-			}
-			return cleanReported, slashRel, fi.Size(), nil
-		} else if !errors.Is(statErr, os.ErrNotExist) {
 			return "", "", -1, fmt.Errorf("%w: verify downloaded file: %v", ErrPathEscape, statErr)
 		}
-		// In-memory fake backends (e.g. pkg/ports/browser/fake) return the confined
-		// dest path without writing bytes to disk; confinement was still verified.
-		return cleanReported, slashRel, -1, nil
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return "", "", -1, fmt.Errorf("%w: downloaded file %q is a symlink", ErrPathEscape, slashRel)
+		}
+		if !fi.Mode().IsRegular() {
+			return "", "", -1, fmt.Errorf("%w: downloaded target %q is not a regular file", ErrPathEscape, slashRel)
+		}
+		if s.maxDownloadBytes > 0 && fi.Size() > s.maxDownloadBytes {
+			return "", "", -1, fmt.Errorf("%w: downloaded file exceeds max %d bytes", ports.ErrInvalidInput, s.maxDownloadBytes)
+		}
+		resolvedFile, evalErr := filepath.EvalSymlinks(filepath.Join(realRoot, filepath.FromSlash(slashRel)))
+		if evalErr != nil || !isStrictlyWithinDir(resolvedFile, realRoot) {
+			return "", "", -1, fmt.Errorf("%w: downloaded file %q resolves outside workspace", ErrPathEscape, slashRel)
+		}
+		relOut, relErr := filepath.Rel(realRoot, resolvedFile)
+		if relErr != nil || relOut == "." || relOut == ".." || strings.HasPrefix(relOut, ".."+string(filepath.Separator)) {
+			return "", "", -1, fmt.Errorf("%w: downloaded file %q escapes workspace", ErrPathEscape, slashRel)
+		}
+		return resolvedFile, filepath.ToSlash(relOut), fi.Size(), nil
 	}
 
 	// Case 2: Backend staged the download inside an explicitly configured
-	// DownloadStagingDir; copy bytes safely into workspace via os.OpenRoot.
+	// DownloadStagingDir (handling symlinked staging roots); copy bytes safely
+	// into workspace via os.OpenRoot.
 	if s.downloadStagingDir != "" {
 		stagingRoot, stageErr := ConfineWorkspaceRoot(s.downloadStagingDir)
-		if stageErr == nil && isStrictlyWithinDir(cleanReported, stagingRoot) {
-			srcAbs, srcRel, confErr := ConfineUploadPath(stagingRoot, cleanReported)
-			if confErr != nil {
-				return "", "", -1, fmt.Errorf("%w: staged download invalid: %v", ErrPathEscape, confErr)
+		if stageErr == nil {
+			srcRel, matched, matchErr := resolveReportedPathUnderRoot(s.downloadStagingDir, stagingRoot, reported)
+			if matchErr != nil {
+				return "", "", -1, matchErr
 			}
-			data, readErr := readBoundedFile(stagingRoot, srcRel, s.maxDownloadBytes)
-			if readErr != nil {
-				return "", "", -1, readErr
+			if matched {
+				srcAbs, confinedRel, confErr := ConfineUploadPath(stagingRoot, srcRel)
+				if confErr != nil {
+					if errors.Is(confErr, os.ErrNotExist) {
+						return "", "", -1, fmt.Errorf("staged download %q not found: %w", srcRel, os.ErrNotExist)
+					}
+					return "", "", -1, fmt.Errorf("%w: staged download invalid: %v", ErrPathEscape, confErr)
+				}
+				data, readErr := readBoundedFile(stagingRoot, confinedRel, s.maxDownloadBytes)
+				if readErr != nil {
+					return "", "", -1, readErr
+				}
+				targetRel := destRel
+				if strings.TrimSpace(dl.Filename) != "" && path.Base(destRel) == "download.bin" {
+					targetRel = path.Join(path.Dir(destRel), SanitizeDownloadFilename(dl.Filename))
+				}
+				writtenAbs, writtenSize, writeErr := WriteWorkspaceFile(workspaceRoot, targetRel, data, s.maxDownloadBytes)
+				if writeErr != nil {
+					return "", "", -1, writeErr
+				}
+				_ = os.Remove(srcAbs)
+				relOut, _ := filepath.Rel(realRoot, writtenAbs)
+				return writtenAbs, filepath.ToSlash(relOut), writtenSize, nil
 			}
-			targetRel := destRel
-			if strings.TrimSpace(dl.Filename) != "" && path.Base(destRel) == "download.bin" {
-				targetRel = path.Join(path.Dir(destRel), SanitizeDownloadFilename(dl.Filename))
-			}
-			writtenAbs, writtenSize, writeErr := WriteWorkspaceFile(realRoot, targetRel, data, s.maxDownloadBytes)
-			if writeErr != nil {
-				return "", "", -1, writeErr
-			}
-			_ = os.Remove(srcAbs)
-			relOut, _ := filepath.Rel(realRoot, writtenAbs)
-			return writtenAbs, filepath.ToSlash(relOut), writtenSize, nil
 		}
 	}
 
 	// Fail closed: backend reported a path outside the bot workspace.
 	return "", "", -1, fmt.Errorf("%w: browser download landed outside workspace", ErrPathEscape)
+}
+
+func validateRawReportedPath(reported string) error {
+	if reported == "" {
+		return fmt.Errorf("%w: backend returned empty download path", ErrPathEscape)
+	}
+	for _, r := range reported {
+		if r == '\x00' || r < 0x20 || r == 0x7f || r == '\\' {
+			return fmt.Errorf("%w: backend returned invalid download path", ErrPathEscape)
+		}
+	}
+	if len(reported) >= 2 && unicode.IsLetter(rune(reported[0])) && reported[1] == ':' {
+		return fmt.Errorf("%w: backend returned drive-prefixed download path", ErrPathEscape)
+	}
+	for _, seg := range strings.Split(reported, "/") {
+		if seg == ".." {
+			return fmt.Errorf("%w: backend returned download path with traversal segment", ErrPathEscape)
+		}
+	}
+	return nil
+}
+
+// resolveReportedPathUnderRoot checks whether rawPath (already validated to
+// have no control chars, backslashes, drive prefixes, or `..` segments) maps
+// inside configuredRoot or its symlink-resolved realRoot.
+func resolveReportedPathUnderRoot(configuredRoot, realRoot, rawPath string) (string, bool, error) {
+	absRoot, _ := filepath.Abs(strings.TrimSpace(configuredRoot))
+	if !strings.HasPrefix(rawPath, "/") {
+		return "", false, nil
+	}
+	if rel, err := normalizeWorkspaceRelativePath(absRoot, realRoot, rawPath); err == nil {
+		return rel, true, nil
+	}
+	// Resolve symlinks on the existing parent directory of rawPath so symlinked
+	// workspace/staging roots (or macOS /var -> /private/var ancestors) match realRoot.
+	cleanReported := filepath.Clean(rawPath)
+	parentDir := filepath.Dir(cleanReported)
+	baseName := filepath.Base(cleanReported)
+	if baseName == "" || baseName == "." || baseName == ".." || baseName == string(filepath.Separator) {
+		return "", false, nil
+	}
+	resolvedParent, err := filepath.EvalSymlinks(parentDir)
+	if err != nil {
+		return "", false, nil
+	}
+	if !isWithinOrEqualDir(resolvedParent, realRoot) {
+		return "", false, nil
+	}
+	candidate := filepath.Join(resolvedParent, baseName)
+	if !isStrictlyWithinDir(candidate, realRoot) {
+		return "", false, nil
+	}
+	rel, err := filepath.Rel(realRoot, candidate)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false, fmt.Errorf("%w: download path escapes root", ErrPathEscape)
+	}
+	return filepath.ToSlash(rel), true, nil
 }
 
 func readBoundedFile(rootDir, relPath string, maxBytes int64) ([]byte, error) {
@@ -1017,7 +1212,8 @@ func readBoundedFile(rootDir, relPath string, maxBytes int64) ([]byte, error) {
 // Tabs runs `browser_tabs` (`list`, `new`, `switch`, `close`) with fail-closed
 // policy.Decide + pre-dispatch audit, non-overridable sensitive-site filtering
 // and URL sanitization (so unconsented personal tabs or URL tokens never leak),
-// ref invalidation on tab change, browser tainting, and `brw.brw_extract` logs.
+// ref + actions page-cache invalidation on tab change, browser tainting, and
+// `brw.brw_extract` logs.
 func (s *Service) Tabs(ctx context.Context, target Target, req TabsRequest) (TabsResult, error) {
 	ctx, span := s.tracer.Start(ctx, "browser.extract.tabs")
 	defer span.End()
@@ -1049,28 +1245,78 @@ func (s *Service) Tabs(ctx context.Context, target Target, req TabsRequest) (Tab
 		return TabsResult{}, err
 	}
 
-	// Validate new-tab URL before planning or opening sessions.
-	newURL := strings.TrimSpace(req.URL)
+	tabID := strings.TrimSpace(req.TabID)
+	if (op == "switch" || op == "close") && tabID == "" {
+		return TabsResult{}, fmt.Errorf("%w: tab_id is required for browser_tabs %s", ports.ErrInvalidInput, op)
+	}
+
+	// Only honor req.URL on op == "new". Ignore caller-supplied req.URL on
+	// "list", "switch", and "close" so it can never spoof BrowserRouter.Resolve,
+	// PolicyRequest.Site/Target, approval summaries, or AuditEntry.Target.
+	newURL := ""
+	if op == "new" {
+		newURL = strings.TrimSpace(req.URL)
+		if newURL != "" {
+			if err := validateTabURL(newURL); err != nil {
+				if errors.Is(err, ErrSiteBlocked) {
+					rm := fallbackRouteMeta(target)
+					blockedInfo := actions.BuildPageInfo(newURL, nil, "", nil, false)
+					callArgs, _ := json.Marshal(map[string]any{"action": op, "url": blockedInfo.URL})
+					call := ports.ToolCall{ID: target.CallID, Name: ToolBrowserTabs, Arguments: callArgs}
+					ann := &ports.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: boolPtr(true)}
+					_, _, _ = s.recordBlockedSite(ctx, target, rm, blockedInfo, call, ann)
+					s.emitLog(ctx, target, ToolBrowserTabs, rm, ports.ActionKindChange, "blocked")
+					s.recordToolMetric(ctx, "blocked")
+				}
+				return TabsResult{}, err
+			}
+		}
+	}
+
+	// Check target.CurrentURL against the non-overridable sensitive-site and
+	// cloud-metadata blocklist (exempting "about:blank").
+	currentURL := strings.TrimSpace(target.CurrentURL)
+	if currentURL != "" && isBlockedBrowserURL(currentURL) {
+		rm := fallbackRouteMeta(target)
+		blockedInfo := actions.BuildPageInfo(currentURL, nil, "", nil, false)
+		callArgs, _ := json.Marshal(map[string]any{"action": op, "tab_id": tabID})
+		call := ports.ToolCall{ID: target.CallID, Name: ToolBrowserTabs, Arguments: callArgs}
+		ann := &ports.ToolAnnotations{ReadOnlyHint: readOnly, OpenWorldHint: boolPtr(!readOnly)}
+		_, _, _ = s.recordBlockedSite(ctx, target, rm, blockedInfo, call, ann)
+		s.emitLog(ctx, target, ToolBrowserTabs, rm, blockedInfo.Classify(call, ann), "blocked")
+		s.recordToolMetric(ctx, "blocked")
+		return TabsResult{}, ErrSiteBlocked
+	}
+
+	tabCtrl := resolveTabController(target)
+
+	// Determine the authoritative URL for routing, site-blocking, policy, and audit:
+	// - op == "new" with non-empty newURL -> newURL
+	// - op == "switch" -> resolve destination tab FIRST and evaluate destination URL
+	// - op == "list" / "close" (or blank "new") -> target.CurrentURL
+	policyURL := currentURL
 	if op == "new" && newURL != "" {
-		if err := validateTabURL(newURL); err != nil {
-			if errors.Is(err, ErrSiteBlocked) {
+		policyURL = newURL
+	}
+
+	if op == "switch" {
+		destURL, found := s.preResolveSwitchTabURL(ctx, target, tabCtrl, tabID)
+		if found && destURL != "" {
+			if isBlockedTabNavigationURL(destURL) {
 				rm := fallbackRouteMeta(target)
-				blockedInfo := actions.BuildPageInfo(newURL, nil, "", nil, false)
-				callArgs, _ := json.Marshal(map[string]any{"action": op, "url": blockedInfo.URL})
+				blockedInfo := actions.BuildPageInfo(destURL, nil, "", nil, false)
+				callArgs, _ := json.Marshal(map[string]any{"action": op, "tab_id": tabID})
 				call := ports.ToolCall{ID: target.CallID, Name: ToolBrowserTabs, Arguments: callArgs}
 				ann := &ports.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: boolPtr(true)}
 				_, _, _ = s.recordBlockedSite(ctx, target, rm, blockedInfo, call, ann)
 				s.emitLog(ctx, target, ToolBrowserTabs, rm, ports.ActionKindChange, "blocked")
 				s.recordToolMetric(ctx, "blocked")
+				return TabsResult{}, ErrSiteBlocked
 			}
-			return TabsResult{}, err
+			policyURL = destURL
 		}
 	}
-	if (op == "switch" || op == "close") && strings.TrimSpace(req.TabID) == "" {
-		return TabsResult{}, fmt.Errorf("%w: tab_id is required for browser_tabs %s", ports.ErrInvalidInput, op)
-	}
 
-	tabCtrl := resolveTabController(target)
 	var (
 		plan      executionPlan
 		routeMeta routeContext
@@ -1087,8 +1333,18 @@ func (s *Service) Tabs(ctx context.Context, target Target, req TabsRequest) (Tab
 		browserID = firstNonEmpty(tabCtrl.ID(), target.browserID())
 	} else {
 		var planErr error
-		plan, planErr = s.planExecutionTarget(ctx, target, firstNonEmpty(newURL, target.CurrentURL))
+		plan, planErr = s.planExecutionTarget(ctx, target, policyURL)
 		if planErr != nil {
+			if errors.Is(planErr, ports.ErrSiteBlocked) {
+				blockedInfo := actions.BuildPageInfo(policyURL, nil, "", nil, false)
+				callArgs, _ := json.Marshal(map[string]any{"action": op, "tab_id": tabID})
+				call := ports.ToolCall{ID: target.CallID, Name: ToolBrowserTabs, Arguments: callArgs}
+				ann := &ports.ToolAnnotations{ReadOnlyHint: readOnly, OpenWorldHint: boolPtr(!readOnly)}
+				_, _, _ = s.recordBlockedSite(ctx, target, plan.routeMeta, blockedInfo, call, ann)
+				s.emitLog(ctx, target, ToolBrowserTabs, plan.routeMeta, blockedInfo.Classify(call, ann), "blocked")
+				s.recordToolMetric(ctx, "blocked")
+				return TabsResult{}, ErrSiteBlocked
+			}
 			s.emitLog(ctx, target, ToolBrowserTabs, plan.routeMeta, kindHint, outcomeLabel(planErr))
 			s.recordToolMetric(ctx, outcomeLabel(planErr))
 			return TabsResult{}, planErr
@@ -1097,11 +1353,10 @@ func (s *Service) Tabs(ctx context.Context, target Target, req TabsRequest) (Tab
 		browserID = plan.refBrowserID
 	}
 
-	pageURL := firstNonEmpty(newURL, target.CurrentURL)
-	pageInfo := actions.BuildPageInfo(pageURL, nil, "", nil, false)
+	pageInfo := actions.BuildPageInfo(policyURL, nil, "", nil, false)
 	callArgs, _ := json.Marshal(map[string]any{
 		"action": op,
-		"tab_id": strings.TrimSpace(req.TabID),
+		"tab_id": tabID,
 	})
 	call := ports.ToolCall{
 		ID:        target.CallID,
@@ -1122,11 +1377,14 @@ func (s *Service) Tabs(ctx context.Context, target Target, req TabsRequest) (Tab
 
 	var tabs []ports.BrowserTab
 	var activeID string
+	var blockedPostURL string
+
+	aliasIDs := collectBrowserAliasIDs(target.browserID(), browserID)
 
 	if tabCtrl != nil && target.BrowserSession == nil {
-		tabs, activeID, err = s.dispatchTabController(callCtx, browserID, tabCtrl, op, strings.TrimSpace(req.TabID), newURL)
+		tabs, activeID, blockedPostURL, err = s.dispatchTabController(callCtx, aliasIDs, tabCtrl, op, tabID, newURL)
 	} else {
-		sess, _, effRoute, effBrowserID, acqErr := s.acquireExecutionTarget(ctx, target, plan, pageURL)
+		sess, _, effRoute, effBrowserID, acqErr := s.acquireExecutionTarget(ctx, target, plan, policyURL)
 		if acqErr != nil {
 			s.emitLog(ctx, target, ToolBrowserTabs, routeMeta, decision.Kind, "error")
 			s.recordToolMetric(ctx, "error")
@@ -1134,12 +1392,17 @@ func (s *Service) Tabs(ctx context.Context, target Target, req TabsRequest) (Tab
 		}
 		routeMeta = effRoute
 		browserID = effBrowserID
+		aliasIDs = collectBrowserAliasIDs(target.browserID(), browserID)
 		if sess == nil {
 			return TabsResult{}, ErrNoBrowserTarget
 		}
-		tabs, activeID, err = s.dispatchBrowserSessionTabs(callCtx, browserID, sess, op, strings.TrimSpace(req.TabID), newURL)
+		tabs, activeID, blockedPostURL, err = s.dispatchBrowserSessionTabs(callCtx, aliasIDs, sess, op, tabID, newURL)
 	}
 	if err != nil {
+		if errors.Is(err, ErrSiteBlocked) {
+			blockedInfo := actions.BuildPageInfo(firstNonEmpty(blockedPostURL, policyURL), nil, "", nil, false)
+			_, _, _ = s.recordBlockedSite(ctx, target, routeMeta, blockedInfo, call, ann)
+		}
 		s.emitLog(ctx, target, ToolBrowserTabs, routeMeta, decision.Kind, outcomeLabel(err))
 		s.recordToolMetric(ctx, outcomeLabel(err))
 		return TabsResult{}, s.scrubError(err)
@@ -1170,6 +1433,80 @@ func (s *Service) Tabs(ctx context.Context, target Target, req TabsRequest) (Tab
 	return res, nil
 }
 
+func (s *Service) preResolveSwitchTabURL(
+	ctx context.Context,
+	target Target,
+	tabCtrl TabController,
+	tabID string,
+) (string, bool) {
+	if tabCtrl != nil && target.BrowserSession == nil {
+		for _, t := range tabCtrl.Tabs() {
+			if string(t.ID) == tabID {
+				return strings.TrimSpace(t.URL), true
+			}
+		}
+		return "", false
+	}
+	sess := target.BrowserSession
+	if sess == nil {
+		sess = s.findAnyCachedSession(target.browserID())
+	}
+	if sess == nil {
+		return "", false
+	}
+	callCtx, cancel := s.deriveTimeout(ctx)
+	defer cancel()
+	rawTabs, err := sess.Tabs(callCtx)
+	if err != nil {
+		return "", false
+	}
+	for _, t := range rawTabs {
+		if t.ID == tabID {
+			return strings.TrimSpace(t.URL), true
+		}
+	}
+	return "", false
+}
+
+func collectBrowserAliasIDs(ids ...string) []string {
+	var out []string
+	for _, id := range ids {
+		trimmed := strings.TrimSpace(id)
+		if trimmed != "" && !slices.Contains(out, trimmed) {
+			out = append(out, trimmed)
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, "default")
+	}
+	return out
+}
+
+// invalidateBrowserState invalidates snapshot refs and clears/updates
+// actions.Service cached page state (currentURL, title, fieldNames, nativeRefs)
+// across all bound browser IDs whenever a tab mutation occurs.
+func (s *Service) invalidateBrowserState(browserIDs []string, activeURL, activeTitle string) {
+	for _, id := range browserIDs {
+		s.snapshots.Refs(id).InvalidateAll()
+	}
+	if s.actions == nil {
+		return
+	}
+	for _, id := range browserIDs {
+		s.actions.ClearPageState(id)
+	}
+	trimmedURL := strings.TrimSpace(activeURL)
+	if trimmedURL != "" && !isAboutBlank(trimmedURL) && !isBlockedTabNavigationURL(trimmedURL) {
+		snap := snapshot.Snapshot{
+			URL:   trimmedURL,
+			Title: strings.TrimSpace(activeTitle),
+		}
+		for _, id := range browserIDs {
+			s.actions.RecordSnapshot(id, snap)
+		}
+	}
+}
+
 func resolveTabController(t Target) TabController {
 	if t.TabSession != nil {
 		return t.TabSession
@@ -1184,132 +1521,262 @@ func resolveTabController(t Target) TabController {
 
 func (s *Service) dispatchTabController(
 	ctx context.Context,
-	browserID string,
+	browserIDs []string,
 	ctrl TabController,
 	op, tabID, newURL string,
-) ([]ports.BrowserTab, string, error) {
+) (tabs []ports.BrowserTab, activeID string, blockedURL string, err error) {
 	switch op {
 	case "list":
-		return filterAndSanitizeSessionTabs(ctrl.Tabs()), activeSessionTabID(ctrl.Tabs()), nil
+		rawTabs := ctrl.Tabs()
+		return filterAndSanitizeSessionTabs(rawTabs), activeSessionTabID(rawTabs), "", nil
 
 	case "new":
+		prevActiveID := activeSessionTabID(ctrl.Tabs())
 		info, err := ctrl.NewTab(ctx, newURL)
 		if err != nil {
-			return nil, "", err
+			return nil, "", "", err
 		}
-		s.snapshots.Refs(browserID).InvalidateAll()
-		tabs := filterAndSanitizeSessionTabs(ctrl.Tabs())
-		return tabs, string(info.ID), nil
+		rawTabs := ctrl.Tabs()
+		liveURL := resolveSessionTabURL(rawTabs, info.ID, info.URL)
+		if isBlockedTabNavigationURL(info.URL) || isBlockedTabNavigationURL(liveURL) {
+			_ = ctrl.CloseTab(ctx, info.ID)
+			if prevActiveID != "" && prevActiveID != string(info.ID) {
+				_, _ = ctrl.SwitchTab(ctx, target.ID(prevActiveID))
+			}
+			s.invalidateBrowserState(browserIDs, "", "")
+			return nil, "", firstNonEmpty(liveURL, info.URL), ErrSiteBlocked
+		}
+		sanitized := filterAndSanitizeSessionTabs(rawTabs)
+		activeURL, activeTitle := findSanitizedTab(sanitized, string(info.ID))
+		s.invalidateBrowserState(browserIDs, activeURL, activeTitle)
+		return sanitized, string(info.ID), "", nil
 
 	case "switch":
-		// Refuse switching onto a sensitive-site tab.
-		for _, t := range ctrl.Tabs() {
-			if string(t.ID) == tabID && t.URL != "" && isBlockedBrowserURL(t.URL) {
-				return nil, "", ErrSiteBlocked
+		preTabs := ctrl.Tabs()
+		prevActiveID := activeSessionTabID(preTabs)
+		for _, t := range preTabs {
+			if string(t.ID) == tabID && isBlockedTabNavigationURL(t.URL) {
+				return nil, "", t.URL, ErrSiteBlocked
 			}
 		}
 		info, err := ctrl.SwitchTab(ctx, target.ID(tabID))
 		if err != nil {
-			return nil, "", err
+			return nil, "", "", err
 		}
-		s.snapshots.Refs(browserID).InvalidateAll()
-		tabs := filterAndSanitizeSessionTabs(ctrl.Tabs())
-		return tabs, string(info.ID), nil
+		rawTabs := ctrl.Tabs()
+		liveURL := resolveSessionTabURL(rawTabs, info.ID, info.URL)
+		if isBlockedTabNavigationURL(info.URL) || isBlockedTabNavigationURL(liveURL) {
+			if prevActiveID != "" && prevActiveID != string(info.ID) {
+				_, _ = ctrl.SwitchTab(ctx, target.ID(prevActiveID))
+			}
+			s.invalidateBrowserState(browserIDs, "", "")
+			return nil, "", firstNonEmpty(liveURL, info.URL), ErrSiteBlocked
+		}
+		sanitized := filterAndSanitizeSessionTabs(rawTabs)
+		activeURL, activeTitle := findSanitizedTab(sanitized, string(info.ID))
+		s.invalidateBrowserState(browserIDs, activeURL, activeTitle)
+		return sanitized, string(info.ID), "", nil
 
 	case "close":
 		if err := ctrl.CloseTab(ctx, target.ID(tabID)); err != nil {
-			return nil, "", err
+			return nil, "", "", err
 		}
-		s.snapshots.Refs(browserID).InvalidateAll()
-		tabs := filterAndSanitizeSessionTabs(ctrl.Tabs())
-		return tabs, activeSessionTabID(ctrl.Tabs()), nil
+		rawTabs := ctrl.Tabs()
+		sanitized := filterAndSanitizeSessionTabs(rawTabs)
+		active := activeSessionTabID(rawTabs)
+		activeURL, activeTitle := findSanitizedTab(sanitized, active)
+		s.invalidateBrowserState(browserIDs, activeURL, activeTitle)
+		return sanitized, active, "", nil
 
 	default:
-		return nil, "", fmt.Errorf("%w: unsupported tab operation %q", ports.ErrInvalidInput, op)
+		return nil, "", "", fmt.Errorf("%w: unsupported tab operation %q", ports.ErrInvalidInput, op)
 	}
 }
 
 func (s *Service) dispatchBrowserSessionTabs(
 	ctx context.Context,
-	browserID string,
+	browserIDs []string,
 	sess ports.BrowserSession,
 	op, tabID, newURL string,
-) ([]ports.BrowserTab, string, error) {
+) (tabs []ports.BrowserTab, activeID string, blockedURL string, err error) {
 	switch op {
 	case "list":
 		rawTabs, err := sess.Tabs(ctx)
 		if err != nil {
-			return nil, "", err
+			return nil, "", "", err
 		}
 		filtered := filterAndSanitizePortsTabs(rawTabs)
-		return filtered, activePortsTabID(filtered), nil
+		return filtered, activePortsTabID(filtered), "", nil
 
 	case "new":
 		ctrl, ok := sess.(BrowserTabController)
 		if !ok {
-			return nil, "", fmt.Errorf("%w: backend %s does not support opening tabs", ports.ErrInvalidInput, sess.BackendKind())
+			return nil, "", "", fmt.Errorf("%w: backend %s does not support opening tabs", ports.ErrInvalidInput, sess.BackendKind())
+		}
+		prevActiveID := ""
+		if preTabs, preErr := sess.Tabs(ctx); preErr == nil {
+			prevActiveID = activePortsTabID(filterAndSanitizePortsTabs(preTabs))
 		}
 		created, err := ctrl.NewTab(ctx, newURL)
 		if err != nil {
-			return nil, "", err
+			return nil, "", "", err
 		}
-		s.snapshots.Refs(browserID).InvalidateAll()
-		rawTabs, err := sess.Tabs(ctx)
-		if err != nil {
-			return []ports.BrowserTab{sanitizeBrowserTab(created)}, created.ID, nil
+		if isBlockedTabNavigationURL(created.URL) {
+			_ = ctrl.CloseTab(ctx, created.ID)
+			if prevActiveID != "" && prevActiveID != created.ID {
+				_, _ = ctrl.SwitchTab(ctx, prevActiveID)
+			}
+			s.invalidateBrowserState(browserIDs, "", "")
+			return nil, "", created.URL, ErrSiteBlocked
+		}
+		rawTabs, tabsErr := sess.Tabs(ctx)
+		if tabsErr != nil {
+			// Never return an unfiltered blocked tab when follow-up Tabs fails.
+			filtered := filterAndSanitizePortsTabs([]ports.BrowserTab{created})
+			if len(filtered) == 0 {
+				_ = ctrl.CloseTab(ctx, created.ID)
+				if prevActiveID != "" && prevActiveID != created.ID {
+					_, _ = ctrl.SwitchTab(ctx, prevActiveID)
+				}
+				s.invalidateBrowserState(browserIDs, "", "")
+				return nil, "", created.URL, ErrSiteBlocked
+			}
+			s.invalidateBrowserState(browserIDs, filtered[0].URL, filtered[0].Title)
+			return filtered, created.ID, "", nil
+		}
+		liveURL := resolvePortsTabURL(rawTabs, created.ID, created.URL)
+		if isBlockedTabNavigationURL(liveURL) {
+			_ = ctrl.CloseTab(ctx, created.ID)
+			if prevActiveID != "" && prevActiveID != created.ID {
+				_, _ = ctrl.SwitchTab(ctx, prevActiveID)
+			}
+			s.invalidateBrowserState(browserIDs, "", "")
+			return nil, "", liveURL, ErrSiteBlocked
 		}
 		filtered := filterAndSanitizePortsTabs(rawTabs)
-		return filtered, firstNonEmpty(created.ID, activePortsTabID(filtered)), nil
+		active := firstNonEmpty(created.ID, activePortsTabID(filtered))
+		activeURL, activeTitle := findSanitizedTab(filtered, active)
+		s.invalidateBrowserState(browserIDs, activeURL, activeTitle)
+		return filtered, active, "", nil
 
 	case "switch":
 		ctrl, ok := sess.(BrowserTabController)
 		if !ok {
-			return nil, "", fmt.Errorf("%w: backend %s does not support switching tabs", ports.ErrInvalidInput, sess.BackendKind())
+			return nil, "", "", fmt.Errorf("%w: backend %s does not support switching tabs", ports.ErrInvalidInput, sess.BackendKind())
 		}
-		// Verify target tab is visible and not a blocked sensitive site.
-		if rawTabs, err := sess.Tabs(ctx); err == nil {
-			for _, t := range rawTabs {
-				if t.ID == tabID && t.URL != "" && isBlockedBrowserURL(t.URL) {
-					return nil, "", ErrSiteBlocked
+		prevActiveID := ""
+		if preTabs, preErr := sess.Tabs(ctx); preErr == nil {
+			prevActiveID = activePortsTabID(filterAndSanitizePortsTabs(preTabs))
+			for _, t := range preTabs {
+				if t.ID == tabID && isBlockedTabNavigationURL(t.URL) {
+					return nil, "", t.URL, ErrSiteBlocked
 				}
 			}
 		}
 		switched, err := ctrl.SwitchTab(ctx, tabID)
 		if err != nil {
-			return nil, "", err
+			return nil, "", "", err
 		}
-		s.snapshots.Refs(browserID).InvalidateAll()
-		rawTabs, err := sess.Tabs(ctx)
-		if err != nil {
-			return []ports.BrowserTab{sanitizeBrowserTab(switched)}, switched.ID, nil
+		if isBlockedTabNavigationURL(switched.URL) {
+			if prevActiveID != "" && prevActiveID != switched.ID {
+				_, _ = ctrl.SwitchTab(ctx, prevActiveID)
+			}
+			s.invalidateBrowserState(browserIDs, "", "")
+			return nil, "", switched.URL, ErrSiteBlocked
+		}
+		rawTabs, tabsErr := sess.Tabs(ctx)
+		if tabsErr != nil {
+			// Never return an unfiltered blocked tab when follow-up Tabs fails.
+			filtered := filterAndSanitizePortsTabs([]ports.BrowserTab{switched})
+			if len(filtered) == 0 {
+				if prevActiveID != "" && prevActiveID != switched.ID {
+					_, _ = ctrl.SwitchTab(ctx, prevActiveID)
+				}
+				s.invalidateBrowserState(browserIDs, "", "")
+				return nil, "", switched.URL, ErrSiteBlocked
+			}
+			s.invalidateBrowserState(browserIDs, filtered[0].URL, filtered[0].Title)
+			return filtered, switched.ID, "", nil
+		}
+		liveURL := resolvePortsTabURL(rawTabs, firstNonEmpty(switched.ID, tabID), switched.URL)
+		if isBlockedTabNavigationURL(liveURL) {
+			if prevActiveID != "" && prevActiveID != firstNonEmpty(switched.ID, tabID) {
+				_, _ = ctrl.SwitchTab(ctx, prevActiveID)
+			}
+			s.invalidateBrowserState(browserIDs, "", "")
+			return nil, "", liveURL, ErrSiteBlocked
 		}
 		filtered := filterAndSanitizePortsTabs(rawTabs)
-		return filtered, firstNonEmpty(switched.ID, activePortsTabID(filtered)), nil
+		active := firstNonEmpty(switched.ID, activePortsTabID(filtered))
+		activeURL, activeTitle := findSanitizedTab(filtered, active)
+		s.invalidateBrowserState(browserIDs, activeURL, activeTitle)
+		return filtered, active, "", nil
 
 	case "close":
 		ctrl, ok := sess.(BrowserTabController)
 		if !ok {
-			return nil, "", fmt.Errorf("%w: backend %s does not support closing tabs", ports.ErrInvalidInput, sess.BackendKind())
+			return nil, "", "", fmt.Errorf("%w: backend %s does not support closing tabs", ports.ErrInvalidInput, sess.BackendKind())
 		}
 		if err := ctrl.CloseTab(ctx, tabID); err != nil {
-			return nil, "", err
+			return nil, "", "", err
 		}
-		s.snapshots.Refs(browserID).InvalidateAll()
-		rawTabs, err := sess.Tabs(ctx)
-		if err != nil {
-			return nil, "", nil
+		rawTabs, tabsErr := sess.Tabs(ctx)
+		if tabsErr != nil {
+			s.invalidateBrowserState(browserIDs, "", "")
+			return nil, "", "", nil
 		}
 		filtered := filterAndSanitizePortsTabs(rawTabs)
-		return filtered, activePortsTabID(filtered), nil
+		active := activePortsTabID(filtered)
+		activeURL, activeTitle := findSanitizedTab(filtered, active)
+		s.invalidateBrowserState(browserIDs, activeURL, activeTitle)
+		return filtered, active, "", nil
 
 	default:
-		return nil, "", fmt.Errorf("%w: unsupported tab operation %q", ports.ErrInvalidInput, op)
+		return nil, "", "", fmt.Errorf("%w: unsupported tab operation %q", ports.ErrInvalidInput, op)
 	}
+}
+
+func isBlockedTabNavigationURL(rawURL string) bool {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" || isAboutBlank(trimmed) {
+		return false
+	}
+	return isBlockedBrowserURL(trimmed) || isDisallowedRedirectScheme(trimmed)
+}
+
+func resolveSessionTabURL(tabs []session.TabInfo, id target.ID, fallback string) string {
+	for _, t := range tabs {
+		if t.ID == id && strings.TrimSpace(t.URL) != "" {
+			return strings.TrimSpace(t.URL)
+		}
+	}
+	return strings.TrimSpace(fallback)
+}
+
+func resolvePortsTabURL(tabs []ports.BrowserTab, id string, fallback string) string {
+	for _, t := range tabs {
+		if t.ID == id && strings.TrimSpace(t.URL) != "" {
+			return strings.TrimSpace(t.URL)
+		}
+	}
+	return strings.TrimSpace(fallback)
+}
+
+func findSanitizedTab(tabs []ports.BrowserTab, id string) (string, string) {
+	if id == "" {
+		return "", ""
+	}
+	for _, t := range tabs {
+		if t.ID == id {
+			return t.URL, t.Title
+		}
+	}
+	return "", ""
 }
 
 func validateTabURL(rawURL string) error {
 	trimmed := strings.TrimSpace(rawURL)
-	if trimmed == "" {
+	if trimmed == "" || isAboutBlank(trimmed) {
 		return nil
 	}
 	if isBlockedBrowserURL(trimmed) {
@@ -1330,13 +1797,12 @@ func validateTabURL(rawURL string) error {
 func filterAndSanitizeSessionTabs(tabs []session.TabInfo) []ports.BrowserTab {
 	out := make([]ports.BrowserTab, 0, len(tabs))
 	for _, t := range tabs {
-		if t.URL != "" && !strings.EqualFold(t.URL, "about:blank") && isBlockedBrowserURL(t.URL) {
+		if isBlockedTabNavigationURL(t.URL) {
 			continue
 		}
 		out = append(out, sanitizeBrowserTab(ports.BrowserTab{
 			ID:     string(t.ID),
 			URL:    t.URL,
-			Origin: extractOrigin(t.URL),
 			Title:  t.Title,
 			Active: t.Active,
 		}))
@@ -1347,7 +1813,7 @@ func filterAndSanitizeSessionTabs(tabs []session.TabInfo) []ports.BrowserTab {
 func filterAndSanitizePortsTabs(tabs []ports.BrowserTab) []ports.BrowserTab {
 	out := make([]ports.BrowserTab, 0, len(tabs))
 	for _, t := range tabs {
-		if t.URL != "" && !strings.EqualFold(t.URL, "about:blank") && isBlockedBrowserURL(t.URL) {
+		if isBlockedTabNavigationURL(t.URL) {
 			continue
 		}
 		out = append(out, sanitizeBrowserTab(t))
@@ -1356,15 +1822,25 @@ func filterAndSanitizePortsTabs(tabs []ports.BrowserTab) []ports.BrowserTab {
 }
 
 func sanitizeBrowserTab(tab ports.BrowserTab) ports.BrowserTab {
-	if tab.URL != "" && !strings.EqualFold(tab.URL, "about:blank") {
-		cleanURL, _, _ := actions.SanitizePageURL(tab.URL)
-		if cleanURL != "" {
-			tab.URL = cleanURL
+	rawURL := strings.TrimSpace(tab.URL)
+	switch {
+	case rawURL == "":
+		tab.URL = ""
+	case isAboutBlank(rawURL):
+		tab.URL = "about:blank"
+	default:
+		cleanURL, _, _ := actions.SanitizePageURL(rawURL)
+		// Clear tab.URL if SanitizePageURL returns empty or a non-origin fallback
+		// so unredacted userinfo/query tokens on malformed URLs can never leak.
+		if cleanURL == "" || extractOrigin(cleanURL) == "" {
+			tab.URL = ""
+		} else {
+			tab.URL = snapshot.SanitizeForEventLog(cleanURL)
 		}
 	}
-	if tab.Origin == "" {
-		tab.Origin = extractOrigin(tab.URL)
-	}
+	// Always recompute Origin strictly from the sanitized URL rather than
+	// preserving raw backend-supplied tab.Origin.
+	tab.Origin = extractOrigin(tab.URL)
 	tab.Title = snapshot.SanitizeForEventLog(tab.Title)
 	return tab
 }
@@ -1372,7 +1848,7 @@ func sanitizeBrowserTab(tab ports.BrowserTab) ports.BrowserTab {
 func activeSessionTabID(tabs []session.TabInfo) string {
 	for _, t := range tabs {
 		if t.Active {
-			if t.URL != "" && !strings.EqualFold(t.URL, "about:blank") && isBlockedBrowserURL(t.URL) {
+			if isBlockedTabNavigationURL(t.URL) {
 				return ""
 			}
 			return string(t.ID)
