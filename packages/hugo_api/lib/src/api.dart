@@ -31,6 +31,7 @@ import 'package:hugo_api/src/api/mcp_api.dart';
 import 'package:hugo_api/src/api/mcpgateway_api.dart';
 import 'package:hugo_api/src/api/me_api.dart';
 import 'package:hugo_api/src/api/memory_api.dart';
+import 'package:hugo_api/src/api/models_api.dart';
 import 'package:hugo_api/src/api/oidc_api.dart';
 import 'package:hugo_api/src/api/platform_api.dart';
 import 'package:hugo_api/src/api/plugins_api.dart';
@@ -278,6 +279,12 @@ class HugoApi {
   /// by doing that all interceptors will not be executed
   MemoryApi getMemoryApi() {
     return MemoryApi(dio);
+  }
+
+  /// Get ModelsApi instance, base route and serializer can be overridden by a given but be careful,
+  /// by doing that all interceptors will not be executed
+  ModelsApi getModelsApi() {
+    return ModelsApi(dio);
   }
 
   /// Get OidcApi instance, base route and serializer can be overridden by a given but be careful,

@@ -37,6 +37,11 @@
         - companion
         - host_with_failover
         - local
+        x-enumNames:
+        - ListBotsParamsPlacementHost
+        - ListBotsParamsPlacementCompanion
+        - ListBotsParamsPlacementHostWithFailover
+        - ListBotsParamsPlacementLocal
         - cloud
         - hybrid
     - name: approval_mode

@@ -26,6 +26,9 @@ export const EVENT_TYPES = [
   'mcp.server.health',
   'memory.changed',
   'message.created',
+  'model.policy.changed',
+  'model.profile.changed',
+  'model.selection.resolved',
   'plugin.installed',
   'plugin.revoked',
   'question.answered',
@@ -469,6 +472,61 @@ export interface MessageCreatedEvent extends EventEnvelopeBase {
   data: MessageCreatedData;
 }
 
+export interface ModelPolicyChangedData {
+  policy_id: string;
+  lock_mode: 'unrestricted' | 'curated' | 'profile_locked' | 'cloud_auto_only';
+  version: number;
+  allow_custom_profile_text?: boolean;
+  allow_local_byok?: boolean;
+  bot_id?: string | null;
+  locked_profile_id?: string | null;
+  max_cost_tier?: 'economy' | 'standard' | 'flagship' | 'unlimited';
+  max_reasoning_effort?: 'auto' | 'none' | 'low' | 'medium' | 'high' | 'max';
+  op?: 'upserted' | 'deleted';
+  role_name?: string | null;
+}
+
+export interface ModelPolicyChangedEvent extends EventEnvelopeBase {
+  readonly type: 'model.policy.changed';
+  data: ModelPolicyChangedData;
+}
+
+export interface ModelProfileChangedData {
+  profile_id: string;
+  scope: 'user' | 'bot' | 'account';
+  version: number;
+  op: 'created' | 'updated' | 'deleted';
+  bot_id?: string | null;
+  locked_by_org?: boolean;
+  owner_user_id?: string | null;
+  slug?: string;
+}
+
+export interface ModelProfileChangedEvent extends EventEnvelopeBase {
+  readonly type: 'model.profile.changed';
+  data: ModelProfileChangedData;
+}
+
+export interface ModelSelectionResolvedData {
+  selection_id: string;
+  conversation_id: string;
+  bot_id: string;
+  mode_requested: 'cloud' | 'profile' | 'manual';
+  resolved_target: string;
+  provider_scope: 'cloud' | 'local';
+  reasoning_effort: 'auto' | 'none' | 'low' | 'medium' | 'high' | 'max';
+  decision_source: 'direct' | 'router_fast' | 'fallback_heuristic';
+  complexity?: 'easy' | 'medium' | 'large' | 'expert' | null;
+  profile_id?: string | null;
+  router_latency_ms?: number;
+  staged?: boolean;
+}
+
+export interface ModelSelectionResolvedEvent extends EventEnvelopeBase {
+  readonly type: 'model.selection.resolved';
+  data: ModelSelectionResolvedData;
+}
+
 export interface PluginInstalledData {
   name: string;
   version: string;
@@ -834,6 +892,9 @@ export type HugoEvent =
   | McpServerHealthEvent
   | MemoryChangedEvent
   | MessageCreatedEvent
+  | ModelPolicyChangedEvent
+  | ModelProfileChangedEvent
+  | ModelSelectionResolvedEvent
   | PluginInstalledEvent
   | PluginRevokedEvent
   | QuestionAnsweredEvent
@@ -886,6 +947,9 @@ export interface EventDataByType {
   'mcp.server.health': McpServerHealthData;
   'memory.changed': MemoryChangedData;
   'message.created': MessageCreatedData;
+  'model.policy.changed': ModelPolicyChangedData;
+  'model.profile.changed': ModelProfileChangedData;
+  'model.selection.resolved': ModelSelectionResolvedData;
   'plugin.installed': PluginInstalledData;
   'plugin.revoked': PluginRevokedData;
   'question.answered': QuestionAnsweredData;
@@ -973,6 +1037,12 @@ export function matchHugoEvent<R>(event: HugoEvent, handlers: HugoEventHandlers<
       return handlers['memory.changed'](event);
     case 'message.created':
       return handlers['message.created'](event);
+    case 'model.policy.changed':
+      return handlers['model.policy.changed'](event);
+    case 'model.profile.changed':
+      return handlers['model.profile.changed'](event);
+    case 'model.selection.resolved':
+      return handlers['model.selection.resolved'](event);
     case 'plugin.installed':
       return handlers['plugin.installed'](event);
     case 'plugin.revoked':

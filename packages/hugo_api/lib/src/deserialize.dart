@@ -1,4 +1,6 @@
 import 'package:hugo_api/src/model/account.dart';
+import 'package:hugo_api/src/model/account_model_policy.dart';
+import 'package:hugo_api/src/model/account_model_policy_bundle.dart';
 import 'package:hugo_api/src/model/api_key.dart';
 import 'package:hugo_api/src/model/api_key_created.dart';
 import 'package:hugo_api/src/model/api_key_list.dart';
@@ -30,7 +32,9 @@ import 'package:hugo_api/src/model/computer_process_kill_response.dart';
 import 'package:hugo_api/src/model/conversation.dart';
 import 'package:hugo_api/src/model/create_api_key_request.dart';
 import 'package:hugo_api/src/model/create_assignment_request.dart';
+import 'package:hugo_api/src/model/create_conversation_run_request.dart';
 import 'package:hugo_api/src/model/create_credential_request.dart';
+import 'package:hugo_api/src/model/create_model_profile_request.dart';
 import 'package:hugo_api/src/model/credential.dart';
 import 'package:hugo_api/src/model/credential_list.dart';
 import 'package:hugo_api/src/model/device.dart';
@@ -38,6 +42,7 @@ import 'package:hugo_api/src/model/device_link_approve_request.dart';
 import 'package:hugo_api/src/model/device_link_approve_response.dart';
 import 'package:hugo_api/src/model/device_link_poll_response.dart';
 import 'package:hugo_api/src/model/device_link_start_response.dart';
+import 'package:hugo_api/src/model/effective_model_policy.dart';
 import 'package:hugo_api/src/model/entitlement_limits.dart';
 import 'package:hugo_api/src/model/entitlement_override_entry.dart';
 import 'package:hugo_api/src/model/entitlement_usage.dart';
@@ -79,6 +84,8 @@ import 'package:hugo_api/src/model/mcp_server.dart';
 import 'package:hugo_api/src/model/me.dart';
 import 'package:hugo_api/src/model/member_allocation.dart';
 import 'package:hugo_api/src/model/memory_file.dart';
+import 'package:hugo_api/src/model/model_profile.dart';
+import 'package:hugo_api/src/model/model_profile_list.dart';
 import 'package:hugo_api/src/model/model_selection.dart';
 import 'package:hugo_api/src/model/my_permissions.dart';
 import 'package:hugo_api/src/model/oidc_provider.dart';
@@ -106,7 +113,9 @@ import 'package:hugo_api/src/model/policy_test_action.dart';
 import 'package:hugo_api/src/model/policy_test_input.dart';
 import 'package:hugo_api/src/model/policy_test_result.dart';
 import 'package:hugo_api/src/model/problem.dart';
+import 'package:hugo_api/src/model/prompt_hints.dart';
 import 'package:hugo_api/src/model/push_token.dart';
+import 'package:hugo_api/src/model/put_account_model_policy_request.dart';
 import 'package:hugo_api/src/model/put_credential_grants_request.dart';
 import 'package:hugo_api/src/model/put_entitlement_overrides_request.dart';
 import 'package:hugo_api/src/model/refresh_session_request.dart';
@@ -116,10 +125,16 @@ import 'package:hugo_api/src/model/restart_computer_browser_request.dart';
 import 'package:hugo_api/src/model/rotate_credential_request.dart';
 import 'package:hugo_api/src/model/routine.dart';
 import 'package:hugo_api/src/model/run.dart';
+import 'package:hugo_api/src/model/run_message_block.dart';
 import 'package:hugo_api/src/model/run_usage_bucket.dart';
 import 'package:hugo_api/src/model/run_usage_item.dart';
 import 'package:hugo_api/src/model/run_usage_receipt.dart';
 import 'package:hugo_api/src/model/search_registry200_response.dart';
+import 'package:hugo_api/src/model/select_decision.dart';
+import 'package:hugo_api/src/model/select_inference_model_request.dart';
+import 'package:hugo_api/src/model/select_run_model_request.dart';
+import 'package:hugo_api/src/model/selectable_model_catalog.dart';
+import 'package:hugo_api/src/model/selection_candidate.dart';
 import 'package:hugo_api/src/model/session.dart';
 import 'package:hugo_api/src/model/sign_in_cancel_input.dart';
 import 'package:hugo_api/src/model/sign_in_finish_input.dart';
@@ -147,7 +162,9 @@ import 'package:hugo_api/src/model/skill_test_request.dart';
 import 'package:hugo_api/src/model/skill_test_response.dart';
 import 'package:hugo_api/src/model/skill_test_script_status.dart';
 import 'package:hugo_api/src/model/teach_session.dart';
+import 'package:hugo_api/src/model/test_model_profile_request.dart';
 import 'package:hugo_api/src/model/update_credential_request.dart';
+import 'package:hugo_api/src/model/update_model_profile_request.dart';
 import 'package:hugo_api/src/model/usage_token_counts.dart';
 import 'package:hugo_api/src/model/webhook_endpoint.dart';
 import 'package:hugo_api/src/model/write_computer_file_request.dart';
@@ -184,6 +201,10 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           break;
         case 'Account':
           return Account.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'AccountModelPolicy':
+          return AccountModelPolicy.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'AccountModelPolicyBundle':
+          return AccountModelPolicyBundle.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ApiKey':
           return ApiKey.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ApiKeyCreated':
@@ -246,8 +267,12 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return CreateApiKeyRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'CreateAssignmentRequest':
           return CreateAssignmentRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CreateConversationRunRequest':
+          return CreateConversationRunRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'CreateCredentialRequest':
           return CreateCredentialRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CreateModelProfileRequest':
+          return CreateModelProfileRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Credential':
           return Credential.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'CredentialKind':
@@ -268,6 +293,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return DeviceLinkPollResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'DeviceLinkStartResponse':
           return DeviceLinkStartResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'EffectiveModelPolicy':
+          return EffectiveModelPolicy.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'EntitlementLimits':
           return EntitlementLimits.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'EntitlementOverrideEntry':
@@ -350,6 +377,34 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return MemberAllocation.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'MemoryFile':
           return MemoryFile.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ModelComplexity':
+          
+          
+        case 'ModelCostTier':
+          
+          
+        case 'ModelDecisionSource':
+          
+          
+        case 'ModelLockMode':
+          
+          
+        case 'ModelProfile':
+          return ModelProfile.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ModelProfileList':
+          return ModelProfileList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ModelProfileScope':
+          
+          
+        case 'ModelProviderScope':
+          
+          
+        case 'ModelReasoningEffort':
+          
+          
+        case 'ModelRoutingMode':
+          
+          
         case 'ModelSelection':
           return ModelSelection.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'MyPermissions':
@@ -404,8 +459,12 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PolicyTestResult.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Problem':
           return Problem.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PromptHints':
+          return PromptHints.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PushToken':
           return PushToken.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PutAccountModelPolicyRequest':
+          return PutAccountModelPolicyRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PutCredentialGrantsRequest':
           return PutCredentialGrantsRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PutEntitlementOverridesRequest':
@@ -424,6 +483,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Routine.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Run':
           return Run.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'RunMessageBlock':
+          return RunMessageBlock.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'RunUsageBucket':
           return RunUsageBucket.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'RunUsageItem':
@@ -432,6 +493,16 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return RunUsageReceipt.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'SearchRegistry200Response':
           return SearchRegistry200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SelectDecision':
+          return SelectDecision.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SelectInferenceModelRequest':
+          return SelectInferenceModelRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SelectRunModelRequest':
+          return SelectRunModelRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SelectableModelCatalog':
+          return SelectableModelCatalog.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SelectionCandidate':
+          return SelectionCandidate.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Session':
           return Session.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'SignInCancelInput':
@@ -486,8 +557,12 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return SkillTestScriptStatus.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'TeachSession':
           return TeachSession.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'TestModelProfileRequest':
+          return TestModelProfileRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'UpdateCredentialRequest':
           return UpdateCredentialRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'UpdateModelProfileRequest':
+          return UpdateModelProfileRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'UsageTokenCounts':
           return UsageTokenCounts.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'WebhookEndpoint':

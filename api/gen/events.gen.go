@@ -48,6 +48,9 @@ const (
 	EventTypeMcpServerHealth          EventType = "mcp.server.health"
 	EventTypeMemoryChanged            EventType = "memory.changed"
 	EventTypeMessageCreated           EventType = "message.created"
+	EventTypeModelPolicyChanged       EventType = "model.policy.changed"
+	EventTypeModelProfileChanged      EventType = "model.profile.changed"
+	EventTypeModelSelectionResolved   EventType = "model.selection.resolved"
 	EventTypePluginInstalled          EventType = "plugin.installed"
 	EventTypePluginRevoked            EventType = "plugin.revoked"
 	EventTypeQuestionAnswered         EventType = "question.answered"
@@ -460,6 +463,58 @@ type MessageCreatedEvent struct {
 // Type returns the canonical AsyncAPI event type string for MessageCreatedEvent.
 func (MessageCreatedEvent) Type() string { return "message.created" }
 
+// ModelPolicyChangedEvent represents the "model.policy.changed" event. Emitted by cloud when an account model governance policy or override changes.
+type ModelPolicyChangedEvent struct {
+	PolicyID               string  `json:"policy_id"`
+	LockMode               string  `json:"lock_mode"`
+	Version                int64   `json:"version"`
+	AllowCustomProfileText *bool   `json:"allow_custom_profile_text,omitempty"`
+	AllowLocalByok         *bool   `json:"allow_local_byok,omitempty"`
+	BotID                  *string `json:"bot_id,omitempty"`
+	LockedProfileID        *string `json:"locked_profile_id,omitempty"`
+	MaxCostTier            string  `json:"max_cost_tier,omitempty"`
+	MaxReasoningEffort     string  `json:"max_reasoning_effort,omitempty"`
+	Op                     string  `json:"op,omitempty"`
+	RoleName               *string `json:"role_name,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for ModelPolicyChangedEvent.
+func (ModelPolicyChangedEvent) Type() string { return "model.policy.changed" }
+
+// ModelProfileChangedEvent represents the "model.profile.changed" event. Emitted by cloud when a natural-language model profile is created, updated, or deleted.
+type ModelProfileChangedEvent struct {
+	ProfileID   string  `json:"profile_id"`
+	Scope       string  `json:"scope"`
+	Version     int64   `json:"version"`
+	Op          string  `json:"op"`
+	BotID       *string `json:"bot_id,omitempty"`
+	LockedByOrg *bool   `json:"locked_by_org,omitempty"`
+	OwnerUserID *string `json:"owner_user_id,omitempty"`
+	Slug        string  `json:"slug,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for ModelProfileChangedEvent.
+func (ModelProfileChangedEvent) Type() string { return "model.profile.changed" }
+
+// ModelSelectionResolvedEvent represents the "model.selection.resolved" event. Emitted by cloud or bot when Step 1 select or turn start resolves a cloud or local model.
+type ModelSelectionResolvedEvent struct {
+	SelectionID     string  `json:"selection_id"`
+	ConversationID  string  `json:"conversation_id"`
+	BotID           string  `json:"bot_id"`
+	ModeRequested   string  `json:"mode_requested"`
+	ResolvedTarget  string  `json:"resolved_target"`
+	ProviderScope   string  `json:"provider_scope"`
+	ReasoningEffort string  `json:"reasoning_effort"`
+	DecisionSource  string  `json:"decision_source"`
+	Complexity      *string `json:"complexity,omitempty"`
+	ProfileID       *string `json:"profile_id,omitempty"`
+	RouterLatencyMs *int32  `json:"router_latency_ms,omitempty"`
+	Staged          *bool   `json:"staged,omitempty"`
+}
+
+// Type returns the canonical AsyncAPI event type string for ModelSelectionResolvedEvent.
+func (ModelSelectionResolvedEvent) Type() string { return "model.selection.resolved" }
+
 // PluginInstalledEvent represents the "plugin.installed" event. Emitted by bot or cloud when a plugin is installed.
 type PluginInstalledEvent struct {
 	Name        string `json:"name"`
@@ -800,6 +855,9 @@ var eventTypeOrder = []string{
 	"mcp.server.health",
 	"memory.changed",
 	"message.created",
+	"model.policy.changed",
+	"model.profile.changed",
+	"model.selection.resolved",
 	"plugin.installed",
 	"plugin.revoked",
 	"question.answered",
@@ -853,6 +911,9 @@ var eventRegistry = map[string]func() HugoEvent{
 	"mcp.server.health":          func() HugoEvent { return &McpServerHealthEvent{} },
 	"memory.changed":             func() HugoEvent { return &MemoryChangedEvent{} },
 	"message.created":            func() HugoEvent { return &MessageCreatedEvent{} },
+	"model.policy.changed":       func() HugoEvent { return &ModelPolicyChangedEvent{} },
+	"model.profile.changed":      func() HugoEvent { return &ModelProfileChangedEvent{} },
+	"model.selection.resolved":   func() HugoEvent { return &ModelSelectionResolvedEvent{} },
 	"plugin.installed":           func() HugoEvent { return &PluginInstalledEvent{} },
 	"plugin.revoked":             func() HugoEvent { return &PluginRevokedEvent{} },
 	"question.answered":          func() HugoEvent { return &QuestionAnsweredEvent{} },
