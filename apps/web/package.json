@@ -13,9 +13,14 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@base-ui/react": "1.9.0",
+    "@hugo/api-client-ts": "workspace:*",
+    "@hugo/tokens": "workspace:*",
     "@tanstack/react-form": "1.33.6",
     "@tanstack/react-query": "5.108.7",
     "@tanstack/react-router": "1.171.0",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "zod": "4.6.7",
