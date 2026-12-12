@@ -8,6 +8,7 @@ import (
 	"compress/flate"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +23,105 @@ import (
 	"github.com/oapi-codegen/runtime"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
+
+// Defines values for SignInRequestBackendKind.
+const (
+	BoxChromedp             SignInRequestBackendKind = "box-chromedp"
+	BrowserbaseMcp          SignInRequestBackendKind = "browserbase-mcp"
+	ChromeDevtoolsMcp       SignInRequestBackendKind = "chrome-devtools-mcp"
+	CustomMcpBrowser        SignInRequestBackendKind = "custom-mcp-browser"
+	KernelMcp               SignInRequestBackendKind = "kernel-mcp"
+	PlaywrightMcp           SignInRequestBackendKind = "playwright-mcp"
+	PlaywrightPersistentMcp SignInRequestBackendKind = "playwright-persistent-mcp"
+)
+
+// Valid indicates whether the value is a known member of the SignInRequestBackendKind enum.
+func (e SignInRequestBackendKind) Valid() bool {
+	switch e {
+	case BoxChromedp:
+		return true
+	case BrowserbaseMcp:
+		return true
+	case ChromeDevtoolsMcp:
+		return true
+	case CustomMcpBrowser:
+		return true
+	case KernelMcp:
+		return true
+	case PlaywrightMcp:
+		return true
+	case PlaywrightPersistentMcp:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SignInRequestHandoffMode.
+const (
+	SignInRequestHandoffModeBoxScreencast    SignInRequestHandoffMode = "box_screencast"
+	SignInRequestHandoffModeLocalHostWindow  SignInRequestHandoffMode = "local_host_window"
+	SignInRequestHandoffModeProviderLiveView SignInRequestHandoffMode = "provider_live_view"
+)
+
+// Valid indicates whether the value is a known member of the SignInRequestHandoffMode enum.
+func (e SignInRequestHandoffMode) Valid() bool {
+	switch e {
+	case SignInRequestHandoffModeBoxScreencast:
+		return true
+	case SignInRequestHandoffModeLocalHostWindow:
+		return true
+	case SignInRequestHandoffModeProviderLiveView:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SignInTakeOverInputHandoffMode.
+const (
+	SignInTakeOverInputHandoffModeBoxScreencast    SignInTakeOverInputHandoffMode = "box_screencast"
+	SignInTakeOverInputHandoffModeLocalHostWindow  SignInTakeOverInputHandoffMode = "local_host_window"
+	SignInTakeOverInputHandoffModeProviderLiveView SignInTakeOverInputHandoffMode = "provider_live_view"
+)
+
+// Valid indicates whether the value is a known member of the SignInTakeOverInputHandoffMode enum.
+func (e SignInTakeOverInputHandoffMode) Valid() bool {
+	switch e {
+	case SignInTakeOverInputHandoffModeBoxScreencast:
+		return true
+	case SignInTakeOverInputHandoffModeLocalHostWindow:
+		return true
+	case SignInTakeOverInputHandoffModeProviderLiveView:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListSignInRequestsParamsStatus.
+const (
+	Cancelled ListSignInRequestsParamsStatus = "cancelled"
+	Finished  ListSignInRequestsParamsStatus = "finished"
+	Pending   ListSignInRequestsParamsStatus = "pending"
+	TakenOver ListSignInRequestsParamsStatus = "taken_over"
+)
+
+// Valid indicates whether the value is a known member of the ListSignInRequestsParamsStatus enum.
+func (e ListSignInRequestsParamsStatus) Valid() bool {
+	switch e {
+	case Cancelled:
+		return true
+	case Finished:
+		return true
+	case Pending:
+		return true
+	case TakenOver:
+		return true
+	default:
+		return false
+	}
+}
 
 // Account Projection of table `accounts` (secret and tenant columns never returned).
 type Account struct {
@@ -203,6 +303,38 @@ type FleetServiceRow struct {
 
 // InferenceModel InferenceModel: fields are completed by the owning ticket before code (rule 18).
 type InferenceModel map[string]any
+
+// MFASitePolicy Projection of table `mfa_site_policies` (CR-009, D-056). Never returns plaintext TOTP secrets or tenant columns.
+type MFASitePolicy struct {
+	AllowMailOtpMatch      bool      `json:"allow_mail_otp_match"`
+	AllowSmsOtpMatch       bool      `json:"allow_sms_otp_match"`
+	BotId                  *string   `json:"bot_id,omitempty"`
+	Domain                 string    `json:"domain"`
+	HasVaultTotp           bool      `json:"has_vault_totp"`
+	Id                     string    `json:"id"`
+	MaxAttempts            int       `json:"max_attempts"`
+	OtpSenderAllowlist     []string  `json:"otp_sender_allowlist"`
+	OtpWindowSec           int       `json:"otp_window_sec"`
+	PreferLocalHostProfile bool      `json:"prefer_local_host_profile"`
+	UpdatedAt              time.Time `json:"updated_at"`
+
+	// VaultTotpSecretId Opaque Login Vault credential reference ID for TOTP generation (never a plaintext seed).
+	VaultTotpSecretId *string `json:"vault_totp_secret_id,omitempty"`
+}
+
+// MFASitePolicyInput Upsert payload for a tenant or per-bot per-site MFA strategy policy (CR-009, D-056). Plaintext TOTP secrets are rejected; supply only an opaque `vault_totp_secret_id`.
+type MFASitePolicyInput struct {
+	AllowMailOtpMatch      *bool     `json:"allow_mail_otp_match,omitempty"`
+	AllowSmsOtpMatch       *bool     `json:"allow_sms_otp_match,omitempty"`
+	BotId                  *string   `json:"bot_id,omitempty"`
+	Domain                 string    `json:"domain"`
+	Id                     *string   `json:"id,omitempty"`
+	MaxAttempts            *int      `json:"max_attempts,omitempty"`
+	OtpSenderAllowlist     *[]string `json:"otp_sender_allowlist,omitempty"`
+	OtpWindowSec           *int      `json:"otp_window_sec,omitempty"`
+	PreferLocalHostProfile *bool     `json:"prefer_local_host_profile,omitempty"`
+	VaultTotpSecretId      *string   `json:"vault_totp_secret_id,omitempty"`
+}
 
 // McpGateway McpGateway: fields are completed by the owning ticket before code (rule 18).
 type McpGateway map[string]any
@@ -395,16 +527,99 @@ type ScimResource map[string]any
 // Session Session: fields are completed by the owning ticket before code (rule 18).
 type Session map[string]any
 
-// SignInRequest Projection of table `sign_in_requests` (secret and tenant columns never returned).
-type SignInRequest struct {
-	BotId      *string    `json:"bot_id,omitempty"`
-	ComputerId *string    `json:"computer_id,omitempty"`
-	CreatedAt  *time.Time `json:"created_at,omitempty"`
-	Id         *string    `json:"id,omitempty"`
-	Reason     *string    `json:"reason,omitempty"`
-	Site       *string    `json:"site,omitempty"`
-	Status     *string    `json:"status,omitempty"`
+// SignInCancelInput Request payload to cancel an interactive sign-in request.
+type SignInCancelInput struct {
+	// Reason Optional non-secret cancellation reason.
+	Reason               *string        `json:"reason,omitempty"`
+	AdditionalProperties map[string]any `json:"-"`
 }
+
+// SignInFinishInput Request payload to mark an interactive sign-in request finished and resume the parked run.
+type SignInFinishInput struct {
+	// Note Optional non-secret completion note.
+	Note                 *string        `json:"note,omitempty"`
+	AdditionalProperties map[string]any `json:"-"`
+}
+
+// SignInMFACodeInput Ephemeral human-entered MFA/OTP code streamed directly to MFABroker and immediately zeroized (CR-009, D-056). Never persisted or logged.
+type SignInMFACodeInput struct {
+	// ChallengeId Optional MFA challenge identifier (defaults to `requestId`).
+	ChallengeId *string `json:"challenge_id,omitempty"`
+
+	// Code One-time verification code (typically 6 digits). Never persisted, logged, or echoed.
+	Code *string `json:"code,omitempty"`
+
+	// Domain Optional site hostname override (defaults to the sign-in request `site`).
+	Domain *string `json:"domain,omitempty"`
+}
+
+// SignInMFACodeResult Non-secret acknowledgement from MFABroker after streaming an ephemeral HITL MFA code. Never echoes the code.
+type SignInMFACodeResult struct {
+	Accepted          bool      `json:"accepted"`
+	Attempt           int       `json:"attempt"`
+	AttemptsRemaining int       `json:"attempts_remaining"`
+	ExpiresAt         time.Time `json:"expires_at"`
+	RequestId         string    `json:"request_id"`
+
+	// Strategy MFA resolution strategy applied (`hitl_quick_entry`).
+	Strategy string `json:"strategy"`
+}
+
+// SignInRequest Projection of table `sign_in_requests` (secret and tenant columns never returned). Short-lived `live_view_url` is decrypted from KMS envelope storage ONLY in authenticated `takeOverSignIn` responses and omitted from list, finish, cancel, events, and logs.
+type SignInRequest struct {
+	// BackendKind CR-007 browser backend kind backing the sign-in session.
+	BackendKind *SignInRequestBackendKind `json:"backend_kind,omitempty"`
+	BotId       *string                   `json:"bot_id,omitempty"`
+
+	// CommandCseq Monotonic per-device command sequence number assigned when enqueued.
+	CommandCseq *int64     `json:"command_cseq,omitempty"`
+	ComputerId  *string    `json:"computer_id,omitempty"`
+	CreatedAt   *time.Time `json:"created_at,omitempty"`
+
+	// HandoffMode CR-007 interactive takeover handoff mode.
+	HandoffMode *SignInRequestHandoffMode `json:"handoff_mode,omitempty"`
+	Id          *string                   `json:"id,omitempty"`
+
+	// LiveViewExpiresAt UTC expiry timestamp for the short-lived Live View handoff.
+	LiveViewExpiresAt *time.Time `json:"live_view_expires_at,omitempty"`
+
+	// LiveViewUrl Short-lived signed Live View URL populated ONLY in authenticated `takeOverSignIn` responses; never returned by `listSignInRequests`, `finishSignIn`, `cancelSignIn`, events, or logs.
+	LiveViewUrl *string `json:"live_view_url,omitempty"`
+
+	// Queued True when the target bot was offline and the command was durably enqueued.
+	Queued *bool   `json:"queued,omitempty"`
+	Reason *string `json:"reason,omitempty"`
+	Site   *string `json:"site,omitempty"`
+	Status *string `json:"status,omitempty"`
+
+	// TakeoverHolder Authenticated actor holding the active takeover lease, if any.
+	TakeoverHolder *string `json:"takeover_holder,omitempty"`
+}
+
+// SignInRequestBackendKind CR-007 browser backend kind backing the sign-in session.
+type SignInRequestBackendKind string
+
+// SignInRequestHandoffMode CR-007 interactive takeover handoff mode.
+type SignInRequestHandoffMode string
+
+// SignInTakeOverInput Request payload to take over a pending sign-in request.
+type SignInTakeOverInput struct {
+	// HandoffMode Optional explicit CR-007 handoff mode override.
+	HandoffMode *SignInTakeOverInputHandoffMode `json:"handoff_mode,omitempty"`
+
+	// HolderId Optional viewer or actor identifier requesting the takeover lease (defaults to caller subject).
+	HolderId *string `json:"holder_id,omitempty"`
+
+	// Note Optional non-secret operator note.
+	Note *string `json:"note,omitempty"`
+
+	// RefreshLiveView Request a refreshed provider Live View handoff when near expiry.
+	RefreshLiveView      *bool          `json:"refresh_live_view,omitempty"`
+	AdditionalProperties map[string]any `json:"-"`
+}
+
+// SignInTakeOverInputHandoffMode Optional explicit CR-007 handoff mode override.
+type SignInTakeOverInputHandoffMode string
 
 // Skill Projection of table `skills` (secret and tenant columns never returned).
 type Skill struct {
@@ -1071,6 +1286,19 @@ type PutSharedMemoryParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
 
+// ListMFASitePoliciesParams defines parameters for ListMFASitePolicies.
+type ListMFASitePoliciesParams struct {
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+	Domain *string `form:"domain,omitempty" json:"domain,omitempty"`
+	BotId  *string `form:"bot_id,omitempty" json:"bot_id,omitempty"`
+}
+
+// PutMFASitePolicyParams defines parameters for PutMFASitePolicy.
+type PutMFASitePolicyParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
 // ListOidcProvidersParams defines parameters for ListOidcProviders.
 type ListOidcProvidersParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
@@ -1258,28 +1486,31 @@ type StreamRunEventsParams struct {
 
 // ListSignInRequestsParams defines parameters for ListSignInRequests.
 type ListSignInRequestsParams struct {
-	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
-	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor     *Cursor                         `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit      *Limit                          `form:"limit,omitempty" json:"limit,omitempty"`
+	BotId      *string                         `form:"bot_id,omitempty" json:"bot_id,omitempty"`
+	ComputerId *string                         `form:"computer_id,omitempty" json:"computer_id,omitempty"`
+	Status     *ListSignInRequestsParamsStatus `form:"status,omitempty" json:"status,omitempty"`
+	Site       *string                         `form:"site,omitempty" json:"site,omitempty"`
 }
 
-// CancelSignInJSONBody defines body for CancelSignIn for application/json ContentType.
-type CancelSignInJSONBody map[string]any
+// ListSignInRequestsParamsStatus defines parameters for ListSignInRequests.
+type ListSignInRequestsParamsStatus string
 
 // CancelSignInParams defines parameters for CancelSignIn.
 type CancelSignInParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
 
-// FinishSignInJSONBody defines body for FinishSignIn for application/json ContentType.
-type FinishSignInJSONBody map[string]any
-
 // FinishSignInParams defines parameters for FinishSignIn.
 type FinishSignInParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
 
-// TakeOverSignInJSONBody defines body for TakeOverSignIn for application/json ContentType.
-type TakeOverSignInJSONBody map[string]any
+// SubmitSignInMFACodeParams defines parameters for SubmitSignInMFACode.
+type SubmitSignInMFACodeParams struct {
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
 
 // TakeOverSignInParams defines parameters for TakeOverSignIn.
 type TakeOverSignInParams struct {
@@ -1566,6 +1797,9 @@ type PutMcpToolPolicyJSONRequestBody PutMcpToolPolicyJSONBody
 // PutSharedMemoryJSONRequestBody defines body for PutSharedMemory for application/json ContentType.
 type PutSharedMemoryJSONRequestBody PutSharedMemoryJSONBody
 
+// PutMFASitePolicyJSONRequestBody defines body for PutMFASitePolicy for application/json ContentType.
+type PutMFASitePolicyJSONRequestBody = MFASitePolicyInput
+
 // CreateOidcProviderJSONRequestBody defines body for CreateOidcProvider for application/json ContentType.
 type CreateOidcProviderJSONRequestBody CreateOidcProviderJSONBody
 
@@ -1615,13 +1849,16 @@ type RotateRoutineWebhookJSONRequestBody RotateRoutineWebhookJSONBody
 type CancelRunJSONRequestBody CancelRunJSONBody
 
 // CancelSignInJSONRequestBody defines body for CancelSignIn for application/json ContentType.
-type CancelSignInJSONRequestBody CancelSignInJSONBody
+type CancelSignInJSONRequestBody = SignInCancelInput
 
 // FinishSignInJSONRequestBody defines body for FinishSignIn for application/json ContentType.
-type FinishSignInJSONRequestBody FinishSignInJSONBody
+type FinishSignInJSONRequestBody = SignInFinishInput
+
+// SubmitSignInMFACodeJSONRequestBody defines body for SubmitSignInMFACode for application/json ContentType.
+type SubmitSignInMFACodeJSONRequestBody = SignInMFACodeInput
 
 // TakeOverSignInJSONRequestBody defines body for TakeOverSignIn for application/json ContentType.
-type TakeOverSignInJSONRequestBody TakeOverSignInJSONBody
+type TakeOverSignInJSONRequestBody = SignInTakeOverInput
 
 // CreateSkillJSONRequestBody defines body for CreateSkill for application/json ContentType.
 type CreateSkillJSONRequestBody CreateSkillJSONBody
@@ -1655,6 +1892,255 @@ type ScimCreateUserJSONRequestBody ScimCreateUserJSONBody
 
 // ScimPatchUserJSONRequestBody defines body for ScimPatchUser for application/json ContentType.
 type ScimPatchUserJSONRequestBody ScimPatchUserJSONBody
+
+// Getter for additional properties for SignInCancelInput. Returns the specified
+// element and whether it was found
+func (a SignInCancelInput) Get(fieldName string) (value any, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for SignInCancelInput
+func (a *SignInCancelInput) Set(fieldName string, value any) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]any)
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for SignInCancelInput to handle AdditionalProperties
+func (a *SignInCancelInput) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := runtime.JSONUnmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["reason"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Reason)
+		if err != nil {
+			return fmt.Errorf("error reading 'reason': %w", err)
+		}
+		delete(object, "reason")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]any)
+		for fieldName, fieldBuf := range object {
+			var fieldVal any
+			err := runtime.JSONUnmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for SignInCancelInput to handle AdditionalProperties
+func (a SignInCancelInput) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	if a.Reason != nil {
+		object["reason"], err = runtime.JSONMarshal(a.Reason)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'reason': %w", err)
+		}
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = runtime.JSONMarshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return runtime.JSONMarshal(object)
+}
+
+// Getter for additional properties for SignInFinishInput. Returns the specified
+// element and whether it was found
+func (a SignInFinishInput) Get(fieldName string) (value any, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for SignInFinishInput
+func (a *SignInFinishInput) Set(fieldName string, value any) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]any)
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for SignInFinishInput to handle AdditionalProperties
+func (a *SignInFinishInput) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := runtime.JSONUnmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["note"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Note)
+		if err != nil {
+			return fmt.Errorf("error reading 'note': %w", err)
+		}
+		delete(object, "note")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]any)
+		for fieldName, fieldBuf := range object {
+			var fieldVal any
+			err := runtime.JSONUnmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for SignInFinishInput to handle AdditionalProperties
+func (a SignInFinishInput) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	if a.Note != nil {
+		object["note"], err = runtime.JSONMarshal(a.Note)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'note': %w", err)
+		}
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = runtime.JSONMarshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return runtime.JSONMarshal(object)
+}
+
+// Getter for additional properties for SignInTakeOverInput. Returns the specified
+// element and whether it was found
+func (a SignInTakeOverInput) Get(fieldName string) (value any, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for SignInTakeOverInput
+func (a *SignInTakeOverInput) Set(fieldName string, value any) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]any)
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for SignInTakeOverInput to handle AdditionalProperties
+func (a *SignInTakeOverInput) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := runtime.JSONUnmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["handoff_mode"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.HandoffMode)
+		if err != nil {
+			return fmt.Errorf("error reading 'handoff_mode': %w", err)
+		}
+		delete(object, "handoff_mode")
+	}
+
+	if raw, found := object["holder_id"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.HolderId)
+		if err != nil {
+			return fmt.Errorf("error reading 'holder_id': %w", err)
+		}
+		delete(object, "holder_id")
+	}
+
+	if raw, found := object["note"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Note)
+		if err != nil {
+			return fmt.Errorf("error reading 'note': %w", err)
+		}
+		delete(object, "note")
+	}
+
+	if raw, found := object["refresh_live_view"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.RefreshLiveView)
+		if err != nil {
+			return fmt.Errorf("error reading 'refresh_live_view': %w", err)
+		}
+		delete(object, "refresh_live_view")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]any)
+		for fieldName, fieldBuf := range object {
+			var fieldVal any
+			err := runtime.JSONUnmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for SignInTakeOverInput to handle AdditionalProperties
+func (a SignInTakeOverInput) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	if a.HandoffMode != nil {
+		object["handoff_mode"], err = runtime.JSONMarshal(a.HandoffMode)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'handoff_mode': %w", err)
+		}
+	}
+
+	if a.HolderId != nil {
+		object["holder_id"], err = runtime.JSONMarshal(a.HolderId)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'holder_id': %w", err)
+		}
+	}
+
+	if a.Note != nil {
+		object["note"], err = runtime.JSONMarshal(a.Note)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'note': %w", err)
+		}
+	}
+
+	if a.RefreshLiveView != nil {
+		object["refresh_live_view"], err = runtime.JSONMarshal(a.RefreshLiveView)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'refresh_live_view': %w", err)
+		}
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = runtime.JSONMarshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return runtime.JSONMarshal(object)
+}
 
 // RequestEditorFn is the function signature for the RequestEditor callback function
 type RequestEditorFn func(ctx context.Context, req *http.Request) error
@@ -2793,6 +3279,31 @@ type ClientInterface interface {
 	// Corresponds with PUT /api/v1/memory/shared (the `PutSharedMemory` operationId).
 	PutSharedMemory(ctx context.Context, params *PutSharedMemoryParams, body PutSharedMemoryJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ListMFASitePolicies List per-site MFA policies
+	//
+	// Lists tenant-scoped per-site MFA strategy policies (CR-009, D-056). Returns only opaque `vault_totp_secret_id` references and never plaintext TOTP secrets.
+	//
+	// Corresponds with GET /api/v1/mfa/site-policies (the `ListMFASitePolicies` operationId).
+	ListMFASitePolicies(ctx context.Context, params *ListMFASitePoliciesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutMFASitePolicyWithBody Upsert per-site MFA policy
+	//
+	// Creates or updates a tenant-scoped per-site MFA strategy policy (CR-009, D-056). Only accepts an opaque `vault_totp_secret_id` reference and rejects plaintext TOTP seeds.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /api/v1/mfa/site-policies (the `PutMFASitePolicy` operationId).
+	PutMFASitePolicyWithBody(ctx context.Context, params *PutMFASitePolicyParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutMFASitePolicy Upsert per-site MFA policy
+	//
+	// Creates or updates a tenant-scoped per-site MFA strategy policy (CR-009, D-056). Only accepts an opaque `vault_totp_secret_id` reference and rejects plaintext TOTP seeds.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /api/v1/mfa/site-policies (the `PutMFASitePolicy` operationId).
+	PutMFASitePolicy(ctx context.Context, params *PutMFASitePolicyParams, body PutMFASitePolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ListOidcProviders List oidc providers
 	//
 	// Corresponds with GET /api/v1/oidc-providers (the `ListOidcProviders` operationId).
@@ -3099,10 +3610,14 @@ type ClientInterface interface {
 
 	// ListSignInRequests List sign in requests
 	//
+	// Lists tenant-scoped interactive sign-in requests from cloud storage (works while bots are offline). Includes CR-007 Live View metadata (`handoff_mode`, `backend_kind`, `live_view_expires_at`) and NEVER decrypts or returns `live_view_url`.
+	//
 	// Corresponds with GET /api/v1/sign-in-requests (the `ListSignInRequests` operationId).
 	ListSignInRequests(ctx context.Context, params *ListSignInRequestsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CancelSignInWithBody Cancel sign in
+	//
+	// Cancels a pending or taken-over sign-in request so the parked run resumes with `cancelled` (forwarding live or durably queueing `signin.cancel` with 202 Accepted when the bot is offline). Never returns `live_view_url`.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -3111,12 +3626,16 @@ type ClientInterface interface {
 
 	// CancelSignIn Cancel sign in
 	//
+	// Cancels a pending or taken-over sign-in request so the parked run resumes with `cancelled` (forwarding live or durably queueing `signin.cancel` with 202 Accepted when the bot is offline). Never returns `live_view_url`.
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /api/v1/sign-in-requests/{requestId}/cancel (the `CancelSignIn` operationId).
 	CancelSignIn(ctx context.Context, requestId string, params *CancelSignInParams, body CancelSignInJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// FinishSignInWithBody Finish sign in
+	//
+	// Marks an interactive sign-in request finished, releases human takeover, and resumes the parked run (forwarding live or durably queueing a `signin.finish` command with 202 Accepted when the bot is offline). Never returns `live_view_url`.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -3125,12 +3644,34 @@ type ClientInterface interface {
 
 	// FinishSignIn Finish sign in
 	//
+	// Marks an interactive sign-in request finished, releases human takeover, and resumes the parked run (forwarding live or durably queueing a `signin.finish` command with 202 Accepted when the bot is offline). Never returns `live_view_url`.
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /api/v1/sign-in-requests/{requestId}/finish (the `FinishSignIn` operationId).
 	FinishSignIn(ctx context.Context, requestId string, params *FinishSignInParams, body FinishSignInJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// SubmitSignInMFACodeWithBody Submit ephemeral MFA code for sign-in request
+	//
+	// Streams a human-entered one-time MFA/OTP code directly to `MFABroker.SubmitHITLCode` and zeroizes the code buffer immediately (CR-009, D-056). Never persists or logs the submitted code.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/sign-in-requests/{requestId}/mfa-code (the `SubmitSignInMFACode` operationId).
+	SubmitSignInMFACodeWithBody(ctx context.Context, requestId string, params *SubmitSignInMFACodeParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SubmitSignInMFACode Submit ephemeral MFA code for sign-in request
+	//
+	// Streams a human-entered one-time MFA/OTP code directly to `MFABroker.SubmitHITLCode` and zeroizes the code buffer immediately (CR-009, D-056). Never persists or logs the submitted code.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/sign-in-requests/{requestId}/mfa-code (the `SubmitSignInMFACode` operationId).
+	SubmitSignInMFACode(ctx context.Context, requestId string, params *SubmitSignInMFACodeParams, body SubmitSignInMFACodeJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// TakeOverSignInWithBody Take over sign in
+	//
+	// Takes human control of a pending sign-in request. For `provider_live_view` handoffs, decrypts and validates the short-lived signed `live_view_url` ONLY in this authenticated response. For live box/host handoffs, forwards through the tunnel or returns 503 `bot_offline`.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -3138,6 +3679,8 @@ type ClientInterface interface {
 	TakeOverSignInWithBody(ctx context.Context, requestId string, params *TakeOverSignInParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// TakeOverSignIn Take over sign in
+	//
+	// Takes human control of a pending sign-in request. For `provider_live_view` handoffs, decrypts and validates the short-lived signed `live_view_url` ONLY in this authenticated response. For live box/host handoffs, forwards through the tunnel or returns 503 `bot_offline`.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -6027,6 +6570,61 @@ func (c *Client) PutSharedMemory(ctx context.Context, params *PutSharedMemoryPar
 	return c.Client.Do(req)
 }
 
+// ListMFASitePolicies List per-site MFA policies
+//
+// Lists tenant-scoped per-site MFA strategy policies (CR-009, D-056). Returns only opaque `vault_totp_secret_id` references and never plaintext TOTP secrets.
+//
+// Corresponds with GET /api/v1/mfa/site-policies (the `ListMFASitePolicies` operationId).
+func (c *Client) ListMFASitePolicies(ctx context.Context, params *ListMFASitePoliciesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListMFASitePoliciesRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutMFASitePolicyWithBody Upsert per-site MFA policy
+//
+// Creates or updates a tenant-scoped per-site MFA strategy policy (CR-009, D-056). Only accepts an opaque `vault_totp_secret_id` reference and rejects plaintext TOTP seeds.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /api/v1/mfa/site-policies (the `PutMFASitePolicy` operationId).
+func (c *Client) PutMFASitePolicyWithBody(ctx context.Context, params *PutMFASitePolicyParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutMFASitePolicyRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutMFASitePolicy Upsert per-site MFA policy
+//
+// Creates or updates a tenant-scoped per-site MFA strategy policy (CR-009, D-056). Only accepts an opaque `vault_totp_secret_id` reference and rejects plaintext TOTP seeds.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /api/v1/mfa/site-policies (the `PutMFASitePolicy` operationId).
+func (c *Client) PutMFASitePolicy(ctx context.Context, params *PutMFASitePolicyParams, body PutMFASitePolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutMFASitePolicyRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // ListOidcProviders List oidc providers
 //
 // Corresponds with GET /api/v1/oidc-providers (the `ListOidcProviders` operationId).
@@ -6813,6 +7411,8 @@ func (c *Client) StreamRunEvents(ctx context.Context, runId string, params *Stre
 
 // ListSignInRequests List sign in requests
 //
+// Lists tenant-scoped interactive sign-in requests from cloud storage (works while bots are offline). Includes CR-007 Live View metadata (`handoff_mode`, `backend_kind`, `live_view_expires_at`) and NEVER decrypts or returns `live_view_url`.
+//
 // Corresponds with GET /api/v1/sign-in-requests (the `ListSignInRequests` operationId).
 func (c *Client) ListSignInRequests(ctx context.Context, params *ListSignInRequestsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListSignInRequestsRequest(c.Server, params)
@@ -6827,6 +7427,8 @@ func (c *Client) ListSignInRequests(ctx context.Context, params *ListSignInReque
 }
 
 // CancelSignInWithBody Cancel sign in
+//
+// Cancels a pending or taken-over sign-in request so the parked run resumes with `cancelled` (forwarding live or durably queueing `signin.cancel` with 202 Accepted when the bot is offline). Never returns `live_view_url`.
 //
 // Takes any type of body and a specified content type.
 //
@@ -6845,6 +7447,8 @@ func (c *Client) CancelSignInWithBody(ctx context.Context, requestId string, par
 
 // CancelSignIn Cancel sign in
 //
+// Cancels a pending or taken-over sign-in request so the parked run resumes with `cancelled` (forwarding live or durably queueing `signin.cancel` with 202 Accepted when the bot is offline). Never returns `live_view_url`.
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /api/v1/sign-in-requests/{requestId}/cancel (the `CancelSignIn` operationId).
@@ -6861,6 +7465,8 @@ func (c *Client) CancelSignIn(ctx context.Context, requestId string, params *Can
 }
 
 // FinishSignInWithBody Finish sign in
+//
+// Marks an interactive sign-in request finished, releases human takeover, and resumes the parked run (forwarding live or durably queueing a `signin.finish` command with 202 Accepted when the bot is offline). Never returns `live_view_url`.
 //
 // Takes any type of body and a specified content type.
 //
@@ -6879,6 +7485,8 @@ func (c *Client) FinishSignInWithBody(ctx context.Context, requestId string, par
 
 // FinishSignIn Finish sign in
 //
+// Marks an interactive sign-in request finished, releases human takeover, and resumes the parked run (forwarding live or durably queueing a `signin.finish` command with 202 Accepted when the bot is offline). Never returns `live_view_url`.
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /api/v1/sign-in-requests/{requestId}/finish (the `FinishSignIn` operationId).
@@ -6894,7 +7502,47 @@ func (c *Client) FinishSignIn(ctx context.Context, requestId string, params *Fin
 	return c.Client.Do(req)
 }
 
+// SubmitSignInMFACodeWithBody Submit ephemeral MFA code for sign-in request
+//
+// Streams a human-entered one-time MFA/OTP code directly to `MFABroker.SubmitHITLCode` and zeroizes the code buffer immediately (CR-009, D-056). Never persists or logs the submitted code.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/sign-in-requests/{requestId}/mfa-code (the `SubmitSignInMFACode` operationId).
+func (c *Client) SubmitSignInMFACodeWithBody(ctx context.Context, requestId string, params *SubmitSignInMFACodeParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSubmitSignInMFACodeRequestWithBody(c.Server, requestId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SubmitSignInMFACode Submit ephemeral MFA code for sign-in request
+//
+// Streams a human-entered one-time MFA/OTP code directly to `MFABroker.SubmitHITLCode` and zeroizes the code buffer immediately (CR-009, D-056). Never persists or logs the submitted code.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/sign-in-requests/{requestId}/mfa-code (the `SubmitSignInMFACode` operationId).
+func (c *Client) SubmitSignInMFACode(ctx context.Context, requestId string, params *SubmitSignInMFACodeParams, body SubmitSignInMFACodeJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSubmitSignInMFACodeRequest(c.Server, requestId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // TakeOverSignInWithBody Take over sign in
+//
+// Takes human control of a pending sign-in request. For `provider_live_view` handoffs, decrypts and validates the short-lived signed `live_view_url` ONLY in this authenticated response. For live box/host handoffs, forwards through the tunnel or returns 503 `bot_offline`.
 //
 // Takes any type of body and a specified content type.
 //
@@ -6912,6 +7560,8 @@ func (c *Client) TakeOverSignInWithBody(ctx context.Context, requestId string, p
 }
 
 // TakeOverSignIn Take over sign in
+//
+// Takes human control of a pending sign-in request. For `provider_live_view` handoffs, decrypts and validates the short-lived signed `live_view_url` ONLY in this authenticated response. For live box/host handoffs, forwards through the tunnel or returns 503 `bot_offline`.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -13231,6 +13881,151 @@ func NewPutSharedMemoryRequestWithBody(server string, params *PutSharedMemoryPar
 	return req, nil
 }
 
+// NewListMFASitePoliciesRequest constructs an http.Request for the ListMFASitePolicies method
+func NewListMFASitePoliciesRequest(server string, params *ListMFASitePoliciesParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/mfa/site-policies"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Domain != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "domain", *params.Domain, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.BotId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "bot_id", *params.BotId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewPutMFASitePolicyRequest calls the generic PutMFASitePolicy builder with application/json body
+func NewPutMFASitePolicyRequest(server string, params *PutMFASitePolicyParams, body PutMFASitePolicyJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPutMFASitePolicyRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewPutMFASitePolicyRequestWithBody constructs an http.Request for the PutMFASitePolicy method, with any body, and a specified content type
+func NewPutMFASitePolicyRequestWithBody(server string, params *PutMFASitePolicyParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/mfa/site-policies"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewListOidcProvidersRequest constructs an http.Request for the ListOidcProviders method
 func NewListOidcProvidersRequest(server string, params *ListOidcProvidersParams) (*http.Request, error) {
 	var err error
@@ -15060,6 +15855,54 @@ func NewListSignInRequestsRequest(server string, params *ListSignInRequestsParam
 
 		}
 
+		if params.BotId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "bot_id", *params.BotId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.ComputerId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "computer_id", *params.ComputerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Status != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "status", *params.Status, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Site != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "site", *params.Site, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
 		if encoded := queryValues.Encode(); encoded != "" {
 			rawQueryFragments = append(rawQueryFragments, encoded)
 		}
@@ -15164,6 +16007,68 @@ func NewFinishSignInRequestWithBody(server string, requestId string, params *Fin
 	}
 
 	operationPath := "/api/v1/sign-in-requests/" + pathParam0 + "/finish"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.IdempotencyKey != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", *params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewSubmitSignInMFACodeRequest calls the generic SubmitSignInMFACode builder with application/json body
+func NewSubmitSignInMFACodeRequest(server string, requestId string, params *SubmitSignInMFACodeParams, body SubmitSignInMFACodeJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSubmitSignInMFACodeRequestWithBody(server, requestId, params, "application/json", bodyReader)
+}
+
+// NewSubmitSignInMFACodeRequestWithBody constructs an http.Request for the SubmitSignInMFACode method, with any body, and a specified content type
+func NewSubmitSignInMFACodeRequestWithBody(server string, requestId string, params *SubmitSignInMFACodeParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "requestId", requestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/sign-in-requests/" + pathParam0 + "/mfa-code"
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -17592,6 +18497,33 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with PUT /api/v1/memory/shared (the `PutSharedMemory` operationId).
 	PutSharedMemoryWithResponse(ctx context.Context, params *PutSharedMemoryParams, body PutSharedMemoryJSONRequestBody, reqEditors ...RequestEditorFn) (*PutSharedMemoryResponse, error)
 
+	// ListMFASitePoliciesWithResponse List per-site MFA policies
+	//
+	// Lists tenant-scoped per-site MFA strategy policies (CR-009, D-056). Returns only opaque `vault_totp_secret_id` references and never plaintext TOTP secrets.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/mfa/site-policies (the `ListMFASitePolicies` operationId).
+	ListMFASitePoliciesWithResponse(ctx context.Context, params *ListMFASitePoliciesParams, reqEditors ...RequestEditorFn) (*ListMFASitePoliciesResponse, error)
+
+	// PutMFASitePolicyWithBodyWithResponse Upsert per-site MFA policy
+	//
+	// Creates or updates a tenant-scoped per-site MFA strategy policy (CR-009, D-056). Only accepts an opaque `vault_totp_secret_id` reference and rejects plaintext TOTP seeds.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/mfa/site-policies (the `PutMFASitePolicy` operationId).
+	PutMFASitePolicyWithBodyWithResponse(ctx context.Context, params *PutMFASitePolicyParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutMFASitePolicyResponse, error)
+
+	// PutMFASitePolicyWithResponse Upsert per-site MFA policy
+	//
+	// Creates or updates a tenant-scoped per-site MFA strategy policy (CR-009, D-056). Only accepts an opaque `vault_totp_secret_id` reference and rejects plaintext TOTP seeds.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/mfa/site-policies (the `PutMFASitePolicy` operationId).
+	PutMFASitePolicyWithResponse(ctx context.Context, params *PutMFASitePolicyParams, body PutMFASitePolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*PutMFASitePolicyResponse, error)
+
 	// ListOidcProvidersWithResponse List oidc providers
 	//
 	// Returns a wrapper object for the known response body format(s).
@@ -17930,12 +18862,16 @@ type ClientWithResponsesInterface interface {
 
 	// ListSignInRequestsWithResponse List sign in requests
 	//
+	// Lists tenant-scoped interactive sign-in requests from cloud storage (works while bots are offline). Includes CR-007 Live View metadata (`handoff_mode`, `backend_kind`, `live_view_expires_at`) and NEVER decrypts or returns `live_view_url`.
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/sign-in-requests (the `ListSignInRequests` operationId).
 	ListSignInRequestsWithResponse(ctx context.Context, params *ListSignInRequestsParams, reqEditors ...RequestEditorFn) (*ListSignInRequestsResponse, error)
 
 	// CancelSignInWithBodyWithResponse Cancel sign in
+	//
+	// Cancels a pending or taken-over sign-in request so the parked run resumes with `cancelled` (forwarding live or durably queueing `signin.cancel` with 202 Accepted when the bot is offline). Never returns `live_view_url`.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -17944,12 +18880,16 @@ type ClientWithResponsesInterface interface {
 
 	// CancelSignInWithResponse Cancel sign in
 	//
+	// Cancels a pending or taken-over sign-in request so the parked run resumes with `cancelled` (forwarding live or durably queueing `signin.cancel` with 202 Accepted when the bot is offline). Never returns `live_view_url`.
+	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/sign-in-requests/{requestId}/cancel (the `CancelSignIn` operationId).
 	CancelSignInWithResponse(ctx context.Context, requestId string, params *CancelSignInParams, body CancelSignInJSONRequestBody, reqEditors ...RequestEditorFn) (*CancelSignInResponse, error)
 
 	// FinishSignInWithBodyWithResponse Finish sign in
+	//
+	// Marks an interactive sign-in request finished, releases human takeover, and resumes the parked run (forwarding live or durably queueing a `signin.finish` command with 202 Accepted when the bot is offline). Never returns `live_view_url`.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -17958,12 +18898,34 @@ type ClientWithResponsesInterface interface {
 
 	// FinishSignInWithResponse Finish sign in
 	//
+	// Marks an interactive sign-in request finished, releases human takeover, and resumes the parked run (forwarding live or durably queueing a `signin.finish` command with 202 Accepted when the bot is offline). Never returns `live_view_url`.
+	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/sign-in-requests/{requestId}/finish (the `FinishSignIn` operationId).
 	FinishSignInWithResponse(ctx context.Context, requestId string, params *FinishSignInParams, body FinishSignInJSONRequestBody, reqEditors ...RequestEditorFn) (*FinishSignInResponse, error)
 
+	// SubmitSignInMFACodeWithBodyWithResponse Submit ephemeral MFA code for sign-in request
+	//
+	// Streams a human-entered one-time MFA/OTP code directly to `MFABroker.SubmitHITLCode` and zeroizes the code buffer immediately (CR-009, D-056). Never persists or logs the submitted code.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/sign-in-requests/{requestId}/mfa-code (the `SubmitSignInMFACode` operationId).
+	SubmitSignInMFACodeWithBodyWithResponse(ctx context.Context, requestId string, params *SubmitSignInMFACodeParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SubmitSignInMFACodeResponse, error)
+
+	// SubmitSignInMFACodeWithResponse Submit ephemeral MFA code for sign-in request
+	//
+	// Streams a human-entered one-time MFA/OTP code directly to `MFABroker.SubmitHITLCode` and zeroizes the code buffer immediately (CR-009, D-056). Never persists or logs the submitted code.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/sign-in-requests/{requestId}/mfa-code (the `SubmitSignInMFACode` operationId).
+	SubmitSignInMFACodeWithResponse(ctx context.Context, requestId string, params *SubmitSignInMFACodeParams, body SubmitSignInMFACodeJSONRequestBody, reqEditors ...RequestEditorFn) (*SubmitSignInMFACodeResponse, error)
+
 	// TakeOverSignInWithBodyWithResponse Take over sign in
+	//
+	// Takes human control of a pending sign-in request. For `provider_live_view` handoffs, decrypts and validates the short-lived signed `live_view_url` ONLY in this authenticated response. For live box/host handoffs, forwards through the tunnel or returns 503 `bot_offline`.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -17971,6 +18933,8 @@ type ClientWithResponsesInterface interface {
 	TakeOverSignInWithBodyWithResponse(ctx context.Context, requestId string, params *TakeOverSignInParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*TakeOverSignInResponse, error)
 
 	// TakeOverSignInWithResponse Take over sign in
+	//
+	// Takes human control of a pending sign-in request. For `provider_live_view` handoffs, decrypts and validates the short-lived signed `live_view_url` ONLY in this authenticated response. For live box/host handoffs, forwards through the tunnel or returns 503 `bot_offline`.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -30023,6 +30987,236 @@ func (r PutSharedMemoryResponse) ContentType() string {
 	return ""
 }
 
+// ListMFASitePoliciesResponse200Headers the declared response headers of an HTTP 200 response for ListMFASitePolicies
+type ListMFASitePoliciesResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ListMFASitePoliciesResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *struct {
+		Items      []MFASitePolicy `json:"items"`
+		NextCursor *string         `json:"next_cursor,omitempty"`
+	}
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *ListMFASitePoliciesResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListMFASitePoliciesResponse) GetJSON200() *struct {
+	Items      []MFASitePolicy `json:"items"`
+	NextCursor *string         `json:"next_cursor,omitempty"`
+} {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ListMFASitePoliciesResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListMFASitePoliciesResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListMFASitePoliciesResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ListMFASitePoliciesResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r ListMFASitePoliciesResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ListMFASitePoliciesResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ListMFASitePoliciesResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ListMFASitePoliciesResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ListMFASitePoliciesResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ListMFASitePoliciesResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListMFASitePoliciesResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListMFASitePoliciesResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListMFASitePoliciesResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// PutMFASitePolicyResponse200Headers the declared response headers of an HTTP 200 response for PutMFASitePolicy
+type PutMFASitePolicyResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PutMFASitePolicyResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *MFASitePolicy
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *PutMFASitePolicyResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r PutMFASitePolicyResponse) GetJSON200() *MFASitePolicy {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r PutMFASitePolicyResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r PutMFASitePolicyResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r PutMFASitePolicyResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r PutMFASitePolicyResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r PutMFASitePolicyResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r PutMFASitePolicyResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r PutMFASitePolicyResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r PutMFASitePolicyResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r PutMFASitePolicyResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r PutMFASitePolicyResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PutMFASitePolicyResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PutMFASitePolicyResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PutMFASitePolicyResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // ListOidcProvidersResponse200Headers the declared response headers of an HTTP 200 response for ListOidcProviders
 type ListOidcProvidersResponse200Headers struct {
 	XHugoVersion        *string
@@ -33722,11 +34916,19 @@ type CancelSignInResponse200Headers struct {
 	XRateLimitRemaining *int
 }
 
+// CancelSignInResponse202Headers the declared response headers of an HTTP 202 response for CancelSignIn
+type CancelSignInResponse202Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
 type CancelSignInResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *SignInRequest
+	// JSON202 the response for an HTTP 202 `application/json` response
+	JSON202 *SignInRequest
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -33747,11 +34949,18 @@ type CancelSignInResponse struct {
 	ApplicationproblemJSON503 *Unavailable
 	// Headers200 the parsed response headers for an HTTP 200 response
 	Headers200 *CancelSignInResponse200Headers
+	// Headers202 the parsed response headers for an HTTP 202 response
+	Headers202 *CancelSignInResponse202Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r CancelSignInResponse) GetJSON200() *SignInRequest {
 	return r.JSON200
+}
+
+// GetJSON202 returns the response for an HTTP 202 `application/json` response
+func (r CancelSignInResponse) GetJSON202() *SignInRequest {
+	return r.JSON202
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
@@ -33834,11 +35043,19 @@ type FinishSignInResponse200Headers struct {
 	XRateLimitRemaining *int
 }
 
+// FinishSignInResponse202Headers the declared response headers of an HTTP 202 response for FinishSignIn
+type FinishSignInResponse202Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
 type FinishSignInResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *SignInRequest
+	// JSON202 the response for an HTTP 202 `application/json` response
+	JSON202 *SignInRequest
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -33859,11 +35076,18 @@ type FinishSignInResponse struct {
 	ApplicationproblemJSON503 *Unavailable
 	// Headers200 the parsed response headers for an HTTP 200 response
 	Headers200 *FinishSignInResponse200Headers
+	// Headers202 the parsed response headers for an HTTP 202 response
+	Headers202 *FinishSignInResponse202Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r FinishSignInResponse) GetJSON200() *SignInRequest {
 	return r.JSON200
+}
+
+// GetJSON202 returns the response for an HTTP 202 `application/json` response
+func (r FinishSignInResponse) GetJSON202() *SignInRequest {
+	return r.JSON202
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
@@ -33934,6 +35158,118 @@ func (r FinishSignInResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r FinishSignInResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// SubmitSignInMFACodeResponse200Headers the declared response headers of an HTTP 200 response for SubmitSignInMFACode
+type SubmitSignInMFACodeResponse200Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type SubmitSignInMFACodeResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *SignInMFACodeResult
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *SubmitSignInMFACodeResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r SubmitSignInMFACodeResponse) GetJSON200() *SignInMFACodeResult {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r SubmitSignInMFACodeResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r SubmitSignInMFACodeResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r SubmitSignInMFACodeResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r SubmitSignInMFACodeResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r SubmitSignInMFACodeResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r SubmitSignInMFACodeResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r SubmitSignInMFACodeResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r SubmitSignInMFACodeResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r SubmitSignInMFACodeResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r SubmitSignInMFACodeResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SubmitSignInMFACodeResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SubmitSignInMFACodeResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SubmitSignInMFACodeResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -38592,6 +39928,51 @@ func (c *ClientWithResponses) PutSharedMemoryWithResponse(ctx context.Context, p
 	return ParsePutSharedMemoryResponse(rsp)
 }
 
+// ListMFASitePoliciesWithResponse List per-site MFA policies
+//
+// Lists tenant-scoped per-site MFA strategy policies (CR-009, D-056). Returns only opaque `vault_totp_secret_id` references and never plaintext TOTP secrets.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/mfa/site-policies (the `ListMFASitePolicies` operationId).
+func (c *ClientWithResponses) ListMFASitePoliciesWithResponse(ctx context.Context, params *ListMFASitePoliciesParams, reqEditors ...RequestEditorFn) (*ListMFASitePoliciesResponse, error) {
+	rsp, err := c.ListMFASitePolicies(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListMFASitePoliciesResponse(rsp)
+}
+
+// PutMFASitePolicyWithBodyWithResponse Upsert per-site MFA policy
+//
+// Creates or updates a tenant-scoped per-site MFA strategy policy (CR-009, D-056). Only accepts an opaque `vault_totp_secret_id` reference and rejects plaintext TOTP seeds.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/mfa/site-policies (the `PutMFASitePolicy` operationId).
+func (c *ClientWithResponses) PutMFASitePolicyWithBodyWithResponse(ctx context.Context, params *PutMFASitePolicyParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutMFASitePolicyResponse, error) {
+	rsp, err := c.PutMFASitePolicyWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutMFASitePolicyResponse(rsp)
+}
+
+// PutMFASitePolicyWithResponse Upsert per-site MFA policy
+//
+// Creates or updates a tenant-scoped per-site MFA strategy policy (CR-009, D-056). Only accepts an opaque `vault_totp_secret_id` reference and rejects plaintext TOTP seeds.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/mfa/site-policies (the `PutMFASitePolicy` operationId).
+func (c *ClientWithResponses) PutMFASitePolicyWithResponse(ctx context.Context, params *PutMFASitePolicyParams, body PutMFASitePolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*PutMFASitePolicyResponse, error) {
+	rsp, err := c.PutMFASitePolicy(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutMFASitePolicyResponse(rsp)
+}
+
 // ListOidcProvidersWithResponse List oidc providers
 //
 // Returns a wrapper object for the known response body format(s).
@@ -39218,6 +40599,8 @@ func (c *ClientWithResponses) StreamRunEventsWithResponse(ctx context.Context, r
 
 // ListSignInRequestsWithResponse List sign in requests
 //
+// Lists tenant-scoped interactive sign-in requests from cloud storage (works while bots are offline). Includes CR-007 Live View metadata (`handoff_mode`, `backend_kind`, `live_view_expires_at`) and NEVER decrypts or returns `live_view_url`.
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/sign-in-requests (the `ListSignInRequests` operationId).
@@ -39230,6 +40613,8 @@ func (c *ClientWithResponses) ListSignInRequestsWithResponse(ctx context.Context
 }
 
 // CancelSignInWithBodyWithResponse Cancel sign in
+//
+// Cancels a pending or taken-over sign-in request so the parked run resumes with `cancelled` (forwarding live or durably queueing `signin.cancel` with 202 Accepted when the bot is offline). Never returns `live_view_url`.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -39244,6 +40629,8 @@ func (c *ClientWithResponses) CancelSignInWithBodyWithResponse(ctx context.Conte
 
 // CancelSignInWithResponse Cancel sign in
 //
+// Cancels a pending or taken-over sign-in request so the parked run resumes with `cancelled` (forwarding live or durably queueing `signin.cancel` with 202 Accepted when the bot is offline). Never returns `live_view_url`.
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/sign-in-requests/{requestId}/cancel (the `CancelSignIn` operationId).
@@ -39256,6 +40643,8 @@ func (c *ClientWithResponses) CancelSignInWithResponse(ctx context.Context, requ
 }
 
 // FinishSignInWithBodyWithResponse Finish sign in
+//
+// Marks an interactive sign-in request finished, releases human takeover, and resumes the parked run (forwarding live or durably queueing a `signin.finish` command with 202 Accepted when the bot is offline). Never returns `live_view_url`.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -39270,6 +40659,8 @@ func (c *ClientWithResponses) FinishSignInWithBodyWithResponse(ctx context.Conte
 
 // FinishSignInWithResponse Finish sign in
 //
+// Marks an interactive sign-in request finished, releases human takeover, and resumes the parked run (forwarding live or durably queueing a `signin.finish` command with 202 Accepted when the bot is offline). Never returns `live_view_url`.
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/sign-in-requests/{requestId}/finish (the `FinishSignIn` operationId).
@@ -39281,7 +40672,39 @@ func (c *ClientWithResponses) FinishSignInWithResponse(ctx context.Context, requ
 	return ParseFinishSignInResponse(rsp)
 }
 
+// SubmitSignInMFACodeWithBodyWithResponse Submit ephemeral MFA code for sign-in request
+//
+// Streams a human-entered one-time MFA/OTP code directly to `MFABroker.SubmitHITLCode` and zeroizes the code buffer immediately (CR-009, D-056). Never persists or logs the submitted code.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/sign-in-requests/{requestId}/mfa-code (the `SubmitSignInMFACode` operationId).
+func (c *ClientWithResponses) SubmitSignInMFACodeWithBodyWithResponse(ctx context.Context, requestId string, params *SubmitSignInMFACodeParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SubmitSignInMFACodeResponse, error) {
+	rsp, err := c.SubmitSignInMFACodeWithBody(ctx, requestId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSubmitSignInMFACodeResponse(rsp)
+}
+
+// SubmitSignInMFACodeWithResponse Submit ephemeral MFA code for sign-in request
+//
+// Streams a human-entered one-time MFA/OTP code directly to `MFABroker.SubmitHITLCode` and zeroizes the code buffer immediately (CR-009, D-056). Never persists or logs the submitted code.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/sign-in-requests/{requestId}/mfa-code (the `SubmitSignInMFACode` operationId).
+func (c *ClientWithResponses) SubmitSignInMFACodeWithResponse(ctx context.Context, requestId string, params *SubmitSignInMFACodeParams, body SubmitSignInMFACodeJSONRequestBody, reqEditors ...RequestEditorFn) (*SubmitSignInMFACodeResponse, error) {
+	rsp, err := c.SubmitSignInMFACode(ctx, requestId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSubmitSignInMFACodeResponse(rsp)
+}
+
 // TakeOverSignInWithBodyWithResponse Take over sign in
+//
+// Takes human control of a pending sign-in request. For `provider_live_view` handoffs, decrypts and validates the short-lived signed `live_view_url` ONLY in this authenticated response. For live box/host handoffs, forwards through the tunnel or returns 503 `bot_offline`.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -39295,6 +40718,8 @@ func (c *ClientWithResponses) TakeOverSignInWithBodyWithResponse(ctx context.Con
 }
 
 // TakeOverSignInWithResponse Take over sign in
+//
+// Takes human control of a pending sign-in request. For `provider_live_view` handoffs, decrypts and validates the short-lived signed `live_view_url` ONLY in this authenticated response. For live box/host handoffs, forwards through the tunnel or returns 503 `bot_offline`.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -51178,6 +52603,227 @@ func ParsePutSharedMemoryResponse(rsp *http.Response) (*PutSharedMemoryResponse,
 	return response, nil
 }
 
+// ParseListMFASitePoliciesResponse parses an HTTP response from a ListMFASitePoliciesWithResponse call
+func ParseListMFASitePoliciesResponse(rsp *http.Response) (*ListMFASitePoliciesResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListMFASitePoliciesResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest struct {
+			Items      []MFASitePolicy `json:"items"`
+			NextCursor *string         `json:"next_cursor,omitempty"`
+		}
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers ListMFASitePoliciesResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParsePutMFASitePolicyResponse parses an HTTP response from a PutMFASitePolicyWithResponse call
+func ParsePutMFASitePolicyResponse(rsp *http.Response) (*PutMFASitePolicyResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PutMFASitePolicyResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest MFASitePolicy
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers PutMFASitePolicyResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
 // ParseListOidcProvidersResponse parses an HTTP response from a ListOidcProvidersWithResponse call
 func ParseListOidcProvidersResponse(rsp *http.Response) (*ListOidcProvidersResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -54745,6 +56391,13 @@ func ParseCancelSignInResponse(rsp *http.Response) (*CancelSignInResponse, error
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 202:
+		var dest SignInRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON202 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
 		var dest BadRequest
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -54828,6 +56481,23 @@ func ParseCancelSignInResponse(rsp *http.Response) (*CancelSignInResponse, error
 			headers.XRateLimitRemaining = &value
 		}
 		response.Headers200 = &headers
+	case rsp.StatusCode == 202:
+		var headers CancelSignInResponse202Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers202 = &headers
 	}
 
 	return response, nil
@@ -54849,6 +56519,139 @@ func ParseFinishSignInResponse(rsp *http.Response) (*FinishSignInResponse, error
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest SignInRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 202:
+		var dest SignInRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON202 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers FinishSignInResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	case rsp.StatusCode == 202:
+		var headers FinishSignInResponse202Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers202 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseSubmitSignInMFACodeResponse parses an HTTP response from a SubmitSignInMFACodeWithResponse call
+func ParseSubmitSignInMFACodeResponse(rsp *http.Response) (*SubmitSignInMFACodeResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SubmitSignInMFACodeResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest SignInMFACodeResult
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -54921,7 +56724,7 @@ func ParseFinishSignInResponse(rsp *http.Response) (*FinishSignInResponse, error
 
 	switch {
 	case rsp.StatusCode == 200:
-		var headers FinishSignInResponse200Headers
+		var headers SubmitSignInMFACodeResponse200Headers
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -57672,6 +59475,12 @@ type ServerInterface interface {
 	// PutSharedMemory Put shared memory
 	// (PUT /api/v1/memory/shared)
 	PutSharedMemory(w http.ResponseWriter, r *http.Request, params PutSharedMemoryParams)
+	// ListMFASitePolicies List per-site MFA policies
+	// (GET /api/v1/mfa/site-policies)
+	ListMFASitePolicies(w http.ResponseWriter, r *http.Request, params ListMFASitePoliciesParams)
+	// PutMFASitePolicy Upsert per-site MFA policy
+	// (PUT /api/v1/mfa/site-policies)
+	PutMFASitePolicy(w http.ResponseWriter, r *http.Request, params PutMFASitePolicyParams)
 	// ListOidcProviders List oidc providers
 	// (GET /api/v1/oidc-providers)
 	ListOidcProviders(w http.ResponseWriter, r *http.Request, params ListOidcProvidersParams)
@@ -57777,6 +59586,9 @@ type ServerInterface interface {
 	// FinishSignIn Finish sign in
 	// (POST /api/v1/sign-in-requests/{requestId}/finish)
 	FinishSignIn(w http.ResponseWriter, r *http.Request, requestId string, params FinishSignInParams)
+	// SubmitSignInMFACode Submit ephemeral MFA code for sign-in request
+	// (POST /api/v1/sign-in-requests/{requestId}/mfa-code)
+	SubmitSignInMFACode(w http.ResponseWriter, r *http.Request, requestId string, params SubmitSignInMFACodeParams)
 	// TakeOverSignIn Take over sign in
 	// (POST /api/v1/sign-in-requests/{requestId}/take-over)
 	TakeOverSignIn(w http.ResponseWriter, r *http.Request, requestId string, params TakeOverSignInParams)
@@ -58487,6 +60299,18 @@ func (_ Unimplemented) PutSharedMemory(w http.ResponseWriter, r *http.Request, p
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
+// ListMFASitePolicies List per-site MFA policies
+// (GET /api/v1/mfa/site-policies)
+func (_ Unimplemented) ListMFASitePolicies(w http.ResponseWriter, r *http.Request, params ListMFASitePoliciesParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// PutMFASitePolicy Upsert per-site MFA policy
+// (PUT /api/v1/mfa/site-policies)
+func (_ Unimplemented) PutMFASitePolicy(w http.ResponseWriter, r *http.Request, params PutMFASitePolicyParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
 // ListOidcProviders List oidc providers
 // (GET /api/v1/oidc-providers)
 func (_ Unimplemented) ListOidcProviders(w http.ResponseWriter, r *http.Request, params ListOidcProvidersParams) {
@@ -58694,6 +60518,12 @@ func (_ Unimplemented) CancelSignIn(w http.ResponseWriter, r *http.Request, requ
 // FinishSignIn Finish sign in
 // (POST /api/v1/sign-in-requests/{requestId}/finish)
 func (_ Unimplemented) FinishSignIn(w http.ResponseWriter, r *http.Request, requestId string, params FinishSignInParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// SubmitSignInMFACode Submit ephemeral MFA code for sign-in request
+// (POST /api/v1/sign-in-requests/{requestId}/mfa-code)
+func (_ Unimplemented) SubmitSignInMFACode(w http.ResponseWriter, r *http.Request, requestId string, params SubmitSignInMFACodeParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -63248,6 +65078,119 @@ func (siw *ServerInterfaceWrapper) PutSharedMemory(w http.ResponseWriter, r *htt
 	handler.ServeHTTP(w, r)
 }
 
+// ListMFASitePolicies operation middleware
+func (siw *ServerInterfaceWrapper) ListMFASitePolicies(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListMFASitePoliciesParams
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "domain" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "domain", r.URL.Query(), &params.Domain, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "domain"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "domain", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "bot_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "bot_id", r.URL.Query(), &params.BotId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "bot_id"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bot_id", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListMFASitePolicies(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutMFASitePolicy operation middleware
+func (siw *ServerInterfaceWrapper) PutMFASitePolicy(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PutMFASitePolicyParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutMFASitePolicy(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListOidcProviders operation middleware
 func (siw *ServerInterfaceWrapper) ListOidcProviders(w http.ResponseWriter, r *http.Request) {
 
@@ -64672,6 +66615,58 @@ func (siw *ServerInterfaceWrapper) ListSignInRequests(w http.ResponseWriter, r *
 		return
 	}
 
+	// ------------- Optional query parameter "bot_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "bot_id", r.URL.Query(), &params.BotId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "bot_id"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "bot_id", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "computer_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "computer_id", r.URL.Query(), &params.ComputerId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "computer_id"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "computer_id", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "status" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "status", r.URL.Query(), &params.Status, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "status"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "status", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "site" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "site", r.URL.Query(), &params.Site, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "site"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "site", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListSignInRequests(w, r, params)
 	}))
@@ -64774,6 +66769,56 @@ func (siw *ServerInterfaceWrapper) FinishSignIn(w http.ResponseWriter, r *http.R
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.FinishSignIn(w, r, requestId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SubmitSignInMFACode operation middleware
+func (siw *ServerInterfaceWrapper) SubmitSignInMFACode(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "requestId" -------------
+	var requestId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "requestId", chi.URLParam(r, "requestId"), &requestId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "requestId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params SubmitSignInMFACodeParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SubmitSignInMFACode(w, r, requestId, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -66128,6 +68173,15 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/v1/sign-in-requests/{requestId}/cancel", wrapper.CancelSignIn)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/sign-in-requests/{requestId}/mfa-code", wrapper.SubmitSignInMFACode)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/mfa/site-policies", wrapper.ListMFASitePolicies)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/api/v1/mfa/site-policies", wrapper.PutMFASitePolicy)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/v1/mcp/servers", wrapper.ListMcpServers)
@@ -86552,6 +88606,394 @@ func (response PutSharedMemory503ApplicationProblemPlusJSONResponse) VisitPutSha
 	return err
 }
 
+type ListMFASitePoliciesRequestObject struct {
+	Params ListMFASitePoliciesParams
+}
+
+type ListMFASitePoliciesResponseObject interface {
+	VisitListMFASitePoliciesResponse(w http.ResponseWriter) error
+}
+
+type ListMFASitePolicies200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ListMFASitePolicies200JSONResponse struct {
+	Body struct {
+		Items      []MFASitePolicy `json:"items"`
+		NextCursor *string         `json:"next_cursor,omitempty"`
+	}
+	Headers ListMFASitePolicies200ResponseHeaders
+}
+
+func (response ListMFASitePolicies200JSONResponse) VisitListMFASitePoliciesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMFASitePolicies400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response ListMFASitePolicies400ApplicationProblemPlusJSONResponse) VisitListMFASitePoliciesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMFASitePolicies401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ListMFASitePolicies401ApplicationProblemPlusJSONResponse) VisitListMFASitePoliciesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMFASitePolicies403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ListMFASitePolicies403ApplicationProblemPlusJSONResponse) VisitListMFASitePoliciesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMFASitePolicies404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response ListMFASitePolicies404ApplicationProblemPlusJSONResponse) VisitListMFASitePoliciesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMFASitePolicies409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response ListMFASitePolicies409ApplicationProblemPlusJSONResponse) VisitListMFASitePoliciesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMFASitePolicies422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response ListMFASitePolicies422ApplicationProblemPlusJSONResponse) VisitListMFASitePoliciesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMFASitePolicies429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response ListMFASitePolicies429ApplicationProblemPlusJSONResponse) VisitListMFASitePoliciesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMFASitePolicies500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response ListMFASitePolicies500ApplicationProblemPlusJSONResponse) VisitListMFASitePoliciesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMFASitePolicies503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response ListMFASitePolicies503ApplicationProblemPlusJSONResponse) VisitListMFASitePoliciesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutMFASitePolicyRequestObject struct {
+	Params PutMFASitePolicyParams
+	Body   *PutMFASitePolicyJSONRequestBody
+}
+
+type PutMFASitePolicyResponseObject interface {
+	VisitPutMFASitePolicyResponse(w http.ResponseWriter) error
+}
+
+type PutMFASitePolicy200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type PutMFASitePolicy200JSONResponse struct {
+	Body    MFASitePolicy
+	Headers PutMFASitePolicy200ResponseHeaders
+}
+
+func (response PutMFASitePolicy200JSONResponse) VisitPutMFASitePolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutMFASitePolicy400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response PutMFASitePolicy400ApplicationProblemPlusJSONResponse) VisitPutMFASitePolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutMFASitePolicy401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response PutMFASitePolicy401ApplicationProblemPlusJSONResponse) VisitPutMFASitePolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutMFASitePolicy403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response PutMFASitePolicy403ApplicationProblemPlusJSONResponse) VisitPutMFASitePolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutMFASitePolicy404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response PutMFASitePolicy404ApplicationProblemPlusJSONResponse) VisitPutMFASitePolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutMFASitePolicy409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response PutMFASitePolicy409ApplicationProblemPlusJSONResponse) VisitPutMFASitePolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutMFASitePolicy422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response PutMFASitePolicy422ApplicationProblemPlusJSONResponse) VisitPutMFASitePolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutMFASitePolicy429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response PutMFASitePolicy429ApplicationProblemPlusJSONResponse) VisitPutMFASitePolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutMFASitePolicy500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response PutMFASitePolicy500ApplicationProblemPlusJSONResponse) VisitPutMFASitePolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutMFASitePolicy503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response PutMFASitePolicy503ApplicationProblemPlusJSONResponse) VisitPutMFASitePolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListOidcProvidersRequestObject struct {
 	Params ListOidcProvidersParams
 }
@@ -92894,6 +95336,46 @@ func (response CancelSignIn200JSONResponse) VisitCancelSignInResponse(w http.Res
 	return err
 }
 
+type CancelSignIn202ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type CancelSignIn202JSONResponse struct {
+	Body    SignInRequest
+	Headers CancelSignIn202ResponseHeaders
+}
+
+func (response CancelSignIn202JSONResponse) VisitCancelSignInResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type CancelSignIn400ApplicationProblemPlusJSONResponse struct {
 	BadRequestApplicationProblemPlusJSONResponse
 }
@@ -93088,6 +95570,46 @@ func (response FinishSignIn200JSONResponse) VisitFinishSignInResponse(w http.Res
 	return err
 }
 
+type FinishSignIn202ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type FinishSignIn202JSONResponse struct {
+	Body    SignInRequest
+	Headers FinishSignIn202ResponseHeaders
+}
+
+func (response FinishSignIn202JSONResponse) VisitFinishSignInResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type FinishSignIn400ApplicationProblemPlusJSONResponse struct {
 	BadRequestApplicationProblemPlusJSONResponse
 }
@@ -93221,6 +95743,200 @@ type FinishSignIn503ApplicationProblemPlusJSONResponse struct {
 }
 
 func (response FinishSignIn503ApplicationProblemPlusJSONResponse) VisitFinishSignInResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SubmitSignInMFACodeRequestObject struct {
+	RequestId string `json:"requestId"`
+	Params    SubmitSignInMFACodeParams
+	Body      *SubmitSignInMFACodeJSONRequestBody
+}
+
+type SubmitSignInMFACodeResponseObject interface {
+	VisitSubmitSignInMFACodeResponse(w http.ResponseWriter) error
+}
+
+type SubmitSignInMFACode200ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type SubmitSignInMFACode200JSONResponse struct {
+	Body    SignInMFACodeResult
+	Headers SubmitSignInMFACode200ResponseHeaders
+}
+
+func (response SubmitSignInMFACode200JSONResponse) VisitSubmitSignInMFACodeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SubmitSignInMFACode400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response SubmitSignInMFACode400ApplicationProblemPlusJSONResponse) VisitSubmitSignInMFACodeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SubmitSignInMFACode401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response SubmitSignInMFACode401ApplicationProblemPlusJSONResponse) VisitSubmitSignInMFACodeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SubmitSignInMFACode403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response SubmitSignInMFACode403ApplicationProblemPlusJSONResponse) VisitSubmitSignInMFACodeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SubmitSignInMFACode404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response SubmitSignInMFACode404ApplicationProblemPlusJSONResponse) VisitSubmitSignInMFACodeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SubmitSignInMFACode409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response SubmitSignInMFACode409ApplicationProblemPlusJSONResponse) VisitSubmitSignInMFACodeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SubmitSignInMFACode422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response SubmitSignInMFACode422ApplicationProblemPlusJSONResponse) VisitSubmitSignInMFACodeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SubmitSignInMFACode429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response SubmitSignInMFACode429ApplicationProblemPlusJSONResponse) VisitSubmitSignInMFACodeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SubmitSignInMFACode500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response SubmitSignInMFACode500ApplicationProblemPlusJSONResponse) VisitSubmitSignInMFACodeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SubmitSignInMFACode503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response SubmitSignInMFACode503ApplicationProblemPlusJSONResponse) VisitSubmitSignInMFACodeResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
@@ -97851,6 +100567,12 @@ type StrictServerInterface interface {
 	// PutSharedMemory Put shared memory
 	// (PUT /api/v1/memory/shared)
 	PutSharedMemory(ctx context.Context, request PutSharedMemoryRequestObject) (PutSharedMemoryResponseObject, error)
+	// ListMFASitePolicies List per-site MFA policies
+	// (GET /api/v1/mfa/site-policies)
+	ListMFASitePolicies(ctx context.Context, request ListMFASitePoliciesRequestObject) (ListMFASitePoliciesResponseObject, error)
+	// PutMFASitePolicy Upsert per-site MFA policy
+	// (PUT /api/v1/mfa/site-policies)
+	PutMFASitePolicy(ctx context.Context, request PutMFASitePolicyRequestObject) (PutMFASitePolicyResponseObject, error)
 	// ListOidcProviders List oidc providers
 	// (GET /api/v1/oidc-providers)
 	ListOidcProviders(ctx context.Context, request ListOidcProvidersRequestObject) (ListOidcProvidersResponseObject, error)
@@ -97956,6 +100678,9 @@ type StrictServerInterface interface {
 	// FinishSignIn Finish sign in
 	// (POST /api/v1/sign-in-requests/{requestId}/finish)
 	FinishSignIn(ctx context.Context, request FinishSignInRequestObject) (FinishSignInResponseObject, error)
+	// SubmitSignInMFACode Submit ephemeral MFA code for sign-in request
+	// (POST /api/v1/sign-in-requests/{requestId}/mfa-code)
+	SubmitSignInMFACode(ctx context.Context, request SubmitSignInMFACodeRequestObject) (SubmitSignInMFACodeResponseObject, error)
 	// TakeOverSignIn Take over sign in
 	// (POST /api/v1/sign-in-requests/{requestId}/take-over)
 	TakeOverSignIn(ctx context.Context, request TakeOverSignInRequestObject) (TakeOverSignInResponseObject, error)
@@ -101239,6 +103964,65 @@ func (sh *strictHandler) PutSharedMemory(w http.ResponseWriter, r *http.Request,
 	}
 }
 
+// ListMFASitePolicies operation middleware
+func (sh *strictHandler) ListMFASitePolicies(w http.ResponseWriter, r *http.Request, params ListMFASitePoliciesParams) {
+	var request ListMFASitePoliciesRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListMFASitePolicies(ctx, request.(ListMFASitePoliciesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListMFASitePolicies")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListMFASitePoliciesResponseObject); ok {
+		if err := validResponse.VisitListMFASitePoliciesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutMFASitePolicy operation middleware
+func (sh *strictHandler) PutMFASitePolicy(w http.ResponseWriter, r *http.Request, params PutMFASitePolicyParams) {
+	var request PutMFASitePolicyRequestObject
+
+	request.Params = params
+
+	var body PutMFASitePolicyJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PutMFASitePolicy(ctx, request.(PutMFASitePolicyRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutMFASitePolicy")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutMFASitePolicyResponseObject); ok {
+		if err := validResponse.VisitPutMFASitePolicyResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListOidcProviders operation middleware
 func (sh *strictHandler) ListOidcProviders(w http.ResponseWriter, r *http.Request, params ListOidcProvidersParams) {
 	var request ListOidcProvidersRequestObject
@@ -102291,6 +105075,40 @@ func (sh *strictHandler) FinishSignIn(w http.ResponseWriter, r *http.Request, re
 	}
 }
 
+// SubmitSignInMFACode operation middleware
+func (sh *strictHandler) SubmitSignInMFACode(w http.ResponseWriter, r *http.Request, requestId string, params SubmitSignInMFACodeParams) {
+	var request SubmitSignInMFACodeRequestObject
+
+	request.RequestId = requestId
+	request.Params = params
+
+	var body SubmitSignInMFACodeJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.SubmitSignInMFACode(ctx, request.(SubmitSignInMFACodeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "SubmitSignInMFACode")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(SubmitSignInMFACodeResponseObject); ok {
+		if err := validResponse.VisitSubmitSignInMFACodeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // TakeOverSignIn operation middleware
 func (sh *strictHandler) TakeOverSignIn(w http.ResponseWriter, r *http.Request, requestId string, params TakeOverSignInParams) {
 	var request TakeOverSignInRequestObject
@@ -102984,220 +105802,272 @@ func (sh *strictHandler) ScimPatchUser(w http.ResponseWriter, r *http.Request, i
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"77/f/78AAAD//w==",
+	"7P17c9s40uiPvxWUfk/VSX5HsmznsjOeOnWO4ziJdnwrWc48uzt5JIhsSViTAAcA5Whdee/fwoUUKZES",
+	"rUss25g/JjIJggTQ/UGj0QDuax4LI0aBSlE7uq+NAPvA9c82ltCGEBNK6FBdEN4IQqx+yUkEtaMaoRKG",
+	"wGs/ftRrX4ELwqi664PwOImk/rP2rhFhLtHY3EdsgOQIUD8mgY/kCEskgI/B11c5/BWDkLX6/LuE5Ooz",
+	"fqh3RZjjEKT9zpOYC8bVL6Le91cMfFKr1ygO1XOeubsox3qt5UMYMQnUm/wOkzQrUxnTvDLJGipdNtMQ",
+	"fz8DOpSj2tHB4S/1gpeckZDIss8M9M1shj4McBzI2tG7/brKnYRxWDs63Fd/EWr+OqjPN8WPeo2DiBgV",
+	"oKvnA/bbtlqPVGtTCVT/xFEUEA+rZmpGnPUDCP/3v4VpQviOwygA84RvXjDGAfG7mSaSWMaidrRfr0ki",
+	"VWL1rkwb2k/DfRbLo36A6W3tR7aE/8VhUDuq/f+aUxFsmruieWU+yJQnL1DZl/yo104YHQTEW690XpJJ",
+	"YbFOpne3VKb0DT/qtU+M94nvA12rRIM0l8Iifcrc3lKZpq9QGkYlcIqDNWXQZlJYpOQVCDjXGr+lcs28",
+	"50e9dsHkJxZTf63CUSa7A51LYekumETJ7S0VbPqKH3VNf00sWK9Y7ePOafesdd7qnH4sLpl6Ewrsq7ZW",
+	"uNxbftRrNxTHcsQ4+c+aBUzA6HHwgUqCA1Fcztwbt1bO3FtMOceYBLiffPSKxewz2WWDQUAolLCfSWQT",
+	"IMZRHAnJAYcoznzA9vqECi9XRopqKSytnbJyXYzTbLoDTAIoUdnp21CabEvln3/VjzRbbQUcex6LTVnz",
+	"T15x9m/wZGKaqZpCPWxSix56JcDjIBGmPpJAMZXIY0EcUoEojIEjDjLmFPzXe7V6LeIsAi6JsTw8DliC",
+	"38X6tQPGQ/Wr5mMJDUnCjDgkVlK9RrQyRlgqxtaOav/zr/3Gr8eNL3///fziqtH52vjnt/vD9z/+q+hZ",
+	"Y0rdz9+IAky7Jue5eyKIh8VGob3C+qp+VNLjiFjrsEoVRqR7C5MnVoUBFrIbiwe+sbTiOYzZ7QMzEx6L",
+	"dOFL2iDibGzsiEqtYJKv2QyYijvghUU0tx5YxvSh/mT1tlpFNnyQmKjKW1NObgktViceJ5q2WsYJRos0",
+	"NQ5DzCeF9yRjQdfDQbDGywvFLfaJPB1DdXKqB7qgnlhX5rykn5oXH0+yEml8gCyoHn2dphphMSr8CHWj",
+	"G3EYF97ditixWHqsDEJxAGX0X1dcJeZDkBX7jw84wNTTH4l9n6jmxcFVptElj2F+tKsfOkIDAoEvEOaA",
+	"lG0QgAQf9Sfab8LuKKFDJIl3CxL1YcB0Kh/QK1V6dPCLFrD5LwpYv6Jg9wPWX7czM/ZW13zG/WaIJkb4",
+	"8N37YmCQ/0AuI0Ll+7e1epH7ar5qWFWV77O1Vd32Ut1Q25dFej3GEhervBKGWAJfS45X60u0DP4024RQ",
+	"IXmsa7+4gwghZHzSzUGzz1gAWLsgVOUGwvR9i0xFD0LL+7m746mTcyWhOhlhSqGq8eKZ1GsK11arPADs",
+	"d9ftSMrNRxZL63vefFNYtanaFjb5upoe3OGJKBXR1dRwTDxYqwHWHjEoW2UMmxkzKBQSv8TaTm529TC5",
+	"cMQxLLOaOAtgYT9RaIxCxc49kacTRiVnwcM6+ZmHt9PZnzCqlCZ1f1SS+ukja0r+upCwMPzpvdxWzNUI",
+	"c2UIrWV5GidTJdn8qBFRsc0NT56Y36K0pjWeBAB9PIdGpqeq0FanVLdsmEzIVodI9sntEORTACDbEDGu",
+	"iz/btQU3UXG3hoPATg+fY+mNihP1sYCvpVVVr+kZ4/I7H4tRrcAB3i34x8UW3ZCVDmGLbUxVAPCvgWst",
+	"KZoMN5Zm2XCTAtelIBJCsczjqyvcvqvN7mpTgcGc48nUdbyo4oR5ftE9sdEvGjEuv5RVoLglQSA+xNQP",
+	"Fja3kJjL0mZb4CaSTOJgcfvE0bL7SpevwVtmec7rM4e/YsLBrx39K/nIaQtYycjK5DS7utWgeXWZLVOu",
+	"APMimWnVqcR9K1PnTFvOqfS2VPKhSreA7joY47xMD0EIPCz+hpD5cVBqgQ45Dh+uTIsFf1WBXlUa03ul",
+	"0J2V11RMkxpIq8m2QX0q01Oxzb2lSM5adAAcqAfnagT+sE4t/+x2urXzT8fXRMIVC4hXdXonHOCuIBK6",
+	"kXqKaHvppN3Y3/+1jj429t+9f72HLjJWkkBRgJVofpeoc9m5Qsa4EojxGeOqaNAYsLtuiEnQZTLqhuV9",
+	"qEkpQrEs4brWuM9CTGiZFnfHOA5kVzJZYhCs8+oQf++qB8PIGEhpaNTBksioek1VigCqxo+6pgJigqLS",
+	"nm++M5np21QOd4T6qpaNQqavf7+/9P0RhwHwbsA8HHRHTMhuxNmA5DCUqaU48h9sRE9rvmskzDZzXqQv",
+	"I/xXDOiMDQlFX9UjaBq+gPRXKp1DrY9owLgR2CFQ4GaK+ZWx/3FGpgUk44DVZl6yHCIKNFbCFlXanKzV",
+	"i1WlWC9KxGGujWckLtcs35bRpEWjWJYTb4ADMYe8m0gAlyjCk4BhXzcAThjBOIqAN/pM6n8VgdD5p2Mk",
+	"JMcShhOkcTSZZ9FVMX0URzmoTwf/NyTiKAomiNFggjBFzEhJr0imek8MU5nwzMN3b7SipuGaGx6LvhxA",
+	"lcFmAwywLVeoYF70GUu4w5OHmRLT57ZkRnjaKq/sUg49VW3qgXWdynxopzU8Foa4xFYGql7rF7fkCHAg",
+	"Rxufry33o8R0xgueMYVxGAV5t3/mS3V4SPFzLOYllrlkLJn5kRxTkXgw5m1tHmxltuG8wPt2HMuR6nE9",
+	"1ZsgDwcBcER0JywnWhCMWz2RBxuUhfQ06neZSoSS297n0w5q4og0xwfNEIrobJ4uNAdOMGWUeDgoeePN",
+	"WevjXmEci800CaKaKWBhZiotegV7wz3Uw14IvddlWcuqWarvQzggWCDdmSj1/fsfHR3HJnvICzAJC1/i",
+	"ExEFeNJN5HTWSjJgQaM4xLTBAftac+1TSD21t7jbma1n0Sc0+XqTCr3SX3n0Z7y//8abtpL+G3qqx+/9",
+	"/0vqCEITzFNFsKChEiPs+xyEHmSkgmyyKe0Fy2QlFsBN1b9iHIlYC7sV4AEBju5GQFFMOQgWjC25ShHx",
+	"8Kq3La7sozvoIy8gQKUofIkAodS3UPitSNkk2e9/1RPE772um4JEHARQWZx/3C9t7aRiXvVUhdl2Vj+n",
+	"jVxcMzZNpSbYq2ZUJ1maL66nLZ+Bg9W8+sIeWE+0f7J2QZWuzszMK0visaeRpjG/BbMyJV2gDWVaSv5V",
+	"hmyFvcXkCnhItECK+So+HQzACK0Vsd4r1v93XcH7dQ95OMJ9Eqg+JMKEC6QtSTADCWXf4MJ+h6p7hM/0",
+	"AEYI6ov6mmY0/daf1e/8LMBGi5rhmnFVgcpGV6Ju3t1IajvXJqYhYIyDGGcsTTHCHHwEdMC4B1x9QiUn",
+	"/FQ6rjDhhT74zQNp1lmoAZIDx3TInqm2In5cEt+7ykzzVyAII77XTWb/152c1D1FWUjgQjt5vSiLqNjA",
+	"FiIuCXfg4BMOnuzGnJSGRM9Iw3xfSiuBAulWk3IJKQoDVUtlzQSxojHwfmLzqb68V0e9O04kqB/YDwlV",
+	"P2JR1hWy/r9LX2EqAikrQ9n/ytoTInlZn0mVs4BgoP7NxjNUEXL1Xh1uWyjGVwGuGkgRBXjdAArITwyn",
+	"wlh10FUoOkE8JLRFhcRBULko6hnRJeYp8NcOChWmQ9b2+NCuUy0MRdOv21CUUdwPiBiV6J0gQ4plzKHL",
+	"bktcHw+a1DfOwHZc2WAybrwuj9c2mIYcU2WRMNq9JdTvephvgW0csCgLu1oQfl0+mFfgWXskXq8py73r",
+	"QVC1newKq7mZUK9sRj9dUFEgYkyvV6023Zf55rLIHu278ErrsiSqeoZo+m7yjsx0ni5gIeRiMeqwW6hM",
+	"uliMulI98MRCiKIAS/WWYr+QWCvAukjW2jAkQvKJYXDF2uX2oa6l8HpVnHth0bw7TO4Y9213owzdsmjc",
+	"5ZzddO3p0OCqODWBxI899tyeZTkN0y6LdYBgSeA7hxDCvmqnmbmGzDdykCXrr9b1j7bjyhoQ08d3IaRG",
+	"5Jry4D+QbwOw64cqdH3rfBnjZFgyvW9DV7lpsJUX+fEHr/NZECBjg3wKJevaI2EbpnMD1eeLsk9uZ8bo",
+	"2vgcH/hZ5qEtfREZ0hY9wdSDYMncddG32Y1m0rlryZCn80KYIm0NWUePMrAbhCb7uMwr6dSgLHEMU0Yb",
+	"FgLmFYGJTTAP7plp+2SK993+fqVexRT/E6FEjDZT/BDz2yWFRwP9PvA1zTiIOATdiBHmt+AjHtP5+qFM",
+	"QsXaMbKh6kY9tFbNnH86PmE+rBLVcBqNIASeuvRBVQj46PzTcfOyc2WE0+zaAD4ybo9goqrw/NPxB85u",
+	"gev6IWEIPsESggn6D3BG/gN+WehVpHolodSCcRSw4RD8AjtzpIaVdAglkTK2Rs8/HaM0aW6WwG7UJNS3",
+	"9mybtnzjXliyK1Q9HVjMuWw0CNEYOBnYjSms/spJRDwcBBP0HvlkSKSYL2/dlrauCg7eiJmCp6SNsBDK",
+	"spv9wlxcxNvZz63XtM/mkgYTI/8LPLFpvekQlRETUk/ZsDFwTlQxsrWmfaEzStFTD85Voo7dWDzCKR3J",
+	"5ES4DUJvrnU/twdOqjjYu6XsLgB/qJ0uaMBZmBXGgQRuJVaxFlMEqYx/aXXOjMgwH5Lm0Q0hdGn15SJf",
+	"OUSyzEK0MSU6pmNhFEcSfNLl2d3b0mf2i56B7xHhIB7UJdumWnO9vwlcmm8JVXt66jDWwp9GOOmtWpTO",
+	"90ZEBt2/YuLddoFKPqni0ct8c+bl9WnVT+u5sCJzNVUuZZkd1yrYtEr2u4Qme6s9zL5F1yPGZSMgY/BR",
+	"T/3THRO468Y86CEikA8en0TarasE+PfzawR0DAGLFG8Zx0NAlxdn/0CEzjh8exLfwuUYuClTD6X7yunv",
+	"Yom3WGWrBod125PVbY9cR2YfhLpOHrBhQWxrH3u3QP1uEuI94+JVWP8b6nN2J4AjmxipxPoPbeNk4GEn",
+	"cdVrgCpZ/1etz743vBFnIfhRTY/yJ3ecDEeyEXozFxJ80uSeea7hw1gHkNir9mv6WIC9cgucQpA8FAvJ",
+	"QvVHw6bMyMnmdl+woT5dT8BfBcrDKJOMEk+HCZolXcg+goQSM+oBorEa8SEsVP2Bb+a5gf4VQzzTYZQP",
+	"Mx5t+fkIU58NBuma+ULJyZpdSppV/4Pskyi0EM6ISld4HIB6WEeCpqtNU62q1WuZ4DgTaFfYvGstqU11",
+	"OE/lmTDRzgnS9ydIVZGQOIzSmRuRYcKZKvxXAndJwXMtu7COczQpmAHNvMWK0PRlN+0zFLEoDjRLHkqY",
+	"32Y4pyeeFWRyfBW9OuoZ6Ngc6qhn4JP+nTDImID5yJeYk6JiGwWYL2+Hx2CURNWx2fsD9ZlEd1ik249p",
+	"ZI+m2qbu+THH/WCS060i90qpE10ZQw9eCGXlvTtiQeFEaz5OSG8qg1TahKqzehMAFlBHZIAwnezVHjBu",
+	"6Nhm3syYSn2QtiQRRhFQ/b1LB5SLcZGaq/A9CohHJLIAybIitV63BQ3TUIvHISpD4EqaTYNlRiK27Enz",
+	"5dstb3HbqA8bClBtqFJ9yKnqHauPqzjgVKI/4CBGmTqbe1EiCBjZxOCjpK7nGWfUlALmFpJFKlcosLek",
+	"8lSoWcu4EwFNpRsiLPPxL5hy3Zq/etHyajIzrZoxNUoDfIvasQPYG2UcbBWaU6pHuhw8xhVTHnu2QPdb",
+	"pe06ZDjYeLy2Fuh192/bpGtXSBZFa8fT/QH9EWO3p9TXc7IVxeHOPNUF+9gTm8+0c14bnXfTobRezImc",
+	"XHsjCJPtq4r3xRzFQ9YVt900nu/4qoVup/uma6IA5pDZrHkkZWQiA0j4wdxLdp5fmHyq6CbJp6R+//5H",
+	"Z/n7fuhJtAErMHEJHQaAbGyREg4ey5G2s1WDT9CXm8+X6Eunc6VLN/WuI1X6hhew2Ph11Z++2eveWOja",
+	"HRbZJXViD3026+uUqYsFKFPyNwQ+kTq16heRx6IJiqnq73BEmiwCqv7dq023nNVfc3zVyizQPaqND/Sc",
+	"jkleO6q92TvY2zdL9Ua6AZNgzmTb1+a9/dXyf+gYErPFXfq1Lb92VPsMMtlUNr8j/7/sDvc6nDbd4D7N",
+	"sZZ1yBiLr3xr/m8zm9kf7u8v2Ll3fsfeynvrJkUp2Fv38vdaPXsuwn83vqimzSyML8rYPtBMkv2o1/67",
+	"kW6q3cgdrLDo+fwpDPrz3ppKKHoqraxmZtt//cjB8kdmt45+u/9m+UO5Xd7f7r9d/kS6W7p+4NflD2Q3",
+	"x397eLj8gcw2z/qRCu/Ibnf+o157V6WK0z3t9QNvKlXwdDfqDEu1zqQI+9e3H/UpVP/1TSlBuvepUruE",
+	"p0rv8VBpXKJdOtz2ewPHPjEzxTX4nm6Zr67L0X/SkE013lTaqIMrkxxUWb43kh5Z75xMtVf0e8NMJqpx",
+	"41WrcXxycnlz0bm2cfNmAWceEDc6Fn77jKgXV/v0dc2Z4z0MVbRufGD+ZHWgLBrFzvacP2aL9MOhzaHN",
+	"oS2DNgOMTdFNh5Wvj7cf9YXmUdNETYlSM+mMCHlu0zwmA+0pSRVSmnOK1ja9kqUsqs0zXz6zOWkSbFZp",
+	"3cvxtBFnF7xQ+C67XnoS1JK1cPpl3woh7QDpALmrgFQsQWEKk80ZfybPlWw/Jgqg16JjIsFgz1l+zvJz",
+	"YHNgWwQ2wwuLts0afquiraLd17yPBXDrJzM74s/jsA0hG/8UHBbkZb7vZ3A1h7S3877Uj+bAgJrT9pet",
+	"7UYddkrblzixjOq2mV4z91zV15lFzixyoNxBh5iBGuIGPztmG6kMiy2kzIYFjSRySiuVjQHLg/YqlpkN",
+	"7C/T9G70+FiYzJ1E4FjpWLnTrLyKJcoQB7EMQRJk5rZQWR2b6U4BFcF5etFpdc5Oz0+L4TkIwEwclIVZ",
+	"6H36P5qNJn6W8uu9bZzSO6Xf+WAIrT7IT9Qj0fVUSWf1nNCKTvGHqvnV2XHn02X7vEDF9fZPC6cIr3SK",
+	"OWPnBUzqGdK4GT0HsJc6oxdZ3d9ddDXv1T/Wy102fNOKXGW4ZvJyYzVnrjnavbgxWmQosRbr1huOFcMu",
+	"Io1bmCw20o51uV6mmWbK7gw1h66Xa6jhiKBbA4DUCx8RfWWNyNSIdG+NZi2l103nS+P4qvX76T8WBF+d",
+	"6IVmVl8fiqoXPjNoIedo5Gi0yzQyKp7waDdwVGBMNe9vYbI0NmrMbktpVTB61Fm6cCanjLsTzqQkeIeV",
+	"MeJsjINlQ5sk1csc3JjSu+GNY9hLHt5MGTBlWHJt9ZXFGeWqFGd0ddW+/Hp8VoKx5n3yc9nuBMl7K4UQ",
+	"pXnu6P4EaSU6lDiU7PwGBVPVeyIgaWIq7sxmM8VelWN9/2cwxc11ORQ6FD4HFBpmbI6GllEb5mHsE9k0",
+	"u80tHiKqhKcm3YscJKbld8NEB7QXPExUemC3Vc4iTV1ew7jTj1cl2c3HVqeIYt+Tk/0LKXaqbz8pjlW3",
+	"ijJ0chhxGNlljBg93FWQyFHTGzEmoJFsGlU6KDzR6Uq3uHPDuAXASvZmdrTK0sqxZzX25KfHtVoWbSQX",
+	"y9FisujzSr1GchRDLX9eRXJuvznrInvIhiEGT07cI+aIiL7S44pzd2eXn1sXjZMvl5fXp+15JAXMnshY",
+	"TKIzfdsRyBHIEWgHCJSo4+rgge/eCNOhPmsLEd8cqa33HcfJMVebIwuL5UK0qPuOLY4tbiz2/Fw6iXZX",
+	"R9XM6EsfCpoOvwQEg8rxSkvIZA/6KUdT2yS4TnnoEOUQ5cyfRzd/rF5mDJUNj8AsGZCxilYYbV13jtud",
+	"xsmHeegIwZoeDoI+9m5LPcnXgp0kaZy+On194vp6LcyRgFaeV1fWln+FOJjT2+0Bmb+hOQ0W+lClRiwA",
+	"KVWFzSitPnpskcZe6wROXZ26PgN1FVaYV9dVnYM5jv6y9fFkqrd9GDAOCNNJ0oEj+E6EnqRZXU/7JAgI",
+	"HTb7OMDUHONYFrn7wSb5WaqavM+pqhus73xsbT9VjkT1rWatPmWaZFBh2N66+HTabpy0Tz+2ZjazS/Tb",
+	"G4F3u9ChaFYvniTp3Kjdscqx6rmuUfamar4Or/LrIjcKLELHjHiwOPi1lSR6iZGvKXNc2KtD2UsNeyVT",
+	"Auym4RULPISFELvRKRzBHMEcwV4gwWKr/ruJrzvojxi7XTTZ6wEZwweT/g+b3I0e3ejROaV3Ys5Xqyey",
+	"+ozuUgV9EG8qTf8m74g4GxMfuI7IxTLmVaaSFqAoYH3RjKOAYV8s8199CFj/Rid1DHoYgwLWdwByFtOT",
+	"cF8pJKA4UfOUZAoUawTJ9bUKLEfV9T8uThofzi4/FHHqXozwwg1wtKJV2ahCjPBu7nrjUOFQ8URm5Yyu",
+	"rQ6I/MBqTT6wJVs5fGAvdA+HD8xt3uAw9YJ9QH2WW2ut/1wdU2x2oTVRqhsClUWLrT9cdpZuW64U1A2n",
+	"HmQjMccex54nMppich34zAyiVqHPjJXUJGGyY0wxlVr6vqOSo5Kj0rOjklHuHaTSfZ/JJecmmNMHCsFU",
+	"4OHR+blDE5zq7YrqGTlYV/VmogJXG46Uuk+3plvfXC/semGHgqz7dD0ObMQrgaU3mgfBTeTjHexn3UDC",
+	"IcwhbFcQZiCxuwOJpsfoGLjQ1b94augkl/KxmPcc5pqyNekmnRwZX+6kkzfDlISQ+esrG3zejKJVRebJ",
+	"5cXX0/b1cad1ebF0Yiqnzc4UfAxTMA9URz5Hvqew/jXPjfXRl7cSN8S+MrtxeqBCMRvNTu5udOxGx46E",
+	"joSLj3t4dB9fGeSGHC86+8pMBXw2idyEgOOF48VPmRBAw0TlHndeIC5gwlW8dSY408ehzKHsiaPsKt4U",
+	"yrY4OUCokDz20rmBBcRrZZM67jnuOe457i3gHsnzYhfpF0LI+GThnOi5TvKJBOBmRNeZEZ3Wo5sPdWB8",
+	"ufOhBjloYIGSUNGSaOUBrn2+4tGn56fnl+1/LONiU31kKRzbgP2MUj9x51gWT44jjiO7zBGleVmOPDpG",
+	"ShxlfyjDbeuIcGNGRzZHtudBNk2MzaEtP3LciokUU5+Vh0jcUJ8Z/TvRB7o6BDoEOgQ6BC5aTkB9lhDQ",
+	"S6CxowyMAuxpz1vpzMG1jp+4StM5/rlpAwc+B74C8F3byI8oA4tdnDPgLJaELjkypp0kclMGq08Z2Ep0",
+	"8wWOiC93voBPSZLQML20spuPTzWrih3YvrzptC5Ol66TShTWWXmPYeWluHRcc1x7AqujeEqLtcCWN/VW",
+	"JluZuScBe6OmLdmCgyH0AeMdlTg5/NtR8DEomGsCh0KHwt0e9CpqIM2Y5Lz1DA/19TVgaJ6viMLO6fHJ",
+	"lxwHvZFKGizZMyRJ9BK3lLeFdyNUh68XvMPHlADpCvfk0ur7ekw1qwq8Tr4cX1ycni3fycNm6zZ0ftDm",
+	"G0ljOB45Hj2Jc+cTLV8LSDO7baxKpAKLqnlvf9mNnsvWnpfiqmAomea4mwG2jiGOIU9mBfqGALIxi2bR",
+	"9rTbZ4RzOTm0ObQ9n61qn5R51Awh7FvtKVucbhXw3KZ0JHQkdCR0JFyyRt0iAIUpNp4GDoXAQ1g0EwnU",
+	"T4moEzsiOiI6IjoiLg6/pX4GiQk3dg2JLIxiaRVmwTkGSaoXOSlpS+9mJR3KXvK5A1MGTDfeTq6tcd7A",
+	"VLkqUezy/Oqmc9qucMaAzdhNTT7sXICkPRyVHJWexJkAqZ6vh6XZswBW5lKRedW8T35WOoq2HF5FA800",
+	"Z3corVPPHTuUdmPqmT+edi2zoTQ64Cdo3TfXkbuO3JFiLkBgU5jY4OBiYZDA7nbQbqjiCOcIt5NxAk9v",
+	"qNI0+6pWcQ5X39J5azx8Tt7mE0YlZ24pjGOmczrzue2dkxueDB5ETs9q1brsbJx02meV+dnMAKV07+cs",
+	"R5/VCDQlmUOOQ87O7wOdQ87uEWfR1tA/iyBuYOrA58D37LaJ3nHyLbe1Is48EKLiePUqTe3GrG7M6jjq",
+	"OLrhMWuUAczTZWnzPiL+j+YtCYLyEPnfSRDMcHXLVC3ILCLOjHVmrMPvi8WvotAcfp8ifDkIibls9Dm7",
+	"E8DLuds2CRNN/WDTu7G/g6aDpoNmNaenRsiUm/0UIk+Om8LjALR09H8ZAU3089ok/YnzLAdGZfIsuL4j",
+	"0hsROkRXnEnmsUCgV39A/5qpenj9GxqorxMIc0A+DAgFHxGKVDVgMaGe+gFjJRZ744O9CQ4DF3j7whVa",
+	"SflUm0Ui509PmQOAaMGqbHXbheG5MDxn6jgyVlySrZDxJKPwJPCQqM+oYtp0ksTOuHEq/KyNGzmV9Cdn",
+	"3tzhWyi3bv7At26NgTNunHHjyFg1hgPf7vwKAzoGLnT9axhO/1y2bXMmaUUaZvPe1fDYTKEcXhxensAi",
+	"zZwaTgmT0et1Fmtm9aH66bInlxdfT9vXx53W5cVDgJPb+a80Wuw8SbRl7LyUQLF8G7soMYfSlxklFk65",
+	"spscrS/YDfVB26Buk4kvfXDqLEiHvSe1IWrBRqgrU292jLpp89GHMfGWmIcfbZqXuC+qKbsz4xzPXq4Z",
+	"56f6n/AsubKy/eanarXU1XbT+dL4ePq1dXLaOGmffiyiVzMg9LaJo4iz8YL5hmOTwKj0GaG3btvUB5li",
+	"CQsdtBy0dhlaVs8tt1BgNH0dduWtsG3AK2KLlh5dsSBw2HLY2hy2HIRWg1D+QCAWBOtQJor7AfEaHLCW",
+	"7ppqJKBSyTz4qD9BcpRSzGM+IEx9dOofvnt38CuKOGMDRKhO1Fd6vEke6Xj5BYGp6rYjkiOSI9JOEUnr",
+	"5SaRZLMaYYEoQx4HXwEKB2gC8jfEsVSv0YVHEXDUutoUhe7NjyVBE1aTqvjok/x2M1DCIcGNrZ5KiISf",
+	"KN2uuoOm7GhyGLNFMahtfX/bGHGTfI5+jn7PYR2xosVmAJg/62NDBFTGmTTzgGKR3XSaTfeztDz3Uqfr",
+	"Ttd33tKBvJok6p67vLLRk8mlasz56UWn1Tk7PT+96OSn8c0KsoUr505VkmvJAYc1t7DNqdRjLWzTMoFE",
+	"IoipTo3X1KbxQ/To65wGjQAHNnerQnl1aIOMORWoH5PAR0S7QeREe2THpudBEVYVggaMa5/s8VULDbGE",
+	"O6yT1dHdCOiftIeD4P8o67qHXjGO9J8Hvdd1VTF8gjxGB2QYc/DRIACQSABXpsHen/RP2kB/EDlisUTT",
+	"XOrINJIvEKENuyEUuiNypL+iN1J9qBew2G/giPSQgGDwJ0WIszutr6j3Sb2nDRHjsoeAjiFgEegc1Jsi",
+	"zvqKAhEATz5G7CXfkvsQlVQRIQgQhyEREqbFkJgPQQpVPi/mHKgMJuYrsfqaw3f7+ygUKALeMEmRJCGw",
+	"WNaRIHQYwCAgw5EafPpxao3Udf1j9A4JlQmhjRBCpmoReyPYQ207nEnfLkdYogEm6gNVeVHPCMsR8tkd",
+	"7ansVEY926RHKKYcsDdSYt9DrwaMe6oupk/BkGMf/F5dV8RNdIQGOBDQq+tscBBYs+QcS2+U3Hz9G2KR",
+	"GZUVfBnjaITHgChTeWTkAagfMUKlRi4LiZTg64b4ApjLPmCJ8FBpEXrV4zGlwP3ea4SjCDC3EwWEI3ZH",
+	"kQBPvd7UHgf1HvjuBbGvmouzEPUkkzi4tq2tShdHmb/Uc71QFQn89LLK5VXvY+Pr+95rIx8joKhnFGvP",
+	"OBa7PkhMgh4iAvVsTSFiWYRGTEhqOhXqI+CccZVpEkasy83Bx55U38k4wpTRSchigTwcBMCNXCoeNhKv",
+	"pGTo/T6yY2ktXygkNJagf3oBUTRqXaFXvbeHv6L2cee0e9Y6b3VOP+oCaQnttUHySeN4IIHrsinqzJrU",
+	"Wou+6MLOOxLyLDEVk2GA1n+tPUsokFcfVUtcc0mr+iAOApvcosgI+Z5pCSsxSr7Sqs88ncWVYkTycK0+",
+	"tfWN30B7Rf6KgU+mbhEcKETPeUD6jAWA6bqeVP2ELtmxmSbPmGmnHTTD8P+bIAm9UihKmIXMbVNtOCBD",
+	"Cv7rWr02xkGsPURagZNCzqhucrmPBaQDktr+3sHefq1e051C7ah28Mvb5K+PWKoKONw/fN84OGwcHHQO",
+	"/na0v3+0v//PWr3mjcC7Bf9YziT5ZZpkyGpHtSE72Dt8v3dwqEZGWIxqR7Vf/fdv37/xfvlbHx++/+XX",
+	"t4e/wLvDw1/g1ze/wtt3v3hv3x68ef/L4ftavTajobWj9/VayHz1XQEZqwGsxYSW0VtCVRk0Qmo6Yaza",
+	"vPbx+PT88kLJNGdDjsPaUe1Eq40yiW3l1o5qqp/xGz6MGwfq+ohx+WXmi9X1pG9mt6rq8zW5d/DL271s",
+	"6vFcC2iDQktZphX293+Z+5Rplze9ZXRxQ024gfaxNW61rlavBVh7AM9F7Wg/0wLHV61c9V8FWA4YD5cU",
+	"urwJuCyQvb8d7b+zZcu3UhyprvgavNpR7c2b/f3VGq6+gzV/x/itXkicqfg3mYrv3FxcnJ49qO5Hcf/J",
+	"1v2CWnmbqZXrky+nH2/OTtsPqhiltSoDvk06bLagf1y2f39gKdMsH7uIWknokNDvzYO9w7/tvVvCm8Ns",
+	"uU8/VMJ94w76u9OaoEoL+VK9z5Tq83Hn9I/jf+RKdtyaL1SfDDgTctud2KYIkbPUdYmnprr984EIUcNi",
+	"bWx9tKObB1hcZkSHknmk1G7NjKMKTC5tjhbYXPZ6FSGoYFHNmUMH5ebQt+r2xKP14msr1wIMqvH4pkiY",
+	"fKkaYue+dUYo5pt+iaLYbBMpndOFw7wuHFQRfDX0uU5kPSv2VwEmFBUIP3qVGzbZJ17YyGKJKjmL/Qla",
+	"7FvspQ7mNHOFXqryxGPGwVk874he4UAw6w0B33p95px82oOLGAXEOAqZ9kbl+zk7HcLuqEriczKQxsmQ",
+	"mdY8wd4IGsne6XOO5uPgDk8E6lHWEJJx6CHBUMTZdwICURgDN95NJCQOwPp7rJOttjAIJZlQPWFhSApc",
+	"3L82vBHm2JPAUcDugHtY6O2WQiKRlgSkNEa7rHwYv0ZsoD1H1v9M6FA7kQgVElMPKn6Ni219zJmlEv9b",
+	"xFk/gPB/F6yx9Qzms57SmtIoiUlQO6pNQ0IRfPcAfPB/U4rFJwgPlGQdiAwc3h7+Wq/paVA12mYMnWM6",
+	"QbbC9ZSrXXXbZ7E86geY3tYqq/2VKUSRyrfnvxK9quInXqbLiwQ+40WeV74WlTAEjmgc9oEr1RLg6Vkd",
+	"ydAdJhL1YWCQI/mE0GGhehGTi9P2eW1fdVp0ZQ35dHZ62uneXBx/PW6dHX84O82qSRbbxvPPUZyZYp2q",
+	"yLv9N1MVsV0muskl3ZKSfDJTCXMfh17p3lzPVsUc6ohQL4i1RGDkKWEIzDQDfI9052i1Cumq/C7X0aFn",
+	"IdQ/FoXwfwaZ69Qzc+T2woMC+I0YoQgPAYWxkEiNy1DAhkPVRrFEr76ethv7h29f16rtJ9G6+NTQop2f",
+	"PmfsVjTvkylKG7ZfFnPrARnDH9BXT1WKup3m6+JuNxiRZ5vg1NauC8pzK5I2vSLJKju6S7U9pZlCxgYW",
+	"SEbAG2loxJfz4xMkyJBiGXNARo4qrElqdy4af5x++HJ5+XuOa4T2Vfs2lAwGS5HWMqlPdWK3JtKhyKFo",
+	"B1FkdRqBVdNNA0llq8zmMfGBT2G0FoUGwNX3NL0RlroWAjCbiZUi6YQDlnAywvrkRJPcMelBTGol1X7O",
+	"fHDHHLr46h2PrzYqjxQjkJdV+oRwKUceFGcdi+neN9McKoRaty4+nbYbV+3L//5HCc4g7IOvht1LQXaa",
+	"pHQMcwxzDHvuDIOMuu8svUKlUov3Ts2r38vcQ3UWQW4vVUe2l7qXagoPFCZA2Fm85TiyyDZr24TONHOm",
+	"mQPYczfN+FTbdwxdoRc1k9C8UmSde9HnNHzP4ao6rjIV51DlULXTqDr3IjQN0k0wFXpRcnFVToVe1E3y",
+	"qECq85OrRrLuZJZUTL2m6eEg6GPvtnQUee5Fl8exHJ0kCX+ivl8DH7tzYd1c3Obn4pSCagVA3lSuM3r6",
+	"sGk4rSCIg084eMleE7+hudk5s5NEIxY6elpWmZI7vmo1zk+u5rQ3wlws2FfwSt0+96IrLKQbFznwODvj",
+	"WdoZWs1R6EUosopemWELj5hQZoawOrA6o0wOS85+TZTtZfqmM6xxbmmHsBd7UqsXIZFiYFWG5TZkWxFh",
+	"9YWe5qm6OpPKmVSOR8/Xyzwl0m4aVc1788OudPEhAAnz2Pqory/AVsFilyTjn7HUJQeft/MLqsz3+27r",
+	"1heulUYOdkgr66V7m/8EZfvm+m3XbztCzK1b3QgeNjSKMBuZzPLhJvLxLvfHbkTiyObItltkM8x4SiMS",
+	"O7dc5RDPZHrZkdCR0JHQkXAhCc3xomEyd7/7HJQgFgCwA0I6U9AB0AHQAbAaABUxnpQhKBkLlgYAdHSi",
+	"R+SfiyRwkQQOjs8mkkBanjymB7AiGpv36p8fzYgFxDOrRuKicM444eSVSbhNWBZkpT7S2ZzO5nRYfYEx",
+	"pvGUqihK8LMzdicsPTJTjmAmFN+c1ve/RP4cTexJMgYkgWIqEfY8FlP5J7W7xqJXPRH39VGEAniX6DMX",
+	"zf/1Rl7qh09EFOBJV1FTH8lo8tCJ/6TpnyKIh/a21I8xpW3JuYa2WdRDr+2pm6d0wLg33eFLjDAHH51g",
+	"0ScUgbnL0auere4jdM/6/z7SB0LUVbmOkOrTfvRem2MqkXmj+YKjP+P9/Tfe9Fv139DTZxkaDZ2tOYG4",
+	"3cus93b/ABE6VvLf9Tjo+sSB6P2WJFVvxL7PVanoEGHK5Ai4reX/JZJ6zub4FlEmuwOlsj17ogvV2cQ+",
+	"kfrgUH2WoMpO1YY9r1NV+m9oTATpB4D6sUQxjYDbUwczX5N50xs0SGjSKzlX8Rxqax8dyO4o8GPPyOpU",
+	"s45zVavuozbrM0k8gfQjuTM80vapHdX2D/6+X/TfwX6tXsuKmRoEqPfqq3LZk1n5Vf2Q+gb9XeqeFhmd",
+	"nyePFmZjN6s0xf5/6v172hFWry38+H19cF8q/eZU+q4gfnf/4PDN23fv//bLr7jv+TBI/lbp475ZIseP",
+	"FuZrlXbx6x9wpsM5VOm5VzlrQR9HGoJPMJ89csEIcUotd96Cs2KcFfOA8JDcAhlYfUyo+tUZg6V0v/Lj",
+	"m86XxunFp8v2yWl7xnRp6v5Jf7+oZMYIxlVXEaiRLhugnurmdQf/o4c8HOE+CZQ1E2HC9TnY7M6eVCxH",
+	"8GdhVz49mDlv/lgL4dVCE+F1/U8KqofKbj8qcAiJadK7nlAPfGu/8J45ZjriTIInhcYHZ7HUB3orc8Oe",
+	"9IdiAUiOiEARngQM62OUR8TXB9/4ROhTALK9+01Lfz6j4jdTVGQ9pAgbxFobSdjzjdNeHhHqQwTU1yca",
+	"780aW0sNqjKjYXKVadm17YcxgbtCA8K28FzTqybX9oR5cjU74gE9fk6O/1WoM/a92sladDuKOBtrKBTe",
+	"77PSR602Fo8wzM1v1QyFtw+yAHJt/PONgaTTMXI85JhK4SwCZxE4i+ABFsEERTlQ75J1EDI+aZqhfukM",
+	"2meQ1zrFuU7+8zbn0K/7RAJwDkyn6Luv6NZjFiZaMtVzfWH12SHzfFXn5en5ZfsfOjy8ZJZnRpndGlOH",
+	"JIek5zmnskEkzUyqrMSkrOkxwE1BJDT0bI+NRin0TZwRIYV1GTSExyLw9XlI6ml0/ukYCcmxhOEEJVmh",
+	"Vyftxv7+r3X0sbH/7v3rPZT4NxgN1MAc/xUD6o1xHMiuZDLqCvA46DkUxMHu0ij0VIkZDUUBJmaGpnPZ",
+	"uUImuR4JFQQbfTq+JhKuknJtfcuRZDr9rxh0I1vPuh1aV5mIn3myz/TQPRc1hKUSjdpR7X/+td/49bjx",
+	"5e+/n19cNTpfG//8dn/4/sd/Tc9o3NgSwjSCSZ8uzu66ISZBV7VXmD1V3NwTocjessfqZ/0LLFajV5t9",
+	"MlswwqI7FYQky4WOi8N9fTr4966qkzCSonb0pl4zYkR94F39QQERUqlaorr/L/fib+aBO0J99e3g1Y4O",
+	"DvfrtUiLXzdgHg66IyZkN+JsoPob+2WxXqjhd3HuWOrDzsG7o4PkWOoiwV5Qnjf7tR8bjBHLiP/ExYm5",
+	"zvflxonleqlo2h8kvbAgQ0roGgODAe5GqZ5VcgVctRrXrc8XrYvMACGvR2ZvCoEYR4Y1AuHqve9kvu+9",
+	"VH0u9jyIpOpSq3a/uvfl8G/txJ/rf8Ev6H2vYpmnzyMObrbXYz1Wz7NCr1J5WJVttRZVcrmFUZ4zIrZs",
+	"RKzU3K4vd335rq+NFsCLevPJen059kM9PttEZ54ZWTPie43kaM7F62Iuie9dpSlf4t6Y2RpwgxUHuJc7",
+	"WFHYQFEGBgnZ1I01uKYe70YZFVvqMLzpfGlctS+/tj6ethvHV61lG2bmdNjNZzxkPiOPP8cpx6knsG1m",
+	"jlS7BapSM6x5n/y0m2ku3LtrMdEK1s5NM3cr6BweHR5f8h5eTx6PR8t3tHGAdIB0gHSAXGFnm6eBxyiI",
+	"h4QuO3ddSBwE4F/ZxC/RgWfKbqvCefAc2V7yueuWByhKgZDQLbmycqyByaBqwN/V2c3n1sV1EdKa9jPL",
+	"DTyrzEaznUPvQQbZDA4dtxy3dplbVlAtsNbkVd4g2xyw7tUYcuEJODeULGZWwYhU/+NOv3GquCveo0SG",
+	"d0gZyw/AmRn7bEfjvrle2/XaDhWFix1nBxu7OdYwXXfTxDuWjziM53wHO283bnEEdATc2am23Ry2zC+o",
+	"nPcdm9jrdhzAC3Ubp+V3PmPHsBe8RM0s2uIWBCnHEoasbsMVhbKXc+zyrHXSOr1etG3FOsh64cZVBnaO",
+	"So5Ku75rxSahNGNdrUilAvOqwrlbjliOWI5YLyKqaLeRFYtRU7JbMAFFxcBqw5AICfwqFqOOSuuQ9TBk",
+	"pfXmiOWItdPESlQdKTAgaZU9ZVYsRmvsDFawM2k5rW6uv5SRqnmv/7XLZcpm3s3s9QJmFR40pfN1k+9O",
+	"I3dFI40c7J4+ck0KPlkaj3wNmHujtk3+Il3KSeGvUg++cys7lL2889M1CRCfoiABWXppZadymkMFnl2d",
+	"fW60Tz+3rjvtf8wtr5jlWibGryziaEa9n3bA0SyrHFQcVHY94ijR2flZ990HS3NsFGLxpHyilV+TxI8U",
+	"iuSsMWeNOXA+n0n+lJzjKVieIDub9/bXjyaHMbuFRc5sdX+Gp1vDaUE24/SVLkbUGa2OvS/Tza4gNEff",
+	"deGbnx7cAn3jfkDEqByuVyaBW5/rGOYY9uzDsbSub2jMnZ+Z2Bq6rOaU7BkaYBJeJQkdvhy+HL6e746h",
+	"StlRlNH2p2B6KUk2x3CXTUacT7IEc7rvdN/pftnZy5tS/m07vaa6f5/+bvk/mrcwWWDOHPt+igJVDZU2",
+	"w5xm7xxUjpCOkC+UkMe+P8UjuoXJrtpHLJaEgmje21+VgkLbJm0lIqb5uqBQp547FhTKUzlOddPqwzq+",
+	"F5tpxcDQ9uVNp3VxunBLpu3r288Lj0pqx/XgDhE7Hxe1GT7khzer42HhwSY72ye/nDGKQ5tD2xPaYmm3",
+	"rJ8lg5Imj+mCoKSYWu27YHcOgQ6BDoEOgQsDiGKa8A9RjYwnwsAlYe4mbTuuGOG+LQo+izD3aSu6+HaH",
+	"yBca324ZyeN8aPvjDYOXMfIO+iPGbheuNzSp/7Apn4FXzRbllPoRI9TBxcHl6XjX0F2qhwle1J8/hy3t",
+	"zkXjj9MPXy4vf6+MliPO5MI9z9v6/k+jjBuUOjg6OD6nwanmx0b5uPIAtRSQMVVwjJNdpEptrbja4kCd",
+	"045OWcYu4Mgx4ykYVHFuGUm8zkExKq88HojSmxCoLByf3cwclZDlQ9PD1IMFx1Ke6PvbQ4WzkBzhHOGe",
+	"+oITDYl1ITdjCG2ScjBWpS7fx09ywGE7pqcm3WOh7qf75h2GHIae0SZ8Wo0VhhAkirwbJpcgQ9ogtGEN",
+	"lyyJ8gp1RoQUSALFVDaExyLwEVF1iT1JxoBsRijJCA04C5EXsNhHQjKOh4Be3TF+K9DdiASA+kwKhDkg",
+	"NhgEhMLrPdSiXhD7INBJu7G//zd0pjL+SuAOhSCxjyVGr3ojTH02GHRD5kOvjnp97N0C9bu3hPrq74CM",
+	"oTsmcNeF7xHhILpY9l4jTH10cfr1tI188PgkkgIxjjjImFORfSrmQW9P1e/cROk1GdIWbSc1tfVNVZOt",
+	"bP6KQW/caPneZ7JLVNtmpiyxVPJSO6r9z7/2G78eN778/ffzi6tG52vjn9/uD9//+K9avXSnnJns1SfF",
+	"Evg232GFNZs90DjU2+sC9dWzSkFugXbZWC8VGxBKxEiLtBkYBOBn5keXvtB04NtzDKRzyfe1rECq5uLs",
+	"TgDvYwGN0Itq9aQBj2r7B3/fL/zvUBUz0w4Lkr5RSTlgCX4XKzU/3D983zg4bBwcdg7eHR28O9rf/6fq",
+	"CzNqo0wGzsbEB95NBb9Wry1808F+rV4rUq65d77Zt+/kgIWBBxsSisbAycBWIUqtk7ppnKMa9jwWUyn2",
+	"bK3u6RNd6rWpr8mKxo/NzdfnVNrN2jvz5OXO2qsOHGU68IyJom4RurqRop7vkgcZKtetzxeti4WmSvPe",
+	"/ir2FuUVzgwEBcLIUkT1/rqHaageZtZ8QYIhOQIUYX4LvjbcOIg4BIHuiByhXtoJ9dCrAeN3mOtMFR9V",
+	"zn7McT+YoL9iiEHd6Jk63DPP9Uwuh/uH6NjzIJLgo7sRUP3OPpOIiIxZdAHqCyubKqaohmzVBoxJNe6u",
+	"f2zalZwkFY/6ExQLUAZVxaGiqRKTQYtG8Vb8Z4/Tuy/vuat2slPr6oH1mvYMT6C3O9w/3FKjhpj6XU/A",
+	"X7Wjt28eoZk1cKba+4iNnoLtlQKapdlvcyC0dZYnpv/amUfOPNoxJ7I1kNazi2YOg9m+YWQGzuWG0Tnm",
+	"twJhusiZg5LRdx1xCAALEGgUh5hqC0rZT3XtX0lMpBnLqZKBhFMymJdNybBFU+mTftUzM5Uo09BXpdI+",
+	"Ot00ZuwNPkpk/oGgNzW1RavpGTtNqvbCqY/LWV5rWl6HT8by2kKbLzG8ZvHqDC9neO2o4WU6nSdqeIUD",
+	"3PB0v1FmeplZQYGwMaYa6sUcfMQoNCQJAZ1/Om5edq6Qygb5hIMngwmSDPXOPx1/4OwW+N513A+J/NLq",
+	"nJ0wH3q6s/8PcEb+Yw0x/XA/HgyAIxKG4BMsIZigV3qS7dc6+tjYf/c+tZ0ipcPCzI4FbGjyEPoliikq",
+	"t3k7ynyEIdP5p2P1Jc/GnPJGOAiADqG7vA8w7V0zVx6KdFtx27OxsO0YkhrGUkIYydrRQfpbdPkU1of1",
+	"2oJZnoP36SyPrtkK1SMkxxKGSrVHRAbdv2Li3XaB2k3JVqisNog4cDMsrifb9QAQDUgE0QhC4DhQaDdk",
+	"HrC5yYdNd3Tb7eckvgU9h1Le0XXwbeoxULjiLEBskJmLmamAPfSJcdSbH271kB2Rifo0jEMPb43s2C5P",
+	"jBiXDfWUr7MGf9YVgC4vzv6hxsZyRARSNQhUKnSC9mLoljdfoR0Wffa9OWJCZl5vfRrqhZzFw5F+sYwp",
+	"hSAbWPJu/w3qqTGMtcMLnBCqdi7HwJ+ZG2L52PmByE/qyTkhth+5kdMW1V1LGYmjZlNd38vUS25c27Qw",
+	"FPpH9+Dwzf8VZPh/tDZqZdx8SEguRihxRnZHLPAVj2qxAH5U2gAHz9nR4syNF2xuKFSiNK5hN8fOtyQI",
+	"Fm9Mc22SvMTD63XRXTyaw9cLjkdLtD8Fl7mwehRaolNV9o65/r11dmY2UC1efagNN6Om7syqhyzYsWhz",
+	"DHIM2umgD63ghkLrQWjGelqFQnN2U5OEEeOyfHV0S993fHJ8cnx6lnwyCr6zfLrX/1Y6GKYEUgVuT5un",
+	"OxTGqeGOHQqzG2pYfhjMdnXsm+ubXd/soJDbV2kDRNiI9yIuAMJVLHey03VjDMcxx7Hd4dhV/AQGGE0O",
+	"Y6KnnZdPJrXTpI9HPjc95aanHBafx/QU4hmgPKqltxCQLAj62LtdtPm4SeGsQmcVOvw5/C3ZadzA4gmY",
+	"hjpcsJR6HRBuHOyI54jniLcknBLEDg6EJWBvNI25vre/FPd8jgdy0QkLHfXsR52qEvuSrHdzWkCX5jrZ",
+	"2MDRxNFk12cHtO4i3ypgghR9dfWBo3m8IlA6p8cnX6ryRODxgqOrrvEYfgpQnDnlOOg4+GzWxOIxbAyE",
+	"edNqiySULFpAQsminBI6FjoWOhY6Fi4/IIJFloUiRceu0FAvai8dTV5GQDsmyYxuHxjxnNn05o5Ib0To",
+	"EF1xJpnHAoFe/QH9a6Y+4vVvaKAAZk6G8GFAkj3sItLEYkI99cOcobE3Ptib4DD4uTGYThVWU4WcuCuZ",
+	"sZslZOXcXJgVdEIzgh7F/YB4jXQZeX7rhv5Eb8Nw6h++e3fwK/JhTDxA6Q4+iFBBfNBpUpHTezqIEb6F",
+	"2nIN6dxcNL7cfDD6ITwSNseHzc+cxdGCM5w8Ep4RIW2yn+Zb9UjYBsFi7oHrAF0H+FgdoEfCD4A58IJe",
+	"zyMhCoiQaJjoRupd9Uj4oC4P+6Fe5m59q+rxKj3eTedL4/qkdd743L68uVqw4FN9q1kTpvXYLapyMHIw",
+	"enYwMvvxGBztAo3mzYzmPVm8qEqVw6xKKQFVgQuCuDVVTv12QP2MTO+O+indkd6oWMmu1K1d0zFnUTiL",
+	"wiFth5CmAbKbBsWNsLqx0G1hUjm1dmrt1HrGaxFb1Xg0rb65Pm1X8lkoJXYuC0ciR6Ln6rKIhd0D93FR",
+	"NGdfPMBfUQwp565wqrfb7oodUb16uR3/GeS2lOub649df+ygMIXCEOTuEGGZ+3LHulw3uHAwczDbOe/l",
+	"rowt9OfzcYKpvMoEzMMBEhJ7t7V6LX9sySgesj2dQIKQeyFo3tjy3CeMU1+t92WxfzPie9m/7Yenf6ts",
+	"pn8lZ5XkrkXkFia5SyYmLXepz/JPeYyqMmphyt3gMZ3JPuJsjIPcRRMcmctvpGo3n4qzWBKa/w67ojFz",
+	"JYkczXyaOdpGFF30ZJDLLjl6alphXjTz5xBLuNNbx6RXoyAekplyw5AIc0hcpvJDlr/SD1g/9xihA+Ba",
+	"PLOpSBBoqmVqjEoizeEV+eqNfSJzn8YC4pF8pY0Yu81diGKRq7IR4CAvV1GA5YDxnCzZ2Mcf3378fwEA",
+	"AP//",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

@@ -524,6 +524,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "billing",
 		Act:         "read",
 	},
+	"listMFASitePolicies": {
+		OperationID: "listMFASitePolicies",
+		Method:      "GET",
+		Path:        "/api/v1/mfa/site-policies",
+		Obj:         "mfa_policy",
+		Act:         "read",
+	},
 	"listMcpServers": {
 		OperationID: "listMcpServers",
 		Method:      "GET",
@@ -704,6 +711,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Method:      "PUT",
 		Path:        "/api/v1/admin/accounts/{accountId}/entitlement-overrides",
 		Obj:         "platform",
+		Act:         "admin",
+	},
+	"putMFASitePolicy": {
+		OperationID: "putMFASitePolicy",
+		Method:      "PUT",
+		Path:        "/api/v1/mfa/site-policies",
+		Obj:         "mfa_policy",
 		Act:         "admin",
 	},
 	"putMcpToolPolicy": {
@@ -950,6 +964,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Path:        "/api/v1/runs/{runId}/events",
 		Obj:         "run",
 		Act:         "read",
+	},
+	"submitSignInMFACode": {
+		OperationID: "submitSignInMFACode",
+		Method:      "POST",
+		Path:        "/api/v1/sign-in-requests/{requestId}/mfa-code",
+		Obj:         "signin",
+		Act:         "write",
 	},
 	"takeOverSignIn": {
 		OperationID: "takeOverSignIn",
@@ -1269,6 +1290,8 @@ var operationAuthzByRoute = map[routeAuthzKey]OperationAuthz{
 	{method: "GET", path: "/api/v1/me/permissions"}:                                     OperationAuthzTable["getMyPermissions"],
 	{method: "GET", path: "/api/v1/memory/shared"}:                                      OperationAuthzTable["getSharedMemory"],
 	{method: "PUT", path: "/api/v1/memory/shared"}:                                      OperationAuthzTable["putSharedMemory"],
+	{method: "GET", path: "/api/v1/mfa/site-policies"}:                                  OperationAuthzTable["listMFASitePolicies"],
+	{method: "PUT", path: "/api/v1/mfa/site-policies"}:                                  OperationAuthzTable["putMFASitePolicy"],
 	{method: "GET", path: "/api/v1/oidc-providers"}:                                     OperationAuthzTable["listOidcProviders"],
 	{method: "POST", path: "/api/v1/oidc-providers"}:                                    OperationAuthzTable["createOidcProvider"],
 	{method: "PATCH", path: "/api/v1/oidc-providers/{providerId}"}:                      OperationAuthzTable["updateOidcProvider"],
@@ -1304,6 +1327,7 @@ var operationAuthzByRoute = map[routeAuthzKey]OperationAuthz{
 	{method: "GET", path: "/api/v1/sign-in-requests"}:                                   OperationAuthzTable["listSignInRequests"],
 	{method: "POST", path: "/api/v1/sign-in-requests/{requestId}/cancel"}:               OperationAuthzTable["cancelSignIn"],
 	{method: "POST", path: "/api/v1/sign-in-requests/{requestId}/finish"}:               OperationAuthzTable["finishSignIn"],
+	{method: "POST", path: "/api/v1/sign-in-requests/{requestId}/mfa-code"}:             OperationAuthzTable["submitSignInMFACode"],
 	{method: "POST", path: "/api/v1/sign-in-requests/{requestId}/take-over"}:            OperationAuthzTable["takeOverSignIn"],
 	{method: "GET", path: "/api/v1/skills"}:                                             OperationAuthzTable["listSkills"],
 	{method: "POST", path: "/api/v1/skills"}:                                            OperationAuthzTable["createSkill"],

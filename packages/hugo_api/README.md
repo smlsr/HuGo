@@ -214,7 +214,10 @@ Class | Method | HTTP request | Description
 [*ScimApi*](doc/ScimApi.md) | [**scimPatchUser**](doc/ScimApi.md#scimpatchuser) | **PATCH** /scim/v2/Users/{id} | Scim patch user
 [*SigninApi*](doc/SigninApi.md) | [**cancelSignIn**](doc/SigninApi.md#cancelsignin) | **POST** /api/v1/sign-in-requests/{requestId}/cancel | Cancel sign in
 [*SigninApi*](doc/SigninApi.md) | [**finishSignIn**](doc/SigninApi.md#finishsignin) | **POST** /api/v1/sign-in-requests/{requestId}/finish | Finish sign in
+[*SigninApi*](doc/SigninApi.md) | [**listMFASitePolicies**](doc/SigninApi.md#listmfasitepolicies) | **GET** /api/v1/mfa/site-policies | List per-site MFA policies
 [*SigninApi*](doc/SigninApi.md) | [**listSignInRequests**](doc/SigninApi.md#listsigninrequests) | **GET** /api/v1/sign-in-requests | List sign in requests
+[*SigninApi*](doc/SigninApi.md) | [**putMFASitePolicy**](doc/SigninApi.md#putmfasitepolicy) | **PUT** /api/v1/mfa/site-policies | Upsert per-site MFA policy
+[*SigninApi*](doc/SigninApi.md) | [**submitSignInMFACode**](doc/SigninApi.md#submitsigninmfacode) | **POST** /api/v1/sign-in-requests/{requestId}/mfa-code | Submit ephemeral MFA code for sign-in request
 [*SigninApi*](doc/SigninApi.md) | [**takeOverSignIn**](doc/SigninApi.md#takeoversignin) | **POST** /api/v1/sign-in-requests/{requestId}/take-over | Take over sign in
 [*SkillsApi*](doc/SkillsApi.md) | [**createSkill**](doc/SkillsApi.md#createskill) | **POST** /api/v1/skills | Create skill
 [*SkillsApi*](doc/SkillsApi.md) | [**deleteSkill**](doc/SkillsApi.md#deleteskill) | **DELETE** /api/v1/skills/{skillId} | Delete skill
@@ -258,6 +261,7 @@ Class | Method | HTTP request | Description
  - [ListDevices200Response](doc/ListDevices200Response.md)
  - [ListInferenceModels200Response](doc/ListInferenceModels200Response.md)
  - [ListInstalledPlugins200Response](doc/ListInstalledPlugins200Response.md)
+ - [ListMFASitePolicies200Response](doc/ListMFASitePolicies200Response.md)
  - [ListMcpServers200Response](doc/ListMcpServers200Response.md)
  - [ListMembers200Response](doc/ListMembers200Response.md)
  - [ListMemoryFiles200Response](doc/ListMemoryFiles200Response.md)
@@ -268,6 +272,8 @@ Class | Method | HTTP request | Description
  - [ListSignInRequests200Response](doc/ListSignInRequests200Response.md)
  - [ListSkills200Response](doc/ListSkills200Response.md)
  - [ListUsage200Response](doc/ListUsage200Response.md)
+ - [MFASitePolicy](doc/MFASitePolicy.md)
+ - [MFASitePolicyInput](doc/MFASitePolicyInput.md)
  - [McpServer](doc/McpServer.md)
  - [Me](doc/Me.md)
  - [MemoryFile](doc/MemoryFile.md)
@@ -283,7 +289,12 @@ Class | Method | HTTP request | Description
  - [Routine](doc/Routine.md)
  - [Run](doc/Run.md)
  - [SearchRegistry200Response](doc/SearchRegistry200Response.md)
+ - [SignInCancelInput](doc/SignInCancelInput.md)
+ - [SignInFinishInput](doc/SignInFinishInput.md)
+ - [SignInMFACodeInput](doc/SignInMFACodeInput.md)
+ - [SignInMFACodeResult](doc/SignInMFACodeResult.md)
  - [SignInRequest](doc/SignInRequest.md)
+ - [SignInTakeOverInput](doc/SignInTakeOverInput.md)
  - [Skill](doc/Skill.md)
  - [TeachSession](doc/TeachSession.md)
  - [WebhookEndpoint](doc/WebhookEndpoint.md)

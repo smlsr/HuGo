@@ -196,6 +196,10 @@ paths:
     $ref: paths/signin.yaml#/~1api~1v1~1sign-in-requests~1{requestId}~1finish
   /api/v1/sign-in-requests/{requestId}/cancel:
     $ref: paths/signin.yaml#/~1api~1v1~1sign-in-requests~1{requestId}~1cancel
+  /api/v1/sign-in-requests/{requestId}/mfa-code:
+    $ref: paths/signin.yaml#/~1api~1v1~1sign-in-requests~1{requestId}~1mfa-code
+  /api/v1/mfa/site-policies:
+    $ref: paths/signin.yaml#/~1api~1v1~1mfa~1site-policies
   /api/v1/mcp/servers:
     $ref: paths/mcp.yaml#/~1api~1v1~1mcp~1servers
   /api/v1/mcp/parse:
@@ -1034,7 +1038,7 @@ components:
       additionalProperties: true
     SignInRequest:
       type: object
-      description: Projection of table `sign_in_requests` (secret and tenant columns never returned).
+      description: Projection of table `sign_in_requests` (secret and tenant columns never returned). Short-lived `live_view_url` is decrypted from KMS envelope storage ONLY in authenticated `takeOverSignIn` responses and omitted from list, finish, cancel, events, and logs.
       properties:
         id:
           type: string
@@ -1051,9 +1055,224 @@ components:
           type: string
         status:
           type: string
+        handoff_mode:
+          type: string
+          enum:
+          - box_screencast
+          - provider_live_view
+          - local_host_window
+          description: CR-007 interactive takeover handoff mode.
+        backend_kind:
+          type: string
+          enum:
+          - box-chromedp
+          - playwright-mcp
+          - playwright-persistent-mcp
+          - chrome-devtools-mcp
+          - browserbase-mcp
+          - kernel-mcp
+          - custom-mcp-browser
+          description: CR-007 browser backend kind backing the sign-in session.
+        live_view_expires_at:
+          type: string
+          format: date-time
+          description: UTC expiry timestamp for the short-lived Live View handoff.
+        live_view_url:
+          type: string
+          format: uri
+          description: Short-lived signed Live View URL populated ONLY in authenticated `takeOverSignIn` responses; never returned by `listSignInRequests`, `finishSignIn`, `cancelSignIn`, events, or logs.
+        takeover_holder:
+          type: string
+          description: Authenticated actor holding the active takeover lease, if any.
+        queued:
+          type: boolean
+          description: True when the target bot was offline and the command was durably enqueued.
+        command_cseq:
+          type: integer
+          format: int64
+          description: Monotonic per-device command sequence number assigned when enqueued.
         created_at:
           type: string
           format: date-time
+    SignInTakeOverInput:
+      type: object
+      description: Request payload to take over a pending sign-in request.
+      additionalProperties: true
+      properties:
+        holder_id:
+          type: string
+          maxLength: 128
+          description: Optional viewer or actor identifier requesting the takeover lease (defaults to caller subject).
+        handoff_mode:
+          type: string
+          enum:
+          - box_screencast
+          - provider_live_view
+          - local_host_window
+          description: Optional explicit CR-007 handoff mode override.
+        refresh_live_view:
+          type: boolean
+          description: Request a refreshed provider Live View handoff when near expiry.
+        note:
+          type: string
+          maxLength: 500
+          description: Optional non-secret operator note.
+    SignInFinishInput:
+      type: object
+      description: Request payload to mark an interactive sign-in request finished and resume the parked run.
+      additionalProperties: true
+      properties:
+        note:
+          type: string
+          maxLength: 500
+          description: Optional non-secret completion note.
+    SignInCancelInput:
+      type: object
+      description: Request payload to cancel an interactive sign-in request.
+      additionalProperties: true
+      properties:
+        reason:
+          type: string
+          maxLength: 500
+          description: Optional non-secret cancellation reason.
+    SignInMFACodeInput:
+      type: object
+      description: Ephemeral human-entered MFA/OTP code streamed directly to MFABroker and immediately zeroized (CR-009, D-056). Never persisted or logged.
+      additionalProperties: false
+      required:
+      - code
+      properties:
+        code:
+          type: string
+          minLength: 4
+          maxLength: 12
+          format: password
+          writeOnly: true
+          description: One-time verification code (typically 6 digits). Never persisted, logged, or echoed.
+        challenge_id:
+          type: string
+          maxLength: 128
+          description: Optional MFA challenge identifier (defaults to `requestId`).
+        domain:
+          type: string
+          maxLength: 253
+          description: Optional site hostname override (defaults to the sign-in request `site`).
+    SignInMFACodeResult:
+      type: object
+      description: Non-secret acknowledgement from MFABroker after streaming an ephemeral HITL MFA code. Never echoes the code.
+      required:
+      - request_id
+      - strategy
+      - accepted
+      - attempt
+      - attempts_remaining
+      - expires_at
+      properties:
+        request_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        strategy:
+          type: string
+          description: MFA resolution strategy applied (`hitl_quick_entry`).
+        accepted:
+          type: boolean
+        attempt:
+          type: integer
+          minimum: 1
+        attempts_remaining:
+          type: integer
+          minimum: 0
+        expires_at:
+          type: string
+          format: date-time
+    MFASitePolicy:
+      type: object
+      description: Projection of table `mfa_site_policies` (CR-009, D-056). Never returns plaintext TOTP secrets or tenant columns.
+      required:
+      - id
+      - domain
+      - prefer_local_host_profile
+      - has_vault_totp
+      - allow_mail_otp_match
+      - allow_sms_otp_match
+      - otp_sender_allowlist
+      - otp_window_sec
+      - max_attempts
+      - updated_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        domain:
+          type: string
+        prefer_local_host_profile:
+          type: boolean
+        vault_totp_secret_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Opaque Login Vault credential reference ID for TOTP generation (never a plaintext seed).
+        has_vault_totp:
+          type: boolean
+        allow_mail_otp_match:
+          type: boolean
+        allow_sms_otp_match:
+          type: boolean
+        otp_sender_allowlist:
+          type: array
+          items:
+            type: string
+        otp_window_sec:
+          type: integer
+          minimum: 1
+          maximum: 600
+        max_attempts:
+          type: integer
+          minimum: 1
+          maximum: 10
+        updated_at:
+          type: string
+          format: date-time
+    MFASitePolicyInput:
+      type: object
+      description: Upsert payload for a tenant or per-bot per-site MFA strategy policy (CR-009, D-056). Plaintext TOTP secrets are rejected; supply only an opaque `vault_totp_secret_id`.
+      additionalProperties: false
+      required:
+      - domain
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        domain:
+          type: string
+          minLength: 1
+          maxLength: 253
+        prefer_local_host_profile:
+          type: boolean
+        vault_totp_secret_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        allow_mail_otp_match:
+          type: boolean
+        allow_sms_otp_match:
+          type: boolean
+        otp_sender_allowlist:
+          type: array
+          items:
+            type: string
+        otp_window_sec:
+          type: integer
+          minimum: 1
+          maximum: 600
+        max_attempts:
+          type: integer
+          minimum: 1
+          maximum: 10
     McpServer:
       type: object
       description: Projection of table `mcp_servers` (secret and tenant columns never returned).

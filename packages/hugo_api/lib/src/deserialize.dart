@@ -22,6 +22,7 @@ import 'package:hugo_api/src/model/list_conversations200_response.dart';
 import 'package:hugo_api/src/model/list_devices200_response.dart';
 import 'package:hugo_api/src/model/list_inference_models200_response.dart';
 import 'package:hugo_api/src/model/list_installed_plugins200_response.dart';
+import 'package:hugo_api/src/model/list_mfa_site_policies200_response.dart';
 import 'package:hugo_api/src/model/list_mcp_servers200_response.dart';
 import 'package:hugo_api/src/model/list_members200_response.dart';
 import 'package:hugo_api/src/model/list_memory_files200_response.dart';
@@ -32,6 +33,8 @@ import 'package:hugo_api/src/model/list_routines200_response.dart';
 import 'package:hugo_api/src/model/list_sign_in_requests200_response.dart';
 import 'package:hugo_api/src/model/list_skills200_response.dart';
 import 'package:hugo_api/src/model/list_usage200_response.dart';
+import 'package:hugo_api/src/model/mfa_site_policy.dart';
+import 'package:hugo_api/src/model/mfa_site_policy_input.dart';
 import 'package:hugo_api/src/model/mcp_server.dart';
 import 'package:hugo_api/src/model/me.dart';
 import 'package:hugo_api/src/model/memory_file.dart';
@@ -47,7 +50,12 @@ import 'package:hugo_api/src/model/registry_plugin.dart';
 import 'package:hugo_api/src/model/routine.dart';
 import 'package:hugo_api/src/model/run.dart';
 import 'package:hugo_api/src/model/search_registry200_response.dart';
+import 'package:hugo_api/src/model/sign_in_cancel_input.dart';
+import 'package:hugo_api/src/model/sign_in_finish_input.dart';
+import 'package:hugo_api/src/model/sign_in_mfa_code_input.dart';
+import 'package:hugo_api/src/model/sign_in_mfa_code_result.dart';
 import 'package:hugo_api/src/model/sign_in_request.dart';
+import 'package:hugo_api/src/model/sign_in_take_over_input.dart';
 import 'package:hugo_api/src/model/skill.dart';
 import 'package:hugo_api/src/model/teach_session.dart';
 import 'package:hugo_api/src/model/webhook_endpoint.dart';
@@ -130,6 +138,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return ListInferenceModels200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListInstalledPlugins200Response':
           return ListInstalledPlugins200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ListMFASitePolicies200Response':
+          return ListMFASitePolicies200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListMcpServers200Response':
           return ListMcpServers200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListMembers200Response':
@@ -150,6 +160,10 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return ListSkills200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListUsage200Response':
           return ListUsage200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'MFASitePolicy':
+          return MFASitePolicy.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'MFASitePolicyInput':
+          return MFASitePolicyInput.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'McpServer':
           return McpServer.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Me':
@@ -180,8 +194,18 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Run.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'SearchRegistry200Response':
           return SearchRegistry200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SignInCancelInput':
+          return SignInCancelInput.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SignInFinishInput':
+          return SignInFinishInput.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SignInMFACodeInput':
+          return SignInMFACodeInput.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SignInMFACodeResult':
+          return SignInMFACodeResult.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'SignInRequest':
           return SignInRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'SignInTakeOverInput':
+          return SignInTakeOverInput.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Skill':
           return Skill.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'TeachSession':

@@ -742,7 +742,7 @@ Every request carries `X-Request-Id`; every error is `application/problem+json` 
 | Skills | `/skills`, `/skills/{id}`, `/skills/{id}/revisions`, `/skills/{id}/test` | Cloud store; commands |
 | Teach | `/bots/{id}/teach/sessions`, `/teach/sessions/{id}/stop`, `/teach/sessions/{id}/draft` | Forwarded |
 | Computers | `/computers`, `/computers/{id}`, `/computers/{id}/wake`, `/sleep`, `/screen` (WebSocket), `/control` | Cloud lifecycle + forwarded screen. Also /terminal (WebSocket PTY), /files, /processes on the same resource |
-| Sign-in handoff | `/sign-in-requests`, `/sign-in-requests/{id}/take-over`, `/finish`, `/cancel` | Forwarded; shape from OpenBot `passwords-and-recorder.yaml` |
+| Sign-in handoff & MFA | `/sign-in-requests`, `/sign-in-requests/{requestId}/take-over`, `/finish`, `/cancel`, `/mfa-code`, `/mfa/site-policies` | Cloud store (reads & site policies); forwarded when live or `202` queued command on offline finish/cancel (`503 bot_offline` on live box takeover); CR-007 KMS `live_view_url` decrypted only on `take-over`; CR-009 ephemeral MFA code streamed to `MFABroker.SubmitHITLCode` and zeroized immediately |
 | MCP | `/mcp/servers`, `/mcp/servers/{id}`, `/mcp/servers/{id}/test`, `/mcp/servers/{id}/tools`, `/mcp/servers/{id}/oauth/start` | Cloud store; test is forwarded |
 | Plugins (installed) | `/plugins`, `/plugins/install`, `/plugins/{name}` | Commands |
 | Registry | `/registry/plugins`, `/registry/plugins/{name}`, `/registry/plugins/{name}/versions`, `/registry/publish`, `/registry/publishers` | Cloud |

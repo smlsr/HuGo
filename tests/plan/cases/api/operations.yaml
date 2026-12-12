@@ -773,6 +773,37 @@ cases:
   - viewer
   - approver
   cross_tenant: '404'
+- operationId: submitSignInMFACode
+  method: POST
+  path: /api/v1/sign-in-requests/{requestId}/mfa-code
+  allow:
+  - owner
+  - admin
+  - member
+  - approver
+  deny:
+  - viewer
+  cross_tenant: '404'
+- operationId: listMFASitePolicies
+  method: GET
+  path: /api/v1/mfa/site-policies
+  allow:
+  - owner
+  - admin
+  - member
+  - approver
+  deny:
+  - viewer
+  cross_tenant: n/a
+- operationId: putMFASitePolicy
+  method: PUT
+  path: /api/v1/mfa/site-policies
+  allow: *id002
+  deny:
+  - member
+  - viewer
+  - approver
+  cross_tenant: '404'
 - operationId: listMcpServers
   method: GET
   path: /api/v1/mcp/servers

@@ -1279,7 +1279,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List sign in requests */
+        /**
+         * List sign in requests
+         * @description Lists tenant-scoped interactive sign-in requests from cloud storage (works while bots are offline). Includes CR-007 Live View metadata (`handoff_mode`, `backend_kind`, `live_view_expires_at`) and NEVER decrypts or returns `live_view_url`.
+         */
         get: operations["listSignInRequests"];
         put?: never;
         post?: never;
@@ -1298,7 +1301,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Take over sign in */
+        /**
+         * Take over sign in
+         * @description Takes human control of a pending sign-in request. For `provider_live_view` handoffs, decrypts and validates the short-lived signed `live_view_url` ONLY in this authenticated response. For live box/host handoffs, forwards through the tunnel or returns 503 `bot_offline`.
+         */
         post: operations["takeOverSignIn"];
         delete?: never;
         options?: never;
@@ -1315,7 +1321,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Finish sign in */
+        /**
+         * Finish sign in
+         * @description Marks an interactive sign-in request finished, releases human takeover, and resumes the parked run (forwarding live or durably queueing a `signin.finish` command with 202 Accepted when the bot is offline). Never returns `live_view_url`.
+         */
         post: operations["finishSignIn"];
         delete?: never;
         options?: never;
@@ -1332,8 +1341,55 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Cancel sign in */
+        /**
+         * Cancel sign in
+         * @description Cancels a pending or taken-over sign-in request so the parked run resumes with `cancelled` (forwarding live or durably queueing `signin.cancel` with 202 Accepted when the bot is offline). Never returns `live_view_url`.
+         */
         post: operations["cancelSignIn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sign-in-requests/{requestId}/mfa-code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit ephemeral MFA code for sign-in request
+         * @description Streams a human-entered one-time MFA/OTP code directly to `MFABroker.SubmitHITLCode` and zeroizes the code buffer immediately (CR-009, D-056). Never persists or logs the submitted code.
+         */
+        post: operations["submitSignInMFACode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mfa/site-policies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List per-site MFA policies
+         * @description Lists tenant-scoped per-site MFA strategy policies (CR-009, D-056). Returns only opaque `vault_totp_secret_id` references and never plaintext TOTP secrets.
+         */
+        get: operations["listMFASitePolicies"];
+        /**
+         * Upsert per-site MFA policy
+         * @description Creates or updates a tenant-scoped per-site MFA strategy policy (CR-009, D-056). Only accepts an opaque `vault_totp_secret_id` reference and rejects plaintext TOTP seeds.
+         */
+        put: operations["putMFASitePolicy"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2576,7 +2632,7 @@ export interface components {
         ComputerControl: {
             [key: string]: unknown;
         };
-        /** @description Projection of table `sign_in_requests` (secret and tenant columns never returned). */
+        /** @description Projection of table `sign_in_requests` (secret and tenant columns never returned). Short-lived `live_view_url` is decrypted from KMS envelope storage ONLY in authenticated `takeOverSignIn` responses and omitted from list, finish, cancel, events, and logs. */
         SignInRequest: {
             id?: string;
             bot_id?: string;
@@ -2584,8 +2640,120 @@ export interface components {
             site?: string;
             reason?: string;
             status?: string;
+            /**
+             * @description CR-007 interactive takeover handoff mode.
+             * @enum {string}
+             */
+            handoff_mode?: "box_screencast" | "provider_live_view" | "local_host_window";
+            /**
+             * @description CR-007 browser backend kind backing the sign-in session.
+             * @enum {string}
+             */
+            backend_kind?: "box-chromedp" | "playwright-mcp" | "playwright-persistent-mcp" | "chrome-devtools-mcp" | "browserbase-mcp" | "kernel-mcp" | "custom-mcp-browser";
+            /**
+             * Format: date-time
+             * @description UTC expiry timestamp for the short-lived Live View handoff.
+             */
+            live_view_expires_at?: string;
+            /**
+             * Format: uri
+             * @description Short-lived signed Live View URL populated ONLY in authenticated `takeOverSignIn` responses; never returned by `listSignInRequests`, `finishSignIn`, `cancelSignIn`, events, or logs.
+             */
+            live_view_url?: string;
+            /** @description Authenticated actor holding the active takeover lease, if any. */
+            takeover_holder?: string;
+            /** @description True when the target bot was offline and the command was durably enqueued. */
+            queued?: boolean;
+            /**
+             * Format: int64
+             * @description Monotonic per-device command sequence number assigned when enqueued.
+             */
+            command_cseq?: number;
             /** Format: date-time */
             created_at?: string;
+        };
+        /** @description Request payload to take over a pending sign-in request. */
+        SignInTakeOverInput: {
+            /** @description Optional viewer or actor identifier requesting the takeover lease (defaults to caller subject). */
+            holder_id?: string;
+            /**
+             * @description Optional explicit CR-007 handoff mode override.
+             * @enum {string}
+             */
+            handoff_mode?: "box_screencast" | "provider_live_view" | "local_host_window";
+            /** @description Request a refreshed provider Live View handoff when near expiry. */
+            refresh_live_view?: boolean;
+            /** @description Optional non-secret operator note. */
+            note?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Request payload to mark an interactive sign-in request finished and resume the parked run. */
+        SignInFinishInput: {
+            /** @description Optional non-secret completion note. */
+            note?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Request payload to cancel an interactive sign-in request. */
+        SignInCancelInput: {
+            /** @description Optional non-secret cancellation reason. */
+            reason?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Ephemeral human-entered MFA/OTP code streamed directly to MFABroker and immediately zeroized (CR-009, D-056). Never persisted or logged. */
+        SignInMFACodeInput: {
+            /**
+             * Format: password
+             * @description One-time verification code (typically 6 digits). Never persisted, logged, or echoed.
+             */
+            code: string;
+            /** @description Optional MFA challenge identifier (defaults to `requestId`). */
+            challenge_id?: string;
+            /** @description Optional site hostname override (defaults to the sign-in request `site`). */
+            domain?: string;
+        };
+        /** @description Non-secret acknowledgement from MFABroker after streaming an ephemeral HITL MFA code. Never echoes the code. */
+        SignInMFACodeResult: {
+            request_id: string;
+            /** @description MFA resolution strategy applied (`hitl_quick_entry`). */
+            strategy: string;
+            accepted: boolean;
+            attempt: number;
+            attempts_remaining: number;
+            /** Format: date-time */
+            expires_at: string;
+        };
+        /** @description Projection of table `mfa_site_policies` (CR-009, D-056). Never returns plaintext TOTP secrets or tenant columns. */
+        MFASitePolicy: {
+            id: string;
+            bot_id?: string;
+            domain: string;
+            prefer_local_host_profile: boolean;
+            /** @description Opaque Login Vault credential reference ID for TOTP generation (never a plaintext seed). */
+            vault_totp_secret_id?: string;
+            has_vault_totp: boolean;
+            allow_mail_otp_match: boolean;
+            allow_sms_otp_match: boolean;
+            otp_sender_allowlist: string[];
+            otp_window_sec: number;
+            max_attempts: number;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Upsert payload for a tenant or per-bot per-site MFA strategy policy (CR-009, D-056). Plaintext TOTP secrets are rejected; supply only an opaque `vault_totp_secret_id`. */
+        MFASitePolicyInput: {
+            id?: string;
+            bot_id?: string;
+            domain: string;
+            prefer_local_host_profile?: boolean;
+            vault_totp_secret_id?: string;
+            allow_mail_otp_match?: boolean;
+            allow_sms_otp_match?: boolean;
+            otp_sender_allowlist?: string[];
+            otp_window_sec?: number;
+            max_attempts?: number;
         };
         /** @description Projection of table `mcp_servers` (secret and tenant columns never returned). */
         McpServer: {
@@ -6649,6 +6817,10 @@ export interface operations {
             query?: {
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
+                bot_id?: string;
+                computer_id?: string;
+                status?: "pending" | "taken_over" | "finished" | "cancelled";
+                site?: string;
             };
             header?: never;
             path?: never;
@@ -6666,7 +6838,20 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000010",
+                     *           "bot_id": "01J00000000000000000000002",
+                     *           "computer_id": "01J00000000000000000000003",
+                     *           "site": "accounts.example.test",
+                     *           "reason": "Login verification required",
+                     *           "status": "pending",
+                     *           "handoff_mode": "provider_live_view",
+                     *           "backend_kind": "browserbase-mcp",
+                     *           "live_view_expires_at": "2026-12-12T15:30:00Z",
+                     *           "created_at": "2026-12-12T15:15:00Z"
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
@@ -6699,10 +6884,12 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                /**
+                 * @example {
+                 *       "handoff_mode": "provider_live_view"
+                 *     }
+                 */
+                "application/json": components["schemas"]["SignInTakeOverInput"];
             };
         };
         responses: {
@@ -6714,7 +6901,22 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000010",
+                     *       "bot_id": "01J00000000000000000000002",
+                     *       "computer_id": "01J00000000000000000000003",
+                     *       "site": "accounts.example.test",
+                     *       "reason": "Login verification required",
+                     *       "status": "taken_over",
+                     *       "handoff_mode": "provider_live_view",
+                     *       "backend_kind": "browserbase-mcp",
+                     *       "live_view_url": "https://live.browserbase.example.test/sessions/sess_123?sig=shortlived",
+                     *       "live_view_expires_at": "2026-12-12T15:30:00Z",
+                     *       "takeover_holder": "user:01J00000000000000000000001",
+                     *       "created_at": "2026-12-12T15:15:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["SignInRequest"];
                 };
             };
@@ -6742,10 +6944,12 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                /**
+                 * @example {
+                 *       "note": "Signed in and verified session"
+                 *     }
+                 */
+                "application/json": components["schemas"]["SignInFinishInput"];
             };
         };
         responses: {
@@ -6757,7 +6961,41 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000010",
+                     *       "bot_id": "01J00000000000000000000002",
+                     *       "computer_id": "01J00000000000000000000003",
+                     *       "site": "accounts.example.test",
+                     *       "status": "finished",
+                     *       "handoff_mode": "provider_live_view",
+                     *       "backend_kind": "browserbase-mcp",
+                     *       "created_at": "2026-12-12T15:15:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["SignInRequest"];
+                };
+            };
+            /** @description Accepted (bot offline; `signin.finish` command durably queued) */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000010",
+                     *       "bot_id": "01J00000000000000000000002",
+                     *       "computer_id": "01J00000000000000000000003",
+                     *       "site": "accounts.example.test",
+                     *       "status": "finished",
+                     *       "queued": true,
+                     *       "command_cseq": 42,
+                     *       "created_at": "2026-12-12T15:15:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["SignInRequest"];
                 };
             };
@@ -6785,10 +7023,12 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                /**
+                 * @example {
+                 *       "reason": "Cancelled by user"
+                 *     }
+                 */
+                "application/json": components["schemas"]["SignInCancelInput"];
             };
         };
         responses: {
@@ -6800,8 +7040,223 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000010",
+                     *       "bot_id": "01J00000000000000000000002",
+                     *       "computer_id": "01J00000000000000000000003",
+                     *       "site": "accounts.example.test",
+                     *       "status": "cancelled",
+                     *       "created_at": "2026-12-12T15:15:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["SignInRequest"];
+                };
+            };
+            /** @description Accepted (bot offline; `signin.cancel` command durably queued) */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000010",
+                     *       "bot_id": "01J00000000000000000000002",
+                     *       "computer_id": "01J00000000000000000000003",
+                     *       "site": "accounts.example.test",
+                     *       "status": "cancelled",
+                     *       "queued": true,
+                     *       "command_cseq": 43,
+                     *       "created_at": "2026-12-12T15:15:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["SignInRequest"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    submitSignInMFACode: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                requestId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "code": "000000",
+                 *       "challenge_id": "01J00000000000000000000010"
+                 *     }
+                 */
+                "application/json": components["schemas"]["SignInMFACodeInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "request_id": "01J00000000000000000000010",
+                     *       "strategy": "hitl_quick_entry",
+                     *       "accepted": true,
+                     *       "attempt": 1,
+                     *       "attempts_remaining": 2,
+                     *       "expires_at": "2026-12-12T15:16:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["SignInMFACodeResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listMFASitePolicies: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+                domain?: string;
+                bot_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000020",
+                     *           "domain": "accounts.example.test",
+                     *           "prefer_local_host_profile": true,
+                     *           "has_vault_totp": true,
+                     *           "vault_totp_secret_id": "01J00000000000000000000030",
+                     *           "allow_mail_otp_match": true,
+                     *           "allow_sms_otp_match": false,
+                     *           "otp_sender_allowlist": [
+                     *             "security@example.test"
+                     *           ],
+                     *           "otp_window_sec": 120,
+                     *           "max_attempts": 3,
+                     *           "updated_at": "2026-12-12T15:15:00Z"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": {
+                        items: components["schemas"]["MFASitePolicy"][];
+                        next_cursor?: string;
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putMFASitePolicy: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "domain": "accounts.example.test",
+                 *       "prefer_local_host_profile": true,
+                 *       "vault_totp_secret_id": "01J00000000000000000000030",
+                 *       "allow_mail_otp_match": true,
+                 *       "allow_sms_otp_match": false,
+                 *       "otp_sender_allowlist": [
+                 *         "security@example.test"
+                 *       ],
+                 *       "otp_window_sec": 120,
+                 *       "max_attempts": 3
+                 *     }
+                 */
+                "application/json": components["schemas"]["MFASitePolicyInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000020",
+                     *       "domain": "accounts.example.test",
+                     *       "prefer_local_host_profile": true,
+                     *       "has_vault_totp": true,
+                     *       "vault_totp_secret_id": "01J00000000000000000000030",
+                     *       "allow_mail_otp_match": true,
+                     *       "allow_sms_otp_match": false,
+                     *       "otp_sender_allowlist": [
+                     *         "security@example.test"
+                     *       ],
+                     *       "otp_window_sec": 120,
+                     *       "max_attempts": 3,
+                     *       "updated_at": "2026-12-12T15:15:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["MFASitePolicy"];
                 };
             };
             400: components["responses"]["BadRequest"];

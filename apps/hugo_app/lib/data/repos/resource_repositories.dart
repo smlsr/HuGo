@@ -492,7 +492,9 @@ class SignInRepository {
       _guardApiCall(
         () => _api.takeOverSignIn(
           requestId: requestId,
-          requestBody: body,
+          signInTakeOverInput: SignInTakeOverInput.fromJson(
+            Map<String, dynamic>.from(body),
+          ),
           idempotencyKey: resolveIdempotencyKey(idempotencyKey),
         ),
       );
@@ -505,7 +507,9 @@ class SignInRepository {
       _guardApiCall(
         () => _api.finishSignIn(
           requestId: requestId,
-          requestBody: body,
+          signInFinishInput: SignInFinishInput.fromJson(
+            Map<String, dynamic>.from(body),
+          ),
           idempotencyKey: resolveIdempotencyKey(idempotencyKey),
         ),
       );
