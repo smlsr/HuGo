@@ -3,6 +3,7 @@ package app
 import (
 	"math/bits"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -22,19 +23,19 @@ type quoteToken struct {
 
 var (
 	scrubAssignKeyRe = regexp.MustCompile(`(?i)((?:\\)*["']|)\b(` + scrubSecretKey + `)((?:\\)*["']|)([ \t]*[:=][ \t]*)`)
-	// scrubAssignKeyAtRe is scrubAssignKeyRe anchored at the start.
-	scrubAssignKeyAtRe = regexp.MustCompile(`^(?:` + scrubAssignKeyRe.String() + `)`)
 	// scrubKeyStartRe matches text that starts another secret assignment or
 	// secret flag, which a spaced empty value must not swallow.
 	scrubKeyStartRe   = regexp.MustCompile(`(?i)^(?:--` + scrubSecretKey + `(?:[= \t]|$)|(?:\\)*["']?` + scrubSecretKey + `(?:\\)*["']?[ \t]*[:=])`)
 	scrubFlagNameRe   = regexp.MustCompile(`(?i)(--` + scrubSecretKey + `)[ \t]+`)
 	scrubGSMPrefixRe  = regexp.MustCompile(`(?i)\bgsm:`)
+	scrubBearerPrefRe = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t]+`)
 	scrubFSOpPrefixRe = regexp.MustCompile(`\b(?:open|stat|lstat) `)
-
-	// scrubBearerPrefixRe matches where scrubBearerRe can start;
-	// scrubBearerAtRe is scrubBearerRe anchored at the start.
-	scrubBearerPrefixRe = regexp.MustCompile(`(?i)\b(?:bearer|basic)\s`)
-	scrubBearerAtRe     = regexp.MustCompile(`^(?:` + scrubBearerRe.String() + `)`)
+	// scrubSecretTriggerRe detects another secret field, flag, gsm: ref,
+	// Bearer/Basic header or fs operation inside a value body so fail-closed
+	// passes never consume another field's trigger and leave its value open.
+	scrubSecretTriggerRe = regexp.MustCompile(
+		`(?i)(?:\b` + scrubSecretKey + `(?:\\)*["']?[ \t]*[:=]|--` + scrubSecretKey + `(?:[ \t=]|$)|\bgsm:|\b(?:bearer|basic)[ \t])|\b(?:open|stat|lstat) `,
+	)
 )
 
 const (
@@ -85,357 +86,219 @@ func skipBackslashes(s string, i, limit int) int {
 	return j
 }
 
+// lineQuotes indexes every double-quote token on a single line in O(L) time.
+// Queries use binary search over at most O(log L) distinct depth buckets, so
+// every pass stays linear and never rescans earlier parts of the line.
+type lineQuotes struct {
+	s       string
+	toks    []quoteToken
+	byDepth [][]int // byDepth[d] holds sorted indices into toks with depth == d
+}
+
+func newLineQuotes(s string) *lineQuotes {
+	lq := &lineQuotes{s: s}
+	for i := 0; i < len(s); {
+		if s[i] != '"' && s[i] != '\\' {
+			i++
+			continue
+		}
+		tok, ok := quoteTokenAt(s, i, len(s))
+		if !ok || tok.q != '"' {
+			i = skipBackslashes(s, i, len(s))
+			if i < len(s) && s[i] == '\'' {
+				i++
+			}
+			continue
+		}
+		idx := len(lq.toks)
+		lq.toks = append(lq.toks, tok)
+		for len(lq.byDepth) <= tok.depth {
+			lq.byDepth = append(lq.byDepth, nil)
+		}
+		lq.byDepth[tok.depth] = append(lq.byDepth[tok.depth], idx)
+		i = tok.end
+	}
+	return lq
+}
+
+// firstCloseAtOrAfter returns the earliest double-quote token in s[from:limit]
+// with depth <= maxDepth, or ok=false if none exists.
+func (lq *lineQuotes) firstCloseAtOrAfter(from, maxDepth, limit int) (quoteToken, bool) {
+	best := -1
+	top := min(maxDepth, len(lq.byDepth)-1)
+	for d := 0; d <= top; d++ {
+		idxs := lq.byDepth[d]
+		if len(idxs) == 0 {
+			continue
+		}
+		j := sort.Search(len(idxs), func(k int) bool {
+			return lq.toks[idxs[k]].start >= from
+		})
+		if j < len(idxs) {
+			idx := idxs[j]
+			if lq.toks[idx].start < limit && (best < 0 || lq.toks[idx].start < lq.toks[best].start) {
+				best = idx
+			}
+		}
+	}
+	if best < 0 {
+		return quoteToken{}, false
+	}
+	return lq.toks[best], true
+}
+
+// closeDoubleQuote finds the double-quote token closing open within
+// s[from:limit], using the precomputed lineQuotes index in O(d log Q).
+func (lq *lineQuotes) closeDoubleQuote(from, limit int, open quoteToken) (tok quoteToken, stop int, closed bool) {
+	t, ok := lq.firstCloseAtOrAfter(from, open.depth, limit)
+	if !ok {
+		return quoteToken{}, limit, false
+	}
+	if t.depth == open.depth {
+		return t, t.start, true
+	}
+	return quoteToken{}, t.start, false
+}
+
 // closeQuote finds the token closing the string opened by open within
-// s[from:limit]. When the string is unclosed, stop is where it ends: limit,
-// or for '"' the start of a shallower quote that closes an enclosing string.
-func closeQuote(s string, from, limit int, open quoteToken) (tok quoteToken, stop int, closed bool) {
+// s[from:limit]. Double quotes use the O(d log Q) lineQuotes index; single
+// quotes scan forward for a matching depth.
+func (lq *lineQuotes) closeQuote(from, limit int, open quoteToken) (tok quoteToken, stop int, closed bool) {
+	if open.q == '"' {
+		return lq.closeDoubleQuote(from, limit, open)
+	}
 	for i := from; ; {
-		t, ok := nextQuote(s, i, limit, open.q)
-		switch {
-		case !ok:
+		t, ok := nextQuote(lq.s, i, limit, open.q)
+		if !ok {
 			return quoteToken{}, limit, false
-		case t.depth == open.depth:
+		}
+		if t.depth == open.depth {
 			return t, t.start, true
-		case open.q == '"' && t.depth < open.depth:
-			return quoteToken{}, t.start, false
 		}
 		i = t.end
 	}
 }
 
-// textSpan is the text s[start:end]; the zero value is empty.
-type textSpan struct{ start, end int }
+// qCursor tracks the open double-quoted string stack monotonically from left
+// to right across a single line in O(Q) total time.
+type qCursor struct {
+	lq   *lineQuotes
+	ti   int
+	open []int
+}
 
-// enclosingString reports the depth of the innermost double-quoted string
-// that s[from:p] leaves open at p. Quotes in skip, text that an earlier
-// scrubber replaces whole, pair with nothing.
-func enclosingString(s string, from, p int, skip textSpan) (int, bool) {
-	var open []int
-	pair := func(from, p int) { open = quoteStack(s, from, p, open) }
-	if skip.start < skip.end && skip.start < p && skip.end > from {
-		pair(from, max(from, skip.start))
-		pair(min(p, skip.end), p)
-	} else {
-		pair(from, p)
+func (lq *lineQuotes) cursor() *qCursor { return &qCursor{lq: lq} }
+
+func (c *qCursor) advanceTo(pos int) {
+	for c.ti < len(c.lq.toks) && c.lq.toks[c.ti].end <= pos {
+		d := c.lq.toks[c.ti].depth
+		c.open = pushQuoteDepth(c.open, d)
+		c.ti++
 	}
-	if len(open) == 0 {
+}
+
+func pushQuoteDepth(open []int, depth int) []int {
+	for k := len(open) - 1; k >= 0; k-- {
+		if open[k] == depth {
+			return open[:k]
+		}
+	}
+	return append(open, depth)
+}
+
+// enclosing reports whether pos sits inside an open double-quoted string on
+// the line, its escape depth, and where that string closes at or after v
+// (len(s) when unclosed).
+func (c *qCursor) enclosing(pos, v int) (enclosed bool, depth, closeAt int) {
+	c.advanceTo(pos)
+	if len(c.open) == 0 {
+		return false, 0, len(c.lq.s)
+	}
+	d := c.open[len(c.open)-1]
+	if tok, ok := c.lq.firstCloseAtOrAfter(v, d, len(c.lq.s)); ok {
+		return true, d, tok.start
+	}
+	return true, d, len(c.lq.s)
+}
+
+// trailingQuoteAtDepth reports whether s ends with a quote token of character
+// q at escape depth starting at or after after.
+func trailingQuoteAtDepth(s string, after, depth int, q byte) (int, bool) {
+	if len(s) <= after || s[len(s)-1] != q {
 		return 0, false
 	}
-	return open[len(open)-1], true
+	i := len(s) - 1
+	for i > after && s[i-1] == '\\' {
+		i--
+	}
+	if quoteDepth(len(s)-1-i) != depth {
+		return 0, false
+	}
+	return i, true
 }
 
-// quoteStack pairs the double quotes of s[from:p] left to right on top of
-// the strings open, the escape depths of open strings innermost last, and
-// returns the strings still open at p. A quote closes the innermost open
-// string at its depth and every string inside that one; otherwise it opens
-// a string. The depths on the stack are distinct.
-func quoteStack(s string, from, p int, open []int) []int {
-	for i := from; ; {
-		tok, ok := nextQuote(s, i, p, '"')
-		if !ok {
-			return open
-		}
-		k := len(open) - 1
-		for k >= 0 && open[k] != tok.depth {
-			k--
-		}
-		if k >= 0 {
-			open = open[:k]
-		} else {
-			open = append(open, tok.depth)
-		}
-		i = tok.end
+// isCleanAfterQuote reports whether s[pos:] begins with end-of-line or a
+// delimiter that can legitimately follow a closed quoted value.
+func isCleanAfterQuote(s string, pos int) bool {
+	if pos >= len(s) {
+		return true
 	}
+	if strings.IndexByte(scrubSpace+",;)]}>:.", s[pos]) >= 0 {
+		return true
+	}
+	return s[pos] == '\\' && pos+1 < len(s) && strings.IndexByte("nrt", s[pos+1]) >= 0
 }
 
-// enclosingClose returns the start (backslash run included) of the first
-// double quote in s[from:limit] at depth <= depth, which closes a string
-// open at depth; limit when there is none.
-func enclosingClose(s string, from, depth, limit int) int {
-	for i := from; ; {
-		tok, ok := nextQuote(s, i, limit, '"')
-		if !ok {
-			return limit
-		}
-		if tok.depth <= depth {
-			return tok.start
-		}
-		i = tok.end
-	}
-}
-
-// enclosingSpan pairs the double quotes of s[lineStart:at] outside skip
-// left to right and reports whether a string opened there is still open at
-// at, its escape depth, and closeAt, the first quote in s[from:limit] that
-// closes it (at that depth or shallower), or limit.
-func enclosingSpan(s string, lineStart, at, from, limit int, skip textSpan) (open bool, depth, closeAt int) {
-	depth, open = enclosingString(s, lineStart, at, skip)
-	if !open {
-		return false, 0, limit
-	}
-	return true, depth, enclosingClose(s, from, depth, limit)
-}
-
-// valueBound returns where a value starting at v must end, given the
-// double-quoted string, if any, that the pairing of s[lineStart:at] outside
-// skip leaves open (enclosingSpan). whole reports a value that is all of
-// s[v:bound], whatever its own syntax.
-//   - No open string: the end of v's line, so a quote at v opens the value.
-//   - The string closes past v: its closing quote. A {...} or [...] value
-//     that balances only past that quote is read both ways: as unescaped
-//     JSON inside the string, and as an unclosed value whose string closes
-//     before later fields. The value is then whole up to the string's next
-//     closer after the balance, which covers what either reading holds
-//     (msg="token={"k":"v w"} end"), but ends before a secret field after
-//     the balance whose value runs past that closer (nextSecretField).
-//   - The string's closer is the quote at v: either it closes the string and
-//     the value is empty (url="x?secret=" next="v"), or it opens a value
-//     after an unmatched quote (err: "detail api_key="v") or nested in that
-//     string ("postgres://h?api_key="v w""). None can be ruled out, so the
-//     quote at v opens a value up to its own closer, or when it has none, up
-//     to where the string it opens would end (closeQuote). The value ends
-//     before any secret field inside it that the scrubbers redact past that
-//     end (nextSecretField), so that field is scrubbed on its own in every
-//     reading, and it is empty when such a field or the end follows the
-//     quote at once.
-//
-// A quoted value in the other cases ends the same way before a field whose
-// value opens with the value's closer (api_key="x,open "sk": err), as that
-// quote may open the field's value instead (quotedField).
-func valueBound(s string, at, v int, skip textSpan) (bound int, whole bool) {
-	lineEnd := len(s)
-	if i := strings.IndexByte(s[v:], '\n'); i >= 0 {
-		lineEnd = v + i
-	}
-	lineStart := strings.LastIndexByte(s[:at], '\n') + 1
-	open, depth, closeAt := enclosingSpan(s, lineStart, at, v, lineEnd, skip)
-	switch {
-	case v >= lineEnd:
-		return lineEnd, false
-	case closeAt == v:
-		tok, _ := quoteTokenAt(s, v, lineEnd)
-		closeTok, stop, closed := closeQuote(s, tok.end, lineEnd, tok)
-		if closed {
-			stop = closeTok.end
-		}
-		if field := nextSecretField(s, tok.end, stop, skip); field < stop {
-			stop = cutBeforeField(s, tok.end, field)
-		}
-		if stop > tok.end {
-			return stop, false
-		}
-		return v, false
-	}
-	if tok, quoted := quoteTokenAt(s, v, closeAt); quoted {
-		if closeTok, _, closed := closeQuote(s, tok.end, closeAt, tok); closed {
-			if field := quotedField(s, tok.end, closeTok, skip); field < closeTok.start {
-				if cut := cutBeforeField(s, tok.end, field); cut > tok.end {
-					return cut, false
-				}
-				return v, false
-			}
-		}
-	}
-	if !open {
-		return lineEnd, false
-	}
-	if _, closed := balancedClose(s, v, closeAt); !closed {
-		if end, closed := balancedClose(s, v, lineEnd); closed {
-			closer := enclosingClose(s, end, depth, lineEnd)
-			if field := nextSecretField(s, end, closer, skip); field < closer {
-				return cutBeforeField(s, end, field), true
-			}
-			return closer, true
-		}
-	}
-	return closeAt, false
-}
-
-// cutBeforeField returns where a value in s[floor:field] that runs into the
-// field at field stops: before the whitespace ahead of the field, and
-// before the separator character ahead of a field that starts with a word
-// byte, so the REDACTED replacing the value does not glue onto the field and
-// hide it from its scrubber's ASCII \b. A multi-byte separator, or a quote
-// with its backslashes, is kept whole, so no UTF-8 sequence or quote token
-// is split.
-func cutBeforeField(s string, floor, field int) int {
-	cut := floor + len(strings.TrimRight(s[floor:field], scrubSpace))
-	if cut == field && cut > floor && isWordByte(s[field]) && !isWordByte(s[field-1]) {
-		cut--
-		for cut > floor && (s[cut]&0xC0 == 0x80 || s[cut-1] == '\\' && strings.IndexByte(`\"'`, s[cut]) >= 0) {
-			cut--
-		}
-	}
-	return cut
-}
-
-// shallowValue is the skip of a value that quotedField reads: the quotes
-// in it pair as usual, but the fields inside it are not looked for, so a
-// quote it closes on does not open one (quotedField). It bounds quotedField
-// to one nested value.
-var shallowValue = textSpan{-1, -1}
-
-// quotedField returns the start of a secret key, secret flag, fs.PathError
-// operation or gsm: prefix in s[from:q.start], at from, at its own dashes or
-// after an ASCII non-word byte, whose value opens with the quote q, or
-// q.start. q opens the field's value only when the field's own scrubber
-// (assignmentValue, flagValue, fsOperand, gsmRef) redacts a value that
-// starts at q and holds text after it, and that an earlier scrubber has not
-// already redacted.
-func quotedField(s string, from int, q quoteToken, skip textSpan) int {
-	field := q.start
-	if skip == shallowValue || strings.HasPrefix(s[q.end:], redacted) {
-		return field
-	}
-	for _, re := range [...]*regexp.Regexp{scrubAssignKeyRe, scrubFlagNameRe, scrubFSOpPrefixRe, scrubGSMPrefixRe} {
-		w := q.start
-		if re == scrubGSMPrefixRe {
-			w = from + len(strings.TrimRight(s[from:w], " \t"))
-		}
-		ms := re.FindAllStringSubmatchIndex(s[from:w], -1)
-		if len(ms) == 0 || from+ms[len(ms)-1][1] != w {
-			continue
-		}
-		m := ms[len(ms)-1]
-		shiftIndexes(m, from)
-		if f := m[0]; f >= field || f > from && s[f] != '-' && (s[f-1] >= 0x80 || isWordByte(s[f-1])) {
-			continue
-		}
-		end, ok := 0, true
-		switch re {
-		case scrubAssignKeyRe:
-			_, end, _, _, ok = assignmentValue(s, m, shallowValue)
-		case scrubFlagNameRe:
-			end, _, ok = flagValue(s, m[0], m[1], shallowValue)
-		case scrubFSOpPrefixRe:
-			_, end, ok = fsOperandIn(s, m[0], m[1], shallowValue)
-		default:
-			end, _ = gsmRefIn(s, m[0], m[1], shallowValue)
-		}
-		if ok && end > q.end {
-			if c, _, closed := closeQuote(s, q.end, end, q); !closed || c.start > q.end {
-				field = m[0]
-			}
-		}
-	}
-	return field
-}
-
-// nextSecretField returns the start of the first gsm: reference, Bearer or
-// Basic credential, secret key, secret flag or fs.PathError operation in
-// s[from:limit] whose value its scrubber redacts (gsmRef, scrubBearerRe,
-// assignmentValue, flagValue, fsOperand) and runs past limit, or limit.
-// scrubFreeText runs those scrubbers in that order, so a value that ends by
-// limit hides the fields inside it from its own scrubber and the later ones
-// only: the gsm: references are read as scrubGSM finds them, and the later
-// passes read s with them replaced (gsmShadow). Each pass goes on after its
-// own last match, skipping only the matches of values that hide them. A
-// field the scrubbers leave alone (an errorLabel, a safe path, a flag before
-// a flagNonValues word) hides nothing. In a value read with shallowValue,
-// the values are read with it too.
-func nextSecretField(s string, from, limit int, skip textSpan) int {
-	if skip != shallowValue {
-		skip = textSpan{}
-	}
-	t, gsmField := gsmShadow(s, from, limit, skip)
-	passes := [...]*regexp.Regexp{scrubBearerPrefixRe, scrubAssignKeyRe, scrubFlagNameRe, scrubFSOpPrefixRe}
-	// A Bearer or operation prefix is at most this long, so its search stops
-	// that far past limit.
-	prefixLen := [...]int{len("bearer "), len(s), len(s), len("lstat ")}
-	// match[p] is pass p's next match, kept until the scan passes it; keys
-	// are searched for at every step, from where scrubAssignments resumes.
-	// hidden[p] is the end of the last value of pass p, pos[p] the end of
-	// its last match scanned.
-	var match [len(passes)][]int
-	var hidden [len(passes)]int
-	var pos [len(passes)]int
-	for {
-		k, h := 0, from
-		for p, re := range passes {
-			h = max(h, hidden[p])
-			start := max(h, pos[p])
-			if m := match[p]; m == nil || m[0] < start || re == scrubAssignKeyRe {
-				end := max(start, min(len(s), gsmField+prefixLen[p]))
-				if m = re.FindStringSubmatchIndex(t[start:end]); m == nil {
-					m = []int{len(s), len(s)}
-				} else {
-					shiftIndexes(m, start)
-				}
-				match[p] = m
-			}
-			if match[p][0] < match[k][0] {
-				k = p
-			}
-		}
-		m, valueEnd, ok := match[k], 0, true
-		if m[0] >= gsmField {
-			return gsmField
-		}
-		switch k {
-		case 0:
-			valueEnd = m[0] + len(scrubBearerAtRe.FindString(t[m[0]:]))
-			ok = valueEnd > m[0]
-		case 1:
-			_, valueEnd, _, _, ok = assignmentValue(t, m, skip)
-		case 2:
-			valueEnd, _, ok = flagValue(t, m[0], m[1], skip)
-		default:
-			_, valueEnd, ok = fsOperandIn(t, m[0], m[1], skip)
-		}
-		if ok && valueEnd > limit {
-			return m[0]
-		}
-		if ok {
-			hidden[k] = max(hidden[k], valueEnd)
-		}
-		pos[k] = m[1]
-	}
-}
-
-// gsmShadow finds the gsm: references from s[from:limit] on as scrubGSM
-// does, in s, with their values read with skip (gsmRefIn). It returns the
-// start of the first one whose value runs past limit, or limit, and a copy
-// of s in which each one before it reads as scrubGSM writes it: the quote
-// tokens of its replacement in place and '0' bytes for the rest. The copy
-// keeps the length of s, so its offsets are those of s, and the quote
-// pairing of the replaced text.
-func gsmShadow(s string, from, limit int, skip textSpan) (string, int) {
-	var b []byte
-	for i := from; i < limit; {
-		loc := scrubGSMPrefixRe.FindStringIndex(s[i:min(len(s), limit+len("gsm:"))])
-		if loc == nil || i+loc[0] >= limit {
+// isCleanAfterQuoteDepth reports whether s[pos:] begins with zero or more
+// strictly shallower closing double-quote tokens (nested string closers)
+// followed by end-of-line or a clean delimiter.
+func isCleanAfterQuoteDepth(s string, pos, maxDepth int) bool {
+	for pos < len(s) {
+		tok, ok := quoteTokenAt(s, pos, len(s))
+		if !ok || tok.q != '"' || tok.depth >= maxDepth {
 			break
 		}
-		at := i + loc[0]
-		end, repl := gsmRefIn(s, at, i+loc[1], skip)
-		if end > limit {
-			return string(b) + s[len(b):], at
-		}
-		head, tail, _ := strings.Cut(repl, redacted)
-		b = append(b, s[len(b):end]...)
-		if len(head)+len(tail) <= end-at {
-			for j := at + copy(b[at:], head); j < end-len(tail); j++ {
-				b[j] = '0'
-			}
-			copy(b[end-len(tail):], tail)
-		}
-		i = end
+		pos, maxDepth = tok.end, tok.depth
 	}
-	return string(b) + s[len(b):], limit
+	return isCleanAfterQuote(s, pos)
 }
 
-// balancedEnd returns the index after the {...} or [...] value at v,
-// skipping quoted strings, or bound when it is not closed before bound.
-func balancedEnd(s string, v, bound int) int {
-	end, _ := balancedClose(s, v, bound)
-	return end
+// isCleanAfterBound reports whether an enclosing string's closing quote at
+// bound is followed by end-of-line or a clean delimiter.
+func isCleanAfterBound(s string, bound int) bool {
+	if bound >= len(s) {
+		return true
+	}
+	if tok, ok := quoteTokenAt(s, bound, len(s)); ok {
+		return isCleanAfterQuoteDepth(s, tok.end, tok.depth)
+	}
+	return isCleanAfterQuote(s, bound)
 }
 
-// balancedClose is balancedEnd that also reports whether the value closed.
-func balancedClose(s string, v, bound int) (int, bool) {
-	if v >= bound || s[v] != '{' && s[v] != '[' {
-		return bound, false
+// gluedQuoteFollows reports whether s[end:] starts with a quote token
+// immediately glued to non-delimiter content (e.g. password=abc"SecTok" or
+// msg="password=abc"SecTok").
+func gluedQuoteFollows(s string, end int) bool {
+	if tok, ok := quoteTokenAt(s, end, len(s)); ok {
+		return !isCleanAfterQuoteDepth(s, tok.end, tok.depth)
 	}
+	return false
+}
+
+// failClosedQuoted redacts from tok.end to the end of the line, preserving a
+// matching closing quote only if it is the very last token on the line.
+func failClosedQuoted(s string, tok quoteToken) (int, string) {
+	if tailStart, ok := trailingQuoteAtDepth(s, tok.end, tok.depth, tok.q); ok {
+		return len(s), s[tok.start:tok.end] + redacted + s[tailStart:]
+	}
+	return len(s), s[tok.start:tok.end] + redacted
+}
+
+// balancedClose returns the index after the balanced {...} or [...] value at
+// v within s[:bound], skipping quoted strings, and whether it closed before
+// bound.
+func (lq *lineQuotes) balancedClose(v, bound int) (int, bool) {
+	s := lq.s
 	depth := 0
 	for i := v; i < bound; {
 		switch s[i] {
@@ -454,7 +317,7 @@ func balancedClose(s string, v, bound int) (int, bool) {
 				i = skipBackslashes(s, i, bound)
 				continue
 			}
-			end, _, closed := closeQuote(s, tok.end, bound, tok)
+			end, _, closed := lq.closeDoubleQuote(tok.end, bound, tok)
 			if !closed {
 				return bound, false
 			}
@@ -497,92 +360,91 @@ func plainEnd(s string, v, bound int, stops string) int {
 	return bound
 }
 
-// redactValue returns the end of the value at v and its redacted form: a
-// whole value (valueBound) and a {...} or [...] JSON value become the
-// marker whole, a quoted value keeps its opening and closing quote tokens,
-// and a plain value becomes REDACTED. end == v means there is no value.
-func redactValue(s string, v, bound int, whole bool, plainStops string) (end int, repl string, plain bool) {
-	if whole {
-		return bound, redactedMarker, false
+// redactValue returns the end of the value at v on a single line and its
+// redacted form, failing closed to len(s) whenever quotes, brackets or
+// embedded secret triggers make the value boundary ambiguous:
+//   - when enclosed && closeAt == v, the quote at v could close the enclosing
+//     string or open the value; anything after it on the line is redacted.
+//   - a quoted value keeps its opening and closing quotes when it closes
+//     cleanly inside bound with no embedded secret trigger and a clean
+//     post-quote delimiter; otherwise it fails closed.
+//   - a {...} or [...] value that closes cleanly before bound becomes
+//     [REDACTED]; an unclosed one fails closed to len(s).
+//   - a plain value whose body contains an embedded secret trigger before
+//     end-of-line fails closed to len(s).
+//
+// end == v means there is no value.
+func (lq *lineQuotes) redactValue(v int, enclosed bool, closeAt int, plainStops string) (end int, repl string, plain bool) {
+	s := lq.s
+	if v >= len(s) {
+		return v, "", false
+	}
+	if enclosed && closeAt == v {
+		tok, ok := quoteTokenAt(s, v, len(s))
+		if !ok || tok.end >= len(s) {
+			return v, "", false
+		}
+		end, repl = failClosedQuoted(s, tok)
+		return end, repl, false
+	}
+	bound := len(s)
+	if enclosed {
+		bound = closeAt
 	}
 	if tok, ok := quoteTokenAt(s, v, bound); ok {
-		closeTok, stop, closed := closeQuote(s, tok.end, bound, tok)
-		if closed {
-			return closeTok.end, s[tok.start:tok.end] + redacted + s[closeTok.start:closeTok.end], false
-		}
-		return stop, s[tok.start:tok.end] + redacted, false
+		return lq.redactQuotedValue(tok, bound)
 	}
 	if s[v] == '{' || s[v] == '[' {
-		return balancedEnd(s, v, bound), redactedMarker, false
+		end, closed := lq.balancedClose(v, bound)
+		if !closed {
+			return len(s), redactedMarker, false
+		}
+		return end, redactedMarker, false
 	}
 	end = plainEnd(s, v, bound, plainStops)
+	if end > v && end < len(s) && (scrubSecretTriggerRe.MatchString(s[v:fieldWindowEnd(s, end)]) || gluedQuoteFollows(s, end)) {
+		return len(s), redacted, false
+	}
 	return end, redacted, true
 }
 
-// errorLabel reports whether the secret-named key, quoted by keyQuote and
-// followed by sep with its value at v, is a Go error label ("invalid token:
-// expired") rather than an assignment: an unquoted key mid-line whose colon
-// has whitespace around it, before a value that is not quoted or JSON. An
-// unspaced "key:value" is an assignment.
-func errorLabel(s, keyQuote, sep string, v int, lineStart bool) bool {
-	return strings.Contains(sep, ":") && sep != ":" && keyQuote == "" && !lineStart &&
-		(v >= len(s) || strings.IndexByte(`"'\{[`, s[v]) < 0)
-}
-
-// assignmentValue decides one scrubAssignKeyRe match, loc (submatch indices
-// into s): whether scrubAssignments redacts its value, the value's extent
-// [v, end) and replacement, and where scanning resumes. It is the one
-// definition of a secret field's value, shared with the URL scanner. opaque
-// is the URL text before the key that scrubURLs replaces before
-// scrubAssignments runs, so its quotes pair with nothing (valueBound); the
-// quotes before it, and those between it and the key, still pair.
-//
-// Nothing is redacted when the value is empty or past its enclosing string
-// (valueBound), when a spaced empty value is followed by another secret key
-// or flag ("password= api_token=x"; unspaced, "password=api_token==", the
-// text is the value), or for an errorLabel, after whose colon scanning
-// resumes so an assignment inside the text is still found.
-func assignmentValue(s string, loc []int, opaque textSpan) (v, end int, repl string, resume int, ok bool) {
-	keyQuote, sep := s[loc[2]:loc[3]], s[loc[8]:loc[9]]
-	v = loc[1]
-	// An opening quote with no closing quote after the key opens the
-	// string that encloses the assignment rather than quoting the key.
-	at := loc[0]
-	if keyQuote != "" && s[loc[6]:loc[7]] == "" {
-		at = loc[4]
-	}
-	bound, whole := valueBound(s, at, v, opaque)
-	if v >= bound {
-		return v, v, "", loc[1], false
-	}
-	if strings.ContainsAny(sep[len(sep)-1:], " \t") && scrubKeyStartRe.MatchString(s[v:bound]) {
-		return v, v, "", v, false
-	}
-	lineStart := loc[0] == 0 || strings.LastIndexByte(s[:loc[0]], '\n') == len(strings.TrimRight(s[:loc[0]], " \t"))-1
-	if errorLabel(s, keyQuote, sep, v, lineStart) {
-		return v, v, "", loc[9], false
-	}
-	end, repl, _ = redactValue(s, v, bound, whole, assignPlainStops)
-	if end == v {
-		return v, v, "", loc[1], false
-	}
-	return v, end, repl, end, true
-}
-
-// shiftIndexes moves submatch indices found in s[by:] to indices into s.
-func shiftIndexes(loc []int, by int) {
-	for i := range loc {
-		if loc[i] >= 0 {
-			loc[i] += by
+func (lq *lineQuotes) redactQuotedValue(tok quoteToken, bound int) (int, string, bool) {
+	s := lq.s
+	closeTok, stop, closed := lq.closeQuote(tok.end, bound, tok)
+	if !closed {
+		if stop < len(s) && (stop < bound || scrubSecretTriggerRe.MatchString(s[tok.end:stop]) || !isCleanAfterBound(s, bound)) {
+			end, repl := failClosedQuoted(s, tok)
+			return end, repl, false
 		}
+		return stop, s[tok.start:tok.end] + redacted, false
 	}
+	body := s[tok.end:closeTok.start]
+	hasTrigger := scrubSecretTriggerRe.MatchString(body)
+	if closeTok.end == bound {
+		if bound < len(s) && hasTrigger && !isCleanAfterBound(s, bound) {
+			end, repl := failClosedQuoted(s, tok)
+			return end, repl, false
+		}
+		return closeTok.end, s[tok.start:tok.end] + redacted + s[closeTok.start:closeTok.end], false
+	}
+	if !isCleanAfterQuoteDepth(s, closeTok.end, closeTok.depth) || hasTrigger {
+		if bound < len(s) && !hasTrigger && isCleanAfterBound(s, bound) {
+			return bound, s[tok.start:tok.end] + redacted, false
+		}
+		end, repl := failClosedQuoted(s, tok)
+		return end, repl, false
+	}
+	return closeTok.end, s[tok.start:tok.end] + redacted + s[closeTok.start:closeTok.end], false
 }
 
-// scrubAssignments redacts the value of every secret-named key=value, and
-// of every key:value that is not an errorLabel (assignmentValue). A quoted
-// value keeps its quote tokens so structured lines stay well formed; a JSON
-// value is replaced whole.
+// scrubAssignments redacts every secret-named key=value, and every key:value
+// whose key is quoted (JSON), whose separator is unspaced, whose value is
+// quoted or a JSON object/array, or whose key starts the line (YAML). A bare
+// "key: text" mid-line is a Go error label, not an assignment; scanning
+// resumes after its colon so an assignment inside the text is still found.
 func scrubAssignments(s string) string {
+	lq := newLineQuotes(s)
+	qc := lq.cursor()
 	var b strings.Builder
 	prev := 0
 	for from := 0; from < len(s); {
@@ -590,14 +452,48 @@ func scrubAssignments(s string) string {
 		if loc == nil {
 			break
 		}
-		shiftIndexes(loc, from)
-		v, end, repl, resume, ok := assignmentValue(s, loc, textSpan{})
-		if ok {
-			b.WriteString(s[prev:v])
-			b.WriteString(repl)
-			prev = end
+		for i := range loc {
+			if loc[i] >= 0 {
+				loc[i] += from
+			}
 		}
-		from = resume
+		keyQuote, sep, v := s[loc[2]:loc[3]], s[loc[8]:loc[9]], loc[1]
+		if v >= len(s) {
+			from = v
+			continue
+		}
+		// An opening quote with no closing quote after the key opens the
+		// string that encloses the assignment rather than quoting the key.
+		at := loc[0]
+		if keyQuote != "" && s[loc[6]:loc[7]] == "" {
+			at = loc[4]
+		}
+		enclosed, _, closeAt := qc.enclosing(at, v)
+		bound := len(s)
+		if enclosed && closeAt > v {
+			bound = closeAt
+		}
+		// "password= api_token=x": a spaced empty value followed by another
+		// secret key or flag leaves that key for the next match. Unspaced
+		// ("password=api_token==") the text is the value.
+		if strings.ContainsAny(sep[len(sep)-1:], " \t") && scrubKeyStartRe.MatchString(s[v:bound]) {
+			from = v
+			continue
+		}
+		lineStart := strings.TrimLeft(s[:loc[0]], " \t") == ""
+		if strings.Contains(sep, ":") && strings.ContainsAny(sep, " \t") &&
+			keyQuote == "" && strings.IndexByte(`"'\{[`, s[v]) < 0 && !lineStart {
+			from = loc[9]
+			continue
+		}
+		end, repl, _ := lq.redactValue(v, enclosed, closeAt, assignPlainStops)
+		if end == v {
+			from = v
+			continue
+		}
+		b.WriteString(s[prev:v])
+		b.WriteString(repl)
+		prev, from = end, end
 	}
 	b.WriteString(s[prev:])
 	return b.String()
@@ -610,27 +506,12 @@ var flagNonValues = map[string]bool{
 	"or": true, "and": true, "is": true, "to": true, "flag": true, "value": true, "not": true, "with": true,
 }
 
-// flagValue decides the value at v after the secret flag name at at:
-// whether scrubFlags redacts it, its end and its replacement. A following
-// flag, a <placeholder>, [option] or (note), and the words in flagNonValues
-// are not values. opaque is URL text that scrubURLs replaces first
-// (assignmentValue).
-func flagValue(s string, at, v int, opaque textSpan) (end int, repl string, ok bool) {
-	bound, whole := valueBound(s, at, v, opaque)
-	if v >= bound || strings.IndexByte("-<(", s[v]) >= 0 || s[v] == '[' && !looksLikeJSONArray(s, v, bound) {
-		return v, "", false
-	}
-	end, repl, plain := redactValue(s, v, bound, whole, flagPlainStops)
-	if end == v || plain && flagNonValues[strings.TrimRight(s[v:end], ".,;:)]")] {
-		return v, "", false
-	}
-	return end, repl, true
-}
-
-// scrubFlags redacts the value after a secret-named "--flag value",
-// leaving a following flag, a <placeholder>, [option] or (note), and the
-// words in flagNonValues alone.
+// scrubFlags redacts the value after a secret-named "--flag value", leaving
+// a following flag, a <placeholder>, [option] or (note), and the words in
+// flagNonValues alone.
 func scrubFlags(s string) string {
+	lq := newLineQuotes(s)
+	qc := lq.cursor()
 	var b strings.Builder
 	prev := 0
 	for from := 0; from < len(s); {
@@ -640,8 +521,19 @@ func scrubFlags(s string) string {
 		}
 		at, v := from+loc[0], from+loc[1]
 		from = v
-		end, repl, ok := flagValue(s, at, v, textSpan{})
-		if !ok {
+		if v >= len(s) {
+			continue
+		}
+		enclosed, _, closeAt := qc.enclosing(at, v)
+		bound := len(s)
+		if enclosed && closeAt > v {
+			bound = closeAt
+		}
+		if strings.IndexByte("-<(", s[v]) >= 0 || s[v] == '[' && !looksLikeJSONArray(s, v, bound) {
+			continue
+		}
+		end, repl, plain := lq.redactValue(v, enclosed, closeAt, flagPlainStops)
+		if end == v || plain && flagNonValues[strings.TrimRight(s[v:end], ".,;:)]")] {
 			continue
 		}
 		b.WriteString(s[prev:v])
@@ -652,21 +544,12 @@ func scrubFlags(s string) string {
 	return b.String()
 }
 
-// closesEnclosing reports whether the quote tok after the text at at closes
-// the double-quoted string enclosing at. scrubGSM replaces a quoted
-// reference with its quotes, so for such a quote it keeps the quote and
-// redacts only the reference body after it: the rest of the line pairs as
-// before.
-func closesEnclosing(s string, at int, tok quoteToken) bool {
-	depth, open := enclosingString(s, strings.LastIndexByte(s[:at], '\n')+1, at, textSpan{})
-	return open && tok.q == '"' && tok.depth <= depth
-}
-
 // scrubGSM replaces every gsm: reference, quoted (at any escape depth),
-// parenthesized, angle-bracketed or bare, with gsm:REDACTED. A quote that
-// closes the enclosing string (closesEnclosing) stays, with only a body
-// glued to it redacted (gsm:"REDACTED" when it has its own closer).
+// parenthesized, angle-bracketed or bare, with gsm:REDACTED, failing closed
+// when an ambiguous quote or unclosed bracket crosses an enclosing string.
 func scrubGSM(s string) string {
+	lq := newLineQuotes(s)
+	qc := lq.cursor()
 	var b strings.Builder
 	prev := 0
 	for from := 0; from < len(s); {
@@ -674,8 +557,48 @@ func scrubGSM(s string) string {
 		if loc == nil {
 			break
 		}
-		at := from + loc[0]
-		end, repl := gsmRef(s, at, from+loc[1])
+		at, me := from+loc[0], from+loc[1]
+		w := me
+		for w < len(s) && (s[w] == ' ' || s[w] == '\t') {
+			w++
+		}
+		end, repl := me, "gsm:"+redacted
+		if w < len(s) {
+			enclosed, _, closeAt := qc.enclosing(at, w)
+			if enclosed && closeAt == w {
+				if tok, ok := quoteTokenAt(s, w, len(s)); ok && tok.end < len(s) {
+					var val string
+					end, val = failClosedQuoted(s, tok)
+					repl = "gsm:" + s[me:w] + val
+				}
+			} else {
+				bound := len(s)
+				if enclosed {
+					bound = closeAt
+				}
+				if tok, ok := quoteTokenAt(s, w, bound); ok {
+					end, _, _ = lq.redactQuotedValue(tok, bound)
+				} else if s[w] == '(' || s[w] == '<' {
+					closer := byte(')')
+					if s[w] == '<' {
+						closer = '>'
+					}
+					if i := strings.IndexByte(s[w:bound], closer); i >= 0 {
+						end = w + i + 1
+						if end < len(s) && scrubSecretTriggerRe.MatchString(s[w+1:w+i]) {
+							end = len(s)
+						}
+					} else {
+						end = len(s)
+					}
+				} else if e := plainEnd(s, w, bound, gsmPlainStops); e > w {
+					end = e
+					if end < len(s) && (scrubSecretTriggerRe.MatchString(s[w:fieldWindowEnd(s, end)]) || gluedQuoteFollows(s, end)) {
+						end = len(s)
+					}
+				}
+			}
+		}
 		b.WriteString(s[prev:at])
 		b.WriteString(repl)
 		prev, from = end, end
@@ -684,84 +607,67 @@ func scrubGSM(s string) string {
 	return b.String()
 }
 
-// gsmRef returns the end of the gsm: reference whose prefix is s[at:me] and
-// what scrubGSM replaces s[at:end] with. A body after a quote that closes
-// the enclosing string runs to that quote's own closer, kept, or when it
-// has none, as far as a plain value. The quotes that take the line's open
-// strings from before the body to after it are kept after the REDACTED
-// (keptQuotes), so the rest of the line pairs as before.
-func gsmRef(s string, at, me int) (end int, repl string) {
-	return gsmRefIn(s, at, me, textSpan{})
-}
-
-// gsmRefIn is gsmRef with the skip of its value (valueBound).
-func gsmRefIn(s string, at, me int, skip textSpan) (end int, repl string) {
-	w := me
-	for w < len(s) && (s[w] == ' ' || s[w] == '\t') {
-		w++
-	}
-	end, repl = me, "gsm:"+redacted
-	if tok, quoted := quoteTokenAt(s, w, len(s)); quoted && closesEnclosing(s, at, tok) {
-		lineEnd := tok.end + strings.IndexByte(s[tok.end:]+"\n", '\n')
-		stop := plainEnd(s, tok.end, lineEnd, gsmPlainStops)
-		if closeTok, _, closed := closeQuote(s, tok.end, lineEnd, tok); closed && stop > tok.end {
-			stop = closeTok.start
-		}
-		if field := nextSecretField(s, tok.end, stop, skip); field < stop {
-			stop = cutBeforeField(s, tok.end, field)
-		}
-		if stop > tok.end {
-			end, repl = stop, "gsm:"+s[me:tok.end]+redacted+keptQuotes(s, at, tok.end, stop)
-		}
-	} else if bound, _ := valueBound(s, at, w, skip); w < bound {
-		_, quoted := quoteTokenAt(s, w, bound)
-		switch {
-		case quoted:
-			end, _, _ = redactValue(s, w, bound, false, gsmPlainStops)
-		case s[w] == '(' || s[w] == '<':
-			closer := byte(')')
-			if s[w] == '<' {
-				closer = '>'
-			}
-			end = bound
-			if i := strings.IndexByte(s[w:bound], closer); i >= 0 {
-				end = w + i + 1
-			}
-		default:
-			if e := plainEnd(s, w, bound, gsmPlainStops); e > w {
-				end = e
-			}
-		}
-	}
-	return end, repl
-}
-
-// keptQuotes returns the double quotes that take the strings open on the
-// line of at after s[:from] to those open after s[:to], so a replacement of
-// s[from:to] that ends with them leaves the rest of the line paired as
-// before: one at the depth of the outermost string the text closes, then one
-// for each string it opens and leaves open, outermost first. Each stands for
-// a quote of the text at its depth, so they are never longer than the text.
-func keptQuotes(s string, at, from, to int) string {
-	before := quoteStack(s, strings.LastIndexByte(s[:at], '\n')+1, from, nil)
-	open, low := append([]int(nil), before...), len(before)
-	for i := from; ; {
-		tok, ok := nextQuote(s, i, to, '"')
-		if !ok {
+// scrubBearer replaces Bearer and Basic credentials on a single line,
+// handling quoted credentials and failing closed if a matched credential
+// swallows another secret trigger before end-of-line.
+func scrubBearer(s string) string {
+	lq := newLineQuotes(s)
+	qc := lq.cursor()
+	var b strings.Builder
+	prev := 0
+	for from := 0; from < len(s); {
+		loc := scrubBearerPrefRe.FindStringSubmatchIndex(s[from:])
+		if loc == nil {
 			break
 		}
-		open = quoteStack(s, tok.start, tok.end, open)
-		low, i = min(low, len(open)), tok.end
+		at, v := from+loc[0], from+loc[1]
+		scheme := s[from+loc[2] : from+loc[3]]
+		from = v
+		if v >= len(s) {
+			continue
+		}
+		enclosed, _, closeAt := qc.enclosing(at, v)
+		if enclosed && closeAt == v {
+			if tok, ok := quoteTokenAt(s, v, len(s)); ok && tok.end < len(s) {
+				end, repl := failClosedQuoted(s, tok)
+				b.WriteString(s[prev:at])
+				b.WriteString(scheme + " " + repl)
+				prev, from = end, end
+			}
+			continue
+		}
+		bound := len(s)
+		if enclosed {
+			bound = closeAt
+		}
+		if tok, ok := quoteTokenAt(s, v, bound); ok {
+			end, repl, _ := lq.redactQuotedValue(tok, bound)
+			b.WriteString(s[prev:at])
+			b.WriteString(scheme + " " + repl)
+			prev, from = end, end
+			continue
+		}
+		end := v
+		for end < bound && isBearerByte(s[end]) {
+			end++
+		}
+		if end == v {
+			continue
+		}
+		if end < len(s) && (scrubSecretTriggerRe.MatchString(s[v:fieldWindowEnd(s, end)]) || gluedQuoteFollows(s, end)) {
+			end = len(s)
+		}
+		b.WriteString(s[prev:at])
+		b.WriteString(scheme + " " + redacted)
+		prev, from = end, end
 	}
-	depths := open[low:]
-	if low < len(before) {
-		depths = append([]int{before[low]}, depths...)
-	}
-	kept := ""
-	for _, d := range depths {
-		kept += strings.Repeat(`\`, 1<<d-1) + `"`
-	}
-	return kept
+	b.WriteString(s[prev:])
+	return b.String()
+}
+
+func isBearerByte(c byte) bool {
+	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' ||
+		strings.IndexByte("._~+/=:,-", c) >= 0
 }
 
 // scrubFSOps redacts the operand of "open|stat|lstat <operand>:" (the
@@ -771,6 +677,8 @@ func keptQuotes(s string, at, from, to int) string {
 // its bound, so colons inside it stay part of it; failing that, to the first
 // ':' not followed by '/'.
 func scrubFSOps(s string) string {
+	lq := newLineQuotes(s)
+	qc := lq.cursor()
 	var b strings.Builder
 	prev := 0
 	for from := 0; from < len(s); {
@@ -780,8 +688,26 @@ func scrubFSOps(s string) string {
 		}
 		at, v := from+loc[0], from+loc[1]
 		from = v
-		opStart, opEnd, ok := fsOperand(s, at, v)
-		if !ok {
+		if v >= len(s) {
+			continue
+		}
+		enclosed, _, closeAt := qc.enclosing(at, v)
+		bound := len(s)
+		if enclosed && closeAt > v {
+			bound = closeAt
+		}
+		opStart, opEnd := v, -1
+		if tok, ok := quoteTokenAt(s, v, bound); ok && tok.q == '"' {
+			closeTok, _, closed := lq.closeDoubleQuote(tok.end, bound, tok)
+			if !closed || closeTok.end >= bound || s[closeTok.end] != ':' ||
+				closeTok.end+1 < bound && s[closeTok.end+1] == '/' {
+				continue
+			}
+			opStart, opEnd = tok.end, closeTok.start
+		} else {
+			opEnd = fsOperandEnd(s, v, bound)
+		}
+		if opEnd <= opStart || isSafePath(s[opStart:opEnd]) {
 			continue
 		}
 		b.WriteString(s[prev:opStart])
@@ -790,34 +716,6 @@ func scrubFSOps(s string) string {
 	}
 	b.WriteString(s[prev:])
 	return b.String()
-}
-
-// fsOperand returns the operand at v of the operation at at that scrubFSOps
-// redacts, and whether it does. The ':' after a quoted operand may lie past
-// the value's bound, which ends at that operand's closing quote when the
-// quote at v closes the enclosing string (valueBound).
-func fsOperand(s string, at, v int) (opStart, opEnd int, ok bool) {
-	return fsOperandIn(s, at, v, textSpan{})
-}
-
-// fsOperandIn is fsOperand with the skip of its value (valueBound).
-func fsOperandIn(s string, at, v int, skip textSpan) (opStart, opEnd int, ok bool) {
-	bound, _ := valueBound(s, at, v, skip)
-	if v >= bound {
-		return 0, 0, false
-	}
-	opStart, opEnd = v, -1
-	if tok, ok := quoteTokenAt(s, v, bound); ok && tok.q == '"' {
-		closeTok, _, closed := closeQuote(s, tok.end, bound, tok)
-		if !closed || closeTok.end >= len(s) || s[closeTok.end] != ':' ||
-			closeTok.end+1 < len(s) && s[closeTok.end+1] == '/' {
-			return 0, 0, false
-		}
-		opStart, opEnd = tok.end, closeTok.start
-	} else {
-		opEnd = fsOperandEnd(s, v, bound)
-	}
-	return opStart, opEnd, opEnd > opStart && !isSafePath(s[opStart:opEnd])
 }
 
 func fsOperandEnd(s string, v, bound int) int {
