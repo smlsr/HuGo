@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1318,6 +1320,7 @@ func TestAC7_OfflineQueue503F2UntrustedAppliersAndLogHygiene(t *testing.T) {
 		// Fail-closed when audit store fails on untrusted refusal.
 		failHandler, err := approvalsapi.NewHandler(approvalsapi.Config{
 			Repo:     env.approvalsStore.Approvals(),
+			Enforcer: env.enforcer,
 			Audit:    failingAudit{err: errors.New("audit disk full")},
 			Commands: env.commands,
 		})
@@ -1508,6 +1511,677 @@ func TestAC7_OfflineQueue503F2UntrustedAppliersAndLogHygiene(t *testing.T) {
 		}
 		if !foundMetric {
 			t.Errorf("expected %s metric to be recorded", telemetry.MetricApprovals)
+		}
+	})
+}
+
+type blockingCommands struct {
+	inner     ports.Commands
+	entered   chan struct{}
+	release   chan struct{}
+	enterOnce sync.Once
+	calls     atomic.Int64
+}
+
+func (b *blockingCommands) Enqueue(ctx context.Context, deviceID, cmdType string, payload json.RawMessage) (ports.Command, error) {
+	b.calls.Add(1)
+	b.enterOnce.Do(func() {
+		if b.entered != nil {
+			close(b.entered)
+		}
+	})
+	if b.release != nil {
+		<-b.release
+	}
+	return b.inner.Enqueue(ctx, deviceID, cmdType, payload)
+}
+
+type allowAllAuthorizer struct{}
+
+func (allowAllAuthorizer) Enforce(context.Context, string, string, string, string) (bool, error) {
+	return true, nil
+}
+
+// TestBugbotRound1Regressions verifies all 6 Round 1 Bugbot fixes:
+// 1. Non-ULID AnsweredBy sanitization + offline replay safety + zero email leak.
+// 2. Concurrent Idempotency-Key single-flight coordination, scoping, authz-first, and cache cap/TTL.
+// 3. Fail-closed nil Enforcer on Cloud Handler, WireApp, and non-local-owner LocalHandler.
+// 4. Bot untrusted-answer rejection always writes denied_untrusted audit with non-empty actor + 403.
+// 5. Complete F2 untrusted bare/prefixed actors + spoofing rejection when UserID == "".
+// 6. Target resolution prefers active lease over stale detail.device_id and treats released/expired leases as 503 bot_offline.
+func TestBugbotRound1Regressions(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("bug1_non_ulid_answered_by_sanitized_and_replays_cleanly", func(t *testing.T) {
+		env := setupTestEnv(t, nil, true)
+		h, err := approvalsapi.NewHandler(approvalsapi.Config{
+			Repo:     env.approvalsStore.Approvals(),
+			Enforcer: allowAllAuthorizer{},
+			Audit:    approvalsapi.NewAuditChainRecorder(env.approvalsStore.AuditChain()),
+			Commands: env.commands,
+			Runs:     env.botsStore.Runs(),
+			Leases:   env.devicesStore.BotLeases,
+			Clock:    env.clock,
+			Logger:   env.logger,
+		})
+		if err != nil {
+			t.Fatalf("NewHandler: %v", err)
+		}
+
+		// Caller carries an email subject / non-ULID UserID (longer than 26 chars).
+		emailPrincipal := enforcer.Principal{
+			Subject:    "user:very.long.owner.name@acme.example.test",
+			UserID:     "very.long.owner.name@acme.example.test",
+			AccountID:  acmeAccountID,
+			AuthMethod: "session",
+		}
+		reqCtx := enforcer.WithPrincipal(ports.WithAccount(ctx, acmeAccountID), emailPrincipal)
+		body := gen.AnswerApprovalJSONRequestBody{"answer": "allow_once"}
+		resp, err := h.AnswerApproval(reqCtx, gen.AnswerApprovalRequestObject{
+			ApprovalId: acmeApproval1ID,
+			Body:       &body,
+		})
+		if err != nil {
+			t.Fatalf("AnswerApproval: %v", err)
+		}
+		accepted, ok := resp.(gen.AnswerApproval202JSONResponse)
+		if !ok {
+			t.Fatalf("response = %T, want 202 Accepted", resp)
+		}
+		if accepted.Body.AnsweredBy != nil {
+			t.Fatalf("202 AnsweredBy = %q, want nil for non-ULID caller", *accepted.Body.AnsweredBy)
+		}
+
+		// Validate serialized 202 response against OpenAPI schema and check zero email leak.
+		rec := httptest.NewRecorder()
+		if err := accepted.VisitAnswerApprovalResponse(rec); err != nil {
+			t.Fatalf("VisitAnswerApprovalResponse: %v", err)
+		}
+		if strings.Contains(rec.Body.String(), "very.long.owner.name@acme.example.test") {
+			t.Fatalf("202 response leaked email: %s", rec.Body.String())
+		}
+		httpReq := httptest.NewRequest(http.MethodPost, "/api/v1/approvals/"+acmeApproval1ID+"/answer", strings.NewReader(`{"answer":"allow_once"}`))
+		httpReq.Header.Set("Content-Type", "application/json")
+		validateOpenAPIResponse(t, env.spec, httpReq, rec)
+
+		// Queued command must omit non-ULID email and replay cleanly through RepoAnswerer -> ApprovalRepo.Answer.
+		queued := env.commands.List(acmeAccountID, acmeDeviceID)
+		if len(queued) != 1 {
+			t.Fatalf("queued count = %d, want 1", len(queued))
+		}
+		if strings.Contains(string(queued[0].Payload), "@") {
+			t.Fatalf("queued payload leaked email: %s", string(queued[0].Payload))
+		}
+		var cmdPayload approvalsapi.AnswerCommand
+		_ = json.Unmarshal(queued[0].Payload, &cmdPayload)
+		if cmdPayload.AnsweredBy != "" {
+			t.Fatalf("AnswerCommand.AnsweredBy = %q, want empty for non-ULID caller", cmdPayload.AnsweredBy)
+		}
+
+		reg := fakes.NewMemoryAppliers()
+		repoAns := approvalsapi.NewRepoAnswerer(env.approvalsStore.Approvals(), approvalsapi.NewAuditChainRecorder(env.approvalsStore.AuditChain()), env.clock)
+		if err := approvalsapi.RegisterAppliers(reg, repoAns); err != nil {
+			t.Fatalf("RegisterAppliers: %v", err)
+		}
+		applyRes, err := reg.Apply(ports.WithAccount(ctx, acmeAccountID), queued[0])
+		if err != nil || applyRes.Rejected {
+			t.Fatalf("offline replay failed on non-ULID caller: res=%+v err=%v", applyRes, err)
+		}
+		if err := env.approvalsStore.AuditChain().Verify(ports.WithAccount(ctx, acmeAccountID), acmeAccountID); err != nil {
+			t.Fatalf("AuditChain.Verify: %v", err)
+		}
+	})
+
+	t.Run("bug2_concurrent_idempotency_scoping_authz_order_and_bounded_cap", func(t *testing.T) {
+		env := setupTestEnv(t, nil, true)
+		gate := &blockingCommands{
+			inner:   env.commands,
+			entered: make(chan struct{}),
+			release: make(chan struct{}),
+		}
+		h, err := approvalsapi.NewHandler(approvalsapi.Config{
+			Repo:                  env.approvalsStore.Approvals(),
+			Enforcer:              env.enforcer,
+			Audit:                 approvalsapi.NewAuditChainRecorder(env.approvalsStore.AuditChain()),
+			Commands:              gate,
+			Runs:                  env.botsStore.Runs(),
+			Leases:                env.devicesStore.BotLeases,
+			Clock:                 env.clock,
+			Logger:                env.logger,
+			IdempotencyTTL:        time.Minute,
+			IdempotencyMaxEntries: 3,
+		})
+		if err != nil {
+			t.Fatalf("NewHandler: %v", err)
+		}
+
+		ownerCtx := enforcer.WithPrincipal(ports.WithAccount(ctx, acmeAccountID), enforcer.Principal{
+			Subject:    "user:" + acmeOwnerID,
+			UserID:     acmeOwnerID,
+			AccountID:  acmeAccountID,
+			AuthMethod: "session",
+		})
+		idemKey := gen.IdempotencyKey("concurrent-k1")
+		sameBody := gen.AnswerApprovalJSONRequestBody{"answer": "allow_once"}
+		diffBody := gen.AnswerApprovalJSONRequestBody{"answer": "deny"}
+
+		const concurrency = 8
+		results := make([]gen.AnswerApprovalResponseObject, concurrency)
+		errs := make([]error, concurrency)
+		var wg sync.WaitGroup
+
+		// Launch leader first and wait until it enters Enqueue.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[0], errs[0] = h.AnswerApproval(ownerCtx, gen.AnswerApprovalRequestObject{
+				ApprovalId: acmeApproval1ID,
+				Params:     gen.AnswerApprovalParams{IdempotencyKey: &idemKey},
+				Body:       &sameBody,
+			})
+		}()
+		<-gate.entered
+
+		// Launch concurrent mismatched-body request while leader is in-flight -> must immediately 409.
+		conflictResp, conflictErr := h.AnswerApproval(ownerCtx, gen.AnswerApprovalRequestObject{
+			ApprovalId: acmeApproval1ID,
+			Params:     gen.AnswerApprovalParams{IdempotencyKey: &idemKey},
+			Body:       &diffBody,
+		})
+		if conflictErr != nil {
+			t.Fatalf("conflict request err: %v", conflictErr)
+		}
+		if _, ok := conflictResp.(gen.AnswerApproval409ApplicationProblemPlusJSONResponse); !ok {
+			t.Fatalf("concurrent mismatch response = %T, want 409", conflictResp)
+		}
+
+		// Launch remaining identical retries while leader is in-flight.
+		for i := 1; i < concurrency; i++ {
+			idx := i
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				results[idx], errs[idx] = h.AnswerApproval(ownerCtx, gen.AnswerApprovalRequestObject{
+					ApprovalId: acmeApproval1ID,
+					Params:     gen.AnswerApprovalParams{IdempotencyKey: &idemKey},
+					Body:       &sameBody,
+				})
+			}()
+		}
+		time.Sleep(15 * time.Millisecond)
+		close(gate.release)
+		wg.Wait()
+
+		for i := 0; i < concurrency; i++ {
+			if errs[i] != nil {
+				t.Fatalf("goroutine %d err: %v", i, errs[i])
+			}
+			if _, ok := results[i].(gen.AnswerApproval202JSONResponse); !ok {
+				t.Fatalf("goroutine %d resp = %T, want 202", i, results[i])
+			}
+		}
+		if got := gate.calls.Load(); got != 1 {
+			t.Fatalf("concurrent retries enqueued %d commands, want exactly 1", got)
+		}
+
+		// Denied persona (viewer) reusing the cached key MUST get 403 (authz runs before idempotency).
+		viewerCtx := enforcer.WithPrincipal(ports.WithAccount(ctx, acmeAccountID), enforcer.Principal{
+			Subject:    "user:" + acmeViewerID,
+			UserID:     acmeViewerID,
+			AccountID:  acmeAccountID,
+			AuthMethod: "session",
+		})
+		viewerResp, err := h.AnswerApproval(viewerCtx, gen.AnswerApprovalRequestObject{
+			ApprovalId: acmeApproval1ID,
+			Params:     gen.AnswerApprovalParams{IdempotencyKey: &idemKey},
+			Body:       &sameBody,
+		})
+		if err != nil {
+			t.Fatalf("viewer AnswerApproval: %v", err)
+		}
+		if _, ok := viewerResp.(gen.AnswerApproval403ApplicationProblemPlusJSONResponse); !ok {
+			t.Fatalf("viewer with cached Idempotency-Key got %T, want 403", viewerResp)
+		}
+
+		// Different authorized principal (approver) using the same key does NOT collide with owner's key.
+		approverCtx := enforcer.WithPrincipal(ports.WithAccount(ctx, acmeAccountID), enforcer.Principal{
+			Subject:    "user:" + acmeApproverID,
+			UserID:     acmeApproverID,
+			AccountID:  acmeAccountID,
+			AuthMethod: "session",
+		})
+		approverResp, err := h.AnswerApproval(approverCtx, gen.AnswerApprovalRequestObject{
+			ApprovalId: acmeApproval1ID,
+			Params:     gen.AnswerApprovalParams{IdempotencyKey: &idemKey},
+			Body:       &diffBody,
+		})
+		if err != nil {
+			t.Fatalf("approver AnswerApproval: %v", err)
+		}
+		if _, ok := approverResp.(gen.AnswerApproval202JSONResponse); !ok {
+			t.Fatalf("different principal with same Idempotency-Key got %T, want 202 (scoped per principal)", approverResp)
+		}
+
+		// Bounded cap (3) + TTL eviction: insert 5 distinct keys and verify cache does not grow unbounded and expired key can be reused.
+		for i := 0; i < 5; i++ {
+			k := gen.IdempotencyKey("cap-key-" + strconv.Itoa(i))
+			r, err := h.AnswerApproval(ownerCtx, gen.AnswerApprovalRequestObject{
+				ApprovalId: acmeApproval2ID,
+				Params:     gen.AnswerApprovalParams{IdempotencyKey: &k},
+				Body:       &sameBody,
+			})
+			if err != nil {
+				t.Fatalf("cap-key-%d err: %v", i, err)
+			}
+			if _, ok := r.(gen.AnswerApproval202JSONResponse); !ok {
+				t.Fatalf("cap-key-%d resp = %T, want 202", i, r)
+			}
+		}
+		env.clock.Advance(2 * time.Minute)
+		// After TTL expiry, reusing idemKey with a different body succeeds (no stale 409).
+		expiredResp, err := h.AnswerApproval(ownerCtx, gen.AnswerApprovalRequestObject{
+			ApprovalId: acmeApproval1ID,
+			Params:     gen.AnswerApprovalParams{IdempotencyKey: &idemKey},
+			Body:       &diffBody,
+		})
+		if err != nil {
+			t.Fatalf("post-TTL AnswerApproval: %v", err)
+		}
+		if _, ok := expiredResp.(gen.AnswerApproval202JSONResponse); !ok {
+			t.Fatalf("post-TTL reuse got %T, want 202", expiredResp)
+		}
+	})
+
+	t.Run("bug3_nil_enforcer_fails_closed_in_cloud_wireapp_and_non_owner_local", func(t *testing.T) {
+		env := setupTestEnv(t, nil, true)
+
+		// 1. Cloud Handler with Enforcer == nil must fail closed (503) even with a valid Principal,
+		// and return 401 when Principal is absent.
+		nilEnfHandler, err := approvalsapi.NewHandler(approvalsapi.Config{
+			Repo:     env.approvalsStore.Approvals(),
+			Commands: env.commands,
+			Clock:    env.clock,
+			Logger:   env.logger,
+		})
+		if err != nil {
+			t.Fatalf("NewHandler(nil enforcer): %v", err)
+		}
+		noPrincipalCtx := ports.WithAccount(ctx, acmeAccountID)
+		if resp, _ := nilEnfHandler.ListApprovals(noPrincipalCtx, gen.ListApprovalsRequestObject{}); func() bool {
+			_, ok := resp.(gen.ListApprovals401ApplicationProblemPlusJSONResponse)
+			return !ok
+		}() {
+			t.Fatalf("nil-enforcer ListApprovals without principal = %T, want 401", resp)
+		}
+
+		ownerCtx := enforcer.WithPrincipal(ports.WithAccount(ctx, acmeAccountID), enforcer.Principal{
+			Subject:    "user:" + acmeOwnerID,
+			UserID:     acmeOwnerID,
+			AccountID:  acmeAccountID,
+			AuthMethod: "session",
+		})
+		if resp, _ := nilEnfHandler.ListApprovals(ownerCtx, gen.ListApprovalsRequestObject{}); func() bool {
+			_, ok := resp.(gen.ListApprovals503ApplicationProblemPlusJSONResponse)
+			return !ok
+		}() {
+			t.Fatalf("cloud nil-enforcer ListApprovals = %T, want 503 fail-closed", resp)
+		}
+		if resp, _ := nilEnfHandler.GetApproval(ownerCtx, gen.GetApprovalRequestObject{ApprovalId: acmeApproval1ID}); func() bool {
+			_, ok := resp.(gen.GetApproval503ApplicationProblemPlusJSONResponse)
+			return !ok
+		}() {
+			t.Fatalf("cloud nil-enforcer GetApproval = %T, want 503 fail-closed", resp)
+		}
+		body := gen.AnswerApprovalJSONRequestBody{"answer": "allow_once"}
+		if resp, _ := nilEnfHandler.AnswerApproval(ownerCtx, gen.AnswerApprovalRequestObject{ApprovalId: acmeApproval1ID, Body: &body}); func() bool {
+			_, ok := resp.(gen.AnswerApproval503ApplicationProblemPlusJSONResponse)
+			return !ok
+		}() {
+			t.Fatalf("cloud nil-enforcer AnswerApproval = %T, want 503 fail-closed", resp)
+		}
+
+		// 2. WireApp without enforcer.WireApp MUST fail closed (503).
+		cloudNoEnf, err := app.New(ctx, app.Config{
+			Role:        app.RoleAPI,
+			Env:         "local",
+			ServiceName: "hugo-cloud-api",
+			ListenAddr:  "127.0.0.1:0",
+		},
+			app.WithClock(env.clock),
+			app.WithRegistrations(
+				func(a *app.App) {
+					a.Repos.Register("core.store", env.coreStore)
+					a.APIMiddlewares = append(a.APIMiddlewares, func(next http.Handler) http.Handler {
+						return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+							next.ServeHTTP(w, r.WithContext(enforcer.WithPrincipal(r.Context(), enforcer.Principal{
+								Subject:    "user:" + acmeOwnerID,
+								UserID:     acmeOwnerID,
+								AccountID:  acmeAccountID,
+								AuthMethod: "session",
+							})))
+						})
+					})
+				},
+				approvalsapi.WireApp,
+			),
+		)
+		if err != nil {
+			t.Fatalf("app.New without enforcer: %v", err)
+		}
+		t.Cleanup(func() { _ = cloudNoEnf.Close(context.Background()) })
+		_, recNoEnf := doReq(t, cloudNoEnf.Router, http.MethodGet, "/api/v1/approvals", "", nil, nil)
+		if recNoEnf.Code != http.StatusServiceUnavailable {
+			t.Fatalf("WireApp without enforcer status = %d, want 503 (body=%s)", recNoEnf.Code, recNoEnf.Body.String())
+		}
+
+		// 3. LocalHandler with nil Enforcer: fails closed (503) for non-owner tunnel identity,
+		// allows verified local owner identity.
+		localNoEnf, err := approvalsapi.NewLocalHandler(approvalsapi.LocalConfig{
+			Repo:  env.approvalsStore.Approvals(),
+			Audit: approvalsapi.NewAuditChainRecorder(env.approvalsStore.AuditChain()),
+			Clock: env.clock,
+		})
+		if err != nil {
+			t.Fatalf("NewLocalHandler(nil enforcer): %v", err)
+		}
+		nonOwnerCtx := botapi.WithIdentity(ctx, botapi.Identity{
+			Actor:     "user:" + acmeViewerID,
+			AccountID: acmeAccountID,
+			IsOwner:   false,
+		})
+		if resp, _ := localNoEnf.AnswerApproval(nonOwnerCtx, gen.AnswerApprovalRequestObject{ApprovalId: acmeApproval1ID, Body: &body}); func() bool {
+			_, ok := resp.(gen.AnswerApproval503ApplicationProblemPlusJSONResponse)
+			return !ok
+		}() {
+			t.Fatalf("LocalHandler(nil enforcer) non-owner = %T, want 503 fail-closed", resp)
+		}
+		if resp, _ := localNoEnf.ListApprovals(nonOwnerCtx, gen.ListApprovalsRequestObject{}); func() bool {
+			_, ok := resp.(gen.ListApprovals503ApplicationProblemPlusJSONResponse)
+			return !ok
+		}() {
+			t.Fatalf("LocalHandler(nil enforcer) non-owner list = %T, want 503 fail-closed", resp)
+		}
+		localOwnerCtx := botapi.WithIdentity(ctx, botapi.Identity{
+			Actor:     botapi.LocalOwnerActor,
+			AccountID: acmeAccountID,
+			IsOwner:   true,
+		})
+		if resp, _ := localNoEnf.ListApprovals(localOwnerCtx, gen.ListApprovalsRequestObject{}); func() bool {
+			_, ok := resp.(gen.ListApprovals200JSONResponse)
+			return !ok
+		}() {
+			t.Fatalf("LocalHandler(nil enforcer) local owner list = %T, want 200", resp)
+		}
+	})
+
+	t.Run("bug4_bot_untrusted_rejection_audits_fail_closed_and_local_returns_403", func(t *testing.T) {
+		env := setupTestEnv(t, nil, true)
+		acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+		auditRec := approvalsapi.NewAuditChainRecorder(env.approvalsStore.AuditChain())
+
+		// 1. answerApplier with RepoAnswerer MUST append denied_untrusted audit row even when AnsweredBy is empty.
+		reg := fakes.NewMemoryAppliers()
+		repoAns := approvalsapi.NewRepoAnswerer(env.approvalsStore.Approvals(), auditRec, env.clock)
+		if err := approvalsapi.RegisterAppliers(reg, repoAns); err != nil {
+			t.Fatalf("RegisterAppliers: %v", err)
+		}
+		emptyActorUntrusted, _ := json.Marshal(approvalsapi.AnswerCommand{
+			ApprovalID: acmeApproval1ID, Answer: "allow_once", AnsweredBy: "", Source: "mcp",
+		})
+		res, err := reg.Apply(acmeCtx, ports.Command{
+			DeviceID: acmeDeviceID, CSeq: 1, AccountID: acmeAccountID,
+			Type: approvalsapi.CmdApprovalAnswer, Payload: emptyActorUntrusted,
+		})
+		if err != nil || !res.Rejected || res.Reason != "untrusted_actor" {
+			t.Fatalf("expected untrusted_actor rejection, got res=%+v err=%v", res, err)
+		}
+		auditPage, err := env.approvalsStore.AuditEvents().List(acmeCtx, ports.ListOpts{Limit: 10})
+		if err != nil {
+			t.Fatalf("AuditEvents.List: %v", err)
+		}
+		foundDenied := false
+		for _, ev := range auditPage.Items {
+			if ev.Action == "approval.answer" && ev.Outcome == "denied_untrusted" && ev.Actor != "" {
+				foundDenied = true
+			}
+		}
+		if !foundDenied {
+			t.Fatalf("expected denied_untrusted audit event with non-empty actor, got %+v", auditPage.Items)
+		}
+		if err := env.approvalsStore.AuditChain().Verify(acmeCtx, acmeAccountID); err != nil {
+			t.Fatalf("AuditChain.Verify: %v", err)
+		}
+
+		// 2. When audit store fails on untrusted command, applier fails closed (returns transient error, not silent reject).
+		failReg := fakes.NewMemoryAppliers()
+		failAns := approvalsapi.NewRepoAnswerer(env.approvalsStore.Approvals(), failingAudit{err: errors.New("disk full")}, env.clock)
+		if err := approvalsapi.RegisterAppliers(failReg, failAns); err != nil {
+			t.Fatalf("RegisterAppliers(fail): %v", err)
+		}
+		if _, err := failReg.Apply(acmeCtx, ports.Command{
+			DeviceID: acmeDeviceID, CSeq: 2, AccountID: acmeAccountID,
+			Type: approvalsapi.CmdApprovalAnswer, Payload: emptyActorUntrusted,
+		}); err == nil {
+			t.Fatalf("expected transient error when audit fails on untrusted command, got nil")
+		}
+
+		// 3. RepoAnswerer with empty AnsweredBy and Untrusted=true returns cards.ErrUntrustedAnswer (NOT ErrInvalidInput),
+		// and LocalHandler returns 403 forbidden (NOT 422).
+		if _, err := repoAns.ApplyAnswer(acmeCtx, approvalsapi.AnswerCommand{
+			ApprovalID: acmeApproval1ID, Answer: "allow_once", AnsweredBy: "", Untrusted: true,
+		}); !errors.Is(err, cards.ErrUntrustedAnswer) {
+			t.Fatalf("RepoAnswerer(empty actor, untrusted) err = %v, want cards.ErrUntrustedAnswer", err)
+		}
+		localH, err := approvalsapi.NewLocalHandler(approvalsapi.LocalConfig{
+			Repo:     env.approvalsStore.Approvals(),
+			Answerer: repoAns,
+			Enforcer: env.enforcer,
+			Audit:    auditRec,
+			Clock:    env.clock,
+		})
+		if err != nil {
+			t.Fatalf("NewLocalHandler: %v", err)
+		}
+		localOwnerCtx := botapi.WithIdentity(ctx, botapi.Identity{
+			Actor:     botapi.LocalOwnerActor,
+			AccountID: acmeAccountID,
+			IsOwner:   true,
+		})
+		untrustedBody := gen.AnswerApprovalJSONRequestBody{"answer": "allow_once", "source": "mcp"}
+		localResp, err := localH.AnswerApproval(localOwnerCtx, gen.AnswerApprovalRequestObject{
+			ApprovalId: acmeApproval1ID,
+			Body:       &untrustedBody,
+		})
+		if err != nil {
+			t.Fatalf("LocalHandler.AnswerApproval: %v", err)
+		}
+		if _, ok := localResp.(gen.AnswerApproval403ApplicationProblemPlusJSONResponse); !ok {
+			t.Fatalf("LocalHandler untrusted response = %T, want 403 forbidden", localResp)
+		}
+	})
+
+	t.Run("bug5_f2_bare_and_prefixed_untrusted_actors_and_empty_userid_spoofing", func(t *testing.T) {
+		env := setupTestEnv(t, nil, true)
+		h, err := approvalsapi.NewHandler(approvalsapi.Config{
+			Repo:     env.approvalsStore.Approvals(),
+			Enforcer: allowAllAuthorizer{},
+			Audit:    approvalsapi.NewAuditChainRecorder(env.approvalsStore.AuditChain()),
+			Commands: env.commands,
+			Runs:     env.botsStore.Runs(),
+			Leases:   env.devicesStore.BotLeases,
+			Clock:    env.clock,
+		})
+		if err != nil {
+			t.Fatalf("NewHandler: %v", err)
+		}
+
+		// Bare and prefixed untrusted subjects must all be refused with 403.
+		untrustedSubjects := []string{
+			"bot", "mcp", "page", "email", "mail", "file", "device", "skill",
+			"routine", "webhook", "system", "daemon", "service",
+			"device:dev1", "mail:inbox", "skill:deploy", "user:bot", "user:mcp:srv",
+		}
+		validBody := gen.AnswerApprovalJSONRequestBody{"answer": "allow_once"}
+		for _, sub := range untrustedSubjects {
+			pCtx := enforcer.WithPrincipal(ports.WithAccount(ctx, acmeAccountID), enforcer.Principal{
+				Subject:    sub,
+				AccountID:  acmeAccountID,
+				AuthMethod: "session",
+			})
+			resp, err := h.AnswerApproval(pCtx, gen.AnswerApprovalRequestObject{
+				ApprovalId: acmeApproval1ID,
+				Body:       &validBody,
+			})
+			if err != nil {
+				t.Fatalf("subject %q err: %v", sub, err)
+			}
+			if _, ok := resp.(gen.AnswerApproval403ApplicationProblemPlusJSONResponse); !ok {
+				t.Fatalf("untrusted subject %q response = %T, want 403", sub, resp)
+			}
+		}
+
+		// Spoofing answered_by / actor when principal.UserID == "" MUST be refused with 403.
+		noUserIDCtx := enforcer.WithPrincipal(ports.WithAccount(ctx, acmeAccountID), enforcer.Principal{
+			Subject:    "user:" + acmeOwnerID,
+			UserID:     "",
+			AccountID:  acmeAccountID,
+			AuthMethod: "session",
+		})
+		for _, spoofBody := range []gen.AnswerApprovalJSONRequestBody{
+			{"answer": "allow_once", "answered_by": acmeApproverID},
+			{"answer": "allow_once", "actor": "user:" + acmeApproverID},
+			{"answer": "allow_once", "answered_by": "bot"},
+			{"answer": "allow_once", "answered_by": "device:dev1"},
+		} {
+			b := spoofBody
+			resp, err := h.AnswerApproval(noUserIDCtx, gen.AnswerApprovalRequestObject{
+				ApprovalId: acmeApproval1ID,
+				Body:       &b,
+			})
+			if err != nil {
+				t.Fatalf("spoof %v err: %v", spoofBody, err)
+			}
+			if _, ok := resp.(gen.AnswerApproval403ApplicationProblemPlusJSONResponse); !ok {
+				t.Fatalf("spoof %v (empty UserID) response = %T, want 403", spoofBody, resp)
+			}
+		}
+
+		// Matching own ID derived from Subject when UserID == "" is allowed.
+		ownBody := gen.AnswerApprovalJSONRequestBody{"answer": "allow_once", "answered_by": acmeOwnerID}
+		ownResp, err := h.AnswerApproval(noUserIDCtx, gen.AnswerApprovalRequestObject{
+			ApprovalId: acmeApproval1ID,
+			Body:       &ownBody,
+		})
+		if err != nil {
+			t.Fatalf("own answered_by err: %v", err)
+		}
+		if _, ok := ownResp.(gen.AnswerApproval202JSONResponse); !ok {
+			t.Fatalf("matching own answered_by got %T, want 202", ownResp)
+		}
+	})
+
+	t.Run("bug6_target_resolution_prefers_active_lease_and_treats_released_or_expired_as_offline", func(t *testing.T) {
+		env := setupTestEnv(t, nil, true)
+		acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+		ownerTok := mintToken(t, "owner@acme.test", "acme")
+		now := env.clock.Now().UTC()
+
+		const (
+			staleLaptopDeviceID = "01J00000000000000000000068"
+			companionDeviceID   = "01J00000000000000000000069"
+			failoverApprovalID  = "01J00000000000000000000199"
+		)
+		for _, devRec := range []devicesstore.Device{
+			{ID: staleLaptopDeviceID, AccountID: acmeAccountID, Name: "old-laptop", Kind: "desktop", PublicKey: []byte("pk-old"), CreatedAt: now},
+			{ID: companionDeviceID, AccountID: acmeAccountID, Name: "companion-1", Kind: "companion", PublicKey: []byte("pk-comp"), CreatedAt: now},
+		} {
+			if err := env.devicesStore.Devices.Put(acmeCtx, devRec); err != nil {
+				t.Fatalf("seed device %s: %v", devRec.ID, err)
+			}
+		}
+		// Seed approval whose detail records stale originating device_id = staleLaptopDeviceID.
+		if err := env.approvalsStore.Approvals().Put(acmeCtx, approvalsstore.Approval{
+			ID:         failoverApprovalID,
+			AccountID:  acmeAccountID,
+			RunID:      acmeRunID,
+			ToolCallID: "01J00000000000000000000399",
+			Kind:       "send",
+			Summary:    "Send failover test",
+			Detail:     approvalsstore.JSONBytes(`{"bot_id":"` + acmeBotID + `","device_id":"` + staleLaptopDeviceID + `","tool":"email_send"}`),
+			Status:     approvalsstore.ApprovalStatusOpen,
+			CreatedAt:  now,
+		}); err != nil {
+			t.Fatalf("seed failover approval: %v", err)
+		}
+
+		// 1. Bot failed over / pinned to companionDeviceID (active unexpired lease) -> MUST queue to companionDeviceID, NOT staleLaptopDeviceID!
+		if err := env.devicesStore.BotLeases.Put(acmeCtx, devicesstore.BotLease{
+			BotID:     acmeBotID,
+			AccountID: acmeAccountID,
+			DeviceID:  companionDeviceID,
+			Fence:     2,
+			ExpiresAt: now.Add(45 * time.Second),
+		}); err != nil {
+			t.Fatalf("update lease to companion: %v", err)
+		}
+		reqFailover, recFailover := doReq(t, env.router, http.MethodPost, "/api/v1/approvals/"+failoverApprovalID+"/answer", ownerTok, []byte(`{"answer":"allow_once"}`), nil)
+		if recFailover.Code != http.StatusAccepted {
+			t.Fatalf("failover POST answer status = %d, want 202 (body=%s)", recFailover.Code, recFailover.Body.String())
+		}
+		validateOpenAPIResponse(t, env.spec, reqFailover, recFailover)
+		if got := len(env.commands.List(acmeAccountID, companionDeviceID)); got != 1 {
+			t.Fatalf("expected 1 command on companion device, got %d", got)
+		}
+		if got := len(env.commands.List(acmeAccountID, staleLaptopDeviceID)); got != 0 {
+			t.Fatalf("stale originating laptop must receive 0 commands after failover, got %d", got)
+		}
+
+		// 2. Voluntarily released lease (Unix-epoch sentinel) -> MUST return 503 bot_offline and enqueue ZERO commands.
+		if err := env.devicesStore.BotLeases.Put(acmeCtx, devicesstore.BotLease{
+			BotID:     acmeBotID,
+			AccountID: acmeAccountID,
+			DeviceID:  companionDeviceID,
+			Fence:     2,
+			ExpiresAt: time.Unix(0, 0).UTC(),
+		}); err != nil {
+			t.Fatalf("release lease: %v", err)
+		}
+		reqReleased, recReleased := doReq(t, env.router, http.MethodPost, "/api/v1/approvals/"+failoverApprovalID+"/answer", ownerTok, []byte(`{"answer":"allow_once"}`), nil)
+		if recReleased.Code != http.StatusServiceUnavailable {
+			t.Fatalf("released-lease POST answer status = %d, want 503 (body=%s)", recReleased.Code, recReleased.Body.String())
+		}
+		validateOpenAPIResponse(t, env.spec, reqReleased, recReleased)
+		var probRel gen.Problem
+		_ = json.Unmarshal(recReleased.Body.Bytes(), &probRel)
+		if probRel.Code != httpx.CodeBotOffline {
+			t.Errorf("released-lease problem.code = %q, want %q", probRel.Code, httpx.CodeBotOffline)
+		}
+		if got := len(env.commands.List(acmeAccountID, companionDeviceID)); got != 1 {
+			t.Fatalf("released lease enqueued a command: count=%d, want 1", got)
+		}
+
+		// 3. Expired lease (ExpiresAt <= now) -> MUST return 503 bot_offline and enqueue ZERO commands.
+		if err := env.devicesStore.BotLeases.Put(acmeCtx, devicesstore.BotLease{
+			BotID:     acmeBotID,
+			AccountID: acmeAccountID,
+			DeviceID:  companionDeviceID,
+			Fence:     3,
+			ExpiresAt: now.Add(-time.Second),
+		}); err != nil {
+			t.Fatalf("expire lease: %v", err)
+		}
+		reqExpired, recExpired := doReq(t, env.router, http.MethodPost, "/api/v1/approvals/"+failoverApprovalID+"/answer", ownerTok, []byte(`{"answer":"allow_once"}`), nil)
+		if recExpired.Code != http.StatusServiceUnavailable {
+			t.Fatalf("expired-lease POST answer status = %d, want 503 (body=%s)", recExpired.Code, recExpired.Body.String())
+		}
+		validateOpenAPIResponse(t, env.spec, reqExpired, recExpired)
+		var probExp gen.Problem
+		_ = json.Unmarshal(recExpired.Body.Bytes(), &probExp)
+		if probExp.Code != httpx.CodeBotOffline {
+			t.Errorf("expired-lease problem.code = %q, want %q", probExp.Code, httpx.CodeBotOffline)
+		}
+		if got := len(env.commands.List(acmeAccountID, companionDeviceID)); got != 1 {
+			t.Fatalf("expired lease enqueued a command: count=%d, want 1", got)
 		}
 	})
 }

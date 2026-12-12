@@ -73,9 +73,10 @@ const (
 	// DefaultServiceName is the default service label for cloud approval handlers.
 	DefaultServiceName = "hugo-cloud"
 
-	maxApprovalIDLen = 26
-	maxNoteLen       = 1000
-	maxForwardBody   = 1 << 20
+	maxApprovalIDLen      = 26
+	maxNoteLen            = 1000
+	maxForwardBody        = 1 << 20
+	defaultMaxIdemEntries = 4096
 )
 
 // Authorizer evaluates a Casbin authorization tuple (sub, dom, obj, act).
@@ -159,8 +160,14 @@ type Config struct {
 	Repo ports.ApprovalRepo[approvalsstore.Approval]
 
 	// Enforcer evaluates Casbin policies (approval:read / approval:answer).
-	// When nil, the caller must have been authorized by upstream enforcer middleware.
+	// Required in cloud mode (!LocalMode); when nil in cloud mode requests fail
+	// closed with 503 Service Unavailable.
 	Enforcer Authorizer
+
+	// LocalMode enables hugod local-owner loopback authorization fallback when
+	// Enforcer is nil and the request carries a verified local-owner Identity.
+	// Cloud handlers MUST leave LocalMode false (default).
+	LocalMode bool
 
 	// Audit records fail-closed audit rows for untrusted/bot refusals,
 	// cross-tenant denials, and queued approval answers.
@@ -198,12 +205,196 @@ type Config struct {
 
 	// IdempotencyTTL bounds cached Idempotency-Key responses. Defaults to 24h.
 	IdempotencyTTL time.Duration
+
+	// IdempotencyMaxEntries bounds the in-memory idempotency cache size.
+	// Defaults to 4096.
+	IdempotencyMaxEntries int
 }
 
-type cachedAnswer struct {
-	bodyHash string
-	resp     gen.AnswerApprovalResponseObject
-	expires  time.Time
+type idemAcquireState int
+
+const (
+	idemLeader idemAcquireState = iota
+	idemHit
+	idemConflict
+)
+
+type idemSlot[T any] struct {
+	bodyHash  string
+	done      chan struct{}
+	completed bool
+	resp      T
+	expires   time.Time
+}
+
+type idemLease[T any] struct {
+	store *idempotencyStore[T]
+	key   string
+	slot  *idemSlot[T]
+	done  bool
+}
+
+func (l *idemLease[T]) commit(resp T) {
+	if l == nil || l.done {
+		return
+	}
+	l.done = true
+	l.store.commit(l.key, l.slot, resp)
+}
+
+func (l *idemLease[T]) abort() {
+	if l == nil || l.done {
+		return
+	}
+	l.done = true
+	l.store.abort(l.key, l.slot)
+}
+
+// idempotencyStore coordinates concurrent in-flight requests per cache key
+// and stores completed responses with TTL expiration and a hard entry cap.
+type idempotencyStore[T any] struct {
+	mu         sync.Mutex
+	clock      ports.Clock
+	ttl        time.Duration
+	maxEntries int
+	entries    map[string]*idemSlot[T]
+}
+
+func newIdempotencyStore[T any](clock ports.Clock, ttl time.Duration, maxEntries int) *idempotencyStore[T] {
+	if clock == nil {
+		clock = ports.RealClock{}
+	}
+	if ttl <= 0 {
+		ttl = httpx.DefaultIdempotencyTTL
+	}
+	if maxEntries <= 0 {
+		maxEntries = defaultMaxIdemEntries
+	}
+	return &idempotencyStore[T]{
+		clock:      clock,
+		ttl:        ttl,
+		maxEntries: maxEntries,
+		entries:    make(map[string]*idemSlot[T]),
+	}
+}
+
+func (s *idempotencyStore[T]) acquire(ctx context.Context, cacheKey, bodyHash string) (T, idemAcquireState, *idemLease[T], error) {
+	var zero T
+	for {
+		now := s.clock.Now().UTC()
+		s.mu.Lock()
+		s.evictExpiredLocked(now)
+
+		if existing, ok := s.entries[cacheKey]; ok {
+			if existing.completed {
+				if existing.bodyHash != bodyHash {
+					s.mu.Unlock()
+					return zero, idemConflict, nil, nil
+				}
+				resp := existing.resp
+				s.mu.Unlock()
+				return resp, idemHit, nil, nil
+			}
+			// Another goroutine is executing this exact key right now.
+			if existing.bodyHash != bodyHash {
+				s.mu.Unlock()
+				return zero, idemConflict, nil, nil
+			}
+			waitCh := existing.done
+			s.mu.Unlock()
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				return zero, idemLeader, nil, ctx.Err()
+			}
+		}
+
+		s.enforceCapLocked(s.maxEntries - 1)
+		slot := &idemSlot[T]{
+			bodyHash: bodyHash,
+			done:     make(chan struct{}),
+		}
+		s.entries[cacheKey] = slot
+		s.mu.Unlock()
+		return zero, idemLeader, &idemLease[T]{store: s, key: cacheKey, slot: slot}, nil
+	}
+}
+
+func (s *idempotencyStore[T]) commit(cacheKey string, slot *idemSlot[T], resp T) {
+	now := s.clock.Now().UTC()
+	s.mu.Lock()
+	if cur, ok := s.entries[cacheKey]; ok && cur == slot {
+		slot.resp = resp
+		slot.completed = true
+		slot.expires = now.Add(s.ttl)
+	}
+	s.evictExpiredLocked(now)
+	s.enforceCapLocked(s.maxEntries)
+	s.mu.Unlock()
+	close(slot.done)
+}
+
+func (s *idempotencyStore[T]) abort(cacheKey string, slot *idemSlot[T]) {
+	s.mu.Lock()
+	if cur, ok := s.entries[cacheKey]; ok && cur == slot {
+		delete(s.entries, cacheKey)
+	}
+	s.mu.Unlock()
+	close(slot.done)
+}
+
+func (s *idempotencyStore[T]) evictExpiredLocked(now time.Time) {
+	for k, slot := range s.entries {
+		if slot.completed && !slot.expires.IsZero() && now.After(slot.expires) {
+			delete(s.entries, k)
+		}
+	}
+}
+
+func (s *idempotencyStore[T]) enforceCapLocked(limit int) {
+	if limit < 0 {
+		limit = 0
+	}
+	for len(s.entries) > limit {
+		var oldestKey string
+		var oldestExp time.Time
+		found := false
+		for k, slot := range s.entries {
+			if !slot.completed {
+				continue
+			}
+			if !found || slot.expires.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = slot.expires
+				found = true
+			}
+		}
+		if !found {
+			break
+		}
+		delete(s.entries, oldestKey)
+	}
+}
+
+func (s *idempotencyStore[T]) size() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.entries)
+}
+
+func buildIdemCacheKey(accountID, principalScope, method, path, key string) string {
+	return accountID + "\x00" + principalScope + "\x00" + method + "\x00" + path + "\x00" + key
+}
+
+func principalIdemScope(p enforcer.Principal) string {
+	if uid := strings.TrimSpace(p.UserID); uid != "" {
+		return "user:" + uid
+	}
+	if sub := strings.TrimSpace(p.Subject); sub != "" {
+		return sub
+	}
+	return "anonymous"
 }
 
 // Handler implements the strict-server and net/http handlers for listApprovals,
@@ -211,6 +402,7 @@ type cachedAnswer struct {
 type Handler struct {
 	repo             ports.ApprovalRepo[approvalsstore.Approval]
 	enforcer         Authorizer
+	localMode        bool
 	audit            AuditRecorder
 	forwarder        ports.Forwarder
 	commands         ports.Commands
@@ -222,10 +414,7 @@ type Handler struct {
 	tracer           trace.Tracer
 	approvalsCounter telemetry.Int64Counter
 	serviceName      string
-	idemTTL          time.Duration
-
-	idemMu sync.Mutex
-	idem   map[string]cachedAnswer
+	idemStore        *idempotencyStore[gen.AnswerApprovalResponseObject]
 }
 
 // NewHandler constructs a cloud approvals Handler from cfg.
@@ -249,13 +438,10 @@ func NewHandler(cfg Config) (*Handler, error) {
 	if svc == "" {
 		svc = DefaultServiceName
 	}
-	ttl := cfg.IdempotencyTTL
-	if ttl <= 0 {
-		ttl = httpx.DefaultIdempotencyTTL
-	}
 	return &Handler{
 		repo:             cfg.Repo,
 		enforcer:         cfg.Enforcer,
+		localMode:        cfg.LocalMode,
 		audit:            cfg.Audit,
 		forwarder:        cfg.Forwarder,
 		commands:         cfg.Commands,
@@ -267,8 +453,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		tracer:           tracer,
 		approvalsCounter: cfg.ApprovalsCounter,
 		serviceName:      svc,
-		idemTTL:          ttl,
-		idem:             make(map[string]cachedAnswer),
+		idemStore:        newIdempotencyStore[gen.AnswerApprovalResponseObject](clk, cfg.IdempotencyTTL, cfg.IdempotencyMaxEntries),
 	}, nil
 }
 
@@ -515,15 +700,28 @@ func (h *Handler) AnswerApproval(ctx context.Context, req gen.AnswerApprovalRequ
 	}
 
 	bodyHash := hashAnswerRequest(id, parsed.answer, parsed.note)
+	var lease *idemLease[gen.AnswerApprovalResponseObject]
 	if idemKey != "" {
-		if cached, hit, conflict := h.lookupIdempotency(acctID, idemKey, bodyHash); conflict {
+		cacheKey := buildIdemCacheKey(acctID, principalIdemScope(principal), http.MethodPost, "/api/v1/approvals/"+id+"/answer", idemKey)
+		cached, state, acquired, waitErr := h.idemStore.acquire(ctx, cacheKey, bodyHash)
+		if waitErr != nil {
+			h.log(ctx, slog.LevelWarn, acctID, "", "", "idempotency_wait_cancelled")
+			return answerProblemResp(http.StatusServiceUnavailable,
+				problemResp(ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, "request cancelled while waiting for idempotent request"),
+			), nil
+		}
+		switch state {
+		case idemConflict:
 			h.log(ctx, slog.LevelInfo, acctID, "", "", "idempotency_conflict")
 			return answerProblemResp(http.StatusConflict,
 				problemResp(ctx, http.StatusConflict, httpx.CodeIdempotencyKeyReuse, "Idempotency-Key was previously used with a different request payload"),
 			), nil
-		} else if hit {
+		case idemHit:
 			h.log(ctx, slog.LevelInfo, acctID, "", "", "idempotent_replay")
 			return cached, nil
+		case idemLeader:
+			lease = acquired
+			defer lease.abort()
 		}
 	}
 
@@ -577,7 +775,7 @@ func (h *Handler) AnswerApproval(ctx context.Context, req gen.AnswerApprovalRequ
 			if _, ok := fwdResp.(gen.AnswerApproval200JSONResponse); ok {
 				h.recordApprovalMetric(ctx, rec.Kind, parsed.answer)
 				h.log(ctx, slog.LevelInfo, acctID, target.BotID, rec.RunID, "answered_live")
-				h.storeIdempotency(acctID, idemKey, bodyHash, fwdResp)
+				lease.commit(fwdResp)
 			}
 			return fwdResp, nil
 		}
@@ -586,7 +784,7 @@ func (h *Handler) AnswerApproval(ctx context.Context, req gen.AnswerApprovalRequ
 	// Step 2 (DOMAIN-FLOWS.md F4): Bot is offline; enqueue ordered device command
 	// and respond 202 Accepted when a command queue and target device exist.
 	if h.commands != nil && target.DeviceID != "" {
-		answeredBy := humanActorID(principal)
+		answeredByULID := canonicalAnsweredByULID(principal)
 		if auditErr := h.recordAuditFailClosed(acctCtx, AuditEntry{
 			Actor:   safeActorID(principal),
 			BotID:   target.BotID,
@@ -605,7 +803,7 @@ func (h *Handler) AnswerApproval(ctx context.Context, req gen.AnswerApprovalRequ
 		cmdPayload, err := json.Marshal(AnswerCommand{
 			ApprovalID:     rec.ID,
 			Answer:         parsed.answer,
-			AnsweredBy:     answeredBy,
+			AnsweredBy:     answeredByULID,
 			Note:           parsed.note,
 			IdempotencyKey: idemKey,
 			Source:         "human",
@@ -631,9 +829,11 @@ func (h *Handler) AnswerApproval(ctx context.Context, req gen.AnswerApprovalRequ
 		queuedBody := toGenApproval(rec)
 		ans := parsed.answer
 		queuedBody.Answer = &ans
-		if answeredBy != "" {
-			by := answeredBy
+		if answeredByULID != "" {
+			by := answeredByULID
 			queuedBody.AnsweredBy = &by
+		} else {
+			queuedBody.AnsweredBy = nil
 		}
 		detailMap := cloneOrNewDetailMap(queuedBody.Detail)
 		detailMap["queued_command_cseq"] = cmd.CSeq
@@ -650,7 +850,7 @@ func (h *Handler) AnswerApproval(ctx context.Context, req gen.AnswerApprovalRequ
 		}
 		h.recordApprovalMetric(ctx, rec.Kind, parsed.answer)
 		h.log(ctx, slog.LevelInfo, acctID, target.BotID, rec.RunID, "queued_offline")
-		h.storeIdempotency(acctID, idemKey, bodyHash, resp)
+		lease.commit(resp)
 		return resp, nil
 	}
 
@@ -725,8 +925,10 @@ func (h *Handler) forwardLiveAnswer(
 			out.Status = &st
 			out.Answer = &ans
 			out.AnsweredAt = &now
-			if by := humanActorID(principal); by != "" {
+			if by := canonicalAnsweredByULID(principal); by != "" {
 				out.AnsweredBy = &by
+			} else {
+				out.AnsweredBy = nil
 			}
 		}
 		return gen.AnswerApproval200JSONResponse{
@@ -746,18 +948,31 @@ func (h *Handler) resolveDeviceTarget(ctx context.Context, rec approvalsstore.Ap
 	if h.deviceResolver != nil {
 		return h.deviceResolver(ctx, rec)
 	}
-	botID, deviceID := extractDetailBotAndDevice(rec.Detail)
+	botID, detailDeviceID := extractDetailBotAndDevice(rec.Detail)
 	if botID == "" && h.runs != nil && rec.RunID != "" {
 		if run, err := h.runs.Get(ctx, rec.RunID); err == nil {
 			botID = strings.TrimSpace(run.BotID)
 		}
 	}
-	if deviceID == "" && h.leases != nil && botID != "" {
-		if leaseRec, err := h.leases.Get(ctx, botID); err == nil {
-			deviceID = strings.TrimSpace(leaseRec.DeviceID)
+	if h.leases != nil && botID != "" {
+		leaseRec, err := h.leases.Get(ctx, botID)
+		if err == nil {
+			now := h.clock.Now().UTC()
+			leaseDevice := strings.TrimSpace(leaseRec.DeviceID)
+			// Prefer the active unexpired lease holder over a stale originating
+			// detail.device_id (failover / pin). Treat expired or voluntarily
+			// released leases (ExpiresAt <= now, including Unix-epoch release
+			// sentinel) as offline rather than queueing to a released device.
+			if leaseRec.Fence >= 1 && leaseDevice != "" && leaseRec.ExpiresAt.After(now) {
+				return DeviceTarget{BotID: botID, DeviceID: leaseDevice}, nil
+			}
+			return DeviceTarget{BotID: botID, DeviceID: ""}, nil
+		}
+		if !errors.Is(err, ports.ErrNotFound) {
+			return DeviceTarget{BotID: botID, DeviceID: ""}, err
 		}
 	}
-	return DeviceTarget{BotID: botID, DeviceID: deviceID}, nil
+	return DeviceTarget{BotID: botID, DeviceID: detailDeviceID}, nil
 }
 
 func (h *Handler) authorizeList(ctx context.Context) (enforcer.Principal, string, gen.ListApprovalsResponseObject) {
@@ -792,34 +1007,40 @@ func (h *Handler) authorize(ctx context.Context, act string) (enforcer.Principal
 			acctID = strings.TrimSpace(ctxAcct)
 		}
 	}
-	if acctID == "" || (!hasPrincipal && h.enforcer != nil) {
+	if !hasPrincipal || acctID == "" {
 		h.log(ctx, slog.LevelInfo, acctID, "", "", "unauthenticated")
 		return enforcer.Principal{}, "", http.StatusUnauthorized, httpx.CodeInvalidCredentials, "authentication required"
 	}
 
-	if h.enforcer != nil {
-		sub := strings.TrimSpace(principal.Subject)
-		if sub == "" && strings.TrimSpace(principal.UserID) != "" {
-			sub = "user:" + strings.TrimSpace(principal.UserID)
+	if h.enforcer == nil {
+		if h.localMode && isVerifiedLocalOwner(ctx, principal) {
+			return principal, acctID, 0, "", ""
 		}
-		if sub == "" {
-			h.log(ctx, slog.LevelInfo, acctID, "", "", "unauthenticated")
-			return enforcer.Principal{}, "", http.StatusUnauthorized, httpx.CodeInvalidCredentials, "authentication required"
-		}
-		dom := principal.Domain()
-		if dom == "" {
-			dom = "acct:" + acctID
-		}
-		allowed, err := h.enforcer.Enforce(ctx, sub, dom, "approval", act)
-		if err != nil {
-			h.log(ctx, slog.LevelError, acctID, "", "", "authz_error")
-			return principal, acctID, http.StatusServiceUnavailable, httpx.CodeUnavailable, "authorization service unavailable"
-		}
-		if !allowed {
-			h.recordRefusalAudit(ports.WithAccount(ctx, acctID), principal, "", "", "approval."+act, "forbidden")
-			h.log(ctx, slog.LevelInfo, acctID, "", "", "forbidden")
-			return principal, acctID, http.StatusForbidden, httpx.CodeForbidden, "forbidden"
-		}
+		h.log(ctx, slog.LevelError, acctID, "", "", "authz_unconfigured")
+		return principal, acctID, http.StatusServiceUnavailable, httpx.CodeUnavailable, "authorization service unavailable"
+	}
+
+	sub := strings.TrimSpace(principal.Subject)
+	if sub == "" && strings.TrimSpace(principal.UserID) != "" {
+		sub = "user:" + strings.TrimSpace(principal.UserID)
+	}
+	if sub == "" {
+		h.log(ctx, slog.LevelInfo, acctID, "", "", "unauthenticated")
+		return enforcer.Principal{}, "", http.StatusUnauthorized, httpx.CodeInvalidCredentials, "authentication required"
+	}
+	dom := principal.Domain()
+	if dom == "" {
+		dom = "acct:" + acctID
+	}
+	allowed, err := h.enforcer.Enforce(ctx, sub, dom, "approval", act)
+	if err != nil {
+		h.log(ctx, slog.LevelError, acctID, "", "", "authz_error")
+		return principal, acctID, http.StatusServiceUnavailable, httpx.CodeUnavailable, "authorization service unavailable"
+	}
+	if !allowed {
+		h.recordRefusalAudit(ports.WithAccount(ctx, acctID), principal, "", "", "approval."+act, "forbidden")
+		h.log(ctx, slog.LevelInfo, acctID, "", "", "forbidden")
+		return principal, acctID, http.StatusForbidden, httpx.CodeForbidden, "forbidden"
 	}
 	return principal, acctID, 0, "", ""
 }
@@ -875,43 +1096,6 @@ func (h *Handler) log(ctx context.Context, level slog.Level, accountID, botID, r
 		)
 	}
 	h.logger.LogAttrs(ctx, level, LogEvent, attrs...)
-}
-
-func (h *Handler) lookupIdempotency(accountID, key, bodyHash string) (gen.AnswerApprovalResponseObject, bool, bool) {
-	if key == "" {
-		return nil, false, false
-	}
-	cacheKey := accountID + "\x00" + key
-	now := h.clock.Now().UTC()
-	h.idemMu.Lock()
-	defer h.idemMu.Unlock()
-	entry, ok := h.idem[cacheKey]
-	if !ok {
-		return nil, false, false
-	}
-	if !entry.expires.IsZero() && now.After(entry.expires) {
-		delete(h.idem, cacheKey)
-		return nil, false, false
-	}
-	if entry.bodyHash != bodyHash {
-		return nil, false, true
-	}
-	return entry.resp, true, false
-}
-
-func (h *Handler) storeIdempotency(accountID, key, bodyHash string, resp gen.AnswerApprovalResponseObject) {
-	if key == "" || resp == nil {
-		return
-	}
-	cacheKey := accountID + "\x00" + key
-	now := h.clock.Now().UTC()
-	h.idemMu.Lock()
-	defer h.idemMu.Unlock()
-	h.idem[cacheKey] = cachedAnswer{
-		bodyHash: bodyHash,
-		resp:     resp,
-		expires:  now.Add(h.idemTTL),
-	}
 }
 
 // --- net/http ServerInterface wrapper & hugo-cloud composition wiring ---
@@ -1064,6 +1248,29 @@ func (s *approvalsServer) AnswerApproval(w http.ResponseWriter, r *http.Request,
 	s.handler.ServeAnswerApproval(w, r, approvalId, params)
 }
 
+var errEnforcerUnavailable = errors.New("approvals: authorization enforcer not configured")
+
+type dynamicAppAuthorizer struct {
+	app *app.App
+}
+
+func (d *dynamicAppAuthorizer) Enforce(ctx context.Context, sub, dom, obj, act string) (bool, error) {
+	if d == nil || d.app == nil {
+		return false, errEnforcerUnavailable
+	}
+	if d.app.Enforcer != nil {
+		return d.app.Enforcer.Enforce(ctx, sub, dom, obj, act)
+	}
+	if d.app.Repos != nil {
+		if rawEnf, ok := d.app.Repos.Lookup("authz.enforcer"); ok {
+			if enf, ok := rawEnf.(Authorizer); ok && enf != nil {
+				return enf.Enforce(ctx, sub, dom, obj, act)
+			}
+		}
+	}
+	return false, errEnforcerUnavailable
+}
+
 // WireApp wires the cloud approvals API handlers into hugo-cloud's API App from
 // cmd/hugo-cloud/wire.go whenever core.store (or approvals.store) is registered.
 func WireApp(a *app.App) {
@@ -1128,14 +1335,7 @@ func WireApp(a *app.App) {
 		return
 	}
 
-	var authz Authorizer
-	if a.Enforcer != nil {
-		authz = a.Enforcer
-	} else if rawEnf, ok := a.Repos.Lookup("authz.enforcer"); ok {
-		if enf, ok := rawEnf.(Authorizer); ok {
-			authz = enf
-		}
-	}
+	authz := &dynamicAppAuthorizer{app: a}
 
 	var approvalsCounter telemetry.Int64Counter
 	if a.Telemetry != nil && a.Telemetry.Instruments != nil {
@@ -1318,6 +1518,7 @@ var untrustedActorPrefixes = []string{
 	"mcp:",
 	"page:",
 	"email:",
+	"mail:",
 	"file:",
 	"routine:",
 	"webhook:",
@@ -1327,6 +1528,35 @@ var untrustedActorPrefixes = []string{
 	"untrusted:",
 	"plugin:",
 	"system:",
+	"device:",
+	"skill:",
+	"browser:",
+	"companion:",
+	"service:",
+	"daemon:",
+}
+
+var untrustedBareActors = map[string]struct{}{
+	"bot":       {},
+	"mcp":       {},
+	"page":      {},
+	"email":     {},
+	"mail":      {},
+	"file":      {},
+	"routine":   {},
+	"webhook":   {},
+	"agent":     {},
+	"model":     {},
+	"tool":      {},
+	"untrusted": {},
+	"plugin":    {},
+	"system":    {},
+	"device":    {},
+	"skill":     {},
+	"browser":   {},
+	"companion": {},
+	"service":   {},
+	"daemon":    {},
 }
 
 func isUntrustedActorString(actor string) bool {
@@ -1334,9 +1564,20 @@ func isUntrustedActorString(actor string) bool {
 	if low == "" {
 		return false
 	}
-	for _, pfx := range untrustedActorPrefixes {
-		if strings.HasPrefix(low, pfx) {
+	candidates := []string{low}
+	if after, ok := strings.CutPrefix(low, "user:"); ok {
+		if trimmed := strings.TrimSpace(after); trimmed != "" {
+			candidates = append(candidates, trimmed)
+		}
+	}
+	for _, c := range candidates {
+		if _, bare := untrustedBareActors[c]; bare {
 			return true
+		}
+		for _, pfx := range untrustedActorPrefixes {
+			if strings.HasPrefix(c, pfx) {
+				return true
+			}
 		}
 	}
 	return false
@@ -1344,7 +1585,7 @@ func isUntrustedActorString(actor string) bool {
 
 func isAllowedHumanSource(source string) bool {
 	switch strings.ToLower(strings.TrimSpace(source)) {
-	case "", "human", "user", "person", "ui", "web_ui", "mobile_ui", "cli":
+	case "", "human", "user", "person", "ui", "local_ui", "web", "web_ui", "mobile", "mobile_ui", "cli":
 		return true
 	default:
 		return false
@@ -1362,7 +1603,7 @@ func isAllowedAuthMethod(method string) bool {
 
 // isUntrustedPrincipalOrBody enforces DOMAIN-FLOWS.md F2: only a human actor
 // may answer an approval card; text or calls from bots, pages, emails, files,
-// MCP results, routines, webhooks, or tainted contexts are refused.
+// MCP results, routines, webhooks, devices, skills, or tainted contexts are refused.
 func isUntrustedPrincipalOrBody(p enforcer.Principal, body *gen.AnswerApprovalJSONRequestBody) (bool, string) {
 	if isUntrustedActorString(p.Subject) || isUntrustedActorString(p.UserID) {
 		return true, "untrusted_actor"
@@ -1395,11 +1636,21 @@ func isUntrustedPrincipalOrBody(p enforcer.Principal, body *gen.AnswerApprovalJS
 			if isUntrustedActorString(trimmed) {
 				return true, "untrusted_actor_field"
 			}
-			// Prevent spoofing a different user ID than the authenticated caller.
+			// Prevent spoofing a different actor than the authenticated caller,
+			// even when p.UserID is empty (compare against p.UserID, stripped
+			// user: subject, and p.Subject; fail closed if none match).
 			callerID := strings.TrimSpace(p.UserID)
 			callerSub := strings.TrimSpace(p.Subject)
-			if trimmed != "" && callerID != "" && trimmed != callerID && trimmed != callerSub {
-				return true, "actor_mismatch"
+			if callerID == "" {
+				if after, ok := strings.CutPrefix(callerSub, "user:"); ok {
+					callerID = strings.TrimSpace(after)
+				}
+			}
+			if trimmed != "" {
+				matchesCaller := (callerID != "" && trimmed == callerID) || (callerSub != "" && trimmed == callerSub)
+				if !matchesCaller {
+					return true, "actor_mismatch"
+				}
 			}
 		}
 	}
@@ -1413,17 +1664,29 @@ func isTruthyFlag(v any) bool {
 	case string:
 		low := strings.ToLower(strings.TrimSpace(x))
 		return low == "true" || low == "1" || low == "yes"
+	case json.Number:
+		return strings.TrimSpace(x.String()) == "1"
+	case float64:
+		return x == 1
+	case int:
+		return x == 1
 	default:
 		return false
 	}
 }
 
 func safeActorID(p enforcer.Principal) string {
-	if sub := strings.TrimSpace(p.Subject); sub != "" {
+	if uid := strings.TrimSpace(p.UserID); isValidULID(uid) {
+		return "user:" + uid
+	}
+	if sub := strings.TrimSpace(p.Subject); sub != "" && !strings.Contains(sub, "@") {
 		return sub
 	}
-	if uid := strings.TrimSpace(p.UserID); uid != "" {
+	if uid := strings.TrimSpace(p.UserID); uid != "" && !strings.Contains(uid, "@") {
 		return "user:" + uid
+	}
+	if strings.Contains(p.Subject, "@") || strings.Contains(p.UserID, "@") {
+		return "user:redacted"
 	}
 	return "unknown"
 }
@@ -1437,6 +1700,47 @@ func humanActorID(p enforcer.Principal) string {
 		return strings.TrimSpace(after)
 	}
 	return sub
+}
+
+// canonicalAnsweredByULID returns the caller's canonical 26-char Crockford
+// Base32 ULID user ID, or "" if the principal does not carry a valid ULID
+// (preventing raw emails or non-ULID strings from leaking into OpenAPI
+// Approval.answered_by or breaking ApprovalRepo.Answer fixed-ID validation).
+func canonicalAnsweredByULID(p enforcer.Principal) string {
+	return canonicalULID(humanActorID(p))
+}
+
+func canonicalULID(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if after, ok := strings.CutPrefix(trimmed, "user:"); ok {
+		trimmed = strings.TrimSpace(after)
+	}
+	if isValidULID(trimmed) {
+		return trimmed
+	}
+	return ""
+}
+
+func untrustedAuditActor(actor, source, origin string) string {
+	for _, cand := range []string{actor, source, origin} {
+		trimmed := strings.TrimSpace(cand)
+		if trimmed == "" || strings.Contains(trimmed, "@") {
+			continue
+		}
+		return trimmed
+	}
+	return "untrusted"
+}
+
+func validAuditActor(actor string) string {
+	trimmed := strings.TrimSpace(actor)
+	if trimmed == "" || strings.Contains(trimmed, "@") {
+		return "human"
+	}
+	if isValidULID(trimmed) {
+		return "user:" + trimmed
+	}
+	return trimmed
 }
 
 func hashAnswerRequest(approvalID, answer, note string) string {
@@ -1491,6 +1795,9 @@ func toGenApproval(rec approvalsstore.Approval) gen.Approval {
 func sanitizeGenApproval(a *gen.Approval) {
 	if a == nil {
 		return
+	}
+	if a.AnsweredBy != nil && !isValidULID(*a.AnsweredBy) {
+		a.AnsweredBy = nil
 	}
 	if a.Detail != nil {
 		a.Detail = sanitizeDetailValue(a.Detail)

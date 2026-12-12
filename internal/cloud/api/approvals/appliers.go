@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -72,21 +71,34 @@ func NewCardsAnswerer(svc *cards.Service) *CardsAnswerer {
 	return &CardsAnswerer{svc: svc}
 }
 
+func isUntrustedCommand(cmd AnswerCommand) bool {
+	return cmd.Untrusted ||
+		cmd.Tainted ||
+		!isAllowedHumanSource(cmd.Source) ||
+		!isAllowedHumanSource(cmd.Origin) ||
+		isUntrustedActorString(cmd.AnsweredBy)
+}
+
 // ApplyAnswer delivers cmd to the underlying *cards.Service.
 func (a *CardsAnswerer) ApplyAnswer(ctx context.Context, cmd AnswerCommand) (approvalsstore.Approval, error) {
 	if a == nil || a.svc == nil {
 		return approvalsstore.Approval{}, fmt.Errorf("%w: cards service unavailable", ports.ErrInvalidInput)
 	}
+	untrusted := isUntrustedCommand(cmd)
 	src := strings.TrimSpace(cmd.Source)
-	if src == "" {
+	if src == "" || (untrusted && isAllowedHumanSource(src) && !isAllowedHumanSource(cmd.Origin)) {
 		src = strings.TrimSpace(cmd.Origin)
+	}
+	answeredBy := canonicalULID(cmd.AnsweredBy)
+	if untrusted {
+		answeredBy = untrustedAuditActor(cmd.AnsweredBy, cmd.Source, cmd.Origin)
 	}
 	res, err := a.svc.AnswerCard(ctx, cmd.ApprovalID, cards.AnswerInput{
 		Kind:           ports.ApprovalAnswerKind(cmd.Answer),
-		AnsweredBy:     cmd.AnsweredBy,
+		AnsweredBy:     answeredBy,
 		Note:           cmd.Note,
 		Source:         src,
-		Untrusted:      cmd.Untrusted,
+		Untrusted:      untrusted,
 		Tainted:        cmd.Tainted,
 		IdempotencyKey: cmd.IdempotencyKey,
 	})
@@ -123,10 +135,10 @@ func (a *RepoAnswerer) ApplyAnswer(ctx context.Context, cmd AnswerCommand) (appr
 	if a == nil || a.repo == nil {
 		return approvalsstore.Approval{}, fmt.Errorf("%w: approval repo unavailable", ports.ErrInvalidInput)
 	}
-	if cmd.Untrusted || cmd.Tainted || !isAllowedHumanSource(cmd.Source) || !isAllowedHumanSource(cmd.Origin) || isUntrustedActorString(cmd.AnsweredBy) {
+	if isUntrustedCommand(cmd) {
 		if a.audit != nil {
 			if err := a.audit.Record(ctx, AuditEntry{
-				Actor:   cmd.AnsweredBy,
+				Actor:   untrustedAuditActor(cmd.AnsweredBy, cmd.Source, cmd.Origin),
 				Action:  "approval.answer",
 				Target:  cmd.ApprovalID,
 				Outcome: "denied_untrusted",
@@ -152,7 +164,7 @@ func (a *RepoAnswerer) ApplyAnswer(ctx context.Context, cmd AnswerCommand) (appr
 	if a.audit != nil {
 		botID, _ := extractDetailBotAndDevice(existing.Detail)
 		if err := a.audit.Record(ctx, AuditEntry{
-			Actor:   cmd.AnsweredBy,
+			Actor:   validAuditActor(cmd.AnsweredBy),
 			BotID:   botID,
 			RunID:   existing.RunID,
 			Action:  "approval.answer",
@@ -164,17 +176,20 @@ func (a *RepoAnswerer) ApplyAnswer(ctx context.Context, cmd AnswerCommand) (appr
 		}
 	}
 	now := a.clock.Now().UTC()
+	answeredByULID := canonicalULID(cmd.AnsweredBy)
 	type atomicAnswerRepo interface {
 		Answer(ctx context.Context, id, answer, answeredBy string, answeredAt time.Time) (approvalsstore.Approval, error)
 	}
 	if ar, ok := a.repo.(atomicAnswerRepo); ok {
-		return ar.Answer(ctx, cmd.ApprovalID, cmd.Answer, cmd.AnsweredBy, now)
+		return ar.Answer(ctx, cmd.ApprovalID, cmd.Answer, answeredByULID, now)
 	}
 	ans := cmd.Answer
 	existing.Status = approvalsstore.ApprovalStatusAnswered
 	existing.Answer = &ans
-	if by := strings.TrimSpace(cmd.AnsweredBy); by != "" {
-		existing.AnsweredBy = &by
+	if answeredByULID != "" {
+		existing.AnsweredBy = &answeredByULID
+	} else {
+		existing.AnsweredBy = nil
 	}
 	existing.AnsweredAt = &now
 	if err := a.repo.Put(ctx, existing); err != nil {
@@ -204,23 +219,51 @@ func WithApplierTracer(tracer trace.Tracer) ApplierOption {
 	}
 }
 
-type applierIdemKey struct {
-	accountID string
-	key       string
+// WithApplierAudit attaches an optional fail-closed AuditRecorder invoked on
+// rejected untrusted commands when the underlying BotAnswerer does not manage
+// its own audit trail.
+func WithApplierAudit(audit AuditRecorder) ApplierOption {
+	return func(a *answerApplier) {
+		a.audit = audit
+	}
 }
 
-type applierIdemEntry struct {
-	payloadHash string
-	result      ports.CommandResult
+// WithApplierClock attaches a deterministic clock for idempotency TTL expiration.
+func WithApplierClock(clock ports.Clock) ApplierOption {
+	return func(a *answerApplier) {
+		if clock != nil {
+			a.clock = clock
+		}
+	}
+}
+
+// WithApplierIdempotencyTTL configures the TTL for cached applier idempotency keys.
+func WithApplierIdempotencyTTL(ttl time.Duration) ApplierOption {
+	return func(a *answerApplier) {
+		if ttl > 0 {
+			a.idemTTL = ttl
+		}
+	}
+}
+
+// WithApplierIdempotencyMaxEntries caps the in-memory applier idempotency cache size.
+func WithApplierIdempotencyMaxEntries(maxEntries int) ApplierOption {
+	return func(a *answerApplier) {
+		if maxEntries > 0 {
+			a.idemMaxEntries = maxEntries
+		}
+	}
 }
 
 type answerApplier struct {
-	answerer BotAnswerer
-	logger   *slog.Logger
-	tracer   trace.Tracer
-
-	mu        sync.RWMutex
-	idemCache map[applierIdemKey]applierIdemEntry
+	answerer       BotAnswerer
+	audit          AuditRecorder
+	clock          ports.Clock
+	logger         *slog.Logger
+	tracer         trace.Tracer
+	idemTTL        time.Duration
+	idemMaxEntries int
+	idemStore      *idempotencyStore[ports.CommandResult]
 }
 
 // RegisterAppliers registers the bot-side CmdApprovalAnswer ("approval.answer")
@@ -233,16 +276,19 @@ func RegisterAppliers(appliers ports.Appliers, answerer BotAnswerer, opts ...App
 		return fmt.Errorf("%w: answerer must not be nil", ports.ErrInvalidInput)
 	}
 	a := &answerApplier{
-		answerer:  answerer,
-		logger:    slog.New(slog.DiscardHandler),
-		tracer:    otel.Tracer("github.com/hugo-ai/hugo/internal/cloud/api/approvals"),
-		idemCache: make(map[applierIdemKey]applierIdemEntry),
+		answerer:       answerer,
+		clock:          ports.RealClock{},
+		logger:         slog.New(slog.DiscardHandler),
+		tracer:         otel.Tracer("github.com/hugo-ai/hugo/internal/cloud/api/approvals"),
+		idemTTL:        httpx.DefaultIdempotencyTTL,
+		idemMaxEntries: defaultMaxIdemEntries,
 	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(a)
 		}
 	}
+	a.idemStore = newIdempotencyStore[ports.CommandResult](a.clock, a.idemTTL, a.idemMaxEntries)
 	if err := appliers.Register(CmdApprovalAnswer, a.Apply); err != nil {
 		return fmt.Errorf("approvals: register applier %q: %w", CmdApprovalAnswer, err)
 	}
@@ -282,16 +328,49 @@ func (a *answerApplier) Apply(ctx context.Context, cmd ports.Command) (ports.Com
 	if len(payload.Note) > maxNoteLen {
 		return rejectCommand("invalid_payload", nil), nil
 	}
-	// F2 human-only enforcement on bot-side command application as well.
-	if payload.Untrusted || payload.Tainted || !isAllowedHumanSource(payload.Source) || !isAllowedHumanSource(payload.Origin) || isUntrustedActorString(payload.AnsweredBy) {
+	// F2 human-only enforcement on bot-side command application: ALWAYS record
+	// the mandatory denied_untrusted audit row (fail-closed on audit failure)
+	// before permanently rejecting the command.
+	if isUntrustedCommand(payload) {
+		if a.audit != nil {
+			if err := a.audit.Record(ctx, AuditEntry{
+				Actor:   untrustedAuditActor(payload.AnsweredBy, payload.Source, payload.Origin),
+				Action:  "approval.answer",
+				Target:  payload.ApprovalID,
+				Outcome: "denied_untrusted",
+			}); err != nil {
+				a.log(ctx, slog.LevelError, acct, "", "", "applier_audit_unavailable")
+				return ports.CommandResult{}, err
+			}
+			a.log(ctx, slog.LevelWarn, acct, "", "", "applier_denied_untrusted")
+			return rejectCommand("untrusted_actor", nil), nil
+		}
+		payload.Untrusted = true
+		if _, err := a.answerer.ApplyAnswer(ctx, payload); err != nil {
+			return a.classifyError(ctx, acct, err)
+		}
 		a.log(ctx, slog.LevelWarn, acct, "", "", "applier_denied_untrusted")
 		return rejectCommand("untrusted_actor", nil), nil
 	}
 
-	if res, hit, conflict := a.checkIdempotency(acct, payload.IdempotencyKey, cmd.Payload); conflict {
-		return rejectCommand("idempotency_conflict", nil), nil
-	} else if hit {
-		return res, nil
+	var lease *idemLease[ports.CommandResult]
+	if payload.IdempotencyKey != "" {
+		sum := sha256.Sum256(cmd.Payload)
+		payloadHash := hex.EncodeToString(sum[:])
+		cacheKey := buildIdemCacheKey(acct, "applier", CmdApprovalAnswer, payload.ApprovalID, payload.IdempotencyKey)
+		cached, state, acquired, waitErr := a.idemStore.acquire(ctx, cacheKey, payloadHash)
+		if waitErr != nil {
+			return ports.CommandResult{}, waitErr
+		}
+		switch state {
+		case idemConflict:
+			return rejectCommand("idempotency_conflict", nil), nil
+		case idemHit:
+			return markAckIdempotent(cached), nil
+		case idemLeader:
+			lease = acquired
+			defer lease.abort()
+		}
 	}
 
 	updated, err := a.answerer.ApplyAnswer(ctx, payload)
@@ -303,9 +382,9 @@ func (a *answerApplier) Apply(ctx context.Context, cmd ports.Command) (ports.Com
 	if updated.Answer != nil && *updated.Answer != "" {
 		ans = *updated.Answer
 	}
-	by := payload.AnsweredBy
-	if updated.AnsweredBy != nil && *updated.AnsweredBy != "" {
-		by = *updated.AnsweredBy
+	by := canonicalULID(payload.AnsweredBy)
+	if updated.AnsweredBy != nil && isValidULID(*updated.AnsweredBy) {
+		by = strings.TrimSpace(*updated.AnsweredBy)
 	}
 	res := okCommand(AnswerCommandAck{
 		ApprovalID: updated.ID,
@@ -313,10 +392,21 @@ func (a *answerApplier) Apply(ctx context.Context, cmd ports.Command) (ports.Com
 		Answer:     ans,
 		AnsweredBy: by,
 	})
-	a.recordIdempotency(acct, payload.IdempotencyKey, cmd.Payload, res)
+	lease.commit(res)
 	botID, _ := extractDetailBotAndDevice(updated.Detail)
 	a.log(ctx, slog.LevelInfo, acct, botID, updated.RunID, "applier_applied")
 	return res, nil
+}
+
+func markAckIdempotent(res ports.CommandResult) ports.CommandResult {
+	var ack AnswerCommandAck
+	if len(res.Data) > 0 && json.Unmarshal(res.Data, &ack) == nil {
+		ack.Idempotent = true
+		if b, err := json.Marshal(ack); err == nil {
+			res.Data = b
+		}
+	}
+	return res
 }
 
 func (a *answerApplier) classifyError(ctx context.Context, acct string, err error) (ports.CommandResult, error) {
@@ -344,47 +434,6 @@ func (a *answerApplier) classifyError(ctx context.Context, acct string, err erro
 		a.log(ctx, slog.LevelError, acct, "", "", "applier_transient_error")
 		return ports.CommandResult{}, err
 	}
-}
-
-func (a *answerApplier) checkIdempotency(acct, key string, rawPayload []byte) (ports.CommandResult, bool, bool) {
-	if key == "" {
-		return ports.CommandResult{}, false, false
-	}
-	sum := sha256.Sum256(rawPayload)
-	hash := hex.EncodeToString(sum[:])
-
-	a.mu.RLock()
-	entry, ok := a.idemCache[applierIdemKey{accountID: acct, key: key}]
-	a.mu.RUnlock()
-	if !ok {
-		return ports.CommandResult{}, false, false
-	}
-	if entry.payloadHash != hash {
-		return ports.CommandResult{}, false, true
-	}
-	res := entry.result
-	var ack AnswerCommandAck
-	if len(res.Data) > 0 && json.Unmarshal(res.Data, &ack) == nil {
-		ack.Idempotent = true
-		if b, err := json.Marshal(ack); err == nil {
-			res.Data = b
-		}
-	}
-	return res, true, false
-}
-
-func (a *answerApplier) recordIdempotency(acct, key string, rawPayload []byte, res ports.CommandResult) {
-	if key == "" {
-		return
-	}
-	sum := sha256.Sum256(rawPayload)
-	entry := applierIdemEntry{
-		payloadHash: hex.EncodeToString(sum[:]),
-		result:      res,
-	}
-	a.mu.Lock()
-	a.idemCache[applierIdemKey{accountID: acct, key: key}] = entry
-	a.mu.Unlock()
 }
 
 func (a *answerApplier) log(ctx context.Context, level slog.Level, accountID, botID, runID, outcome string) {
@@ -479,6 +528,12 @@ type LocalConfig struct {
 
 	// ApprovalsCounter optionally records the catalog hugo.approvals counter.
 	ApprovalsCounter telemetry.Int64Counter
+
+	// IdempotencyTTL bounds cached Idempotency-Key responses. Defaults to 24h.
+	IdempotencyTTL time.Duration
+
+	// IdempotencyMaxEntries bounds the in-memory idempotency cache size. Defaults to 4096.
+	IdempotencyMaxEntries int
 }
 
 // LocalHandler implements listApprovals, getApproval, and answerApproval for
@@ -492,9 +547,7 @@ type LocalHandler struct {
 	logger           *slog.Logger
 	tracer           trace.Tracer
 	approvalsCounter telemetry.Int64Counter
-
-	idemMu sync.Mutex
-	idem   map[string]cachedAnswer
+	idemStore        *idempotencyStore[gen.AnswerApprovalResponseObject]
 }
 
 // NewLocalHandler constructs a bot-local approvals handler for hugod.
@@ -526,7 +579,7 @@ func NewLocalHandler(cfg LocalConfig) (*LocalHandler, error) {
 		logger:           logger,
 		tracer:           tracer,
 		approvalsCounter: cfg.ApprovalsCounter,
-		idem:             make(map[string]cachedAnswer),
+		idemStore:        newIdempotencyStore[gen.AnswerApprovalResponseObject](clk, cfg.IdempotencyTTL, cfg.IdempotencyMaxEntries),
 	}, nil
 }
 
@@ -535,6 +588,7 @@ func (h *LocalHandler) ListApprovals(ctx context.Context, req gen.ListApprovalsR
 	cloudLike, err := NewHandler(Config{
 		Repo:        h.repo,
 		Enforcer:    h.enforcer,
+		LocalMode:   true,
 		Audit:       h.audit,
 		Clock:       h.clock,
 		Logger:      h.logger,
@@ -552,6 +606,7 @@ func (h *LocalHandler) GetApproval(ctx context.Context, req gen.GetApprovalReque
 	cloudLike, err := NewHandler(Config{
 		Repo:        h.repo,
 		Enforcer:    h.enforcer,
+		LocalMode:   true,
 		Audit:       h.audit,
 		Clock:       h.clock,
 		Logger:      h.logger,
@@ -579,15 +634,26 @@ func (h *LocalHandler) AnswerApproval(ctx context.Context, req gen.AnswerApprova
 			acctID = strings.TrimSpace(ctxAcct)
 		}
 	}
-	if acctID == "" || (!hasPrincipal && h.enforcer != nil) {
+	if !hasPrincipal || acctID == "" {
 		return answerProblemResp(http.StatusUnauthorized,
 			problemResp(ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, "authentication required"),
 		), nil
 	}
 
 	if h.enforcer != nil {
-		sub := safeActorID(principal)
-		dom := "acct:" + acctID
+		sub := strings.TrimSpace(principal.Subject)
+		if sub == "" && strings.TrimSpace(principal.UserID) != "" {
+			sub = "user:" + strings.TrimSpace(principal.UserID)
+		}
+		if sub == "" {
+			return answerProblemResp(http.StatusUnauthorized,
+				problemResp(ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, "authentication required"),
+			), nil
+		}
+		dom := principal.Domain()
+		if dom == "" {
+			dom = "acct:" + acctID
+		}
 		allowed, err := h.enforcer.Enforce(ctx, sub, dom, "approval", "answer")
 		if err != nil {
 			return answerProblemResp(http.StatusServiceUnavailable,
@@ -599,6 +665,10 @@ func (h *LocalHandler) AnswerApproval(ctx context.Context, req gen.AnswerApprova
 				problemResp(ctx, http.StatusForbidden, httpx.CodeForbidden, "forbidden"),
 			), nil
 		}
+	} else if !isVerifiedLocalOwner(ctx, principal) {
+		return answerProblemResp(http.StatusServiceUnavailable,
+			problemResp(ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, "authorization service unavailable"),
+		), nil
 	}
 
 	id := strings.TrimSpace(req.ApprovalId)
@@ -612,7 +682,7 @@ func (h *LocalHandler) AnswerApproval(ctx context.Context, req gen.AnswerApprova
 	if untrusted, _ := isUntrustedPrincipalOrBody(principal, req.Body); untrusted {
 		if h.audit != nil {
 			if err := h.audit.Record(acctCtx, AuditEntry{
-				Actor:   safeActorID(principal),
+				Actor:   untrustedAuditActor(safeActorID(principal), bodyStringField(req.Body, "source"), bodyStringField(req.Body, "origin")),
 				Action:  "approval.answer",
 				Target:  id,
 				Outcome: "denied_untrusted",
@@ -645,29 +715,32 @@ func (h *LocalHandler) AnswerApproval(ctx context.Context, req gen.AnswerApprova
 	}
 
 	bodyHash := hashAnswerRequest(id, parsed.answer, parsed.note)
+	var lease *idemLease[gen.AnswerApprovalResponseObject]
 	if idemKey != "" {
-		now := h.clock.Now().UTC()
-		h.idemMu.Lock()
-		entry, ok := h.idem[acctID+"\x00"+idemKey]
-		if ok && !entry.expires.IsZero() && now.After(entry.expires) {
-			delete(h.idem, acctID+"\x00"+idemKey)
-			ok = false
+		cacheKey := buildIdemCacheKey(acctID, principalIdemScope(principal), http.MethodPost, "/api/v1/approvals/"+id+"/answer", idemKey)
+		cached, state, acquired, waitErr := h.idemStore.acquire(ctx, cacheKey, bodyHash)
+		if waitErr != nil {
+			return answerProblemResp(http.StatusServiceUnavailable,
+				problemResp(ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, "request cancelled while waiting for idempotent request"),
+			), nil
 		}
-		h.idemMu.Unlock()
-		if ok {
-			if entry.bodyHash != bodyHash {
-				return answerProblemResp(http.StatusConflict,
-					problemResp(ctx, http.StatusConflict, httpx.CodeIdempotencyKeyReuse, "Idempotency-Key was previously used with a different request payload"),
-				), nil
-			}
-			return entry.resp, nil
+		switch state {
+		case idemConflict:
+			return answerProblemResp(http.StatusConflict,
+				problemResp(ctx, http.StatusConflict, httpx.CodeIdempotencyKeyReuse, "Idempotency-Key was previously used with a different request payload"),
+			), nil
+		case idemHit:
+			return cached, nil
+		case idemLeader:
+			lease = acquired
+			defer lease.abort()
 		}
 	}
 
 	updated, err := h.answerer.ApplyAnswer(acctCtx, AnswerCommand{
 		ApprovalID:     id,
 		Answer:         parsed.answer,
-		AnsweredBy:     humanActorID(principal),
+		AnsweredBy:     canonicalAnsweredByULID(principal),
 		Note:           parsed.note,
 		IdempotencyKey: idemKey,
 		Source:         "human",
@@ -708,15 +781,7 @@ func (h *LocalHandler) AnswerApproval(ctx context.Context, req gen.AnswerApprova
 			XHugoCommit:  strPtr(buildinfo.ShortHash()),
 		},
 	}
-	if idemKey != "" {
-		h.idemMu.Lock()
-		h.idem[acctID+"\x00"+idemKey] = cachedAnswer{
-			bodyHash: bodyHash,
-			resp:     resp,
-			expires:  h.clock.Now().UTC().Add(httpx.DefaultIdempotencyTTL),
-		}
-		h.idemMu.Unlock()
-	}
+	lease.commit(resp)
 	k := strings.TrimSpace(updated.Kind)
 	if k == "" {
 		k = "unknown"
@@ -851,4 +916,25 @@ func enrichLocalContext(ctx context.Context) context.Context {
 		}
 	}
 	return ctx
+}
+
+// isVerifiedLocalOwner reports whether ctx carries a verified hugod local-owner
+// loopback/socket identity (never a tunnel or cloud caller).
+func isVerifiedLocalOwner(ctx context.Context, p enforcer.Principal) bool {
+	if !strings.EqualFold(strings.TrimSpace(p.AuthMethod), "local") {
+		return false
+	}
+	if isUntrustedActorString(p.Subject) || isUntrustedActorString(p.UserID) {
+		return false
+	}
+	id, ok := botapi.IdentityFromContext(ctx)
+	return ok && id.IsOwner && strings.TrimSpace(id.AccountID) != ""
+}
+
+func bodyStringField(body *gen.AnswerApprovalJSONRequestBody, key string) string {
+	if body == nil {
+		return ""
+	}
+	s, _ := map[string]any(*body)[key].(string)
+	return strings.TrimSpace(s)
 }
