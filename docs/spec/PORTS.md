@@ -112,7 +112,7 @@ Implemented in `pkg/ports/prodcap/` with thread-safe in-memory test fakes in `pk
 | `DNSResolver` | LookupTXT, LookupSRV | `CAP-MCP-DISCOVERY` | `MemoryDNSResolver` / `RunDNSResolverSuite` |
 | `IntegrationRouter` | ResolveRoute(ctx, accountID, botID, domain) -> `digital\|ask\|force_browser\|denied` | `CAP-MCP-DISCOVERY` / `CAP-INTEGRATION-ROUTER` | `MemoryIntegrationRouter` / `RunIntegrationRouterSuite` |
 | `ResearchGatherer` | StartBundle, Status, Cancel, CompileDeliverable | `CAP-RESEARCH-GATHERER` | `MemoryResearchGatherer` / `RunResearchGathererSuite` |
-| `RoutineOrchestrator` | ValidateDAG, ExecuteDAG, StepRuns | `CAP-RTN-ORCHESTRATOR` | `MemoryRoutineOrchestrator` / `RunRoutineOrchestratorSuite` |
+| `RoutineOrchestrator` | ValidateDAG, ExecuteDAG, StepRuns | `CAP-RTN-ORCHESTRATOR` (`internal/routines/orchestrator.Orchestrator`) | `MemoryRoutineOrchestrator` / `RunRoutineOrchestratorSuite` |
 | `MFABroker` | ResolveStrategy, GenerateTOTP, MatchScopedOTP, SubmitHITLCode | `CAP-MFA-BROKER` (`internal/mfa.Broker`, wired via `mfa.WireCloud`) | `MemoryMFABroker` / `RunMFABrokerSuite` |
 | `CacheManager` | Summary, ListObjects, Pin, Unpin, SetCap, ClearCache, RunEviction | `CAP-STORAGE-CORE` | `MemoryCacheManager` / `RunCacheManagerSuite` |
 
