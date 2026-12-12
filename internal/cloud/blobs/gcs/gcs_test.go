@@ -8,6 +8,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -85,21 +86,110 @@ func (f *fakeGCSDouble) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		now := time.Now().UTC()
 		f.mu.Lock()
-		f.objects[f.key(bucket, name)] = fakeGCSObject{
+		if r.URL.Query().Get("ifGenerationMatch") == "0" {
+			if _, exists := f.objects[f.key(bucket, name)]; exists {
+				f.mu.Unlock()
+				http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+				return
+			}
+		}
+		obj := fakeGCSObject{
 			bucket:      bucket,
 			name:        name,
 			contentType: ct,
 			data:        body,
 			createdAt:   now,
 		}
+		f.objects[f.key(bucket, name)] = obj
 		f.mu.Unlock()
-		f.writeMeta(w, fakeGCSObject{bucket: bucket, name: name, contentType: ct, data: body, createdAt: now})
+		f.writeMeta(w, obj)
 		return
 	}
 
-	// 2. JSON object metadata / media / delete endpoint: /storage/v1/b/{bucket}/o/{escapedName}
+	// 2. JSON object list / copy / metadata / media / delete endpoint: /storage/v1/b/{bucket}/o...
 	if strings.HasPrefix(p, "/storage/v1/b/") {
 		rest := strings.TrimPrefix(p, "/storage/v1/b/")
+
+		// 2a. List objects: GET /storage/v1/b/{bucket}/o?prefix=...
+		if r.Method == http.MethodGet && strings.HasSuffix(rest, "/o") {
+			bucket := strings.TrimSuffix(rest, "/o")
+			prefix := r.URL.Query().Get("prefix")
+			f.mu.RLock()
+			items := make([]map[string]any, 0)
+			for _, obj := range f.objects {
+				if obj.bucket == bucket && strings.HasPrefix(obj.name, prefix) {
+					items = append(items, map[string]any{
+						"name":        obj.name,
+						"bucket":      obj.bucket,
+						"contentType": obj.contentType,
+						"size":        strconv.Itoa(len(obj.data)),
+						"timeCreated": obj.createdAt.UTC().Format(time.RFC3339Nano),
+					})
+				}
+			}
+			f.mu.RUnlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
+			return
+		}
+
+		// 2b. Copy object: POST /storage/v1/b/{srcBucket}/o/{srcObj}/copyTo/b/{dstBucket}/o/{dstObj}
+		if r.Method == http.MethodPost && strings.Contains(rest, "/copyTo/b/") {
+			left, right, ok := strings.Cut(rest, "/copyTo/b/")
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			srcBucket, srcRaw, ok1 := strings.Cut(left, "/o/")
+			dstBucket, dstRaw, ok2 := strings.Cut(right, "/o/")
+			if !ok1 || !ok2 {
+				http.NotFound(w, r)
+				return
+			}
+			srcName, err1 := url.PathUnescape(srcRaw)
+			dstName, err2 := url.PathUnescape(dstRaw)
+			if err1 != nil || err2 != nil || srcName == "" || dstName == "" {
+				http.Error(w, "bad copy object name", http.StatusBadRequest)
+				return
+			}
+			var override struct {
+				ContentType string `json:"contentType"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&override)
+
+			f.mu.Lock()
+			srcObj, exists := f.objects[f.key(srcBucket, srcName)]
+			if !exists {
+				f.mu.Unlock()
+				http.NotFound(w, r)
+				return
+			}
+			if r.URL.Query().Get("ifGenerationMatch") == "0" {
+				if _, dstExists := f.objects[f.key(dstBucket, dstName)]; dstExists {
+					f.mu.Unlock()
+					http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+					return
+				}
+			}
+			ct := srcObj.contentType
+			if override.ContentType != "" {
+				ct = override.ContentType
+			}
+			cp := make([]byte, len(srcObj.data))
+			copy(cp, srcObj.data)
+			dstObj := fakeGCSObject{
+				bucket:      dstBucket,
+				name:        dstName,
+				contentType: ct,
+				data:        cp,
+				createdAt:   time.Now().UTC(),
+			}
+			f.objects[f.key(dstBucket, dstName)] = dstObj
+			f.mu.Unlock()
+			f.writeMeta(w, dstObj)
+			return
+		}
+
 		bucket, afterBucket, ok := strings.Cut(rest, "/o/")
 		if !ok {
 			http.NotFound(w, r)
@@ -165,11 +255,39 @@ func (f *fakeGCSDouble) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "read error", http.StatusInternalServerError)
 			return
 		}
+		if rng := strings.TrimSpace(r.Header.Get("X-Goog-Content-Length-Range")); rng != "" {
+			minStr, maxStr, ok := strings.Cut(rng, ",")
+			if !ok {
+				http.Error(w, "invalid content-length-range", http.StatusBadRequest)
+				return
+			}
+			minLen, err1 := strconv.ParseInt(strings.TrimSpace(minStr), 10, 64)
+			maxLen, err2 := strconv.ParseInt(strings.TrimSpace(maxStr), 10, 64)
+			if err1 != nil || err2 != nil || minLen < 0 || maxLen < minLen {
+				http.Error(w, "invalid content-length-range", http.StatusBadRequest)
+				return
+			}
+			if int64(len(body)) < minLen {
+				http.Error(w, "upload smaller than signed range", http.StatusBadRequest)
+				return
+			}
+			if int64(len(body)) > maxLen {
+				http.Error(w, "upload exceeds signed range", http.StatusRequestEntityTooLarge)
+				return
+			}
+		}
 		ct := r.Header.Get("Content-Type")
 		if ct == "" {
 			ct = gcs.DefaultContentType
 		}
 		f.mu.Lock()
+		if strings.TrimSpace(r.Header.Get("X-Goog-If-Generation-Match")) == "0" {
+			if _, exists := f.objects[f.key(bucket, name)]; exists {
+				f.mu.Unlock()
+				http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+				return
+			}
+		}
 		f.objects[f.key(bucket, name)] = fakeGCSObject{
 			bucket:      bucket,
 			name:        name,
@@ -468,5 +586,359 @@ func TestGCSStore_ValidationAndMaxSize(t *testing.T) {
 		Size:   32,
 	}); !errors.Is(err, ports.ErrInvalidInput) {
 		t.Fatalf("oversized SignUploadURL err = %v, want ErrInvalidInput", err)
+	}
+}
+
+func TestGCSStore_SignedUploadContentLengthAndWriteOnce(t *testing.T) {
+	srv := newFakeGCSDouble(t)
+	store, err := gcs.New(gcs.Config{
+		Bucket:         "blobs",
+		EmulatorHost:   srv.server.URL,
+		MaxUploadBytes: 1024,
+	})
+	if err != nil {
+		t.Fatalf("gcs.New: %v", err)
+	}
+
+	acct := "01J00000000000000000000010"
+	ctx := ports.WithAccount(context.Background(), acct)
+	payload := []byte("exact-length-payload")
+	sum := sha256.Sum256(payload)
+	digest := hex.EncodeToString(sum[:])
+
+	// 1. Declared size > 0 binds exact X-Goog-Content-Length-Range and X-Goog-If-Generation-Match=0.
+	signed, err := store.SignStagedUploadURL(ctx, "upload0000000001", ports.SignedUploadRequest{
+		SHA256:      digest,
+		Size:        int64(len(payload)),
+		ContentType: "application/octet-stream",
+		TTL:         5 * time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("SignStagedUploadURL: %v", err)
+	}
+	parsedURL, err := url.Parse(signed.URL)
+	if err != nil {
+		t.Fatalf("url.Parse: %v", err)
+	}
+	signedHdrs := parsedURL.Query().Get("X-Goog-SignedHeaders")
+	for _, required := range []string{"content-type", "host", "x-goog-content-length-range", "x-goog-if-generation-match"} {
+		if !strings.Contains(signedHdrs, required) {
+			t.Fatalf("X-Goog-SignedHeaders=%q missing %q", signedHdrs, required)
+		}
+	}
+	wantRange := strconv.Itoa(len(payload)) + "," + strconv.Itoa(len(payload))
+	if got := signed.Headers["X-Goog-Content-Length-Range"]; got != wantRange {
+		t.Fatalf("X-Goog-Content-Length-Range = %q, want %q", got, wantRange)
+	}
+	if got := signed.Headers["X-Goog-If-Generation-Match"]; got != "0" {
+		t.Fatalf("X-Goog-If-Generation-Match = %q, want 0", got)
+	}
+
+	// Oversized PUT against exact-length signed URL MUST be rejected.
+	bigReq, _ := http.NewRequestWithContext(ctx, signed.Method, signed.URL, bytes.NewReader(append(payload, []byte("extra")...)))
+	for k, v := range signed.Headers {
+		bigReq.Header.Set(k, v)
+	}
+	bigResp, err := http.DefaultClient.Do(bigReq)
+	if err != nil {
+		t.Fatalf("oversized PUT: %v", err)
+	}
+	_ = bigResp.Body.Close()
+	if bigResp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized PUT status = %d, want 413", bigResp.StatusCode)
+	}
+
+	// Exact-size PUT succeeds once, then second PUT to same URL fails with 412.
+	okReq, _ := http.NewRequestWithContext(ctx, signed.Method, signed.URL, bytes.NewReader(payload))
+	for k, v := range signed.Headers {
+		okReq.Header.Set(k, v)
+	}
+	okResp, err := http.DefaultClient.Do(okReq)
+	if err != nil {
+		t.Fatalf("exact PUT: %v", err)
+	}
+	_ = okResp.Body.Close()
+	if okResp.StatusCode != http.StatusOK {
+		t.Fatalf("exact PUT status = %d, want 200", okResp.StatusCode)
+	}
+
+	overwriteReq, _ := http.NewRequestWithContext(ctx, signed.Method, signed.URL, bytes.NewReader(payload))
+	for k, v := range signed.Headers {
+		overwriteReq.Header.Set(k, v)
+	}
+	overwriteResp, err := http.DefaultClient.Do(overwriteReq)
+	if err != nil {
+		t.Fatalf("repeat PUT: %v", err)
+	}
+	_ = overwriteResp.Body.Close()
+	if overwriteResp.StatusCode != http.StatusPreconditionFailed {
+		t.Fatalf("repeat PUT status = %d, want 412", overwriteResp.StatusCode)
+	}
+
+	// 2. Declared size == 0 binds bounded X-Goog-Content-Length-Range: 0,<maxUploadBytes>.
+	zeroSigned, err := store.SignUploadURL(ctx, ports.SignedUploadRequest{
+		SHA256:      digest,
+		Size:        0,
+		ContentType: "application/octet-stream",
+	})
+	if err != nil {
+		t.Fatalf("SignUploadURL(size=0): %v", err)
+	}
+	if got := zeroSigned.Headers["X-Goog-Content-Length-Range"]; got != "0,1024" {
+		t.Fatalf("size=0 X-Goog-Content-Length-Range = %q, want 0,1024", got)
+	}
+}
+
+func TestGCSStore_StagedPromoteAtomicityAndIsolation(t *testing.T) {
+	srv := newFakeGCSDouble(t)
+	store, err := gcs.New(gcs.Config{
+		Bucket:       "blobs",
+		EmulatorHost: srv.server.URL,
+	})
+	if err != nil {
+		t.Fatalf("gcs.New: %v", err)
+	}
+
+	acct := "01J00000000000000000000010"
+	ctx := ports.WithAccount(context.Background(), acct)
+	goodBytes := []byte("verified canonical content bytes")
+	sum := sha256.Sum256(goodBytes)
+	digest := hex.EncodeToString(sum[:])
+
+	// Upload good bytes to staging upload A and corrupt bytes to staging upload B.
+	u1, err := store.SignStagedUploadURL(ctx, "uploadgood000001", ports.SignedUploadRequest{
+		SHA256: digest, Size: int64(len(goodBytes)), ContentType: "text/plain",
+	})
+	if err != nil {
+		t.Fatalf("SignStagedUploadURL u1: %v", err)
+	}
+	u2, err := store.SignStagedUploadURL(ctx, "uploadbad0000002", ports.SignedUploadRequest{
+		SHA256: digest, Size: int64(len(goodBytes)), ContentType: "text/plain",
+	})
+	if err != nil {
+		t.Fatalf("SignStagedUploadURL u2: %v", err)
+	}
+
+	doPut := func(su ports.SignedURL, body []byte) {
+		t.Helper()
+		req, _ := http.NewRequestWithContext(ctx, su.Method, su.URL, bytes.NewReader(body))
+		for k, v := range su.Headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("PUT %s failed: err=%v status=%v", su.URL, err, resp)
+		}
+		_ = resp.Body.Close()
+	}
+	doPut(u1, goodBytes)
+	corruptBytes := bytes.Repeat([]byte("X"), len(goodBytes))
+	doPut(u2, corruptBytes)
+
+	// ListStagedUploadIDs discovers both isolated staged uploads.
+	ids, err := store.ListStagedUploadIDs(ctx, digest)
+	if err != nil || len(ids) != 2 {
+		t.Fatalf("ListStagedUploadIDs = %v (err=%v), want 2 IDs", ids, err)
+	}
+
+	// Promote upload A atomically to canonical key.
+	if _, err := store.PromoteStaged(ctx, "uploadgood000001", digest, "text/plain"); err != nil {
+		t.Fatalf("PromoteStaged(u1): %v", err)
+	}
+	// Attempting to promote corrupt upload B MUST NOT overwrite canonical object.
+	if _, err := store.PromoteStaged(ctx, "uploadbad0000002", digest, "text/plain"); err != nil {
+		t.Fatalf("PromoteStaged(u2) idempotent check: %v", err)
+	}
+	// Deleting staging upload B MUST NOT delete canonical object.
+	if err := store.DeleteStaged(ctx, "uploadbad0000002", digest); err != nil {
+		t.Fatalf("DeleteStaged(u2): %v", err)
+	}
+
+	rc, _, err := store.Get(ctx, digest)
+	if err != nil {
+		t.Fatalf("Get canonical blob after DeleteStaged: %v", err)
+	}
+	got, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if !bytes.Equal(got, goodBytes) {
+		t.Fatalf("canonical blob corrupted: got %q, want %q", got, goodBytes)
+	}
+}
+
+func TestGCSStore_EmulatorPublicEndpointFallback(t *testing.T) {
+	// Internal Docker service hostname without PublicEndpoint -> 127.0.0.1:<port>.
+	if got := gcs.DefaultEmulatorPublicEndpoint("http://fake-gcs-server:4443"); got != "http://127.0.0.1:4443" {
+		t.Fatalf("DefaultEmulatorPublicEndpoint(fake-gcs-server) = %q, want http://127.0.0.1:4443", got)
+	}
+	if got := gcs.DefaultEmulatorPublicEndpoint("fake-gcs-server:4443"); got != "http://127.0.0.1:4443" {
+		t.Fatalf("DefaultEmulatorPublicEndpoint(no scheme) = %q, want http://127.0.0.1:4443", got)
+	}
+	// Loopback, IP literals, and FQDNs remain unchanged.
+	if got := gcs.DefaultEmulatorPublicEndpoint("http://127.0.0.1:49201"); got != "http://127.0.0.1:49201" {
+		t.Fatalf("DefaultEmulatorPublicEndpoint(127.0.0.1) = %q, want unchanged", got)
+	}
+	if got := gcs.DefaultEmulatorPublicEndpoint("http://localhost:4443"); got != "http://localhost:4443" {
+		t.Fatalf("DefaultEmulatorPublicEndpoint(localhost) = %q, want unchanged", got)
+	}
+	if got := gcs.DefaultEmulatorPublicEndpoint("https://gcs.hugo.localtest.me"); got != "https://gcs.hugo.localtest.me" {
+		t.Fatalf("DefaultEmulatorPublicEndpoint(fqdn) = %q, want unchanged", got)
+	}
+
+	// Verify signed URLs from gcs.New with EmulatorHost=http://fake-gcs-server:4443
+	// use http://127.0.0.1:4443 unless PublicEndpoint is explicitly overridden.
+	store, err := gcs.New(gcs.Config{
+		Bucket:       "blobs",
+		EmulatorHost: "http://fake-gcs-server:4443",
+	})
+	if err != nil {
+		t.Fatalf("gcs.New: %v", err)
+	}
+	ctx := ports.WithAccount(context.Background(), "01J00000000000000000000010")
+	digest := strings.Repeat("a", 64)
+	signedUp, err := store.SignStagedUploadURL(ctx, "uploadpub0000001", ports.SignedUploadRequest{
+		SHA256: digest, Size: 10, ContentType: "text/plain",
+	})
+	if err != nil {
+		t.Fatalf("SignStagedUploadURL: %v", err)
+	}
+	if !strings.HasPrefix(signedUp.URL, "http://127.0.0.1:4443/") {
+		t.Fatalf("emulator signed upload URL = %q, want http://127.0.0.1:4443/ prefix", signedUp.URL)
+	}
+	signedDown, err := store.SignedDownloadURL(ctx, digest, 5*time.Minute)
+	if err != nil {
+		t.Fatalf("SignedDownloadURL: %v", err)
+	}
+	if !strings.HasPrefix(signedDown.URL, "http://127.0.0.1:4443/") {
+		t.Fatalf("emulator signed download URL = %q, want http://127.0.0.1:4443/ prefix", signedDown.URL)
+	}
+
+	// Explicit PublicEndpoint overrides the fallback.
+	customStore, err := gcs.New(gcs.Config{
+		Bucket:         "blobs",
+		EmulatorHost:   "http://fake-gcs-server:4443",
+		PublicEndpoint: "https://storage.hugo.localtest.me",
+	})
+	if err != nil {
+		t.Fatalf("gcs.New(custom public): %v", err)
+	}
+	customDown, err := customStore.SignedDownloadURL(ctx, digest, 5*time.Minute)
+	if err != nil {
+		t.Fatalf("custom SignedDownloadURL: %v", err)
+	}
+	if !strings.HasPrefix(customDown.URL, "https://storage.hugo.localtest.me/") {
+		t.Fatalf("custom signed URL = %q, want https://storage.hugo.localtest.me/ prefix", customDown.URL)
+	}
+}
+
+func TestGCSStore_WorkloadIdentityMetadataEmailAndFailClosed(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("rsa.GenerateKey: %v", err)
+	}
+	const wiEmail = "hugo-cloud-wi@hugo-prod.iam.gserviceaccount.com"
+
+	var (
+		sawMetadataFlavor bool
+		sawSignBlobCall   bool
+	)
+	mockGCP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/computeMetadata/v1/instance/service-accounts/default/email":
+			if r.Header.Get("Metadata-Flavor") != "Google" {
+				http.Error(w, "missing Metadata-Flavor", http.StatusForbidden)
+				return
+			}
+			sawMetadataFlavor = true
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(wiEmail + "\n"))
+		case r.URL.Path == "/computeMetadata/v1/instance/service-accounts/default/token":
+			if r.Header.Get("Metadata-Flavor") != "Google" {
+				http.Error(w, "missing Metadata-Flavor", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "wi-test-token",
+				"expires_in":   3600,
+			})
+		case strings.HasSuffix(r.URL.Path, ":signBlob"):
+			if r.Header.Get("Authorization") != "Bearer wi-test-token" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			sawSignBlobCall = true
+			var body struct {
+				Payload string `json:"payload"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			raw, _ := base64.StdEncoding.DecodeString(body.Payload)
+			h := sha256.Sum256(raw)
+			sig, signErr := rsa.SignPKCS1v15(rand.Reader, priv, crypto.SHA256, h[:])
+			if signErr != nil {
+				http.Error(w, "sign failed", http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"signedBlob": base64.StdEncoding.EncodeToString(sig),
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(mockGCP.Close)
+
+	now := time.Date(2026, 12, 12, 17, 0, 0, 0, time.UTC)
+	clk := fakes.NewFakeClock(now)
+	ts := gcs.NewMetadataTokenSource(mockGCP.URL+"/computeMetadata/v1/instance/service-accounts/default/token", mockGCP.Client(), clk)
+
+	// Non-emulator mode with NO SigningEmail and NO static private key MUST discover
+	// Workload Identity email from metadata server and initialize IAMSignBlobSigner.
+	store, err := gcs.New(gcs.Config{
+		Bucket:                 "hugo-prod-blobs",
+		TokenSource:            ts,
+		MetadataEmailURL:       mockGCP.URL + "/computeMetadata/v1/instance/service-accounts/default/email",
+		IAMCredentialsEndpoint: mockGCP.URL,
+		HTTPClient:             mockGCP.Client(),
+		Clock:                  clk,
+	})
+	if err != nil {
+		t.Fatalf("gcs.New(Workload Identity): %v", err)
+	}
+	if !sawMetadataFlavor {
+		t.Fatalf("expected metadata email lookup with Metadata-Flavor: Google")
+	}
+
+	ctx := ports.WithAccount(context.Background(), "01J00000000000000000000010")
+	signed, err := store.SignedDownloadURL(ctx, strings.Repeat("b", 64), 5*time.Minute)
+	if err != nil {
+		t.Fatalf("SignedDownloadURL(Workload Identity): %v", err)
+	}
+	if !sawSignBlobCall {
+		t.Fatalf("expected IAM signBlob RPC to be invoked")
+	}
+	u, err := url.Parse(signed.URL)
+	if err != nil {
+		t.Fatalf("url.Parse: %v", err)
+	}
+	if !strings.HasPrefix(u.Query().Get("X-Goog-Credential"), wiEmail+"/") {
+		t.Fatalf("X-Goog-Credential = %q, want prefix %q", u.Query().Get("X-Goog-Credential"), wiEmail+"/")
+	}
+
+	// Fail closed: if metadata email endpoint fails and no static key / SigningEmail
+	// is supplied, gcs.New MUST return an error rather than leaving s.signer == nil.
+	failingMeta := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "metadata unavailable", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(failingMeta.Close)
+
+	if _, err := gcs.New(gcs.Config{
+		Bucket:           "hugo-prod-blobs",
+		TokenSource:      ts,
+		MetadataEmailURL: failingMeta.URL + "/computeMetadata/v1/instance/service-accounts/default/email",
+		HTTPClient:       failingMeta.Client(),
+		Clock:            clk,
+	}); !errors.Is(err, ports.ErrUpstreamUnavailable) {
+		t.Fatalf("gcs.New(unreachable metadata) err = %v, want ErrUpstreamUnavailable", err)
 	}
 }

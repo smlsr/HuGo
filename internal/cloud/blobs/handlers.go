@@ -7,6 +7,7 @@ package blobs
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -49,8 +50,12 @@ const (
 	// SKUStorageEgress is the CR-012 price_list SKU for GCS signed GET egress.
 	SKUStorageEgress = "storage:gcs:egress"
 
-	maxContentTypeLen = 255
-	ulidLen           = 26
+	maxContentTypeLen            = 255
+	ulidLen                      = 26
+	maxIdempotencyTTL            = 10 * time.Minute
+	defaultMaxIdempotencyEntries = 4096
+	maxTrackedStagingKeys        = 4096
+	maxTrackedUploadsPerKey      = 16
 )
 
 // StorageObjectTierStore is the narrow CR-009 repository subset used by blobs
@@ -59,6 +64,17 @@ const (
 type StorageObjectTierStore interface {
 	List(ctx context.Context, opts ports.ListOpts) (ports.Page[prodcap.StorageObjectTier], error)
 	Put(ctx context.Context, v prodcap.StorageObjectTier) error
+}
+
+// stagedBlobStore is optionally implemented by object storage adapters (such as
+// *gcs.Store) that isolate unverified client PUT uploads under per-upload
+// staging keys and atomically promote digest-verified objects to canonical keys.
+type stagedBlobStore interface {
+	SignStagedUploadURL(ctx context.Context, uploadID string, req ports.SignedUploadRequest) (ports.SignedURL, error)
+	GetStaged(ctx context.Context, uploadID, sha256 string) (io.ReadCloser, ports.BlobInfo, error)
+	PromoteStaged(ctx context.Context, uploadID, sha256, contentType string) (ports.BlobInfo, error)
+	DeleteStaged(ctx context.Context, uploadID, sha256 string) error
+	ListStagedUploadIDs(ctx context.Context, sha256 string) ([]string, error)
 }
 
 // uploadURLSigner is optionally implemented by object storage adapters (such as
@@ -97,14 +113,26 @@ type Config struct {
 	// Tiers optionally tracks CR-009 storage_object_tiers metadata per device/blob.
 	Tiers StorageObjectTierStore
 
+	// TierTx optionally wraps tier read-modify-write sequences in a DB transaction.
+	TierTx ports.Tx
+
 	// Meter optionally records CR-012 storage upload and egress usage rows plus
 	// `hugo.usage.storage_bytes` OTel counters.
 	Meter ports.UsageMeter
 
 	// IdempotencyRepo optionally stores Idempotency-Key replay records for
-	// `POST /api/v1/blobs/uploads`. When nil, an in-memory tenant-scoped store
-	// is used so `Idempotency-Key` replay and 409 reuse detection always work.
+	// `POST /api/v1/blobs/uploads`. When nil, a bounded in-memory tenant-scoped
+	// store with expiration eviction is used.
 	IdempotencyRepo ports.Repo[httpx.IdempotencyRecord]
+
+	// IdempotencyTTL optionally bounds Idempotency-Key replay TTL. Always clamped
+	// strictly below signed upload/download URL expiry so expired signed URLs are
+	// never replayed.
+	IdempotencyTTL time.Duration
+
+	// IdempotencyMaxEntries bounds the fallback in-memory idempotency store size.
+	// Defaults to 4096.
+	IdempotencyMaxEntries int
 
 	// DownloadSigner optionally overrides signed GET URL issuance when Blobs
 	// does not itself implement SignedDownloadURL (for example in unit tests
@@ -133,8 +161,11 @@ type Handler struct {
 	blobs          ports.Blobs
 	meta           ports.BlobMetaRepo[devices.Blob]
 	tiers          StorageObjectTierStore
+	tierTx         ports.Tx
+	tierMu         sync.Mutex
 	meter          ports.UsageMeter
 	idempotency    *httpx.IdempotencyMiddleware
+	staging        *stagingTracker
 	downloadSigner func(ctx context.Context, accountID, sha256 string, ttl time.Duration) (ports.SignedURL, error)
 	clock          ports.Clock
 	logger         *slog.Logger
@@ -175,19 +206,27 @@ func NewHandler(cfg Config) (*Handler, error) {
 
 	idemRepo := cfg.IdempotencyRepo
 	if idemRepo == nil {
-		idemRepo = newMemoryIdempotencyRepo()
+		maxEntries := cfg.IdempotencyMaxEntries
+		if maxEntries <= 0 {
+			maxEntries = defaultMaxIdempotencyEntries
+		}
+		idemRepo = newMemoryIdempotencyRepo(clk, maxEntries)
 	}
+	idemTTL := computeIdempotencyTTL(cfg.IdempotencyTTL, uploadTTL, downloadTTL)
 	idemMW := httpx.NewIdempotencyMiddleware(httpx.IdempotencyConfig{
-		Repo:  idemRepo,
+		Repo:  &nonTransientIdempotencyRepo{inner: idemRepo},
 		Clock: clk,
+		TTL:   idemTTL,
 	})
 
 	return &Handler{
 		blobs:          cfg.Blobs,
 		meta:           cfg.Meta,
 		tiers:          cfg.Tiers,
+		tierTx:         cfg.TierTx,
 		meter:          cfg.Meter,
 		idempotency:    idemMW,
+		staging:        newStagingTracker(clk),
 		downloadSigner: cfg.DownloadSigner,
 		clock:          clk,
 		logger:         logger,
@@ -195,6 +234,36 @@ func NewHandler(cfg Config) (*Handler, error) {
 		downloadTTL:    downloadTTL,
 		maxUploadBytes: maxUpload,
 	}, nil
+}
+
+func computeIdempotencyTTL(requested, uploadTTL, downloadTTL time.Duration) time.Duration {
+	minURLTTL := uploadTTL
+	if downloadTTL > 0 && (minURLTTL <= 0 || downloadTTL < minURLTTL) {
+		minURLTTL = downloadTTL
+	}
+	if minURLTTL <= 0 {
+		minURLTTL = gcs.DefaultDownloadTTL
+	}
+
+	// Keep idempotency replay strictly shorter than signed URL validity so a
+	// cached response never replays an already-expired upload or download URL.
+	var maxSafe time.Duration
+	switch {
+	case minURLTTL > 2*time.Minute:
+		maxSafe = minURLTTL - time.Minute
+	default:
+		maxSafe = minURLTTL / 2
+		if maxSafe <= 0 {
+			maxSafe = time.Millisecond
+		}
+	}
+	if maxSafe > maxIdempotencyTTL {
+		maxSafe = maxIdempotencyTTL
+	}
+	if requested > 0 && requested < maxSafe {
+		return requested
+	}
+	return maxSafe
 }
 
 // CreateBlobUpload handles `POST /api/v1/blobs/uploads` (`operationId: createBlobUpload`).
@@ -216,9 +285,24 @@ func (h *Handler) CreateBlobUpload(w http.ResponseWriter, r *http.Request, param
 
 	rWithTenant := r.WithContext(ctx)
 	if h.idempotency != nil && rWithTenant.Header.Get(httpx.HeaderIdempotencyKey) != "" {
+		rawKey := rWithTenant.Header.Get(httpx.HeaderIdempotencyKey)
+		if !isValidIdempotencyKey(rawKey) {
+			httpx.ErrorContext(w, ctx, http.StatusBadRequest, httpx.CodeInvalidRequest, httpx.Problem{
+				Status:  http.StatusBadRequest,
+				Code:    httpx.CodeInvalidRequest,
+				Detail:  "Idempotency-Key must be 1 to 128 printable ASCII characters",
+				Pointer: "/header/Idempotency-Key",
+			})
+			return
+		}
+		// Scope Idempotency-Key by authenticated caller principal (after Casbin
+		// authz) so distinct users/keys inside the same tenant never replay or
+		// collide on each other's responses or in-flight uploads.
+		rScoped := rWithTenant.Clone(ctx)
+		rScoped.Header.Set(httpx.HeaderIdempotencyKey, scopeIdempotencyKey(ctx, strings.TrimSpace(rawKey)))
 		h.idempotency.Middleware(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			h.serveCreateBlobUpload(w, req, req.Context(), acct, params)
-		})).ServeHTTP(w, rWithTenant)
+		})).ServeHTTP(w, rScoped)
 		return
 	}
 	h.serveCreateBlobUpload(w, rWithTenant, ctx, acct, params)
@@ -262,13 +346,17 @@ func (h *Handler) serveCreateBlobUpload(w http.ResponseWriter, r *http.Request, 
 
 type validatedUpload struct {
 	sha256      string
+	uploadID    string
 	size        int64
 	hasSize     bool
 	contentType string
 	finalize    bool
 	tier        gen.StorageTier
+	hasTier     bool
 	category    gen.StorageCategory
+	hasCategory bool
 	pinned      bool
+	hasPinned   bool
 	deviceID    string
 	botID       string
 	runID       string
@@ -291,6 +379,16 @@ func (h *Handler) validateUploadRequest(req gen.CreateBlobUploadJSONRequestBody)
 		}
 	}
 	out.sha256 = rawSHA
+
+	if rawUID, hasUID, err := optStringField(req, "upload_id"); err != nil {
+		return out, &httpx.FieldError{Field: "/upload_id", Message: "upload_id must be an 8 to 64 character token"}
+	} else if hasUID && strings.TrimSpace(rawUID) != "" {
+		uid := strings.TrimSpace(rawUID)
+		if !isValidUploadID(uid) {
+			return out, &httpx.FieldError{Field: "/upload_id", Message: "upload_id must be an 8 to 64 character alphanumeric/hyphen/underscore token"}
+		}
+		out.uploadID = uid
+	}
 
 	if fin, hasFin, err := optBoolField(req, "finalize"); err != nil {
 		return out, &httpx.FieldError{Field: "/finalize", Message: "finalize must be a boolean"}
@@ -331,8 +429,9 @@ func (h *Handler) validateUploadRequest(req gen.CreateBlobUploadJSONRequestBody)
 	}
 	out.contentType = ct
 
-	// CR-009: companion blob writes default to `cloud` tier and `artifacts` category.
-	out.tier = gen.Cloud
+	// CR-009: track explicit field presence so omitted fields preserve existing
+	// storage_object_tiers values on finalize and deduped uploads while brand-new
+	// rows still default to `cloud` / `artifacts` / `pinned=false`.
 	if rawTier, hasTier, err := optStringField(req, "storage_tier"); err != nil {
 		return out, &httpx.FieldError{Field: "/storage_tier", Message: "storage_tier must be one of cloud, host, local_cache"}
 	} else if hasTier && strings.TrimSpace(rawTier) != "" {
@@ -344,9 +443,9 @@ func (h *Handler) validateUploadRequest(req gen.CreateBlobUploadJSONRequestBody)
 			}
 		}
 		out.tier = t
+		out.hasTier = true
 	}
 
-	out.category = gen.Artifacts
 	if rawCat, hasCat, err := optStringField(req, "category"); err != nil {
 		return out, &httpx.FieldError{Field: "/category", Message: "category must be one of artifacts, recordings, browser_cache, skill_venvs, offline_db, logs_temp"}
 	} else if hasCat && strings.TrimSpace(rawCat) != "" {
@@ -358,12 +457,14 @@ func (h *Handler) validateUploadRequest(req gen.CreateBlobUploadJSONRequestBody)
 			}
 		}
 		out.category = c
+		out.hasCategory = true
 	}
 
 	if pinned, hasPinned, err := optBoolField(req, "pinned"); err != nil {
 		return out, &httpx.FieldError{Field: "/pinned", Message: "pinned must be a boolean"}
 	} else if hasPinned {
 		out.pinned = pinned
+		out.hasPinned = true
 	}
 
 	if rawDev, hasDev, err := optStringField(req, "device_id"); err != nil {
@@ -467,7 +568,19 @@ func (h *Handler) handleInitiateUpload(
 	// 1. Check authoritative tenant-scoped metadata for SHA-256 deduplication.
 	existing, err := h.meta.Get(ctx, in.sha256)
 	if err == nil {
-		tier, category, pinned := h.upsertTierMetadata(ctx, in.deviceID, existing.SHA256, in.tier, in.category, existing.Size, in.pinned, true, now)
+		tier, category, pinned := h.upsertTierMetadata(ctx, tierPatch{
+			deviceID:    in.deviceID,
+			sha:         existing.SHA256,
+			tier:        in.tier,
+			hasTier:     in.hasTier,
+			category:    in.category,
+			hasCategory: in.hasCategory,
+			pinned:      in.pinned,
+			hasPinned:   in.hasPinned,
+			sizeBytes:   existing.Size,
+			cloudSynced: true,
+			now:         now,
+		})
 
 		// AC-1: existing blob returns `exists: true` and NO URL is issued.
 		resp := gen.Blob{
@@ -498,8 +611,10 @@ func (h *Handler) handleInitiateUpload(
 		return
 	}
 
-	// 2. Blob does not exist yet for this account: issue a short-lived signed PUT URL.
-	signed, err := h.issueUploadURL(ctx, ports.SignedUploadRequest{
+	// 2. Blob does not exist yet for this account: issue a short-lived signed PUT URL
+	// targeting an isolated per-upload staging object when supported so previously
+	// issued upload URLs can never overwrite or race with a finalized canonical blob.
+	signed, err := h.issueUploadURL(ctx, acct, ports.SignedUploadRequest{
 		SHA256:      in.sha256,
 		Size:        in.size,
 		ContentType: in.contentType,
@@ -511,7 +626,19 @@ func (h *Handler) handleInitiateUpload(
 		return
 	}
 
-	tier, category, pinned := h.upsertTierMetadata(ctx, in.deviceID, in.sha256, in.tier, in.category, in.size, in.pinned, false, now)
+	tier, category, pinned := h.upsertTierMetadata(ctx, tierPatch{
+		deviceID:    in.deviceID,
+		sha:         in.sha256,
+		tier:        in.tier,
+		hasTier:     in.hasTier,
+		category:    in.category,
+		hasCategory: in.hasCategory,
+		pinned:      in.pinned,
+		hasPinned:   in.hasPinned,
+		sizeBytes:   in.size,
+		cloudSynced: false,
+		now:         now,
+	})
 
 	resp := gen.Blob{
 		Sha256:         in.sha256,
@@ -566,30 +693,7 @@ func (h *Handler) handleFinalizeUpload(
 	// 1. Idempotent fast path if already finalized for this tenant.
 	existing, err := h.meta.Get(ctx, in.sha256)
 	if err == nil {
-		tier, category, pinned := h.upsertTierMetadata(ctx, in.deviceID, existing.SHA256, in.tier, in.category, existing.Size, in.pinned, true, now)
-		h.recordStorageUsage(ctx, acct, in.botID, in.runID, existing.SHA256, existing.Size, "upload", now)
-
-		resp := gen.Blob{
-			Sha256:         existing.SHA256,
-			Size:           existing.Size,
-			ContentType:    blobContentType(existing.ContentType),
-			CreatedAt:      existing.CreatedAt.UTC(),
-			Exists:         true,
-			StorageTier:    &tier,
-			Category:       &category,
-			Pinned:         &pinned,
-			CloudSynced:    boolPtr(true),
-			LastAccessedAt: &now,
-		}
-		if in.deviceID != "" {
-			dev := in.deviceID
-			resp.DeviceId = &dev
-		}
-		h.attachDownloadURL(ctx, acct, existing.SHA256, &resp)
-
-		h.logOutcome(ctx, slog.LevelInfo, acct, in.botID, in.runID, "finalize_idempotent")
-		w.Header().Set("Cache-Control", "no-store")
-		_ = httpx.WriteJSON(w, http.StatusOK, resp)
+		h.writeIdempotentFinalized(w, ctx, acct, in, existing, now)
 		return
 	}
 	if !errors.Is(err, ports.ErrNotFound) {
@@ -598,7 +702,16 @@ func (h *Handler) handleFinalizeUpload(
 		return
 	}
 
-	// 2. Stream uploaded bytes from object storage and verify exact SHA-256 digest.
+	// 2. When object storage supports isolated staging keys (GCS), stream and
+	// verify staged object(s), atomically promote to canonical
+	// `accounts/<account_id>/blobs/<sha256>` with `ifGenerationMatch=0`, and
+	// delete ONLY staging objects — never overwriting or deleting canonical blobs.
+	if staged, ok := h.blobs.(stagedBlobStore); ok {
+		h.handleFinalizeStaged(w, r, ctx, acct, in, staged, now)
+		return
+	}
+
+	// Fallback path for minimal ports.Blobs fakes without staged upload support.
 	rc, info, err := h.blobs.Get(ctx, in.sha256)
 	if err != nil {
 		if errors.Is(err, ports.ErrNotFound) {
@@ -620,7 +733,7 @@ func (h *Handler) handleFinalizeUpload(
 		return
 	}
 	if actualSize > h.maxUploadBytes {
-		h.purgeUnverifiedObject(ctx, in.sha256)
+		h.purgeUnverifiedObjectIfUnfinalized(ctx, in.sha256)
 		h.logOutcome(ctx, slog.LevelWarn, acct, in.botID, in.runID, "finalize_payload_too_large")
 		httpx.ErrorContext(w, ctx, http.StatusRequestEntityTooLarge, httpx.CodePayloadTooLarge, errors.New("uploaded blob exceeds maximum allowed size"))
 		return
@@ -628,7 +741,7 @@ func (h *Handler) handleFinalizeUpload(
 
 	actualSHA := hex.EncodeToString(hasher.Sum(nil))
 	if actualSHA != in.sha256 {
-		h.purgeUnverifiedObject(ctx, in.sha256)
+		h.purgeUnverifiedObjectIfUnfinalized(ctx, in.sha256)
 		h.logOutcome(ctx, slog.LevelWarn, acct, in.botID, in.runID, "hash_mismatch")
 		httpx.FromError(w, r, &httpx.FieldError{
 			Field:   "/sha256",
@@ -646,7 +759,210 @@ func (h *Handler) handleFinalizeUpload(
 		return
 	}
 
-	// 3. Digest verified: persist relational metadata, CR-009 tier row, and CR-012 usage row.
+	h.commitFinalizedBlob(w, r, ctx, acct, in, actualSize, info, now)
+}
+
+func (h *Handler) handleFinalizeStaged(
+	w http.ResponseWriter,
+	r *http.Request,
+	ctx context.Context,
+	acct string,
+	in validatedUpload,
+	staged stagedBlobStore,
+	now time.Time,
+) {
+	candidates := h.collectStagedCandidates(ctx, acct, in, staged)
+	if len(candidates) == 0 {
+		h.logOutcome(ctx, slog.LevelWarn, acct, in.botID, in.runID, "finalize_object_missing")
+		httpx.ErrorContext(w, ctx, http.StatusNotFound, httpx.CodeNotFound, errors.New("uploaded blob object not found in storage"))
+		return
+	}
+
+	var (
+		sawTooLarge     bool
+		sawHashMismatch bool
+		sawSizeMismatch bool
+	)
+
+	for _, uid := range candidates {
+		rc, info, err := staged.GetStaged(ctx, uid, in.sha256)
+		if err != nil {
+			if errors.Is(err, ports.ErrNotFound) {
+				h.staging.remove(acct, in.sha256, uid)
+				continue
+			}
+			h.logOutcome(ctx, slog.LevelError, acct, in.botID, in.runID, "finalize_read_failed")
+			httpx.FromError(w, r, err)
+			return
+		}
+
+		hasher := sha256.New()
+		actualSize, copyErr := io.Copy(hasher, io.LimitReader(rc, h.maxUploadBytes+1))
+		_ = rc.Close()
+		if copyErr != nil {
+			h.logOutcome(ctx, slog.LevelError, acct, in.botID, in.runID, "finalize_stream_failed")
+			httpx.FromError(w, r, fmt.Errorf("%w: failed reading uploaded object", ports.ErrUpstreamUnavailable))
+			return
+		}
+
+		if actualSize > h.maxUploadBytes {
+			h.deleteStagedObject(ctx, staged, uid, in.sha256)
+			h.staging.remove(acct, in.sha256, uid)
+			sawTooLarge = true
+			continue
+		}
+
+		actualSHA := hex.EncodeToString(hasher.Sum(nil))
+		if actualSHA != in.sha256 {
+			h.deleteStagedObject(ctx, staged, uid, in.sha256)
+			h.staging.remove(acct, in.sha256, uid)
+			sawHashMismatch = true
+			continue
+		}
+
+		if in.hasSize && in.size != actualSize {
+			sawSizeMismatch = true
+			continue
+		}
+
+		finalCT := in.contentType
+		if finalCT == gcs.DefaultContentType && strings.TrimSpace(info.ContentType) != "" {
+			finalCT = strings.TrimSpace(info.ContentType)
+		}
+
+		promotedInfo, promoteErr := staged.PromoteStaged(ctx, uid, in.sha256, finalCT)
+		if promoteErr != nil {
+			if errors.Is(promoteErr, ports.ErrNotFound) {
+				h.staging.remove(acct, in.sha256, uid)
+				continue
+			}
+			h.logOutcome(ctx, slog.LevelError, acct, in.botID, in.runID, "finalize_promote_failed")
+			httpx.FromError(w, r, promoteErr)
+			return
+		}
+
+		if promotedInfo.ContentType == "" {
+			promotedInfo.ContentType = finalCT
+		}
+		if promotedInfo.CreatedAt.IsZero() {
+			promotedInfo.CreatedAt = info.CreatedAt
+		}
+		if h.commitFinalizedBlob(w, r, ctx, acct, in, actualSize, promotedInfo, now) {
+			// Delete ONLY the staging object after canonical promotion AND metadata commit succeed.
+			h.deleteStagedObject(ctx, staged, uid, in.sha256)
+			h.staging.remove(acct, in.sha256, uid)
+		}
+		return
+	}
+
+	// Re-check authoritative metadata in case a concurrent request finalized the
+	// blob while we were scanning candidates.
+	if existing, err := h.meta.Get(ctx, in.sha256); err == nil {
+		h.writeIdempotentFinalized(w, ctx, acct, in, existing, now)
+		return
+	}
+
+	switch {
+	case sawTooLarge:
+		h.logOutcome(ctx, slog.LevelWarn, acct, in.botID, in.runID, "finalize_payload_too_large")
+		httpx.ErrorContext(w, ctx, http.StatusRequestEntityTooLarge, httpx.CodePayloadTooLarge, errors.New("uploaded blob exceeds maximum allowed size"))
+	case sawHashMismatch:
+		h.logOutcome(ctx, slog.LevelWarn, acct, in.botID, in.runID, "hash_mismatch")
+		httpx.FromError(w, r, &httpx.FieldError{
+			Field:   "/sha256",
+			Message: ports.ErrDigestMismatch.Error(),
+		})
+	case sawSizeMismatch:
+		h.logOutcome(ctx, slog.LevelWarn, acct, in.botID, in.runID, "size_mismatch")
+		httpx.FromError(w, r, &httpx.FieldError{
+			Field:   "/size",
+			Message: "declared size does not match uploaded object size",
+		})
+	default:
+		h.logOutcome(ctx, slog.LevelWarn, acct, in.botID, in.runID, "finalize_object_missing")
+		httpx.ErrorContext(w, ctx, http.StatusNotFound, httpx.CodeNotFound, errors.New("uploaded blob object not found in storage"))
+	}
+}
+
+func (h *Handler) collectStagedCandidates(ctx context.Context, acct string, in validatedUpload, staged stagedBlobStore) []string {
+	if in.uploadID != "" {
+		return []string{in.uploadID}
+	}
+	seen := make(map[string]struct{})
+	out := make([]string, 0, 4)
+	for _, uid := range h.staging.list(acct, in.sha256) {
+		if _, dup := seen[uid]; !dup {
+			seen[uid] = struct{}{}
+			out = append(out, uid)
+		}
+	}
+	if remoteIDs, err := staged.ListStagedUploadIDs(ctx, in.sha256); err == nil {
+		for _, uid := range remoteIDs {
+			if _, dup := seen[uid]; !dup {
+				seen[uid] = struct{}{}
+				out = append(out, uid)
+			}
+		}
+	}
+	return out
+}
+
+func (h *Handler) writeIdempotentFinalized(
+	w http.ResponseWriter,
+	ctx context.Context,
+	acct string,
+	in validatedUpload,
+	existing devices.Blob,
+	now time.Time,
+) {
+	tier, category, pinned := h.upsertTierMetadata(ctx, tierPatch{
+		deviceID:    in.deviceID,
+		sha:         existing.SHA256,
+		tier:        in.tier,
+		hasTier:     in.hasTier,
+		category:    in.category,
+		hasCategory: in.hasCategory,
+		pinned:      in.pinned,
+		hasPinned:   in.hasPinned,
+		sizeBytes:   existing.Size,
+		cloudSynced: true,
+		now:         now,
+	})
+	h.recordStorageUsage(ctx, acct, in.botID, in.runID, existing.SHA256, existing.Size, "upload", now)
+
+	resp := gen.Blob{
+		Sha256:         existing.SHA256,
+		Size:           existing.Size,
+		ContentType:    blobContentType(existing.ContentType),
+		CreatedAt:      existing.CreatedAt.UTC(),
+		Exists:         true,
+		StorageTier:    &tier,
+		Category:       &category,
+		Pinned:         &pinned,
+		CloudSynced:    boolPtr(true),
+		LastAccessedAt: &now,
+	}
+	if in.deviceID != "" {
+		dev := in.deviceID
+		resp.DeviceId = &dev
+	}
+	h.attachDownloadURL(ctx, acct, existing.SHA256, &resp)
+
+	h.logOutcome(ctx, slog.LevelInfo, acct, in.botID, in.runID, "finalize_idempotent")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = httpx.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (h *Handler) commitFinalizedBlob(
+	w http.ResponseWriter,
+	r *http.Request,
+	ctx context.Context,
+	acct string,
+	in validatedUpload,
+	actualSize int64,
+	info ports.BlobInfo,
+	now time.Time,
+) bool {
 	finalCT := in.contentType
 	if finalCT == gcs.DefaultContentType && strings.TrimSpace(info.ContentType) != "" {
 		finalCT = strings.TrimSpace(info.ContentType)
@@ -666,10 +982,22 @@ func (h *Handler) handleFinalizeUpload(
 	if err := h.putBlobMeta(ctx, metaRow); err != nil {
 		h.logOutcome(ctx, slog.LevelError, acct, in.botID, in.runID, "meta_persist_failed")
 		httpx.FromError(w, r, err)
-		return
+		return false
 	}
 
-	tier, category, pinned := h.upsertTierMetadata(ctx, in.deviceID, in.sha256, in.tier, in.category, actualSize, in.pinned, true, now)
+	tier, category, pinned := h.upsertTierMetadata(ctx, tierPatch{
+		deviceID:    in.deviceID,
+		sha:         in.sha256,
+		tier:        in.tier,
+		hasTier:     in.hasTier,
+		category:    in.category,
+		hasCategory: in.hasCategory,
+		pinned:      in.pinned,
+		hasPinned:   in.hasPinned,
+		sizeBytes:   actualSize,
+		cloudSynced: true,
+		now:         now,
+	})
 	h.recordStorageUsage(ctx, acct, in.botID, in.runID, in.sha256, actualSize, "upload", now)
 
 	resp := gen.Blob{
@@ -693,6 +1021,7 @@ func (h *Handler) handleFinalizeUpload(
 	h.logOutcome(ctx, slog.LevelInfo, acct, in.botID, in.runID, "finalized")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = httpx.WriteJSON(w, http.StatusOK, resp)
+	return true
 }
 
 // GetBlob handles `GET /api/v1/blobs/{sha}` (`operationId: getBlob`).
@@ -798,7 +1127,23 @@ func (h *Handler) GetBlob(w http.ResponseWriter, r *http.Request, sha string, pa
 	w.WriteHeader(http.StatusFound)
 }
 
-func (h *Handler) issueUploadURL(ctx context.Context, req ports.SignedUploadRequest) (ports.SignedURL, error) {
+func (h *Handler) issueUploadURL(ctx context.Context, acct string, req ports.SignedUploadRequest) (ports.SignedURL, error) {
+	if staged, ok := h.blobs.(stagedBlobStore); ok {
+		uid, err := newUploadID()
+		if err != nil {
+			return ports.SignedURL{}, err
+		}
+		signed, err := staged.SignStagedUploadURL(ctx, uid, req)
+		if err != nil {
+			return ports.SignedURL{}, err
+		}
+		exp := signed.ExpiresAt
+		if exp.IsZero() {
+			exp = h.clock.Now().UTC().Add(h.uploadTTL)
+		}
+		h.staging.add(acct, req.SHA256, uid, exp)
+		return signed, nil
+	}
 	if rawSigner, ok := h.blobs.(uploadURLSigner); ok {
 		return rawSigner.SignUploadURL(ctx, req)
 	}
@@ -828,7 +1173,22 @@ func (h *Handler) attachDownloadURL(ctx context.Context, acct, sha string, dst *
 	}
 }
 
-func (h *Handler) purgeUnverifiedObject(ctx context.Context, sha string) {
+func (h *Handler) deleteStagedObject(ctx context.Context, staged stagedBlobStore, uploadID, sha string) {
+	if err := staged.DeleteStaged(ctx, uploadID, sha); err != nil && !errors.Is(err, ports.ErrNotFound) {
+		h.logger.LogAttrs(ctx, slog.LevelWarn, LogEvent,
+			slog.String("account_id", ""),
+			slog.String("bot_id", ""),
+			slog.String("run_id", ""),
+			slog.String("outcome", "delete_staged_failed"),
+		)
+	}
+}
+
+func (h *Handler) purgeUnverifiedObjectIfUnfinalized(ctx context.Context, sha string) {
+	// Never purge a canonical object if authoritative metadata already finalized it.
+	if _, err := h.meta.Get(ctx, sha); err == nil {
+		return
+	}
 	del, ok := h.blobs.(objectDeleter)
 	if !ok {
 		return
@@ -843,52 +1203,114 @@ func (h *Handler) purgeUnverifiedObject(ctx context.Context, sha string) {
 	}
 }
 
-func (h *Handler) upsertTierMetadata(
-	ctx context.Context,
-	deviceID string,
-	sha string,
-	tier gen.StorageTier,
-	category gen.StorageCategory,
-	sizeBytes int64,
-	pinned bool,
-	cloudSynced bool,
-	now time.Time,
-) (gen.StorageTier, gen.StorageCategory, bool) {
-	if tier == "" {
-		tier = gen.Cloud
+type tierPatch struct {
+	deviceID    string
+	sha         string
+	tier        gen.StorageTier
+	hasTier     bool
+	category    gen.StorageCategory
+	hasCategory bool
+	pinned      bool
+	hasPinned   bool
+	sizeBytes   int64
+	cloudSynced bool
+	now         time.Time
+}
+
+func (h *Handler) inTierTx(ctx context.Context, fn func(context.Context) error) error {
+	if h.tierTx != nil {
+		return h.tierTx.InTx(ctx, fn)
 	}
-	if category == "" {
-		category = gen.Artifacts
+	return fn(ctx)
+}
+
+func (h *Handler) upsertTierMetadata(ctx context.Context, patch tierPatch) (gen.StorageTier, gen.StorageCategory, bool) {
+	tier := gen.Cloud
+	if patch.hasTier && patch.tier.Valid() {
+		tier = patch.tier
 	}
-	if h.tiers == nil || deviceID == "" {
+	category := gen.Artifacts
+	if patch.hasCategory && patch.category.Valid() {
+		category = patch.category
+	}
+	pinned := false
+	if patch.hasPinned {
+		pinned = patch.pinned
+	}
+
+	if h.tiers == nil || patch.deviceID == "" {
 		return tier, category, pinned
 	}
 
-	var existingID string
-	page, err := h.tiers.List(ctx, ports.ListOpts{
-		Limit: 1,
-		Filter: map[string]string{
-			"device_id": deviceID,
-			"blob_sha":  sha,
-			"category":  string(category),
-		},
-	})
-	if err == nil && len(page.Items) > 0 {
-		existingID = page.Items[0].ID
-	}
+	h.tierMu.Lock()
+	defer h.tierMu.Unlock()
 
-	row := prodcap.StorageObjectTier{
-		ID:             existingID,
-		DeviceID:       deviceID,
-		BlobSHA:        sha,
-		Category:       string(category),
-		Tier:           string(tier),
-		SizeBytes:      sizeBytes,
-		Pinned:         pinned,
-		CloudSynced:    cloudSynced,
-		LastAccessedAt: now,
-	}
-	if putErr := h.tiers.Put(ctx, row); putErr != nil {
+	err := h.inTierTx(ctx, func(txCtx context.Context) error {
+		// Match existing rows by (device_id, blob_sha) WITHOUT restricting to
+		// `artifacts` so non-artifacts rows (e.g. `recordings`) are found and
+		// updated in place without clobbering omitted fields.
+		page, listErr := h.tiers.List(txCtx, ports.ListOpts{
+			Limit: 50,
+			Filter: map[string]string{
+				"device_id": patch.deviceID,
+				"blob_sha":  patch.sha,
+			},
+		})
+
+		var existing *prodcap.StorageObjectTier
+		if listErr == nil && len(page.Items) > 0 {
+			if patch.hasCategory {
+				for i := range page.Items {
+					if page.Items[i].Category == string(patch.category) {
+						existing = &page.Items[i]
+						break
+					}
+				}
+			}
+			if existing == nil {
+				existing = &page.Items[0]
+			}
+		}
+
+		var existingID string
+		cloudSynced := patch.cloudSynced
+		sizeBytes := patch.sizeBytes
+
+		if existing != nil {
+			existingID = existing.ID
+			if !patch.hasTier {
+				if t := gen.StorageTier(existing.Tier); t.Valid() {
+					tier = t
+				}
+			}
+			if !patch.hasCategory {
+				if c := gen.StorageCategory(existing.Category); c.Valid() {
+					category = c
+				}
+			}
+			if !patch.hasPinned {
+				pinned = existing.Pinned
+			}
+			cloudSynced = existing.CloudSynced || patch.cloudSynced
+			if sizeBytes == 0 && existing.SizeBytes > 0 {
+				sizeBytes = existing.SizeBytes
+			}
+		}
+
+		row := prodcap.StorageObjectTier{
+			ID:             existingID,
+			DeviceID:       patch.deviceID,
+			BlobSHA:        patch.sha,
+			Category:       string(category),
+			Tier:           string(tier),
+			SizeBytes:      sizeBytes,
+			Pinned:         pinned,
+			CloudSynced:    cloudSynced,
+			LastAccessedAt: patch.now,
+		}
+		return h.tiers.Put(txCtx, row)
+	})
+	if err != nil {
 		acct, _ := ports.RequireAccount(ctx)
 		h.logOutcome(ctx, slog.LevelWarn, acct, "", "", "tier_upsert_failed")
 	}
@@ -906,35 +1328,43 @@ func (h *Handler) touchTierOnRead(
 	pinned := false
 	resolvedDev := deviceID
 
-	if h.tiers == nil {
+	// Only mutate device-scoped tier metadata when `device_id` was explicitly
+	// provided on GetBlob; omitting `device_id` must never cross-mutate an
+	// arbitrary device's `storage_object_tiers` row.
+	if h.tiers == nil || deviceID == "" {
 		return tier, category, pinned, resolvedDev
 	}
 
-	filter := map[string]string{"blob_sha": sha}
-	if deviceID != "" {
-		filter["device_id"] = deviceID
-	}
-	page, err := h.tiers.List(ctx, ports.ListOpts{
-		Limit:  1,
-		Filter: filter,
+	h.tierMu.Lock()
+	defer h.tierMu.Unlock()
+
+	err := h.inTierTx(ctx, func(txCtx context.Context) error {
+		page, listErr := h.tiers.List(txCtx, ports.ListOpts{
+			Limit: 1,
+			Filter: map[string]string{
+				"device_id": deviceID,
+				"blob_sha":  sha,
+			},
+		})
+		if listErr != nil || len(page.Items) == 0 {
+			return listErr
+		}
+
+		row := page.Items[0]
+		if t := gen.StorageTier(row.Tier); t.Valid() {
+			tier = t
+		}
+		if c := gen.StorageCategory(row.Category); c.Valid() {
+			category = c
+		}
+		pinned = row.Pinned
+		resolvedDev = row.DeviceID
+
+		row.CloudSynced = true
+		row.LastAccessedAt = now
+		return h.tiers.Put(txCtx, row)
 	})
-	if err != nil || len(page.Items) == 0 {
-		return tier, category, pinned, resolvedDev
-	}
-
-	row := page.Items[0]
-	if t := gen.StorageTier(row.Tier); t.Valid() {
-		tier = t
-	}
-	if c := gen.StorageCategory(row.Category); c.Valid() {
-		category = c
-	}
-	pinned = row.Pinned
-	resolvedDev = row.DeviceID
-
-	row.CloudSynced = true
-	row.LastAccessedAt = now
-	if putErr := h.tiers.Put(ctx, row); putErr != nil {
+	if err != nil {
 		acct, _ := ports.RequireAccount(ctx)
 		h.logOutcome(ctx, slog.LevelWarn, acct, "", "", "tier_touch_failed")
 	}
@@ -1235,6 +1665,7 @@ func WireApp(a *app.App) {
 		Blobs:           blobStore,
 		Meta:            devStore.Blobs,
 		Tiers:           tierStore,
+		TierTx:          a.Tx,
 		Meter:           usageMeter,
 		IdempotencyRepo: a.Repos.Idempotency,
 		Clock:           a.Clock,
@@ -1271,6 +1702,9 @@ func buildGCSStoreFromApp(a *app.App) (*gcs.Store, error) {
 
 	emulatorHost := lookup("STORAGE_EMULATOR_HOST")
 	publicEndpoint := lookup("STORAGE_PUBLIC_URL")
+	if emulatorHost != "" && publicEndpoint == "" {
+		publicEndpoint = gcs.DefaultEmulatorPublicEndpoint(emulatorHost)
+	}
 	signingEmail := lookup("GCS_SIGNING_EMAIL")
 
 	var saJSON []byte
@@ -1311,14 +1745,267 @@ func logWireFailure(logger *slog.Logger, outcome string) {
 	)
 }
 
-type memoryIdempotencyRepo struct {
-	mu      sync.RWMutex
-	records map[string]map[string]httpx.IdempotencyRecord
+func scopeIdempotencyKey(ctx context.Context, rawKey string) string {
+	var principalScope string
+	if p, ok := authzenforcer.PrincipalFromContext(ctx); ok {
+		principalScope = strings.Join([]string{
+			strings.TrimSpace(p.AuthMethod),
+			strings.TrimSpace(p.Subject),
+			strings.TrimSpace(p.UserID),
+		}, "|")
+	}
+	sum := sha256.Sum256([]byte(principalScope + "\x00" + rawKey))
+	return hex.EncodeToString(sum[:])
 }
 
-func newMemoryIdempotencyRepo() *memoryIdempotencyRepo {
+func newUploadID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("blobs: generate upload_id: %w", err)
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+func isValidUploadID(id string) bool {
+	if len(id) < 8 || len(id) > 64 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		ok := (c >= '0' && c <= '9') ||
+			(c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			c == '_' || c == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+type trackedStagingUpload struct {
+	id        string
+	expiresAt time.Time
+}
+
+type stagingTracker struct {
+	mu      sync.Mutex
+	clock   ports.Clock
+	entries map[string][]trackedStagingUpload
+}
+
+func newStagingTracker(clk ports.Clock) *stagingTracker {
+	if clk == nil {
+		clk = ports.RealClock{}
+	}
+	return &stagingTracker{
+		clock:   clk,
+		entries: make(map[string][]trackedStagingUpload),
+	}
+}
+
+func (s *stagingTracker) key(acct, sha string) string {
+	return acct + ":" + sha
+}
+
+func (s *stagingTracker) add(acct, sha, uploadID string, expiresAt time.Time) {
+	if s == nil || uploadID == "" {
+		return
+	}
+	now := s.clock.Now().UTC()
+	k := s.key(acct, sha)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if len(s.entries) >= maxTrackedStagingKeys {
+		for ek, list := range s.entries {
+			kept := filterLiveStaging(list, now)
+			if len(kept) == 0 {
+				delete(s.entries, ek)
+			} else {
+				s.entries[ek] = kept
+			}
+		}
+		if len(s.entries) >= maxTrackedStagingKeys {
+			for ek := range s.entries {
+				delete(s.entries, ek)
+				break
+			}
+		}
+	}
+
+	cur := filterLiveStaging(s.entries[k], now)
+	// Prepend newest upload ID so finalize checks the latest upload first.
+	next := make([]trackedStagingUpload, 0, len(cur)+1)
+	next = append(next, trackedStagingUpload{id: uploadID, expiresAt: expiresAt})
+	for _, item := range cur {
+		if item.id != uploadID {
+			next = append(next, item)
+		}
+	}
+	if len(next) > maxTrackedUploadsPerKey {
+		next = next[:maxTrackedUploadsPerKey]
+	}
+	s.entries[k] = next
+}
+
+func (s *stagingTracker) list(acct, sha string) []string {
+	if s == nil {
+		return nil
+	}
+	now := s.clock.Now().UTC()
+	k := s.key(acct, sha)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cur := filterLiveStaging(s.entries[k], now)
+	if len(cur) == 0 {
+		delete(s.entries, k)
+		return nil
+	}
+	s.entries[k] = cur
+	out := make([]string, len(cur))
+	for i, item := range cur {
+		out[i] = item.id
+	}
+	return out
+}
+
+func (s *stagingTracker) remove(acct, sha, uploadID string) {
+	if s == nil || uploadID == "" {
+		return
+	}
+	k := s.key(acct, sha)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cur := s.entries[k]
+	if len(cur) == 0 {
+		return
+	}
+	kept := cur[:0]
+	for _, item := range cur {
+		if item.id != uploadID {
+			kept = append(kept, item)
+		}
+	}
+	if len(kept) == 0 {
+		delete(s.entries, k)
+	} else {
+		s.entries[k] = kept
+	}
+}
+
+func filterLiveStaging(in []trackedStagingUpload, now time.Time) []trackedStagingUpload {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]trackedStagingUpload, 0, len(in))
+	for _, item := range in {
+		// Retain briefly past URL expiry so a client that finished PUT right
+		// before expiry can still finalize.
+		if !item.expiresAt.IsZero() && now.After(item.expiresAt.Add(5*time.Minute)) {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+// nonTransientIdempotencyRepo wraps an idempotency repository so transient
+// pre-upload finalize errors (404 not_found when PUT has not completed yet, and
+// 422 validation_failed on corrupt upload before retry) are never cached.
+type nonTransientIdempotencyRepo struct {
+	inner ports.Repo[httpx.IdempotencyRecord]
+}
+
+func (r *nonTransientIdempotencyRepo) Get(ctx context.Context, id string) (httpx.IdempotencyRecord, error) {
+	return r.inner.Get(ctx, id)
+}
+
+func (r *nonTransientIdempotencyRepo) List(ctx context.Context, opts ports.ListOpts) (ports.Page[httpx.IdempotencyRecord], error) {
+	return r.inner.List(ctx, opts)
+}
+
+func (r *nonTransientIdempotencyRepo) Put(ctx context.Context, v httpx.IdempotencyRecord) error {
+	if v.StatusCode == http.StatusNotFound || v.StatusCode == http.StatusUnprocessableEntity {
+		return nil
+	}
+	return r.inner.Put(ctx, v)
+}
+
+func (r *nonTransientIdempotencyRepo) Delete(ctx context.Context, id string) error {
+	return r.inner.Delete(ctx, id)
+}
+
+type memoryIdempotencyRepo struct {
+	mu         sync.Mutex
+	clock      ports.Clock
+	maxEntries int
+	total      int
+	records    map[string]map[string]httpx.IdempotencyRecord
+}
+
+func newMemoryIdempotencyRepo(clk ports.Clock, maxEntries int) *memoryIdempotencyRepo {
+	if clk == nil {
+		clk = ports.RealClock{}
+	}
+	if maxEntries <= 0 {
+		maxEntries = defaultMaxIdempotencyEntries
+	}
 	return &memoryIdempotencyRepo{
-		records: make(map[string]map[string]httpx.IdempotencyRecord),
+		clock:      clk,
+		maxEntries: maxEntries,
+		records:    make(map[string]map[string]httpx.IdempotencyRecord),
+	}
+}
+
+func (m *memoryIdempotencyRepo) isExpired(rec httpx.IdempotencyRecord, now time.Time) bool {
+	return !rec.ExpiresAt.IsZero() && !now.Before(rec.ExpiresAt)
+}
+
+func (m *memoryIdempotencyRepo) pruneExpiredLocked(now time.Time) {
+	for acct, bucket := range m.records {
+		for id, rec := range bucket {
+			if m.isExpired(rec, now) {
+				delete(bucket, id)
+				m.total--
+			}
+		}
+		if len(bucket) == 0 {
+			delete(m.records, acct)
+		}
+	}
+}
+
+func (m *memoryIdempotencyRepo) evictOldestLocked() {
+	var (
+		victimAcct string
+		victimID   string
+		victimRec  httpx.IdempotencyRecord
+		found      bool
+	)
+	for acct, bucket := range m.records {
+		for id, rec := range bucket {
+			if !found ||
+				rec.ExpiresAt.Before(victimRec.ExpiresAt) ||
+				(rec.ExpiresAt.Equal(victimRec.ExpiresAt) && rec.CreatedAt.Before(victimRec.CreatedAt)) {
+				victimAcct = acct
+				victimID = id
+				victimRec = rec
+				found = true
+			}
+		}
+	}
+	if found {
+		delete(m.records[victimAcct], victimID)
+		m.total--
+		if len(m.records[victimAcct]) == 0 {
+			delete(m.records, victimAcct)
+		}
 	}
 }
 
@@ -1327,10 +2014,19 @@ func (m *memoryIdempotencyRepo) Get(ctx context.Context, id string) (httpx.Idemp
 	if err != nil {
 		return httpx.IdempotencyRecord{}, err
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	now := m.clock.Now().UTC()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	rec, ok := m.records[acct][id]
 	if !ok {
+		return httpx.IdempotencyRecord{}, ports.ErrNotFound
+	}
+	if m.isExpired(rec, now) {
+		delete(m.records[acct], id)
+		m.total--
+		if len(m.records[acct]) == 0 {
+			delete(m.records, acct)
+		}
 		return httpx.IdempotencyRecord{}, ports.ErrNotFound
 	}
 	return httpx.CloneIdempotencyRecord(rec), nil
@@ -1341,8 +2037,10 @@ func (m *memoryIdempotencyRepo) List(ctx context.Context, _ ports.ListOpts) (por
 	if err != nil {
 		return ports.Page[httpx.IdempotencyRecord]{}, err
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	now := m.clock.Now().UTC()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pruneExpiredLocked(now)
 	items := make([]httpx.IdempotencyRecord, 0, len(m.records[acct]))
 	for _, rec := range m.records[acct] {
 		items = append(items, httpx.CloneIdempotencyRecord(rec))
@@ -1355,12 +2053,29 @@ func (m *memoryIdempotencyRepo) Put(ctx context.Context, v httpx.IdempotencyReco
 	if err != nil {
 		return err
 	}
+	now := m.clock.Now().UTC()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	if m.records[acct] != nil {
+		if _, exists := m.records[acct][v.ID]; exists {
+			m.records[acct][v.ID] = httpx.CloneIdempotencyRecord(v)
+			return nil
+		}
+	}
+
+	if m.total >= m.maxEntries {
+		m.pruneExpiredLocked(now)
+		for m.total >= m.maxEntries {
+			m.evictOldestLocked()
+		}
+	}
+
 	if m.records[acct] == nil {
 		m.records[acct] = make(map[string]httpx.IdempotencyRecord)
 	}
 	m.records[acct][v.ID] = httpx.CloneIdempotencyRecord(v)
+	m.total++
 	return nil
 }
 
@@ -1375,5 +2090,9 @@ func (m *memoryIdempotencyRepo) Delete(ctx context.Context, id string) error {
 		return ports.ErrNotFound
 	}
 	delete(m.records[acct], id)
+	m.total--
+	if len(m.records[acct]) == 0 {
+		delete(m.records, acct)
+	}
 	return nil
 }

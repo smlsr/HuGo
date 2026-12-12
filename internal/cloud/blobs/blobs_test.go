@@ -136,6 +136,13 @@ func (g *testGCSDouble) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		obj := testGCSObject{bucket: bucket, name: name, contentType: ct, data: body, createdAt: time.Now().UTC()}
 		g.mu.Lock()
+		if r.URL.Query().Get("ifGenerationMatch") == "0" {
+			if _, exists := g.objects[bucket+"/"+name]; exists {
+				g.mu.Unlock()
+				http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+				return
+			}
+		}
 		g.objects[bucket+"/"+name] = obj
 		g.mu.Unlock()
 		g.writeMeta(w, obj)
@@ -144,6 +151,85 @@ func (g *testGCSDouble) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if strings.HasPrefix(p, "/storage/v1/b/") {
 		rest := strings.TrimPrefix(p, "/storage/v1/b/")
+
+		if r.Method == http.MethodGet && strings.HasSuffix(rest, "/o") {
+			bucket := strings.TrimSuffix(rest, "/o")
+			prefix := r.URL.Query().Get("prefix")
+			g.mu.RLock()
+			items := make([]map[string]any, 0)
+			for _, obj := range g.objects {
+				if obj.bucket == bucket && strings.HasPrefix(obj.name, prefix) {
+					items = append(items, map[string]any{
+						"name":        obj.name,
+						"bucket":      obj.bucket,
+						"contentType": obj.contentType,
+						"size":        strconv.Itoa(len(obj.data)),
+						"timeCreated": obj.createdAt.UTC().Format(time.RFC3339Nano),
+					})
+				}
+			}
+			g.mu.RUnlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
+			return
+		}
+
+		if r.Method == http.MethodPost && strings.Contains(rest, "/copyTo/b/") {
+			left, right, ok := strings.Cut(rest, "/copyTo/b/")
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			srcBucket, srcRaw, ok1 := strings.Cut(left, "/o/")
+			dstBucket, dstRaw, ok2 := strings.Cut(right, "/o/")
+			if !ok1 || !ok2 {
+				http.NotFound(w, r)
+				return
+			}
+			srcName, err1 := url.PathUnescape(srcRaw)
+			dstName, err2 := url.PathUnescape(dstRaw)
+			if err1 != nil || err2 != nil {
+				http.Error(w, "bad name", http.StatusBadRequest)
+				return
+			}
+			var override struct {
+				ContentType string `json:"contentType"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&override)
+
+			g.mu.Lock()
+			srcObj, exists := g.objects[srcBucket+"/"+srcName]
+			if !exists {
+				g.mu.Unlock()
+				http.NotFound(w, r)
+				return
+			}
+			if r.URL.Query().Get("ifGenerationMatch") == "0" {
+				if _, dstExists := g.objects[dstBucket+"/"+dstName]; dstExists {
+					g.mu.Unlock()
+					http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+					return
+				}
+			}
+			ct := srcObj.contentType
+			if override.ContentType != "" {
+				ct = override.ContentType
+			}
+			cp := make([]byte, len(srcObj.data))
+			copy(cp, srcObj.data)
+			dstObj := testGCSObject{
+				bucket:      dstBucket,
+				name:        dstName,
+				contentType: ct,
+				data:        cp,
+				createdAt:   time.Now().UTC(),
+			}
+			g.objects[dstBucket+"/"+dstName] = dstObj
+			g.mu.Unlock()
+			g.writeMeta(w, dstObj)
+			return
+		}
+
 		bucket, after, ok := strings.Cut(rest, "/o/")
 		if !ok {
 			http.NotFound(w, r)
@@ -201,11 +287,39 @@ func (g *testGCSDouble) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPut:
 		body, _ := io.ReadAll(r.Body)
+		if rng := strings.TrimSpace(r.Header.Get("X-Goog-Content-Length-Range")); rng != "" {
+			minStr, maxStr, ok := strings.Cut(rng, ",")
+			if !ok {
+				http.Error(w, "invalid range", http.StatusBadRequest)
+				return
+			}
+			minLen, err1 := strconv.ParseInt(strings.TrimSpace(minStr), 10, 64)
+			maxLen, err2 := strconv.ParseInt(strings.TrimSpace(maxStr), 10, 64)
+			if err1 != nil || err2 != nil || minLen < 0 || maxLen < minLen {
+				http.Error(w, "invalid range", http.StatusBadRequest)
+				return
+			}
+			if int64(len(body)) < minLen {
+				http.Error(w, "upload smaller than signed range", http.StatusBadRequest)
+				return
+			}
+			if int64(len(body)) > maxLen {
+				http.Error(w, "upload exceeds signed range", http.StatusRequestEntityTooLarge)
+				return
+			}
+		}
 		ct := r.Header.Get("Content-Type")
 		if ct == "" {
 			ct = gcs.DefaultContentType
 		}
 		g.mu.Lock()
+		if strings.TrimSpace(r.Header.Get("X-Goog-If-Generation-Match")) == "0" {
+			if _, exists := g.objects[bucket+"/"+name]; exists {
+				g.mu.Unlock()
+				http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+				return
+			}
+		}
 		g.objects[bucket+"/"+name] = testGCSObject{
 			bucket:      bucket,
 			name:        name,
@@ -430,6 +544,7 @@ func setupBlobsFixture(t *testing.T) *blobsFixture {
 		Blobs:  gcsStore,
 		Meta:   devStore.Blobs,
 		Tiers:  prodStore.StorageObjectTiers(),
+		TierTx: prodStore,
 		Meter:  usageMeter,
 		Clock:  clk,
 		Logger: logger,
@@ -658,9 +773,9 @@ func TestAC1_ExistingBlobReturnsExistsTrueWithoutURL(t *testing.T) {
 		t.Fatalf("dedupeBlob size/sha mismatch: got size=%d sha=%s", dedupeBlob.Size, dedupeBlob.Sha256)
 	}
 
-	// Wrong-hash upload MUST be refused on finalize with 422, corrupt object purged, and NO metadata committed.
+	// Wrong-hash upload MUST be refused on finalize with 422, corrupt staging object purged, and NO metadata committed.
 	declaredPayload := []byte("expected payload A")
-	wrongPayload := []byte("tampered payload B!")
+	wrongPayload := []byte("tampered payload B")
 	declaredSHA := sha256Hex(declaredPayload)
 	declaredSize := int64(len(declaredPayload))
 
@@ -762,8 +877,8 @@ func TestAC2_CrossTenantGetBlobReturns404(t *testing.T) {
 	if gb.Exists {
 		t.Fatalf("globex initiate leaked acme blob existence (Exists=true)")
 	}
-	if gb.UploadUrl == nil || !strings.Contains(*gb.UploadUrl, "/accounts/"+globexAccountID+"/blobs/"+digest) {
-		t.Fatalf("globex upload URL not scoped to globex tenant: %v", gb.UploadUrl)
+	if gb.UploadUrl == nil || !strings.Contains(*gb.UploadUrl, "/accounts/"+globexAccountID+"/staging/"+digest+"/") {
+		t.Fatalf("globex upload URL not scoped to globex tenant staging prefix: %v", gb.UploadUrl)
 	}
 
 	// Malformed sha on getBlob -> 404 without leaking internals.
@@ -1615,5 +1730,570 @@ func TestAC_CR012_1_StorageMeteringAndOTelStorageBytes(t *testing.T) {
 	}
 	if storageBytesByOp["egress"] != size {
 		t.Fatalf("hugo.usage.storage_bytes{op=egress} = %d, want %d (must not double-count replay)", storageBytesByOp["egress"], size)
+	}
+}
+
+// ============================================================================
+// Round 1 Bugbot Regression Tests (Defects #1, #2, #4, #5, #6)
+// ============================================================================
+
+// TestBugbot1_PostFinalizeOverwriteAndConcurrentPurgeIsolation verifies Defect #1:
+//  1. Upload URLs target isolated per-upload staging keys, so an earlier issued
+//     `upload_url` cannot overwrite a canonical blob after another upload finalizes.
+//  2. A concurrent corrupt upload failing SHA-256 verification purges ONLY its own
+//     staging object and NEVER deletes an already-promoted canonical blob.
+func TestBugbot1_PostFinalizeOverwriteAndConcurrentPurgeIsolation(t *testing.T) {
+	fx := setupBlobsFixture(t)
+	ownerTok := mintToken(t, "owner@acme.test", "acme")
+	acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+
+	payload := []byte("immutable canonical blob content!")
+	digest := sha256Hex(payload)
+	size := int64(len(payload))
+	ct := "application/octet-stream"
+
+	// Client A initiates upload -> receives staged upload URL #1.
+	initA := doJSON(t, fx.router, http.MethodPost, "/api/v1/blobs/uploads", ownerTok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256": digest, "size": size, "content_type": ct,
+	}, nil)
+	if initA.Code != http.StatusOK {
+		t.Fatalf("client A initiate status=%d body=%s", initA.Code, initA.Body.String())
+	}
+	var blobA gen.Blob
+	_ = json.Unmarshal(initA.Body.Bytes(), &blobA)
+	if blobA.UploadUrl == nil || !strings.Contains(*blobA.UploadUrl, "/staging/"+digest+"/") {
+		t.Fatalf("client A upload_url=%v does not target isolated staging key", blobA.UploadUrl)
+	}
+
+	// Client B initiates upload -> receives distinct staged upload URL #2.
+	initB := doJSON(t, fx.router, http.MethodPost, "/api/v1/blobs/uploads", ownerTok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256": digest, "size": size, "content_type": ct,
+	}, nil)
+	if initB.Code != http.StatusOK {
+		t.Fatalf("client B initiate status=%d body=%s", initB.Code, initB.Body.String())
+	}
+	var blobB gen.Blob
+	_ = json.Unmarshal(initB.Body.Bytes(), &blobB)
+	if blobB.UploadUrl == nil || *blobB.UploadUrl == *blobA.UploadUrl {
+		t.Fatalf("expected distinct per-upload staging URLs: A=%v B=%v", blobA.UploadUrl, blobB.UploadUrl)
+	}
+
+	// Client C initiates upload -> uploads corrupt bytes of same length before finalize.
+	initC := doJSON(t, fx.router, http.MethodPost, "/api/v1/blobs/uploads", ownerTok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256": digest, "size": size, "content_type": ct,
+	}, nil)
+	var blobC gen.Blob
+	_ = json.Unmarshal(initC.Body.Bytes(), &blobC)
+	corrupt := bytes.Repeat([]byte("Z"), len(payload))
+	putSignedURL(t, *blobC.UploadUrl, http.MethodPut, *blobC.UploadHeaders, corrupt)
+
+	// Client B uploads valid bytes and finalizes -> promotes canonical blob.
+	putSignedURL(t, *blobB.UploadUrl, http.MethodPut, *blobB.UploadHeaders, payload)
+	finB := doJSON(t, fx.router, http.MethodPost, "/api/v1/blobs/uploads", ownerTok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256": digest, "size": size, "content_type": ct, "finalize": true,
+	}, nil)
+	if finB.Code != http.StatusOK {
+		t.Fatalf("client B finalize status=%d body=%s", finB.Code, finB.Body.String())
+	}
+
+	// Now Client A attempts a post-finalize PUT of corrupt bytes using its earlier issued URL.
+	putSignedURL(t, *blobA.UploadUrl, http.MethodPut, *blobA.UploadHeaders, corrupt)
+
+	// Verify canonical blob is STILL present and holds exact verified bytes (uncorrupted!).
+	rc, _, err := fx.gcsStore.Get(acmeCtx, digest)
+	if err != nil {
+		t.Fatalf("canonical blob missing after post-finalize stale PUT: %v", err)
+	}
+	gotBytes, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if !bytes.Equal(gotBytes, payload) {
+		t.Fatalf("canonical blob overwritten by stale upload_url! got=%q want=%q", gotBytes, payload)
+	}
+
+	// Verify concurrent corrupt-upload finalize (before metadata commit) never purges a canonical blob:
+	// start a separate digest where valid + corrupt staging objects both exist, and finalize succeeds
+	// while purging ONLY the corrupt staging object.
+	payload2 := []byte("concurrent-safe-blob-payload-data")
+	digest2 := sha256Hex(payload2)
+	size2 := int64(len(payload2))
+
+	uGoodInit := doJSON(t, fx.router, http.MethodPost, "/api/v1/blobs/uploads", ownerTok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256": digest2, "size": size2, "content_type": ct,
+	}, nil)
+	var uGood gen.Blob
+	_ = json.Unmarshal(uGoodInit.Body.Bytes(), &uGood)
+	putSignedURL(t, *uGood.UploadUrl, http.MethodPut, *uGood.UploadHeaders, payload2)
+
+	uBadInit := doJSON(t, fx.router, http.MethodPost, "/api/v1/blobs/uploads", ownerTok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256": digest2, "size": size2, "content_type": ct,
+	}, nil)
+	var uBad gen.Blob
+	_ = json.Unmarshal(uBadInit.Body.Bytes(), &uBad)
+	putSignedURL(t, *uBad.UploadUrl, http.MethodPut, *uBad.UploadHeaders, bytes.Repeat([]byte("Q"), len(payload2)))
+
+	// Finalize discovers the bad newest staging object, purges ONLY that staging object,
+	// and promotes the verified staging object to canonical!
+	fin2 := doJSON(t, fx.router, http.MethodPost, "/api/v1/blobs/uploads", ownerTok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256": digest2, "size": size2, "content_type": ct, "finalize": true,
+	}, nil)
+	if fin2.Code != http.StatusOK {
+		t.Fatalf("finalize with concurrent corrupt+valid staging status=%d body=%s, want 200", fin2.Code, fin2.Body.String())
+	}
+	rc2, _, err := fx.gcsStore.Get(acmeCtx, digest2)
+	if err != nil {
+		t.Fatalf("canonical blob2 missing: %v", err)
+	}
+	got2, _ := io.ReadAll(rc2)
+	_ = rc2.Close()
+	if !bytes.Equal(got2, payload2) {
+		t.Fatalf("canonical blob2 mismatch: got=%q want=%q", got2, payload2)
+	}
+}
+
+// TestBugbot2_EmulatorHostPublicURLFallback verifies Defect #2:
+// When STORAGE_EMULATOR_HOST uses a Docker-internal service hostname
+// (`http://fake-gcs-server:4443`) and STORAGE_PUBLIC_URL is unset, WireApp
+// derives host-reachable `http://127.0.0.1:4443` signed URLs.
+func TestBugbot2_EmulatorHostPublicURLFallback(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "cloud_emu_fallback.db")
+	fixedNow := time.Now().UTC().Truncate(time.Second)
+	clk := fakes.NewFakeClock(fixedNow)
+
+	core, err := corestore.Open(ctx, corestore.Config{Dialect: corestore.DialectSQLite, DSN: dbPath})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = core.Close() })
+	if err := core.Migrate(ctx); err != nil {
+		t.Fatalf("core.Migrate: %v", err)
+	}
+	sqlDB, _ := core.DB().DB()
+	if err := devices.MigrateSQLiteCloudTables(ctx, sqlDB); err != nil {
+		t.Fatalf("MigrateSQLiteCloudTables: %v", err)
+	}
+	if err := prodcap.MigrateSQLite(ctx, sqlDB); err != nil {
+		t.Fatalf("prodcap.MigrateSQLite: %v", err)
+	}
+	if err := core.Accounts().Put(ctx, corestore.Account{ID: acmeAccountID, Name: "Acme", Slug: "acme", PlanID: "pro", CreatedAt: fixedNow}); err != nil {
+		t.Fatalf("seed account: %v", err)
+	}
+	ownerName := "Owner Acme"
+	if err := core.Users().Put(ctx, corestore.User{ID: acmeOwnerID, Email: "owner@acme.test", DisplayName: &ownerName, AuthType: "sso", Status: "active", CreatedAt: fixedNow}); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	if _, err := authzload.NewLoader(core, nil).LoadDefault(ctx); err != nil {
+		t.Fatalf("LoadDefault: %v", err)
+	}
+	enfSeed, err := enforcer.New(enforcer.Config{DB: core.DB()})
+	if err != nil {
+		t.Fatalf("enforcer.New: %v", err)
+	}
+	_, _ = enfSeed.AddGroupingPolicy(ctx, enforcer.SubjectForUser(acmeOwnerID), "role:owner", enforcer.DomainForAccount(acmeAccountID))
+	_ = enfSeed.Close(ctx)
+
+	t.Setenv("HUGO_ENV", "local")
+	t.Setenv("SESSION_SIGNING_KEY", testSigningKeyHex)
+	t.Setenv("STORAGE_EMULATOR_HOST", "http://fake-gcs-server:4443")
+	t.Setenv("STORAGE_PUBLIC_URL", "")
+	t.Setenv("BLOBS_BUCKET", "blobs")
+
+	cloudApp, err := app.New(ctx, app.Config{
+		Role:        app.RoleAPI,
+		Env:         "local",
+		BlobsBucket: "blobs",
+	},
+		app.WithClock(clk),
+		app.WithRegistrations(
+			func(a *app.App) { a.Repos.Register("core.store", core) },
+			prodcap.WireCloud,
+			enforcer.WireApp,
+			blobs.WireApp,
+		),
+	)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = cloudApp.Close(context.Background()) })
+
+	tok := mintToken(t, "owner@acme.test", "acme")
+	payload := []byte("docker-fallback-check")
+	rec := doJSON(t, cloudApp.Router, http.MethodPost, "/api/v1/blobs/uploads", tok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256":       sha256Hex(payload),
+		"size":         int64(len(payload)),
+		"content_type": "text/plain",
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("initiate status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var out gen.Blob
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if out.UploadUrl == nil || !strings.HasPrefix(*out.UploadUrl, "http://127.0.0.1:4443/") {
+		t.Fatalf("upload_url = %v, want host-reachable http://127.0.0.1:4443/ prefix", out.UploadUrl)
+	}
+}
+
+// TestBugbot4_SignedUploadEnforcesDeclaredLength verifies Defect #4:
+// Issued signed PUT URLs bind X-Goog-Content-Length-Range in X-Goog-SignedHeaders
+// and reject oversized PUT writes directly at object storage before finalize.
+func TestBugbot4_SignedUploadEnforcesDeclaredLength(t *testing.T) {
+	fx := setupBlobsFixture(t)
+	ownerTok := mintToken(t, "owner@acme.test", "acme")
+
+	payload := []byte("16-byte-payload!")
+	digest := sha256Hex(payload)
+	rec := doJSON(t, fx.router, http.MethodPost, "/api/v1/blobs/uploads", ownerTok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256":       digest,
+		"size":         int64(len(payload)),
+		"content_type": "application/octet-stream",
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("initiate status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var out gen.Blob
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if out.UploadHeaders == nil || (*out.UploadHeaders)["X-Goog-Content-Length-Range"] != "16,16" {
+		t.Fatalf("upload_headers = %v, want X-Goog-Content-Length-Range=16,16", out.UploadHeaders)
+	}
+	if (*out.UploadHeaders)["X-Goog-If-Generation-Match"] != "0" {
+		t.Fatalf("upload_headers = %v, want X-Goog-If-Generation-Match=0", out.UploadHeaders)
+	}
+	u, err := url.Parse(*out.UploadUrl)
+	if err != nil {
+		t.Fatalf("url.Parse: %v", err)
+	}
+	if !strings.Contains(u.Query().Get("X-Goog-SignedHeaders"), "x-goog-content-length-range") {
+		t.Fatalf("X-Goog-SignedHeaders=%q missing x-goog-content-length-range", u.Query().Get("X-Goog-SignedHeaders"))
+	}
+
+	// Sending 32 bytes against a 16-byte signed URL MUST fail at PUT time with 413.
+	req, _ := http.NewRequest(http.MethodPut, *out.UploadUrl, bytes.NewReader(bytes.Repeat([]byte("A"), 32)))
+	for k, v := range *out.UploadHeaders {
+		req.Header.Set(k, v)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("oversized PUT: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized PUT status=%d, want 413", resp.StatusCode)
+	}
+}
+
+// TestBugbot5_IdempotencyTTLNoTransientErrorCachingPrincipalScopeAndBound verifies Defect #5:
+// 1. Idempotency TTL is strictly shorter than signed URL TTL so expired URLs are never replayed.
+// 2. Transient 404 (pre-upload finalize) and 422 (hash mismatch) responses are NOT cached.
+// 3. Idempotency keys are scoped per authenticated principal inside the same account.
+// 4. Fallback in-memory idempotency store is bounded and evicts expired/oldest entries.
+func TestBugbot5_IdempotencyTTLNoTransientErrorCachingPrincipalScopeAndBound(t *testing.T) {
+	fx := setupBlobsFixture(t)
+	ctx := context.Background()
+
+	// Seed a second principal in the same `acme` account with blob:write (`role:owner`).
+	const secondOwnerID = "01J00000000000000000000008"
+	secondName := "Second Owner Acme"
+	if err := fx.coreStore.Users().Put(ctx, corestore.User{
+		ID: secondOwnerID, Email: "owner2@acme.test", DisplayName: &secondName,
+		AuthType: "sso", Status: "active", CreatedAt: fx.clock.Now(),
+	}); err != nil {
+		t.Fatalf("seed second owner: %v", err)
+	}
+	if _, err := fx.enforcer.AddGroupingPolicy(ctx, enforcer.SubjectForUser(secondOwnerID), "role:owner", enforcer.DomainForAccount(acmeAccountID)); err != nil {
+		t.Fatalf("grant second owner: %v", err)
+	}
+
+	owner1Tok := mintToken(t, "owner@acme.test", "acme")
+	owner2Tok := mintToken(t, "owner2@acme.test", "acme")
+
+	// 1. Idempotency TTL < min(uploadTTL=15m, downloadTTL=5m) -> 4m; advancing 4m1s MUST mint a fresh unexpired URL!
+	p1 := []byte("idempotency-ttl-check")
+	d1 := sha256Hex(p1)
+	body1 := gen.CreateBlobUploadJSONRequestBody{
+		"sha256": d1, "size": int64(len(p1)), "content_type": "text/plain",
+	}
+	r1 := doJSON(t, fx.router, http.MethodPost, "/api/v1/blobs/uploads", owner1Tok, body1, map[string]string{
+		httpx.HeaderIdempotencyKey: "ttl-key-1",
+	})
+	if r1.Code != http.StatusOK {
+		t.Fatalf("r1 status=%d body=%s", r1.Code, r1.Body.String())
+	}
+	var b1 gen.Blob
+	_ = json.Unmarshal(r1.Body.Bytes(), &b1)
+
+	fx.clock.Advance(4*time.Minute + time.Second)
+	r2 := doJSON(t, fx.router, http.MethodPost, "/api/v1/blobs/uploads", owner1Tok, body1, map[string]string{
+		httpx.HeaderIdempotencyKey: "ttl-key-1",
+	})
+	if r2.Code != http.StatusOK {
+		t.Fatalf("r2 after expiry status=%d body=%s", r2.Code, r2.Body.String())
+	}
+	var b2 gen.Blob
+	_ = json.Unmarshal(r2.Body.Bytes(), &b2)
+	if *b2.UploadUrl == *b1.UploadUrl || !b2.UploadExpiresAt.After(*b1.UploadExpiresAt) {
+		t.Fatalf("expected fresh unexpired upload_url after idempotency TTL elapsed: old=%v new=%v", b1.UploadExpiresAt, b2.UploadExpiresAt)
+	}
+
+	// 2. Pre-upload finalize (404) and wrong-hash finalize (422) MUST NOT be cached.
+	p2 := []byte("retry-after-transient-err!")
+	d2 := sha256Hex(p2)
+	init2 := doJSON(t, fx.router, http.MethodPost, "/api/v1/blobs/uploads", owner1Tok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256": d2, "size": int64(len(p2)), "content_type": "text/plain",
+	}, nil)
+	var bInit2 gen.Blob
+	_ = json.Unmarshal(init2.Body.Bytes(), &bInit2)
+
+	finBody2 := gen.CreateBlobUploadJSONRequestBody{
+		"sha256": d2, "size": int64(len(p2)), "content_type": "text/plain", "finalize": true,
+	}
+	// Finalize BEFORE PUT -> 404 (must NOT poison Idempotency-Key).
+	preFin := doJSON(t, fx.router, http.MethodPost, "/api/v1/blobs/uploads", owner1Tok, finBody2, map[string]string{
+		httpx.HeaderIdempotencyKey: "fin-retry-key",
+	})
+	if preFin.Code != http.StatusNotFound {
+		t.Fatalf("pre-upload finalize status=%d, want 404", preFin.Code)
+	}
+
+	// Upload corrupt bytes -> finalize returns 422 (must NOT poison Idempotency-Key).
+	putSignedURL(t, *bInit2.UploadUrl, http.MethodPut, *bInit2.UploadHeaders, bytes.Repeat([]byte("X"), len(p2)))
+	badFin := doJSON(t, fx.router, http.MethodPost, "/api/v1/blobs/uploads", owner1Tok, finBody2, map[string]string{
+		httpx.HeaderIdempotencyKey: "fin-retry-key",
+	})
+	if badFin.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("corrupt finalize status=%d, want 422", badFin.Code)
+	}
+
+	// Re-initiate, upload valid bytes, retry finalize with the EXACT SAME Idempotency-Key -> 200 OK!
+	init2Retry := doJSON(t, fx.router, http.MethodPost, "/api/v1/blobs/uploads", owner1Tok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256": d2, "size": int64(len(p2)), "content_type": "text/plain",
+	}, nil)
+	var bInit2Retry gen.Blob
+	_ = json.Unmarshal(init2Retry.Body.Bytes(), &bInit2Retry)
+	putSignedURL(t, *bInit2Retry.UploadUrl, http.MethodPut, *bInit2Retry.UploadHeaders, p2)
+
+	okFin := doJSON(t, fx.router, http.MethodPost, "/api/v1/blobs/uploads", owner1Tok, finBody2, map[string]string{
+		httpx.HeaderIdempotencyKey: "fin-retry-key",
+	})
+	if okFin.Code != http.StatusOK {
+		t.Fatalf("retry finalize after 404/422 with same Idempotency-Key status=%d body=%s, want 200", okFin.Code, okFin.Body.String())
+	}
+
+	// 3. Principal scoping: owner1 and owner2 in same account using SAME Idempotency-Key
+	// with different payloads MUST NOT collide (409) or replay each other's URLs.
+	pA := []byte("principal-a-payload")
+	pB := []byte("principal-b-different-payload")
+	resA := doJSON(t, fx.router, http.MethodPost, "/api/v1/blobs/uploads", owner1Tok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256": sha256Hex(pA), "size": int64(len(pA)), "content_type": "text/plain",
+	}, map[string]string{httpx.HeaderIdempotencyKey: "shared-client-key"})
+	if resA.Code != http.StatusOK {
+		t.Fatalf("owner1 status=%d body=%s", resA.Code, resA.Body.String())
+	}
+	resB := doJSON(t, fx.router, http.MethodPost, "/api/v1/blobs/uploads", owner2Tok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256": sha256Hex(pB), "size": int64(len(pB)), "content_type": "text/plain",
+	}, map[string]string{httpx.HeaderIdempotencyKey: "shared-client-key"})
+	if resB.Code != http.StatusOK {
+		t.Fatalf("owner2 same key different body status=%d body=%s, want 200 (principal-isolated)", resB.Code, resB.Body.String())
+	}
+	var bA, bB gen.Blob
+	_ = json.Unmarshal(resA.Body.Bytes(), &bA)
+	_ = json.Unmarshal(resB.Body.Bytes(), &bB)
+	if bA.Sha256 == bB.Sha256 || *bA.UploadUrl == *bB.UploadUrl {
+		t.Fatalf("principal idempotency cross-replay detected: A=%+v B=%+v", bA, bB)
+	}
+
+	// 4. Bounded fallback memory idempotency store evicts oldest entries cleanly.
+	boundedH, err := blobs.NewHandler(blobs.Config{
+		Blobs:                 fx.gcsStore,
+		Meta:                  fx.devStore.Blobs,
+		Clock:                 fx.clock,
+		IdempotencyMaxEntries: 2,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler(bounded): %v", err)
+	}
+	boundedRouter := chi.NewRouter()
+	mw, _ := enforcer.NewMiddleware(enforcer.MiddlewareConfig{
+		Enforcer: fx.enforcer, Authenticator: fx.authn, Auditor: enforcer.NewMemoryAuditRecorder(),
+	})
+	boundedRouter.Use(mw.Handler)
+	gen.HandlerFromMux(blobs.WrapServer(gen.Unimplemented{}, boundedH), boundedRouter)
+
+	for i := 0; i < 3; i++ {
+		fx.clock.Advance(time.Second)
+		data := []byte("bounded-entry-" + strconv.Itoa(i))
+		rec := doJSON(t, boundedRouter, http.MethodPost, "/api/v1/blobs/uploads", owner1Tok, gen.CreateBlobUploadJSONRequestBody{
+			"sha256": sha256Hex(data), "size": int64(len(data)), "content_type": "text/plain",
+		}, map[string]string{httpx.HeaderIdempotencyKey: "k-" + strconv.Itoa(i)})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("bounded key k-%d status=%d", i, rec.Code)
+		}
+	}
+	// k-0 was oldest and evicted by maxEntries=2, so reusing k-0 with a different payload succeeds (200) instead of 409!
+	evictedReuse := doJSON(t, boundedRouter, http.MethodPost, "/api/v1/blobs/uploads", owner1Tok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256": sha256Hex([]byte("brand-new-after-evict")), "size": int64(21), "content_type": "text/plain",
+	}, map[string]string{httpx.HeaderIdempotencyKey: "k-0"})
+	if evictedReuse.Code != http.StatusOK {
+		t.Fatalf("evicted k-0 reuse status=%d, want 200", evictedReuse.Code)
+	}
+}
+
+// TestBugbot6_TierMetadataPreservationAndDeviceIsolation verifies Defect #6:
+//  1. Omitting storage_tier/category/pinned on finalize or deduped createBlobUpload
+//     preserves existing non-default (host/recordings/pinned=true) values and updates
+//     the existing row in place without creating duplicate `artifacts` rows.
+//  2. GetBlob without `device_id` does NOT cross-mutate any device's `last_accessed_at`.
+//  3. GetBlob with explicit `device_id` refreshes ONLY that device's row safely under concurrency.
+func TestBugbot6_TierMetadataPreservationAndDeviceIsolation(t *testing.T) {
+	fx := setupBlobsFixture(t)
+	ownerTok := mintToken(t, "owner@acme.test", "acme")
+	acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+
+	const dev1 = acmeDeviceID
+	const dev2 = "01J00000000000000000000102"
+	payload := []byte("pinned-host-recording-segment-bytes")
+	digest := sha256Hex(payload)
+	size := int64(len(payload))
+	ct := "video/mp4"
+
+	// 1. Initiate with explicit storage_tier=host, category=recordings, pinned=true on dev1.
+	initRec := doJSON(t, fx.router, http.MethodPost, "/api/v1/blobs/uploads", ownerTok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256":       digest,
+		"size":         size,
+		"content_type": ct,
+		"storage_tier": string(gen.Host),
+		"category":     string(gen.Recordings),
+		"pinned":       true,
+		"device_id":    dev1,
+	}, nil)
+	if initRec.Code != http.StatusOK {
+		t.Fatalf("initiate status=%d body=%s", initRec.Code, initRec.Body.String())
+	}
+	var initBlob gen.Blob
+	_ = json.Unmarshal(initRec.Body.Bytes(), &initBlob)
+	putSignedURL(t, *initBlob.UploadUrl, http.MethodPut, *initBlob.UploadHeaders, payload)
+
+	// 2. Finalize on dev1 OMITTING storage_tier, category, and pinned -> MUST preserve host/recordings/pinned=true!
+	fx.clock.Advance(1 * time.Minute)
+	finRec := doJSON(t, fx.router, http.MethodPost, "/api/v1/blobs/uploads", ownerTok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256":       digest,
+		"size":         size,
+		"content_type": ct,
+		"device_id":    dev1,
+		"finalize":     true,
+	}, nil)
+	if finRec.Code != http.StatusOK {
+		t.Fatalf("finalize status=%d body=%s", finRec.Code, finRec.Body.String())
+	}
+	var finBlob gen.Blob
+	_ = json.Unmarshal(finRec.Body.Bytes(), &finBlob)
+	if *finBlob.StorageTier != gen.Host || *finBlob.Category != gen.Recordings || !*finBlob.Pinned {
+		t.Fatalf("finalize clobbered tier metadata: tier=%v cat=%v pinned=%v", *finBlob.StorageTier, *finBlob.Category, *finBlob.Pinned)
+	}
+
+	// Verify there is STILL exactly 1 row (no duplicate `artifacts` row created!).
+	rowsAfterFin, err := fx.prodStore.StorageObjectTiers().List(acmeCtx, ports.ListOpts{
+		Filter: map[string]string{"device_id": dev1, "blob_sha": digest},
+	})
+	if err != nil || len(rowsAfterFin.Items) != 1 {
+		t.Fatalf("expected 1 tier row after finalize, got %d err=%v", len(rowsAfterFin.Items), err)
+	}
+	rFin := rowsAfterFin.Items[0]
+	if rFin.Tier != "host" || rFin.Category != "recordings" || !rFin.Pinned || !rFin.CloudSynced {
+		t.Fatalf("DB tier row clobbered after finalize: %+v", rFin)
+	}
+
+	// 3. Deduped initiate on dev1 OMITTING optional fields -> MUST preserve host/recordings/pinned=true!
+	fx.clock.Advance(1 * time.Minute)
+	dedupeTime := fx.clock.Now().UTC()
+	dedupeRec := doJSON(t, fx.router, http.MethodPost, "/api/v1/blobs/uploads", ownerTok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256":       digest,
+		"size":         size,
+		"content_type": ct,
+		"device_id":    dev1,
+	}, nil)
+	if dedupeRec.Code != http.StatusOK {
+		t.Fatalf("dedupe status=%d body=%s", dedupeRec.Code, dedupeRec.Body.String())
+	}
+	var dedupeBlob gen.Blob
+	_ = json.Unmarshal(dedupeRec.Body.Bytes(), &dedupeBlob)
+	if *dedupeBlob.StorageTier != gen.Host || *dedupeBlob.Category != gen.Recordings || !*dedupeBlob.Pinned {
+		t.Fatalf("dedupe clobbered tier metadata: tier=%v cat=%v pinned=%v", *dedupeBlob.StorageTier, *dedupeBlob.Category, *dedupeBlob.Pinned)
+	}
+
+	// Also create a second device row (dev2) with local_cache/artifacts/pinned=false.
+	dedupeDev2 := doJSON(t, fx.router, http.MethodPost, "/api/v1/blobs/uploads", ownerTok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256":       digest,
+		"size":         size,
+		"content_type": ct,
+		"storage_tier": string(gen.LocalCache),
+		"category":     string(gen.Artifacts),
+		"pinned":       false,
+		"device_id":    dev2,
+	}, nil)
+	if dedupeDev2.Code != http.StatusOK {
+		t.Fatalf("dev2 dedupe status=%d", dedupeDev2.Code)
+	}
+
+	// 4. Advance clock and call GET /api/v1/blobs/{sha} WITHOUT device_id ->
+	// MUST NOT touch dev1's or dev2's last_accessed_at!
+	fx.clock.Advance(15 * time.Minute)
+	noDevGet := doJSON(t, fx.router, http.MethodGet, "/api/v1/blobs/"+digest+"?redirect=false", ownerTok, nil, nil)
+	if noDevGet.Code != http.StatusOK {
+		t.Fatalf("GET without device_id status=%d body=%s", noDevGet.Code, noDevGet.Body.String())
+	}
+	rowsDev1Check, _ := fx.prodStore.StorageObjectTiers().List(acmeCtx, ports.ListOpts{
+		Filter: map[string]string{"device_id": dev1, "blob_sha": digest},
+	})
+	if !rowsDev1Check.Items[0].LastAccessedAt.Equal(dedupeTime) {
+		t.Fatalf("GET without device_id mutated dev1 last_accessed_at=%v, want untouched %v", rowsDev1Check.Items[0].LastAccessedAt, dedupeTime)
+	}
+	rowsDev2Check, _ := fx.prodStore.StorageObjectTiers().List(acmeCtx, ports.ListOpts{
+		Filter: map[string]string{"device_id": dev2, "blob_sha": digest},
+	})
+	if !rowsDev2Check.Items[0].LastAccessedAt.Equal(dedupeTime) {
+		t.Fatalf("GET without device_id mutated dev2 last_accessed_at=%v, want untouched %v", rowsDev2Check.Items[0].LastAccessedAt, dedupeTime)
+	}
+
+	// 5. GET with explicit device_id=dev1 refreshes ONLY dev1 (preserving host/recordings/pinned=true)
+	// and leaves dev2 untouched, even under concurrent calls (-race).
+	fx.clock.Advance(5 * time.Minute)
+	explicitReadTime := fx.clock.Now().UTC()
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			if idx%2 == 0 {
+				rec := doJSON(t, fx.router, http.MethodGet, "/api/v1/blobs/"+digest+"?device_id="+dev1+"&redirect=false", ownerTok, nil, nil)
+				if rec.Code != http.StatusOK {
+					t.Errorf("concurrent GET dev1 status=%d", rec.Code)
+				}
+			} else {
+				rec := doJSON(t, fx.router, http.MethodPost, "/api/v1/blobs/uploads", ownerTok, gen.CreateBlobUploadJSONRequestBody{
+					"sha256": digest, "size": size, "content_type": ct, "device_id": dev1, "finalize": true,
+				}, nil)
+				if rec.Code != http.StatusOK {
+					t.Errorf("concurrent finalize dev1 status=%d", rec.Code)
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	rowsDev1Final, _ := fx.prodStore.StorageObjectTiers().List(acmeCtx, ports.ListOpts{
+		Filter: map[string]string{"device_id": dev1, "blob_sha": digest},
+	})
+	if len(rowsDev1Final.Items) != 1 ||
+		rowsDev1Final.Items[0].Tier != "host" ||
+		rowsDev1Final.Items[0].Category != "recordings" ||
+		!rowsDev1Final.Items[0].Pinned ||
+		!rowsDev1Final.Items[0].LastAccessedAt.Equal(explicitReadTime) {
+		t.Fatalf("dev1 final tier row unexpected: %+v", rowsDev1Final.Items)
+	}
+	rowsDev2Final, _ := fx.prodStore.StorageObjectTiers().List(acmeCtx, ports.ListOpts{
+		Filter: map[string]string{"device_id": dev2, "blob_sha": digest},
+	})
+	if !rowsDev2Final.Items[0].LastAccessedAt.Equal(dedupeTime) {
+		t.Fatalf("dev2 was unexpectedly mutated by dev1 GET: got %v, want %v", rowsDev2Final.Items[0].LastAccessedAt, dedupeTime)
 	}
 }

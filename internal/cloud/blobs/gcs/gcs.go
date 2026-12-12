@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -39,6 +40,9 @@ const (
 	// DefaultMetadataTokenURL is the GCE/GKE metadata server OAuth2 token endpoint.
 	DefaultMetadataTokenURL = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
 
+	// DefaultMetadataEmailURL is the GCE/GKE metadata server default service-account email endpoint.
+	DefaultMetadataEmailURL = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email"
+
 	// DefaultIAMCredentialsEndpoint is the Google IAM Credentials API base URL.
 	DefaultIAMCredentialsEndpoint = "https://iamcredentials.googleapis.com"
 
@@ -57,8 +61,9 @@ const (
 	// memorySpillThreshold buffers small Put bodies in RAM before spilling to a temp file.
 	memorySpillThreshold int64 = 4 << 20
 
-	gcsStorageScope = "https://www.googleapis.com/auth/devstorage.read_write"
-	goog4ScopePath  = "auto/storage/goog4_request"
+	metadataEmailTimeout = 3 * time.Second
+	gcsStorageScope      = "https://www.googleapis.com/auth/devstorage.read_write"
+	goog4ScopePath       = "auto/storage/goog4_request"
 )
 
 var _ ports.Blobs = (*Store)(nil)
@@ -108,6 +113,14 @@ type Config struct {
 
 	// SigningEmail is the GCP service account email placed in X-Goog-Credential.
 	SigningEmail string
+
+	// MetadataEmailURL overrides DefaultMetadataEmailURL for GKE Workload
+	// Identity service-account email discovery when SigningEmail is unset.
+	MetadataEmailURL string
+
+	// IAMCredentialsEndpoint overrides DefaultIAMCredentialsEndpoint when using
+	// IAMSignBlobSigner under Workload Identity.
+	IAMCredentialsEndpoint string
 
 	// PrivateKeyPEM is an optional PKCS#1 or PKCS#8 RSA private key PEM for V4 signing.
 	// Never logged.
@@ -194,7 +207,11 @@ func New(cfg Config) (*Store, error) {
 
 	rawPublic := strings.TrimSpace(cfg.PublicEndpoint)
 	if rawPublic == "" {
-		rawPublic = endpoint
+		if emulatorMode {
+			rawPublic = DefaultEmulatorPublicEndpoint(endpoint)
+		} else {
+			rawPublic = endpoint
+		}
 	}
 	publicEndpoint, err := normalizeBaseURL(rawPublic)
 	if err != nil {
@@ -237,6 +254,15 @@ func New(cfg Config) (*Store, error) {
 		}
 	}
 
+	metadataEmailURL := strings.TrimSpace(cfg.MetadataEmailURL)
+	if metadataEmailURL == "" {
+		metadataEmailURL = DefaultMetadataEmailURL
+	}
+	iamEndpoint := strings.TrimSpace(cfg.IAMCredentialsEndpoint)
+	if iamEndpoint == "" {
+		iamEndpoint = DefaultIAMCredentialsEndpoint
+	}
+
 	signer := cfg.Signer
 	if signer == nil {
 		switch {
@@ -246,8 +272,15 @@ func New(cfg Config) (*Store, error) {
 				return nil, fmt.Errorf("%w: invalid RSA private key", ports.ErrInvalidInput)
 			}
 			signer = NewRSASigner(signingEmail, key)
-		case !emulatorMode && signingEmail != "" && tokenSource != nil:
-			signer = NewIAMSignBlobSigner(signingEmail, DefaultIAMCredentialsEndpoint, tokenSource, client)
+		case !emulatorMode && tokenSource != nil:
+			if signingEmail == "" {
+				resolved, metaErr := resolveMetadataServiceAccountEmail(context.Background(), metadataEmailURL, client)
+				if metaErr != nil {
+					return nil, fmt.Errorf("%w: GCS URL signer unavailable; set GCS_SIGNING_EMAIL or run under Workload Identity", ports.ErrUpstreamUnavailable)
+				}
+				signingEmail = resolved
+			}
+			signer = NewIAMSignBlobSigner(signingEmail, iamEndpoint, tokenSource, client)
 		case emulatorMode:
 			hmacKey := cfg.EmulatorHMACKey
 			if len(hmacKey) == 0 {
@@ -261,6 +294,8 @@ func New(cfg Config) (*Store, error) {
 				accessID = "emulator@hugo.local"
 			}
 			signer = NewEmulatorHMACSigner(accessID, hmacKey)
+		default:
+			return nil, fmt.Errorf("%w: GCS URL signer could not be initialized", ports.ErrUpstreamUnavailable)
 		}
 	}
 
@@ -328,7 +363,7 @@ func (s *Store) Put(ctx context.Context, body io.Reader, contentType string) (po
 	}
 
 	uploadURL := fmt.Sprintf(
-		"%s/upload/storage/v1/b/%s/o?uploadType=media&name=%s",
+		"%s/upload/storage/v1/b/%s/o?uploadType=media&name=%s&ifGenerationMatch=0",
 		s.endpoint,
 		url.PathEscape(s.bucket),
 		url.QueryEscape(key),
@@ -353,6 +388,27 @@ func (s *Store) Put(ctx context.Context, body io.Reader, contentType string) (po
 		return ports.BlobInfo{}, fmt.Errorf("%w: gcs upload transport failure", ports.ErrUpstreamUnavailable)
 	}
 	defer resp.Body.Close()
+
+	// Concurrent writer created the same content-addressed blob first: treat
+	// 412 Precondition Failed as an idempotent dedupe hit without overwriting.
+	if resp.StatusCode == http.StatusPreconditionFailed {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		if existing, statErr := s.statObject(ctx, key, staged.sha256); statErr == nil {
+			if existing.Size == 0 && staged.size > 0 {
+				existing.Size = staged.size
+			}
+			if existing.ContentType == "" {
+				existing.ContentType = ct
+			}
+			return existing, nil
+		}
+		return ports.BlobInfo{
+			SHA256:      staged.sha256,
+			Size:        staged.size,
+			ContentType: ct,
+			CreatedAt:   s.clock.Now().UTC(),
+		}, nil
+	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
@@ -398,7 +454,10 @@ func (s *Store) Get(ctx context.Context, digest string) (io.ReadCloser, ports.Bl
 		return nil, ports.BlobInfo{}, ports.ErrNotFound
 	}
 
-	key := ports.BlobObjectKey(acct, digest)
+	return s.getObject(ctx, ports.BlobObjectKey(acct, digest), digest)
+}
+
+func (s *Store) getObject(ctx context.Context, key, digest string) (io.ReadCloser, ports.BlobInfo, error) {
 	mediaURL := fmt.Sprintf(
 		"%s/storage/v1/b/%s/o/%s?alt=media",
 		s.endpoint,
@@ -509,8 +568,7 @@ func (s *Store) Stat(ctx context.Context, digest string) (ports.BlobInfo, error)
 	return s.statObject(ctx, ports.BlobObjectKey(acct, digest), digest)
 }
 
-// Delete removes `accounts/<account_id>/blobs/<sha256>` from GCS (used to
-// purge corrupt uploads whose digest failed verification on finalize).
+// Delete removes `accounts/<account_id>/blobs/<sha256>` from GCS.
 func (s *Store) Delete(ctx context.Context, digest string) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -529,7 +587,10 @@ func (s *Store) Delete(ctx context.Context, digest string) error {
 		return ports.ErrNotFound
 	}
 
-	key := ports.BlobObjectKey(acct, digest)
+	return s.deleteObject(ctx, ports.BlobObjectKey(acct, digest))
+}
+
+func (s *Store) deleteObject(ctx context.Context, key string) error {
 	delURL := fmt.Sprintf(
 		"%s/storage/v1/b/%s/o/%s",
 		s.endpoint,
@@ -560,10 +621,278 @@ func (s *Store) Delete(ctx context.Context, digest string) error {
 	return nil
 }
 
+// StagingObjectKey returns the tenant-isolated per-upload staging object key
+// `accounts/<account_id>/staging/<sha256>/<upload_id>`.
+func StagingObjectKey(accountID, digest, uploadID string) string {
+	return fmt.Sprintf("accounts/%s/staging/%s/%s", accountID, digest, uploadID)
+}
+
+// StagingObjectPrefix returns the listing prefix for staged uploads of digest
+// under accountID: `accounts/<account_id>/staging/<sha256>/`.
+func StagingObjectPrefix(accountID, digest string) string {
+	return fmt.Sprintf("accounts/%s/staging/%s/", accountID, digest)
+}
+
+// SignStagedUploadURL issues a short-lived V4 signed PUT URL targeting an
+// isolated per-upload staging key `accounts/<account_id>/staging/<sha256>/<upload_id>`
+// with write-once (`X-Goog-If-Generation-Match: 0`) and upload byte-length
+// enforcement (`X-Goog-Content-Length-Range`) signed into the URL.
+func (s *Store) SignStagedUploadURL(ctx context.Context, uploadID string, req ports.SignedUploadRequest) (ports.SignedURL, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return ports.SignedURL{}, err
+	}
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return ports.SignedURL{}, err
+	}
+	if err := validateAccountID(acct); err != nil {
+		return ports.SignedURL{}, err
+	}
+	if err := validateUploadID(uploadID); err != nil {
+		return ports.SignedURL{}, err
+	}
+	if !ports.IsValidSHA256(req.SHA256) {
+		return ports.SignedURL{}, fmt.Errorf("%w: invalid sha256 digest", ports.ErrInvalidInput)
+	}
+	if req.Size < 0 || req.Size > s.maxUploadBytes {
+		return ports.SignedURL{}, fmt.Errorf("%w: blob size out of range", ports.ErrInvalidInput)
+	}
+
+	return s.signUploadForKey(ctx, StagingObjectKey(acct, req.SHA256, uploadID), req)
+}
+
+// GetStaged retrieves an unpromoted staged upload at
+// `accounts/<account_id>/staging/<sha256>/<upload_id>`.
+func (s *Store) GetStaged(ctx context.Context, uploadID, digest string) (io.ReadCloser, ports.BlobInfo, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, ports.BlobInfo{}, err
+	}
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return nil, ports.BlobInfo{}, err
+	}
+	if err := validateAccountID(acct); err != nil {
+		return nil, ports.BlobInfo{}, err
+	}
+	if err := validateUploadID(uploadID); err != nil {
+		return nil, ports.BlobInfo{}, ports.ErrNotFound
+	}
+	if !ports.IsValidSHA256(digest) {
+		return nil, ports.BlobInfo{}, ports.ErrNotFound
+	}
+
+	return s.getObject(ctx, StagingObjectKey(acct, digest, uploadID), digest)
+}
+
+// DeleteStaged removes ONLY the isolated staging object
+// `accounts/<account_id>/staging/<sha256>/<upload_id>` without touching the
+// canonical `accounts/<account_id>/blobs/<sha256>` object.
+func (s *Store) DeleteStaged(ctx context.Context, uploadID, digest string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return err
+	}
+	if err := validateAccountID(acct); err != nil {
+		return err
+	}
+	if err := validateUploadID(uploadID); err != nil {
+		return ports.ErrNotFound
+	}
+	if !ports.IsValidSHA256(digest) {
+		return ports.ErrNotFound
+	}
+
+	return s.deleteObject(ctx, StagingObjectKey(acct, digest, uploadID))
+}
+
+// ListStagedUploadIDs lists active staged upload IDs under
+// `accounts/<account_id>/staging/<sha256>/` so multi-replica finalize calls
+// can locate verified staged objects even if initiate hit a different pod.
+func (s *Store) ListStagedUploadIDs(ctx context.Context, digest string) ([]string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateAccountID(acct); err != nil {
+		return nil, err
+	}
+	if !ports.IsValidSHA256(digest) {
+		return nil, nil
+	}
+
+	prefix := StagingObjectPrefix(acct, digest)
+	listURL := fmt.Sprintf(
+		"%s/storage/v1/b/%s/o?prefix=%s",
+		s.endpoint,
+		url.PathEscape(s.bucket),
+		url.QueryEscape(prefix),
+	)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("gcs: build list staged request: %w", err)
+	}
+	if err := s.attachAuth(ctx, req); err != nil {
+		return nil, err
+	}
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: gcs list staged transport failure", ports.ErrUpstreamUnavailable)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, nil
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, mapGCSHTTPStatus("list_staged", resp.StatusCode)
+	}
+
+	var out struct {
+		Items []gcsObjectMetadata `json:"items"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
+		return nil, fmt.Errorf("%w: invalid gcs list staged response", ports.ErrUpstreamUnavailable)
+	}
+
+	ids := make([]string, 0, len(out.Items))
+	for _, item := range out.Items {
+		if !strings.HasPrefix(item.Name, prefix) {
+			continue
+		}
+		uid := strings.TrimPrefix(item.Name, prefix)
+		if validateUploadID(uid) == nil {
+			ids = append(ids, uid)
+		}
+	}
+	return ids, nil
+}
+
+// PromoteStaged atomically promotes a digest-verified staging object
+// `accounts/<account_id>/staging/<sha256>/<upload_id>` to canonical
+// `accounts/<account_id>/blobs/<sha256>` with `ifGenerationMatch=0`.
+// If the canonical object already exists (412 Precondition Failed or fast-path
+// stat hit), PromoteStaged never overwrites it and returns its metadata.
+func (s *Store) PromoteStaged(ctx context.Context, uploadID, digest, contentType string) (ports.BlobInfo, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return ports.BlobInfo{}, err
+	}
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return ports.BlobInfo{}, err
+	}
+	if err := validateAccountID(acct); err != nil {
+		return ports.BlobInfo{}, err
+	}
+	if err := validateUploadID(uploadID); err != nil {
+		return ports.BlobInfo{}, fmt.Errorf("%w: invalid upload_id", ports.ErrInvalidInput)
+	}
+	if !ports.IsValidSHA256(digest) {
+		return ports.BlobInfo{}, fmt.Errorf("%w: invalid sha256 digest", ports.ErrInvalidInput)
+	}
+
+	srcKey := StagingObjectKey(acct, digest, uploadID)
+	dstKey := ports.BlobObjectKey(acct, digest)
+	ct := normalizeContentType(contentType)
+
+	// Fast path: never overwrite an already-promoted canonical content-addressed blob.
+	if existing, statErr := s.statObject(ctx, dstKey, digest); statErr == nil {
+		return existing, nil
+	} else if !errors.Is(statErr, ports.ErrNotFound) {
+		return ports.BlobInfo{}, statErr
+	}
+
+	copyURL := fmt.Sprintf(
+		"%s/storage/v1/b/%s/o/%s/copyTo/b/%s/o/%s?ifGenerationMatch=0",
+		s.endpoint,
+		url.PathEscape(s.bucket),
+		url.PathEscape(srcKey),
+		url.PathEscape(s.bucket),
+		url.PathEscape(dstKey),
+	)
+	metaBody, _ := json.Marshal(map[string]string{"contentType": ct})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, copyURL, bytes.NewReader(metaBody))
+	if err != nil {
+		return ports.BlobInfo{}, fmt.Errorf("gcs: build promote copy request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if err := s.attachAuth(ctx, req); err != nil {
+		return ports.BlobInfo{}, err
+	}
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return ports.BlobInfo{}, fmt.Errorf("%w: gcs promote copy transport failure", ports.ErrUpstreamUnavailable)
+	}
+	defer resp.Body.Close()
+
+	// Concurrent finalize already promoted canonical object: treat 412 as idempotent hit.
+	if resp.StatusCode == http.StatusPreconditionFailed {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return s.statObject(ctx, dstKey, digest)
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return ports.BlobInfo{}, ports.ErrNotFound
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return ports.BlobInfo{}, mapGCSHTTPStatus("promote", resp.StatusCode)
+	}
+
+	var meta gcsObjectMetadata
+	if decErr := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&meta); decErr != nil {
+		return s.statObject(ctx, dstKey, digest)
+	}
+	var size int64
+	if strings.TrimSpace(meta.Size) != "" {
+		if parsed, parseErr := strconv.ParseInt(strings.TrimSpace(meta.Size), 10, 64); parseErr == nil && parsed >= 0 {
+			size = parsed
+		}
+	}
+	createdAt := s.clock.Now().UTC()
+	if parsed, ok := parseGCSTime(meta.TimeCreated); ok {
+		createdAt = parsed
+	}
+	resCT := normalizeContentType(meta.ContentType)
+	if resCT == DefaultContentType && ct != DefaultContentType {
+		resCT = ct
+	}
+	return ports.BlobInfo{
+		SHA256:      digest,
+		Size:        size,
+		ContentType: resCT,
+		CreatedAt:   createdAt,
+	}, nil
+}
+
 // SignedUploadURL checks whether the tenant already holds req.SHA256 in GCS;
 // if so, it returns SignedURL{Exists: true} with an empty URL. Otherwise it
 // returns a short-lived V4 signed PUT URL targeting
-// `accounts/<account_id>/blobs/<sha256>`.
+// `accounts/<account_id>/blobs/<sha256>` with write-once and size enforcement.
 func (s *Store) SignedUploadURL(ctx context.Context, req ports.SignedUploadRequest) (ports.SignedURL, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -597,10 +926,9 @@ func (s *Store) SignedUploadURL(ctx context.Context, req ports.SignedUploadReque
 }
 
 // SignUploadURL issues a short-lived V4 signed PUT URL for
-// `accounts/<account_id>/blobs/<sha256>` without checking unfinalized GCS state.
-// Callers that treat the relational `blobs` table as authoritative for
-// deduplication use this method so retries before finalize can overwrite
-// partial/corrupt uploads cleanly.
+// `accounts/<account_id>/blobs/<sha256>` with write-once
+// (`X-Goog-If-Generation-Match: 0`) and upload byte-length enforcement
+// (`X-Goog-Content-Length-Range`) signed into the URL.
 func (s *Store) SignUploadURL(ctx context.Context, req ports.SignedUploadRequest) (ports.SignedURL, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -622,6 +950,10 @@ func (s *Store) SignUploadURL(ctx context.Context, req ports.SignedUploadRequest
 		return ports.SignedURL{}, fmt.Errorf("%w: blob size out of range", ports.ErrInvalidInput)
 	}
 
+	return s.signUploadForKey(ctx, ports.BlobObjectKey(acct, req.SHA256), req)
+}
+
+func (s *Store) signUploadForKey(ctx context.Context, objectKey string, req ports.SignedUploadRequest) (ports.SignedURL, error) {
 	ttl := req.TTL
 	if ttl <= 0 {
 		ttl = ports.DefaultSignedURLTTL
@@ -631,10 +963,13 @@ func (s *Store) SignUploadURL(ctx context.Context, req ports.SignedUploadRequest
 	}
 
 	ct := normalizeContentType(req.ContentType)
-	key := ports.BlobObjectKey(acct, req.SHA256)
-	signedHeaders := map[string]string{"Content-Type": ct}
+	signedHeaders := map[string]string{
+		"Content-Type":                ct,
+		"X-Goog-Content-Length-Range": contentLengthRangeHeader(req.Size, s.maxUploadBytes),
+		"X-Goog-If-Generation-Match":  "0",
+	}
 
-	signedURL, expiresAt, err := s.signV4URL(ctx, http.MethodPut, key, signedHeaders, ttl)
+	signedURL, expiresAt, err := s.signV4URL(ctx, http.MethodPut, objectKey, signedHeaders, ttl)
 	if err != nil {
 		return ports.SignedURL{}, err
 	}
@@ -646,6 +981,13 @@ func (s *Store) SignUploadURL(ctx context.Context, req ports.SignedUploadRequest
 		Headers:   signedHeaders,
 		ExpiresAt: expiresAt,
 	}, nil
+}
+
+func contentLengthRangeHeader(declaredSize, maxUploadBytes int64) string {
+	if declaredSize > 0 {
+		return fmt.Sprintf("%d,%d", declaredSize, declaredSize)
+	}
+	return fmt.Sprintf("0,%d", maxUploadBytes)
 }
 
 // SignedDownloadURL issues a short-lived V4 signed GET URL for
@@ -1321,6 +1663,92 @@ func normalizeBaseURL(raw string) (string, error) {
 		return "", errors.New("userinfo not permitted in GCS endpoint URL")
 	}
 	return strings.TrimRight(u.String(), "/"), nil
+}
+
+// DefaultEmulatorPublicEndpoint derives a host-reachable public signing base URL
+// from an emulator endpoint when STORAGE_PUBLIC_URL / PublicEndpoint is unset.
+// Internal single-label Docker service hostnames (such as `fake-gcs-server:4443`)
+// are rewritten to `127.0.0.1:<port>` so signed URLs work from host browsers and
+// `make verify`, while loopback addresses, IP literals, and FQDNs are preserved.
+func DefaultEmulatorPublicEndpoint(emulatorHost string) string {
+	normalized, err := normalizeBaseURL(emulatorHost)
+	if err != nil {
+		return strings.TrimSpace(emulatorHost)
+	}
+	u, err := url.Parse(normalized)
+	if err != nil {
+		return normalized
+	}
+	host := u.Hostname()
+	if host == "" ||
+		strings.EqualFold(host, "localhost") ||
+		net.ParseIP(host) != nil ||
+		strings.Contains(host, ".") {
+		return normalized
+	}
+	if port := u.Port(); port != "" {
+		u.Host = net.JoinHostPort("127.0.0.1", port)
+	} else {
+		u.Host = "127.0.0.1"
+	}
+	return strings.TrimRight(u.String(), "/")
+}
+
+func resolveMetadataServiceAccountEmail(ctx context.Context, emailURL string, client *http.Client) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, metadataEmailTimeout)
+		defer cancel()
+	}
+	if client == nil {
+		client = &http.Client{Timeout: metadataEmailTimeout}
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, emailURL, nil)
+	if err != nil {
+		return "", errors.New("gcs: build metadata email request failed")
+	}
+	req.Header.Set("Metadata-Flavor", "Google")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", errors.New("gcs: metadata email endpoint unavailable")
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return "", fmt.Errorf("gcs: metadata email status %d", resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	if err != nil {
+		return "", errors.New("gcs: read metadata email failed")
+	}
+	email := strings.TrimSpace(string(raw))
+	if len(email) < 3 || len(email) > 254 || !strings.Contains(email, "@") || strings.ContainsAny(email, " \t\r\n/") {
+		return "", errors.New("gcs: invalid service account email from metadata server")
+	}
+	return email, nil
+}
+
+func validateUploadID(id string) error {
+	if len(id) < 8 || len(id) > 64 {
+		return fmt.Errorf("%w: invalid upload_id length", ports.ErrInvalidInput)
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		ok := (c >= '0' && c <= '9') ||
+			(c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			c == '_' || c == '-'
+		if !ok {
+			return fmt.Errorf("%w: invalid upload_id characters", ports.ErrInvalidInput)
+		}
+	}
+	return nil
 }
 
 func isValidBucketName(bucket string) bool {
