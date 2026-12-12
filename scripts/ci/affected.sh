@@ -21,6 +21,13 @@ scrub_git_local_env() {
 }
 scrub_git_local_env
 
+maybe_install_hooks() {
+  if [ -f "${SCRIPT_DIR}/install-hooks.sh" ] && git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    bash "${SCRIPT_DIR}/install-hooks.sh" >/dev/null 2>&1 || true
+  fi
+}
+maybe_install_hooks
+
 BASE_REF="origin/main"
 BASE_EXPLICIT=0
 if [ -n "${CI_BASE:-}" ]; then
@@ -35,6 +42,21 @@ USE_STDIN=0
 FROM_FILE=""
 FILES_MODE=0
 EXPLICIT_FILES=()
+
+resolve_base_ref() {
+  local root="$1"
+  local base="$2"
+  local base_explicit="$3"
+  if git -C "$root" rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
+    printf '%s\n' "$base"
+    return 0
+  fi
+  if [ "$base_explicit" -eq 0 ] && git -C "$root" rev-parse --verify --quiet "main^{commit}" >/dev/null 2>&1; then
+    printf 'main\n'
+    return 0
+  fi
+  return 1
+}
 
 usage() {
   cat <<'EOF'
@@ -121,11 +143,7 @@ collect_git_files() {
     return 1
   fi
 
-  if git -C "$root" rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
-    resolved_base="$base"
-  elif [ "$base_explicit" -eq 0 ] && git -C "$root" rev-parse --verify --quiet "main^{commit}" >/dev/null 2>&1; then
-    resolved_base="main"
-  else
+  if ! resolved_base="$(resolve_base_ref "$root" "$base" "$base_explicit")"; then
     printf 'affected.sh: cannot resolve base ref %q (run '\''git fetch origin main'\'', pass '\''--base <ref>'\'', or pass '\''--all'\'')\n' "$base" >&2
     return 1
   fi
@@ -190,9 +208,16 @@ if [ "$PRINT_ALL" -eq 0 ]; then
   fi
 fi
 
-python3 - "$CONFIG_PATH" "$CHANGED_TMP" "$PRINT_ALL" "$JSON_OUT" <<'PYEOF'
+RESOLVED_BASE_REF=""
+if git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  RESOLVED_BASE_REF="$(resolve_base_ref "$REPO_ROOT" "$BASE_REF" "$BASE_EXPLICIT" 2>/dev/null || true)"
+fi
+
+python3 - "$CONFIG_PATH" "$CHANGED_TMP" "$PRINT_ALL" "$JSON_OUT" "$REPO_ROOT" "$RESOLVED_BASE_REF" <<'PYEOF'
 import json
+import os
 import re
+import subprocess
 import sys
 
 
@@ -215,62 +240,78 @@ def strip_quotes(val: str) -> str:
     return val
 
 
-def parse_simple_segments_yaml(path: str) -> dict:
-    """Zero-dependency fallback parser for the scripts/ci/segments.yaml schema."""
+def parse_simple_segments_yaml_lines(lines: list[str]) -> dict:
     data: dict = {"all_triggers": [], "segments": {}}
     section = None
     current_seg = None
     sub_section = None
 
-    with open(path, "r", encoding="utf-8") as fh:
-        for raw_line in fh:
-            stripped = raw_line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            indent = len(raw_line) - len(raw_line.lstrip(" "))
-            if indent == 0:
-                current_seg = None
+    for raw_line in lines:
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        if indent == 0:
+            current_seg = None
+            sub_section = None
+            if stripped.startswith("all_triggers:"):
+                section = "all_triggers"
+            elif stripped.startswith("segments:"):
+                section = "segments"
+            else:
+                section = None
+                if ":" in stripped:
+                    k, v = stripped.split(":", 1)
+                    v = strip_quotes(v)
+                    data[k.strip()] = int(v) if v.isdigit() else v
+        elif section == "all_triggers" and indent == 2 and stripped.startswith("- "):
+            data["all_triggers"].append(strip_quotes(stripped[2:]))
+        elif section == "segments":
+            if indent == 2 and stripped.endswith(":"):
+                current_seg = stripped[:-1].strip()
+                data["segments"][current_seg] = {"paths": [], "commands": {}}
                 sub_section = None
-                if stripped.startswith("all_triggers:"):
-                    section = "all_triggers"
-                elif stripped.startswith("segments:"):
-                    section = "segments"
-                else:
-                    section = None
-                    if ":" in stripped:
-                        k, v = stripped.split(":", 1)
-                        v = strip_quotes(v)
-                        data[k.strip()] = int(v) if v.isdigit() else v
-            elif section == "all_triggers" and indent == 2 and stripped.startswith("- "):
-                data["all_triggers"].append(strip_quotes(stripped[2:]))
-            elif section == "segments":
-                if indent == 2 and stripped.endswith(":"):
-                    current_seg = stripped[:-1].strip()
-                    data["segments"][current_seg] = {"paths": [], "commands": {}}
+            elif current_seg is not None and indent == 4:
+                if stripped == "paths:":
+                    sub_section = "paths"
+                elif stripped == "commands:":
+                    sub_section = "commands"
+                elif ":" in stripped:
                     sub_section = None
-                elif current_seg is not None and indent == 4:
-                    if stripped == "paths:":
-                        sub_section = "paths"
-                    elif stripped == "commands:":
-                        sub_section = "commands"
-                    elif ":" in stripped:
-                        sub_section = None
-                        k, v = stripped.split(":", 1)
-                        v_clean = strip_quotes(v)
-                        if v_clean == "true":
-                            val = True
-                        elif v_clean == "false":
-                            val = False
-                        else:
-                            val = v_clean
-                        data["segments"][current_seg][k.strip()] = val
-                elif current_seg is not None and indent == 6:
-                    if sub_section == "paths" and stripped.startswith("- "):
-                        data["segments"][current_seg]["paths"].append(strip_quotes(stripped[2:]))
-                    elif sub_section == "commands" and ":" in stripped:
-                        k, v = stripped.split(":", 1)
-                        data["segments"][current_seg]["commands"][k.strip()] = strip_quotes(v)
+                    k, v = stripped.split(":", 1)
+                    v_clean = strip_quotes(v)
+                    if v_clean == "true":
+                        val = True
+                    elif v_clean == "false":
+                        val = False
+                    else:
+                        val = v_clean
+                    data["segments"][current_seg][k.strip()] = val
+            elif current_seg is not None and indent == 6:
+                if sub_section == "paths" and stripped.startswith("- "):
+                    data["segments"][current_seg]["paths"].append(strip_quotes(stripped[2:]))
+                elif sub_section == "commands" and ":" in stripped:
+                    k, v = stripped.split(":", 1)
+                    data["segments"][current_seg]["commands"][k.strip()] = strip_quotes(v)
     return data
+
+
+def parse_simple_segments_yaml(path: str) -> dict:
+    """Zero-dependency fallback parser for the scripts/ci/segments.yaml schema."""
+    with open(path, "r", encoding="utf-8") as fh:
+        return parse_simple_segments_yaml_lines(fh.readlines())
+
+
+def load_segments_yaml_text(text: str) -> dict:
+    try:
+        import yaml  # type: ignore
+
+        data = yaml.safe_load(text) or {}
+        if not isinstance(data, dict):
+            raise ValueError("segments.yaml text must parse to a mapping")
+        return data
+    except ModuleNotFoundError:
+        return parse_simple_segments_yaml_lines(text.splitlines())
 
 
 def normalize_path(p: str) -> str:
@@ -308,11 +349,40 @@ def glob_to_regex(pattern: str) -> re.Pattern:
     return re.compile("".join(out))
 
 
+def classify_segments_yaml_change(repo_root: str, base_ref: str, current_cfg: dict) -> tuple[bool, list[str]]:
+    if not repo_root or not base_ref:
+        return True, []
+    show = subprocess.run(
+        ["git", "-C", repo_root, "show", f"{base_ref}:scripts/ci/segments.yaml"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if show.returncode != 0:
+        return True, []
+
+    previous_cfg = load_segments_yaml_text(show.stdout)
+    for top_key in ("version", "budget_seconds", "all_triggers"):
+        if previous_cfg.get(top_key) != current_cfg.get(top_key):
+            return True, []
+
+    previous_segments = previous_cfg.get("segments") or {}
+    current_segments = current_cfg.get("segments") or {}
+    changed_segments = sorted(
+        name
+        for name in set(previous_segments) | set(current_segments)
+        if (previous_segments.get(name) or {}) != (current_segments.get(name) or {})
+    )
+    return False, changed_segments
+
+
 def main() -> int:
     config_path = sys.argv[1]
     changed_path = sys.argv[2]
     print_all = sys.argv[3] == "1"
     json_out = sys.argv[4] == "1"
+    repo_root = sys.argv[5]
+    resolved_base_ref = sys.argv[6]
 
     cfg = load_segments_yaml(config_path)
     segments = cfg.get("segments") or {}
@@ -327,8 +397,23 @@ def main() -> int:
         if not changed:
             selected = []
         else:
-            all_trigger_res = [glob_to_regex(p) for p in (cfg.get("all_triggers") or [])]
+            all_trigger_patterns = [normalize_path(str(p)) for p in (cfg.get("all_triggers") or [])]
+            all_trigger_res = [
+                glob_to_regex(p)
+                for p in all_trigger_patterns
+                if p != "scripts/ci/segments.yaml"
+            ]
             trigger_all = any(rx.match(f) for f in changed for rx in all_trigger_res)
+            changed_segments_yaml = "scripts/ci/segments.yaml" in changed
+            segments_yaml_trigger_all = False
+            segments_yaml_segments: list[str] = []
+            if changed_segments_yaml:
+                segments_yaml_trigger_all, segments_yaml_segments = classify_segments_yaml_change(
+                    repo_root,
+                    resolved_base_ref,
+                    cfg,
+                )
+                trigger_all = trigger_all or segments_yaml_trigger_all
 
             if trigger_all:
                 selected = seg_order
@@ -341,6 +426,9 @@ def main() -> int:
                     path_res = [glob_to_regex(p) for p in (seg_cfg.get("paths") or [])]
                     if any(rx.match(f) for f in changed for rx in path_res):
                         matched.add(seg_name)
+                if changed_segments_yaml and segments_yaml_segments:
+                    matched.update(segments_yaml_segments)
+                    matched.add("infra")
                 selected = [s for s in seg_order if s in matched]
 
     if json_out:

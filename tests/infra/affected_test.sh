@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Acceptance tests and changed-file fixtures for INF-CI-LOCAL (scripts/ci/affected.sh, make/ci/ci.mk, lefthook.yml).
+# Acceptance tests and changed-file fixtures for INF-CI-LOCAL (scripts/ci/affected.sh, make/ci/ci.mk, .githooks/pre-push).
 set -euo pipefail
 
-# Prevent git hook env vars (e.g. from lefthook pre-push) from poisoning temp git repos.
+# Prevent git hook env vars (e.g. from pre-push hooks in linked worktrees) from poisoning temp git repos.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
   GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_PREFIX GIT_IMPLICIT_WORK_TREE
 
@@ -68,7 +68,7 @@ init_temp_repo() {
   dir="$(make_tmp_dir)"
   cp "${REPO_ROOT}/Makefile" "${dir}/Makefile"
   cp "${REPO_ROOT}/go.mod" "${dir}/go.mod"
-  cp "${REPO_ROOT}/lefthook.yml" "${dir}/lefthook.yml"
+  cp -R "${REPO_ROOT}/.githooks" "${dir}/.githooks"
   mkdir -p "${dir}/make" "${dir}/scripts" "${dir}/docs/spec" "${dir}/HUGO/spec"
   cp -R "${REPO_ROOT}/make/core" "${dir}/make/core"
   cp -R "${REPO_ROOT}/make/ci" "${dir}/make/ci"
@@ -149,7 +149,7 @@ test_AC1_web_only_prints_web_and_spec() {
 
 # AC-2: Given a change to go.mod, when scripts/ci/affected.sh runs,
 # then every Go segment is printed (without triggering unrelated web/flutter/openapi/infra segments),
-# while segments.yaml and make/ still trigger all segments.
+# while explicit scripts/ci/segments.yaml file lists stay infra-only and make/ still triggers all segments.
 test_AC2_gomod_change_prints_all_go_segments() {
   local all_expected go_expected
   all_expected="$(printf 'go-core\ngo-cloud\ngo-bot\ngo-box\nweb\nextension\nflutter\nopenapi\ninfra\nspec')"
@@ -162,16 +162,16 @@ test_AC2_gomod_change_prints_all_go_segments() {
   done
   assert_eq "$go_expected" "$actual_gomod" "AC2 go.mod triggers all Go segments + spec only"
 
+  local repo
+  repo="$(init_temp_repo)"
   local actual_segments_yaml
-  actual_segments_yaml="$(bash "$AFFECTED" --files scripts/ci/segments.yaml)"
-  assert_eq "$all_expected" "$actual_segments_yaml" "AC2 segments.yaml triggers all segments"
+  actual_segments_yaml="$(cd "$repo" && bash scripts/ci/affected.sh --files scripts/ci/segments.yaml)"
+  assert_eq "$(printf 'infra\nspec')" "$actual_segments_yaml" "AC2 explicit segments.yaml file list stays infra + spec without diff context"
 
   local actual_make
   actual_make="$(bash "$AFFECTED" --files make/ci/ci.mk)"
   assert_eq "$all_expected" "$actual_make" "AC2 make/ triggers all segments"
 
-  local repo
-  repo="$(init_temp_repo)"
   printf '\n// comment\n' >>"${repo}/go.mod"
   git -C "$repo" add go.mod
   git -C "$repo" commit -q -m "touch go.mod"
@@ -239,8 +239,8 @@ GOEOF
 }
 
 # AC-4: Fixture matrix of changed-file lists -> expected segments, dotfile globs, fail-closed git checks,
-# openapi-sync & shared package runners, lefthook skip behavior, and HUGO/ read-only guard.
-test_AC4_segment_fixtures_lefthook_and_flags() {
+# openapi-sync & shared package runners, hook installation, and HUGO/ read-only guard.
+test_AC4_segment_fixtures_hooks_and_flags() {
   local -a fixture_cases=(
     "internal/mcp/registry/server.go|go-bot,spec"
     "examples/skills/linkedin-post/manifest.json|go-bot,spec"
@@ -333,58 +333,32 @@ test_AC4_segment_fixtures_lefthook_and_flags() {
   fi
   assert_contains "$bad_run_out" "cannot resolve base ref" "AC4 run.sh propagates affected.sh failure"
 
-  # Verify lefthook.yml pre-push hook honors HUGO_SKIP_CI=1 and invokes make ci-local otherwise (PyYAML optional).
-  local hook_cmd
-  hook_cmd="$(python3 - "${REPO_ROOT}/lefthook.yml" <<'PYEOF'
-import sys
-path = sys.argv[1]
-try:
-    import yaml  # type: ignore
-    cfg = yaml.safe_load(open(path, encoding="utf-8"))
-    print(cfg["pre-push"]["commands"]["ci-local"]["run"])
-except ModuleNotFoundError:
-    lines = open(path, encoding="utf-8").read().splitlines()
-    in_run = False
-    out = []
-    base_indent = None
-    for line in lines:
-        if not in_run:
-            if line.strip().startswith("run:"):
-                rest = line.split("run:", 1)[1].strip()
-                if rest == "|":
-                    in_run = True
-                elif rest:
-                    out.append(rest.strip("\"'"))
-                    break
-        else:
-            if not line.strip():
-                out.append("")
-                continue
-            indent = len(line) - len(line.lstrip(" "))
-            if base_indent is None:
-                base_indent = indent
-            if indent < base_indent:
-                break
-            out.append(line[base_indent:])
-    print("\n".join(out))
-PYEOF
-)"
-  local stub_dir
+  # Verify .githooks/pre-push delegates to prepush-gate.sh, `make hooks` configures core.hooksPath,
+  # affected.sh auto-installs hooks, train/help targets stay wired, and the CI helper scripts ship
+  # passing selftests.
+  local hook_path hooks_repo hooks_out hook_affected_out hook_selftest_out train_selftest_out help_out stub_dir
+  hook_path="${REPO_ROOT}/.githooks/pre-push"
+  assert_contains "$(cat "$hook_path")" "scripts/ci/prepush-gate.sh" "AC4 .githooks/pre-push delegates to prepush-gate.sh"
+
+  hooks_repo="$(init_temp_repo)"
+  hooks_out="$(cd "$hooks_repo" && make --no-print-directory hooks 2>&1)"
+  assert_eq ".githooks" "$(git -C "$hooks_repo" config --local --get core.hooksPath)" "AC4 make hooks configures core.hooksPath"
+  assert_contains "$hooks_out" "core.hooksPath=.githooks" "AC4 make hooks reports first-time installation"
+
+  git -C "$hooks_repo" config --local --unset core.hooksPath
+  hook_affected_out="$(cd "$hooks_repo" && bash scripts/ci/affected.sh --files docs/spec/CICD.md 2>&1)"
+  assert_eq "spec" "$hook_affected_out" "AC4 affected.sh still resolves spec after hook auto-install"
+  assert_eq ".githooks" "$(git -C "$hooks_repo" config --local --get core.hooksPath)" "AC4 affected.sh auto-installs core.hooksPath"
+
+  hook_selftest_out="$(cd "$hooks_repo" && bash scripts/ci/prepush-gate.sh selftest 2>&1)"
+  assert_contains "$hook_selftest_out" "prepush-gate selftest: PASS" "AC4 prepush-gate selftest passes"
+  train_selftest_out="$(cd "$hooks_repo" && bash scripts/ci/build-integration-train.sh --selftest 2>&1)"
+  assert_contains "$train_selftest_out" "build-integration-train selftest: PASS" "AC4 integration-train selftest passes"
+  help_out="$(cd "$hooks_repo" && make --no-print-directory help 2>&1)"
+  assert_contains "$help_out" "hooks" "AC4 make help advertises hooks"
+  assert_contains "$help_out" "integration-train" "AC4 make help advertises integration-train"
+
   stub_dir="$(make_tmp_dir)"
-  cat >"${stub_dir}/make" <<'SHEOF'
-#!/usr/bin/env bash
-printf 'STUB_MAKE_CALLED:%s\n' "$*"
-SHEOF
-  chmod +x "${stub_dir}/make"
-
-  local skip_out
-  skip_out="$(PATH="${stub_dir}:${PATH}" HUGO_SKIP_CI=1 bash -c "$hook_cmd" 2>&1)"
-  assert_contains "$skip_out" "HUGO_SKIP_CI=1" "AC4 lefthook skip warns with HUGO_SKIP_CI=1"
-  assert_not_contains "$skip_out" "STUB_MAKE_CALLED" "AC4 lefthook skips make ci-local when HUGO_SKIP_CI=1"
-
-  local noskip_out
-  noskip_out="$(PATH="${stub_dir}:${PATH}" HUGO_SKIP_CI=0 bash -c "$hook_cmd" 2>&1)"
-  assert_contains "$noskip_out" "STUB_MAKE_CALLED:ci-local" "AC4 lefthook calls make ci-local when HUGO_SKIP_CI=0"
 
   # Verify flutter-segment.sh bootstraps pub get before dart analyze when .dart_tool/package_config.json
   # is missing, and skips pub get on subsequent runs once package_config.json exists.
@@ -502,7 +476,7 @@ SHEOF
   nested_out="$(cd "$nested_repo" && bash scripts/ci/affected.sh --base origin/main)"
   assert_eq "" "$nested_out" "AC4 affected.sh ignores nested untracked node_modules and .dart_tool files"
 
-  # Verify pre-push hook, run.sh, and affected.sh scrub GIT_DIR / git rev-parse --local-env-vars
+  # Verify pre-push gate selftest, run.sh, and affected.sh scrub GIT_DIR / git rev-parse --local-env-vars
   # in a linked git worktree so child tools (flutter, git -C <other-repo>) never inherit GIT_DIR.
   local wt_base wt_dir other_repo wt_git_dir wt_common_dir probe_file
   wt_base="$(init_temp_repo)"
@@ -558,14 +532,16 @@ SHEOF
     "$(cat "$probe_file")" \
     "AC4 run.sh scrubs linked-worktree GIT_* env vars before running segments"
 
-  cat >"${stub_dir}/make" <<'SHEOF'
-#!/usr/bin/env bash
-printf 'MAKE_GIT_DIR=%s\n' "${GIT_DIR:-UNSET}"
-SHEOF
-  chmod +x "${stub_dir}/make"
   local hook_git_out
-  hook_git_out="$(PATH="${stub_dir}:${PATH}" GIT_DIR="$wt_git_dir" GIT_WORK_TREE="$wt_dir" HUGO_SKIP_CI=0 bash -c "$hook_cmd" 2>&1)"
-  assert_contains "$hook_git_out" "MAKE_GIT_DIR=UNSET" "AC4 lefthook pre-push scrubs GIT_DIR before make ci-local"
+  hook_git_out="$(
+    cd "$wt_dir"
+    GIT_DIR="$wt_git_dir" \
+    GIT_WORK_TREE="$wt_dir" \
+    GIT_INDEX_FILE="${wt_git_dir}/index" \
+    GIT_COMMON_DIR="$wt_common_dir" \
+      bash scripts/ci/prepush-gate.sh selftest 2>&1
+  )"
+  assert_contains "$hook_git_out" "prepush-gate selftest: PASS" "AC4 prepush-gate selftest survives linked-worktree GIT_* env vars"
 
   # Verify openapi-segment.sh invokes `make openapi-sync` inside an isolated detached git worktree
   # so it cannot mutate $REPO_ROOT in-place, resolves loose refs inside linked worktrees, mirrors
@@ -684,6 +660,39 @@ MKEOF
     "$rename_all_out" \
     "AC4 renaming an all_triggers file triggers all segments"
 
+  # Verify diff-aware scripts/ci/segments.yaml handling: segment-block edits scope to the edited
+  # segment + infra, while top-level keys still fan out to all segments.
+  local segdiff_repo segtop_repo all_expected segdiff_out segtop_out
+  all_expected="$(printf 'go-core\ngo-cloud\ngo-bot\ngo-box\nweb\nextension\nflutter\nopenapi\ninfra\nspec')"
+
+  segdiff_repo="$(init_temp_repo)"
+  python3 - "${segdiff_repo}/scripts/ci/segments.yaml" <<'PYEOF'
+from pathlib import Path
+path = Path(__import__("sys").argv[1])
+text = path.read_text(encoding="utf-8")
+needle = '      - "tests/parity/**"\n'
+insert = '      - "tests/parity/**"\n      - "internal/mcp/selftest/**"\n'
+if needle not in text:
+    raise SystemExit("go-bot paths anchor not found")
+path.write_text(text.replace(needle, insert, 1), encoding="utf-8")
+PYEOF
+  git -C "$segdiff_repo" add scripts/ci/segments.yaml
+  git -C "$segdiff_repo" commit -q -m "expand go-bot paths in segments catalog"
+  segdiff_out="$(cd "$segdiff_repo" && bash scripts/ci/affected.sh --base origin/main)"
+  assert_eq "$(printf 'go-bot\ninfra\nspec')" "$segdiff_out" "AC4 segment-block segments.yaml edit scopes to go-bot + infra + spec"
+
+  segtop_repo="$(init_temp_repo)"
+  python3 - "${segtop_repo}/scripts/ci/segments.yaml" <<'PYEOF'
+from pathlib import Path
+path = Path(__import__("sys").argv[1])
+text = path.read_text(encoding="utf-8")
+path.write_text(text.replace("budget_seconds: 600", "budget_seconds: 601", 1), encoding="utf-8")
+PYEOF
+  git -C "$segtop_repo" add scripts/ci/segments.yaml
+  git -C "$segtop_repo" commit -q -m "change top-level CI budget"
+  segtop_out="$(cd "$segtop_repo" && bash scripts/ci/affected.sh --base origin/main)"
+  assert_eq "$all_expected" "$segtop_out" "AC4 top-level segments.yaml edit still triggers all segments"
+
   # Verify spec segment catches HUGO/ edits in working tree AND in earlier commits on a multi-commit branch,
   # and fails closed when no base ref with merge-base exists.
   printf 'illegal edit\n' >>"${repo}/HUGO/spec/PRODUCT.md"
@@ -730,7 +739,7 @@ verify_harness_enforces_errexit
 run_test test_AC1_web_only_prints_web_and_spec
 run_test test_AC2_gomod_change_prints_all_go_segments
 run_test test_AC3_failing_unit_test_exits_nonzero_and_names_segment_and_rerun
-run_test test_AC4_segment_fixtures_lefthook_and_flags
+run_test test_AC4_segment_fixtures_hooks_and_flags
 
 printf '\nResults: %d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

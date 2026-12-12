@@ -426,7 +426,7 @@ rules:
       - "scripts/testplan/**"
       - "Makefile"
       - "make/**"
-      - "lefthook.yml"
+      - ".githooks/**"
       - ".github/**"
     targets:
       - "docs/spec/CICD.md"

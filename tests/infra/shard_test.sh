@@ -9,6 +9,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SHARD_SCRIPT="${REPO_ROOT}/scripts/ci/shard.sh"
 FAST_YML="${REPO_ROOT}/.github/workflows/fast.yml"
 SEGMENT_YML="${REPO_ROOT}/.github/workflows/_segment.yml"
+CACHE_WARM_YML="${REPO_ROOT}/.github/workflows/cache-warm.yml"
 MERGE_QUEUE_YML="${REPO_ROOT}/.github/merge-queue.yml"
 FAST_PATH_DOC="${REPO_ROOT}/docs/ci/FAST-PATH.md"
 
@@ -22,7 +23,8 @@ make_temp_repo() {
   cp "${REPO_ROOT}/scripts/ci/segments.yaml" "$dir/scripts/ci/segments.yaml"
   cp "${REPO_ROOT}/scripts/ci/affected.sh" "$dir/scripts/ci/affected.sh"
   cp "${REPO_ROOT}/scripts/ci/plan.py" "$dir/scripts/ci/plan.py"
-  chmod +x "$dir/scripts/ci/affected.sh" "$dir/scripts/ci/plan.py"
+  cp "${REPO_ROOT}/scripts/ci/go-race-split.py" "$dir/scripts/ci/go-race-split.py"
+  chmod +x "$dir/scripts/ci/affected.sh" "$dir/scripts/ci/plan.py" "$dir/scripts/ci/go-race-split.py"
   mkdir -p "$dir/internal/mcp" "$dir/docs/spec" "$dir/api/openapi" "$dir/HUGO/tickets"
   printf 'package mcp\n' > "$dir/internal/mcp/base.go"
   printf '# Domain Flows\n' > "$dir/docs/spec/DOMAIN-FLOWS.md"
@@ -140,6 +142,7 @@ test_AC1_mcp_only_pr_schedules_go_bot_and_spec_only() {
 
   python3 - "$out_file" "$FAST_YML" "$SEGMENT_YML" "$MERGE_QUEUE_YML" <<'PYEOF'
 import json, sys, yaml
+import re
 
 out_path, fast_path, seg_path, mq_path = sys.argv[1:5]
 kv = {}
@@ -164,21 +167,28 @@ assert kv["has_segments"] == "true"
 fast = yaml.safe_load(open(fast_path, encoding="utf-8"))
 jobs = fast["jobs"]
 assert set(jobs.keys()) == {"plan", "segment", "fast-required"}, f"unexpected fast.yml jobs: {set(jobs.keys())}"
+assert jobs["plan"]["runs-on"] == "ubuntu-slim"
 assert "plan" in jobs["segment"]["needs"]
 assert jobs["segment"]["uses"] == "./.github/workflows/_segment.yml"
 assert jobs["fast-required"]["name"] == "fast-required"
+assert jobs["fast-required"]["runs-on"] == "ubuntu-slim"
 assert set(jobs["fast-required"]["needs"]) == {"plan", "segment"}
 
-# Verify push to main is gated behind vars.HUGO_MAIN_CI_ENABLED == 'true' (0 runners on default push).
-def _eval_fast_if(expr, *, event_name="pull_request", main_ci="", plan_res="success", has_segs="true"):
+# Verify push to main is gated behind vars.HUGO_MAIN_CI_ENABLED == 'true' (0 runners on default push),
+# and draft PRs skip the heavy plan/segment runner jobs entirely.
+def _eval_fast_if(expr, *, event_name="pull_request", main_ci="", draft=False, plan_res="success", has_segs="true"):
     s = str(expr).strip()
     if s.startswith("${{") and s.endswith("}}"):
         s = s[3:-2].strip()
     s = s.replace("always()", "True")
+    s = s.replace("github.event.pull_request.draft", repr(draft))
     s = s.replace("github.event_name", repr(event_name))
     s = s.replace("vars.HUGO_MAIN_CI_ENABLED", repr(main_ci))
     s = s.replace("needs.plan.result", repr(plan_res))
     s = s.replace("needs.plan.outputs.has_segments", repr(has_segs))
+    s = re.sub(r"!\s*\(", " not (", s)
+    s = re.sub(r"\btrue\b", "True", s)
+    s = re.sub(r"\bfalse\b", "False", s)
     s = s.replace("&&", " and ").replace("||", " or ")
     return bool(eval(s, {"__builtins__": {}}, {}))
 
@@ -195,12 +205,16 @@ assert _eval_fast_if(req_if, event_name="push", main_ci="") is False, "push to m
 assert _eval_fast_if(seg_if, event_name="push", main_ci="", plan_res="skipped") is False, "segment must skip when plan is skipped"
 assert _eval_fast_if(plan_if, event_name="push", main_ci="true") is True
 assert _eval_fast_if(req_if, event_name="push", main_ci="true") is True
+assert _eval_fast_if(plan_if, event_name="pull_request", draft=True) is False, "draft PR must skip plan"
+assert _eval_fast_if(req_if, event_name="pull_request", draft=True) is True, "draft PR must still run fast-required"
 
 for jname, jdef in jobs.items():
     if "timeout-minutes" in jdef:
         assert int(jdef["timeout-minutes"]) < 10, f"fast.yml job {jname} timeout >= 10m"
 
 seg_wf = yaml.safe_load(open(seg_path, encoding="utf-8"))
+seg_inputs = (((seg_wf.get("on") or seg_wf.get(True)) or {}).get("workflow_call") or {}).get("inputs") or {}
+assert "caller_event_name" in seg_inputs, "reusable segment workflow must accept caller_event_name"
 assert str(seg_wf["jobs"]["run"]["timeout-minutes"]).strip() == "${{ inputs.timeout_minutes }}"
 
 mq = yaml.safe_load(open(mq_path, encoding="utf-8"))
@@ -211,7 +225,7 @@ PYEOF
 
   # Also verify:
   #  - docs-only PR (spec only) runs spec inline in `plan` with 0 downstream runner lanes
-  #  - infra-only PR splits infra into 2 shards (<=4 lanes) with spec inline
+  #  - infra-only PR keeps infra single-shard on the PR fast path with spec inline
   #  - all-10-segments PR packs into AT MOST 4 combined runner lanes covering every non-spec segment
   local docs_segs_json docs_out="${repo}/github_output_docs.txt"
   docs_segs_json="$(cd "$repo" && bash scripts/ci/affected.sh --json --files docs/spec/DOMAIN-FLOWS.md)"
@@ -282,11 +296,10 @@ infra_kv = load_kv(sys.argv[2])
 assert json.loads(infra_kv["segments"]) == ["infra", "spec"]
 assert infra_kv["run_spec"] == "true"
 infra_matrix = json.loads(infra_kv["matrix"])
-assert len(infra_matrix) == 2, f"expected 2 infra shards, got {len(infra_matrix)}: {infra_matrix}"
+assert len(infra_matrix) == 1, f"expected single-shard infra lane, got {len(infra_matrix)}: {infra_matrix}"
 infra_entries = [e for lane in infra_matrix for e in json.loads(lane["segments_json"])]
-assert sorted(e["shard"] for e in infra_entries) == [1, 2]
-assert all(e["segment"] == "infra" and e["total_shards"] == 2 and e["kind"] == "infra" for e in infra_entries)
-assert all(lane["timeout_minutes"] == 18 for lane in infra_matrix)
+assert infra_entries == [{"segment": "infra", "kind": "infra", "shard": 1, "total_shards": 1}], infra_entries
+assert infra_matrix[0]["timeout_minutes"] == 25
 
 all_kv = load_kv(sys.argv[3])
 all_segs = json.loads(all_kv["segments"])
@@ -318,11 +331,11 @@ assert all(lane["kinds_csv"] == ",go," and lane["timeout_minutes"] == 25 for lan
 
 gomod_infra_kv = load_kv(sys.argv[6])
 gomod_infra_matrix = json.loads(gomod_infra_kv["matrix"])
-assert len(gomod_infra_matrix) == 4, f"go.mod + infra must use 4 lanes (2 Go + 2 infra shards), got {gomod_infra_matrix}"
+assert len(gomod_infra_matrix) == 3, f"go.mod + infra must use 3 lanes (2 Go + 1 infra), got {gomod_infra_matrix}"
 gi_go = [l for l in gomod_infra_matrix if l["kinds_csv"] == ",go,"]
 gi_infra = [l for l in gomod_infra_matrix if l["kinds_csv"] == ",infra,"]
 assert len(gi_go) == 2 and all(l["timeout_minutes"] == 25 for l in gi_go), f"expected 2 Go lanes @25m: {gi_go}"
-assert len(gi_infra) == 2 and all(l["timeout_minutes"] == 18 for l in gi_infra), f"expected 2 infra shards @18m: {gi_infra}"
+assert len(gi_infra) == 1 and gi_infra[0]["timeout_minutes"] == 25, f"expected 1 infra lane @25m: {gi_infra}"
 PYEOF
 }
 
@@ -653,11 +666,11 @@ SHEOF
   # 6. Workflow YAML validity, security check, BASE_REF isolation, pinned OpenAPI tools,
   #    merge_group squash config, JUnit phase merging, and doc check.
   [ -f "$FAST_PATH_DOC" ] || { printf 'FAIL [AC4 docs]: missing %s\n' "$FAST_PATH_DOC" >&2; exit 1; }
-  python3 - "$FAST_YML" "$SEGMENT_YML" "$MERGE_QUEUE_YML" "$FAST_PATH_DOC" "$tmp_dir" <<'PYEOF'
+  python3 - "$FAST_YML" "$SEGMENT_YML" "$CACHE_WARM_YML" "$MERGE_QUEUE_YML" "$FAST_PATH_DOC" "$tmp_dir" <<'PYEOF'
 import os, re, subprocess, sys, xml.etree.ElementTree as ET, yaml
 
-fast_path, seg_path, mq_path, doc_path, tmp_dir = sys.argv[1:6]
-for p in (fast_path, seg_path, mq_path):
+fast_path, seg_path, cache_warm_path, mq_path, doc_path, tmp_dir = sys.argv[1:7]
+for p in (fast_path, seg_path, cache_warm_path, mq_path):
     doc = yaml.safe_load(open(p, encoding="utf-8"))
     assert isinstance(doc, dict), f"{p} is not a YAML mapping"
 
@@ -671,8 +684,11 @@ for p in (fast_path, seg_path):
 
 seg_wf = yaml.safe_load(open(seg_path, encoding="utf-8"))
 fast_wf = yaml.safe_load(open(fast_path, encoding="utf-8"))
+cache_warm_wf = yaml.safe_load(open(cache_warm_path, encoding="utf-8"))
 assert (fast_wf.get("permissions") or {}).get("pull-requests") == "read", "fast.yml must grant pull-requests: read"
 assert (seg_wf.get("permissions") or {}).get("pull-requests") == "read", "_segment.yml must grant pull-requests: read"
+assert fast_wf["jobs"]["plan"]["runs-on"] == "ubuntu-slim", "plan must run on ubuntu-slim"
+assert fast_wf["jobs"]["fast-required"]["runs-on"] == "ubuntu-slim", "fast-required must run on ubuntu-slim"
 
 # CR-004: fast.yml cancels superseded PR and main push runs while never cancelling merge_group runs.
 fast_conc = fast_wf.get("concurrency") or {}
@@ -681,6 +697,8 @@ assert fast_conc.get("cancel-in-progress") == "${{ github.event_name != 'merge_g
 )
 
 steps = seg_wf["jobs"]["run"]["steps"]
+go_step = next(s for s in steps if s.get("name") == "Set up Go 1.26.12")
+go_restore_step = next(s for s in steps if s.get("name") == "Restore main Go build cache")
 node_idx, node_step = next((i, s) for i, s in enumerate(steps) if s.get("name") == "Set up Node.js 22")
 pnpm_idx, pnpm_step = next((i, s) for i, s in enumerate(steps) if s.get("name") == "Set up pnpm")
 store_idx, store_step = next((i, s) for i, s in enumerate(steps) if s.get("name") == "Ensure pnpm store directory exists")
@@ -693,6 +711,10 @@ assert store_step.get("if") == pnpm_step.get("if"), (
 assert 'mkdir -p "$(pnpm store path --silent)"' in str(store_step.get("run", "")), (
     f"Ensure pnpm store directory exists missing mkdir guard: {store_step.get('run')!r}"
 )
+assert str(go_step["with"]["cache"]).strip() == "${{ inputs.caller_event_name != 'pull_request' }}"
+assert go_restore_step["uses"] == "actions/cache/restore@v4"
+assert "inputs.caller_event_name == 'pull_request'" in str(go_restore_step.get("if", ""))
+assert "go-${{ runner.os }}-${{ runner.arch }}-1.26.12-${{ hashFiles('go.sum') }}" in str((go_restore_step.get("with") or {}).get("key", ""))
 
 def _eval_gh_cond(expr, kinds_csv, segs_csv, kind="", segment=""):
     py = (
@@ -777,6 +799,20 @@ spec_step = next(s for s in seg_wf["jobs"]["run"]["steps"] if s.get("name") == "
 assert "commits/{sha}/pulls" in spec_step["run"], "spec-sync must query associated PR bodies on push"
 assert "pulls/{pr_num}" in spec_step["run"], "spec-sync must query PR numbers on merge_group"
 
+cache_on = cache_warm_wf.get("on") if "on" in cache_warm_wf else cache_warm_wf.get(True)
+assert "push" in cache_on and "schedule" in cache_on and "workflow_dispatch" in cache_on
+push_cfg = cache_on["push"] or {}
+assert push_cfg.get("branches") == ["main"]
+assert push_cfg.get("paths") == ["go.mod", "go.sum", ".github/workflows/cache-warm.yml"]
+warm_job = cache_warm_wf["jobs"]["warm-go-cache"]
+warm_steps = warm_job["steps"]
+assert warm_job["runs-on"] == "ubuntu-latest"
+assert any(s.get("uses") == "actions/cache/restore@v4" for s in warm_steps), "cache-warm must restore Go cache"
+assert any(s.get("uses") == "actions/cache/save@v4" for s in warm_steps), "cache-warm must save Go cache"
+warm_run = "\n".join(str(s.get("run", "")) for s in warm_steps)
+for token in ("go mod download", "go build ./...", "go test -run '^$' ./..."):
+    assert token in warm_run, f"cache-warm missing {token}"
+
 # Exercise BOTH the real Go `go test -json` JUnit writer AND `merge_phase_junit` with ANSI + NUL/BEL control bytes.
 run_step = next(s for s in seg_wf["jobs"]["run"]["steps"] if s.get("name") == "Run segment checks and emit JUnit XML")
 m_go = re.search(r'"\$go_json_log" "\$JUNIT_FILE" <<\x27PYEOF\x27\n(.*?)\nPYEOF', run_step["run"], re.DOTALL)
@@ -819,7 +855,7 @@ assert any("badbytehere" in (n.text or "") for n in fail_nodes), "Go failure tex
 assert any("contract check failed: openapi breaking change" in (n.text or "") for n in fail_nodes), "contract failure text not sanitized/preserved"
 
 fast_doc = open(doc_path, encoding="utf-8").read()
-for token in ("fast.yml", "_segment.yml", "shard.sh", "shard.sh infra", "timeout-minutes: 15", "CR-001", "CR-004", "HUGO_SKIP_CI=1", "fast-required", "merge-queue.yml", "PR_TITLE_AND_BODY"):
+for token in ("fast.yml", "_segment.yml", "cache-warm.yml", "shard.sh", "shard.sh infra", "ubuntu-slim", "CR-001", "CR-004", "CR-013", "HUGO_SKIP_CI=1", "fast-required", "merge-queue.yml", "PR_TITLE_AND_BODY"):
     assert token in fast_doc, f"docs/ci/FAST-PATH.md missing reference to {token}"
 PYEOF
 
@@ -829,8 +865,8 @@ PYEOF
   local std_out="${tmp_dir}/std.pkgs"
   (cd "$REPO_ROOT" && go list ./internal/buildinfo/... ./cmd/hugo-healthshim/... ./pkg/ports/...) > "$race_pkgs_in"
 
-  # On pull_request touching internal/buildinfo: buildinfo + reverse-dependent cmd/hugo-healthshim get -race;
-  # untouched pkg/ports stays in standard go test.
+  # On pull_request touching internal/buildinfo: buildinfo + reverse-dependent cmd/hugo-healthshim are selected,
+  # and untouched pkg/ports is skipped entirely.
   (cd "$REPO_ROOT" && python3 scripts/ci/go-race-split.py \
     --event-name pull_request \
     --changed-dirs-json '["internal/buildinfo"]' \
@@ -839,10 +875,10 @@ PYEOF
     --std-out "$std_out")
   assert_contains "internal/buildinfo" "$(cat "$race_out")" "AC4 pull_request changed pkg gets -race"
   assert_contains "cmd/hugo-healthshim" "$(cat "$race_out")" "AC4 pull_request reverse-dependent gets -race"
-  assert_contains "pkg/ports" "$(cat "$std_out")" "AC4 pull_request untouched pkg runs standard go test"
+  assert_eq "" "$(cat "$std_out")" "AC4 pull_request skips untouched packages instead of running standard go test"
 
-  # On merge_group and workflow_dispatch: ALL shard packages run with -race.
-  for full_ev in merge_group workflow_dispatch; do
+  # On merge_group, workflow_dispatch, and slow-full: ALL shard packages run with -race.
+  for full_ev in merge_group workflow_dispatch slow-full; do
     (cd "$REPO_ROOT" && python3 scripts/ci/go-race-split.py \
       --event-name "$full_ev" \
       --changed-dirs-json '["internal/buildinfo"]' \
@@ -852,6 +888,20 @@ PYEOF
     assert_eq "$(cat "$race_pkgs_in")" "$(cat "$race_out")" "AC4 ${full_ev} runs full -race on all shard packages"
     assert_eq "" "$(cat "$std_out")" "AC4 ${full_ev} leaves zero packages out of -race"
   done
+
+  # `--print-changed-dirs` resolves package-local asset changes and fails safe to full on shared inputs.
+  local changed_dirs_json
+  changed_dirs_json="$(cd "$REPO_ROOT" && python3 scripts/ci/go-race-split.py \
+    --event-name pull_request \
+    --changed-files-json '["internal/buildinfo/testdata/sample.txt"]' \
+    --print-changed-dirs)"
+  assert_eq '["internal/buildinfo"]' "$changed_dirs_json" "AC4 package-local testdata change maps back to package dir"
+
+  changed_dirs_json="$(cd "$REPO_ROOT" && python3 scripts/ci/go-race-split.py \
+    --event-name pull_request \
+    --changed-files-json '["seed/manifests/001-accounts.yaml"]' \
+    --print-changed-dirs)"
+  assert_eq '["*"]' "$changed_dirs_json" "AC4 shared seed input falls back to full Go execution"
 }
 
 run_test test_AC1_mcp_only_pr_schedules_go_bot_and_spec_only

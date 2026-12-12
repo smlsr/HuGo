@@ -39,12 +39,25 @@ case "$phase" in
     if [ ! -x "$gofmt_bin" ]; then
       gofmt_bin="gofmt"
     fi
-    unformatted="$(find "${existing_dirs[@]}" -type f -name '*.go' -exec "$gofmt_bin" -l {} +)"
-    if [ -n "$unformatted" ]; then
-      printf 'unformatted Go files (run make fmt):\n%s\n' "$unformatted" >&2
-      exit 1
+    if [ "${HUGO_GO_SKIP_GOFMT:-0}" != "1" ]; then
+      unformatted="$(find "${existing_dirs[@]}" -type f -name '*.go' -exec "$gofmt_bin" -l {} +)"
+      if [ -n "$unformatted" ]; then
+        printf 'unformatted Go files (run make fmt):\n%s\n' "$unformatted" >&2
+        exit 1
+      fi
     fi
-    "$go_bin" vet "${pkg_patterns[@]}"
+    vet_patterns=("${pkg_patterns[@]}")
+    if [ -n "${HUGO_GO_VET_PKGS_FILE:-}" ] && [ -f "${HUGO_GO_VET_PKGS_FILE}" ]; then
+      vet_patterns=()
+      while IFS= read -r pkg; do
+        [ -n "$pkg" ] && vet_patterns+=("$pkg")
+      done < "${HUGO_GO_VET_PKGS_FILE}"
+    fi
+    if [ "${#vet_patterns[@]}" -eq 0 ]; then
+      echo "[go-segment:lint] no Go packages selected for go vet"
+      exit 0
+    fi
+    "$go_bin" vet "${vet_patterns[@]}"
     ;;
 
   unit)

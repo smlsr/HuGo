@@ -1,43 +1,47 @@
 # Cloud CI Fast Path (`fast.yml`)
 
-The fast path is the merge-blocking GitHub Actions pipeline defined in `.github/workflows/fast.yml` and `.github/workflows/_segment.yml`. Its goal is to keep every PR green and mergeable in **under 10 minutes** while many agents and engineers merge continuously through the merge queue.
+The fast path is the merge-blocking GitHub Actions pipeline defined in `.github/workflows/fast.yml` and `.github/workflows/_segment.yml`. Its goal is to keep every PR green and mergeable in **under 10 minutes** while many agents and engineers merge continuously through the merge queue. CR-013 extends that path with local pre-push gating, draft-PR zero-run behavior, restore-only PR Go caches, and `main` cache warming.
 
 ## 1. What runs when
 
 | Trigger | Base diff ref | Affected segments | Merge-blocking check |
 | --- | --- | --- | --- |
-| `pull_request` (`main`) | `origin/<base_ref>` | Output of `scripts/ci/affected.sh --base origin/<base_ref> --committed-only --json` | `fast-required` |
+| `pull_request` (`main`, ready-for-review) | `origin/<base_ref>` | Output of `scripts/ci/affected.sh --base origin/<base_ref> --committed-only --json` | `fast-required` |
+| `pull_request` (`main`, draft) | — | `plan` and `segment` are intentionally skipped; only lightweight metadata validation runs | `fast-required` |
 | `merge_group` (`checks_requested`) | `github.event.merge_group.base_sha` | Output of `scripts/ci/affected.sh --base <base_sha> --committed-only --json` | `fast-required` |
 | `push` (`main`) | `github.event.before` (fallback `HEAD~1`) | Gated behind `vars.HUGO_MAIN_CI_ENABLED == 'true'` (0 runners by default) | `fast-required` (when enabled) |
 | `workflow_dispatch` | `origin/main` | Affected segments, or all 10 when `all=true` | `fast-required` |
 
 ### Job graph
 
-1. **`plan`** (`Plan, version, and spec`): Single lightweight setup job (gated behind `github.event_name != 'push' || vars.HUGO_MAIN_CI_ENABLED == 'true'`):
+1. **`plan`** (`Plan, version, and spec`): Single lightweight setup job on `ubuntu-slim` (gated behind `github.event_name != 'push' || vars.HUGO_MAIN_CI_ENABLED == 'true'`, and skipped entirely on draft PRs):
    - Computes the 5-part version **once per run** (`make --no-print-directory buildinfo-env`, VERSIONING.md V8.10) and exports `version`, `base_version`, `build_number`, `commit_hash`, and `build_date`.
    - Runs `scripts/ci/affected.sh` against `scripts/ci/segments.yaml` and packs all affected non-`spec` segments into **at most 4 toolchain-coherent runner lanes** via `scripts/ci/plan.py --max-lanes 4 --exclude-spec` (adaptive `0 / 1–2 / 4` scaling):
      - **0 lanes**: docs/spec-only PRs (`spec` runs inline in `plan`; `fast-required` passes in 2 jobs total).
      - **1 lane**: single lightweight segment (`extension`, `flutter`, `openapi`).
-     - **2 lanes**: single shardable segment (`go-*`, `web`, or `infra` in 2 shards) or Go-only multi-segment PRs (`go.mod` → 2 pure-Go lanes).
-     - **Up to 4 lanes max**: multi-family / all-10-segments PRs (`go` [`go-core`, `go-cloud`, `go-bot`, `go-box` — pure Go only], `clients` [`web`, `extension`, `flutter`], `openapi` [OpenAPI/AsyncAPI + `api/gen`/`scripts/events` codegen + `tests/contract` harness], and `infra` [2 shards via `scripts/ci/shard.sh infra N/2 tests/infra` when spare slots exist, or 1/1 when all 4 lanes are active; CR-001]).
+     - **2 lanes**: single shardable segment (`go-*` or `web`) or Go-only multi-segment PRs (`go.mod` → 2 pure-Go lanes).
+     - **Up to 4 lanes max**: multi-family / all-10-segments PRs (`go` [`go-core`, `go-cloud`, `go-bot`, `go-box` — pure Go only], `clients` [`web`, `extension`, `flutter`], `openapi` [OpenAPI/AsyncAPI + `api/gen`/`scripts/events` codegen + `tests/contract` harness], and `infra` [single shard on PR fast path; `slow-full.yml` may opt into 2 shards with `scripts/ci/plan.py --allow-infra-shards`; CR-001]).
    - Detects `HUGO_SKIP_CI=1` skip signals (workflow env/input, commit message trailer `HUGO_SKIP_CI=1` / `Local-CI: skipped` / `[skip-local-ci]`, PR body line, or `skip-local-ci` / `hugo-skip-ci` PR label) and emits the `::notice`, step summary, and idempotent `<!-- hugo-skip-ci-notice -->` PR comment inline without spawning an extra VM.
+   - Computes changed Go package directories once via `scripts/ci/go-race-split.py --print-changed-dirs`, treating package-local non-`.go` assets (for example `embed` / `testdata`) as package changes and forcing a full Go run when `go.mod`, `go.sum`, `pkg/ports/**`, or `api/gen/**` change.
    - Runs the lightweight `spec` segment inline (`scripts/ci/spec-segment.sh lint/unit/contract`) so docs-only PRs spawn 0 downstream lanes and code PRs fail fast on spec-sync issues without burning worker runner minutes.
 2. **`segment`** (reusable workflow `.github/workflows/_segment.yml`): Matrix job running `<= 4` planned lanes (`{lane, lane_slug, segments_json, segments_csv, kinds_csv, timeout_minutes}`):
    - Uses shallow `fetch-depth: 1` checkouts for Go, client, and infra lanes (full `fetch-depth: 0` only when `contract`/`openapi` or `spec` needs base-ref diffs).
-   - Restores strictly the toolchains needed by the lane's assigned segments (Go-only lanes install Go only—never Flutter, Node, pnpm, or OpenAPI CLI; `setup-node` enables `cache: pnpm` strictly on `node` lanes with a store-directory guard; Flutter installs only for `flutter` or `contract`; OpenAPI CLI only for `contract`; Terraform/TFLint/Helm/kubeconform only for `infra`).
-   - Runs each assigned segment sequentially inside its own `::group::[<segment>]` log block and isolated subshell (preventing `CI_BASE`/`BASE_REF` leakage across segments), scoping `go test -race` on `pull_request` to changed packages plus transitive reverse-dependents via `scripts/ci/go-race-split.py` (with full `-race` preserved on `merge_group` and `workflow_dispatch`), sharing warm `GOCACHE` across segments in the lane, and writing a per-segment summary table to `$GITHUB_STEP_SUMMARY`.
+   - Restores strictly the toolchains needed by the lane's assigned segments (Go-only lanes install Go only—never Flutter, Node, pnpm, or OpenAPI CLI; `setup-go` disables PR cache writes and `actions/cache/restore` reuses the `refs/heads/main` Go cache key `go-Linux-...-${hashFiles('go.sum')}` with prefix restore keys; `setup-node` enables `cache: pnpm` strictly on `node` lanes with a store-directory guard; Flutter installs only for `flutter` or `contract`; OpenAPI CLI only for `contract`; Terraform/TFLint/Helm/kubeconform only for `infra`).
+   - Runs each assigned segment sequentially inside its own `::group::[<segment>]` log block and isolated subshell (preventing `CI_BASE`/`BASE_REF` leakage across segments), scoping both `go vet` and `go test` on `pull_request` to changed packages plus transitive reverse-dependents via `scripts/ci/go-race-split.py` (with full execution preserved on `merge_group`, `workflow_dispatch`, and `slow-full`), sharing warm `GOCACHE` across segments in the lane, balancing Go `lint` work across shards when 2 Go shards run, and writing a per-segment summary table to `$GITHUB_STEP_SUMMARY`.
    - Uploads JUnit XML artifacts (`test-results/*.xml`) as `junit-<lane_slug>` on every run (`if: always()`), merging `lint`, shared-package (`packages/tokens`, `packages/api-client-ts`), and `contract` phase results alongside `unit` results so no phase failure is ever dropped.
-3. **`fast-required`**: The **only required status check** (referenced in `.github/merge-queue.yml`). Runs with `if: always() && (github.event_name != 'push' || vars.HUGO_MAIN_CI_ENABLED == 'true')` and passes only when `plan` and `segment` (or skipped when zero non-`spec` segments were affected) succeeded.
+3. **`fast-required`**: The **only required status check** (referenced in `.github/merge-queue.yml`). Runs on `ubuntu-slim` with `if: always() && (github.event_name != 'push' || vars.HUGO_MAIN_CI_ENABLED == 'true')`, passes only when `plan` and `segment` (or skipped when zero non-`spec` segments were affected) succeeded, and explicitly validates the draft-PR contract that both heavy jobs were skipped.
 
 ## 2. The 10-minute budget
 
-- `plan`: `timeout-minutes: 5` (typically ~10–15 s including version + spec).
+- `plan`: `timeout-minutes: 5` (typically ~10–15 s including version + spec on ready PRs; draft PRs skip it).
 - Single fast segment lanes (`go-bot`, `go-cloud`, `go-box`, `go-core`, `web`, `extension`, `flutter`): `timeout-minutes: 9`.
-- Multi-segment lanes, `openapi`, and 2-way sharded `infra` lanes: `timeout-minutes: 15` headroom (CR-001).
+- Multi-segment lanes and `openapi`: `timeout-minutes: 15` headroom.
 - Unsharded `infra` lane (only on all-10-segment PRs when all 4 lanes are active): `timeout-minutes: 20` headroom.
+- **Draft PRs spend 0 segment-runner minutes:** only `fast-required` runs, so workers rely on local `make ci-local`, Bugbot, and the pre-push gate until the PR is marked ready.
 - **No client binary builds on the fast path:** Flutter desktop/mobile binary builds are never run in `fast.yml`. They live in `slow-clients.yml` (`INF-CI-SLOW`) and run only on label `build:clients`, on `workflow_dispatch`, or in the scheduled `slow-full.yml` run.
 - **No full Docker Compose stack on the fast path:** `infra` runs non-Docker unit tests (`HUGO_CI_DOCKER_TESTS=0` default); live compose stack suites run in `slow-full.yml`.
 - **Sharding (`scripts/ci/shard.sh`):** Uses stable SHA-256 hashing (`int.from_bytes(sha256(item)[:8], "big") % M + 1`) so adding or removing a package or test file does not reshuffle unrelated shards and preserves per-shard build/test caches. Empty shards emit a valid 0-test JUnit XML report and exit `0` immediately.
+- **Go cache warming:** `.github/workflows/cache-warm.yml` writes the shared `main` Go module/build cache on `push` to `main`, weekly schedule, and `workflow_dispatch` by running `go mod download`, `go build ./...`, and `go test -run '^$' ./...`; PR lanes restore from that cache and never write duplicate `refs/pull/*/merge` caches.
 
 ### Running `scripts/ci/shard.sh` locally
 
@@ -72,7 +76,7 @@ bash scripts/ci/shard.sh infra 1/4 tests/infra
    - `paths`: list of repo-relative path globs.
    - `commands`: `lint`, `unit`, and `contract` shell commands.
 2. Add fixture cases covering the new segment's path globs in `tests/infra/affected_test.sh`.
-3. If the new segment introduces a new `kind` requiring extra toolchains or caches, add a conditional setup block to `.github/workflows/_segment.yml`. Existing kinds (`go` → 8 shards, `web` → 4 shards, `infra` → 4 shards, all others → 1 shard) are picked up automatically by `fast.yml`'s `plan` job with no workflow edits required.
+3. If the new segment introduces a new `kind` requiring extra toolchains or caches, add a conditional setup block to `.github/workflows/_segment.yml`. Existing kinds (`go` → adaptive 2-way PR sharding when selected, `web` → adaptive 2-way PR sharding when selected, `infra` → single-shard PR fast path with optional 2-way slow-full sharding, all others → 1 shard) are picked up automatically by `fast.yml`'s `plan` job with no workflow edits required.
 4. Update `docs/spec/CICD.md` and `docs/ci/FAST-PATH.md` in the same PR.
 5. Verify locally before pushing:
    ```bash
@@ -81,3 +85,9 @@ bash scripts/ci/shard.sh infra 1/4 tests/infra
    bash tests/infra/affected_test.sh
    make ci-local
    ```
+
+## 5. Local push gate and rebases
+
+- `make hooks` installs `.githooks/pre-push` into `core.hooksPath` for local worktrees; GitHub runners skip installation.
+- `.githooks/pre-push` runs `scripts/ci/prepush-gate.sh`, which fetches live `origin/main`, rejects conflicts immediately using `git merge-tree --write-tree origin/main HEAD`, and requires a fresh `.git/.hugo-ci-local-ok` stamp from `make ci-local`.
+- Rebases happen only when the merge-tree check reports a real conflict or GitHub marks the PR `CONFLICTING`; if `origin/main` advanced without overlapping this branch's non-`spec` segments, the hook reuses the prior stamp and avoids an unnecessary local rerun.

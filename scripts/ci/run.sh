@@ -21,6 +21,13 @@ scrub_git_local_env() {
 }
 scrub_git_local_env
 
+maybe_install_hooks() {
+  if [ -f "${SCRIPT_DIR}/install-hooks.sh" ]; then
+    bash "${SCRIPT_DIR}/install-hooks.sh"
+  fi
+}
+maybe_install_hooks
+
 MODE="full"
 BUDGET="${CI_BUDGET:-600}"
 BASE_REF="origin/main"
@@ -197,6 +204,41 @@ get_segment_cmd() {
   awk -F'\t' -v s="$seg" -v p="$phase" '$1 == s && $2 == p { print $3; exit }' "$CMD_MAP_FILE"
 }
 
+write_ci_local_stamp() {
+  local stamp_file head_sha base_sha merge_out merge_rc merge_oid
+  if [ "$MODE" != "full" ]; then
+    return 0
+  fi
+  if ! git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    return 0
+  fi
+  if ! git -C "$REPO_ROOT" rev-parse --verify --quiet "origin/main^{commit}" >/dev/null 2>&1; then
+    printf '[%s] NOTE: origin/main is unavailable; skipped local ci freshness stamp.\n' "$MAKE_TARGET"
+    return 0
+  fi
+
+  head_sha="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+  base_sha="$(git -C "$REPO_ROOT" rev-parse origin/main)"
+  set +e
+  merge_out="$(git -C "$REPO_ROOT" merge-tree --write-tree --name-only --messages origin/main HEAD 2>&1)"
+  merge_rc=$?
+  set -e
+  merge_oid="$(printf '%s\n' "$merge_out" | awk 'NR == 1 && /^[0-9a-f]{40}$/ { print; exit }')"
+  if [ "$merge_rc" -ne 0 ] || [ -z "$merge_oid" ]; then
+    printf '[%s] NOTE: skipped local ci freshness stamp because HEAD does not cleanly merge with origin/main.\n' "$MAKE_TARGET"
+    return 0
+  fi
+
+  stamp_file="$(git -C "$REPO_ROOT" rev-parse --git-path .hugo-ci-local-ok)"
+  cat > "$stamp_file" <<EOF
+head_sha=$head_sha
+base_sha=$base_sha
+merge_tree_oid=$merge_oid
+EOF
+  printf '[%s] Wrote local ci freshness stamp for HEAD %s vs origin/main %s.\n' \
+    "$MAKE_TARGET" "${head_sha:0:12}" "${base_sha:0:12}"
+}
+
 run_with_budget() {
   local remaining="$1"
   local cmd="$2"
@@ -329,4 +371,5 @@ if [ "${#FAILED_SEGMENTS[@]}" -gt 0 ]; then
 fi
 
 printf '[%s] All %d segment(s) passed.\n' "$MAKE_TARGET" "${#SEGMENTS[@]}"
+write_ci_local_stamp
 exit 0

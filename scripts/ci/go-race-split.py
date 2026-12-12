@@ -14,6 +14,77 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
+
+
+FULL_RUN_EVENTS = {"merge_group", "workflow_dispatch", "slow-full"}
+FULL_RUN_FILES = {"go.mod", "go.sum", "api/oapi-codegen.yaml"}
+FULL_RUN_PREFIXES = (
+    "pkg/ports/",
+    "api/gen/",
+    "config/casbin/",
+    "db/migrations/",
+    "fixtures/",
+    "images/computer/",
+    "make/core/",
+    "scripts/events/",
+    "seed/",
+)
+
+
+def normalize_repo_path(path: str) -> str:
+    return path.strip().replace("\\", "/").lstrip("./")
+
+
+def is_full_run_event(event_name: str) -> bool:
+    return str(event_name or "").strip() in FULL_RUN_EVENTS
+
+
+def path_forces_full_run(path: str) -> bool:
+    norm = normalize_repo_path(path)
+    if norm in FULL_RUN_FILES:
+        return True
+    return any(norm.startswith(prefix) for prefix in FULL_RUN_PREFIXES)
+
+
+def find_nearest_go_dir(path: str, repo_root: Path) -> str | None:
+    norm = normalize_repo_path(path)
+    candidate = repo_root / norm
+    if candidate.is_file():
+        candidate = candidate.parent
+    if not candidate.exists():
+        candidate = candidate.parent
+    while True:
+        if candidate == repo_root.parent:
+            return None
+        if candidate.is_dir():
+            try:
+                if any(entry.is_file() and entry.name.endswith(".go") for entry in os.scandir(candidate)):
+                    rel = candidate.relative_to(repo_root).as_posix()
+                    return rel or "."
+            except OSError:
+                return None
+        if candidate == repo_root:
+            return None
+        candidate = candidate.parent
+
+
+def derive_changed_dirs(event_name: str, changed_files: list[str], repo_root: Path | None = None) -> list[str]:
+    if is_full_run_event(event_name):
+        return ["*"]
+
+    repo_root = repo_root or Path.cwd()
+    changed_dirs: set[str] = set()
+    for raw_path in changed_files:
+        norm = normalize_repo_path(raw_path)
+        if not norm:
+            continue
+        if path_forces_full_run(norm):
+            return ["*"]
+        nearest_go_dir = find_nearest_go_dir(norm, repo_root)
+        if nearest_go_dir:
+            changed_dirs.add(nearest_go_dir)
+    return sorted(changed_dirs)
 
 
 def go_list_packages(go_bin: str, patterns: list[str]) -> list[str]:
@@ -117,41 +188,54 @@ def partition_packages(
     if not shard_pkgs:
         return [], []
 
-    if event_name in ("merge_group", "workflow_dispatch"):
+    if is_full_run_event(event_name):
         return list(shard_pkgs), []
 
     if "*" in changed_dirs:
         return list(shard_pkgs), []
 
     if not changed_dirs:
-        return [], list(shard_pkgs)
+        return [], []
 
     changed_pkgs = resolve_changed_packages(go_bin, changed_dirs)
     if not changed_pkgs:
-        return [], list(shard_pkgs)
+        return [], []
 
     deps_map = load_transitive_deps(go_bin, shard_pkgs)
     if deps_map is None:
         return list(shard_pkgs), []
     race_pkgs: list[str] = []
-    std_pkgs: list[str] = []
     for pkg in shard_pkgs:
         if pkg in changed_pkgs or bool(deps_map.get(pkg, set()) & changed_pkgs):
             race_pkgs.append(pkg)
-        else:
-            std_pkgs.append(pkg)
-    return race_pkgs, std_pkgs
+    return race_pkgs, []
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Partition Go shard packages into -race vs standard.")
     parser.add_argument("--event-name", default="pull_request")
     parser.add_argument("--changed-dirs-json", default="[]")
-    parser.add_argument("--shard-pkgs-file", required=True)
-    parser.add_argument("--race-out", required=True)
-    parser.add_argument("--std-out", required=True)
+    parser.add_argument("--changed-files-json", default="")
+    parser.add_argument("--print-changed-dirs", action="store_true")
+    parser.add_argument("--shard-pkgs-file")
+    parser.add_argument("--race-out")
+    parser.add_argument("--std-out")
     parser.add_argument("--go-bin", default=os.environ.get("GO", "go"))
     args = parser.parse_args(argv)
+
+    changed_dirs: list[str]
+    if args.print_changed_dirs:
+        try:
+            changed_files = json.loads(args.changed_files_json or "[]")
+            if not isinstance(changed_files, list):
+                changed_files = []
+        except json.JSONDecodeError:
+            changed_files = []
+        print(json.dumps(derive_changed_dirs(args.event_name, [str(p) for p in changed_files])))
+        return 0
+
+    if not args.shard_pkgs_file or not args.race_out or not args.std_out:
+        raise SystemExit("--shard-pkgs-file, --race-out, and --std-out are required unless --print-changed-dirs is used")
 
     with open(args.shard_pkgs_file, "r", encoding="utf-8") as fh:
         shard_pkgs = [line.strip() for line in fh if line.strip()]

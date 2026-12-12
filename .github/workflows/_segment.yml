@@ -38,9 +38,14 @@ on:
         default: 15
         type: number
       changed_go_dirs:
-        description: "JSON array of changed Go package directories vs base_ref (for scoped -race on pull_request)"
+        description: "JSON array of changed Go package directories or ['*'] for full Go execution"
         required: false
         default: "[]"
+        type: string
+      caller_event_name:
+        description: "Original caller event name (pull_request, merge_group, workflow_dispatch, slow-full, ...)"
+        required: false
+        default: "pull_request"
         type: string
       # Single-segment fallback inputs (backward compatible when segments_json is omitted).
       segment:
@@ -116,6 +121,7 @@ jobs:
       SHARD_INDEX: ${{ inputs.shard }}
       SHARD_TOTAL: ${{ inputs.total_shards }}
       CHANGED_GO_DIRS: ${{ inputs.changed_go_dirs }}
+      CI_EVENT_NAME: ${{ inputs.caller_event_name }}
       PR_BODY: ${{ inputs.pr_body }}
     steps:
       - name: Checkout repository
@@ -128,8 +134,19 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: "1.26.12"
-          cache: true
+          cache: ${{ inputs.caller_event_name != 'pull_request' }}
           cache-dependency-path: go.sum
+
+      - name: Restore main Go build cache
+        if: inputs.caller_event_name == 'pull_request' && (contains(inputs.kinds_csv, ',go,') || contains(inputs.kinds_csv, ',contract,') || contains(inputs.kinds_csv, ',infra,') || inputs.kind == 'go' || inputs.kind == 'contract' || inputs.kind == 'infra')
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ runner.os }}-${{ runner.arch }}-1.26.12-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ runner.arch }}-1.26.12-
 
       - name: Set up pnpm
         if: contains(inputs.kinds_csv, ',node,') || contains(inputs.kinds_csv, ',contract,') || inputs.kind == 'node' || inputs.kind == 'contract'
@@ -422,6 +439,12 @@ jobs:
             local JUNIT_FILE="test-results/${SEGMENT}-shard-${SHARD_INDEX}.xml"
             local PHASES_TSV="test-results/.phases-${SEGMENT}-${SHARD_INDEX}.tsv"
             : > "$PHASES_TSV"
+            local go_dirs_raw="" shard_pkgs_raw=""
+            local shard_pkgs_file="test-results/.${SEGMENT}-shard-${SHARD_INDEX}.pkgs"
+            local race_pkgs_file="test-results/.${SEGMENT}-shard-${SHARD_INDEX}.race.pkgs"
+            local std_pkgs_file="test-results/.${SEGMENT}-shard-${SHARD_INDEX}.std.pkgs"
+            local race_count=0
+            local std_count=0
 
             # Export CI_BASE and BASE_REF only for diff-aware segments (spec, openapi), never leaking
             # into go-core or infra unit/contract tests that create isolated single-commit temp git repos.
@@ -432,8 +455,32 @@ jobs:
 
             local overall_rc=0
 
-            # 1. Lint phase runs on shard 1 only.
-            if [ "$SHARD_INDEX" -eq 1 ]; then
+            if [ "$SEGMENT_KIND" = "go" ]; then
+              go_dirs_raw="${CMD_UNIT#*scripts/ci/go-segment.sh unit }"
+              read -r -a go_dirs <<< "$go_dirs_raw"
+              shard_pkgs_raw="$(bash scripts/ci/shard.sh go "${SHARD_INDEX}/${SHARD_TOTAL}" "${go_dirs[@]}")"
+              : > "$shard_pkgs_file"
+              while IFS= read -r pkg; do
+                [ -n "$pkg" ] && printf '%s\n' "$pkg" >> "$shard_pkgs_file"
+              done <<< "$shard_pkgs_raw"
+              python3 scripts/ci/go-race-split.py \
+                --event-name "${CI_EVENT_NAME:-pull_request}" \
+                --changed-dirs-json "${CHANGED_GO_DIRS:-[]}" \
+                --shard-pkgs-file "$shard_pkgs_file" \
+                --race-out "$race_pkgs_file" \
+                --std-out "$std_pkgs_file"
+              race_count="$(wc -l < "$race_pkgs_file" | tr -d '[:space:]')"
+              std_count="$(wc -l < "$std_pkgs_file" | tr -d '[:space:]')"
+            fi
+
+            # 1. Lint phase runs on shard 1 for non-Go segments, and on every relevant Go shard so
+            #    `go vet` work is balanced instead of piling onto shard 1.
+            if [ "$SEGMENT_KIND" = "go" ]; then
+              if [ "$SHARD_INDEX" -eq 1 ] || [ "$race_count" -gt 0 ] || [ "$std_count" -gt 0 ]; then
+                lint_cmd="HUGO_GO_VET_PKGS_FILE='${race_pkgs_file}' HUGO_GO_SKIP_GOFMT='$([ "$SHARD_INDEX" -eq 1 ] && printf 0 || printf 1)' ${CMD_LINT}"
+                run_phase_recorded "$SEGMENT" "$PHASES_TSV" "lint" "$lint_cmd" || overall_rc=$?
+              fi
+            elif [ "$SHARD_INDEX" -eq 1 ]; then
               run_phase_recorded "$SEGMENT" "$PHASES_TSV" "lint" "$CMD_LINT" || overall_rc=$?
             fi
 
@@ -441,28 +488,10 @@ jobs:
             #    web runs Vitest with JUnit XML; infra honors SHARD_INDEX/SHARD_TOTAL).
             if [ "$overall_rc" -eq 0 ]; then
               if [ "$SEGMENT_KIND" = "go" ]; then
-                go_dirs_raw="${CMD_UNIT#*scripts/ci/go-segment.sh unit }"
-                read -r -a go_dirs <<< "$go_dirs_raw"
-                shard_pkgs_raw="$(bash scripts/ci/shard.sh go "${SHARD_INDEX}/${SHARD_TOTAL}" "${go_dirs[@]}")"
-                shard_pkgs=()
-                while IFS= read -r pkg; do
-                  [ -n "$pkg" ] && shard_pkgs+=("$pkg")
-                done <<< "$shard_pkgs_raw"
-
-                if [ "${#shard_pkgs[@]}" -eq 0 ]; then
+                if [ "$race_count" -eq 0 ] && [ "$std_count" -eq 0 ]; then
                   printf '[%s:unit shard %s/%s] 0 packages assigned to this shard; skipping\n' "$SEGMENT" "$SHARD_INDEX" "$SHARD_TOTAL"
                   write_empty_junit "$JUNIT_FILE" "${SEGMENT}-shard-${SHARD_INDEX}"
                 else
-                  shard_pkgs_file="test-results/.${SEGMENT}-shard-${SHARD_INDEX}.pkgs"
-                  race_pkgs_file="test-results/.${SEGMENT}-shard-${SHARD_INDEX}.race.pkgs"
-                  std_pkgs_file="test-results/.${SEGMENT}-shard-${SHARD_INDEX}.std.pkgs"
-                  printf '%s\n' "${shard_pkgs[@]}" > "$shard_pkgs_file"
-                  python3 scripts/ci/go-race-split.py \
-                    --event-name "${GITHUB_EVENT_NAME:-pull_request}" \
-                    --changed-dirs-json "${CHANGED_GO_DIRS:-[]}" \
-                    --shard-pkgs-file "$shard_pkgs_file" \
-                    --race-out "$race_pkgs_file" \
-                    --std-out "$std_pkgs_file"
                   race_pkgs=()
                   while IFS= read -r pkg; do
                     [ -n "$pkg" ] && race_pkgs+=("$pkg")
@@ -473,7 +502,7 @@ jobs:
                   done < "$std_pkgs_file"
 
                   printf '=== [%s:unit shard %s/%s] go test -json (%d -race, %d standard; event=%s) ===\n' \
-                    "$SEGMENT" "$SHARD_INDEX" "$SHARD_TOTAL" "${#race_pkgs[@]}" "${#std_pkgs[@]}" "${GITHUB_EVENT_NAME:-pull_request}"
+                    "$SEGMENT" "$SHARD_INDEX" "$SHARD_TOTAL" "${#race_pkgs[@]}" "${#std_pkgs[@]}" "${CI_EVENT_NAME:-pull_request}"
                   go_json_log="test-results/.${SEGMENT}-shard-${SHARD_INDEX}.jsonl"
                   : > "$go_json_log"
                   unit_rc=0
@@ -710,7 +739,7 @@ jobs:
                ["docs/spec/DOMAIN-FLOWS.md", "docs/spec/PORTS.md"]),
               (("apps/web/**", "apps/hugo_app/**", "apps/extension/**", "packages/**"),
                ["docs/spec/FRONTEND.md", "docs/spec/SCREENS.md"]),
-              ((".github/**", "scripts/ci/**", "make/ci/**", "lefthook.yml", "releases/**"),
+              ((".github/**", ".githooks/**", "scripts/ci/**", "make/ci/**", "releases/**"),
                ["docs/spec/CICD.md"]),
               (("deploy/**", "install/**", "scripts/stack/**", "scripts/secrets/**", "config/**"),
                ["docs/spec/INFRA.md", "docs/spec/INSTALL.md"]),
