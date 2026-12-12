@@ -1,0 +1,15 @@
+# Allow-list Docker build context for images/computer/Dockerfile so .git,
+# node_modules, dist, .local, verification, and HUGO/ pack assets are excluded.
+*
+!VERSION
+!go.mod
+!go.sum
+!scripts/buildinfo.sh
+!images/computer/**
+!api/**
+!db/**
+!config/casbin/**
+!seed/**
+!internal/**
+!pkg/**
+!cmd/**

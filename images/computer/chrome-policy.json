@@ -1,0 +1,27 @@
+{
+  "PromotionalTabsEnabled": false,
+  "WelcomePageOnOSUpgradeEnabled": false,
+  "DefaultBrowserSettingEnabled": false,
+  "BrowserSignin": 0,
+  "SyncDisabled": true,
+  "MetricsReportingEnabled": false,
+  "PasswordManagerEnabled": false,
+  "AutofillAddressEnabled": false,
+  "AutofillCreditCardEnabled": false,
+  "TranslateEnabled": false,
+  "BackgroundModeEnabled": false,
+  "ShowHomeButton": false,
+  "HideWebStoreIcon": true,
+  "PrivacySandboxPromptEnabled": false,
+  "RestoreOnStartup": 5,
+  "DeveloperToolsAvailability": 1,
+  "ExtensionInstallBlocklist": [
+    "*"
+  ],
+  "ExtensionInstallAllowlist": [],
+  "ExtensionInstallSources": [],
+  "DownloadDirectory": "/home/hugo/workspace/downloads",
+  "DefaultDownloadDirectory": "/home/hugo/workspace/downloads",
+  "PromptForDownloadLocation": false,
+  "DownloadRestrictions": 0
+}
