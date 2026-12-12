@@ -388,7 +388,7 @@ func runLogout(ctx context.Context, deps *Deps) error {
 		}
 		body := gen.LogoutJSONRequestBody{}
 		if refresh, ok := deps.getSecret(ctx, RefreshTokenSecretRef); ok {
-			body["refresh_token"] = refresh
+			body.RefreshToken = &refresh
 		}
 		idemKey := deps.nextIdempotencyKey()
 		resp, err := client.LogoutWithResponse(ctx, &gen.LogoutParams{

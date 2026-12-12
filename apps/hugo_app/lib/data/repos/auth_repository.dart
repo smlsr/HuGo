@@ -43,7 +43,7 @@ class AuthRepository {
   }) async {
     try {
       final resp = await _authApi.login(
-        requestBody: requestBody,
+        loginRequest: LoginRequest.fromJson(requestBody),
         idempotencyKey: resolveIdempotencyKey(idempotencyKey),
       );
       final data = _sessionToMap(resp.data);
@@ -60,7 +60,7 @@ class AuthRepository {
   }) async {
     try {
       final resp = await _authApi.chooseAccount(
-        requestBody: requestBody,
+        chooseAccountRequest: ChooseAccountRequest.fromJson(requestBody),
         idempotencyKey: resolveIdempotencyKey(idempotencyKey),
       );
       final data = _sessionToMap(resp.data);
@@ -104,10 +104,9 @@ class AuthRepository {
     final effectiveAccount = accountId ?? current?.accountId ?? '';
     try {
       await _authApi.logout(
-        requestBody: <String, Object?>{
-          if (current?.refreshToken != null)
-            'refresh_token': current!.refreshToken,
-        },
+        logoutRequest: LogoutRequest(
+          refreshToken: current?.refreshToken,
+        ),
         idempotencyKey: resolveIdempotencyKey(idempotencyKey),
       );
     } on DioException catch (err) {

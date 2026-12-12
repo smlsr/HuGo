@@ -9,7 +9,10 @@ import 'dart:convert';
 import 'package:hugo_api/src/deserialize.dart';
 import 'package:dio/dio.dart';
 
+import 'package:hugo_api/src/model/choose_account_request.dart';
 import 'package:hugo_api/src/model/chooser_challenge.dart';
+import 'package:hugo_api/src/model/login_request.dart';
+import 'package:hugo_api/src/model/logout_request.dart';
 import 'package:hugo_api/src/model/problem.dart';
 import 'package:hugo_api/src/model/refresh_session_request.dart';
 import 'package:hugo_api/src/model/session.dart';
@@ -21,10 +24,10 @@ class AuthApi {
   const AuthApi(this._dio);
 
   /// Choose account
-  /// 
+  /// Consumes a signed 5-minute EdDSA chooser ticket (from &#x60;chooser_ticket&#x60; in the JSON body or the fallback &#x60;hugo_chooser&#x60; HttpOnly cookie), verifies the signature, expiry, single-use consumption, and membership in the requested &#x60;account_id&#x60;, and issues a 15-minute EdDSA access JWT and rotating SHA-256-hashed refresh token for that account. 
   ///
   /// Parameters:
-  /// * [requestBody] 
+  /// * [chooseAccountRequest] 
   /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
@@ -36,7 +39,7 @@ class AuthApi {
   /// Returns a [Future] containing a [Response] with a [Session] as data
   /// Throws [DioException] if API call or serialization fails
   Future<Response<Session>> chooseAccount({ 
-    required Map<String, Object?> requestBody,
+    required ChooseAccountRequest chooseAccountRequest,
     String? idempotencyKey,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
@@ -63,7 +66,7 @@ class AuthApi {
     dynamic _bodyData;
 
     try {
-      _bodyData = jsonEncode(requestBody);
+      _bodyData = jsonEncode(chooseAccountRequest);
 
     } catch(error, stackTrace) {
       throw DioException(
@@ -115,10 +118,10 @@ _responseData = rawData == null ? null : deserialize<Session, Session>(rawData, 
   }
 
   /// Login
-  /// 
+  /// Exchanges an OIDC &#x60;id_token&#x60; (&#x60;{auth_type: \&quot;sso\&quot;, idp, id_token, nonce}&#x60;) through &#x60;ssokit&#x60; (&#x60;Validator.Validate&#x60; + &#x60;Linker.Link&#x60;), or — strictly in &#x60;local&#x60;, &#x60;ci&#x60;, and &#x60;dev&#x60; environments — a &#x60;hugo dev token&#x60; JWT (&#x60;{auth_type: \&quot;test\&quot;, token}&#x60;), for a HUGO session.  - Single active account returns &#x60;200 OK&#x60; with a 15-minute EdDSA access JWT   and rotating SHA-256-hashed refresh token (&#x60;Session&#x60;) plus an &#x60;HttpOnly&#x60;   &#x60;hugo_refresh&#x60; cookie. - Multiple active accounts return &#x60;202 Accepted&#x60; with a signed 5-minute   EdDSA chooser ticket (&#x60;ChooserChallenge&#x60;) to be consumed by   &#x60;POST /api/v1/auth/choose-account&#x60;. - Every token or link refusal returns the single uniform   &#x60;401 invalid_credentials&#x60; problem+json body without logging tokens,   secrets, or e-mail addresses. 
   ///
   /// Parameters:
-  /// * [requestBody] 
+  /// * [loginRequest] 
   /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
@@ -130,7 +133,7 @@ _responseData = rawData == null ? null : deserialize<Session, Session>(rawData, 
   /// Returns a [Future] containing a [Response] with a [Session] as data
   /// Throws [DioException] if API call or serialization fails
   Future<Response<Session>> login({ 
-    required Map<String, Object?> requestBody,
+    required LoginRequest loginRequest,
     String? idempotencyKey,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
@@ -157,7 +160,7 @@ _responseData = rawData == null ? null : deserialize<Session, Session>(rawData, 
     dynamic _bodyData;
 
     try {
-      _bodyData = jsonEncode(requestBody);
+      _bodyData = jsonEncode(loginRequest);
 
     } catch(error, stackTrace) {
       throw DioException(
@@ -209,10 +212,10 @@ _responseData = rawData == null ? null : deserialize<Session, Session>(rawData, 
   }
 
   /// Logout
-  /// 
+  /// Revokes the caller&#39;s session row in &#x60;sessions&#x60; (and optional refresh token or all sessions in the active account), clears the &#x60;hugo_refresh&#x60; HttpOnly cookie, and publishes a &#x60;session.revoked&#x60; event on &#x60;ports.Bus&#x60;. Subsequent refresh attempts with a revoked refresh token return &#x60;401 invalid_credentials&#x60;.  Authorized by Casbin (&#x60;self&#x60;, &#x60;write&#x60;). Addressing another tenant&#39;s account or session answers &#x60;404 not_found&#x60; and records a refusal row in &#x60;audit_events&#x60; without the target name. 
   ///
   /// Parameters:
-  /// * [requestBody] 
+  /// * [logoutRequest] 
   /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
@@ -224,7 +227,7 @@ _responseData = rawData == null ? null : deserialize<Session, Session>(rawData, 
   /// Returns a [Future] containing a [Response] with a [Session] as data
   /// Throws [DioException] if API call or serialization fails
   Future<Response<Session>> logout({ 
-    required Map<String, Object?> requestBody,
+    required LogoutRequest logoutRequest,
     String? idempotencyKey,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
@@ -261,7 +264,7 @@ _responseData = rawData == null ? null : deserialize<Session, Session>(rawData, 
     dynamic _bodyData;
 
     try {
-      _bodyData = jsonEncode(requestBody);
+      _bodyData = jsonEncode(logoutRequest);
 
     } catch(error, stackTrace) {
       throw DioException(
