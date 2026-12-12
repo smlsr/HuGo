@@ -2412,6 +2412,67 @@ func TestBugbotR2_LocalInstallTokenAndIdempotencyKeyValidation(t *testing.T) {
 		if rec.Code != http.StatusUnauthorized {
 			t.Fatalf("cloud handler with local CallerIdentity but no enforcer.Principal want 401, got %d body=%s", rec.Code, rec.Body.String())
 		}
+
+		// 7. Local hugod handler WITH a real Casbin Enforcer (loaded from config/casbin/{model.conf,policy.csv})
+		// evaluates install-token local owner as "role:owner" -> 200 OK across sign-in and MFA endpoints,
+		// while still denying unprivileged tunnel callers (viewer) with 403.
+		fx.seedSignIn(acmeAccountID, acmeSignInID2, acmeBotID, acmeComputerID, "casbin-local.example.test", apisignin.StatusPending, nil)
+		localWithEnf := apisignin.NewLocalHandler(apisignin.BotDeps{
+			SignInRequests: fx.computers.SignInRequests(),
+			MFAPolicies:    fx.prodcap.MFASitePolicies(),
+			MFABroker:      fx.mfaBroker,
+			Clock:          fx.clock,
+			Logger:         fx.logger,
+			Enforcer:       fx.enforcer,
+			Auditor:        fx.auditor,
+		})
+		rEnf := chi.NewRouter()
+		rEnf.Use(botapp.InstallTokenMiddleware(installTok, nil))
+		rEnf.Use(botapi.IdentityMiddleware(acmeAccountID, nil))
+		rEnf.Use(apisignin.TunnelHeaderMiddleware)
+		if err := apisignin.MountLocal(rEnf, localWithEnf); err != nil {
+			t.Fatalf("MountLocal with Casbin enforcer: %v", err)
+		}
+
+		for _, tc := range []struct {
+			name   string
+			method string
+			path   string
+			body   string
+		}{
+			{"list_sign_in", http.MethodGet, "/api/v1/sign-in-requests", ""},
+			{"take_over", http.MethodPost, "/api/v1/sign-in-requests/" + acmeSignInID2 + "/take-over", `{}`},
+			{"submit_mfa", http.MethodPost, "/api/v1/sign-in-requests/" + acmeSignInID2 + "/mfa-code", `{"code":"123456"}`},
+			{"put_mfa_policy", http.MethodPut, "/api/v1/mfa/site-policies", `{"domain":"casbin-local.example.test","max_attempts":3}`},
+		} {
+			var bodyReader io.Reader
+			if tc.body != "" {
+				bodyReader = strings.NewReader(tc.body)
+			}
+			req := httptest.NewRequest(tc.method, tc.path, bodyReader)
+			req = req.WithContext(botapp.WithTransport(req.Context(), botapp.TransportLoopback))
+			req.Header.Set("Authorization", "Bearer "+installTok)
+			if tc.body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			rec := httptest.NewRecorder()
+			rEnf.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("local hugod + real Casbin enforcer %s want 200, got %d body=%s", tc.name, rec.Code, rec.Body.String())
+			}
+		}
+
+		// Same router over TransportTunnel as viewer MUST still be denied 403 on write operations by Casbin.
+		viewerTunnelReq := httptest.NewRequest(http.MethodPost, "/api/v1/sign-in-requests/"+acmeSignInID2+"/take-over", strings.NewReader(`{}`))
+		viewerTunnelReq = viewerTunnelReq.WithContext(botapp.WithTransport(viewerTunnelReq.Context(), botapp.TransportTunnel))
+		viewerTunnelReq.Header.Set("Content-Type", "application/json")
+		viewerTunnelReq.Header.Set("X-Hugo-Account", acmeAccountID)
+		viewerTunnelReq.Header.Set("X-Hugo-Actor", enforcer.SubjectForUser(acmeViewerID))
+		viewerRec := httptest.NewRecorder()
+		rEnf.ServeHTTP(viewerRec, viewerTunnelReq)
+		if viewerRec.Code != http.StatusForbidden {
+			t.Fatalf("tunnel viewer over local hugod + real Casbin want 403, got %d body=%s", viewerRec.Code, viewerRec.Body.String())
+		}
 	})
 
 	t.Run("r2_2_idempotency_key_whitespace_and_ascii_bounds", func(t *testing.T) {

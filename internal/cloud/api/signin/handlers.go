@@ -61,25 +61,26 @@ const (
 	RepoNameSignInLiveViews = "sign_in_live_views"
 	RepoNameMFABroker       = "mfa.broker"
 
-	maxHolderIDLen        = 128
-	maxNoteOrReasonLen    = 500
-	maxDomainLen          = 253
-	maxChallengeIDLen     = 128
-	minMFACodeLen         = 4
-	maxMFACodeLen         = 12
-	minOTPWindowSec       = 1
-	maxOTPWindowSec       = 600
-	defaultOTPWindow      = 120
-	minMFAAttempts        = 1
-	maxMFAAttempts        = 10
-	defaultMFAAttempts    = 3
-	maxSenderAllowlist    = 50
-	maxSenderEntryLen     = 256
-	maxRequestBytes       = 1 << 20
-	defaultMFAAttemptTTL  = 15 * time.Minute
-	maxMFAAttemptEntries  = 10000
-	defaultTakeoverTTL    = 2 * time.Hour
-	maxTakeoverHolderSize = 10000
+	maxHolderIDLen          = 128
+	maxNoteOrReasonLen      = 500
+	maxDomainLen            = 253
+	maxChallengeIDLen       = 128
+	minMFACodeLen           = 4
+	maxMFACodeLen           = 12
+	minOTPWindowSec         = 1
+	maxOTPWindowSec         = 600
+	defaultOTPWindow        = 120
+	minMFAAttempts          = 1
+	maxMFAAttempts          = 10
+	defaultMFAAttempts      = 3
+	maxSenderAllowlist      = 50
+	maxSenderEntryLen       = 256
+	maxRequestBytes         = 1 << 20
+	defaultMFAAttemptTTL    = 15 * time.Minute
+	maxMFAAttemptEntries    = 10000
+	defaultTakeoverTTL      = 2 * time.Hour
+	maxTakeoverHolderSize   = 10000
+	localOwnerCasbinSubject = "role:owner"
 )
 
 // LiveViewStore abstracts KMS-backed sign_in_requests Live View metadata and
@@ -1414,6 +1415,7 @@ func normalizeIdempotencyKey(raw string) (string, bool) {
 func (h *Handler) requireTenantAuth(w http.ResponseWriter, r *http.Request, obj, act string) (context.Context, string, enforcer.Principal, bool) {
 	ctx := r.Context()
 	principal, hasPrincipal := enforcer.PrincipalFromContext(ctx)
+	localInstallOwner := false
 	if (!hasPrincipal || strings.TrimSpace(principal.Subject) == "") && h.localMode && botapp.TransportFromContext(ctx) != botapp.TransportTunnel {
 		if caller, ok := botapp.CallerFromContext(ctx); ok && caller.IsOwner && caller.Transport != botapp.TransportTunnel && strings.TrimSpace(caller.Actor) != "" {
 			if localAcct, okAcct := ports.AccountFromContext(ctx); okAcct && strings.TrimSpace(localAcct) != "" {
@@ -1429,6 +1431,7 @@ func (h *Handler) requireTenantAuth(w http.ResponseWriter, r *http.Request, obj,
 					AuthMethod: "install_token",
 				}
 				hasPrincipal = true
+				localInstallOwner = true
 				ctx = enforcer.WithPrincipal(ctx, principal)
 			}
 		}
@@ -1472,7 +1475,14 @@ func (h *Handler) requireTenantAuth(w http.ResponseWriter, r *http.Request, obj,
 	}
 
 	if enf != nil {
-		allowed, err := enf.Enforce(ctx, principal.Subject, enforcer.DomainForAccount(acct), obj, act)
+		authzSubject := principal.Subject
+		if localInstallOwner {
+			// Local hugod install-token owner evaluates against policy.csv's role:owner
+			// (matching internal/bot/api.Server.Authorize) while preserving principal.Subject
+			// ("user:local-owner") for audit and takeover_holder attribution.
+			authzSubject = localOwnerCasbinSubject
+		}
+		allowed, err := enf.Enforce(ctx, authzSubject, enforcer.DomainForAccount(acct), obj, act)
 		if err != nil {
 			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
 			return ctx, "", enforcer.Principal{}, false
