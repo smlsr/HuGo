@@ -5,6 +5,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/bot/eventlog"
 	"github.com/hugo-ai/hugo/internal/bot/service"
+	"github.com/hugo-ai/hugo/internal/engine/xai"
 )
 
 // Registrar wires one feature module onto hugod's App during startup.
@@ -36,4 +37,5 @@ func init() {
 		return service.WireApp(a.Config.DataDir, a.AddCloseHook, a.Logger)
 	})
 	register(localapi.Wire)
+	register(xai.Wire)
 }
