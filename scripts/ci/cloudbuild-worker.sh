@@ -103,17 +103,44 @@ else
   exit 2
 fi
 
-# Ensure system python3 + PyYAML exist before parsing plan.json (`google-cloud-cli:slim`
-# ships only a private bundled Python under /usr/lib/google-cloud-sdk, not /usr/bin/python3).
-if [ "$SKIP_TOOL_SETUP" != "1" ] && ! command -v python3 >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
-  printf '[cloudbuild-worker] installing python3 + python3-yaml\n'
-  DEBIAN_FRONTEND=noninteractive apt-get update -qq
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3 python3-yaml
+resolve_bootstrap_python() {
+  if command -v python3 >/dev/null 2>&1; then
+    command -v python3
+    return 0
+  fi
+  if [ -n "${CLOUDSDK_PYTHON:-}" ] && [ -x "${CLOUDSDK_PYTHON}" ]; then
+    printf '%s\n' "${CLOUDSDK_PYTHON}"
+    return 0
+  fi
+  local candidate
+  for candidate in /usr/lib/google-cloud-sdk/platform/bundledpythonunix/bin/python3 /usr/bin/python3; do
+    if [ -x "$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Resolve a bootstrap python3 before parsing plan.json (`google-cloud-cli:slim` ships bundled
+# python under /usr/lib/google-cloud-sdk rather than /usr/bin/python3; setup_toolchains_and_caches
+# then installs system /usr/bin/python3 + python3-yaml for all downstream scripts).
+BOOTSTRAP_PYTHON=""
+if ! BOOTSTRAP_PYTHON="$(resolve_bootstrap_python)"; then
+  if [ "$SKIP_TOOL_SETUP" != "1" ] && command -v apt-get >/dev/null 2>&1; then
+    printf '[cloudbuild-worker] installing python3 + python3-yaml\n'
+    DEBIAN_FRONTEND=noninteractive apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3 python3-yaml
+    BOOTSTRAP_PYTHON="$(resolve_bootstrap_python)"
+  else
+    printf 'cloudbuild-worker.sh: python3 not found (and CLOUDSDK_PYTHON unset)\n' >&2
+    exit 127
+  fi
 fi
 
 # Parse top-level metadata and required kinds from plan.json.
 PLAN_META_ENV="${WORK_TMP}/plan-meta.env"
-python3 - "$PLAN_JSON_PATH" "$PLAN_META_ENV" <<'PYEOF'
+"$BOOTSTRAP_PYTHON" - "$PLAN_JSON_PATH" "$PLAN_META_ENV" <<'PYEOF'
 import json, shlex, sys
 
 plan_path, env_path = sys.argv[1], sys.argv[2]
@@ -186,6 +213,7 @@ fi
 [ -n "${PLAN_GITHUB_REPO:-}" ] && export GITHUB_REPOSITORY="$PLAN_GITHUB_REPO"
 [ -n "${PLAN_GITHUB_REF:-}" ] && export GITHUB_REF="$PLAN_GITHUB_REF"
 export GITHUB_EVENT_NAME="${PLAN_CALLER_EVENT:-pull_request}"
+export CI="true"
 export CI_EVENT_NAME="${PLAN_CALLER_EVENT:-pull_request}"
 export PR_BODY="${PLAN_PR_BODY:-}"
 export HUGO_CI_BASE_REF="${PLAN_BASE_REF:-origin/main}"
@@ -222,7 +250,7 @@ if has_kind contract; then NEED_OPENAPI=1; fi
 if has_kind infra; then NEED_INFRA=1; fi
 
 hash_files_short() {
-  python3 - "$@" <<'PYEOF'
+  "${BOOTSTRAP_PYTHON:-python3}" - "$@" <<'PYEOF'
 import hashlib, os, sys
 h = hashlib.sha256()
 found = 0
@@ -345,6 +373,11 @@ TOOLS_OPENAPI_FRESH=0
 TOOLS_FLUTTER_FRESH=0
 
 setup_toolchains_and_caches() {
+  if [ -z "${HOME:-}" ] || [ ! -d "${HOME}" ] || [ ! -w "${HOME}" ]; then
+    export HOME="${WORK_TMP}/home"
+    mkdir -p "$HOME"
+  fi
+
   mkdir -p \
     "${CACHE_DIR}/tools" \
     "${CACHE_DIR}/go/pkg/mod" \
@@ -357,6 +390,7 @@ setup_toolchains_and_caches() {
   export GOMODCACHE="${CACHE_DIR}/go/pkg/mod"
   export GOCACHE="${CACHE_DIR}/go/build"
   export PNPM_STORE_DIR="${CACHE_DIR}/pnpm/store"
+  export npm_config_store_dir="${PNPM_STORE_DIR}"
   export PUB_CACHE="${CACHE_DIR}/pub-cache"
   export TF_PLUGIN_CACHE_DIR="${CACHE_DIR}/terraform/plugins"
 
@@ -491,7 +525,7 @@ setup_toolchains_and_caches() {
     install_pids+=($!)
   fi
 
-  if [ "$NEED_NODE" -eq 1 ] && [ ! -x "${CACHE_DIR}/tools/node/bin/node" ]; then
+  if [ "$NEED_NODE" -eq 1 ] && { [ ! -x "${CACHE_DIR}/tools/node/bin/node" ] || [ ! -x "${CACHE_DIR}/tools/node/bin/pnpm" ]; }; then
     TOOLS_NODE_FRESH=1
     (
       printf '[cloudbuild-worker] installing Node %s + pnpm %s\n' "$NODE_MAJOR" "$PNPM_VERSION"
@@ -502,7 +536,7 @@ setup_toolchains_and_caches() {
       curl -fsSL "https://nodejs.org/dist/latest-v${NODE_MAJOR}.x/${node_tarball}" -o "${WORK_TMP}/node.tar.xz"
       tar -xJf "${WORK_TMP}/node.tar.xz" --strip-components=1 -C "${CACHE_DIR}/tools/node"
       rm -f "${WORK_TMP}/node.tar.xz"
-      "${CACHE_DIR}/tools/node/bin/npm" install -g --prefix "${CACHE_DIR}/tools/node" "pnpm@${PNPM_VERSION}" >/dev/null
+      PATH="${CACHE_DIR}/tools/node/bin:${PATH}" "${CACHE_DIR}/tools/node/bin/npm" install -g --no-audit --no-fund --prefix "${CACHE_DIR}/tools/node" "pnpm@${PNPM_VERSION}" >/dev/null
     ) &
     install_pids+=($!)
   fi
@@ -514,7 +548,7 @@ setup_toolchains_and_caches() {
       rm -rf "${CACHE_DIR}/tools/flutter"
       git clone --depth 1 --branch stable https://github.com/flutter/flutter.git "${CACHE_DIR}/tools/flutter" >/dev/null 2>&1
       git config --global --add safe.directory "${CACHE_DIR}/tools/flutter" 2>/dev/null || true
-      FLUTTER_SUPPRESS_ANALYTICS=true "${CACHE_DIR}/tools/flutter/bin/flutter" --suppress-analytics --version >/dev/null
+      PATH="${CACHE_DIR}/tools/flutter/bin:${PATH}" FLUTTER_SUPPRESS_ANALYTICS=true "${CACHE_DIR}/tools/flutter/bin/flutter" --suppress-analytics --version >/dev/null
     ) &
     install_pids+=($!)
   fi
@@ -592,6 +626,7 @@ setup_toolchains_and_caches() {
       cat > "${obin}/openapi-generator-cli" <<'SHIMEOF'
 #!/usr/bin/env bash
 SHIM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export PATH="${SHIM_DIR}/../../node/bin:${PATH}"
 exec "${SHIM_DIR}/../npm/node_modules/.bin/openapi-generator-cli" --openapitools "${SHIM_DIR}/../npm/openapitools.json" "$@"
 SHIMEOF
       chmod +x "${obin}/openapi-generator-cli"

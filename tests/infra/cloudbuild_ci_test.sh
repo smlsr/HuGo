@@ -921,18 +921,110 @@ PYEOF
   assert_contains "$cache_out" "HIT roundtrip" "GCS cache round-trip HIT"
   assert_eq "$(cat "${cache_dst}/sentinel.txt")" "warm-cache-payload" "restored GCS cache payload"
 
-  # Verify cloudbuild-worker.sh installs python3 before invoking python3 to parse plan.json
-  # (gcr.io/google.com/cloudsdktool/google-cloud-cli:slim omits /usr/bin/python3).
+  # Verify cloudbuild-worker.sh resolves CLOUDSDK_PYTHON when python3 is absent from PATH,
+  # installs system python3/python3-yaml/procps/diffutils on slim images, and puts node/bin
+  # onto PATH before invoking npm install -g pnpm (npm's shebang is `#!/usr/bin/env node`)
+  # and inside the openapi-generator-cli shim.
   python3 - "$WORKER_SH" <<'PYEOF'
 import sys
 src = open(sys.argv[1], encoding="utf-8").read()
-apt_py_idx = src.find("installing python3 + python3-yaml")
-plan_py_idx = src.find('python3 - "$PLAN_JSON_PATH" "$PLAN_META_ENV"')
-assert apt_py_idx != -1 and plan_py_idx != -1 and apt_py_idx < plan_py_idx, (
-    f"python3 bootstrap ({apt_py_idx}) must precede plan.json python3 parse ({plan_py_idx})"
+boot_idx = src.find("resolve_bootstrap_python")
+plan_py_idx = src.find('"$BOOTSTRAP_PYTHON" - "$PLAN_JSON_PATH" "$PLAN_META_ENV"')
+assert boot_idx != -1 and plan_py_idx != -1 and boot_idx < plan_py_idx, (
+    f"bootstrap python resolver ({boot_idx}) must precede plan.json parse ({plan_py_idx})"
 )
 assert "procps" in src and "diffutils" in src, "worker must ensure procps and diffutils on slim image"
+assert 'PATH="${CACHE_DIR}/tools/node/bin:${PATH}" "${CACHE_DIR}/tools/node/bin/npm"' in src, (
+    "npm install -g pnpm must prepend tools/node/bin to PATH for #!/usr/bin/env node"
+)
+assert 'PATH="${CACHE_DIR}/tools/flutter/bin:${PATH}" FLUTTER_SUPPRESS_ANALYTICS=true' in src, (
+    "flutter install subshell must prepend tools/flutter/bin to PATH and suppress analytics"
+)
+assert 'export PATH="${SHIM_DIR}/../../node/bin:${PATH}"' in src, (
+    "openapi-generator-cli shim must prepend ../../node/bin to PATH for #!/usr/bin/env node"
+)
 PYEOF
+
+  # Behavioral regression test 1: remove python3 from PATH while setting CLOUDSDK_PYTHON to real python3;
+  # verify cloudbuild-worker.sh resolves BOOTSTRAP_PYTHON, parses plan.json, and hashes files cleanly.
+  local real_py custom_py="${work}/custom-cloudsdk-python3" no_py_bin="${work}/no-py-bin"
+  real_py="$(command -v python3)"
+  ln -sf "$real_py" "$custom_py"
+  mkdir -p "$no_py_bin"
+  local cmd
+  for cmd in bash sh env cat cp mv rm mkdir mktemp dirname basename sed awk grep sort tr date head tail wc stat chmod touch git tar gzip; do
+    if command -v "$cmd" >/dev/null 2>&1; then
+      ln -sf "$(command -v "$cmd")" "${no_py_bin}/${cmd}"
+    fi
+  done
+  (
+    cd "$repo"
+    PATH="${no_py_bin}" \
+    CLOUDSDK_PYTHON="$custom_py" \
+    GCLOUD_BIN="${fake_bin}/gcloud" \
+    FAKE_GCLOUD_STATE="$state" \
+    CLOUDBUILD_SKIP_TOOL_SETUP=1 \
+    FAKE_PARALLEL_LOG="${work}/no-py-parallel.log" \
+    bash -c '
+      set -euo pipefail
+      source <(sed -n "/^resolve_bootstrap_python()/,/^PLAN_META_ENV=/p" scripts/ci/cloudbuild-worker.sh | sed "\$d")
+      [ "$BOOTSTRAP_PYTHON" = "'"$custom_py"'" ]
+      "$BOOTSTRAP_PYTHON" -c "import json; print(json.load(open(\"'"$plan_pass"'\"))[\"run_key\"])"
+    '
+  ) | grep -Fxq "ac3-pass" || fail "cloudbuild-worker.sh failed to resolve CLOUDSDK_PYTHON when python3 is absent from PATH"
+
+  # Behavioral regression test 2: with `node` absent from PATH, exercise `#!/usr/bin/env node`
+  # through the exact npm install -g pnpm line and openapi-generator-cli shim in cloudbuild-worker.sh.
+  local node_cache="${work}/node-shebang-cache"
+  mkdir -p "${node_cache}/tools/node/bin" "${node_cache}/tools/openapi/bin" "${node_cache}/tools/openapi/npm/node_modules/.bin"
+  cat > "${node_cache}/tools/node/bin/node" <<'EOF'
+#!/usr/bin/env bash
+script="$1"
+shift
+# Minimal fake node interpreter for shebang verification: echo the target basename and args.
+printf 'FAKE_NODE:%s:%s\n' "$(basename "$script")" "$*"
+EOF
+  cat > "${node_cache}/tools/node/bin/npm" <<'EOF'
+#!/usr/bin/env node
+// Fake npm whose #!/usr/bin/env node shebang fails if tools/node/bin is not on PATH.
+EOF
+  cat > "${node_cache}/tools/openapi/npm/node_modules/.bin/openapi-generator-cli" <<'EOF'
+#!/usr/bin/env node
+// Fake openapi-generator-cli requiring #!/usr/bin/env node.
+EOF
+  chmod +x \
+    "${node_cache}/tools/node/bin/node" \
+    "${node_cache}/tools/node/bin/npm" \
+    "${node_cache}/tools/openapi/npm/node_modules/.bin/openapi-generator-cli"
+
+  # Without tools/node/bin on PATH, direct npm execution must fail with env: 'node' error.
+  local bare_npm_err="" bare_npm_rc=0
+  set +e
+  bare_npm_err="$(PATH="${no_py_bin}" "${node_cache}/tools/node/bin/npm" --version 2>&1)"
+  bare_npm_rc=$?
+  set -e
+  if [ "$bare_npm_rc" -eq 0 ]; then
+    fail "expected bare npm without node on PATH to fail (test setup broken)"
+  fi
+  assert_contains "$bare_npm_err" "node" "bare npm failure mentions node"
+
+  # Extract the exact npm install -g pnpm command from cloudbuild-worker.sh and execute it under PATH=no_py_bin.
+  local npm_line npm_out
+  npm_line="$(grep 'tools/node/bin/npm" install -g' "$WORKER_SH" | sed 's/ *>\/dev\/null$//')"
+  [ -n "$npm_line" ] || fail "could not locate npm install -g pnpm line in cloudbuild-worker.sh"
+  npm_out="$(
+    PATH="${no_py_bin}" CACHE_DIR="$node_cache" PNPM_VERSION="10" \
+      bash -euo pipefail -c "$npm_line"
+  )"
+  assert_contains "$npm_out" "FAKE_NODE:npm:install -g --no-audit --no-fund --prefix ${node_cache}/tools/node pnpm@10" "npm shebang resolves node from tools/node/bin"
+
+  # Extract the exact openapi-generator-cli shim from cloudbuild-worker.sh and execute it under PATH=no_py_bin.
+  awk '/cat > "\$\{obin\}\/openapi-generator-cli" <<'\''SHIMEOF'\''/{flag=1;next}/^SHIMEOF$/{flag=0}flag' "$WORKER_SH" \
+    > "${node_cache}/tools/openapi/bin/openapi-generator-cli"
+  chmod +x "${node_cache}/tools/openapi/bin/openapi-generator-cli"
+  local oapi_out
+  oapi_out="$(PATH="${no_py_bin}" "${node_cache}/tools/openapi/bin/openapi-generator-cli" version)"
+  assert_contains "$oapi_out" "FAKE_NODE:openapi-generator-cli:--openapitools" "openapi-generator-cli shim resolves node from ../../node/bin"
 }
 
 # AC4: deploy/terraform/modules/cloudbuild passes terraform fmt, init -backend=false,
