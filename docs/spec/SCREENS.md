@@ -31,7 +31,8 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | Clickable (test id) | Result |
 | --- | --- |
 | `login-sso` | redirects to the configured enterprise OIDC IdP |
-| `login-google` | redirects through `ssokit` Google/Gmail OIDC (`idp=google`), signing into an existing verified-email account or JIT-creating a personal account (`CR-017`) |
+| `login-google` | redirects through `ssokit` Google/Gmail OIDC (`start_url` from `GET /api/v1/auth/providers` with `return_to`), signing into an existing verified-email account or JIT-creating a personal account (`apps/web/src/components/google-login-button/`, `CR-017`) |
+| `login-google-retry` | retries `GET /api/v1/auth/providers` when the Google login button is in the `error` state (`CAP-AUTH-GMAIL-JIT`) |
 | `login-account-pick` | selects an account and opens the roster |
 | `login-error-retry` | returns to the provider list |
 | `app-complete-manual-copy` | copies the one-time manual fallback code on `/auth/app-complete` when `127.0.0.1` loopback POST is unreachable (`CR-017`) |

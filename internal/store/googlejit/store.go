@@ -408,7 +408,7 @@ func (s *Store) ListUserIdentities(ctx context.Context, userID string) ([]Identi
 //     active accounts with Provisioned=false.
 //   - Unknown user when allowJIT == true: atomically creates `users`, personal
 //     `accounts` (`plan_id = DefaultPlanID`), `memberships`, `owner` `grants`
-//     + Casbin `g` rule via `internal/authz/grants`, `identities`, and a
+//   - Casbin `g` rule via `internal/authz/grants`, `identities`, and a
 //     hash-chained `sso_jit_provisioned` audit row, then notifies the Casbin
 //     enforcer post-commit and returns Provisioned=true.
 //   - Unknown user when allowJIT == false: appends an email-free
