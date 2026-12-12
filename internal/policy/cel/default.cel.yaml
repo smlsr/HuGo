@@ -1,0 +1,15 @@
+rules:
+  - id: block-banking
+    when: 'action.site.matches("(^|\\.)(chase|bankofamerica|wellsfargo)\\.com$")'
+    then: block
+    reason: Banking sites are blocked for bots.
+  - id: ask-external-email
+    when: 'action.kind == "send" && action.tool.startsWith("gmail__") && !action.recipients.all(r, r.endsWith("@acme.com"))'
+    then: ask
+  - id: allow-readonly-github
+    when: 'action.tool.startsWith("github__") && action.kind == "read"'
+    then: allow
+  - id: spend-cap
+    when: 'action.kind == "pay" && action.amount_usd > 50.0'
+    then: block
+    reason: Over the $50 per-action limit.
