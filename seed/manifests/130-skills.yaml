@@ -1,0 +1,91 @@
+# Seeded skills, revisions, and teach recording (`SEED-BOTS`, docs/spec/SEED.md).
+# Creates three skills for `atlas` in `acme`:
+#   - `export-leads` (`taught`, backed by a drafted teach recording)
+#   - `weekly-report` (`authored`)
+#   - `linkedin-post` (`plugin`, matching examples/skills/linkedin-post/SKILL.md)
+# Loaded after 020-accounts, 030-users, 110-bots; idempotent natural-key upserts.
+version: 1
+name: 130-skills
+depends_on:
+  - 020-accounts
+  - 030-users
+  - 110-bots
+sections:
+  - entity: skills
+    natural_key: [account_id, name]
+    tenant_scoped: true
+    records:
+      - id: 01J0SEED000000000000SK0001
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        name: export-leads
+        description: Export this week's qualified leads from the Acme CRM to a workspace CSV file.
+        source: taught
+        revision: 1
+        digest: sha256:037b71a42ab52456a7032b1f44fd4382b2c2e2ea50296a42ef07a63acb57a9bc
+        content_ref: blob:037b71a42ab52456a7032b1f44fd4382b2c2e2ea50296a42ef07a63acb57a9bc
+        enabled: true
+
+      - id: 01J0SEED000000000000SK0002
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        name: weekly-report
+        description: Compile weekly revenue, pipeline, and ops highlights into an executive digest.
+        source: authored
+        revision: 1
+        digest: sha256:ed5d97e368bb6be6eab95a2197fa2bcfc5702a38b795596959e21bf33b058d50
+        content_ref: blob:ed5d97e368bb6be6eab95a2197fa2bcfc5702a38b795596959e21bf33b058d50
+        enabled: true
+
+      - id: 01J0SEED000000000000SK0003
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        name: linkedin-post
+        description: Publish a text post, optionally with one image, to the signed-in LinkedIn account after human approval.
+        source: plugin
+        revision: 1
+        digest: sha256:d4ecd6a791c9719c07b85d7f17bbb9a3c3332dc15d432a59241c65caa3b084f5
+        content_ref: blob:d4ecd6a791c9719c07b85d7f17bbb9a3c3332dc15d432a59241c65caa3b084f5
+        enabled: true
+
+  - entity: skill_revisions
+    natural_key: [skill_id, revision]
+    tenant_scoped: true
+    records:
+      - skill_id: 01J0SEED000000000000SK0001
+        revision: 1
+        account_id: 01J0000000000000000000ACME
+        digest: sha256:037b71a42ab52456a7032b1f44fd4382b2c2e2ea50296a42ef07a63acb57a9bc
+        content_ref: blob:037b71a42ab52456a7032b1f44fd4382b2c2e2ea50296a42ef07a63acb57a9bc
+        author: person:owner@acme.test
+        created_at: "2026-01-02T10:00:00Z"
+
+      - skill_id: 01J0SEED000000000000SK0002
+        revision: 1
+        account_id: 01J0000000000000000000ACME
+        digest: sha256:ed5d97e368bb6be6eab95a2197fa2bcfc5702a38b795596959e21bf33b058d50
+        content_ref: blob:ed5d97e368bb6be6eab95a2197fa2bcfc5702a38b795596959e21bf33b058d50
+        author: person:owner@acme.test
+        created_at: "2026-01-02T10:05:00Z"
+
+      - skill_id: 01J0SEED000000000000SK0003
+        revision: 1
+        account_id: 01J0000000000000000000ACME
+        digest: sha256:d4ecd6a791c9719c07b85d7f17bbb9a3c3332dc15d432a59241c65caa3b084f5
+        content_ref: blob:d4ecd6a791c9719c07b85d7f17bbb9a3c3332dc15d432a59241c65caa3b084f5
+        author: plugin:acme/acme-crm@1.0.0
+        created_at: "2026-01-02T10:10:00Z"
+
+  - entity: teach_recordings
+    natural_key: [account_id, bot_id, goal]
+    tenant_scoped: true
+    records:
+      - id: 01J0SEED000000000000TCH001
+        account_id: 01J0000000000000000000ACME
+        bot_id: 01J0SEED0000000000000B0T01
+        goal: Export this week's qualified leads from the Acme CRM to CSV
+        status: drafted
+        events_ref: blob:035699fc23104435231d4126fce2912dceb75850036b2af3fa943fbfa305113c
+        skill_id: 01J0SEED000000000000SK0001
+        started_at: "2026-01-02T09:50:00Z"
+        stopped_at: "2026-01-02T09:54:00Z"

@@ -34,3 +34,21 @@ manifests:
   - file: 255-xai-models.yaml
     owner: CAP-ENG-GROK
     description: Curated xAI Grok model pricing catalog in price_list (D-050).
+  - file: 110-bots.yaml
+    owner: SEED-BOTS
+    description: Seeded bots atlas, scout, ledger, relay in acme and nova in globex with model roles on fake-smart.
+  - file: 120-conversations.yaml
+    owner: SEED-BOTS
+    description: Three atlas conversations with runs, messages, and tool activity plus ops channel with three bots.
+  - file: 130-skills.yaml
+    owner: SEED-BOTS
+    description: Three atlas skills (export-leads taught, weekly-report authored, linkedin-post plugin), revisions, and teach recording.
+  - file: 140-routines.yaml
+    owner: SEED-BOTS
+    description: Routines morning-brief (schedule) and build-watch (webhook) with triggers, webhook endpoint, run history, and remembered items.
+  - file: 150-mcp.yaml
+    owner: SEED-BOTS
+    description: MCP servers fixture (fake MCP, granted to atlas) and fixture-oauth (gateway connection).
+  - file: 160-memory.yaml
+    owner: SEED-BOTS
+    description: Atlas MEMORY.md, two topic files, three journal entries, and account shared/MEMORY.md.
