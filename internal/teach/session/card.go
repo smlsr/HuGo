@@ -51,11 +51,14 @@ var (
 	reMultiDash = regexp.MustCompile(`-{2,}`)
 	// Matches rendered `## Inputs` bullets such as:
 	//   - `filter` (optional): Search query (example: `qualified`)
+	//   - `url` (required) (e.g. `https://a.test/(1)`)
+	//   - url (required) (example: `https://a.test/(1)`)
 	//   - query (required): Search query
 	//   - `query`: Search query
 	//   - `flag` (optional)
-	reInputBullet  = regexp.MustCompile("(?i)^`?([A-Za-z0-9_.-]+)`?(?:\\s*\\((required|optional)\\))?(?:\\s*:\\s*(.*))?$")
-	reInputExample = regexp.MustCompile(`(?i)\s*\(\s*example\s*:\s*` + "`?" + `([^` + "`" + `)]+)` + "`?" + `\s*\)\s*$`)
+	reInputBullet          = regexp.MustCompile("(?i)^`?([A-Za-z0-9_.-]+)`?(?:\\s*\\((required|optional)\\))?(?:\\s*:\\s*(.*))?$")
+	reInputExampleBacktick = regexp.MustCompile("(?i)\\s*\\(\\s*(?:example\\s*:|e\\.g\\.?\\s*[:,]?)\\s*`([^`]+)`\\s*\\)\\s*$")
+	reInputExamplePlain    = regexp.MustCompile(`(?i)\s*\(\s*(?:example\s*:|e\.g\.?\s*[:,]?)\s*([^)]+?)\s*\)\s*$`)
 )
 
 // CardAction describes one interactive button on a draft-skill card.
@@ -682,21 +685,26 @@ func parseMarkdownInputs(section string) []compile.DraftInput {
 		if t == "" || lower == "none" || lower == "n/a" {
 			continue
 		}
-		m := reInputBullet.FindStringSubmatch(t)
+		head := t
+		var example string
+		if ex := reInputExampleBacktick.FindStringSubmatch(head); len(ex) == 2 {
+			example = strings.TrimSpace(ex[1])
+			head = strings.TrimSpace(reInputExampleBacktick.ReplaceAllString(head, ""))
+		} else if ex := reInputExamplePlain.FindStringSubmatch(head); len(ex) == 2 {
+			example = strings.TrimSpace(ex[1])
+			head = strings.TrimSpace(reInputExamplePlain.ReplaceAllString(head, ""))
+		}
+
+		m := reInputBullet.FindStringSubmatch(head)
 		if len(m) != 4 {
 			continue
 		}
 		name := strings.TrimSpace(m[1])
 		required := strings.EqualFold(strings.TrimSpace(m[2]), "required")
 		desc := strings.TrimSpace(m[3])
-		if desc == "" && m[2] == "" && !strings.Contains(t, ":") {
+		if desc == "" && m[2] == "" && example == "" && !strings.Contains(head, ":") {
 			// Skip freeform prose sentences that are not structured parameter bullets.
 			continue
-		}
-		var example string
-		if ex := reInputExample.FindStringSubmatch(desc); len(ex) == 2 {
-			example = strings.TrimSpace(ex[1])
-			desc = strings.TrimSpace(reInputExample.ReplaceAllString(desc, ""))
 		}
 		out = append(out, compile.DraftInput{
 			Name:        name,
@@ -839,9 +847,13 @@ func renderSkillMDFromFields(f EditableFields) (string, error) {
 			if in.Required {
 				reqLabel = "required"
 			}
-			b.WriteString(fmt.Sprintf("- `%s` (%s): %s", strings.TrimSpace(in.Name), reqLabel, strings.TrimSpace(in.Description)))
+			b.WriteString(fmt.Sprintf("- `%s` (%s)", strings.TrimSpace(in.Name), reqLabel))
+			if desc := strings.TrimSpace(in.Description); desc != "" {
+				b.WriteString(": ")
+				b.WriteString(desc)
+			}
 			if ex := strings.TrimSpace(in.Example); ex != "" {
-				b.WriteString(fmt.Sprintf(" (example: `%s`)", ex))
+				b.WriteString(fmt.Sprintf(" (example: `%s`)", strings.ReplaceAll(ex, "`", "'")))
 			}
 			b.WriteString("\n")
 		}

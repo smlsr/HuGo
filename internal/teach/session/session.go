@@ -17,10 +17,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"go.opentelemetry.io/otel"
@@ -63,6 +65,10 @@ const (
 	// transitioning to expired.
 	DefaultDraftTTL = 24 * time.Hour
 
+	// DefaultGoal is persisted on TeachRecording when startTeachSession omits
+	// or supplies a whitespace-only goal (mcpskills requires non-empty goal).
+	DefaultGoal = "Teach session"
+
 	// LogEvent is the canonical structured log event name for TCH-SESSION.
 	LogEvent = "tch.tch_session"
 
@@ -73,7 +79,8 @@ const (
 	CodeTeachAlreadySaved   = "teach_already_saved"
 	CodeTeachInvalidState   = "teach_invalid_state"
 
-	ownerSubject = "role:owner"
+	ownerSubject       = "role:owner"
+	maxEventsBlobBytes = 16 * 1024 * 1024
 )
 
 var (
@@ -95,6 +102,16 @@ var (
 
 	// ErrUntrustedActor indicates untrusted text/actor attempted to mutate or test a teach draft.
 	ErrUntrustedActor = errors.New("teach session: untrusted actor cannot perform teach action")
+
+	reValidSessionID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+	// Fallback goal sanitization mirrors internal/teach/compile safety checks so
+	// goal-synthesized SKILL.md drafts never carry executable code fences,
+	// untrusted tags, or control-plane directives.
+	reFallbackFenceBlock   = regexp.MustCompile("(?s)(?:```.*?```|~~~.*?~~~)")
+	reFallbackFenceMarker  = regexp.MustCompile("(?:```+|~~~+)")
+	reFallbackUntrustedTag = regexp.MustCompile(`(?i)</?\s*untrusted_content\b[^>]*>`)
+	reFallbackControlPlane = regexp.MustCompile(`(?i)(?:\b(?:skill_run_script|set_approval_mode|change_approval_mode|policy_set_mode|set_policy_mode|policy_override|bypass_policy|disable_policy|grant_role|approve_action|install_plugin|plugin_install|add_policy_rule|policy_rule_add|exec_command|run_shell|run_command|shell_exec)\b|\b(?:bash|sh|zsh|dash|powershell|pwsh|cmd\.exe|python|python3|node|perl|ruby)\s+(?:-c|-e|-Command)\b|\|\s*(?:ba|z)?sh\b|\b(?:curl|wget)\s+https?://\S*|\$\([^)]*\))`)
 
 	// Compile-time checks against real upstream packages.
 	_ RecordingHandle = (*recorder.Recorder)(nil)
@@ -496,13 +513,20 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (*SessionResult, 
 	sessionID := strings.TrimSpace(req.SessionID)
 	if sessionID == "" {
 		sessionID = newULID(now)
+	} else if err := validateSessionID(sessionID); err != nil {
+		return nil, err
+	}
+
+	persistedGoal := goal
+	if persistedGoal == "" {
+		persistedGoal = DefaultGoal
 	}
 
 	rec := mcpskills.TeachRecording{
 		ID:        sessionID,
 		AccountID: acct,
 		BotID:     botID,
-		Goal:      goal,
+		Goal:      persistedGoal,
 		Status:    StatusRecording,
 		StartedAt: now,
 	}
@@ -571,7 +595,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (*SessionResult, 
 			BotID:          botID,
 			ComputerID:     st.computerID,
 			ConversationID: st.conversationID,
-			Goal:           goal,
+			Goal:           persistedGoal,
 			Actor:          strings.TrimSpace(req.Actor),
 		})
 		if startErr != nil {
@@ -587,11 +611,14 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (*SessionResult, 
 	persistErr := m.persistWithEvent(ctx, rec, botID, st.conversationID, sessionID, gen.TeachStartedEvent{
 		SessionID:  sessionID,
 		ComputerID: st.computerID,
-		Goal:       goal,
+		Goal:       persistedGoal,
 	})
 	if persistErr != nil {
 		if handle != nil {
 			_, _ = handle.Stop(ctx)
+			if cleaner, ok := handle.(interface{ Cleanup() error }); ok {
+				_ = cleaner.Cleanup()
+			}
 		}
 		rollbackReservation()
 		span.RecordError(persistErr)
@@ -2492,37 +2519,76 @@ func newHugodRecorderFactory(dataDir string, clk ports.Clock) RecorderFactory {
 	return &hugodRecorderFactory{dataDir: strings.TrimSpace(dataDir), clock: clk}
 }
 
+func validateSessionID(id string) error {
+	if id == "" {
+		return fmt.Errorf("%w: session_id is required", ports.ErrInvalidInput)
+	}
+	if id == "." || id == ".." || strings.ContainsAny(id, `/\`) || strings.Contains(id, "..") || !reValidSessionID.MatchString(id) {
+		return fmt.Errorf("%w: invalid session_id", ports.ErrInvalidInput)
+	}
+	return nil
+}
+
 func (f *hugodRecorderFactory) StartRecording(_ context.Context, req StartRecordingInput) (RecordingHandle, error) {
+	sessionID := strings.TrimSpace(req.SessionID)
+	if err := validateSessionID(sessionID); err != nil {
+		return nil, err
+	}
 	now := f.clock.Now().UTC()
 	var workDir string
+	var createdDir bool
 	if f.dataDir != "" {
-		workDir = filepath.Join(f.dataDir, "recordings", req.SessionID)
-		if err := os.MkdirAll(workDir, 0o700); err != nil {
+		absBase, err := filepath.Abs(filepath.Join(f.dataDir, "recordings"))
+		if err != nil {
+			return nil, fmt.Errorf("teach session: resolve recordings dir: %w", err)
+		}
+		absWork, err := filepath.Abs(filepath.Join(absBase, sessionID))
+		if err != nil {
+			return nil, fmt.Errorf("teach session: resolve recording dir: %w", err)
+		}
+		rel, err := filepath.Rel(absBase, absWork)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			return nil, fmt.Errorf("%w: session_id escapes recordings directory", ports.ErrInvalidInput)
+		}
+		if _, statErr := os.Stat(absWork); errors.Is(statErr, os.ErrNotExist) {
+			createdDir = true
+		}
+		if err := os.MkdirAll(absWork, 0o700); err != nil {
 			return nil, fmt.Errorf("teach session: create recording dir: %w", err)
 		}
+		workDir = absWork
 	}
 	return &hugodRecordingHandle{
-		sessionID: req.SessionID,
-		accountID: req.AccountID,
-		botID:     req.BotID,
-		goal:      req.Goal,
-		workDir:   workDir,
-		startedAt: now,
-		clock:     f.clock,
+		sessionID:  sessionID,
+		accountID:  req.AccountID,
+		botID:      req.BotID,
+		goal:       req.Goal,
+		workDir:    workDir,
+		createdDir: createdDir,
+		startedAt:  now,
+		clock:      f.clock,
 	}, nil
 }
 
 type hugodRecordingHandle struct {
-	sessionID string
-	accountID string
-	botID     string
-	goal      string
-	workDir   string
-	startedAt time.Time
-	clock     ports.Clock
+	sessionID  string
+	accountID  string
+	botID      string
+	goal       string
+	workDir    string
+	createdDir bool
+	startedAt  time.Time
+	clock      ports.Clock
 }
 
 func (h *hugodRecordingHandle) SessionID() string { return h.sessionID }
+
+func (h *hugodRecordingHandle) Cleanup() error {
+	if !h.createdDir || h.workDir == "" {
+		return nil
+	}
+	return os.RemoveAll(h.workDir)
+}
 
 func (h *hugodRecordingHandle) Stop(_ context.Context) (recorder.RecordingResult, error) {
 	stoppedAt := h.clock.Now().UTC()
@@ -2558,65 +2624,99 @@ func newHugodDraftCompiler(a *botapp.App, blobs ports.Blobs, clk ports.Clock) Dr
 }
 
 func (c *hugodDraftCompiler) Compile(ctx context.Context, req compile.CompileRequest) (*compile.CompileResult, error) {
-	// Prefer a live upkeep model driver from hugod's engine registry when ready.
-	if reg := xai.RegistryFromApp(c.app); reg != nil {
-		if catalogs, err := reg.ListCatalogs(ctx); err == nil {
-			for _, cat := range catalogs {
-				if cat.Status == registry.StatusAvailable && len(cat.Models) > 0 {
-					ref := registry.ModelRef{Engine: cat.EngineID, Model: cat.Models[0].ID}
-					roles := registry.ModelRoles{
-						Main:   ref,
-						Upkeep: &ref,
-					}
-					if drv, resolved, dErr := reg.DriverForRole(ctx, roles, registry.RoleUpkeep); dErr == nil && drv != nil {
-						comp, cErr := compile.NewCompiler(compile.CompilerConfig{
-							Driver:    drv,
-							Model:     resolved.Ref.Model,
-							Blobs:     c.blobs,
-							Clock:     c.clock,
-							Telemetry: c.app.Telemetry,
-							Logger:    c.app.Logger,
-						})
-						if cErr == nil {
-							return comp.Compile(ctx, req)
+	hasEventSource := len(req.Events) > 0 ||
+		strings.TrimSpace(req.EventsPath) != "" ||
+		strings.TrimSpace(req.EventsRef) != ""
+
+	// Only invoke the live upkeep model compiler when recorded events exist.
+	// If the upkeep model returns empty_recording or non-playbook output (such
+	// as /fake/xai in local/CI stacks), fall back cleanly to deterministic
+	// Pass-1 normalization + goal synthesis. Fail closed on secret leaks,
+	// missing blobs, and other non-fallback errors.
+	if hasEventSource {
+		if reg := xai.RegistryFromApp(c.app); reg != nil {
+			if catalogs, err := reg.ListCatalogs(ctx); err == nil {
+				for _, cat := range catalogs {
+					if cat.Status == registry.StatusAvailable && len(cat.Models) > 0 {
+						ref := registry.ModelRef{Engine: cat.EngineID, Model: cat.Models[0].ID}
+						roles := registry.ModelRoles{
+							Main:   ref,
+							Upkeep: &ref,
 						}
+						if drv, resolved, dErr := reg.DriverForRole(ctx, roles, registry.RoleUpkeep); dErr == nil && drv != nil {
+							comp, cErr := compile.NewCompiler(compile.CompilerConfig{
+								Driver:    drv,
+								Model:     resolved.Ref.Model,
+								Blobs:     c.blobs,
+								Clock:     c.clock,
+								Telemetry: c.app.Telemetry,
+								Logger:    c.app.Logger,
+							})
+							if cErr == nil {
+								res, compErr := comp.Compile(ctx, req)
+								if compErr == nil {
+									return res, nil
+								}
+								if !errors.Is(compErr, compile.ErrEmptyRecording) && !errors.Is(compErr, compile.ErrInvalidDraft) {
+									return nil, compErr
+								}
+							}
+						}
+						break
 					}
 				}
 			}
 		}
 	}
 
-	// Deterministic local fallback using Pass-1 compile.Normalize when no live
-	// upkeep model key is configured on hugod.
+	// Deterministic local fallback using Pass-1 compile.Normalize.
 	var norm *compile.NormalizeResult
 	var normErr error
 	opts := compile.NormalizeOptions{StartURL: req.StartURL}
+	if req.NormalizeOptions != nil {
+		opts = *req.NormalizeOptions
+		if opts.StartURL == "" {
+			opts.StartURL = req.StartURL
+		}
+	}
 	switch {
 	case len(req.Events) > 0:
 		norm, normErr = compile.Normalize(req.Events, opts)
 	case strings.TrimSpace(req.EventsPath) != "":
 		norm, normErr = compile.NormalizeFile(req.EventsPath, opts)
-	case strings.TrimSpace(req.EventsRef) != "" && c.blobs != nil:
-		sha := strings.TrimPrefix(strings.TrimSpace(req.EventsRef), "blob:")
-		if rc, _, bErr := c.blobs.Get(ctx, sha); bErr == nil {
-			norm, normErr = compile.NormalizeJSONL(rc, opts)
-			_ = rc.Close()
+	case strings.TrimSpace(req.EventsRef) != "":
+		if c.blobs == nil {
+			return nil, fmt.Errorf("%w: blob store is not configured for events_ref", ports.ErrInvalidInput)
 		}
-	}
-	if normErr != nil {
-		return nil, normErr
+		sha := strings.TrimPrefix(strings.TrimSpace(req.EventsRef), "blob:")
+		rc, _, bErr := c.blobs.Get(ctx, sha)
+		if bErr != nil {
+			return nil, fmt.Errorf("teach session: load events blob %q: %w", req.EventsRef, bErr)
+		}
+		norm, normErr = compile.NormalizeJSONL(io.LimitReader(rc, maxEventsBlobBytes), opts)
+		_ = rc.Close()
 	}
 
-	goal := strings.TrimSpace(req.Goal)
-	if norm == nil && goal == "" {
+	safeGoal := sanitizeFallbackGoal(req.Goal, opts.Redactor, opts.KnownSecrets)
+	if normErr != nil {
+		if errors.Is(normErr, compile.ErrEmptyRecording) && safeGoal != "" {
+			norm = nil
+			normErr = nil
+		} else {
+			return nil, normErr
+		}
+	}
+
+	if norm == nil && safeGoal == "" {
 		return nil, compile.ErrEmptyRecording
 	}
 
-	title := goal
+	title := safeGoal
 	if title == "" {
 		title = "Taught Skill"
 	}
-	slug := normalizeSkillSlug(title)
+	title = clampSessionRunes(title, 120)
+	slug := strings.TrimRight(clampSessionRunes(normalizeSkillSlug(title), loader.MaxNameRunes), "-")
 	if slug == "" {
 		slug = "taught-skill"
 	}
@@ -2633,15 +2733,23 @@ func (c *hugodDraftCompiler) Compile(ctx context.Context, req compile.CompileReq
 		}
 	}
 
+	approvalBoundaries := compile.DefaultApprovalBoundaries
+	if norm != nil && norm.HadSensitiveInput {
+		approvalBoundaries += "\n\n" + compile.SensitiveSignInApprovalNotice
+	}
+
+	desc := clampSessionRunes(fmt.Sprintf("Taught skill for: %s.", title), loader.MaxDescriptionRunes)
+	whenToUse := fmt.Sprintf("Use when the user asks to %s.", strings.ToLower(title))
+
 	pb := &compile.Playbook{
 		Name:               slug,
 		Title:              title,
-		Description:        fmt.Sprintf("Taught skill for: %s.", title),
-		WhenToUse:          fmt.Sprintf("Use when the user asks to %s.", strings.ToLower(title)),
+		Description:        desc,
+		WhenToUse:          whenToUse,
 		Steps:              steps,
 		HowToCheck:         "Verify the final page state reflects the completed task.",
 		WhatToReturn:       "Return a concise summary of what was performed.",
-		ApprovalBoundaries: compile.DefaultApprovalBoundaries,
+		ApprovalBoundaries: approvalBoundaries,
 		FailureHandling:    compile.DefaultFailureHandling,
 	}
 
@@ -2677,6 +2785,31 @@ func (c *hugodDraftCompiler) Compile(ctx context.Context, req compile.CompileReq
 		Normalized:  norm,
 		GeneratedAt: c.clock.Now().UTC(),
 	}, nil
+}
+
+func sanitizeFallbackGoal(raw string, redactor *recorder.Redactor, knownSecrets []string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if redactor == nil {
+		redactor = recorder.NewRedactor(nil)
+	}
+	s = scrubString(s, redactor, knownSecrets)
+	s = reFallbackFenceBlock.ReplaceAllString(s, " ")
+	s = reFallbackFenceMarker.ReplaceAllString(s, " ")
+	s = reFallbackUntrustedTag.ReplaceAllString(s, " ")
+	s = reFallbackControlPlane.ReplaceAllString(s, " ")
+	s = strings.Join(strings.Fields(s), " ")
+	return strings.TrimSpace(s)
+}
+
+func clampSessionRunes(s string, max int) string {
+	if max <= 0 || utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	runes := []rune(s)
+	return strings.TrimSpace(string(runes[:max]))
 }
 
 // FromApp returns the teach session Manager wired onto a by WireHugod, or nil.
