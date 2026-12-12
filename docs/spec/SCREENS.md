@@ -4,7 +4,7 @@ Every screen of the Flutter app (F) and the React web app and portal (W). Design
 
 UX rules: five states on every screen (loading, empty, error, ready, offline); every clickable below has the `data-testid` (web) or widget `Key` (Flutter) shown and a user-event test asserting the stated result; actions the caller lacks in `getMyPermissions` are hidden or disabled; status is never shown by colour alone; the version footer `ui-version` is on every screen.
 
-Shell navigation: Roster · Approvals · Routines · Skills · Plugins · MCP · Companions · Devices · Models · Audit · Settings; portal adds Billing · Plan · Members · SSO · Policies · Publisher; operators add Operator.
+Shell navigation: Roster · Approvals · Assignments · Routines · Skills · Knowledge · Credentials · Plugins · MCP · Companions · Devices · Models · Audit · Settings; portal adds Billing · Plan · Members · SSO · Policies · Knowledge Admin · Publisher; operators add Operator.
 
 ## S01 Sign in
 
@@ -65,7 +65,7 @@ Shell navigation: Roster · Approvals · Routines · Skills · Plugins · MCP ·
 ## S05 Bot panel
 
 - Route: `/bots/:botId/panel` · Clients: FW · Tickets: FL-BOT-PANEL, WEB-BOT-PANEL
-- Job: Configure one bot: computer, routines, skills, memory, tools, model and approval mode.
+- Job: Configure one bot: computer, routines, attached multi-file skills, memory/knowledge switch, A2A delegation allowlist, credential grants, tools, model and approval mode.
 - Binds to: `getBot`, `updateBot`, `putBotInstructions`, `getBotGrants`, `putBotGrants`, `setBotPlacement`, `exportBot`
 - States: loading, empty, error, ready, offline
 
@@ -166,8 +166,8 @@ Shell navigation: Roster · Approvals · Routines · Skills · Plugins · MCP ·
 ## S12 Skills
 
 - Route: `/skills` · Clients: FW · Tickets: FL-SKILLS, WEB-SKILLS
-- Job: Browse, write, import and roll back skills.
-- Binds to: `listSkills`, `createSkill`, `getSkill`, `putSkill`, `deleteSkill`, `listSkillRevisions`, `rollbackSkill`, `importSkill`
+- Job: Browse, write, upload multi-file bundles (`SKILL.md`, `scripts/*.py|*.sh`, `references/*`, `assets/*`), approve script digests, attach skills to any bot, import and roll back skills (`CR-003`, `D-041`).
+- Binds to: `listSkills`, `createSkill`, `getSkill`, `putSkill`, `deleteSkill`, `listSkillRevisions`, `rollbackSkill`, `importSkill`, `listSkillFiles`, `getSkillFile`, `putSkillFile`, `deleteSkillFile`, `approveSkillScript`, `attachBotSkill`, `detachBotSkill`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -176,6 +176,10 @@ Shell navigation: Roster · Approvals · Routines · Skills · Plugins · MCP ·
 | `skill-save` | new revision listed |
 | `skill-rollback` | previous revision active |
 | `skill-import` | preview then added |
+| `skill-file-add` | adds or uploads a file under `scripts/`, `references/`, or `assets/` and bumps revision |
+| `skill-file-delete` | removes the file and bumps revision |
+| `skill-script-approve` | records digest-pinned consent for the script SHA-256 |
+| `skill-bot-attach` | attaches or detaches the skill on the selected bot |
 
 ## S13 Plugins and registry
 
@@ -251,8 +255,8 @@ Shell navigation: Roster · Approvals · Routines · Skills · Plugins · MCP ·
 ## S18 Memory
 
 - Route: `/bots/:botId/memory` · Clients: FW · Tickets: FL-MEMORY, WEB-MEMORY
-- Job: Read, edit and undo what a bot remembers.
-- Binds to: `listMemoryFiles`, `readMemoryFile`, `writeMemoryFile`, `undoMemoryChange`, `getSharedMemory`, `putSharedMemory`
+- Job: Read, edit, inspect the learning changelog, and undo what a bot remembers across `agent_knowledge`, `task_knowledge`, and `global_knowledge` layers (`CR-003`, `D-043`).
+- Binds to: `listMemoryFiles`, `readMemoryFile`, `writeMemoryFile`, `undoMemoryChange`, `listMemoryJournal`, `getSharedMemory`, `putSharedMemory`, `listKnowledgeEntries`, `putKnowledgeEntry`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
@@ -260,6 +264,8 @@ Shell navigation: Roster · Approvals · Routines · Skills · Plugins · MCP ·
 | `memory-save` | new revision; conflict notice if the bot wrote meanwhile |
 | `memory-undo` | previous content restored |
 | `memory-toggle` | memory switch saved |
+| `memory-layer-tab` | switches between `agent_knowledge`, `task_knowledge`, and `global_knowledge` |
+| `memory-journal-open` | shows learning revision diff with run provenance and undo action |
 
 ## S19 Channel
 
@@ -410,3 +416,47 @@ Shell navigation: Roster · Approvals · Routines · Skills · Plugins · MCP ·
 | Clickable (test id) | Result |
 | --- | --- |
 | `link-code-submit` | device linked message |
+
+## S31 A2A Delegation Board (planned — CR-003)
+
+- Route: `/assignments` · Clients: FW · Tickets: CAP-A2A-FL, CAP-A2A-WEB
+- Job: View agent-to-agent delegation trees, structured payloads and artifacts, authorization trail, and cancel active assignments (`D-042`).
+- Binds to: `listAssignments`, `getAssignment`, `createAssignment`, `cancelAssignment`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `assignment-filter-status` | filters assignments by status (`open`, `working`, `waiting`, `done`, `failed`, `cancelled`) |
+| `assignment-row` | opens delegation tree, structured payload/artifact refs, and audit trail |
+| `assignment-cancel` | cancels an active assignment with visible confirmation |
+
+## S32 Credentials & Saved Logins Vault (planned — CR-003)
+
+- Route: `/credentials` · Clients: FW · Tickets: CAP-VAULT-FL, CAP-VAULT-WEB
+- Job: Store, rotate, scope (`site_patterns`, `allowed_bot_ids`), and revoke encrypted passwords and site logins without ever displaying saved plaintext (`D-044`).
+- Binds to: `listCredentials`, `createCredential`, `getCredential`, `updateCredential`, `rotateCredential`, `deleteCredential`, `putCredentialGrants`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `credential-new` | opens masked create form (`name`, `kind`, `site_patterns`, `username_hint`, masked secret) |
+| `credential-save` | saves encrypted credential; list shows metadata only, never plaintext |
+| `credential-rotate` | replaces secret ciphertext and updates `rotated_at` |
+| `credential-grants-save` | saves bot access bindings |
+| `credential-revoke` | marks credential revoked after confirm |
+
+## S33 Knowledge Hub & Learning Proposals (planned — CR-003)
+
+- Route: `/knowledge` (user/org browse) and `/portal/knowledge` (admin governance) · Clients: FW · Tickets: CAP-KNOWLEDGE-FL, CAP-KNOWLEDGE-WEB
+- Job: Browse, edit, review agent self-learning proposals, promote validated learnings across `agent_knowledge`, `task_knowledge`, and `global_knowledge`, and roll back revisions (`D-043`).
+- Binds to: `listKnowledgeEntries`, `getKnowledgeEntry`, `putKnowledgeEntry`, `deleteKnowledgeEntry`, `listKnowledgeRevisions`, `undoKnowledgeEntry`, `approveKnowledgeProposal`, `rejectKnowledgeProposal`, `promoteKnowledgeEntry`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `knowledge-layer-filter` | filters entries by `agent_knowledge`, `task_knowledge`, or `global_knowledge` |
+| `knowledge-save` | saves entry revision with optimistic `baseRev` conflict handling |
+| `knowledge-proposal-approve` | activates a proposed `global_knowledge` learning (`knowledge:admin`) |
+| `knowledge-proposal-reject` | marks proposal rejected with reason (`knowledge:admin`) |
+| `knowledge-promote` | promotes a validated `agent_knowledge` or `task_knowledge` entry to `global_knowledge` |
+| `knowledge-undo` | restores the selected prior revision |

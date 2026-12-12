@@ -1158,7 +1158,7 @@ func (s *Session) Snapshot(ctx context.Context) (*Node, error) {
 Rules:
 
 - **Sensitive inputs are masked.** Field values matching password, OTP, card, token and similar patterns never enter a snapshot or the transcript. Port the pattern list from OpenMausBot's `server/browser/cdp/sensitive.ts`.
-- **Secrets are typed by the daemon, not the model.** `browser_type` accepts `{"secret":"crm_password"}`; `hugod` reads the keychain and types it. The model sees only the name.
+- **Secrets are typed by the daemon, not the model (`CR-003`, `D-044`).** `browser_type` accepts `{"secret":"crm_password"}` and `browser_use_credential` accepts `{"credential_id":"...", "field":"username|password|totp"}`; `hugod` resolves the encrypted Login Vault record (`internal/vault` / OS keychain / companion escrow), verifies the active page origin against `site_patterns`, passes `policy.Decide` (audit-first), and types the value. The model sees only the symbolic reference/metadata and never the plaintext secret.
 - **Sign-in handoff.** When a site needs a login, 2FA code or CAPTCHA, the bot stops and the person takes over the live browser, then hands back. The bot never solves CAPTCHAs or bypasses bot detection. OpenBot's sign-in request API (`api/openapi/passwords-and-recorder.yaml`: request, take over, finish, use saved login, cancel) is the model for the endpoints.
 - **Per-site policy.** Navigation and typing are checked against allow, ask and block lists per bot (section 15).
 - **Live view.** `Page.startScreencast` frames are relayed to clients over the screen WebSocket at up to 10 fps, with input events going back during takeover. Full-desktop view uses VNC from `hugo-boxd`.
@@ -1435,7 +1435,7 @@ func Load(dir string) (*Skill, error) {
 
 - **Progressive disclosure.** Only each skill's name and description go into the system prompt. The bot calls `skill_use(name)` to load the body, and reads `references/` files on demand.
 - **Selection.** The model picks a skill from descriptions. `triggerTerms` give a cheap pre-filter when a bot has more than about 50 skills. The person can force one with `/skill-name`.
-- **Scripts are not run from third-party skills by default.** Skills from GitHub or plugins are instructions only (Rakazo's rule in `docs/skills.md`); a plugin must declare and the user must approve any executable.
+- **Multi-file bundles & sandboxed Python/Bash script execution (`CR-003`, `D-041`).** A skill folder may include `scripts/` (`*.py`, `*.sh`) declared in `manifest.json` (`scripts[{path, runtime: python3|bash, description, timeoutSec?, actionKinds?, secrets?, requirementsFile?}]`) alongside `SKILL.md`, `replay.yaml`, `references/`, and `assets/` (10 MB / 50 files max, relative paths, no symlinks). Skills from GitHub, plugins, or bot saves start with `scripts/` unapproved (`skill_script_approvals`); executing via `skill_run_script` requires explicit human digest-pinned consent (`script_sha256`), passes `policy.Decide` (`ActionKindExec` + declared `actionKinds[]`, audit-first), runs inside `ports.Box.Exec` (or Linux bubblewrap on host), and dynamically scrubs any injected `secrets[]` from stdout/stderr, transcripts, and events. Any edit under `scripts/` invalidates prior consent, and tainted runs always escalate to `ask`.
 
 ### Ways a skill is created
 
@@ -1966,7 +1966,7 @@ A card states in plain words what will happen and where it goes: recipients, cha
 | --- | --- | --- |
 | Provider API keys | Device keychain; optional escrow encrypted to a companion's key | Never |
 | MCP tokens, headers | Keychain on the device holding the connection, or the cloud vault for gateway servers (envelope-encrypted, KMS) | Never |
-| Site logins | The bot's Chrome profile (cookies); optional saved logins in the keychain typed by `hugod` | Never; snapshots mask the fields |
+| Site logins & passwords (`CR-003`, `D-044`) | Encrypted Login Vault (`credentials`, AES-256-GCM DEK wrapped by KMS `KMS_KEY_DATA` / OS keychain + companion `key_escrow`), domain-bound by `site_patterns`, typed or env-injected by `hugod`/`hugo-boxd` | Never; API/UI return metadata only; snapshots mask fields; live `SecretScrubber` strips resolved values from stdout/stderr, transcripts, events, and logs |
 | One-time codes, 2FA | Typed by the person during takeover | Never |
 | Plugin secrets | Keychain, referenced by name | Never; tools receive them at call time |
 
@@ -2015,6 +2015,7 @@ Each bot keeps notes between conversations as plain Markdown files the person ca
 - **Recall.** `session_search` does full-text search over the bot's own past conversations (SQLite FTS5 locally, Postgres full-text in the cloud). An optional semantic memory provider can be plugged in behind an interface, as Rakazo does (`packages/adapters/src/providers/memory/`); it is off by default.
 - **Sync.** Memory files sync as events like everything else, so a companion that takes over has the same memory. Two devices never write the same bot's memory at once because of the lease.
 - **Guest turns.** When someone other than the owner talks to a bot (a teammate in a channel), the bot's private memory is read-only for that turn and writes go to a per-audience layer (OpenMausBot `docs/team-cloud.md`, the audience rule).
+- **Multi-layer self-learning & report-back (`CR-003`, `D-043`).** In addition to Markdown files, HUGO structures self-learning into three explicit layers (`knowledge_entries` + `knowledge_revisions`): `agent_knowledge` (per-bot), `task_knowledge` (scoped to a routine, skill, or task key), and `global_knowledge` (account-wide). Agents update via `knowledge_write` / `knowledge_propose` through `policy.Decide` (audit-first; tainted runs escalate to `ask`); `global_knowledge` updates from agents default to `status = proposed` awaiting `knowledge:admin` approval. Every update or proposal emits a structured event and appends a **Learning Update** report-back card/summary in chat with layer, diff, provenance, and one-click Approve/Edit/Undo, maintainable by users and admins via `/api/v1/knowledge`, S18, and S33.
 
 ```go
 // internal/memory/store.go
@@ -2105,6 +2106,7 @@ type Assignment struct {
 Rules:
 
 - **Authority does not grow down the tree.** A delegated run uses the approval level of the conversation that started it, never a more permissive one held by the assignee (OpenMausBot `docs/approval-levels.md`, `server/host/spawn-level.ts`).
+- **Dual authorization & untrusted inter-agent taint (`CR-003`, `D-042`).** Every `delegate`, `message_bot`, and `spawn_subagents` hop checks Casbin (`internal/authz/enforcer`, `bot:delegate` / `assignment:write`, same-tenant only — cross-tenant returns 404), requires an explicit `bot_grants(kind='delegate')` or shared channel membership, and passes `policy.Decide` (audit row written BEFORE dispatch). Structured `payload` and content-addressed `artifact_refs` (scrubbed of secrets) pass data cleanly across devices. Incoming inter-agent briefs, payloads, messages, and results are wrapped as untrusted context, taint the receiving/woken run, and can never answer approvals, change approval mode, add policy rules, or install plugins.
 - **Origin is sticky.** Work that began from a webhook stays `outside` at every depth, so approval rules for outside-initiated work still apply.
 - **Cost is attributed** to the root run and shown per bot.
 - **A team board** lists open assignments by status, a lightweight kanban (OpenMausBot `docs/team-board.md`, Rakazo `docs/board.md`).
