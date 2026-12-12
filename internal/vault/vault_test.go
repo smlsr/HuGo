@@ -109,6 +109,8 @@ func newTestVaultHarness(t *testing.T, extraOpts ...vault.ServiceOption) *vaultH
 
 	scrubber := vault.NewScrubber()
 	auditSink := vault.NewMemoryAuditSink()
+	allowAllPolicy := ports.NewScriptedPolicy()
+	allowAllPolicy.SetDefault(ports.PolicyDecision{Outcome: ports.PolicyOutcomeAllow})
 	var logBuf bytes.Buffer
 	logger := slog.New(scrubber.WrapSlogHandler(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 
@@ -116,6 +118,7 @@ func newTestVaultHarness(t *testing.T, extraOpts ...vault.ServiceOption) *vaultH
 		vault.WithTx(store),
 		vault.WithScrubber(scrubber),
 		vault.WithAuditSink(auditSink),
+		vault.WithPolicy(allowAllPolicy),
 		vault.WithLogger(logger),
 		vault.WithClock(fakes.NewFakeClock(time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC))),
 	}
@@ -951,13 +954,58 @@ func TestAC4_ZeroDowntimeRotationGCPKMSCompanionEscrowAndPolicyFailClosed(t *tes
 		h := newTestVaultHarness(t)
 		sec := fakes.NewMemorySecrets()
 		_ = sec.Put(ctx, vault.DefaultKMSKeySecretRef, randomHexKey(t))
-		a := &app.App{
+		allowPol := ports.NewScriptedPolicy()
+		allowPol.SetDefault(ports.PolicyDecision{Outcome: ports.PolicyOutcomeAllow})
+
+		// 1. Missing audit sink -> skips registration with structured warning.
+		var warnBuf bytes.Buffer
+		aNoAudit := &app.App{
+			Repos:   app.NewRepos(),
+			Secrets: sec,
+			Tx:      h.store,
+			Policy:  allowPol,
+			Clock:   ports.RealClock{},
+			Logger:  slog.New(slog.NewJSONHandler(&warnBuf, nil)),
+		}
+		aNoAudit.Repos.Register(capabilities.RepoNameCredentials, h.store.Credentials())
+		vault.WireCloud(aNoAudit)
+		if _, ok := aNoAudit.Repos.Lookup(vault.CloudRepoKeyCredentialVault); ok {
+			t.Fatalf("WireCloud must skip registration when audit sink is missing")
+		}
+		if !strings.Contains(warnBuf.String(), "wire_skipped_missing_audit_or_policy") {
+			t.Fatalf("expected structured warning on missing audit sink, got: %s", warnBuf.String())
+		}
+
+		// 2. Missing policy -> skips registration with structured warning.
+		warnBuf.Reset()
+		aNoPolicy := &app.App{
 			Repos:   app.NewRepos(),
 			Secrets: sec,
 			Tx:      h.store,
 			Clock:   ports.RealClock{},
+			Logger:  slog.New(slog.NewJSONHandler(&warnBuf, nil)),
+		}
+		aNoPolicy.Repos.Register(capabilities.RepoNameCredentials, h.store.Credentials())
+		aNoPolicy.Repos.Register(vault.CloudRepoKeyAuditSink, vault.NewMemoryAuditSink())
+		vault.WireCloud(aNoPolicy)
+		if _, ok := aNoPolicy.Repos.Lookup(vault.CloudRepoKeyCredentialVault); ok {
+			t.Fatalf("WireCloud must skip registration when Policy is missing")
+		}
+		if !strings.Contains(warnBuf.String(), "wire_skipped_missing_audit_or_policy") {
+			t.Fatalf("expected structured warning on missing Policy, got: %s", warnBuf.String())
+		}
+
+		// 3. Both audit chain (via approvals.audit_chain) and Policy present -> registers vault + scrubber.
+		chain := &fakeAuditChain{}
+		a := &app.App{
+			Repos:   app.NewRepos(),
+			Secrets: sec,
+			Tx:      h.store,
+			Policy:  allowPol,
+			Clock:   ports.RealClock{},
 		}
 		a.Repos.Register(capabilities.RepoNameCredentials, h.store.Credentials())
+		a.Repos.Register("approvals.audit_chain", chain)
 		vault.WireCloud(a)
 
 		rawVault, ok := a.Repos.Lookup(vault.CloudRepoKeyCredentialVault)
@@ -969,6 +1017,137 @@ func TestAC4_ZeroDowntimeRotationGCPKMSCompanionEscrowAndPolicyFailClosed(t *tes
 		}
 		if _, ok := a.Repos.Lookup(vault.CloudRepoKeySecretScrubber); !ok {
 			t.Fatalf("WireCloud did not register %s", vault.CloudRepoKeySecretScrubber)
+		}
+	})
+
+	t.Run("fail_closed_when_audit_sink_or_policy_is_nil", func(t *testing.T) {
+		t.Parallel()
+		h := newTestVaultHarness(t)
+		acmeCtx := ports.WithAccount(ctx, conformance.AcmeAccountID)
+
+		cred, err := h.svc.Create(acmeCtx, ports.CredentialCreateRequest{
+			Scope:        ports.CredentialScopeAccount,
+			Name:         "fail-closed-audit-target",
+			Kind:         ports.CredentialKindLogin,
+			SitePatterns: []string{"https://crm.acme.localtest.me/*"},
+			CreatedBy:    acmeUserID,
+			Payload:      map[string]string{"password": "MustNeverDecryptWithoutAudit!"},
+		})
+		if err != nil {
+			t.Fatalf("Create setup cred: %v", err)
+		}
+		if err := h.svc.SetBotGrants(acmeCtx, cred.ID, []string{acmeBotID}, acmeUserID); err != nil {
+			t.Fatalf("SetBotGrants setup: %v", err)
+		}
+
+		allowPol := ports.NewScriptedPolicy()
+		allowPol.SetDefault(ports.PolicyDecision{Outcome: ports.PolicyOutcomeAllow})
+
+		// Service with nil AuditSink MUST fail closed on ResolveForAction,
+		// ResolveForRedirectChain, EscrowDEKForCompanion, and every mutation.
+		noAuditSvc, err := vault.NewService(
+			h.store.Credentials(),
+			h.cipher,
+			vault.WithTx(h.store),
+			vault.WithPolicy(allowPol),
+		)
+		if err != nil {
+			t.Fatalf("NewService noAuditSvc: %v", err)
+		}
+
+		res, err := noAuditSvc.ResolveForAction(acmeCtx, ports.ResolveCredentialRequest{
+			CredentialID: cred.ID,
+			BotID:        acmeBotID,
+			Tool:         "credential_use",
+			Origin:       "https://crm.acme.localtest.me/login",
+		})
+		if !errors.Is(err, vault.ErrAuditFailed) || !errors.Is(err, audit.ErrAuditUnavailable) {
+			t.Fatalf("nil audit ResolveForAction err = %v, want ErrAuditFailed / audit.ErrAuditUnavailable", err)
+		}
+		if len(res.Payload) != 0 {
+			t.Fatalf("nil audit ResolveForAction returned plaintext payload!")
+		}
+
+		resChain, err := noAuditSvc.ResolveForRedirectChain(acmeCtx, ports.ResolveCredentialRequest{
+			CredentialID: cred.ID,
+			BotID:        acmeBotID,
+			Tool:         "credential_use",
+			Origin:       "https://crm.acme.localtest.me/login",
+		}, []string{"https://crm.acme.localtest.me/login"})
+		if !errors.Is(err, vault.ErrAuditFailed) || len(resChain.Payload) != 0 {
+			t.Fatalf("nil audit ResolveForRedirectChain err=%v payloadLen=%d, want ErrAuditFailed and empty payload", err, len(resChain.Payload))
+		}
+
+		devPub, _, err := vault.GenerateEscrowKeyPair()
+		if err != nil {
+			t.Fatalf("GenerateEscrowKeyPair: %v", err)
+		}
+		escrowBlob, err := noAuditSvc.EscrowDEKForCompanion(acmeCtx, cred.ID, acmeBotID, "01J0DEV0000000000000000009", devPub)
+		if !errors.Is(err, vault.ErrAuditFailed) || !errors.Is(err, audit.ErrAuditUnavailable) {
+			t.Fatalf("nil audit EscrowDEKForCompanion err = %v, want ErrAuditFailed / audit.ErrAuditUnavailable", err)
+		}
+		if len(escrowBlob) != 0 {
+			t.Fatalf("nil audit EscrowDEKForCompanion returned non-empty escrow blob!")
+		}
+
+		// Lifecycle mutations also refuse when AuditSink is nil and do not mutate the DB.
+		if _, err := noAuditSvc.Create(acmeCtx, ports.CredentialCreateRequest{
+			Scope:        ports.CredentialScopeAccount,
+			Name:         "should-not-create",
+			Kind:         ports.CredentialKindPassword,
+			SitePatterns: []string{"https://crm.acme.localtest.me/*"},
+			CreatedBy:    acmeUserID,
+			Payload:      map[string]string{"password": "nope"},
+		}); !errors.Is(err, vault.ErrAuditFailed) {
+			t.Fatalf("nil audit Create err = %v, want ErrAuditFailed", err)
+		}
+		if _, err := noAuditSvc.Rotate(acmeCtx, ports.CredentialRotateRequest{
+			ID:              cred.ID,
+			ExpectedVersion: cred.Version,
+			Payload:         map[string]string{"password": "nope"},
+		}); !errors.Is(err, vault.ErrAuditFailed) {
+			t.Fatalf("nil audit Rotate err = %v, want ErrAuditFailed", err)
+		}
+		if err := noAuditSvc.Revoke(acmeCtx, cred.ID, time.Now().UTC()); !errors.Is(err, vault.ErrAuditFailed) {
+			t.Fatalf("nil audit Revoke err = %v, want ErrAuditFailed", err)
+		}
+		if err := noAuditSvc.SetBotGrants(acmeCtx, cred.ID, []string{}, acmeUserID); !errors.Is(err, vault.ErrAuditFailed) {
+			t.Fatalf("nil audit SetBotGrants err = %v, want ErrAuditFailed", err)
+		}
+		// Verify original credential was NOT revoked or mutated.
+		stillActive, err := h.svc.GetMeta(acmeCtx, cred.ID)
+		if err != nil || stillActive.RevokedAt != nil || stillActive.Version != cred.Version {
+			t.Fatalf("nil audit calls mutated credential state: meta=%+v err=%v", stillActive, err)
+		}
+
+		// Service with valid AuditSink but nil Policy MUST fail closed with ErrPolicyDenied
+		// on ResolveForAction and EscrowDEKForCompanion and record deny_policy audit rows.
+		auditSink := vault.NewMemoryAuditSink()
+		noPolicySvc, err := vault.NewService(
+			h.store.Credentials(),
+			h.cipher,
+			vault.WithTx(h.store),
+			vault.WithAuditSink(auditSink),
+		)
+		if err != nil {
+			t.Fatalf("NewService noPolicySvc: %v", err)
+		}
+		resNoPol, err := noPolicySvc.ResolveForAction(acmeCtx, ports.ResolveCredentialRequest{
+			CredentialID: cred.ID,
+			BotID:        acmeBotID,
+			Tool:         "credential_use",
+			Origin:       "https://crm.acme.localtest.me/login",
+		})
+		if !errors.Is(err, vault.ErrPolicyDenied) || len(resNoPol.Payload) != 0 {
+			t.Fatalf("nil policy ResolveForAction err=%v payloadLen=%d, want ErrPolicyDenied and empty payload", err, len(resNoPol.Payload))
+		}
+		escNoPol, err := noPolicySvc.EscrowDEKForCompanion(acmeCtx, cred.ID, acmeBotID, "01J0DEV0000000000000000009", devPub)
+		if !errors.Is(err, vault.ErrPolicyDenied) || len(escNoPol) != 0 {
+			t.Fatalf("nil policy EscrowDEKForCompanion err=%v blobLen=%d, want ErrPolicyDenied and empty blob", err, len(escNoPol))
+		}
+		recs := auditSink.Records()
+		if len(recs) != 2 || recs[0].Outcome != "deny_policy" || recs[1].Outcome != "deny_policy" {
+			t.Fatalf("expected 2 deny_policy audit rows for nil policy refusals, got %+v", recs)
 		}
 	})
 

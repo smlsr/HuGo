@@ -36,6 +36,11 @@ const (
 
 	// CloudRepoKeySecretScrubber is the Repos registry key used by WireCloud.
 	CloudRepoKeySecretScrubber = "secret_scrubber"
+
+	// CloudRepoKeyAuditSink is the Repos registry key consulted by WireCloud for
+	// a pre-dispatch AuditSink. WireCloud also accepts a policy *audit.Recorder
+	// under "policy.audit_recorder" or an audit.Chain under "approvals.audit_chain".
+	CloudRepoKeyAuditSink = "vault.audit_sink"
 )
 
 var (
@@ -275,14 +280,16 @@ func WithScrubber(sc ports.SecretScrubber) ServiceOption {
 	return func(s *Service) { s.scrubber = sc }
 }
 
-// WithAuditSink attaches a pre-dispatch AuditSink. Every ResolveForAction
-// attempt (allow or deny) and every lifecycle mutation writes an audit row.
+// WithAuditSink attaches a pre-dispatch AuditSink. Every ResolveForAction,
+// EscrowDEKForCompanion, and credential mutation fails closed with
+// ErrAuditFailed when no AuditSink is configured or when recording fails.
 func WithAuditSink(sink AuditSink) ServiceOption {
 	return func(s *Service) { s.audit = sink }
 }
 
-// WithPolicy attaches a ports.Policy engine checked before decrypting any
-// credential in ResolveForAction.
+// WithPolicy attaches a ports.Policy engine enforced before decrypting or
+// escrowing any credential. ResolveForAction and EscrowDEKForCompanion fail
+// closed with ErrPolicyDenied when no Policy is configured.
 func WithPolicy(p ports.Policy) ServiceOption {
 	return func(s *Service) { s.policy = p }
 }
@@ -406,6 +413,12 @@ func (s *Service) Create(ctx context.Context, req ports.CredentialCreateRequest)
 	if err != nil {
 		s.finishSpan(span, err)
 		return ports.CredentialMeta{}, err
+	}
+	if s.audit == nil {
+		auditErr := fmt.Errorf("%w: audit sink is not configured", ErrAuditFailed)
+		s.logEvent(ctx, accountID, "", runIDFromContext(ctx), "audit_unavailable")
+		s.finishSpan(span, auditErr)
+		return ports.CredentialMeta{}, auditErr
 	}
 	if !req.Scope.Valid() {
 		err = fmt.Errorf("%w: invalid credential scope %q", ports.ErrInvalidInput, req.Scope)
@@ -544,6 +557,12 @@ func (s *Service) Rotate(ctx context.Context, req ports.CredentialRotateRequest)
 	if err != nil {
 		s.finishSpan(span, err)
 		return ports.CredentialMeta{}, err
+	}
+	if s.audit == nil {
+		auditErr := fmt.Errorf("%w: audit sink is not configured", ErrAuditFailed)
+		s.logEvent(ctx, accountID, "", runIDFromContext(ctx), "audit_unavailable")
+		s.finishSpan(span, auditErr)
+		return ports.CredentialMeta{}, auditErr
 	}
 	if strings.TrimSpace(req.ID) == "" || req.ExpectedVersion <= 0 {
 		err = fmt.Errorf("%w: id and positive expected_version are required", ports.ErrInvalidInput)
@@ -701,6 +720,12 @@ func (s *Service) Revoke(ctx context.Context, id string, revokedAt time.Time) er
 		s.finishSpan(span, err)
 		return err
 	}
+	if s.audit == nil {
+		auditErr := fmt.Errorf("%w: audit sink is not configured", ErrAuditFailed)
+		s.logEvent(ctx, accountID, "", runIDFromContext(ctx), "audit_unavailable")
+		s.finishSpan(span, auditErr)
+		return auditErr
+	}
 	if revokedAt.IsZero() {
 		revokedAt = s.now()
 	}
@@ -736,6 +761,12 @@ func (s *Service) SetBotGrants(ctx context.Context, credentialID string, botIDs 
 	if err != nil {
 		s.finishSpan(span, err)
 		return err
+	}
+	if s.audit == nil {
+		auditErr := fmt.Errorf("%w: audit sink is not configured", ErrAuditFailed)
+		s.logEvent(ctx, accountID, "", runIDFromContext(ctx), "audit_unavailable")
+		s.finishSpan(span, auditErr)
+		return auditErr
 	}
 	if err := s.repo.SetBotGrants(ctx, credentialID, botIDs, grantedBy); err != nil {
 		s.logEvent(ctx, accountID, "", runIDFromContext(ctx), "grant_error")
@@ -875,20 +906,21 @@ func (s *Service) resolve(ctx context.Context, req ports.ResolveCredentialReques
 		}
 	}
 
-	// Optional policy.Decide gate (DOMAIN-FLOWS.md F2 / F14).
-	if s.policy != nil {
-		polReq := buildPolicyRequest(ctx, accountID, req, safeOrigin)
-		decision, polErr := s.policy.Decide(ctx, polReq)
-		if polErr != nil {
-			return failWithAudit(credID, "deny_policy", "policy evaluation failed", fmt.Errorf("%w: %v", ErrPolicyDenied, polErr))
+	// Mandatory policy.Decide gate (DOMAIN-FLOWS.md F2 / F14; fail closed when nil).
+	if s.policy == nil {
+		return failWithAudit(credID, "deny_policy", "policy engine is not configured", fmt.Errorf("%w: policy engine is not configured", ErrPolicyDenied))
+	}
+	polReq := buildPolicyRequest(ctx, accountID, req, safeOrigin)
+	decision, polErr := s.policy.Decide(ctx, polReq)
+	if polErr != nil {
+		return failWithAudit(credID, "deny_policy", "policy evaluation failed", fmt.Errorf("%w: %v", ErrPolicyDenied, polErr))
+	}
+	if decision.Outcome != ports.PolicyOutcomeAllow {
+		reason := strings.TrimSpace(decision.Reason)
+		if reason == "" {
+			reason = "policy outcome " + string(decision.Outcome)
 		}
-		if decision.Outcome != ports.PolicyOutcomeAllow {
-			reason := strings.TrimSpace(decision.Reason)
-			if reason == "" {
-				reason = "policy outcome " + string(decision.Outcome)
-			}
-			return failWithAudit(credID, "deny_policy", reason, ErrPolicyDenied)
-		}
+		return failWithAudit(credID, "deny_policy", reason, ErrPolicyDenied)
 	}
 
 	// Audit-first before decrypting or returning plaintext (fail closed on audit error).
@@ -955,7 +987,7 @@ func (s *Service) EscrowDEKForCompanion(ctx context.Context, credentialID, botID
 		if errors.Is(err, ports.ErrCredentialGrantDenied) {
 			err = ErrNotAuthorized
 		}
-		_ = s.recordAudit(ctx, AuditRecord{
+		auditErr := s.recordAudit(ctx, AuditRecord{
 			AccountID:    accountID,
 			BotID:        botID,
 			RunID:        runID,
@@ -966,8 +998,71 @@ func (s *Service) EscrowDEKForCompanion(ctx context.Context, credentialID, botID
 			Timestamp:    s.now(),
 		})
 		s.logEvent(ctx, accountID, botID, runID, "escrow_denied")
+		if auditErr != nil {
+			s.finishSpan(span, auditErr)
+			return nil, errors.Join(err, auditErr)
+		}
 		s.finishSpan(span, err)
 		return nil, err
+	}
+
+	// Enforce policy.Decide before unwrapping/escrowing a DEK (DOMAIN-FLOWS.md F2 / F14).
+	if s.policy == nil {
+		polErr := fmt.Errorf("%w: policy engine is not configured", ErrPolicyDenied)
+		auditErr := s.recordAudit(ctx, AuditRecord{
+			AccountID:    accountID,
+			BotID:        botID,
+			RunID:        runID,
+			Actor:        firstNonEmpty(actorFromContext(ctx), "bot:"+botID),
+			Action:       "vault.escrow",
+			CredentialID: rec.Meta.ID,
+			Outcome:      "deny_policy",
+			Reason:       "policy engine is not configured",
+			Timestamp:    s.now(),
+		})
+		s.logEvent(ctx, accountID, botID, runID, "deny_policy")
+		if auditErr != nil {
+			s.finishSpan(span, auditErr)
+			return nil, errors.Join(polErr, auditErr)
+		}
+		s.finishSpan(span, polErr)
+		return nil, polErr
+	}
+	polReq := buildPolicyRequest(ctx, accountID, ports.ResolveCredentialRequest{
+		CredentialID: rec.Meta.ID,
+		BotID:        botID,
+		Tool:         "vault_escrow_dek",
+	}, "")
+	polReq.Kind = ports.ActionKindCredentialChange
+	polReq.Target = deviceID
+	decision, polErr := s.policy.Decide(ctx, polReq)
+	if polErr != nil || decision.Outcome != ports.PolicyOutcomeAllow {
+		denyErr := ErrPolicyDenied
+		reason := "policy outcome " + string(decision.Outcome)
+		if polErr != nil {
+			denyErr = fmt.Errorf("%w: %v", ErrPolicyDenied, polErr)
+			reason = "policy evaluation failed"
+		} else if trimmed := strings.TrimSpace(decision.Reason); trimmed != "" {
+			reason = trimmed
+		}
+		auditErr := s.recordAudit(ctx, AuditRecord{
+			AccountID:    accountID,
+			BotID:        botID,
+			RunID:        runID,
+			Actor:        firstNonEmpty(actorFromContext(ctx), "bot:"+botID),
+			Action:       "vault.escrow",
+			CredentialID: rec.Meta.ID,
+			Outcome:      "deny_policy",
+			Reason:       reason,
+			Timestamp:    s.now(),
+		})
+		s.logEvent(ctx, accountID, botID, runID, "deny_policy")
+		if auditErr != nil {
+			s.finishSpan(span, auditErr)
+			return nil, errors.Join(denyErr, auditErr)
+		}
+		s.finishSpan(span, denyErr)
+		return nil, denyErr
 	}
 
 	if auditErr := s.recordAudit(ctx, AuditRecord{
@@ -1070,7 +1165,7 @@ func (s *Service) registerSecrets(meta ports.CredentialMeta, payload map[string]
 
 func (s *Service) recordAudit(ctx context.Context, rec AuditRecord) error {
 	if s.audit == nil {
-		return nil
+		return fmt.Errorf("%w: audit sink is not configured", ErrAuditFailed)
 	}
 	if err := s.audit.Record(ctx, rec); err != nil {
 		return fmt.Errorf("%w: %v", ErrAuditFailed, err)
@@ -1201,7 +1296,9 @@ func firstNonEmpty(values ...string) string {
 
 // WireCloud registers the encrypted CredentialVault service and live
 // SecretScrubber onto hugo-cloud's App container when the capabilities
-// CredentialRepo and KMS_KEY_DATA secret are configured.
+// CredentialRepo, KMS_KEY_DATA secret, a real pre-dispatch AuditSink, and
+// a.Policy are configured. If either AuditSink or a.Policy is missing,
+// WireCloud logs a structured warning and skips registration (fail closed).
 func WireCloud(a *app.App) {
 	if a == nil || a.Repos == nil || a.Secrets == nil {
 		return
@@ -1212,6 +1309,23 @@ func WireCloud(a *app.App) {
 	}
 	repo, ok := rawRepo.(Repository)
 	if !ok || repo == nil {
+		return
+	}
+
+	auditSink := lookupCloudAuditSink(a)
+	if auditSink == nil || a.Policy == nil {
+		if a.Logger != nil {
+			a.Logger.Warn(
+				LogEvent,
+				slog.String("service", ServiceName),
+				slog.String("account_id", ""),
+				slog.String("bot_id", ""),
+				slog.String("run_id", ""),
+				slog.String("outcome", "wire_skipped_missing_audit_or_policy"),
+				slog.String("version", buildinfo.FullVersion()),
+				slog.String("commit", buildinfo.ShortHash()),
+			)
+		}
 		return
 	}
 
@@ -1236,6 +1350,9 @@ func WireCloud(a *app.App) {
 	}
 	cipher, err := NewEnvelopeCipher(wrapper)
 	if err != nil {
+		if ring, ok := wrapper.(*LocalKeyRing); ok {
+			ring.Close()
+		}
 		return
 	}
 	scrubber := NewScrubber()
@@ -1243,6 +1360,7 @@ func WireCloud(a *app.App) {
 	opts := []ServiceOption{
 		WithTx(a.Tx),
 		WithScrubber(scrubber),
+		WithAuditSink(auditSink),
 		WithPolicy(a.Policy),
 		WithClock(a.Clock),
 		WithLogger(a.Logger),
@@ -1252,6 +1370,9 @@ func WireCloud(a *app.App) {
 	}
 	svc, err := NewService(repo, cipher, opts...)
 	if err != nil {
+		if ring, ok := wrapper.(*LocalKeyRing); ok {
+			ring.Close()
+		}
 		return
 	}
 	if ring, ok := wrapper.(*LocalKeyRing); ok {
@@ -1262,4 +1383,34 @@ func WireCloud(a *app.App) {
 	}
 	a.Repos.Register(CloudRepoKeyCredentialVault, svc)
 	a.Repos.Register(CloudRepoKeySecretScrubber, scrubber)
+}
+
+func lookupCloudAuditSink(a *app.App) AuditSink {
+	if a == nil || a.Repos == nil {
+		return nil
+	}
+	for _, key := range []string{CloudRepoKeyAuditSink, "policy.audit_recorder", "approvals.audit_chain"} {
+		raw, ok := a.Repos.Lookup(key)
+		if !ok || raw == nil {
+			continue
+		}
+		switch v := raw.(type) {
+		case AuditSink:
+			return v
+		case *audit.Recorder:
+			if v != nil {
+				return NewPolicyAuditSink(v)
+			}
+		case audit.Chain:
+			var recOpts []audit.Option
+			if a.Clock != nil {
+				recOpts = append(recOpts, audit.WithClock(a.Clock))
+			}
+			if a.Logger != nil {
+				recOpts = append(recOpts, audit.WithLogger(a.Logger))
+			}
+			return NewPolicyAuditSink(audit.New(v, recOpts...))
+		}
+	}
+	return nil
 }
