@@ -11,7 +11,19 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Sso start */
+        /**
+         * Sso start
+         * @description Starts an OIDC browser sign-in flow through `ssokit` (`Browser.Start`),
+         *     validating `return_to` strictly against the configured provider's
+         *     `redirect_uris` allowlist, persisting single-use PKCE/nonce/state in
+         *     `sso_states`, and responding with `302 Found` to the identity provider's
+         *     authorization endpoint.
+         *
+         *     - `return_to` values not present on the provider allowlist return
+         *       `422 validation_failed` with `pointer: "/return_to"`.
+         *     - Unknown or disabled providers, or discovery failures, return
+         *       `503 upstream_unavailable`.
+         */
         get: operations["ssoStart"];
         put?: never;
         post?: never;
@@ -28,7 +40,22 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Sso callback */
+        /**
+         * Sso callback
+         * @description Completes an OIDC browser sign-in flow through `ssokit`
+         *     (`Browser.Complete`, `Validator.Validate`, and `Linker.Link`).
+         *
+         *     - Consumes single-use state atomically; missing, expired, or reused state
+         *       returns `401 invalid_state`.
+         *     - Every link refusal (`unknown_user`, `no_active_account`, `bind_race`,
+         *       `invalid_token`) answers with the same `401 invalid_credentials` body
+         *       and never logs tokens or e-mail addresses.
+         *     - Matching a single active account issues a 15-minute EdDSA access JWT and
+         *       rotating SHA-256-hashed refresh token (`200` JSON or `302` redirect to
+         *       the validated `return_to` URL with an `HttpOnly` refresh cookie).
+         *     - Matching multiple active accounts returns `202` with a signed 5-minute
+         *       chooser ticket (`ChooserChallenge`).
+         */
         get: operations["ssoCallback"];
         put?: never;
         post?: never;
@@ -81,7 +108,17 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Refresh session */
+        /**
+         * Refresh session
+         * @description Exchanges a valid rotating refresh token (from `requestBody.refresh_token`
+         *     or fallback `hugo_refresh` HttpOnly cookie) for a fresh 15-minute EdDSA
+         *     access JWT and a newly rotated refresh token.
+         *
+         *     - Refresh tokens are stored SHA-256 hashed in `sessions` and rotated
+         *       atomically on every use.
+         *     - Replaying an already-rotated or revoked refresh token revokes the
+         *       user's active sessions in that account and returns `401 invalid_credentials`.
+         */
         post: operations["refreshSession"];
         delete?: never;
         options?: never;
@@ -168,10 +205,33 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List oidc providers */
+        /**
+         * List oidc providers
+         * @description Lists OIDC identity providers configured for the authenticated caller's
+         *     active tenant account (`acct:<account_id>`), ordered deterministically by
+         *     ULID with cursor pagination (`cursor`, `limit`).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+         *     - Responses project onto `OidcProvider` and never include `secret_ref`,
+         *       client secrets, or `account_id`.
+         */
         get: operations["listOidcProviders"];
         put?: never;
-        /** Create oidc provider */
+        /**
+         * Create oidc provider
+         * @description Creates an OIDC identity provider for the authenticated caller's active
+         *     tenant account.
+         *
+         *     - Normalizes and validates fields via `ssokit/provider` (`Normalize` and
+         *       `Validate`), returning `422 validation_failed` with a JSON `pointer` on
+         *       invalid fields.
+         *     - Accepts only write-only `secret_ref` references (`env:`, `gsm:`, or
+         *       `keychain:` scheme) or empty for public PKCE clients; raw client secrets
+         *       are rejected with `422` and never echoed or logged.
+         *     - Enforces at most one enabled provider per `idp` slug per tenant (`409
+         *       conflict` on duplicate enabled `idp`).
+         *     - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+         */
         post: operations["createOidcProvider"];
         delete?: never;
         options?: never;
@@ -192,7 +252,19 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Update oidc provider */
+        /**
+         * Update oidc provider
+         * @description Partially updates an existing OIDC identity provider belonging to the
+         *     authenticated caller's active tenant account.
+         *
+         *     - Addressing a missing provider or a provider belonging to another tenant
+         *       returns `404 not_found` without leaking existence and writes an
+         *       email-free refusal audit row.
+         *     - Normalizes and validates merged fields via `ssokit/provider` (`422`
+         *       with JSON pointer on failure) and never returns or logs `secret_ref` or
+         *       client secrets.
+         *     - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+         */
         patch: operations["updateOidcProvider"];
         trace?: never;
     };
@@ -205,7 +277,21 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Test oidc provider */
+        /**
+         * Test oidc provider
+         * @description Probes the stored OIDC provider's issuer discovery document
+         *     (`/.well-known/openid-configuration`) and JWKS endpoint (`jwks_uri`) using
+         *     `ssokit/oidc.ProbeIssuer`, strictly bounded to a 5-second timeout.
+         *
+         *     - Returns `200 OK` with `OidcProviderTestResult` (`reachable: true`,
+         *       `discovery_reachable: true`, `jwks_reachable: true`) when both discovery
+         *       and JWKS succeed within the timeout.
+         *     - Returns `503 upstream_unavailable` (`application/problem+json`) when the
+         *       issuer times out, is unreachable, or serves invalid discovery/JWKS.
+         *     - Addressing a missing or cross-tenant provider returns `404 not_found`
+         *       with an email-free refusal audit row.
+         *     - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+         */
         post: operations["testOidcProvider"];
         delete?: never;
         options?: never;
@@ -738,10 +824,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List conversations */
+        /**
+         * List conversations
+         * @description Lists conversations belonging to a bot in the caller's tenant account with cursor pagination and RFC 8288 Link headers.
+         */
         get: operations["listConversations"];
         put?: never;
-        /** Create conversation */
+        /**
+         * Create conversation
+         * @description Creates a new conversation for a bot in the caller's tenant account. Supports optional `kind` (`direct`, `channel`, `thread`, `routine`), `title`, `channel_id`, `parent_id`, and CR-010 model selection (`selection` inline override or `selection_id` staged reference). Queues a command and returns `202` when a host-placed bot is offline and command queueing is active.
+         */
         post: operations["createConversation"];
         delete?: never;
         options?: never;
@@ -756,7 +848,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get conversation */
+        /**
+         * Get conversation
+         * @description Fetches one conversation by ULID within the caller's tenant account. Cross-tenant IDs return 404 without leaking existence.
+         */
         get: operations["getConversation"];
         put?: never;
         post?: never;
@@ -773,10 +868,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List messages */
+        /**
+         * List messages
+         * @description Lists persisted messages in a conversation in chronological order with cursor pagination and RFC 8288 Link headers.
+         */
         get: operations["listMessages"];
         put?: never;
-        /** Send message */
+        /**
+         * Send message
+         * @description Persists a user message and queued run on a conversation, forwarding to the active bot or queueing a command (`202`) when offline. Supports either inline message payload (`blocks` or `text`/`content`, optional CR-010 `selection` override) OR CR-010 `{selection_id}` alone to consume a staged encrypted prompt payload with zero re-upload (`410 stage_expired` / `410 stage_already_consumed` on expiry or replay).
+         */
         post: operations["sendMessage"];
         delete?: never;
         options?: never;
@@ -980,10 +1081,33 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List channels */
+        /**
+         * List channels
+         * @description Returns a cursor-paginated list of channels owned by the authenticated
+         *     caller's active tenant account, served from the cloud copy so reads
+         *     succeed while bot devices are offline (`DOMAIN-FLOWS.md` F4).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: channel, act: read}`).
+         *     - Secret and tenant columns are never returned.
+         */
         get: operations["listChannels"];
         put?: never;
-        /** Create channel */
+        /**
+         * Create channel
+         * @description Creates a multi-bot channel in the authenticated caller's active tenant
+         *     account and enqueues a durable `channel.create` command to the target bot
+         *     device when available (`DOMAIN-FLOWS.md` F4).
+         *
+         *     Request fields: `name` (required, 1..120 chars), optional `instructions`,
+         *     optional `routing` (`auto` | `lead`, default `auto`), optional `lead_bot_id`
+         *     (ULID; required when `routing` is `lead`), and optional `members`
+         *     (`[{member_kind: "bot"|"user", member_id: "<ULID>"}]`, 2..6 bot members
+         *     when provided). Plaintext secret fields are rejected with `422` and a JSON
+         *     pointer and are never persisted or returned.
+         *
+         *     - Supports `Idempotency-Key` for safe retries.
+         *     - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+         */
         post: operations["createChannel"];
         delete?: never;
         options?: never;
@@ -998,14 +1122,33 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get channel */
+        /**
+         * Get channel
+         * @description Fetches a single channel owned by the authenticated caller's active tenant
+         *     account from the cloud copy (`DOMAIN-FLOWS.md` F4).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: channel, act: read}`).
+         *     - Addressing another tenant's channel returns `404 not_found` with no
+         *       existence leak.
+         */
         get: operations["getChannel"];
         put?: never;
         post?: never;
         delete?: never;
         options?: never;
         head?: never;
-        /** Update channel */
+        /**
+         * Update channel
+         * @description Updates mutable configuration fields (`name`, `instructions`, `routing`,
+         *     `lead_bot_id`) on an existing channel using optimistic-concurrency
+         *     versioning (`version` mismatch returns `409 conflict`), persists to the
+         *     cloud copy, and enqueues a durable `channel.update` command for the target
+         *     bot device (`DOMAIN-FLOWS.md` F4).
+         *
+         *     - Supports `Idempotency-Key` for safe retries.
+         *     - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+         *     - Addressing another tenant's channel returns `404 not_found`.
+         */
         patch: operations["updateChannel"];
         trace?: never;
     };
@@ -1017,7 +1160,18 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Put channel members */
+        /**
+         * Put channel members
+         * @description Atomically replaces the membership list of a channel (`members`: required
+         *     array of `{member_kind: "bot"|"user", member_id: "<ULID>"}`, enforcing
+         *     2..6 bot members per `DESIGN.md` §17 and verifying every referenced bot
+         *     belongs to the caller's tenant), bumps `version`, and enqueues a durable
+         *     `channel.members.put` command (`DOMAIN-FLOWS.md` F4).
+         *
+         *     - Supports `Idempotency-Key` for safe retries.
+         *     - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+         *     - Addressing another tenant's channel or bot returns `404 not_found`.
+         */
         put: operations["putChannelMembers"];
         post?: never;
         delete?: never;
@@ -1035,8 +1189,103 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Send channel message */
+        /**
+         * Send channel message
+         * @description Posts a message to a multi-bot channel (`text` non-empty string or
+         *     non-empty `blocks` array). Follows `DOMAIN-FLOWS.md` F4:
+         *
+         *     - When the routed bot device is online, forwards the request live through
+         *       the device tunnel (`ports.Forwarder`) and returns `200 OK`.
+         *     - When the target bot device is offline and a command queue is configured,
+         *       persists the message, enqueues a durable `channel.message.send` command
+         *       (`ports.Commands`), and returns `202 Accepted` (`queued: true`).
+         *     - When the bot device is offline and no command queue or target device is
+         *       available, returns `503 Service Unavailable` (`bot_offline`).
+         *     - Supports `Idempotency-Key` for safe retries.
+         *     - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+         *     - Addressing another tenant's channel returns `404 not_found`.
+         */
         post: operations["sendChannelMessage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assignments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List assignments
+         * @description Returns the tenant-scoped A2A assignment list and delegation board grouped
+         *     by lifecycle status (`open`, `working`, `waiting`, `done`, `failed`,
+         *     `cancelled`). Enforced by Casbin (`x-authz: {obj: assignment, act: read}`)
+         *     in domain `acct:<account_id>`.
+         */
+        get: operations["listAssignments"];
+        put?: never;
+        /**
+         * Create assignment
+         * @description Creates a tenant-scoped Agent-to-Agent (A2A) assignment with optional
+         *     structured JSON `payload` and content-addressed `artifact_refs`, enforces
+         *     Casbin (`assignment:write` and `bot:delegate`), verifies same-tenant bot
+         *     isolation (404 on cross-tenant targets) and `bot_grants(kind='delegate')`
+         *     or shared-channel membership (403 with audit row on refusal), emits
+         *     `assignment.created`, and routes a delivery command to the assignee bot's
+         *     active lease holder device.
+         */
+        post: operations["createAssignment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assignments/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get assignment
+         * @description Returns a single A2A assignment with its structured `payload`,
+         *     `artifact_refs`, `result_data`, and `result_artifacts`. Enforced by Casbin
+         *     (`x-authz: {obj: assignment, act: read}`). Cross-tenant assignment IDs
+         *     return `404 not_found` with zero existence leakage.
+         */
+        get: operations["getAssignment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assignments/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel assignment
+         * @description Cancels an active A2A assignment (cascading to active descendants in the
+         *     delegation tree), emits `assignment.updated`, and routes a cancellation
+         *     command to the assignee bot's active lease holder device. Enforced by
+         *     Casbin (`x-authz: {obj: assignment, act: write}`). Cross-tenant assignment
+         *     IDs return `404 not_found`.
+         */
+        post: operations["cancelAssignment"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1523,7 +1772,17 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Restart computer browser */
+        /**
+         * Restart computer browser
+         * @description Restarts the managed Chrome process inside a companion computer while
+         *     preserving its persistent user profile and logged-in sessions. Reaches
+         *     the companion over its own tunnel even when the bot's local host is
+         *     offline.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+         *     - Supports `Idempotency-Key` replay/conflict protection.
+         *     - Records a hash-chained `audit_events` entry and emits `computer.browser_restarted`.
+         */
         post: operations["restartComputerBrowser"];
         delete?: never;
         options?: never;
@@ -1538,7 +1797,23 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Open computer screen */
+        /**
+         * Open computer screen
+         * @description Upgrades to a WebSocket bridging a companion computer's live screen stream
+         *     with separate revocable `view` and `control` capabilities over the
+         *     companion's tunnel (reachable even when the local host is offline).
+         *
+         *     - HTTP upgrade requires Casbin `computer:read` (`owner`, `admin`, `member`,
+         *       and `viewer` may open the screen).
+         *     - Interactive control (`input` and `takeover`) additionally requires
+         *       Casbin `computer:control` AND an authenticated human session principal
+         *       (bot, API-key, device, and untrusted callers are refused takeover).
+         *     - Callers lacking `computer:control` (such as `viewer`) receive a
+         *       view-only session; any input frame sent on the socket is dropped with
+         *       `{"type":"error","code":"forbidden"}` and audited.
+         *     - Control and takeover sessions record hash-chained start and end audit
+         *       rows attributed strictly to the authenticated human principal.
+         */
         get: operations["openComputerScreen"];
         put?: never;
         post?: never;
@@ -1555,7 +1830,17 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Open computer terminal */
+        /**
+         * Open computer terminal
+         * @description Upgrades to a WebSocket interactive PTY session on the companion computer
+         *     over the companion's own tunnel (reachable even when the local host is
+         *     offline).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+         *     - Derives session actor strictly from the authenticated caller principal
+         *       and writes hash-chained `pty.session.start` and `pty.session.end` audit
+         *       rows without ever logging raw terminal input or output.
+         */
         get: operations["openComputerTerminal"];
         put?: never;
         post?: never;
@@ -1572,7 +1857,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List computer files */
+        /**
+         * List computer files
+         * @description Lists files and directories inside a companion computer's confined home
+         *     directory (`/home/hugo`) with cursor pagination. Reaches the companion
+         *     over its own tunnel even when the local host is offline.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+         *     - Rejects path traversal outside `/home/hugo` with `400 path_escape`.
+         */
         get: operations["listComputerFiles"];
         put?: never;
         post?: never;
@@ -1589,9 +1882,26 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Read computer file */
+        /**
+         * Read computer file
+         * @description Reads a file from a companion computer's confined home directory
+         *     (`/home/hugo`), supporting optional byte `offset`, `limit`, and `encoding`
+         *     (`utf8` or `base64`). File content is never logged.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+         *     - Rejects path traversal outside `/home/hugo` with `400 path_escape`.
+         */
         get: operations["readComputerFile"];
-        /** Write computer file */
+        /**
+         * Write computer file
+         * @description Writes a file into a companion computer's confined home directory
+         *     (`/home/hugo`), enforcing the 100 MB cap, rejecting path/symlink escapes,
+         *     and recording a hash-chained `audit_events` entry without logging file
+         *     contents.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+         *     - Supports `Idempotency-Key` replay/conflict protection.
+         */
         put: operations["writeComputerFile"];
         post?: never;
         delete?: never;
@@ -1607,7 +1917,14 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List computer processes */
+        /**
+         * List computer processes
+         * @description Lists active OS processes inside a companion computer with cursor
+         *     pagination, reaching the companion over its own tunnel even when the
+         *     local host is offline.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+         */
         get: operations["listComputerProcesses"];
         put?: never;
         post?: never;
@@ -1626,7 +1943,16 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Kill computer process */
+        /**
+         * Kill computer process
+         * @description Sends a POSIX signal (`TERM`, `KILL`, `INT`, or `HUP`; default `TERM`) to
+         *     a process running inside a companion computer and writes a hash-chained
+         *     `audit_events` entry.
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: computer, act: control}`).
+         *     - Rejects PID 1 (container init) and invalid PIDs with `400`/`422`.
+         *     - Supports `Idempotency-Key` replay/conflict protection.
+         */
         post: operations["killComputerProcess"];
         delete?: never;
         options?: never;
@@ -1641,7 +1967,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List sign in requests */
+        /**
+         * List sign in requests
+         * @description Lists tenant-scoped interactive sign-in requests from cloud storage (works while bots are offline). Includes CR-007 Live View metadata (`handoff_mode`, `backend_kind`, `live_view_expires_at`) and NEVER decrypts or returns `live_view_url`.
+         */
         get: operations["listSignInRequests"];
         put?: never;
         post?: never;
@@ -1660,7 +1989,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Take over sign in */
+        /**
+         * Take over sign in
+         * @description Takes human control of a pending sign-in request. For `provider_live_view` handoffs, decrypts and validates the short-lived signed `live_view_url` ONLY in this authenticated response. For live box/host handoffs, forwards through the tunnel or returns 503 `bot_offline`.
+         */
         post: operations["takeOverSignIn"];
         delete?: never;
         options?: never;
@@ -1677,7 +2009,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Finish sign in */
+        /**
+         * Finish sign in
+         * @description Marks an interactive sign-in request finished, releases human takeover, and resumes the parked run (forwarding live or durably queueing a `signin.finish` command with 202 Accepted when the bot is offline). Never returns `live_view_url`.
+         */
         post: operations["finishSignIn"];
         delete?: never;
         options?: never;
@@ -1694,8 +2029,55 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Cancel sign in */
+        /**
+         * Cancel sign in
+         * @description Cancels a pending or taken-over sign-in request so the parked run resumes with `cancelled` (forwarding live or durably queueing `signin.cancel` with 202 Accepted when the bot is offline). Never returns `live_view_url`.
+         */
         post: operations["cancelSignIn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sign-in-requests/{requestId}/mfa-code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit ephemeral MFA code for sign-in request
+         * @description Streams a human-entered one-time MFA/OTP code directly to `MFABroker.SubmitHITLCode` and zeroizes the code buffer immediately (CR-009, D-056). Never persists or logs the submitted code.
+         */
+        post: operations["submitSignInMFACode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mfa/site-policies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List per-site MFA policies
+         * @description Lists tenant-scoped per-site MFA strategy policies (CR-009, D-056). Returns only opaque `vault_totp_secret_id` references and never plaintext TOTP secrets.
+         */
+        get: operations["listMFASitePolicies"];
+        /**
+         * Upsert per-site MFA policy
+         * @description Creates or updates a tenant-scoped per-site MFA strategy policy (CR-009, D-056). Only accepts an opaque `vault_totp_secret_id` reference and rejects plaintext TOTP seeds.
+         */
+        put: operations["putMFASitePolicy"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2720,6 +3102,352 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/platform/maintenance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Platform maintenance state */
+        get: operations["getPlatformMaintenance"];
+        /** Update Platform maintenance state */
+        put: operations["putPlatformMaintenance"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/admins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Platform Admins */
+        get: operations["listPlatformAdmins"];
+        put?: never;
+        /** Create or promote a Platform Admin */
+        post: operations["createPlatformAdmin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/admins/{adminId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove a Platform Admin */
+        delete: operations["removePlatformAdmin"];
+        options?: never;
+        head?: never;
+        /** Update Platform Admin metadata */
+        patch: operations["updatePlatformAdmin"];
+        trace?: never;
+    };
+    "/api/v1/platform/secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Platform secret metadata */
+        get: operations["listPlatformSecrets"];
+        put?: never;
+        /** Create or replace a Platform secret ref */
+        post: operations["createPlatformSecret"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/secrets/{secretId}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Rotate a Platform secret */
+        post: operations["rotatePlatformSecret"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/secrets/{secretId}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Revoke a Platform secret */
+        post: operations["revokePlatformSecret"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/otel/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Platform OTel Collector status */
+        get: operations["getPlatformOtelStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/otel/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Platform OTel Collector config */
+        get: operations["getPlatformOtelConfig"];
+        /** Put Platform OTel Collector config */
+        put: operations["putPlatformOtelConfig"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/otel/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Validate Platform OTel Collector config */
+        post: operations["validatePlatformOtelConfig"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/otel/reload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reload Platform OTel Collector config */
+        post: operations["reloadPlatformOtelConfig"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/otel/restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Restart Platform OTel Collector */
+        post: operations["restartPlatformOtel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/bifrost/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Platform Bifrost router status */
+        get: operations["getPlatformBifrostStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/bifrost/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Platform Bifrost config */
+        get: operations["getPlatformBifrostConfig"];
+        /** Put Platform Bifrost config */
+        put: operations["putPlatformBifrostConfig"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/bifrost/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Validate Platform Bifrost config */
+        post: operations["validatePlatformBifrostConfig"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/bifrost/reload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reload Platform Bifrost config */
+        post: operations["reloadPlatformBifrostConfig"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/bifrost/restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Restart Platform Bifrost */
+        post: operations["restartPlatformBifrost"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/bifrost/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Platform Bifrost provider pools */
+        get: operations["listPlatformBifrostProviders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/bifrost/providers/{providerId}/secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Put Platform Bifrost provider secret ref */
+        put: operations["putPlatformBifrostProviderSecret"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/bifrost/providers/{providerId}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Revoke Platform Bifrost provider secret ref */
+        post: operations["revokePlatformBifrostProviderSecret"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/bifrost/providers/{providerId}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Test Platform Bifrost provider connectivity */
+        post: operations["testPlatformBifrostProvider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tunnel": {
         parameters: {
             query?: never;
@@ -2882,18 +3610,169 @@ export interface components {
             services: components["schemas"]["FleetServiceRow"][];
             runnerd: components["schemas"]["FleetServiceRow"][];
         };
-        /** @description Session: fields are completed by the owning ticket before code (rule 18). */
+        /** @description Issued user session carrying a 15-minute EdDSA access JWT and a rotating refresh token. */
         Session: {
+            /** @description Canonical session ULID (`sid` claim in the access JWT). */
+            session_id?: string;
+            /** @description Signed 15-minute EdDSA access JWT (`Bearer` credential). */
+            access_token?: string;
+            /** @description Rotating opaque refresh token stored SHA-256 hashed in `sessions`. */
+            refresh_token?: string;
+            /** @description HTTP Authorization scheme (`Bearer`). */
+            token_type?: string;
+            /**
+             * Format: int64
+             * @description Access token lifetime in seconds (`900`).
+             */
+            expires_in?: number;
+            /**
+             * Format: date-time
+             * @description UTC RFC 3339 timestamp when `access_token` expires.
+             */
+            expires_at?: string;
+            /** @description Canonical active tenant account ULID (`acct` claim in the access JWT). */
+            account_id?: string;
+            /** @description Active tenant account slug (e.g. `acme`). */
+            account_slug?: string;
+            /** @description Canonical user ULID. */
+            user_id?: string;
+            /**
+             * Format: email
+             * @description Authenticated user e-mail address.
+             */
+            email?: string;
+            /** @description Optional human-readable display name. */
+            display_name?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Candidate tenant account returned when an SSO identity matches multiple active accounts. */
+        ChooserAccount: {
+            /** @description Canonical tenant account ULID. */
+            account_id: string;
+            /** @description Tenant account slug (e.g. `acme`). */
+            account_slug?: string;
+            /** @description Canonical user ULID. */
+            user_id: string;
+            /**
+             * Format: email
+             * @description Authenticated user e-mail address.
+             */
+            email?: string;
+            /** @description Optional human-readable display name. */
+            display_name?: string;
+        };
+        /** @description Signed short-lived chooser ticket issued when an SSO sign-in matches multiple active tenant accounts. */
+        ChooserChallenge: {
+            /** @description Signed 5-minute EdDSA chooser ticket consumed by `POST /api/v1/auth/choose-account`. */
+            chooser_ticket: string;
+            /**
+             * Format: int64
+             * @description Chooser ticket lifetime in seconds (`300`).
+             */
+            expires_in: number;
+            /**
+             * Format: date-time
+             * @description UTC RFC 3339 timestamp when `chooser_ticket` expires.
+             */
+            expires_at: string;
+            /** @description Active tenant accounts the signed-in user may choose from. */
+            accounts: components["schemas"]["ChooserAccount"][];
+        };
+        /** @description Request payload for `POST /api/v1/auth/refresh`. When `refresh_token` is omitted, the server falls back to the `hugo_refresh` HttpOnly cookie. */
+        RefreshSessionRequest: {
+            /** @description Opaque rotating refresh token issued by a prior login or refresh response. */
+            refresh_token?: string;
+        } & {
             [key: string]: unknown;
         };
         /** @description Projection of table `oidc_providers` (secret and tenant columns never returned). */
         OidcProvider: {
+            /** @description Canonical OIDC provider ULID. */
             id?: string;
+            /** @description Short lowercase provider slug (`^[a-z][a-z0-9-]{0,31}$`, e.g. `okta`, `entra`, `fake`). */
             idp?: string;
+            /** @description OIDC issuer URL. */
             issuer?: string;
+            /** @description OIDC relying-party client identifier. */
             client_id?: string;
             redirect_uris?: unknown;
+            /** @description Whether this provider is enabled for sign-in (at most one enabled provider per `idp` per account). */
             enabled?: boolean;
+        };
+        /** @description Paginated list of OIDC identity providers for the authenticated caller's tenant (`secret_ref` and tenant columns never returned). */
+        OidcProviderList: {
+            items: components["schemas"]["OidcProvider"][];
+            /** @description Opaque cursor token for fetching the next page; omitted on the final page. */
+            next_cursor?: string;
+        };
+        /** @description Request payload to create a tenant-scoped OIDC identity provider. `secret_ref` is write-only (`env:`, `gsm:`, or `keychain:` only) and is never returned or logged; raw client secrets are rejected with 422. */
+        OidcProviderCreateRequest: {
+            /** @description Short lowercase provider slug (`^[a-z][a-z0-9-]{0,31}$`). */
+            idp?: string;
+            /** @description Absolute http(s) OIDC issuer URL. */
+            issuer?: string;
+            /** @description OIDC relying-party client identifier. */
+            client_id?: string;
+            /** @description Allowed OAuth/OIDC callback redirect URIs. */
+            redirect_uris?: string[];
+            /** @description Optional secret reference (`env:`, `gsm:`, or `keychain:` scheme only; empty for public PKCE clients). Never returned or logged. */
+            secret_ref?: string;
+            /** @description Whether the provider is enabled for sign-in (at most one enabled record per `idp` per account). */
+            enabled?: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Partial update payload for an existing tenant-scoped OIDC identity provider. Omitted fields retain their stored values; `secret_ref` is write-only and never returned. */
+        OidcProviderUpdateRequest: {
+            /** @description Short lowercase provider slug (`^[a-z][a-z0-9-]{0,31}$`). */
+            idp?: string;
+            /** @description Absolute http(s) OIDC issuer URL. */
+            issuer?: string;
+            /** @description OIDC relying-party client identifier. */
+            client_id?: string;
+            /** @description Allowed OAuth/OIDC callback redirect URIs. */
+            redirect_uris?: string[];
+            /** @description Optional secret reference (`env:`, `gsm:`, or `keychain:`; empty string clears the reference for public PKCE). Never returned or logged. */
+            secret_ref?: string;
+            /** @description Whether the provider is enabled for sign-in. */
+            enabled?: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Optional probe options payload for `POST /api/v1/oidc-providers/{providerId}:test` (may be empty `{}`). */
+        OidcProviderTestRequest: {
+            [key: string]: unknown;
+        };
+        /** @description OIDC issuer discovery and JWKS reachability probe result (`secret_ref` and tenant columns never returned). */
+        OidcProviderTestResult: {
+            /** @description Canonical OIDC provider ULID. */
+            id?: string;
+            /** @description Short lowercase provider slug. */
+            idp?: string;
+            /** @description Probed OIDC issuer URL. */
+            issuer?: string;
+            /** @description Configured OIDC relying-party client identifier. */
+            client_id?: string;
+            redirect_uris?: unknown;
+            /** @description Whether this provider is currently enabled for sign-in. */
+            enabled?: boolean;
+            /** @description True when both OIDC discovery and JWKS endpoints answered cleanly within the 5s probe timeout. */
+            reachable?: boolean;
+            /** @description True when `/.well-known/openid-configuration` returned a valid discovery document matching the issuer. */
+            discovery_reachable?: boolean;
+            /** @description True when the discovered `jwks_uri` returned a valid JSON Web Key Set. */
+            jwks_reachable?: boolean;
+            /**
+             * Format: date-time
+             * @description UTC RFC 3339 timestamp when the issuer probe completed.
+             */
+            checked_at?: string;
+            /**
+             * Format: int64
+             * @description End-to-end issuer discovery and JWKS probe duration in milliseconds.
+             */
+            latency_ms?: number;
         };
         /** @description ScimResource: fields are completed by the owning ticket before code (rule 18). */
         ScimResource: {
@@ -3162,6 +4041,10 @@ export interface components {
             kind?: string;
             title?: string;
             parent_id?: string;
+            /** @description Optional per-conversation model selection override (CR-010). */
+            active_selection?: {
+                [key: string]: unknown;
+            };
             /** Format: date-time */
             created_at?: string;
         };
@@ -3313,15 +4196,48 @@ export interface components {
         Event: {
             [key: string]: unknown;
         };
+        /** @description One member belonging to a channel (`bot` or `user`; tenant columns never returned). */
+        ChannelMember: {
+            /**
+             * @description Member discriminator (`bot` or `user`).
+             * @enum {string}
+             */
+            member_kind: "bot" | "user";
+            /** @description ULID of the member bot or user. */
+            member_id: string;
+        };
         /** @description Projection of table `channels` (secret and tenant columns never returned). */
         Channel: {
+            /** @description Channel ULID. */
             id?: string;
+            /** @description Human-readable channel name. */
             name?: string;
+            /** @description Optional channel-wide instructions shared by member bots. */
             instructions?: string;
+            /** @description Lead bot ULID used when `routing` is `lead`. */
             lead_bot_id?: string;
+            /** @description Message routing mode (`lead` or `auto`). */
             routing?: string;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Monotonic optimistic-concurrency config version starting at 1.
+             */
             version?: number;
+            /** @description ULID of the channel's backing conversation, when created. */
+            conversation_id?: string;
+            /** @description Current channel members (`bot` and `user`), when included. */
+            members?: components["schemas"]["ChannelMember"][];
+            /** @description True when a mutation or channel message was durably queued as a cloud-to-bot command while the target bot device was offline. */
+            queued?: boolean;
+            /**
+             * Format: int64
+             * @description Monotonic per-device command sequence number assigned when a command was enqueued.
+             */
+            command_cseq?: number;
+            /** @description ULID of the persisted channel message returned by sendChannelMessage. */
+            message_id?: string;
+            /** @description ULID of the triggered bot run when a channel message was forwarded live. */
+            run_id?: string;
         };
         /** @description Projection of table `routines` (secret and tenant columns never returned). */
         Routine: {
@@ -3623,11 +4539,193 @@ export interface components {
             /** Format: date-time */
             created_at?: string;
         };
-        /** @description ComputerControl: fields are completed by the owning ticket before code (rule 18). */
+        /** @description Base envelope for companion computer control operations (`API-COMPUTER-CTRL`). */
         ComputerControl: {
+            /** @description Target companion computer identifier. */
+            computer_id?: string;
+            /** @description Machine-readable outcome label for the control action. */
+            outcome?: string;
+        } & {
             [key: string]: unknown;
         };
-        /** @description Projection of table `sign_in_requests` (secret and tenant columns never returned). */
+        /** @description Optional parameters for restarting a companion computer's managed Chrome browser while keeping its persistent user profile intact. */
+        RestartComputerBrowserRequest: {
+            /** @description Optional bot identifier owning the Chrome profile when multiple bots share a computer. */
+            bot_id?: string;
+            /** @description Optional human-supplied reason recorded alongside the browser restart event (never secret values). */
+            reason?: string;
+            /** @description Reserved flag for explicit manual restart requests; server-side restart throttling still applies. */
+            force?: boolean;
+        };
+        /** @description Result of restarting a companion computer's managed browser (`POST /api/v1/computers/{computerId}/restart-browser`). */
+        ComputerBrowserRestartResponse: {
+            /** @description Target companion computer identifier. */
+            computer_id: string;
+            /** @description Associated bot identifier when bound. */
+            bot_id?: string;
+            /** @description True when Chrome was restarted; false when skipped due to restart throttling. */
+            restarted: boolean;
+            /** @description True when the 10-minute restart throttle prevented an immediate restart. */
+            throttled: boolean;
+            /** @description Outcome reason (e.g. `restarted`, `throttled`). */
+            reason?: string;
+            /** @description Loopback CDP endpoint exposed inside the companion box after restart. */
+            cdp_endpoint?: string;
+            /**
+             * Format: date-time
+             * @description Timestamp when Chrome restarted.
+             */
+            restarted_at?: string;
+            /**
+             * Format: date-time
+             * @description Earliest timestamp another browser restart is allowed when throttled.
+             */
+            next_allowed_at?: string;
+            /** @description Identifier of the hash-chained audit event recorded for this control action. */
+            audit_event_id?: string;
+        };
+        /** @description One directory or file entry inside a companion computer's home directory (`/home/hugo`). */
+        ComputerFileEntry: {
+            /** @description Path relative to `/home/hugo` (POSIX forward-slash form). */
+            path: string;
+            /** @description Base entry name. */
+            name: string;
+            /** @description True when the entry is a directory. */
+            is_dir: boolean;
+            /**
+             * Format: int64
+             * @description File size in bytes.
+             */
+            size: number;
+            /** @description POSIX permission bits formatted in octal (e.g. `0644`, `0755`). */
+            mode: string;
+            /**
+             * Format: date-time
+             * @description Last modification timestamp in RFC 3339 UTC format.
+             */
+            mod_time: string;
+        };
+        /** @description File contents read from a companion computer's confined home directory (`GET /api/v1/computers/{computerId}/files/content`). */
+        ComputerFileContent: {
+            /** @description Target companion computer identifier. */
+            computer_id: string;
+            /** @description Normalized file path relative to `/home/hugo`. */
+            path: string;
+            /**
+             * @description Content wire encoding (`utf8` for text files, `base64` for binary or requested base64 reads).
+             * @enum {string}
+             */
+            encoding: "utf8" | "base64";
+            /** @description File payload encoded per `encoding`. */
+            content: string;
+            /**
+             * Format: int64
+             * @description Total file size in bytes.
+             */
+            size: number;
+            /**
+             * Format: int64
+             * @description Byte offset where reading began.
+             */
+            offset?: number;
+            /** @description True when the read stopped at `limit` before reaching EOF. */
+            truncated?: boolean;
+            /** @description True when the returned slice reaches the end of the file. */
+            eof: boolean;
+        };
+        /** @description Request payload for writing a file under a companion computer's confined home directory (`PUT /api/v1/computers/{computerId}/files/content`). */
+        WriteComputerFileRequest: {
+            /** @description Destination path relative to `/home/hugo` (path traversal and symlink escapes are rejected). */
+            path?: string;
+            /** @description File contents encoded according to `encoding`. */
+            content?: string;
+            /**
+             * @description Encoding of `content` (`utf8` by default, or `base64`).
+             * @enum {string}
+             */
+            encoding?: "utf8" | "base64";
+            /** @description Optional POSIX permission mode in octal (e.g. `0644`); defaults to `0644`. */
+            mode?: string;
+            /** @description When true, creates missing parent directories under `/home/hugo`. */
+            create_parents?: boolean;
+        };
+        /** @description Result of writing a file into a companion computer's confined home directory (`PUT /api/v1/computers/{computerId}/files/content`). */
+        ComputerFileWriteResponse: {
+            /** @description Target companion computer identifier. */
+            computer_id: string;
+            /** @description Normalized written path relative to `/home/hugo`. */
+            path: string;
+            /**
+             * Format: int64
+             * @description Number of raw bytes persisted to disk.
+             */
+            bytes_written: number;
+            /** @description Resulting POSIX permission mode in octal. */
+            mode?: string;
+            /** @description Identifier of the hash-chained audit event recorded for this file write. */
+            audit_event_id?: string;
+        };
+        /** @description One running process inside a companion computer (`GET /api/v1/computers/{computerId}/processes`). */
+        ComputerProcess: {
+            /**
+             * Format: int32
+             * @description OS process identifier inside the companion container.
+             */
+            pid: number;
+            /**
+             * Format: int32
+             * @description Parent OS process identifier.
+             */
+            ppid?: number;
+            /** @description OS username running the process (e.g. `hugo`). */
+            user: string;
+            /** @description Short process state code (e.g. `R`, `S`, `Z`). */
+            state?: string;
+            /**
+             * Format: double
+             * @description Instantaneous CPU utilization percentage.
+             */
+            cpu_percent?: number;
+            /**
+             * Format: int64
+             * @description Resident set size in bytes.
+             */
+            rss_bytes?: number;
+            /** @description Process command line with secret values scrubbed. */
+            command: string;
+            /**
+             * Format: date-time
+             * @description Process start timestamp when available.
+             */
+            started_at?: string;
+        };
+        /** @description Optional signal specification for terminating a process inside a companion computer (`POST /api/v1/computers/{computerId}/processes/{pid}/kill`). */
+        KillComputerProcessRequest: {
+            /**
+             * @description POSIX signal to send (`TERM` by default).
+             * @enum {string}
+             */
+            signal?: "TERM" | "KILL" | "INT" | "HUP";
+            /** @description Optional reason recorded in the audit log. */
+            reason?: string;
+        };
+        /** @description Result of signaling a process inside a companion computer (`POST /api/v1/computers/{computerId}/processes/{pid}/kill`). */
+        ComputerProcessKillResponse: {
+            /** @description Target companion computer identifier. */
+            computer_id: string;
+            /**
+             * Format: int32
+             * @description Signaled OS process identifier.
+             */
+            pid: number;
+            /** @description Delivered POSIX signal name (e.g. `TERM`, `KILL`). */
+            signal: string;
+            /** @description True when the signal was delivered to the target process. */
+            killed: boolean;
+            /** @description Identifier of the hash-chained audit event recorded for this process kill. */
+            audit_event_id?: string;
+        };
+        /** @description Projection of table `sign_in_requests` (secret and tenant columns never returned). Short-lived `live_view_url` is decrypted from KMS envelope storage ONLY in authenticated `takeOverSignIn` responses and omitted from list, finish, cancel, events, and logs. */
         SignInRequest: {
             id?: string;
             bot_id?: string;
@@ -3635,8 +4733,120 @@ export interface components {
             site?: string;
             reason?: string;
             status?: string;
+            /**
+             * @description CR-007 interactive takeover handoff mode.
+             * @enum {string}
+             */
+            handoff_mode?: "box_screencast" | "provider_live_view" | "local_host_window";
+            /**
+             * @description CR-007 browser backend kind backing the sign-in session.
+             * @enum {string}
+             */
+            backend_kind?: "box-chromedp" | "playwright-mcp" | "playwright-persistent-mcp" | "chrome-devtools-mcp" | "browserbase-mcp" | "kernel-mcp" | "custom-mcp-browser";
+            /**
+             * Format: date-time
+             * @description UTC expiry timestamp for the short-lived Live View handoff.
+             */
+            live_view_expires_at?: string;
+            /**
+             * Format: uri
+             * @description Short-lived signed Live View URL populated ONLY in authenticated `takeOverSignIn` responses; never returned by `listSignInRequests`, `finishSignIn`, `cancelSignIn`, events, or logs.
+             */
+            live_view_url?: string;
+            /** @description Authenticated actor holding the active takeover lease, if any. */
+            takeover_holder?: string;
+            /** @description True when the target bot was offline and the command was durably enqueued. */
+            queued?: boolean;
+            /**
+             * Format: int64
+             * @description Monotonic per-device command sequence number assigned when enqueued.
+             */
+            command_cseq?: number;
             /** Format: date-time */
             created_at?: string;
+        };
+        /** @description Request payload to take over a pending sign-in request. */
+        SignInTakeOverInput: {
+            /** @description Optional viewer or actor identifier requesting the takeover lease (defaults to caller subject). */
+            holder_id?: string;
+            /**
+             * @description Optional explicit CR-007 handoff mode override.
+             * @enum {string}
+             */
+            handoff_mode?: "box_screencast" | "provider_live_view" | "local_host_window";
+            /** @description Request a refreshed provider Live View handoff when near expiry. */
+            refresh_live_view?: boolean;
+            /** @description Optional non-secret operator note. */
+            note?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Request payload to mark an interactive sign-in request finished and resume the parked run. */
+        SignInFinishInput: {
+            /** @description Optional non-secret completion note. */
+            note?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Request payload to cancel an interactive sign-in request. */
+        SignInCancelInput: {
+            /** @description Optional non-secret cancellation reason. */
+            reason?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Ephemeral human-entered MFA/OTP code streamed directly to MFABroker and immediately zeroized (CR-009, D-056). Never persisted or logged. */
+        SignInMFACodeInput: {
+            /**
+             * Format: password
+             * @description One-time verification code (typically 6 digits). Never persisted, logged, or echoed.
+             */
+            code: string;
+            /** @description Optional MFA challenge identifier (defaults to `requestId`). */
+            challenge_id?: string;
+            /** @description Optional site hostname override (defaults to the sign-in request `site`). */
+            domain?: string;
+        };
+        /** @description Non-secret acknowledgement from MFABroker after streaming an ephemeral HITL MFA code. Never echoes the code. */
+        SignInMFACodeResult: {
+            request_id: string;
+            /** @description MFA resolution strategy applied (`hitl_quick_entry`). */
+            strategy: string;
+            accepted: boolean;
+            attempt: number;
+            attempts_remaining: number;
+            /** Format: date-time */
+            expires_at: string;
+        };
+        /** @description Projection of table `mfa_site_policies` (CR-009, D-056). Never returns plaintext TOTP secrets or tenant columns. */
+        MFASitePolicy: {
+            id: string;
+            bot_id?: string;
+            domain: string;
+            prefer_local_host_profile: boolean;
+            /** @description Opaque Login Vault credential reference ID for TOTP generation (never a plaintext seed). */
+            vault_totp_secret_id?: string;
+            has_vault_totp: boolean;
+            allow_mail_otp_match: boolean;
+            allow_sms_otp_match: boolean;
+            otp_sender_allowlist: string[];
+            otp_window_sec: number;
+            max_attempts: number;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Upsert payload for a tenant or per-bot per-site MFA strategy policy (CR-009, D-056). Plaintext TOTP secrets are rejected; supply only an opaque `vault_totp_secret_id`. */
+        MFASitePolicyInput: {
+            id?: string;
+            bot_id?: string;
+            domain: string;
+            prefer_local_host_profile?: boolean;
+            vault_totp_secret_id?: string;
+            allow_mail_otp_match?: boolean;
+            allow_sms_otp_match?: boolean;
+            otp_sender_allowlist?: string[];
+            otp_window_sec?: number;
+            max_attempts?: number;
         };
         /** @description Projection of table `mcp_servers` (secret and tenant columns never returned). */
         McpServer: {
@@ -4157,6 +5367,174 @@ export interface components {
         PutCredentialGrantsRequest: {
             allowed_bot_ids: string[];
         };
+        /** @description Content-addressed blob reference attached to an A2A assignment handoff or result. */
+        ArtifactRef: {
+            blob_id: string;
+            /** @description 64-character lowercase hexadecimal SHA-256 digest. */
+            sha256: string;
+            mime_type?: string;
+            filename?: string;
+            /** Format: int64 */
+            size_bytes?: number;
+        };
+        /** @description Requester or assignee participant on an A2A assignment. */
+        AssignmentParty: {
+            /** @enum {string} */
+            kind: "bot" | "person" | "routine";
+            id: string;
+            bot_id?: string;
+            conversation_id?: string;
+            run_id?: string;
+            wait_id?: string;
+            delegated_by_user?: string;
+            /** @enum {string} */
+            approval_mode?: "ask" | "auto" | "full";
+        };
+        /** @description Projection of table `assignments` enriched with structured payload and artifact handoff metadata (CR-003, D-042). */
+        Assignment: {
+            id: string;
+            root_id: string;
+            parent_id?: string;
+            root_run_id?: string;
+            depth: number;
+            /** @enum {string} */
+            origin: "person" | "routine" | "outside";
+            /** @enum {string} */
+            policy_mode?: "ask" | "auto" | "full";
+            tainted?: boolean;
+            requester: components["schemas"]["AssignmentParty"];
+            assignee: components["schemas"]["AssignmentParty"];
+            brief: string;
+            /** @enum {string} */
+            mode: "work" | "consult" | "notify";
+            /** @enum {string} */
+            status: "open" | "working" | "waiting" | "done" | "failed" | "cancelled";
+            payload?: {
+                [key: string]: unknown;
+            };
+            artifact_refs?: components["schemas"]["ArtifactRef"][];
+            result?: string;
+            result_data?: {
+                [key: string]: unknown;
+            };
+            result_artifacts?: components["schemas"]["ArtifactRef"][];
+            delegated_by_user_id?: string;
+            routed_device_id?: string;
+            routed_command_id?: string;
+            /** Format: date-time */
+            deadline?: string;
+        };
+        /** @description Delegation board assignments grouped by lifecycle status. */
+        AssignmentBoardColumns: {
+            open: components["schemas"]["Assignment"][];
+            working: components["schemas"]["Assignment"][];
+            waiting: components["schemas"]["Assignment"][];
+            done: components["schemas"]["Assignment"][];
+            failed: components["schemas"]["Assignment"][];
+            cancelled: components["schemas"]["Assignment"][];
+        };
+        /** @description Paginated list and delegation board response for GET /api/v1/assignments. */
+        AssignmentListResponse: {
+            items: components["schemas"]["Assignment"][];
+            columns: components["schemas"]["AssignmentBoardColumns"];
+            next_cursor?: string;
+        };
+        /** @description Request payload for creating a tenant-scoped A2A assignment. */
+        CreateAssignmentRequest: {
+            requester_bot_id: string;
+            assignee_bot_id: string;
+            brief: string;
+            /** @enum {string} */
+            mode: "work" | "consult" | "notify";
+            /** @enum {string} */
+            origin?: "person" | "routine" | "outside";
+            parent_assignment_id?: string;
+            root_id?: string;
+            root_run_id?: string;
+            conversation_id?: string;
+            requester_run_id?: string;
+            /** @enum {string} */
+            starting_approval_mode?: "ask" | "auto" | "full";
+            payload?: {
+                [key: string]: unknown;
+            };
+            artifact_refs?: components["schemas"]["ArtifactRef"][];
+            /** Format: date-time */
+            deadline?: string;
+        };
+        /** @description Optional cancellation reason for POST /api/v1/assignments/{id}/cancel. */
+        CancelAssignmentRequest: {
+            reason?: string;
+        };
+        PlatformMaintenanceState: {
+            maintenance_mode?: boolean;
+            drain_state?: string;
+            cache_state?: string;
+            fleet_version?: string;
+            fleet_health?: string;
+            /** Format: date-time */
+            updated_at?: string;
+        };
+        PlatformAdminRecord: {
+            id?: string;
+            /** Format: email */
+            email?: string;
+            role_label?: string;
+            /** Format: date-time */
+            last_active_at?: string;
+            is_last_active_admin?: boolean;
+        };
+        PlatformSecretMetadata: {
+            id?: string;
+            name?: string;
+            plane?: string;
+            provider?: string;
+            fingerprint?: string;
+            version?: string;
+            /** Format: date-time */
+            rotated_at?: string;
+            health?: string;
+        };
+        PlatformConfigValidationResult: {
+            ok?: boolean;
+            messages?: string[];
+        };
+        PlatformOtelStatus: {
+            service?: string;
+            health?: string;
+            exporter_mode?: string;
+            project_id?: string;
+            reload_mode?: string;
+        };
+        PlatformOtelConfig: {
+            revision?: string;
+            config_text?: string;
+            exporter_mode?: string;
+            project_id?: string;
+        };
+        PlatformBifrostStatus: {
+            service?: string;
+            health?: string;
+            active_provider_pools?: string[];
+            google_backend_mode?: string;
+            reload_mode?: string;
+        };
+        PlatformBifrostConfig: {
+            revision?: string;
+            config_text?: string;
+            google_backend_mode?: string;
+            default_vertex_project_id?: string;
+            default_vertex_region?: string;
+        };
+        PlatformBifrostProvider: {
+            provider_id?: string;
+            provider?: string;
+            credential_source?: string;
+            health?: string;
+            fingerprint?: string;
+            /** Format: date-time */
+            rotated_at?: string;
+        };
     };
     responses: {
         /** @description Bad request */
@@ -4244,7 +5622,7 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
-        /** @description Resource expired or permanently gone */
+        /** @description Resource or staged prompt expired or permanently gone */
         Gone: {
             headers: {
                 [name: string]: unknown;
@@ -4340,6 +5718,16 @@ export interface components {
         /** @description 5-part version of the build that served the request */
         Version: string;
         RateRemaining: number;
+        /** @description RFC 8288 pagination Link header (rel="next") when more items follow */
+        Link: string;
+        /** @description Command ULID queued for offline bot delivery (HTTP 202) */
+        CommandId: string;
+        /** @description Run ULID created by sendMessage */
+        RunId: string;
+        /** @description Message ULID persisted by sendMessage */
+        MessageId: string;
+        /** @description Model selection receipt ULID pinned on the run or conversation (CR-010) */
+        SelectionId: string;
     };
     pathItems: never;
 }
@@ -4347,24 +5735,57 @@ export type $defs = Record<string, never>;
 export interface operations {
     ssoStart: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description Configured OIDC identity provider slug (e.g. `fake`, `okta`, `entra`).
+                 * @example fake
+                 */
+                idp?: string;
+                /**
+                 * @description Allowlisted redirect URI or post-login URL registered in the provider's `redirect_uris`.
+                 * @example https://hugo.localtest.me/
+                 */
+                return_to?: string;
+                /**
+                 * @description Optional OIDC `login_hint` (such as user e-mail) forwarded to the IdP authorization endpoint.
+                 * @example owner@acme.test
+                 */
+                login_hint?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description OK */
+            /** @description OK (retained for non-breaking schema compatibility; live browser flows redirect via `302`) */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache SSO redirects or session tokens. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["Session"];
                 };
+            };
+            /** @description Redirect to the identity provider's OIDC authorization endpoint with PKCE S256, state, and nonce. */
+            302: {
+                headers: {
+                    /** @description Identity provider authorization URL. */
+                    Location?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
@@ -4378,24 +5799,75 @@ export interface operations {
     };
     ssoCallback: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description OAuth 2.0 authorization code issued by the identity provider.
+                 * @example auth_code_example
+                 */
+                code?: string;
+                /**
+                 * @description Single-use opaque state token issued by `ssoStart`.
+                 * @example state_token_example
+                 */
+                state?: string;
+                /** @description Optional OAuth 2.0 error code returned by the identity provider. */
+                error?: string;
+                /** @description Optional OAuth 2.0 error description returned by the identity provider. */
+                error_description?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description OK */
+            /** @description Single-account SSO sign-in succeeded; returns the issued 15-minute access JWT and rotating refresh token. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    /** @description HttpOnly rotating refresh cookie (`hugo_refresh`). */
+                    "Set-Cookie"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["Session"];
                 };
+            };
+            /** @description Multiple active tenant accounts matched; caller must select an account via `POST /api/v1/auth/choose-account`. */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChooserChallenge"];
+                };
+            };
+            /** @description Browser redirect to the validated post-login `return_to` URL after setting the HttpOnly refresh cookie. */
+            302: {
+                headers: {
+                    /** @description Validated post-login destination URL. */
+                    Location?: string;
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    /** @description HttpOnly rotating refresh cookie (`hugo_refresh`). */
+                    "Set-Cookie"?: string;
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
@@ -4498,22 +5970,24 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["RefreshSessionRequest"];
             };
         };
         responses: {
-            /** @description OK */
+            /** @description Refresh token rotated; returns a fresh 15-minute EdDSA access JWT and new refresh token. */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
+                    /** @description Rotated HttpOnly refresh cookie (`hugo_refresh`). */
+                    "Set-Cookie"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["Session"];
                 };
             };
@@ -4654,19 +6128,17 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache provider configuration. */
+                    "Cache-Control"?: string;
+                    /** @description Optional RFC 8288 pagination link (`<...>; rel="next"`) when more pages exist. */
+                    Link?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "items": []
-                     *     }
-                     */
-                    "application/json": {
-                        items: components["schemas"]["OidcProvider"][];
-                        next_cursor?: string;
-                    };
+                    "application/json": components["schemas"]["OidcProviderList"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -4691,10 +6163,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["OidcProviderCreateRequest"];
             };
         };
         responses: {
@@ -4702,11 +6171,14 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache provider configuration. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["OidcProvider"];
                 };
             };
@@ -4728,16 +6200,14 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @example 01J00000000000000000000050 */
                 providerId: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["OidcProviderUpdateRequest"];
             };
         };
         responses: {
@@ -4745,11 +6215,14 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache provider configuration. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["OidcProvider"];
                 };
             };
@@ -4771,16 +6244,14 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @example 01J00000000000000000000050 */
                 providerId: string;
             };
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["OidcProviderTestRequest"];
             };
         };
         responses: {
@@ -4788,12 +6259,15 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache probe results. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["OidcProvider"];
+                    "application/json": components["schemas"]["OidcProviderTestResult"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -6306,6 +7780,7 @@ export interface operations {
             };
             header?: never;
             path: {
+                /** @description Bot ULID owned by the caller's account. */
                 botId: string;
             };
             cookie?: never;
@@ -6317,12 +7792,21 @@ export interface operations {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    Link: components["headers"]["Link"];
                     [name: string]: unknown;
                 };
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000401",
+                     *           "bot_id": "01J00000000000000000000101",
+                     *           "kind": "direct",
+                     *           "title": "Q4 Planning",
+                     *           "created_at": "2026-12-10T12:00:00Z"
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
@@ -6349,13 +7833,24 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Bot ULID owned by the caller's account. */
                 botId: string;
             };
             cookie?: never;
         };
+        /** @description Conversation creation payload (`kind`, `title`, `channel_id`, `parent_id`, optional CR-010 `selection` or `selection_id`). */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "kind": "direct",
+                 *       "title": "Q4 Planning",
+                 *       "selection": {
+                 *         "mode": "cloud",
+                 *         "reasoning_effort": "auto"
+                 *       }
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -6367,10 +7862,45 @@ export interface operations {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    "X-Hugo-Selection-Id": components["headers"]["SelectionId"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000401",
+                     *       "bot_id": "01J00000000000000000000101",
+                     *       "kind": "direct",
+                     *       "title": "Q4 Planning",
+                     *       "active_selection": {
+                     *         "mode": "cloud",
+                     *         "reasoning_effort": "auto"
+                     *       },
+                     *       "created_at": "2026-12-10T12:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Conversation"];
+                };
+            };
+            /** @description Accepted (queued for offline bot delivery) */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    "X-Hugo-Command-Id": components["headers"]["CommandId"];
+                    "X-Hugo-Selection-Id": components["headers"]["SelectionId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000401",
+                     *       "bot_id": "01J00000000000000000000101",
+                     *       "kind": "direct",
+                     *       "title": "Q4 Planning",
+                     *       "created_at": "2026-12-10T12:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Conversation"];
                 };
             };
@@ -6379,6 +7909,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            410: components["responses"]["Gone"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
@@ -6390,6 +7921,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description Conversation ULID owned by the caller's account. */
                 conversationId: string;
             };
             cookie?: never;
@@ -6404,7 +7936,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000401",
+                     *       "bot_id": "01J00000000000000000000101",
+                     *       "kind": "direct",
+                     *       "title": "Q4 Planning",
+                     *       "created_at": "2026-12-10T12:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Conversation"];
                 };
             };
@@ -6427,6 +7967,7 @@ export interface operations {
             };
             header?: never;
             path: {
+                /** @description Conversation ULID owned by the caller's account. */
                 conversationId: string;
             };
             cookie?: never;
@@ -6438,12 +7979,22 @@ export interface operations {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    Link: components["headers"]["Link"];
                     [name: string]: unknown;
                 };
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000501",
+                     *           "bot_id": "01J00000000000000000000101",
+                     *           "kind": "user",
+                     *           "title": "Summarize Q4 metrics",
+                     *           "parent_id": "01J00000000000000000000401",
+                     *           "created_at": "2026-12-10T12:01:00Z"
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
@@ -6470,13 +8021,28 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Conversation ULID owned by the caller's account. */
                 conversationId: string;
             };
             cookie?: never;
         };
+        /** @description Message submission payload (`blocks` or `text`/`content`, optional `origin`, `parent_run`, and CR-010 `selection`) OR `{selection_id}` referencing a pre-staged prompt. */
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "blocks": [
+                 *         {
+                 *           "kind": "text",
+                 *           "text": "Summarize Q4 metrics"
+                 *         }
+                 *       ],
+                 *       "selection": {
+                 *         "mode": "cloud",
+                 *         "reasoning_effort": "auto"
+                 *       }
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -6488,10 +8054,45 @@ export interface operations {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    "X-Hugo-Run-Id": components["headers"]["RunId"];
+                    "X-Hugo-Message-Id": components["headers"]["MessageId"];
+                    "X-Hugo-Selection-Id": components["headers"]["SelectionId"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000401",
+                     *       "bot_id": "01J00000000000000000000101",
+                     *       "kind": "direct",
+                     *       "title": "Q4 Planning",
+                     *       "created_at": "2026-12-10T12:00:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Conversation"];
+                };
+            };
+            /** @description Accepted (queued for offline bot delivery) */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    "X-Hugo-Command-Id": components["headers"]["CommandId"];
+                    "X-Hugo-Run-Id": components["headers"]["RunId"];
+                    "X-Hugo-Message-Id": components["headers"]["MessageId"];
+                    "X-Hugo-Selection-Id": components["headers"]["SelectionId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000401",
+                     *       "bot_id": "01J00000000000000000000101",
+                     *       "kind": "direct",
+                     *       "title": "Q4 Planning",
+                     *       "created_at": "2026-12-10T12:00:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Conversation"];
                 };
             };
@@ -6500,6 +8101,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            410: components["responses"]["Gone"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
@@ -7112,14 +8714,11 @@ export interface operations {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Optional RFC 8288 pagination link (`<...>; rel="next"`) when more pages remain. */
+                    Link?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "items": []
-                     *     }
-                     */
                     "application/json": {
                         items: components["schemas"]["Channel"][];
                         next_cursor?: string;
@@ -7148,7 +8747,6 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -7163,7 +8761,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["Channel"];
                 };
             };
@@ -7183,6 +8780,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description Channel ULID. */
                 channelId: string;
             };
             cookie?: never;
@@ -7197,7 +8795,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["Channel"];
                 };
             };
@@ -7219,13 +8816,13 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Channel ULID. */
                 channelId: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -7240,7 +8837,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["Channel"];
                 };
             };
@@ -7262,13 +8858,13 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Channel ULID. */
                 channelId: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -7283,7 +8879,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["Channel"];
                 };
             };
@@ -7305,16 +8900,322 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Channel ULID. */
                 channelId: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
+            };
+        };
+        responses: {
+            /** @description OK (forwarded live to the channel bot) */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Channel"];
+                };
+            };
+            /** @description Accepted (bot offline; durably queued as a cloud-to-bot command) */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Channel"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listAssignments: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+                /** @description Optional lifecycle status filter. */
+                status?: "open" | "working" | "waiting" | "done" | "failed" | "cancelled";
+                /** @description Filter assignments belonging to a delegation tree root ID. */
+                root_id?: string;
+                /** @description Filter assignments routed to a specific assignee bot ULID. */
+                assignee_bot_id?: string;
+                /** @description Filter assignments created by a specific requester bot ULID. */
+                requester_bot_id?: string;
+                /** @description Optional trust origin filter. */
+                origin?: "person" | "routine" | "outside";
+                /** @description Optional assignment mode filter. */
+                mode?: "work" | "consult" | "notify";
+                /** @description Include terminal assignments (`done`, `failed`, `cancelled`). Defaults to true. */
+                include_closed?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000A01",
+                     *           "root_id": "01J00000000000000000000R01",
+                     *           "depth": 1,
+                     *           "origin": "person",
+                     *           "policy_mode": "auto",
+                     *           "tainted": true,
+                     *           "requester": {
+                     *             "kind": "bot",
+                     *             "id": "01J00000000000000000000B01",
+                     *             "bot_id": "01J00000000000000000000B01"
+                     *           },
+                     *           "assignee": {
+                     *             "kind": "bot",
+                     *             "id": "01J00000000000000000000B02",
+                     *             "bot_id": "01J00000000000000000000B02"
+                     *           },
+                     *           "brief": "Summarize the Q4 customer renewals spreadsheet",
+                     *           "mode": "work",
+                     *           "status": "open",
+                     *           "payload": {
+                     *             "quarter": "Q4",
+                     *             "include_churn": true
+                     *           },
+                     *           "artifact_refs": [
+                     *             {
+                     *               "blob_id": "blob-q4-renewals",
+                     *               "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                     *               "mime_type": "text/csv",
+                     *               "filename": "q4-renewals.csv",
+                     *               "size_bytes": 4096
+                     *             }
+                     *           ]
+                     *         }
+                     *       ],
+                     *       "columns": {
+                     *         "open": [],
+                     *         "working": [],
+                     *         "waiting": [],
+                     *         "done": [],
+                     *         "failed": [],
+                     *         "cancelled": []
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["AssignmentListResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    createAssignment: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "requester_bot_id": "01J00000000000000000000B01",
+                 *       "assignee_bot_id": "01J00000000000000000000B02",
+                 *       "brief": "Summarize the Q4 customer renewals spreadsheet",
+                 *       "mode": "work",
+                 *       "origin": "person",
+                 *       "payload": {
+                 *         "quarter": "Q4",
+                 *         "include_churn": true
+                 *       },
+                 *       "artifact_refs": [
+                 *         {
+                 *           "blob_id": "blob-q4-renewals",
+                 *           "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                 *           "mime_type": "text/csv",
+                 *           "filename": "q4-renewals.csv",
+                 *           "size_bytes": 4096
+                 *         }
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["CreateAssignmentRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000A01",
+                     *       "root_id": "01J00000000000000000000R01",
+                     *       "depth": 1,
+                     *       "origin": "person",
+                     *       "policy_mode": "auto",
+                     *       "tainted": true,
+                     *       "requester": {
+                     *         "kind": "bot",
+                     *         "id": "01J00000000000000000000B01",
+                     *         "bot_id": "01J00000000000000000000B01"
+                     *       },
+                     *       "assignee": {
+                     *         "kind": "bot",
+                     *         "id": "01J00000000000000000000B02",
+                     *         "bot_id": "01J00000000000000000000B02"
+                     *       },
+                     *       "brief": "Summarize the Q4 customer renewals spreadsheet",
+                     *       "mode": "work",
+                     *       "status": "open",
+                     *       "payload": {
+                     *         "quarter": "Q4",
+                     *         "include_churn": true
+                     *       },
+                     *       "artifact_refs": [
+                     *         {
+                     *           "blob_id": "blob-q4-renewals",
+                     *           "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                     *           "mime_type": "text/csv",
+                     *           "filename": "q4-renewals.csv",
+                     *           "size_bytes": 4096
+                     *         }
+                     *       ],
+                     *       "routed_device_id": "01J00000000000000000000D02",
+                     *       "routed_command_id": "01J00000000000000000000C01"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Assignment"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getAssignment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Assignment ULID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000A01",
+                     *       "root_id": "01J00000000000000000000R01",
+                     *       "depth": 1,
+                     *       "origin": "person",
+                     *       "policy_mode": "auto",
+                     *       "tainted": true,
+                     *       "requester": {
+                     *         "kind": "bot",
+                     *         "id": "01J00000000000000000000B01",
+                     *         "bot_id": "01J00000000000000000000B01"
+                     *       },
+                     *       "assignee": {
+                     *         "kind": "bot",
+                     *         "id": "01J00000000000000000000B02",
+                     *         "bot_id": "01J00000000000000000000B02"
+                     *       },
+                     *       "brief": "Summarize the Q4 customer renewals spreadsheet",
+                     *       "mode": "work",
+                     *       "status": "open"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Assignment"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    cancelAssignment: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description Assignment ULID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                /**
+                 * @example {
+                 *       "reason": "Superseded by updated quarterly request"
+                 *     }
+                 */
+                "application/json": components["schemas"]["CancelAssignmentRequest"];
             };
         };
         responses: {
@@ -7326,8 +9227,30 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["Channel"];
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000A01",
+                     *       "root_id": "01J00000000000000000000R01",
+                     *       "depth": 1,
+                     *       "origin": "person",
+                     *       "policy_mode": "auto",
+                     *       "tainted": true,
+                     *       "requester": {
+                     *         "kind": "bot",
+                     *         "id": "01J00000000000000000000B01",
+                     *         "bot_id": "01J00000000000000000000B01"
+                     *       },
+                     *       "assignee": {
+                     *         "kind": "bot",
+                     *         "id": "01J00000000000000000000B02",
+                     *         "bot_id": "01J00000000000000000000B02"
+                     *       },
+                     *       "brief": "Summarize the Q4 customer renewals spreadsheet",
+                     *       "mode": "work",
+                     *       "status": "cancelled"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Assignment"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -9163,10 +11086,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["RestartComputerBrowserRequest"];
             };
         };
         responses: {
@@ -9178,8 +11098,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["ComputerControl"];
+                    "application/json": components["schemas"]["ComputerBrowserRestartResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -9195,7 +11114,18 @@ export interface operations {
     };
     openComputerScreen: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Requested screen capability (`view` or `control`). Downgraded to `view` unless Casbin allows `computer:control` and the caller is a human session. */
+                capability?: "view" | "control";
+                /** @description Optional bot identifier for single-controller takeover lease fencing. */
+                bot_id?: string;
+                /** @description Screen source mode (`desktop` or `browser`). */
+                mode?: "desktop" | "browser";
+                /** @description Target frames per second (1-30). */
+                fps?: number;
+                /** @description Target JPEG/WebP quality (10-100). */
+                quality?: number;
+            };
             header?: never;
             path: {
                 computerId: string;
@@ -9224,7 +11154,16 @@ export interface operations {
     };
     openComputerTerminal: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional starting working directory inside `/home/hugo`. */
+                cwd?: string;
+                /** @description Initial terminal width in columns (1-1000, default 80). */
+                cols?: number;
+                /** @description Initial terminal height in rows (1-1000, default 24). */
+                rows?: number;
+                /** @description Optional bot identifier for audit correlation. */
+                bot_id?: string;
+            };
             header?: never;
             path: {
                 computerId: string;
@@ -9254,6 +11193,10 @@ export interface operations {
     listComputerFiles: {
         parameters: {
             query?: {
+                /** @description Directory path relative to `/home/hugo` (defaults to `.`). */
+                path?: string;
+                /** @description When true, recursively traverses subdirectories under `path`. */
+                recursive?: boolean;
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
             };
@@ -9273,13 +11216,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "items": []
-                     *     }
-                     */
                     "application/json": {
-                        items: components["schemas"]["ComputerControl"][];
+                        items: components["schemas"]["ComputerFileEntry"][];
+                        /** @description Normalized directory path relative to `/home/hugo`. */
+                        path?: string;
                         next_cursor?: string;
                     };
                 };
@@ -9297,7 +11237,16 @@ export interface operations {
     };
     readComputerFile: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description File path relative to `/home/hugo`. */
+                path?: string;
+                /** @description Non-negative byte offset to start reading from. */
+                offset?: number;
+                /** @description Maximum bytes to read (capped by the box 100 MB limit). */
+                limit?: number;
+                /** @description Requested response content encoding (`utf8` or `base64`). */
+                encoding?: "utf8" | "base64";
+            };
             header?: never;
             path: {
                 computerId: string;
@@ -9314,8 +11263,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["ComputerControl"];
+                    "application/json": components["schemas"]["ComputerFileContent"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -9342,10 +11290,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["WriteComputerFileRequest"];
             };
         };
         responses: {
@@ -9357,8 +11302,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["ComputerControl"];
+                    "application/json": components["schemas"]["ComputerFileWriteResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -9394,13 +11338,8 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "items": []
-                     *     }
-                     */
                     "application/json": {
-                        items: components["schemas"]["ComputerControl"][];
+                        items: components["schemas"]["ComputerProcess"][];
                         next_cursor?: string;
                     };
                 };
@@ -9430,10 +11369,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["KillComputerProcessRequest"];
             };
         };
         responses: {
@@ -9445,8 +11381,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["ComputerControl"];
+                    "application/json": components["schemas"]["ComputerProcessKillResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -9465,6 +11400,10 @@ export interface operations {
             query?: {
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
+                bot_id?: string;
+                computer_id?: string;
+                status?: "pending" | "taken_over" | "finished" | "cancelled";
+                site?: string;
             };
             header?: never;
             path?: never;
@@ -9482,7 +11421,20 @@ export interface operations {
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000010",
+                     *           "bot_id": "01J00000000000000000000002",
+                     *           "computer_id": "01J00000000000000000000003",
+                     *           "site": "accounts.example.test",
+                     *           "reason": "Login verification required",
+                     *           "status": "pending",
+                     *           "handoff_mode": "provider_live_view",
+                     *           "backend_kind": "browserbase-mcp",
+                     *           "live_view_expires_at": "2026-12-12T15:30:00Z",
+                     *           "created_at": "2026-12-12T15:15:00Z"
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
@@ -9515,10 +11467,12 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                /**
+                 * @example {
+                 *       "handoff_mode": "provider_live_view"
+                 *     }
+                 */
+                "application/json": components["schemas"]["SignInTakeOverInput"];
             };
         };
         responses: {
@@ -9530,7 +11484,22 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000010",
+                     *       "bot_id": "01J00000000000000000000002",
+                     *       "computer_id": "01J00000000000000000000003",
+                     *       "site": "accounts.example.test",
+                     *       "reason": "Login verification required",
+                     *       "status": "taken_over",
+                     *       "handoff_mode": "provider_live_view",
+                     *       "backend_kind": "browserbase-mcp",
+                     *       "live_view_url": "https://live.browserbase.example.test/sessions/sess_123?sig=shortlived",
+                     *       "live_view_expires_at": "2026-12-12T15:30:00Z",
+                     *       "takeover_holder": "user:01J00000000000000000000001",
+                     *       "created_at": "2026-12-12T15:15:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["SignInRequest"];
                 };
             };
@@ -9558,10 +11527,12 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                /**
+                 * @example {
+                 *       "note": "Signed in and verified session"
+                 *     }
+                 */
+                "application/json": components["schemas"]["SignInFinishInput"];
             };
         };
         responses: {
@@ -9573,7 +11544,41 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000010",
+                     *       "bot_id": "01J00000000000000000000002",
+                     *       "computer_id": "01J00000000000000000000003",
+                     *       "site": "accounts.example.test",
+                     *       "status": "finished",
+                     *       "handoff_mode": "provider_live_view",
+                     *       "backend_kind": "browserbase-mcp",
+                     *       "created_at": "2026-12-12T15:15:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["SignInRequest"];
+                };
+            };
+            /** @description Accepted (bot offline; `signin.finish` command durably queued) */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000010",
+                     *       "bot_id": "01J00000000000000000000002",
+                     *       "computer_id": "01J00000000000000000000003",
+                     *       "site": "accounts.example.test",
+                     *       "status": "finished",
+                     *       "queued": true,
+                     *       "command_cseq": 42,
+                     *       "created_at": "2026-12-12T15:15:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["SignInRequest"];
                 };
             };
@@ -9601,10 +11606,12 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                /**
+                 * @example {
+                 *       "reason": "Cancelled by user"
+                 *     }
+                 */
+                "application/json": components["schemas"]["SignInCancelInput"];
             };
         };
         responses: {
@@ -9616,8 +11623,223 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000010",
+                     *       "bot_id": "01J00000000000000000000002",
+                     *       "computer_id": "01J00000000000000000000003",
+                     *       "site": "accounts.example.test",
+                     *       "status": "cancelled",
+                     *       "created_at": "2026-12-12T15:15:00Z"
+                     *     }
+                     */
                     "application/json": components["schemas"]["SignInRequest"];
+                };
+            };
+            /** @description Accepted (bot offline; `signin.cancel` command durably queued) */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000010",
+                     *       "bot_id": "01J00000000000000000000002",
+                     *       "computer_id": "01J00000000000000000000003",
+                     *       "site": "accounts.example.test",
+                     *       "status": "cancelled",
+                     *       "queued": true,
+                     *       "command_cseq": 43,
+                     *       "created_at": "2026-12-12T15:15:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["SignInRequest"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    submitSignInMFACode: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                requestId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "code": "000000",
+                 *       "challenge_id": "01J00000000000000000000010"
+                 *     }
+                 */
+                "application/json": components["schemas"]["SignInMFACodeInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "request_id": "01J00000000000000000000010",
+                     *       "strategy": "hitl_quick_entry",
+                     *       "accepted": true,
+                     *       "attempt": 1,
+                     *       "attempts_remaining": 2,
+                     *       "expires_at": "2026-12-12T15:16:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["SignInMFACodeResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listMFASitePolicies: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+                domain?: string;
+                bot_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000020",
+                     *           "domain": "accounts.example.test",
+                     *           "prefer_local_host_profile": true,
+                     *           "has_vault_totp": true,
+                     *           "vault_totp_secret_id": "01J00000000000000000000030",
+                     *           "allow_mail_otp_match": true,
+                     *           "allow_sms_otp_match": false,
+                     *           "otp_sender_allowlist": [
+                     *             "security@example.test"
+                     *           ],
+                     *           "otp_window_sec": 120,
+                     *           "max_attempts": 3,
+                     *           "updated_at": "2026-12-12T15:15:00Z"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": {
+                        items: components["schemas"]["MFASitePolicy"][];
+                        next_cursor?: string;
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    putMFASitePolicy: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "domain": "accounts.example.test",
+                 *       "prefer_local_host_profile": true,
+                 *       "vault_totp_secret_id": "01J00000000000000000000030",
+                 *       "allow_mail_otp_match": true,
+                 *       "allow_sms_otp_match": false,
+                 *       "otp_sender_allowlist": [
+                 *         "security@example.test"
+                 *       ],
+                 *       "otp_window_sec": 120,
+                 *       "max_attempts": 3
+                 *     }
+                 */
+                "application/json": components["schemas"]["MFASitePolicyInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000020",
+                     *       "domain": "accounts.example.test",
+                     *       "prefer_local_host_profile": true,
+                     *       "has_vault_totp": true,
+                     *       "vault_totp_secret_id": "01J00000000000000000000030",
+                     *       "allow_mail_otp_match": true,
+                     *       "allow_sms_otp_match": false,
+                     *       "otp_sender_allowlist": [
+                     *         "security@example.test"
+                     *       ],
+                     *       "otp_window_sec": 120,
+                     *       "max_attempts": 3,
+                     *       "updated_at": "2026-12-12T15:15:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["MFASitePolicy"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -11922,6 +14144,996 @@ export interface operations {
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];
+        };
+    };
+    getPlatformMaintenance: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "maintenance_mode": false,
+                     *       "drain_state": "idle",
+                     *       "cache_state": "warm",
+                     *       "fleet_version": "0.1.0.0.dev",
+                     *       "fleet_health": "ok"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformMaintenanceState"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    putPlatformMaintenance: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "maintenance_mode": true,
+                 *       "drain_action": "start",
+                 *       "cache_action": "reconcile"
+                 *     }
+                 */
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "maintenance_mode": true,
+                     *       "drain_state": "draining",
+                     *       "cache_state": "reconciling",
+                     *       "fleet_version": "0.1.0.0.dev",
+                     *       "fleet_health": "maintenance"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformMaintenanceState"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    listPlatformAdmins: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "plat-admin-1",
+                     *           "email": "operator@hugo.test",
+                     *           "role_label": "Platform Admin",
+                     *           "last_active_at": "2026-12-12T16:00:00Z",
+                     *           "is_last_active_admin": true
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": {
+                        items?: components["schemas"]["PlatformAdminRecord"][];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    createPlatformAdmin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "email": "platform-admin@hugo.test",
+                 *       "mode": "promote"
+                 *     }
+                 */
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "plat-admin-2",
+                     *       "email": "platform-admin@hugo.test",
+                     *       "role_label": "Platform Admin",
+                     *       "is_last_active_admin": false
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformAdminRecord"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    removePlatformAdmin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                adminId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "plat-admin-2",
+                     *       "email": "platform-admin@hugo.test",
+                     *       "role_label": "revoked",
+                     *       "is_last_active_admin": false
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformAdminRecord"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    updatePlatformAdmin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                adminId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "note": "Primary on-call"
+                 *     }
+                 */
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "plat-admin-2",
+                     *       "email": "platform-admin@hugo.test",
+                     *       "role_label": "Platform Admin",
+                     *       "is_last_active_admin": false
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformAdminRecord"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    listPlatformSecrets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "ps_gemini_platform",
+                     *           "name": "GEMINI_API_KEY",
+                     *           "plane": "platform_managed",
+                     *           "provider": "google_ai_studio",
+                     *           "fingerprint": "sha256:3f3a",
+                     *           "version": "5",
+                     *           "health": "ok"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": {
+                        items?: components["schemas"]["PlatformSecretMetadata"][];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    createPlatformSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "name": "GEMINI_API_KEY",
+                 *       "plane": "platform_managed",
+                 *       "provider": "google_ai_studio",
+                 *       "secret_value": "***write-only***"
+                 *     }
+                 */
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "ps_gemini_platform",
+                     *       "name": "GEMINI_API_KEY",
+                     *       "plane": "platform_managed",
+                     *       "provider": "google_ai_studio",
+                     *       "fingerprint": "sha256:7a90",
+                     *       "version": "6"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformSecretMetadata"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    rotatePlatformSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                secretId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "secret_value": "***write-only***"
+                 *     }
+                 */
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "ps_gemini_platform",
+                     *       "name": "GEMINI_API_KEY",
+                     *       "plane": "platform_managed",
+                     *       "provider": "google_ai_studio",
+                     *       "fingerprint": "sha256:a381",
+                     *       "version": "7"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformSecretMetadata"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    revokePlatformSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                secretId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "ps_gemini_platform",
+                     *       "name": "GEMINI_API_KEY",
+                     *       "plane": "platform_managed",
+                     *       "provider": "google_ai_studio",
+                     *       "fingerprint": "sha256:a381",
+                     *       "version": "revoked"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformSecretMetadata"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    getPlatformOtelStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "service": "hugo-otel-collector",
+                     *       "health": "ok",
+                     *       "exporter_mode": "googlecloud",
+                     *       "project_id": "hugo-517401",
+                     *       "reload_mode": "sighup_then_restart"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformOtelStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    getPlatformOtelConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "revision": "otel-r7",
+                     *       "config_text": "exporters:\n  googlecloud: {}",
+                     *       "exporter_mode": "googlecloud",
+                     *       "project_id": "hugo-517401"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformOtelConfig"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    putPlatformOtelConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "revision": "otel-r8",
+                 *       "config_text": "exporters:\n  googlecloud: {}",
+                 *       "exporter_mode": "googlecloud",
+                 *       "project_id": "hugo-517401"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PlatformOtelConfig"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "revision": "otel-r8",
+                     *       "config_text": "exporters:\n  googlecloud: {}",
+                     *       "exporter_mode": "googlecloud",
+                     *       "project_id": "hugo-517401"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformOtelConfig"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    validatePlatformOtelConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "config_text": "exporters:\n  googlecloud: {}"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PlatformOtelConfig"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "ok": true,
+                     *       "messages": [
+                     *         "config accepted"
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformConfigValidationResult"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    reloadPlatformOtelConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "service": "hugo-otel-collector",
+                     *       "health": "ok",
+                     *       "exporter_mode": "googlecloud",
+                     *       "project_id": "hugo-517401",
+                     *       "reload_mode": "sighup_then_restart"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformOtelStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    restartPlatformOtel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "service": "hugo-otel-collector",
+                     *       "health": "ok",
+                     *       "exporter_mode": "googlecloud",
+                     *       "project_id": "hugo-517401",
+                     *       "reload_mode": "supervised_restart"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformOtelStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    getPlatformBifrostStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "service": "hugo-bifrost",
+                     *       "health": "ok",
+                     *       "active_provider_pools": [
+                     *         "openai",
+                     *         "anthropic",
+                     *         "google"
+                     *       ],
+                     *       "google_backend_mode": "google_vertex",
+                     *       "reload_mode": "reload_or_restart"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformBifrostStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    getPlatformBifrostConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "revision": "bf-r11",
+                     *       "config_text": "providers:\n  vertex: {}",
+                     *       "google_backend_mode": "google_vertex",
+                     *       "default_vertex_project_id": "hugo-517401",
+                     *       "default_vertex_region": "us-central1"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformBifrostConfig"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    putPlatformBifrostConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "revision": "bf-r12",
+                 *       "config_text": "providers:\n  vertex: {}",
+                 *       "google_backend_mode": "google_vertex",
+                 *       "default_vertex_project_id": "hugo-517401",
+                 *       "default_vertex_region": "us-central1"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PlatformBifrostConfig"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "revision": "bf-r12",
+                     *       "config_text": "providers:\n  vertex: {}",
+                     *       "google_backend_mode": "google_vertex",
+                     *       "default_vertex_project_id": "hugo-517401",
+                     *       "default_vertex_region": "us-central1"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformBifrostConfig"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    validatePlatformBifrostConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "config_text": "providers:\n  vertex: {}"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PlatformBifrostConfig"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "ok": true,
+                     *       "messages": [
+                     *         "config accepted"
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformConfigValidationResult"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    reloadPlatformBifrostConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "service": "hugo-bifrost",
+                     *       "health": "ok",
+                     *       "active_provider_pools": [
+                     *         "google"
+                     *       ],
+                     *       "google_backend_mode": "google_vertex",
+                     *       "reload_mode": "reload_or_restart"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformBifrostStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    restartPlatformBifrost: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "service": "hugo-bifrost",
+                     *       "health": "ok",
+                     *       "active_provider_pools": [
+                     *         "google"
+                     *       ],
+                     *       "google_backend_mode": "google_vertex",
+                     *       "reload_mode": "supervised_restart"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformBifrostStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    listPlatformBifrostProviders: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "provider_id": "google",
+                     *           "provider": "google",
+                     *           "credential_source": "platform_managed",
+                     *           "health": "ok",
+                     *           "fingerprint": "adc",
+                     *           "rotated_at": "2026-12-12T16:00:00Z"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": {
+                        items?: components["schemas"]["PlatformBifrostProvider"][];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    putPlatformBifrostProviderSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                providerId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "google_backend_mode": "google_ai_studio",
+                 *       "secret_value": "***write-only***"
+                 *     }
+                 */
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "provider_id": "google",
+                     *       "provider": "google",
+                     *       "credential_source": "platform_managed",
+                     *       "health": "ok",
+                     *       "fingerprint": "sha256:af92",
+                     *       "rotated_at": "2026-12-12T16:10:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformBifrostProvider"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    revokePlatformBifrostProviderSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                providerId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "provider_id": "google",
+                     *       "provider": "google",
+                     *       "credential_source": "platform_managed",
+                     *       "health": "revoked",
+                     *       "fingerprint": "sha256:af92"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformBifrostProvider"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    testPlatformBifrostProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                providerId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "ok": true,
+                     *       "messages": [
+                     *         "provider connection healthy"
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformConfigValidationResult"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
         };
     };
     openTunnel: {

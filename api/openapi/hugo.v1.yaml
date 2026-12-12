@@ -22,6 +22,7 @@ tags:
 - name: approvals
 - name: events
 - name: channels
+- name: assignments
 - name: routines
 - name: skills
 - name: teach
@@ -141,6 +142,12 @@ paths:
     $ref: paths/channels.yaml#/~1api~1v1~1channels~1{channelId}~1members
   /api/v1/channels/{channelId}/messages:
     $ref: paths/channels.yaml#/~1api~1v1~1channels~1{channelId}~1messages
+  /api/v1/assignments:
+    $ref: paths/assignments.yaml#/~1api~1v1~1assignments
+  /api/v1/assignments/{id}:
+    $ref: paths/assignments.yaml#/~1api~1v1~1assignments~1{id}
+  /api/v1/assignments/{id}/cancel:
+    $ref: paths/assignments.yaml#/~1api~1v1~1assignments~1{id}~1cancel
   /api/v1/bots/{botId}/routines:
     $ref: paths/routines.yaml#/~1api~1v1~1bots~1{botId}~1routines
   /api/v1/routines/{routineId}:
@@ -217,6 +224,10 @@ paths:
     $ref: paths/signin.yaml#/~1api~1v1~1sign-in-requests~1{requestId}~1finish
   /api/v1/sign-in-requests/{requestId}/cancel:
     $ref: paths/signin.yaml#/~1api~1v1~1sign-in-requests~1{requestId}~1cancel
+  /api/v1/sign-in-requests/{requestId}/mfa-code:
+    $ref: paths/signin.yaml#/~1api~1v1~1sign-in-requests~1{requestId}~1mfa-code
+  /api/v1/mfa/site-policies:
+    $ref: paths/signin.yaml#/~1api~1v1~1mfa~1site-policies
   /api/v1/mcp/servers:
     $ref: paths/mcp.yaml#/~1api~1v1~1mcp~1servers
   /api/v1/mcp/parse:
@@ -313,6 +324,46 @@ paths:
     $ref: paths/platform.yaml#/~1api~1v1~1admin~1plans
   /api/v1/admin/plans/{planId}:
     $ref: paths/platform.yaml#/~1api~1v1~1admin~1plans~1{planId}
+  /api/v1/platform/maintenance:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1maintenance
+  /api/v1/platform/admins:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1admins
+  /api/v1/platform/admins/{adminId}:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1admins~1{adminId}
+  /api/v1/platform/secrets:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1secrets
+  /api/v1/platform/secrets/{secretId}/rotate:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1secrets~1{secretId}~1rotate
+  /api/v1/platform/secrets/{secretId}/revoke:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1secrets~1{secretId}~1revoke
+  /api/v1/platform/otel/status:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1otel~1status
+  /api/v1/platform/otel/config:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1otel~1config
+  /api/v1/platform/otel/validate:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1otel~1validate
+  /api/v1/platform/otel/reload:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1otel~1reload
+  /api/v1/platform/otel/restart:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1otel~1restart
+  /api/v1/platform/bifrost/status:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1status
+  /api/v1/platform/bifrost/config:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1config
+  /api/v1/platform/bifrost/validate:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1validate
+  /api/v1/platform/bifrost/reload:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1reload
+  /api/v1/platform/bifrost/restart:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1restart
+  /api/v1/platform/bifrost/providers:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1providers
+  /api/v1/platform/bifrost/providers/{providerId}/secret:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1providers~1{providerId}~1secret
+  /api/v1/platform/bifrost/providers/{providerId}/revoke:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1providers~1{providerId}~1revoke
+  /api/v1/platform/bifrost/providers/{providerId}/test:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1providers~1{providerId}~1test
   /api/v1/tunnel:
     $ref: paths/tunnel.yaml#/~1api~1v1~1tunnel
   /scim/v2/Users:
@@ -364,6 +415,26 @@ components:
     RateRemaining:
       schema:
         type: integer
+    Link:
+      schema:
+        type: string
+      description: RFC 8288 pagination Link header (rel="next") when more items follow
+    CommandId:
+      schema:
+        type: string
+      description: Command ULID queued for offline bot delivery (HTTP 202)
+    RunId:
+      schema:
+        type: string
+      description: Run ULID created by sendMessage
+    MessageId:
+      schema:
+        type: string
+      description: Message ULID persisted by sendMessage
+    SelectionId:
+      schema:
+        type: string
+      description: Model selection receipt ULID pinned on the run or conversation (CR-010)
   responses:
     BadRequest:
       description: Bad request
@@ -421,7 +492,7 @@ components:
             status: 0
             code: conflict
     Gone:
-      description: Resource expired or permanently gone
+      description: Resource or staged prompt expired or permanently gone
       content:
         application/problem+json:
           schema:
@@ -655,8 +726,101 @@ components:
             $ref: '#/components/schemas/FleetServiceRow'
     Session:
       type: object
-      description: 'Session: fields are completed by the owning ticket before code (rule 18).'
+      description: Issued user session carrying a 15-minute EdDSA access JWT and a rotating refresh token.
       additionalProperties: true
+      properties:
+        session_id:
+          type: string
+          description: Canonical session ULID (`sid` claim in the access JWT).
+        access_token:
+          type: string
+          description: Signed 15-minute EdDSA access JWT (`Bearer` credential).
+        refresh_token:
+          type: string
+          description: Rotating opaque refresh token stored SHA-256 hashed in `sessions`.
+        token_type:
+          type: string
+          description: HTTP Authorization scheme (`Bearer`).
+        expires_in:
+          type: integer
+          format: int64
+          description: Access token lifetime in seconds (`900`).
+        expires_at:
+          type: string
+          format: date-time
+          description: UTC RFC 3339 timestamp when `access_token` expires.
+        account_id:
+          type: string
+          description: Canonical active tenant account ULID (`acct` claim in the access JWT).
+        account_slug:
+          type: string
+          description: Active tenant account slug (e.g. `acme`).
+        user_id:
+          type: string
+          description: Canonical user ULID.
+        email:
+          type: string
+          format: email
+          description: Authenticated user e-mail address.
+        display_name:
+          type: string
+          description: Optional human-readable display name.
+    ChooserAccount:
+      type: object
+      description: Candidate tenant account returned when an SSO identity matches multiple active accounts.
+      required:
+        - account_id
+        - user_id
+      properties:
+        account_id:
+          type: string
+          description: Canonical tenant account ULID.
+        account_slug:
+          type: string
+          description: Tenant account slug (e.g. `acme`).
+        user_id:
+          type: string
+          description: Canonical user ULID.
+        email:
+          type: string
+          format: email
+          description: Authenticated user e-mail address.
+        display_name:
+          type: string
+          description: Optional human-readable display name.
+    ChooserChallenge:
+      type: object
+      description: Signed short-lived chooser ticket issued when an SSO sign-in matches multiple active tenant accounts.
+      required:
+        - chooser_ticket
+        - expires_in
+        - expires_at
+        - accounts
+      properties:
+        chooser_ticket:
+          type: string
+          description: Signed 5-minute EdDSA chooser ticket consumed by `POST /api/v1/auth/choose-account`.
+        expires_in:
+          type: integer
+          format: int64
+          description: Chooser ticket lifetime in seconds (`300`).
+        expires_at:
+          type: string
+          format: date-time
+          description: UTC RFC 3339 timestamp when `chooser_ticket` expires.
+        accounts:
+          type: array
+          description: Active tenant accounts the signed-in user may choose from.
+          items:
+            $ref: '#/components/schemas/ChooserAccount'
+    RefreshSessionRequest:
+      type: object
+      description: Request payload for `POST /api/v1/auth/refresh`. When `refresh_token` is omitted, the server falls back to the `hugo_refresh` HttpOnly cookie.
+      additionalProperties: true
+      properties:
+        refresh_token:
+          type: string
+          description: Opaque rotating refresh token issued by a prior login or refresh response.
     OidcProvider:
       type: object
       description: Projection of table `oidc_providers` (secret and tenant columns never returned).
@@ -664,15 +828,127 @@ components:
         id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical OIDC provider ULID.
         idp:
           type: string
+          description: Short lowercase provider slug (`^[a-z][a-z0-9-]{0,31}$`, e.g. `okta`, `entra`, `fake`).
         issuer:
           type: string
+          description: OIDC issuer URL.
         client_id:
           type: string
+          description: OIDC relying-party client identifier.
         redirect_uris: {}
         enabled:
           type: boolean
+          description: Whether this provider is enabled for sign-in (at most one enabled provider per `idp` per account).
+    OidcProviderList:
+      type: object
+      description: Paginated list of OIDC identity providers for the authenticated caller's tenant (`secret_ref` and tenant columns never returned).
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OidcProvider'
+        next_cursor:
+          type: string
+          description: Opaque cursor token for fetching the next page; omitted on the final page.
+    OidcProviderCreateRequest:
+      type: object
+      description: Request payload to create a tenant-scoped OIDC identity provider. `secret_ref` is write-only (`env:`, `gsm:`, or `keychain:` only) and is never returned or logged; raw client secrets are rejected with 422.
+      additionalProperties: true
+      properties:
+        idp:
+          type: string
+          description: Short lowercase provider slug (`^[a-z][a-z0-9-]{0,31}$`).
+        issuer:
+          type: string
+          description: Absolute http(s) OIDC issuer URL.
+        client_id:
+          type: string
+          description: OIDC relying-party client identifier.
+        redirect_uris:
+          type: array
+          description: Allowed OAuth/OIDC callback redirect URIs.
+          items:
+            type: string
+        secret_ref:
+          type: string
+          writeOnly: true
+          description: Optional secret reference (`env:`, `gsm:`, or `keychain:` scheme only; empty for public PKCE clients). Never returned or logged.
+        enabled:
+          type: boolean
+          description: Whether the provider is enabled for sign-in (at most one enabled record per `idp` per account).
+    OidcProviderUpdateRequest:
+      type: object
+      description: Partial update payload for an existing tenant-scoped OIDC identity provider. Omitted fields retain their stored values; `secret_ref` is write-only and never returned.
+      additionalProperties: true
+      properties:
+        idp:
+          type: string
+          description: Short lowercase provider slug (`^[a-z][a-z0-9-]{0,31}$`).
+        issuer:
+          type: string
+          description: Absolute http(s) OIDC issuer URL.
+        client_id:
+          type: string
+          description: OIDC relying-party client identifier.
+        redirect_uris:
+          type: array
+          description: Allowed OAuth/OIDC callback redirect URIs.
+          items:
+            type: string
+        secret_ref:
+          type: string
+          writeOnly: true
+          description: Optional secret reference (`env:`, `gsm:`, or `keychain:`; empty string clears the reference for public PKCE). Never returned or logged.
+        enabled:
+          type: boolean
+          description: Whether the provider is enabled for sign-in.
+    OidcProviderTestRequest:
+      type: object
+      description: Optional probe options payload for `POST /api/v1/oidc-providers/{providerId}:test` (may be empty `{}`).
+      additionalProperties: true
+    OidcProviderTestResult:
+      type: object
+      description: OIDC issuer discovery and JWKS reachability probe result (`secret_ref` and tenant columns never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical OIDC provider ULID.
+        idp:
+          type: string
+          description: Short lowercase provider slug.
+        issuer:
+          type: string
+          description: Probed OIDC issuer URL.
+        client_id:
+          type: string
+          description: Configured OIDC relying-party client identifier.
+        redirect_uris: {}
+        enabled:
+          type: boolean
+          description: Whether this provider is currently enabled for sign-in.
+        reachable:
+          type: boolean
+          description: True when both OIDC discovery and JWKS endpoints answered cleanly within the 5s probe timeout.
+        discovery_reachable:
+          type: boolean
+          description: True when `/.well-known/openid-configuration` returned a valid discovery document matching the issuer.
+        jwks_reachable:
+          type: boolean
+          description: True when the discovered `jwks_uri` returned a valid JSON Web Key Set.
+        checked_at:
+          type: string
+          format: date-time
+          description: UTC RFC 3339 timestamp when the issuer probe completed.
+        latency_ms:
+          type: integer
+          format: int64
+          description: End-to-end issuer discovery and JWKS probe duration in milliseconds.
     ScimResource:
       type: object
       description: 'ScimResource: fields are completed by the owning ticket before code (rule 18).'
@@ -1110,6 +1386,10 @@ components:
         parent_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        active_selection:
+          type: object
+          additionalProperties: true
+          description: Optional per-conversation model selection override (CR-010).
         created_at:
           type: string
           format: date-time
@@ -1410,6 +1690,23 @@ components:
       type: object
       description: 'Event: fields are completed by the owning ticket before code (rule 18).'
       additionalProperties: true
+    ChannelMember:
+      type: object
+      description: One member belonging to a channel (`bot` or `user`; tenant columns never returned).
+      required:
+        - member_kind
+        - member_id
+      properties:
+        member_kind:
+          type: string
+          enum:
+            - bot
+            - user
+          description: Member discriminator (`bot` or `user`).
+        member_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: ULID of the member bot or user.
     Channel:
       type: object
       description: Projection of table `channels` (secret and tenant columns never returned).
@@ -1417,18 +1714,48 @@ components:
         id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Channel ULID.
         name:
           type: string
+          description: Human-readable channel name.
         instructions:
           type: string
+          description: Optional channel-wide instructions shared by member bots.
         lead_bot_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Lead bot ULID used when `routing` is `lead`.
         routing:
           type: string
+          description: Message routing mode (`lead` or `auto`).
         version:
           type: integer
           format: int64
+          description: Monotonic optimistic-concurrency config version starting at 1.
+        conversation_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: ULID of the channel's backing conversation, when created.
+        members:
+          type: array
+          description: Current channel members (`bot` and `user`), when included.
+          items:
+            $ref: '#/components/schemas/ChannelMember'
+        queued:
+          type: boolean
+          description: True when a mutation or channel message was durably queued as a cloud-to-bot command while the target bot device was offline.
+        command_cseq:
+          type: integer
+          format: int64
+          description: Monotonic per-device command sequence number assigned when a command was enqueued.
+        message_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: ULID of the persisted channel message returned by sendChannelMessage.
+        run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: ULID of the triggered bot run when a channel message was forwarded live.
     Routine:
       type: object
       description: Projection of table `routines` (secret and tenant columns never returned).
@@ -1980,11 +2307,262 @@ components:
           format: date-time
     ComputerControl:
       type: object
-      description: 'ComputerControl: fields are completed by the owning ticket before code (rule 18).'
+      description: Base envelope for companion computer control operations (`API-COMPUTER-CTRL`).
+      properties:
+        computer_id:
+          type: string
+          description: Target companion computer identifier.
+        outcome:
+          type: string
+          description: Machine-readable outcome label for the control action.
       additionalProperties: true
+    RestartComputerBrowserRequest:
+      type: object
+      description: Optional parameters for restarting a companion computer's managed Chrome browser while keeping its persistent user profile intact.
+      properties:
+        bot_id:
+          type: string
+          description: Optional bot identifier owning the Chrome profile when multiple bots share a computer.
+        reason:
+          type: string
+          description: Optional human-supplied reason recorded alongside the browser restart event (never secret values).
+        force:
+          type: boolean
+          description: Reserved flag for explicit manual restart requests; server-side restart throttling still applies.
+    ComputerBrowserRestartResponse:
+      type: object
+      description: Result of restarting a companion computer's managed browser (`POST /api/v1/computers/{computerId}/restart-browser`).
+      required:
+        - computer_id
+        - restarted
+        - throttled
+      properties:
+        computer_id:
+          type: string
+          description: Target companion computer identifier.
+        bot_id:
+          type: string
+          description: Associated bot identifier when bound.
+        restarted:
+          type: boolean
+          description: True when Chrome was restarted; false when skipped due to restart throttling.
+        throttled:
+          type: boolean
+          description: True when the 10-minute restart throttle prevented an immediate restart.
+        reason:
+          type: string
+          description: Outcome reason (e.g. `restarted`, `throttled`).
+        cdp_endpoint:
+          type: string
+          description: Loopback CDP endpoint exposed inside the companion box after restart.
+        restarted_at:
+          type: string
+          format: date-time
+          description: Timestamp when Chrome restarted.
+        next_allowed_at:
+          type: string
+          format: date-time
+          description: Earliest timestamp another browser restart is allowed when throttled.
+        audit_event_id:
+          type: string
+          description: Identifier of the hash-chained audit event recorded for this control action.
+    ComputerFileEntry:
+      type: object
+      description: One directory or file entry inside a companion computer's home directory (`/home/hugo`).
+      required:
+        - path
+        - name
+        - is_dir
+        - size
+        - mode
+        - mod_time
+      properties:
+        path:
+          type: string
+          description: Path relative to `/home/hugo` (POSIX forward-slash form).
+        name:
+          type: string
+          description: Base entry name.
+        is_dir:
+          type: boolean
+          description: True when the entry is a directory.
+        size:
+          type: integer
+          format: int64
+          description: File size in bytes.
+        mode:
+          type: string
+          description: POSIX permission bits formatted in octal (e.g. `0644`, `0755`).
+        mod_time:
+          type: string
+          format: date-time
+          description: Last modification timestamp in RFC 3339 UTC format.
+    ComputerFileContent:
+      type: object
+      description: File contents read from a companion computer's confined home directory (`GET /api/v1/computers/{computerId}/files/content`).
+      required:
+        - computer_id
+        - path
+        - encoding
+        - content
+        - size
+        - eof
+      properties:
+        computer_id:
+          type: string
+          description: Target companion computer identifier.
+        path:
+          type: string
+          description: Normalized file path relative to `/home/hugo`.
+        encoding:
+          type: string
+          enum:
+            - utf8
+            - base64
+          description: Content wire encoding (`utf8` for text files, `base64` for binary or requested base64 reads).
+        content:
+          type: string
+          description: File payload encoded per `encoding`.
+        size:
+          type: integer
+          format: int64
+          description: Total file size in bytes.
+        offset:
+          type: integer
+          format: int64
+          description: Byte offset where reading began.
+        truncated:
+          type: boolean
+          description: True when the read stopped at `limit` before reaching EOF.
+        eof:
+          type: boolean
+          description: True when the returned slice reaches the end of the file.
+    WriteComputerFileRequest:
+      type: object
+      description: Request payload for writing a file under a companion computer's confined home directory (`PUT /api/v1/computers/{computerId}/files/content`).
+      properties:
+        path:
+          type: string
+          description: Destination path relative to `/home/hugo` (path traversal and symlink escapes are rejected).
+        content:
+          type: string
+          description: File contents encoded according to `encoding`.
+        encoding:
+          type: string
+          enum:
+            - utf8
+            - base64
+          description: Encoding of `content` (`utf8` by default, or `base64`).
+        mode:
+          type: string
+          description: Optional POSIX permission mode in octal (e.g. `0644`); defaults to `0644`.
+        create_parents:
+          type: boolean
+          description: When true, creates missing parent directories under `/home/hugo`.
+    ComputerFileWriteResponse:
+      type: object
+      description: Result of writing a file into a companion computer's confined home directory (`PUT /api/v1/computers/{computerId}/files/content`).
+      required:
+        - computer_id
+        - path
+        - bytes_written
+      properties:
+        computer_id:
+          type: string
+          description: Target companion computer identifier.
+        path:
+          type: string
+          description: Normalized written path relative to `/home/hugo`.
+        bytes_written:
+          type: integer
+          format: int64
+          description: Number of raw bytes persisted to disk.
+        mode:
+          type: string
+          description: Resulting POSIX permission mode in octal.
+        audit_event_id:
+          type: string
+          description: Identifier of the hash-chained audit event recorded for this file write.
+    ComputerProcess:
+      type: object
+      description: One running process inside a companion computer (`GET /api/v1/computers/{computerId}/processes`).
+      required:
+        - pid
+        - user
+        - command
+      properties:
+        pid:
+          type: integer
+          format: int32
+          description: OS process identifier inside the companion container.
+        ppid:
+          type: integer
+          format: int32
+          description: Parent OS process identifier.
+        user:
+          type: string
+          description: OS username running the process (e.g. `hugo`).
+        state:
+          type: string
+          description: Short process state code (e.g. `R`, `S`, `Z`).
+        cpu_percent:
+          type: number
+          format: double
+          description: Instantaneous CPU utilization percentage.
+        rss_bytes:
+          type: integer
+          format: int64
+          description: Resident set size in bytes.
+        command:
+          type: string
+          description: Process command line with secret values scrubbed.
+        started_at:
+          type: string
+          format: date-time
+          description: Process start timestamp when available.
+    KillComputerProcessRequest:
+      type: object
+      description: Optional signal specification for terminating a process inside a companion computer (`POST /api/v1/computers/{computerId}/processes/{pid}/kill`).
+      properties:
+        signal:
+          type: string
+          enum:
+            - TERM
+            - KILL
+            - INT
+            - HUP
+          description: POSIX signal to send (`TERM` by default).
+        reason:
+          type: string
+          description: Optional reason recorded in the audit log.
+    ComputerProcessKillResponse:
+      type: object
+      description: Result of signaling a process inside a companion computer (`POST /api/v1/computers/{computerId}/processes/{pid}/kill`).
+      required:
+        - computer_id
+        - pid
+        - signal
+        - killed
+      properties:
+        computer_id:
+          type: string
+          description: Target companion computer identifier.
+        pid:
+          type: integer
+          format: int32
+          description: Signaled OS process identifier.
+        signal:
+          type: string
+          description: Delivered POSIX signal name (e.g. `TERM`, `KILL`).
+        killed:
+          type: boolean
+          description: True when the signal was delivered to the target process.
+        audit_event_id:
+          type: string
+          description: Identifier of the hash-chained audit event recorded for this process kill.
     SignInRequest:
       type: object
-      description: Projection of table `sign_in_requests` (secret and tenant columns never returned).
+      description: Projection of table `sign_in_requests` (secret and tenant columns never returned). Short-lived `live_view_url` is decrypted from KMS envelope storage ONLY in authenticated `takeOverSignIn` responses and omitted from list, finish, cancel, events, and logs.
       properties:
         id:
           type: string
@@ -2001,9 +2579,224 @@ components:
           type: string
         status:
           type: string
+        handoff_mode:
+          type: string
+          enum:
+          - box_screencast
+          - provider_live_view
+          - local_host_window
+          description: CR-007 interactive takeover handoff mode.
+        backend_kind:
+          type: string
+          enum:
+          - box-chromedp
+          - playwright-mcp
+          - playwright-persistent-mcp
+          - chrome-devtools-mcp
+          - browserbase-mcp
+          - kernel-mcp
+          - custom-mcp-browser
+          description: CR-007 browser backend kind backing the sign-in session.
+        live_view_expires_at:
+          type: string
+          format: date-time
+          description: UTC expiry timestamp for the short-lived Live View handoff.
+        live_view_url:
+          type: string
+          format: uri
+          description: Short-lived signed Live View URL populated ONLY in authenticated `takeOverSignIn` responses; never returned by `listSignInRequests`, `finishSignIn`, `cancelSignIn`, events, or logs.
+        takeover_holder:
+          type: string
+          description: Authenticated actor holding the active takeover lease, if any.
+        queued:
+          type: boolean
+          description: True when the target bot was offline and the command was durably enqueued.
+        command_cseq:
+          type: integer
+          format: int64
+          description: Monotonic per-device command sequence number assigned when enqueued.
         created_at:
           type: string
           format: date-time
+    SignInTakeOverInput:
+      type: object
+      description: Request payload to take over a pending sign-in request.
+      additionalProperties: true
+      properties:
+        holder_id:
+          type: string
+          maxLength: 128
+          description: Optional viewer or actor identifier requesting the takeover lease (defaults to caller subject).
+        handoff_mode:
+          type: string
+          enum:
+          - box_screencast
+          - provider_live_view
+          - local_host_window
+          description: Optional explicit CR-007 handoff mode override.
+        refresh_live_view:
+          type: boolean
+          description: Request a refreshed provider Live View handoff when near expiry.
+        note:
+          type: string
+          maxLength: 500
+          description: Optional non-secret operator note.
+    SignInFinishInput:
+      type: object
+      description: Request payload to mark an interactive sign-in request finished and resume the parked run.
+      additionalProperties: true
+      properties:
+        note:
+          type: string
+          maxLength: 500
+          description: Optional non-secret completion note.
+    SignInCancelInput:
+      type: object
+      description: Request payload to cancel an interactive sign-in request.
+      additionalProperties: true
+      properties:
+        reason:
+          type: string
+          maxLength: 500
+          description: Optional non-secret cancellation reason.
+    SignInMFACodeInput:
+      type: object
+      description: Ephemeral human-entered MFA/OTP code streamed directly to MFABroker and immediately zeroized (CR-009, D-056). Never persisted or logged.
+      additionalProperties: false
+      required:
+      - code
+      properties:
+        code:
+          type: string
+          minLength: 4
+          maxLength: 12
+          format: password
+          writeOnly: true
+          description: One-time verification code (typically 6 digits). Never persisted, logged, or echoed.
+        challenge_id:
+          type: string
+          maxLength: 128
+          description: Optional MFA challenge identifier (defaults to `requestId`).
+        domain:
+          type: string
+          maxLength: 253
+          description: Optional site hostname override (defaults to the sign-in request `site`).
+    SignInMFACodeResult:
+      type: object
+      description: Non-secret acknowledgement from MFABroker after streaming an ephemeral HITL MFA code. Never echoes the code.
+      required:
+      - request_id
+      - strategy
+      - accepted
+      - attempt
+      - attempts_remaining
+      - expires_at
+      properties:
+        request_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        strategy:
+          type: string
+          description: MFA resolution strategy applied (`hitl_quick_entry`).
+        accepted:
+          type: boolean
+        attempt:
+          type: integer
+          minimum: 1
+        attempts_remaining:
+          type: integer
+          minimum: 0
+        expires_at:
+          type: string
+          format: date-time
+    MFASitePolicy:
+      type: object
+      description: Projection of table `mfa_site_policies` (CR-009, D-056). Never returns plaintext TOTP secrets or tenant columns.
+      required:
+      - id
+      - domain
+      - prefer_local_host_profile
+      - has_vault_totp
+      - allow_mail_otp_match
+      - allow_sms_otp_match
+      - otp_sender_allowlist
+      - otp_window_sec
+      - max_attempts
+      - updated_at
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        domain:
+          type: string
+        prefer_local_host_profile:
+          type: boolean
+        vault_totp_secret_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Opaque Login Vault credential reference ID for TOTP generation (never a plaintext seed).
+        has_vault_totp:
+          type: boolean
+        allow_mail_otp_match:
+          type: boolean
+        allow_sms_otp_match:
+          type: boolean
+        otp_sender_allowlist:
+          type: array
+          items:
+            type: string
+        otp_window_sec:
+          type: integer
+          minimum: 1
+          maximum: 600
+        max_attempts:
+          type: integer
+          minimum: 1
+          maximum: 10
+        updated_at:
+          type: string
+          format: date-time
+    MFASitePolicyInput:
+      type: object
+      description: Upsert payload for a tenant or per-bot per-site MFA strategy policy (CR-009, D-056). Plaintext TOTP secrets are rejected; supply only an opaque `vault_totp_secret_id`.
+      additionalProperties: false
+      required:
+      - domain
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        bot_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        domain:
+          type: string
+          minLength: 1
+          maxLength: 253
+        prefer_local_host_profile:
+          type: boolean
+        vault_totp_secret_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        allow_mail_otp_match:
+          type: boolean
+        allow_sms_otp_match:
+          type: boolean
+        otp_sender_allowlist:
+          type: array
+          items:
+            type: string
+        otp_window_sec:
+          type: integer
+          minimum: 1
+          maximum: 600
+        max_attempts:
+          type: integer
+          minimum: 1
+          maximum: 10
     McpServer:
       type: object
       description: Projection of table `mcp_servers` (secret and tenant columns never returned).
@@ -2918,3 +3711,387 @@ components:
           items:
             type: string
             pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    ArtifactRef:
+      type: object
+      description: Content-addressed blob reference attached to an A2A assignment handoff or result.
+      required:
+      - blob_id
+      - sha256
+      properties:
+        blob_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        sha256:
+          type: string
+          minLength: 64
+          maxLength: 64
+          description: 64-character lowercase hexadecimal SHA-256 digest.
+        mime_type:
+          type: string
+          maxLength: 128
+        filename:
+          type: string
+          maxLength: 255
+        size_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+    AssignmentParty:
+      type: object
+      description: Requester or assignee participant on an A2A assignment.
+      required:
+      - kind
+      - id
+      properties:
+        kind:
+          type: string
+          enum:
+          - bot
+          - person
+          - routine
+        id:
+          type: string
+        bot_id:
+          type: string
+        conversation_id:
+          type: string
+        run_id:
+          type: string
+        wait_id:
+          type: string
+        delegated_by_user:
+          type: string
+        approval_mode:
+          type: string
+          enum:
+          - ask
+          - auto
+          - full
+    Assignment:
+      type: object
+      description: Projection of table `assignments` enriched with structured payload and artifact handoff metadata (CR-003, D-042).
+      required:
+      - id
+      - root_id
+      - depth
+      - origin
+      - requester
+      - assignee
+      - brief
+      - mode
+      - status
+      properties:
+        id:
+          type: string
+        root_id:
+          type: string
+        parent_id:
+          type: string
+        root_run_id:
+          type: string
+        depth:
+          type: integer
+          minimum: 1
+          maximum: 3
+        origin:
+          type: string
+          enum:
+          - person
+          - routine
+          - outside
+        policy_mode:
+          type: string
+          enum:
+          - ask
+          - auto
+          - full
+        tainted:
+          type: boolean
+        requester:
+          $ref: '#/components/schemas/AssignmentParty'
+        assignee:
+          $ref: '#/components/schemas/AssignmentParty'
+        brief:
+          type: string
+        mode:
+          type: string
+          enum:
+          - work
+          - consult
+          - notify
+        status:
+          type: string
+          enum:
+          - open
+          - working
+          - waiting
+          - done
+          - failed
+          - cancelled
+        payload:
+          type: object
+          additionalProperties: true
+        artifact_refs:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArtifactRef'
+        result:
+          type: string
+        result_data:
+          type: object
+          additionalProperties: true
+        result_artifacts:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArtifactRef'
+        delegated_by_user_id:
+          type: string
+        routed_device_id:
+          type: string
+        routed_command_id:
+          type: string
+        deadline:
+          type: string
+          format: date-time
+    AssignmentBoardColumns:
+      type: object
+      description: Delegation board assignments grouped by lifecycle status.
+      required:
+      - open
+      - working
+      - waiting
+      - done
+      - failed
+      - cancelled
+      properties:
+        open:
+          type: array
+          items:
+            $ref: '#/components/schemas/Assignment'
+        working:
+          type: array
+          items:
+            $ref: '#/components/schemas/Assignment'
+        waiting:
+          type: array
+          items:
+            $ref: '#/components/schemas/Assignment'
+        done:
+          type: array
+          items:
+            $ref: '#/components/schemas/Assignment'
+        failed:
+          type: array
+          items:
+            $ref: '#/components/schemas/Assignment'
+        cancelled:
+          type: array
+          items:
+            $ref: '#/components/schemas/Assignment'
+    AssignmentListResponse:
+      type: object
+      description: Paginated list and delegation board response for GET /api/v1/assignments.
+      required:
+      - items
+      - columns
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Assignment'
+        columns:
+          $ref: '#/components/schemas/AssignmentBoardColumns'
+        next_cursor:
+          type: string
+    CreateAssignmentRequest:
+      type: object
+      description: Request payload for creating a tenant-scoped A2A assignment.
+      required:
+      - requester_bot_id
+      - assignee_bot_id
+      - brief
+      - mode
+      properties:
+        requester_bot_id:
+          type: string
+          minLength: 1
+        assignee_bot_id:
+          type: string
+          minLength: 1
+        brief:
+          type: string
+          minLength: 1
+        mode:
+          type: string
+          enum:
+          - work
+          - consult
+          - notify
+        origin:
+          type: string
+          enum:
+          - person
+          - routine
+          - outside
+        parent_assignment_id:
+          type: string
+        root_id:
+          type: string
+        root_run_id:
+          type: string
+        conversation_id:
+          type: string
+        requester_run_id:
+          type: string
+        starting_approval_mode:
+          type: string
+          enum:
+          - ask
+          - auto
+          - full
+        payload:
+          type: object
+          additionalProperties: true
+        artifact_refs:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArtifactRef'
+        deadline:
+          type: string
+          format: date-time
+    CancelAssignmentRequest:
+      type: object
+      description: Optional cancellation reason for POST /api/v1/assignments/{id}/cancel.
+      properties:
+        reason:
+          type: string
+          maxLength: 500
+    PlatformMaintenanceState:
+      type: object
+      properties:
+        maintenance_mode:
+          type: boolean
+        drain_state:
+          type: string
+        cache_state:
+          type: string
+        fleet_version:
+          type: string
+        fleet_health:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    PlatformAdminRecord:
+      type: object
+      properties:
+        id:
+          type: string
+        email:
+          type: string
+          format: email
+        role_label:
+          type: string
+        last_active_at:
+          type: string
+          format: date-time
+        is_last_active_admin:
+          type: boolean
+    PlatformSecretMetadata:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        plane:
+          type: string
+        provider:
+          type: string
+        fingerprint:
+          type: string
+        version:
+          type: string
+        rotated_at:
+          type: string
+          format: date-time
+        health:
+          type: string
+    PlatformConfigValidationResult:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        messages:
+          type: array
+          items:
+            type: string
+    PlatformOtelStatus:
+      type: object
+      properties:
+        service:
+          type: string
+        health:
+          type: string
+        exporter_mode:
+          type: string
+        project_id:
+          type: string
+        reload_mode:
+          type: string
+    PlatformOtelConfig:
+      type: object
+      properties:
+        revision:
+          type: string
+        config_text:
+          type: string
+        exporter_mode:
+          type: string
+        project_id:
+          type: string
+    PlatformBifrostStatus:
+      type: object
+      properties:
+        service:
+          type: string
+        health:
+          type: string
+        active_provider_pools:
+          type: array
+          items:
+            type: string
+        google_backend_mode:
+          type: string
+        reload_mode:
+          type: string
+    PlatformBifrostConfig:
+      type: object
+      properties:
+        revision:
+          type: string
+        config_text:
+          type: string
+        google_backend_mode:
+          type: string
+        default_vertex_project_id:
+          type: string
+        default_vertex_region:
+          type: string
+    PlatformBifrostProvider:
+      type: object
+      properties:
+        provider_id:
+          type: string
+        provider:
+          type: string
+        credential_source:
+          type: string
+        health:
+          type: string
+        fingerprint:
+          type: string
+        rotated_at:
+          type: string
+          format: date-time

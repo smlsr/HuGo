@@ -3,6 +3,7 @@
 //
 
 // ignore_for_file: unused_element
+import 'package:hugo_api/src/model/computer_file_entry.dart';
 import 'package:copy_with_extension/copy_with_extension.dart';
 import 'package:json_annotation/json_annotation.dart';
 
@@ -22,6 +23,8 @@ class ListComputerFiles200Response {
 
     required  this.items,
 
+     this.path,
+
      this.nextCursor,
   });
 
@@ -33,7 +36,20 @@ class ListComputerFiles200Response {
   )
 
 
-  final List<Map<String, Object?>> items;
+  final List<ComputerFileEntry> items;
+
+
+
+      /// Normalized directory path relative to `/home/hugo`.
+  @JsonKey(
+    
+    name: r'path',
+    required: false,
+    includeIfNull: false,
+  )
+
+
+  final String? path;
 
 
 
@@ -54,11 +70,13 @@ class ListComputerFiles200Response {
     @override
     bool operator ==(Object other) => identical(this, other) || other is ListComputerFiles200Response &&
       other.items == items &&
+      other.path == path &&
       other.nextCursor == nextCursor;
 
     @override
     int get hashCode =>
         items.hashCode +
+        path.hashCode +
         nextCursor.hashCode;
 
   factory ListComputerFiles200Response.fromJson(Map<String, dynamic> json) => _$ListComputerFiles200ResponseFromJson(json);

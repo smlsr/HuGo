@@ -4,8 +4,16 @@
     tags:
     - oidc
     summary: List oidc providers
+    description: |
+      Lists OIDC identity providers configured for the authenticated caller's
+      active tenant account (`acct:<account_id>`), ordered deterministically by
+      ULID with cursor pagination (`cursor`, `limit`).
+
+      - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+      - Responses project onto `OidcProvider` and never include `secret_ref`,
+        client secrets, or `account_id`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: AUTH-PROVIDER-API
     security:
     - session: []
@@ -22,23 +30,36 @@
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` so intermediaries never cache provider configuration.
+            schema:
+              type: string
+          Link:
+            description: Optional RFC 8288 pagination link (`<...>; rel="next"`) when more pages exist.
+            schema:
+              type: string
         content:
           application/json:
             schema:
-              type: object
-              required:
-              - items
-              properties:
-                items:
-                  type: array
+              $ref: '../hugo.v1.yaml#/components/schemas/OidcProviderList'
+            examples:
+              acmeProviders:
+                summary: Tenant OIDC provider list without secrets
+                value:
                   items:
-                    $ref: '../hugo.v1.yaml#/components/schemas/OidcProvider'
-                next_cursor:
-                  type: string
-            example:
-              items: []
+                  - id: 01J00000000000000000000050
+                    idp: fake
+                    issuer: https://hugo.localtest.me/fake/idp
+                    client_id: hugo-local-client
+                    redirect_uris:
+                    - https://hugo.localtest.me/api/v1/auth/sso/callback
+                    enabled: true
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -62,8 +83,21 @@
     tags:
     - oidc
     summary: Create oidc provider
+    description: |
+      Creates an OIDC identity provider for the authenticated caller's active
+      tenant account.
+
+      - Normalizes and validates fields via `ssokit/provider` (`Normalize` and
+        `Validate`), returning `422 validation_failed` with a JSON `pointer` on
+        invalid fields.
+      - Accepts only write-only `secret_ref` references (`env:`, `gsm:`, or
+        `keychain:` scheme) or empty for public PKCE clients; raw client secrets
+        are rejected with `422` and never echoed or logged.
+      - Enforces at most one enabled provider per `idp` slug per tenant (`409
+        conflict` on duplicate enabled `idp`).
+      - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: AUTH-PROVIDER-API
     security:
     - session: []
@@ -78,22 +112,49 @@
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
-          example: {}
+            $ref: '../hugo.v1.yaml#/components/schemas/OidcProviderCreateRequest'
+          examples:
+            createFakeIdp:
+              summary: Create enabled fake IdP provider using a secret reference
+              value:
+                idp: fake
+                issuer: https://hugo.localtest.me/fake/idp
+                client_id: hugo-local-client
+                redirect_uris:
+                - https://hugo.localtest.me/api/v1/auth/sso/callback
+                secret_ref: env:FAKE_IDP_CLIENT_SECRET
+                enabled: true
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` so intermediaries never cache provider configuration.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/OidcProvider'
-            example: {}
+            examples:
+              createdProvider:
+                summary: Created OIDC provider projection (no secret_ref returned)
+                value:
+                  id: 01J00000000000000000000050
+                  idp: fake
+                  issuer: https://hugo.localtest.me/fake/idp
+                  client_id: hugo-local-client
+                  redirect_uris:
+                  - https://hugo.localtest.me/api/v1/auth/sso/callback
+                  enabled: true
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -118,8 +179,19 @@
     tags:
     - oidc
     summary: Update oidc provider
+    description: |
+      Partially updates an existing OIDC identity provider belonging to the
+      authenticated caller's active tenant account.
+
+      - Addressing a missing provider or a provider belonging to another tenant
+        returns `404 not_found` without leaking existence and writes an
+        email-free refusal audit row.
+      - Normalizes and validates merged fields via `ssokit/provider` (`422`
+        with JSON pointer on failure) and never returns or logs `secret_ref` or
+        client secrets.
+      - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: AUTH-PROVIDER-API
     security:
     - session: []
@@ -133,28 +205,50 @@
       required: true
       schema:
         type: string
+      example: 01J00000000000000000000050
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
       required: true
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
-          example: {}
+            $ref: '../hugo.v1.yaml#/components/schemas/OidcProviderUpdateRequest'
+          examples:
+            toggleEnabled:
+              summary: Disable an OIDC provider
+              value:
+                enabled: false
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` so intermediaries never cache provider configuration.
+            schema:
+              type: string
         content:
           application/json:
             schema:
               $ref: '../hugo.v1.yaml#/components/schemas/OidcProvider'
-            example: {}
+            examples:
+              updatedProvider:
+                summary: Updated OIDC provider projection (no secret_ref returned)
+                value:
+                  id: 01J00000000000000000000050
+                  idp: fake
+                  issuer: https://hugo.localtest.me/fake/idp
+                  client_id: hugo-local-client
+                  redirect_uris:
+                  - https://hugo.localtest.me/api/v1/auth/sso/callback
+                  enabled: false
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':
@@ -179,8 +273,21 @@
     tags:
     - oidc
     summary: Test oidc provider
+    description: |
+      Probes the stored OIDC provider's issuer discovery document
+      (`/.well-known/openid-configuration`) and JWKS endpoint (`jwks_uri`) using
+      `ssokit/oidc.ProbeIssuer`, strictly bounded to a 5-second timeout.
+
+      - Returns `200 OK` with `OidcProviderTestResult` (`reachable: true`,
+        `discovery_reachable: true`, `jwks_reachable: true`) when both discovery
+        and JWKS succeed within the timeout.
+      - Returns `503 upstream_unavailable` (`application/problem+json`) when the
+        issuer times out, is unreachable, or serves invalid discovery/JWKS.
+      - Addressing a missing or cross-tenant provider returns `404 not_found`
+        with an email-free refusal audit row.
+      - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: AUTH-PROVIDER-API
     security:
     - session: []
@@ -194,28 +301,54 @@
       required: true
       schema:
         type: string
+      example: 01J00000000000000000000050
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
     requestBody:
-      required: true
+      required: false
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: true
-          example: {}
+            $ref: '../hugo.v1.yaml#/components/schemas/OidcProviderTestRequest'
+          examples:
+            emptyBody:
+              summary: Trigger issuer discovery and JWKS probe
+              value: {}
     responses:
       '200':
         description: OK
         headers:
           X-Hugo-Version:
             $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
           X-RateLimit-Remaining:
             $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
+          Cache-Control:
+            description: Always `no-store` so intermediaries never cache probe results.
+            schema:
+              type: string
         content:
           application/json:
             schema:
-              $ref: '../hugo.v1.yaml#/components/schemas/OidcProvider'
-            example: {}
+              $ref: '../hugo.v1.yaml#/components/schemas/OidcProviderTestResult'
+            examples:
+              reachableIssuer:
+                summary: Reachable OIDC discovery and JWKS probe result
+                value:
+                  id: 01J00000000000000000000050
+                  idp: fake
+                  issuer: https://hugo.localtest.me/fake/idp
+                  client_id: hugo-local-client
+                  redirect_uris:
+                  - https://hugo.localtest.me/api/v1/auth/sso/callback
+                  enabled: true
+                  reachable: true
+                  discovery_reachable: true
+                  jwks_reachable: true
+                  checked_at: '2026-12-12T12:00:00Z'
+                  latency_ms: 14
       '400':
         $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
       '401':

@@ -78,6 +78,10 @@ Class | Method | HTTP request | Description
 [*ApprovalsApi*](doc/ApprovalsApi.md) | [**answerApproval**](doc/ApprovalsApi.md#answerapproval) | **POST** /api/v1/approvals/{approvalId}/answer | Answer approval
 [*ApprovalsApi*](doc/ApprovalsApi.md) | [**getApproval**](doc/ApprovalsApi.md#getapproval) | **GET** /api/v1/approvals/{approvalId} | Get approval
 [*ApprovalsApi*](doc/ApprovalsApi.md) | [**listApprovals**](doc/ApprovalsApi.md#listapprovals) | **GET** /api/v1/approvals | List approvals
+[*AssignmentsApi*](doc/AssignmentsApi.md) | [**cancelAssignment**](doc/AssignmentsApi.md#cancelassignment) | **POST** /api/v1/assignments/{id}/cancel | Cancel assignment
+[*AssignmentsApi*](doc/AssignmentsApi.md) | [**createAssignment**](doc/AssignmentsApi.md#createassignment) | **POST** /api/v1/assignments | Create assignment
+[*AssignmentsApi*](doc/AssignmentsApi.md) | [**getAssignment**](doc/AssignmentsApi.md#getassignment) | **GET** /api/v1/assignments/{id} | Get assignment
+[*AssignmentsApi*](doc/AssignmentsApi.md) | [**listAssignments**](doc/AssignmentsApi.md#listassignments) | **GET** /api/v1/assignments | List assignments
 [*AuditApi*](doc/AuditApi.md) | [**exportAuditEvents**](doc/AuditApi.md#exportauditevents) | **GET** /api/v1/audit/export | Export audit events
 [*AuditApi*](doc/AuditApi.md) | [**listAuditEvents**](doc/AuditApi.md#listauditevents) | **GET** /api/v1/audit/events | List audit events
 [*AuthApi*](doc/AuthApi.md) | [**chooseAccount**](doc/AuthApi.md#chooseaccount) | **POST** /api/v1/auth/choose-account | Choose account
@@ -179,9 +183,35 @@ Class | Method | HTTP request | Description
 [*OidcApi*](doc/OidcApi.md) | [**listOidcProviders**](doc/OidcApi.md#listoidcproviders) | **GET** /api/v1/oidc-providers | List oidc providers
 [*OidcApi*](doc/OidcApi.md) | [**testOidcProvider**](doc/OidcApi.md#testoidcprovider) | **POST** /api/v1/oidc-providers/{providerId}:test | Test oidc provider
 [*OidcApi*](doc/OidcApi.md) | [**updateOidcProvider**](doc/OidcApi.md#updateoidcprovider) | **PATCH** /api/v1/oidc-providers/{providerId} | Update oidc provider
+[*PlatformApi*](doc/PlatformApi.md) | [**createPlatformAdmin**](doc/PlatformApi.md#createplatformadmin) | **POST** /api/v1/platform/admins | Create or promote a Platform Admin
+[*PlatformApi*](doc/PlatformApi.md) | [**createPlatformSecret**](doc/PlatformApi.md#createplatformsecret) | **POST** /api/v1/platform/secrets | Create or replace a Platform secret ref
 [*PlatformApi*](doc/PlatformApi.md) | [**getFleetDetail**](doc/PlatformApi.md#getfleetdetail) | **GET** /api/v1/admin/fleet | Get fleet detail
+[*PlatformApi*](doc/PlatformApi.md) | [**getPlatformBifrostConfig**](doc/PlatformApi.md#getplatformbifrostconfig) | **GET** /api/v1/platform/bifrost/config | Get Platform Bifrost config
+[*PlatformApi*](doc/PlatformApi.md) | [**getPlatformBifrostStatus**](doc/PlatformApi.md#getplatformbifroststatus) | **GET** /api/v1/platform/bifrost/status | Get Platform Bifrost router status
+[*PlatformApi*](doc/PlatformApi.md) | [**getPlatformMaintenance**](doc/PlatformApi.md#getplatformmaintenance) | **GET** /api/v1/platform/maintenance | Get Platform maintenance state
+[*PlatformApi*](doc/PlatformApi.md) | [**getPlatformOtelConfig**](doc/PlatformApi.md#getplatformotelconfig) | **GET** /api/v1/platform/otel/config | Get Platform OTel Collector config
+[*PlatformApi*](doc/PlatformApi.md) | [**getPlatformOtelStatus**](doc/PlatformApi.md#getplatformotelstatus) | **GET** /api/v1/platform/otel/status | Get Platform OTel Collector status
 [*PlatformApi*](doc/PlatformApi.md) | [**listPlans**](doc/PlatformApi.md#listplans) | **GET** /api/v1/admin/plans | List plans
+[*PlatformApi*](doc/PlatformApi.md) | [**listPlatformAdmins**](doc/PlatformApi.md#listplatformadmins) | **GET** /api/v1/platform/admins | List Platform Admins
+[*PlatformApi*](doc/PlatformApi.md) | [**listPlatformBifrostProviders**](doc/PlatformApi.md#listplatformbifrostproviders) | **GET** /api/v1/platform/bifrost/providers | List Platform Bifrost provider pools
+[*PlatformApi*](doc/PlatformApi.md) | [**listPlatformSecrets**](doc/PlatformApi.md#listplatformsecrets) | **GET** /api/v1/platform/secrets | List Platform secret metadata
 [*PlatformApi*](doc/PlatformApi.md) | [**putPlan**](doc/PlatformApi.md#putplan) | **PUT** /api/v1/admin/plans/{planId} | Put plan
+[*PlatformApi*](doc/PlatformApi.md) | [**putPlatformBifrostConfig**](doc/PlatformApi.md#putplatformbifrostconfig) | **PUT** /api/v1/platform/bifrost/config | Put Platform Bifrost config
+[*PlatformApi*](doc/PlatformApi.md) | [**putPlatformBifrostProviderSecret**](doc/PlatformApi.md#putplatformbifrostprovidersecret) | **PUT** /api/v1/platform/bifrost/providers/{providerId}/secret | Put Platform Bifrost provider secret ref
+[*PlatformApi*](doc/PlatformApi.md) | [**putPlatformMaintenance**](doc/PlatformApi.md#putplatformmaintenance) | **PUT** /api/v1/platform/maintenance | Update Platform maintenance state
+[*PlatformApi*](doc/PlatformApi.md) | [**putPlatformOtelConfig**](doc/PlatformApi.md#putplatformotelconfig) | **PUT** /api/v1/platform/otel/config | Put Platform OTel Collector config
+[*PlatformApi*](doc/PlatformApi.md) | [**reloadPlatformBifrostConfig**](doc/PlatformApi.md#reloadplatformbifrostconfig) | **POST** /api/v1/platform/bifrost/reload | Reload Platform Bifrost config
+[*PlatformApi*](doc/PlatformApi.md) | [**reloadPlatformOtelConfig**](doc/PlatformApi.md#reloadplatformotelconfig) | **POST** /api/v1/platform/otel/reload | Reload Platform OTel Collector config
+[*PlatformApi*](doc/PlatformApi.md) | [**removePlatformAdmin**](doc/PlatformApi.md#removeplatformadmin) | **DELETE** /api/v1/platform/admins/{adminId} | Remove a Platform Admin
+[*PlatformApi*](doc/PlatformApi.md) | [**restartPlatformBifrost**](doc/PlatformApi.md#restartplatformbifrost) | **POST** /api/v1/platform/bifrost/restart | Restart Platform Bifrost
+[*PlatformApi*](doc/PlatformApi.md) | [**restartPlatformOtel**](doc/PlatformApi.md#restartplatformotel) | **POST** /api/v1/platform/otel/restart | Restart Platform OTel Collector
+[*PlatformApi*](doc/PlatformApi.md) | [**revokePlatformBifrostProviderSecret**](doc/PlatformApi.md#revokeplatformbifrostprovidersecret) | **POST** /api/v1/platform/bifrost/providers/{providerId}/revoke | Revoke Platform Bifrost provider secret ref
+[*PlatformApi*](doc/PlatformApi.md) | [**revokePlatformSecret**](doc/PlatformApi.md#revokeplatformsecret) | **POST** /api/v1/platform/secrets/{secretId}/revoke | Revoke a Platform secret
+[*PlatformApi*](doc/PlatformApi.md) | [**rotatePlatformSecret**](doc/PlatformApi.md#rotateplatformsecret) | **POST** /api/v1/platform/secrets/{secretId}/rotate | Rotate a Platform secret
+[*PlatformApi*](doc/PlatformApi.md) | [**testPlatformBifrostProvider**](doc/PlatformApi.md#testplatformbifrostprovider) | **POST** /api/v1/platform/bifrost/providers/{providerId}/test | Test Platform Bifrost provider connectivity
+[*PlatformApi*](doc/PlatformApi.md) | [**updatePlatformAdmin**](doc/PlatformApi.md#updateplatformadmin) | **PATCH** /api/v1/platform/admins/{adminId} | Update Platform Admin metadata
+[*PlatformApi*](doc/PlatformApi.md) | [**validatePlatformBifrostConfig**](doc/PlatformApi.md#validateplatformbifrostconfig) | **POST** /api/v1/platform/bifrost/validate | Validate Platform Bifrost config
+[*PlatformApi*](doc/PlatformApi.md) | [**validatePlatformOtelConfig**](doc/PlatformApi.md#validateplatformotelconfig) | **POST** /api/v1/platform/otel/validate | Validate Platform OTel Collector config
 [*PluginsApi*](doc/PluginsApi.md) | [**getInstalledPlugin**](doc/PluginsApi.md#getinstalledplugin) | **GET** /api/v1/plugins/{name} | Get installed plugin
 [*PluginsApi*](doc/PluginsApi.md) | [**installPlugin**](doc/PluginsApi.md#installplugin) | **POST** /api/v1/plugins/install | Install plugin
 [*PluginsApi*](doc/PluginsApi.md) | [**listInstalledPlugins**](doc/PluginsApi.md#listinstalledplugins) | **GET** /api/v1/plugins | List installed plugins
@@ -222,7 +252,10 @@ Class | Method | HTTP request | Description
 [*ScimApi*](doc/ScimApi.md) | [**scimPatchUser**](doc/ScimApi.md#scimpatchuser) | **PATCH** /scim/v2/Users/{id} | Scim patch user
 [*SigninApi*](doc/SigninApi.md) | [**cancelSignIn**](doc/SigninApi.md#cancelsignin) | **POST** /api/v1/sign-in-requests/{requestId}/cancel | Cancel sign in
 [*SigninApi*](doc/SigninApi.md) | [**finishSignIn**](doc/SigninApi.md#finishsignin) | **POST** /api/v1/sign-in-requests/{requestId}/finish | Finish sign in
+[*SigninApi*](doc/SigninApi.md) | [**listMFASitePolicies**](doc/SigninApi.md#listmfasitepolicies) | **GET** /api/v1/mfa/site-policies | List per-site MFA policies
 [*SigninApi*](doc/SigninApi.md) | [**listSignInRequests**](doc/SigninApi.md#listsigninrequests) | **GET** /api/v1/sign-in-requests | List sign in requests
+[*SigninApi*](doc/SigninApi.md) | [**putMFASitePolicy**](doc/SigninApi.md#putmfasitepolicy) | **PUT** /api/v1/mfa/site-policies | Upsert per-site MFA policy
+[*SigninApi*](doc/SigninApi.md) | [**submitSignInMFACode**](doc/SigninApi.md#submitsigninmfacode) | **POST** /api/v1/sign-in-requests/{requestId}/mfa-code | Submit ephemeral MFA code for sign-in request
 [*SigninApi*](doc/SigninApi.md) | [**takeOverSignIn**](doc/SigninApi.md#takeoversignin) | **POST** /api/v1/sign-in-requests/{requestId}/take-over | Take over sign in
 [*SkillsApi*](doc/SkillsApi.md) | [**approveSkillScript**](doc/SkillsApi.md#approveskillscript) | **POST** /api/v1/skills/{skillId}/scripts/approvals | Approve skill script digest
 [*SkillsApi*](doc/SkillsApi.md) | [**attachBotSkill**](doc/SkillsApi.md#attachbotskill) | **PUT** /api/v1/bots/{botId}/skills/{skillId} | Attach skill to bot
@@ -255,15 +288,32 @@ Class | Method | HTTP request | Description
  - [ApiKeyCreated](doc/ApiKeyCreated.md)
  - [ApiKeyList](doc/ApiKeyList.md)
  - [Approval](doc/Approval.md)
+ - [ArtifactRef](doc/ArtifactRef.md)
+ - [Assignment](doc/Assignment.md)
+ - [AssignmentBoardColumns](doc/AssignmentBoardColumns.md)
+ - [AssignmentListResponse](doc/AssignmentListResponse.md)
+ - [AssignmentParty](doc/AssignmentParty.md)
  - [AuditEvent](doc/AuditEvent.md)
  - [AuditEventExport](doc/AuditEventExport.md)
  - [Blob](doc/Blob.md)
  - [Bot](doc/Bot.md)
  - [BotSkillAttachment](doc/BotSkillAttachment.md)
+ - [CancelAssignmentRequest](doc/CancelAssignmentRequest.md)
  - [Channel](doc/Channel.md)
+ - [ChannelMember](doc/ChannelMember.md)
+ - [ChooserAccount](doc/ChooserAccount.md)
+ - [ChooserChallenge](doc/ChooserChallenge.md)
  - [Computer](doc/Computer.md)
+ - [ComputerBrowserRestartResponse](doc/ComputerBrowserRestartResponse.md)
+ - [ComputerControl](doc/ComputerControl.md)
+ - [ComputerFileContent](doc/ComputerFileContent.md)
+ - [ComputerFileEntry](doc/ComputerFileEntry.md)
+ - [ComputerFileWriteResponse](doc/ComputerFileWriteResponse.md)
+ - [ComputerProcess](doc/ComputerProcess.md)
+ - [ComputerProcessKillResponse](doc/ComputerProcessKillResponse.md)
  - [Conversation](doc/Conversation.md)
  - [CreateApiKeyRequest](doc/CreateApiKeyRequest.md)
+ - [CreateAssignmentRequest](doc/CreateAssignmentRequest.md)
  - [CreateCredentialRequest](doc/CreateCredentialRequest.md)
  - [Credential](doc/Credential.md)
  - [CredentialKind](doc/CredentialKind.md)
@@ -281,21 +331,26 @@ Class | Method | HTTP request | Description
  - [FleetReport](doc/FleetReport.md)
  - [FleetServiceRow](doc/FleetServiceRow.md)
  - [HealthInfo](doc/HealthInfo.md)
+ - [KillComputerProcessRequest](doc/KillComputerProcessRequest.md)
  - [ListApprovals200Response](doc/ListApprovals200Response.md)
  - [ListAuditEvents200Response](doc/ListAuditEvents200Response.md)
  - [ListBots200Response](doc/ListBots200Response.md)
  - [ListChannels200Response](doc/ListChannels200Response.md)
  - [ListComputerFiles200Response](doc/ListComputerFiles200Response.md)
+ - [ListComputerProcesses200Response](doc/ListComputerProcesses200Response.md)
  - [ListComputers200Response](doc/ListComputers200Response.md)
  - [ListConversations200Response](doc/ListConversations200Response.md)
  - [ListDevices200Response](doc/ListDevices200Response.md)
  - [ListInferenceModels200Response](doc/ListInferenceModels200Response.md)
  - [ListInstalledPlugins200Response](doc/ListInstalledPlugins200Response.md)
+ - [ListMFASitePolicies200Response](doc/ListMFASitePolicies200Response.md)
  - [ListMcpServers200Response](doc/ListMcpServers200Response.md)
  - [ListMembers200Response](doc/ListMembers200Response.md)
  - [ListMemoryFiles200Response](doc/ListMemoryFiles200Response.md)
- - [ListOidcProviders200Response](doc/ListOidcProviders200Response.md)
  - [ListPlans200Response](doc/ListPlans200Response.md)
+ - [ListPlatformAdmins200Response](doc/ListPlatformAdmins200Response.md)
+ - [ListPlatformBifrostProviders200Response](doc/ListPlatformBifrostProviders200Response.md)
+ - [ListPlatformSecrets200Response](doc/ListPlatformSecrets200Response.md)
  - [ListPolicyRules200Response](doc/ListPolicyRules200Response.md)
  - [ListRoutines200Response](doc/ListRoutines200Response.md)
  - [ListSignInRequests200Response](doc/ListSignInRequests200Response.md)
@@ -303,14 +358,29 @@ Class | Method | HTTP request | Description
  - [ListSkillRevisions200Response](doc/ListSkillRevisions200Response.md)
  - [ListSkills200Response](doc/ListSkills200Response.md)
  - [ListUsage200Response](doc/ListUsage200Response.md)
+ - [MFASitePolicy](doc/MFASitePolicy.md)
+ - [MFASitePolicyInput](doc/MFASitePolicyInput.md)
  - [McpServer](doc/McpServer.md)
  - [Me](doc/Me.md)
  - [MemberAllocation](doc/MemberAllocation.md)
  - [MemoryFile](doc/MemoryFile.md)
  - [MyPermissions](doc/MyPermissions.md)
  - [OidcProvider](doc/OidcProvider.md)
+ - [OidcProviderCreateRequest](doc/OidcProviderCreateRequest.md)
+ - [OidcProviderList](doc/OidcProviderList.md)
+ - [OidcProviderTestResult](doc/OidcProviderTestResult.md)
+ - [OidcProviderUpdateRequest](doc/OidcProviderUpdateRequest.md)
  - [PermissionPair](doc/PermissionPair.md)
  - [Plan](doc/Plan.md)
+ - [PlatformAdminRecord](doc/PlatformAdminRecord.md)
+ - [PlatformBifrostConfig](doc/PlatformBifrostConfig.md)
+ - [PlatformBifrostProvider](doc/PlatformBifrostProvider.md)
+ - [PlatformBifrostStatus](doc/PlatformBifrostStatus.md)
+ - [PlatformConfigValidationResult](doc/PlatformConfigValidationResult.md)
+ - [PlatformMaintenanceState](doc/PlatformMaintenanceState.md)
+ - [PlatformOtelConfig](doc/PlatformOtelConfig.md)
+ - [PlatformOtelStatus](doc/PlatformOtelStatus.md)
+ - [PlatformSecretMetadata](doc/PlatformSecretMetadata.md)
  - [PluginInstall](doc/PluginInstall.md)
  - [PolicyRule](doc/PolicyRule.md)
  - [PolicyRuleInput](doc/PolicyRuleInput.md)
@@ -323,8 +393,10 @@ Class | Method | HTTP request | Description
  - [PushToken](doc/PushToken.md)
  - [PutCredentialGrantsRequest](doc/PutCredentialGrantsRequest.md)
  - [PutEntitlementOverridesRequest](doc/PutEntitlementOverridesRequest.md)
+ - [RefreshSessionRequest](doc/RefreshSessionRequest.md)
  - [RegisterPushTokenRequest](doc/RegisterPushTokenRequest.md)
  - [RegistryPlugin](doc/RegistryPlugin.md)
+ - [RestartComputerBrowserRequest](doc/RestartComputerBrowserRequest.md)
  - [RotateCredentialRequest](doc/RotateCredentialRequest.md)
  - [Routine](doc/Routine.md)
  - [Run](doc/Run.md)
@@ -332,7 +404,13 @@ Class | Method | HTTP request | Description
  - [RunUsageItem](doc/RunUsageItem.md)
  - [RunUsageReceipt](doc/RunUsageReceipt.md)
  - [SearchRegistry200Response](doc/SearchRegistry200Response.md)
+ - [Session](doc/Session.md)
+ - [SignInCancelInput](doc/SignInCancelInput.md)
+ - [SignInFinishInput](doc/SignInFinishInput.md)
+ - [SignInMFACodeInput](doc/SignInMFACodeInput.md)
+ - [SignInMFACodeResult](doc/SignInMFACodeResult.md)
  - [SignInRequest](doc/SignInRequest.md)
+ - [SignInTakeOverInput](doc/SignInTakeOverInput.md)
  - [Skill](doc/Skill.md)
  - [SkillCreateRequest](doc/SkillCreateRequest.md)
  - [SkillFile](doc/SkillFile.md)
@@ -356,6 +434,7 @@ Class | Method | HTTP request | Description
  - [UpdateCredentialRequest](doc/UpdateCredentialRequest.md)
  - [UsageTokenCounts](doc/UsageTokenCounts.md)
  - [WebhookEndpoint](doc/WebhookEndpoint.md)
+ - [WriteComputerFileRequest](doc/WriteComputerFileRequest.md)
 
 
 ## Documentation For Authorization

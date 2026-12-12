@@ -337,7 +337,7 @@ func linkNewDevice(t *testing.T, f *seededAppFixture, ownerToken, name string) (
 	if err := json.Unmarshal(pollRec.Body.Bytes(), &pollResp); err != nil {
 		t.Fatalf("decode pollDeviceLink: %v", err)
 	}
-	if pollResp.Status != gen.Linked || pollResp.DeviceId == nil {
+	if pollResp.Status != gen.DeviceLinkPollResponseStatusLinked || pollResp.DeviceId == nil {
 		t.Fatalf("expected linked poll response, got %+v", pollResp)
 	}
 	return *pollResp.DeviceId, pub, priv, pollResp
@@ -400,7 +400,7 @@ func TestAC1_HappyLinkFlowAndEd25519CredentialBoundToAcme(t *testing.T) {
 	if err := json.Unmarshal(pendingRec.Body.Bytes(), &pendingResp); err != nil {
 		t.Fatalf("decode pendingResp: %v", err)
 	}
-	if pendingResp.Status != gen.Pending {
+	if pendingResp.Status != gen.DeviceLinkPollResponseStatusPending {
 		t.Fatalf("pending poll status = %q, want pending", pendingResp.Status)
 	}
 
@@ -435,7 +435,7 @@ func TestAC1_HappyLinkFlowAndEd25519CredentialBoundToAcme(t *testing.T) {
 	if err := json.Unmarshal(linkedRec.Body.Bytes(), &linkedResp); err != nil {
 		t.Fatalf("decode linkedResp: %v", err)
 	}
-	if linkedResp.Status != gen.Linked {
+	if linkedResp.Status != gen.DeviceLinkPollResponseStatusLinked {
 		t.Fatalf("poll status = %q, want linked", linkedResp.Status)
 	}
 	if linkedResp.DeviceId == nil || *linkedResp.DeviceId == "" {
@@ -528,7 +528,7 @@ func TestAC1_HappyLinkFlowAndEd25519CredentialBoundToAcme(t *testing.T) {
 	}
 	var cliPoll gen.DeviceLinkPollResponse
 	_ = json.Unmarshal(cliPollRec.Body.Bytes(), &cliPoll)
-	if cliPoll.Status != gen.Linked || cliPoll.Device == nil || cliPoll.Device.Kind == nil || *cliPoll.Device.Kind != storedevices.DeviceKindDesktop {
+	if cliPoll.Status != gen.DeviceLinkPollResponseStatusLinked || cliPoll.Device == nil || cliPoll.Device.Kind == nil || *cliPoll.Device.Kind != storedevices.DeviceKindDesktop {
 		t.Fatalf("unexpected CLI poll response: %+v", cliPoll)
 	}
 }
@@ -598,7 +598,7 @@ func TestAC2_WrongKeyPollReturns401AndKeepsLinkPending(t *testing.T) {
 	if err := json.Unmarshal(pendingRec.Body.Bytes(), &pendingResp); err != nil {
 		t.Fatalf("decode pendingResp: %v", err)
 	}
-	if pendingResp.Status != gen.Pending {
+	if pendingResp.Status != gen.DeviceLinkPollResponseStatusPending {
 		t.Fatalf("expected pending after wrong-key attempt, got %q", pendingResp.Status)
 	}
 
@@ -1320,7 +1320,7 @@ func TestAC8_FakesPortsAndNFRCompliance(t *testing.T) {
 	}
 	sig, _ := authdevices.SignPollProof(priv, started.DeviceCode)
 	polled, err := svc.PollDeviceLink(ctx, gen.PollDeviceLinkJSONRequestBody{"device_code": started.DeviceCode, "signature": sig})
-	if err != nil || polled.Status != gen.Linked || polled.DeviceId == nil {
+	if err != nil || polled.Status != gen.DeviceLinkPollResponseStatusLinked || polled.DeviceId == nil {
 		t.Fatalf("PollDeviceLink(fakes): resp=%+v err=%v", polled, err)
 	}
 
@@ -1903,7 +1903,7 @@ func TestBugbot5_MultiReplicaLinkMetadataPersistence(t *testing.T) {
 			"device_code": started.DeviceCode,
 			"signature":   sig,
 		})
-		if err != nil || polled.Status != gen.Linked || polled.DeviceId == nil {
+		if err != nil || polled.Status != gen.DeviceLinkPollResponseStatusLinked || polled.DeviceId == nil {
 			t.Fatalf("replicaPoll.PollDeviceLink: resp=%+v err=%v", polled, err)
 		}
 
@@ -1954,7 +1954,7 @@ func TestBugbot5_MultiReplicaLinkMetadataPersistence(t *testing.T) {
 			"signature":   sig,
 			"name":        "Initial Raw Hostname",
 		})
-		if err != nil || polled.Status != gen.Linked || polled.DeviceId == nil {
+		if err != nil || polled.Status != gen.DeviceLinkPollResponseStatusLinked || polled.DeviceId == nil {
 			t.Fatalf("replicaPoll.PollDeviceLink: resp=%+v err=%v", polled, err)
 		}
 

@@ -104,13 +104,6 @@ func TestPlannedRouterReturns501ProblemJSON(t *testing.T) {
 			wantTicketID: "API-COMPUTERS",
 		},
 		{
-			name:         "colon_action_oidc_test",
-			method:       http.MethodPost,
-			target:       "/api/v1/oidc-providers/01J00000000000000000000000:test",
-			wantOpID:     "TestOidcProvider",
-			wantTicketID: "AUTH-PROVIDER-API",
-		},
-		{
 			name:         "colon_action_webhook_rotate",
 			method:       http.MethodPost,
 			target:       "/api/v1/routines/01J00000000000000000000000/webhook:rotate",

@@ -360,3 +360,23 @@ output "vertex_bifrost_env" {
   description = "Non-secret Vertex AI environment variables for dev Bifrost configuration."
   value       = module.vertex.bifrost_env
 }
+
+output "cloudbuild_enabled_apis" {
+  description = "Sorted list of Cloud Build CI APIs enabled by module.cloudbuild in dev."
+  value       = module.cloudbuild.enabled_apis
+}
+
+output "cloudbuild_bucket_name" {
+  description = "Name of the dev Cloud Build CI staging, logs, cache, and artifacts GCS bucket."
+  value       = module.cloudbuild.bucket_name
+}
+
+output "cloudbuild_bucket_url" {
+  description = "gs:// URL of the dev Cloud Build CI staging, logs, cache, and artifacts GCS bucket."
+  value       = module.cloudbuild.bucket_url
+}
+
+output "cloudbuild_worker_service_account_email" {
+  description = "Dedicated Google service account email used by dev Cloud Build CI jobs."
+  value       = module.cloudbuild.worker_service_account_email
+}

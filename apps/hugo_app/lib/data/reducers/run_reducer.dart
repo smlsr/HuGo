@@ -827,6 +827,9 @@ class RunStreamState {
           },
         );
 
+      case AssignmentCompletedEvent():
+      case AssignmentCreatedEvent():
+      case AssignmentUpdatedEvent():
       case AuditAppendedEvent():
       case BotActivateEvent():
       case BotPresenceEvent():

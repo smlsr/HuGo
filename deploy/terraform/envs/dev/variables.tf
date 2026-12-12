@@ -226,3 +226,31 @@ variable "vertex_org_policy_allowed_models" {
   type        = list(string)
   default     = []
 }
+
+variable "cloudbuild_create_bucket" {
+  description = "Whether module.cloudbuild creates and manages the CI cache/staging bucket in dev (pre-existing bootstrapped buckets are automatically imported before apply by scripts/cloud/adopt-cloudbuild.sh)."
+  type        = bool
+  default     = true
+}
+
+variable "cloudbuild_create_worker_sa" {
+  description = "Whether module.cloudbuild creates the dedicated Cloud Build worker SA in dev (pre-existing worker SAs are automatically imported before apply by scripts/cloud/adopt-cloudbuild.sh)."
+  type        = bool
+  default     = true
+}
+
+variable "cloudbuild_submitter_service_accounts" {
+  description = "Optional list of CI submitter Google service account emails (such as GCP_SA deployer@<project>.iam.gserviceaccount.com) granted Cloud Build editor, cache bucket objectAdmin + legacyBucketReader, and worker actAs permissions."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition = alltrue([
+      for email in var.cloudbuild_submitter_service_accounts :
+      can(regex("^[a-zA-Z0-9._-]+@[a-z0-9-]+\\.iam\\.gserviceaccount\\.com$", trimspace(email))) &&
+      lower(trimspace(email)) != "default" &&
+      !can(regex("(?i)compute@developer\\.gserviceaccount\\.com$", trimspace(email)))
+    ])
+    error_message = "cloudbuild_submitter_service_accounts must contain dedicated GCP service account emails and never the default Compute Engine service account."
+  }
+}
