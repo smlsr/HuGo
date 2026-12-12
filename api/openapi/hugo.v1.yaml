@@ -1204,6 +1204,119 @@ components:
         id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical 26-character Crockford Base32 ULID for the policy rule row.
+        scope:
+          type: string
+          description: Rule precedence scope (`org`, `user`, `conversation`, `plugin`, or `default`).
+        rule_id:
+          type: string
+          description: Human-readable rule identifier unique within `(account_id, scope)`.
+        when_cel:
+          type: string
+          description: Boolean CEL expression compiled against the typed `action` variable.
+        then:
+          type: string
+          description: Rule decision outcome (`allow`, `ask`, or `block`/`deny`).
+        reason:
+          type: string
+          description: Optional human-readable explanation returned when the rule matches.
+        granted_on_kind_card:
+          type: boolean
+          description: True when explicitly granted on an always-ask action-kind approval card.
+        version:
+          type: integer
+          format: int64
+          description: Optimistic concurrency version incremented monotonically on every write.
+    PolicyRuleInput:
+      type: object
+      description: Policy rule definition submitted to `PUT /api/v1/policies` or dry-run in `POST /api/v1/policies/test`.
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Existing policy rule ULID (optional; generated server-side when omitted).
+        scope:
+          type: string
+          description: Rule precedence scope (`org`, `user`, `conversation`, `plugin`, or `default`; aliases `account`, `personal` normalized).
+        rule_id:
+          type: string
+          description: Human-readable rule identifier unique within `(account_id, scope)`.
+        when_cel:
+          type: string
+          description: Boolean CEL expression evaluated against `action`.
+        then:
+          type: string
+          description: Policy outcome (`allow`, `ask`, `block`, or `deny`).
+        reason:
+          type: string
+          description: Optional explanation surfaced on audit events and UI cards.
+        granted_on_kind_card:
+          type: boolean
+          description: Whether the rule was granted on an always-ask action-kind card.
+        base_version:
+          type: integer
+          format: int64
+          description: Expected current version for optimistic concurrency control (`0` requires a new rule).
+        version:
+          type: integer
+          format: int64
+          description: Optional optimistic concurrency version alias when `base_version` is omitted.
+    PolicyRulesPutInput:
+      type: object
+      description: Request payload for `PUT /api/v1/policies`, supporting either a single policy rule upsert or a transactional batch via `rules`.
+      additionalProperties: true
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Policy rule ULID for single-rule upsert (optional; generated when omitted).
+        scope:
+          type: string
+          description: Rule precedence scope (`org`, `user`, `conversation`, `plugin`, or `default`).
+        rule_id:
+          type: string
+          description: Human-readable rule identifier for single-rule upsert.
+        when_cel:
+          type: string
+          description: Boolean CEL expression for single-rule upsert.
+        then:
+          type: string
+          description: Policy outcome (`allow`, `ask`, `block`, or `deny`) for single-rule upsert.
+        reason:
+          type: string
+          description: Optional explanation for single-rule upsert.
+        granted_on_kind_card:
+          type: boolean
+          description: Whether the rule was granted on an always-ask action-kind card.
+        base_version:
+          type: integer
+          format: int64
+          description: Expected version for optimistic compare-and-swap on single-rule upsert (`0` requires a new row).
+        version:
+          type: integer
+          format: int64
+          description: Optional expected version alias for single-rule upsert.
+        device_id:
+          type: string
+          description: Optional paired device ULID to receive the queued `policy.put` sync command (defaults to all active account devices).
+        rules:
+          type: array
+          description: Batch of policy rules to upsert atomically in one transaction.
+          items:
+            $ref: '#/components/schemas/PolicyRuleInput'
+        delete_ids:
+          type: array
+          description: Optional list of policy rule ULIDs to delete atomically in the same transaction.
+          items:
+            type: string
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+    PolicyRulesPutResult:
+      type: object
+      description: Result of `PUT /api/v1/policies`, carrying the saved `PolicyRule` projection fields alongside the full saved `items` list and enqueued device command identifiers.
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
         scope:
           type: string
         rule_id:
@@ -1219,6 +1332,130 @@ components:
         version:
           type: integer
           format: int64
+        items:
+          type: array
+          description: All policy rules saved by this request.
+          items:
+            $ref: '#/components/schemas/PolicyRule'
+        command_ids:
+          type: array
+          description: Cloud-to-bot command IDs enqueued for paired devices (`config.changed` / `policy.put`).
+          items:
+            type: string
+        queued:
+          type: boolean
+          description: True when one or more device sync commands were queued for delivery.
+    PolicyTestAction:
+      type: object
+      description: Sample action evaluated by `POST /api/v1/policies/test` against the five-step policy engine.
+      properties:
+        kind:
+          type: string
+          description: Action kind (`read`, `change`, `exec`, `pay`, `send`, `publish`, `delete`, `share`, `credential_change`, `account_setting`).
+        tool:
+          type: string
+          description: Tool name being evaluated (e.g. `browser_navigate`, `email_send`).
+        site:
+          type: string
+          description: Target site hostname or URL.
+        target:
+          type: string
+          description: Optional target resource identifier.
+        recipients:
+          type: array
+          description: Optional outbound message/share recipients.
+          items:
+            type: string
+        amount_usd:
+          type: number
+          format: double
+          description: Optional monetary amount in USD for `pay` actions.
+        bot:
+          type: string
+          description: Bot identifier or slug performing the action.
+        origin:
+          type: string
+          description: Run origin (`person`, `routine`, `delegation`, `webhook`, `email`, `other`).
+        tainted:
+          type: boolean
+          description: Whether the simulated run has ingested untrusted content.
+        browser_backend:
+          type: string
+          description: Optional browser backend identifier (`playwright-mcp`, `browserbase-mcp`, etc.).
+        browser_tier:
+          type: string
+          description: Optional browser tier (`cloud_stateless`, `local_only`, `cloud_stealth`).
+        routing_mode:
+          type: string
+          description: Optional browser routing mode (`auto`, `local_only`, `cloud_stateless`, `cloud_stealth`).
+        args:
+          type: object
+          additionalProperties: true
+          description: Optional tool argument map checked by hard-block detectors.
+    PolicyTestInput:
+      type: object
+      description: Request payload for `POST /api/v1/policies/test` to dry-run policy rules against a sample action (or optionally forward live to a paired bot device).
+      additionalProperties: true
+      properties:
+        action:
+          $ref: '#/components/schemas/PolicyTestAction'
+        rules:
+          type: array
+          description: Optional candidate policy rules to evaluate (compiled and validated before evaluation).
+          items:
+            $ref: '#/components/schemas/PolicyRuleInput'
+        include_stored:
+          type: boolean
+          description: Whether to include persisted account policy rules alongside candidate `rules` (defaults to `true` when `rules` is omitted).
+        mode:
+          type: string
+          description: Bot approval mode used in Step 5 (`ask`, `auto`, or `full`; defaults to `ask`).
+        device_id:
+          type: string
+          description: Optional paired device ULID when `forward` is true.
+        forward:
+          type: boolean
+          description: When true, forwards the test request through the live device tunnel (`503 bot_offline` if disconnected).
+    PolicyTestResult:
+      type: object
+      description: Decision returned by `POST /api/v1/policies/test`, including the winning outcome, evaluation step, matched rule metadata, and `PolicyRule` projection fields when a rule matched.
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        scope:
+          type: string
+        rule_id:
+          type: string
+        when_cel:
+          type: string
+        then:
+          type: string
+        reason:
+          type: string
+        granted_on_kind_card:
+          type: boolean
+        version:
+          type: integer
+          format: int64
+        outcome:
+          type: string
+          description: Final five-step policy decision (`allow`, `ask`, or `deny`).
+        step:
+          type: string
+          description: Decision pipeline step that determined the outcome (`hard_block`, `kind`, `rule`, `taint`, or `mode`).
+        matched_rule_id:
+          type: string
+          description: Rule identifier of the matched policy rule, if any.
+        matched_rule:
+          $ref: '#/components/schemas/PolicyRule'
+        evaluated_rules:
+          type: integer
+          format: int32
+          description: Number of compiled policy rules evaluated during the dry run.
+        tainted:
+          type: boolean
+          description: Whether taint escalation applied during evaluation.
     WebhookEndpoint:
       type: object
       description: Projection of table `webhook_endpoints` (secret and tenant columns never returned).

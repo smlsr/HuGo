@@ -1,0 +1,299 @@
+ticket: API-POLICIES
+suite: api-policies
+cases:
+- id: API-POLICIES-LIST-OWNER-ALLOW
+  ticket: API-POLICIES
+  ac: AC-1
+  operationId: listPolicyRules
+  method: GET
+  path: /api/v1/policies
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: policy
+    act: read
+  expected_status: 200
+  description: Owner in acme lists tenant-scoped policy rules from cloud copy (works offline).
+
+- id: API-POLICIES-LIST-ADMIN-ALLOW
+  ticket: API-POLICIES
+  ac: AC-1
+  operationId: listPolicyRules
+  method: GET
+  path: /api/v1/policies
+  persona: admin@acme.test
+  account: acme
+  authz:
+    obj: policy
+    act: read
+  expected_status: 200
+  description: Admin in acme lists tenant-scoped policy rules.
+
+- id: API-POLICIES-LIST-MEMBER-ALLOW
+  ticket: API-POLICIES
+  ac: AC-1
+  operationId: listPolicyRules
+  method: GET
+  path: /api/v1/policies
+  persona: member@acme.test
+  account: acme
+  authz:
+    obj: policy
+    act: read
+  expected_status: 200
+  description: Member in acme has policy:read and lists tenant-scoped policy rules.
+
+- id: API-POLICIES-LIST-VIEWER-ALLOW
+  ticket: API-POLICIES
+  ac: AC-1
+  operationId: listPolicyRules
+  method: GET
+  path: /api/v1/policies
+  persona: viewer@acme.test
+  account: acme
+  authz:
+    obj: policy
+    act: read
+  expected_status: 200
+  description: Viewer in acme has policy:read and lists tenant-scoped policy rules.
+
+- id: API-POLICIES-LIST-APPROVER-DENY
+  ticket: API-POLICIES
+  ac: AC-5
+  operationId: listPolicyRules
+  method: GET
+  path: /api/v1/policies
+  persona: approver@acme.test
+  account: acme
+  authz:
+    obj: policy
+    act: read
+  expected_status: 403
+  expected_code: forbidden
+  description: Approver in acme lacks policy:read and receives 403 forbidden.
+
+- id: API-POLICIES-LIST-CROSS-TENANT-404
+  ticket: API-POLICIES
+  ac: AC-5
+  operationId: listPolicyRules
+  method: GET
+  path: /api/v1/policies
+  persona: owner@globex.test
+  account: globex
+  target_account: acme
+  authz:
+    obj: policy
+    act: read
+  expected_status: 404
+  expected_code: not_found
+  description: Globex owner addressing acme policy rules receives 404 with no existence leak.
+
+- id: API-POLICIES-PUT-OWNER-ALLOW
+  ticket: API-POLICIES
+  ac: AC-4
+  operationId: putPolicyRules
+  method: PUT
+  path: /api/v1/policies
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: policy
+    act: admin
+  expected_status: 200
+  description: Owner in acme performs policy:admin to upsert CEL rules and queue policy.put device commands.
+
+- id: API-POLICIES-PUT-ADMIN-ALLOW
+  ticket: API-POLICIES
+  ac: AC-1
+  operationId: putPolicyRules
+  method: PUT
+  path: /api/v1/policies
+  persona: admin@acme.test
+  account: acme
+  authz:
+    obj: policy
+    act: admin
+  expected_status: 200
+  description: Admin in acme performs policy:admin to upsert CEL rules.
+
+- id: API-POLICIES-PUT-MEMBER-DENY
+  ticket: API-POLICIES
+  ac: AC-5
+  operationId: putPolicyRules
+  method: PUT
+  path: /api/v1/policies
+  persona: member@acme.test
+  account: acme
+  authz:
+    obj: policy
+    act: admin
+  expected_status: 403
+  expected_code: forbidden
+  description: Member in acme lacks policy:admin and receives 403 forbidden.
+
+- id: API-POLICIES-PUT-VIEWER-DENY
+  ticket: API-POLICIES
+  ac: AC-5
+  operationId: putPolicyRules
+  method: PUT
+  path: /api/v1/policies
+  persona: viewer@acme.test
+  account: acme
+  authz:
+    obj: policy
+    act: admin
+  expected_status: 403
+  expected_code: forbidden
+  description: Viewer in acme lacks policy:admin and receives 403 forbidden.
+
+- id: API-POLICIES-PUT-APPROVER-DENY
+  ticket: API-POLICIES
+  ac: AC-5
+  operationId: putPolicyRules
+  method: PUT
+  path: /api/v1/policies
+  persona: approver@acme.test
+  account: acme
+  authz:
+    obj: policy
+    act: admin
+  expected_status: 403
+  expected_code: forbidden
+  description: Approver in acme lacks policy:admin and receives 403 forbidden.
+
+- id: API-POLICIES-PUT-CROSS-TENANT-404
+  ticket: API-POLICIES
+  ac: AC-5
+  operationId: putPolicyRules
+  method: PUT
+  path: /api/v1/policies
+  persona: owner@globex.test
+  account: globex
+  target_account: acme
+  authz:
+    obj: policy
+    act: admin
+  expected_status: 404
+  expected_code: not_found
+  description: Globex owner targeting an acme policy rule ULID or account receives 404 without existence leak.
+
+- id: API-POLICIES-PUT-INVALID-422
+  ticket: API-POLICIES
+  ac: AC-2
+  operationId: putPolicyRules
+  method: PUT
+  path: /api/v1/policies
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: policy
+    act: admin
+  expected_status: 422
+  expected_code: validation_failed
+  expected_pointer: /when_cel
+  description: Invalid CEL expression on PUT /api/v1/policies returns 422 problem+json with JSON pointer.
+
+- id: API-POLICIES-TEST-OWNER-ALLOW
+  ticket: API-POLICIES
+  ac: AC-4
+  operationId: testPolicyRules
+  method: POST
+  path: /api/v1/policies/test
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: policy
+    act: admin
+  expected_status: 200
+  description: Owner in acme dry-runs a sample action through the five-step policy engine.
+
+- id: API-POLICIES-TEST-ADMIN-ALLOW
+  ticket: API-POLICIES
+  ac: AC-1
+  operationId: testPolicyRules
+  method: POST
+  path: /api/v1/policies/test
+  persona: admin@acme.test
+  account: acme
+  authz:
+    obj: policy
+    act: admin
+  expected_status: 200
+  description: Admin in acme dry-runs policy rules against a sample action.
+
+- id: API-POLICIES-TEST-MEMBER-DENY
+  ticket: API-POLICIES
+  ac: AC-5
+  operationId: testPolicyRules
+  method: POST
+  path: /api/v1/policies/test
+  persona: member@acme.test
+  account: acme
+  authz:
+    obj: policy
+    act: admin
+  expected_status: 403
+  expected_code: forbidden
+  description: Member in acme lacks policy:admin on testPolicyRules and receives 403 forbidden.
+
+- id: API-POLICIES-TEST-VIEWER-DENY
+  ticket: API-POLICIES
+  ac: AC-5
+  operationId: testPolicyRules
+  method: POST
+  path: /api/v1/policies/test
+  persona: viewer@acme.test
+  account: acme
+  authz:
+    obj: policy
+    act: admin
+  expected_status: 403
+  expected_code: forbidden
+  description: Viewer in acme lacks policy:admin on testPolicyRules and receives 403 forbidden.
+
+- id: API-POLICIES-TEST-CROSS-TENANT-404
+  ticket: API-POLICIES
+  ac: AC-5
+  operationId: testPolicyRules
+  method: POST
+  path: /api/v1/policies/test
+  persona: owner@globex.test
+  account: globex
+  target_account: acme
+  authz:
+    obj: policy
+    act: admin
+  expected_status: 404
+  expected_code: not_found
+  description: Globex owner addressing acme account or device on testPolicyRules receives 404.
+
+- id: API-POLICIES-TEST-INVALID-422
+  ticket: API-POLICIES
+  ac: AC-2
+  operationId: testPolicyRules
+  method: POST
+  path: /api/v1/policies/test
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: policy
+    act: admin
+  expected_status: 422
+  expected_code: validation_failed
+  expected_pointer: /action/kind
+  description: Invalid sample action payload on POST /api/v1/policies/test returns 422 problem+json with JSON pointer.
+
+- id: API-POLICIES-TEST-OFFLINE-503
+  ticket: API-POLICIES
+  ac: AC-1
+  operationId: testPolicyRules
+  method: POST
+  path: /api/v1/policies/test
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: policy
+    act: admin
+  expected_status: 503
+  expected_code: bot_offline
+  description: Live forwarded testPolicyRules against an offline device returns 503 bot_offline.

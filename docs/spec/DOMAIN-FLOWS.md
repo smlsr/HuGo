@@ -38,6 +38,13 @@ Event log (bot writer; per-device `seq`; batches of 500 or 1 MB; idempotent on `
 | Send message, answer approval | Forward, else command | 202 queued |
 | Live streams (run events while running, screen, terminal, teach, MCP test) | Forward | 503 `bot_offline` |
 
+- **Cloud & bot policies API (`internal/cloud/api/policies/`, `API-POLICIES`):**
+  - Implements OpenAPI strict-server handlers for `listPolicyRules` (`GET /api/v1/policies`, `policy:read`), `putPolicyRules` (`PUT /api/v1/policies`, `policy:admin`, `Idempotency-Key` safe), and `testPolicyRules` (`POST /api/v1/policies/test`, `policy:admin`), wired onto `hugo-cloud` in `cmd/hugo-cloud/wire.go` (`WireApp`) and mirrored on `hugod` via `LocalRouter` / `WireBot`.
+  - Reads list tenant-scoped `policy_rules` rows from the cloud database copy (`approvals.PolicyRuleRepo`) with optional `scope`, `rule_id`, `then`, and `granted_on_kind_card` filters so reads work while paired bots are offline.
+  - Writes validate scopes, outcomes, ULIDs, and boolean CEL expressions via `internal/policy/cel` (returning `422 application/problem+json` with RFC 6901 JSON `pointer` on invalid input), persist atomically with optimistic CAS (`PutIfVersion`, returning `409 conflict` on same-tenant version mismatch and `404 not_found` with refusal audit on cross-tenant rule or device references), append a hash-chained `audit_events` row, publish `config.changed` on `ports.Bus`, and enqueue ordered `policy.put` commands via `ports.Commands` (queued when devices are offline).
+  - Dry-run `testPolicyRules` evaluates stored and/or candidate CEL rules through `internal/policy/engine` without mutating persisted rules, and supports optional live tunnel forwarding (`forward: true` + tenant-owned `device_id`) via `ports.Forwarder` returning `503 bot_offline` when the target device is disconnected.
+  - Bot-side command appliers (`RegisterAppliers`: `policy.put`, `policy.delete`) validate and idempotently apply ordered cloud policy sync commands to `hugod`'s local SQLite `policy_rules` store (permanently rejecting malformed or cross-tenant payloads and skipping stale versions on replay) while emitting structured `api.api_policies` logs without secrets or emails.
+
 ## F5 Computers and failover (DESIGN §9)
 Computer states: `creating → running ↔ (stopped | paused) → gone`. Lazy desktop; idle sleep at 15 min unless `always_on`; one controller lease (bot, takeover or teach) with a fence. Placement: `host | companion | host_with_failover`. Lease: renew 15 s, expire 45 s, takeover sets `fence+1` and sends `bot.activate`; host does not grab back; stale-fence events rejected and runs marked `interrupted`.
 

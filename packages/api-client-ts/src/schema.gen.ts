@@ -2033,9 +2033,29 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List policy rules */
+        /**
+         * List policy rules
+         * @description Returns cursor-paginated policy rules scoped to the authenticated caller's
+         *     active tenant account from the cloud database copy (works offline while
+         *     paired bots are disconnected).
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: policy, act: read}`).
+         *     - Supports optional filtering by `scope`, `rule_id`, `then`, and
+         *       `granted_on_kind_card`.
+         */
         get: operations["listPolicyRules"];
-        /** Put policy rules */
+        /**
+         * Put policy rules
+         * @description Validates CEL expressions, persists one or more policy rules in the cloud
+         *     database copy with optimistic version checks, records a hash-chained
+         *     audit entry, and enqueues ordered `policy.put` commands to paired bot
+         *     devices (queued when devices are offline, per `DOMAIN-FLOWS.md` F4).
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: policy, act: admin}`).
+         *     - Supports `Idempotency-Key` for safe retries.
+         *     - Invalid scopes, outcomes, ULIDs, or CEL syntax return `422 application/problem+json`
+         *       with an RFC 6901 JSON `pointer` to the offending field.
+         */
         put: operations["putPolicyRules"];
         post?: never;
         delete?: never;
@@ -2053,7 +2073,18 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Test policy rules */
+        /**
+         * Test policy rules
+         * @description Evaluates a sample action against the account's persisted policy rules
+         *     and/or candidate draft rules through the five-step policy engine without
+         *     mutating persisted rules. Optionally forwards live evaluation through the
+         *     device tunnel when `forward: true` and `device_id` are supplied (returning
+         *     `503 bot_offline` if the device is disconnected).
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: policy, act: admin}`).
+         *     - Invalid CEL expressions, scopes, outcomes, or action fields return
+         *       `422 application/problem+json` with a JSON `pointer` to the field.
+         */
         post: operations["testPolicyRules"];
         delete?: never;
         options?: never;
@@ -2677,6 +2708,90 @@ export interface components {
         };
         /** @description Projection of table `policy_rules` (secret and tenant columns never returned). */
         PolicyRule: {
+            /** @description Canonical 26-character Crockford Base32 ULID for the policy rule row. */
+            id?: string;
+            /** @description Rule precedence scope (`org`, `user`, `conversation`, `plugin`, or `default`). */
+            scope?: string;
+            /** @description Human-readable rule identifier unique within `(account_id, scope)`. */
+            rule_id?: string;
+            /** @description Boolean CEL expression compiled against the typed `action` variable. */
+            when_cel?: string;
+            /** @description Rule decision outcome (`allow`, `ask`, or `block`/`deny`). */
+            then?: string;
+            /** @description Optional human-readable explanation returned when the rule matches. */
+            reason?: string;
+            /** @description True when explicitly granted on an always-ask action-kind approval card. */
+            granted_on_kind_card?: boolean;
+            /**
+             * Format: int64
+             * @description Optimistic concurrency version incremented monotonically on every write.
+             */
+            version?: number;
+        };
+        /** @description Policy rule definition submitted to `PUT /api/v1/policies` or dry-run in `POST /api/v1/policies/test`. */
+        PolicyRuleInput: {
+            /** @description Existing policy rule ULID (optional; generated server-side when omitted). */
+            id?: string;
+            /** @description Rule precedence scope (`org`, `user`, `conversation`, `plugin`, or `default`; aliases `account`, `personal` normalized). */
+            scope?: string;
+            /** @description Human-readable rule identifier unique within `(account_id, scope)`. */
+            rule_id?: string;
+            /** @description Boolean CEL expression evaluated against `action`. */
+            when_cel?: string;
+            /** @description Policy outcome (`allow`, `ask`, `block`, or `deny`). */
+            then?: string;
+            /** @description Optional explanation surfaced on audit events and UI cards. */
+            reason?: string;
+            /** @description Whether the rule was granted on an always-ask action-kind card. */
+            granted_on_kind_card?: boolean;
+            /**
+             * Format: int64
+             * @description Expected current version for optimistic concurrency control (`0` requires a new rule).
+             */
+            base_version?: number;
+            /**
+             * Format: int64
+             * @description Optional optimistic concurrency version alias when `base_version` is omitted.
+             */
+            version?: number;
+        };
+        /** @description Request payload for `PUT /api/v1/policies`, supporting either a single policy rule upsert or a transactional batch via `rules`. */
+        PolicyRulesPutInput: {
+            /** @description Policy rule ULID for single-rule upsert (optional; generated when omitted). */
+            id?: string;
+            /** @description Rule precedence scope (`org`, `user`, `conversation`, `plugin`, or `default`). */
+            scope?: string;
+            /** @description Human-readable rule identifier for single-rule upsert. */
+            rule_id?: string;
+            /** @description Boolean CEL expression for single-rule upsert. */
+            when_cel?: string;
+            /** @description Policy outcome (`allow`, `ask`, `block`, or `deny`) for single-rule upsert. */
+            then?: string;
+            /** @description Optional explanation for single-rule upsert. */
+            reason?: string;
+            /** @description Whether the rule was granted on an always-ask action-kind card. */
+            granted_on_kind_card?: boolean;
+            /**
+             * Format: int64
+             * @description Expected version for optimistic compare-and-swap on single-rule upsert (`0` requires a new row).
+             */
+            base_version?: number;
+            /**
+             * Format: int64
+             * @description Optional expected version alias for single-rule upsert.
+             */
+            version?: number;
+            /** @description Optional paired device ULID to receive the queued `policy.put` sync command (defaults to all active account devices). */
+            device_id?: string;
+            /** @description Batch of policy rules to upsert atomically in one transaction. */
+            rules?: components["schemas"]["PolicyRuleInput"][];
+            /** @description Optional list of policy rule ULIDs to delete atomically in the same transaction. */
+            delete_ids?: string[];
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Result of `PUT /api/v1/policies`, carrying the saved `PolicyRule` projection fields alongside the full saved `items` list and enqueued device command identifiers. */
+        PolicyRulesPutResult: {
             id?: string;
             scope?: string;
             rule_id?: string;
@@ -2686,6 +2801,88 @@ export interface components {
             granted_on_kind_card?: boolean;
             /** Format: int64 */
             version?: number;
+            /** @description All policy rules saved by this request. */
+            items?: components["schemas"]["PolicyRule"][];
+            /** @description Cloud-to-bot command IDs enqueued for paired devices (`config.changed` / `policy.put`). */
+            command_ids?: string[];
+            /** @description True when one or more device sync commands were queued for delivery. */
+            queued?: boolean;
+        };
+        /** @description Sample action evaluated by `POST /api/v1/policies/test` against the five-step policy engine. */
+        PolicyTestAction: {
+            /** @description Action kind (`read`, `change`, `exec`, `pay`, `send`, `publish`, `delete`, `share`, `credential_change`, `account_setting`). */
+            kind?: string;
+            /** @description Tool name being evaluated (e.g. `browser_navigate`, `email_send`). */
+            tool?: string;
+            /** @description Target site hostname or URL. */
+            site?: string;
+            /** @description Optional target resource identifier. */
+            target?: string;
+            /** @description Optional outbound message/share recipients. */
+            recipients?: string[];
+            /**
+             * Format: double
+             * @description Optional monetary amount in USD for `pay` actions.
+             */
+            amount_usd?: number;
+            /** @description Bot identifier or slug performing the action. */
+            bot?: string;
+            /** @description Run origin (`person`, `routine`, `delegation`, `webhook`, `email`, `other`). */
+            origin?: string;
+            /** @description Whether the simulated run has ingested untrusted content. */
+            tainted?: boolean;
+            /** @description Optional browser backend identifier (`playwright-mcp`, `browserbase-mcp`, etc.). */
+            browser_backend?: string;
+            /** @description Optional browser tier (`cloud_stateless`, `local_only`, `cloud_stealth`). */
+            browser_tier?: string;
+            /** @description Optional browser routing mode (`auto`, `local_only`, `cloud_stateless`, `cloud_stealth`). */
+            routing_mode?: string;
+            /** @description Optional tool argument map checked by hard-block detectors. */
+            args?: {
+                [key: string]: unknown;
+            };
+        };
+        /** @description Request payload for `POST /api/v1/policies/test` to dry-run policy rules against a sample action (or optionally forward live to a paired bot device). */
+        PolicyTestInput: {
+            action?: components["schemas"]["PolicyTestAction"];
+            /** @description Optional candidate policy rules to evaluate (compiled and validated before evaluation). */
+            rules?: components["schemas"]["PolicyRuleInput"][];
+            /** @description Whether to include persisted account policy rules alongside candidate `rules` (defaults to `true` when `rules` is omitted). */
+            include_stored?: boolean;
+            /** @description Bot approval mode used in Step 5 (`ask`, `auto`, or `full`; defaults to `ask`). */
+            mode?: string;
+            /** @description Optional paired device ULID when `forward` is true. */
+            device_id?: string;
+            /** @description When true, forwards the test request through the live device tunnel (`503 bot_offline` if disconnected). */
+            forward?: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Decision returned by `POST /api/v1/policies/test`, including the winning outcome, evaluation step, matched rule metadata, and `PolicyRule` projection fields when a rule matched. */
+        PolicyTestResult: {
+            id?: string;
+            scope?: string;
+            rule_id?: string;
+            when_cel?: string;
+            then?: string;
+            reason?: string;
+            granted_on_kind_card?: boolean;
+            /** Format: int64 */
+            version?: number;
+            /** @description Final five-step policy decision (`allow`, `ask`, or `deny`). */
+            outcome?: string;
+            /** @description Decision pipeline step that determined the outcome (`hard_block`, `kind`, `rule`, `taint`, or `mode`). */
+            step?: string;
+            /** @description Rule identifier of the matched policy rule, if any. */
+            matched_rule_id?: string;
+            matched_rule?: components["schemas"]["PolicyRule"];
+            /**
+             * Format: int32
+             * @description Number of compiled policy rules evaluated during the dry run.
+             */
+            evaluated_rules?: number;
+            /** @description Whether taint escalation applied during evaluation. */
+            tainted?: boolean;
         };
         /** @description Projection of table `webhook_endpoints` (secret and tenant columns never returned). */
         WebhookEndpoint: {
@@ -8636,6 +8833,14 @@ export interface operations {
             query?: {
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
+                /** @description Filter policy rules by canonical scope (`org`, `user`, `conversation`, `plugin`, or `default`). */
+                scope?: string;
+                /** @description Filter policy rules by exact `rule_id`. */
+                rule_id?: string;
+                /** @description Filter policy rules by decision outcome (`allow`, `ask`, `block`, or `deny`). */
+                then?: string;
+                /** @description Filter policy rules by whether they were granted on an always-ask action-kind card. */
+                granted_on_kind_card?: boolean;
             };
             header?: never;
             path?: never;
@@ -8647,15 +8852,12 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "items": []
-                     *     }
-                     */
                     "application/json": {
                         items: components["schemas"]["PolicyRule"][];
                         next_cursor?: string;
@@ -8684,10 +8886,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["PolicyRulesPutInput"];
             };
         };
         responses: {
@@ -8695,12 +8894,13 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["PolicyRule"];
+                    "application/json": components["schemas"]["PolicyRulesPutResult"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -8725,10 +8925,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["PolicyTestInput"];
             };
         };
         responses: {
@@ -8736,12 +8933,13 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["PolicyRule"];
+                    "application/json": components["schemas"]["PolicyTestResult"];
                 };
             };
             400: components["responses"]["BadRequest"];

@@ -8,6 +8,7 @@ import (
 	"compress/flate"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -324,14 +325,212 @@ type PluginInstall struct {
 
 // PolicyRule Projection of table `policy_rules` (secret and tenant columns never returned).
 type PolicyRule struct {
+	// GrantedOnKindCard True when explicitly granted on an always-ask action-kind approval card.
+	GrantedOnKindCard *bool `json:"granted_on_kind_card,omitempty"`
+
+	// Id Canonical 26-character Crockford Base32 ULID for the policy rule row.
+	Id *string `json:"id,omitempty"`
+
+	// Reason Optional human-readable explanation returned when the rule matches.
+	Reason *string `json:"reason,omitempty"`
+
+	// RuleId Human-readable rule identifier unique within `(account_id, scope)`.
+	RuleId *string `json:"rule_id,omitempty"`
+
+	// Scope Rule precedence scope (`org`, `user`, `conversation`, `plugin`, or `default`).
+	Scope *string `json:"scope,omitempty"`
+
+	// Then Rule decision outcome (`allow`, `ask`, or `block`/`deny`).
+	Then *string `json:"then,omitempty"`
+
+	// Version Optimistic concurrency version incremented monotonically on every write.
+	Version *int64 `json:"version,omitempty"`
+
+	// WhenCel Boolean CEL expression compiled against the typed `action` variable.
+	WhenCel *string `json:"when_cel,omitempty"`
+}
+
+// PolicyRuleInput Policy rule definition submitted to `PUT /api/v1/policies` or dry-run in `POST /api/v1/policies/test`.
+type PolicyRuleInput struct {
+	// BaseVersion Expected current version for optimistic concurrency control (`0` requires a new rule).
+	BaseVersion *int64 `json:"base_version,omitempty"`
+
+	// GrantedOnKindCard Whether the rule was granted on an always-ask action-kind card.
+	GrantedOnKindCard *bool `json:"granted_on_kind_card,omitempty"`
+
+	// Id Existing policy rule ULID (optional; generated server-side when omitted).
+	Id *string `json:"id,omitempty"`
+
+	// Reason Optional explanation surfaced on audit events and UI cards.
+	Reason *string `json:"reason,omitempty"`
+
+	// RuleId Human-readable rule identifier unique within `(account_id, scope)`.
+	RuleId *string `json:"rule_id,omitempty"`
+
+	// Scope Rule precedence scope (`org`, `user`, `conversation`, `plugin`, or `default`; aliases `account`, `personal` normalized).
+	Scope *string `json:"scope,omitempty"`
+
+	// Then Policy outcome (`allow`, `ask`, `block`, or `deny`).
+	Then *string `json:"then,omitempty"`
+
+	// Version Optional optimistic concurrency version alias when `base_version` is omitted.
+	Version *int64 `json:"version,omitempty"`
+
+	// WhenCel Boolean CEL expression evaluated against `action`.
+	WhenCel *string `json:"when_cel,omitempty"`
+}
+
+// PolicyRulesPutInput Request payload for `PUT /api/v1/policies`, supporting either a single policy rule upsert or a transactional batch via `rules`.
+type PolicyRulesPutInput struct {
+	// BaseVersion Expected version for optimistic compare-and-swap on single-rule upsert (`0` requires a new row).
+	BaseVersion *int64 `json:"base_version,omitempty"`
+
+	// DeleteIds Optional list of policy rule ULIDs to delete atomically in the same transaction.
+	DeleteIds *[]string `json:"delete_ids,omitempty"`
+
+	// DeviceId Optional paired device ULID to receive the queued `policy.put` sync command (defaults to all active account devices).
+	DeviceId *string `json:"device_id,omitempty"`
+
+	// GrantedOnKindCard Whether the rule was granted on an always-ask action-kind card.
+	GrantedOnKindCard *bool `json:"granted_on_kind_card,omitempty"`
+
+	// Id Policy rule ULID for single-rule upsert (optional; generated when omitted).
+	Id *string `json:"id,omitempty"`
+
+	// Reason Optional explanation for single-rule upsert.
+	Reason *string `json:"reason,omitempty"`
+
+	// RuleId Human-readable rule identifier for single-rule upsert.
+	RuleId *string `json:"rule_id,omitempty"`
+
+	// Rules Batch of policy rules to upsert atomically in one transaction.
+	Rules *[]PolicyRuleInput `json:"rules,omitempty"`
+
+	// Scope Rule precedence scope (`org`, `user`, `conversation`, `plugin`, or `default`).
+	Scope *string `json:"scope,omitempty"`
+
+	// Then Policy outcome (`allow`, `ask`, `block`, or `deny`) for single-rule upsert.
+	Then *string `json:"then,omitempty"`
+
+	// Version Optional expected version alias for single-rule upsert.
+	Version *int64 `json:"version,omitempty"`
+
+	// WhenCel Boolean CEL expression for single-rule upsert.
+	WhenCel              *string        `json:"when_cel,omitempty"`
+	AdditionalProperties map[string]any `json:"-"`
+}
+
+// PolicyRulesPutResult Result of `PUT /api/v1/policies`, carrying the saved `PolicyRule` projection fields alongside the full saved `items` list and enqueued device command identifiers.
+type PolicyRulesPutResult struct {
+	// CommandIds Cloud-to-bot command IDs enqueued for paired devices (`config.changed` / `policy.put`).
+	CommandIds        *[]string `json:"command_ids,omitempty"`
+	GrantedOnKindCard *bool     `json:"granted_on_kind_card,omitempty"`
+	Id                *string   `json:"id,omitempty"`
+
+	// Items All policy rules saved by this request.
+	Items *[]PolicyRule `json:"items,omitempty"`
+
+	// Queued True when one or more device sync commands were queued for delivery.
+	Queued  *bool   `json:"queued,omitempty"`
+	Reason  *string `json:"reason,omitempty"`
+	RuleId  *string `json:"rule_id,omitempty"`
+	Scope   *string `json:"scope,omitempty"`
+	Then    *string `json:"then,omitempty"`
+	Version *int64  `json:"version,omitempty"`
+	WhenCel *string `json:"when_cel,omitempty"`
+}
+
+// PolicyTestAction Sample action evaluated by `POST /api/v1/policies/test` against the five-step policy engine.
+type PolicyTestAction struct {
+	// AmountUsd Optional monetary amount in USD for `pay` actions.
+	AmountUsd *float64 `json:"amount_usd,omitempty"`
+
+	// Args Optional tool argument map checked by hard-block detectors.
+	Args *map[string]any `json:"args,omitempty"`
+
+	// Bot Bot identifier or slug performing the action.
+	Bot *string `json:"bot,omitempty"`
+
+	// BrowserBackend Optional browser backend identifier (`playwright-mcp`, `browserbase-mcp`, etc.).
+	BrowserBackend *string `json:"browser_backend,omitempty"`
+
+	// BrowserTier Optional browser tier (`cloud_stateless`, `local_only`, `cloud_stealth`).
+	BrowserTier *string `json:"browser_tier,omitempty"`
+
+	// Kind Action kind (`read`, `change`, `exec`, `pay`, `send`, `publish`, `delete`, `share`, `credential_change`, `account_setting`).
+	Kind *string `json:"kind,omitempty"`
+
+	// Origin Run origin (`person`, `routine`, `delegation`, `webhook`, `email`, `other`).
+	Origin *string `json:"origin,omitempty"`
+
+	// Recipients Optional outbound message/share recipients.
+	Recipients *[]string `json:"recipients,omitempty"`
+
+	// RoutingMode Optional browser routing mode (`auto`, `local_only`, `cloud_stateless`, `cloud_stealth`).
+	RoutingMode *string `json:"routing_mode,omitempty"`
+
+	// Site Target site hostname or URL.
+	Site *string `json:"site,omitempty"`
+
+	// Tainted Whether the simulated run has ingested untrusted content.
+	Tainted *bool `json:"tainted,omitempty"`
+
+	// Target Optional target resource identifier.
+	Target *string `json:"target,omitempty"`
+
+	// Tool Tool name being evaluated (e.g. `browser_navigate`, `email_send`).
+	Tool *string `json:"tool,omitempty"`
+}
+
+// PolicyTestInput Request payload for `POST /api/v1/policies/test` to dry-run policy rules against a sample action (or optionally forward live to a paired bot device).
+type PolicyTestInput struct {
+	// Action Sample action evaluated by `POST /api/v1/policies/test` against the five-step policy engine.
+	Action *PolicyTestAction `json:"action,omitempty"`
+
+	// DeviceId Optional paired device ULID when `forward` is true.
+	DeviceId *string `json:"device_id,omitempty"`
+
+	// Forward When true, forwards the test request through the live device tunnel (`503 bot_offline` if disconnected).
+	Forward *bool `json:"forward,omitempty"`
+
+	// IncludeStored Whether to include persisted account policy rules alongside candidate `rules` (defaults to `true` when `rules` is omitted).
+	IncludeStored *bool `json:"include_stored,omitempty"`
+
+	// Mode Bot approval mode used in Step 5 (`ask`, `auto`, or `full`; defaults to `ask`).
+	Mode *string `json:"mode,omitempty"`
+
+	// Rules Optional candidate policy rules to evaluate (compiled and validated before evaluation).
+	Rules                *[]PolicyRuleInput `json:"rules,omitempty"`
+	AdditionalProperties map[string]any     `json:"-"`
+}
+
+// PolicyTestResult Decision returned by `POST /api/v1/policies/test`, including the winning outcome, evaluation step, matched rule metadata, and `PolicyRule` projection fields when a rule matched.
+type PolicyTestResult struct {
+	// EvaluatedRules Number of compiled policy rules evaluated during the dry run.
+	EvaluatedRules    *int32  `json:"evaluated_rules,omitempty"`
 	GrantedOnKindCard *bool   `json:"granted_on_kind_card,omitempty"`
 	Id                *string `json:"id,omitempty"`
-	Reason            *string `json:"reason,omitempty"`
-	RuleId            *string `json:"rule_id,omitempty"`
-	Scope             *string `json:"scope,omitempty"`
-	Then              *string `json:"then,omitempty"`
-	Version           *int64  `json:"version,omitempty"`
-	WhenCel           *string `json:"when_cel,omitempty"`
+
+	// MatchedRule Projection of table `policy_rules` (secret and tenant columns never returned).
+	MatchedRule *PolicyRule `json:"matched_rule,omitempty"`
+
+	// MatchedRuleId Rule identifier of the matched policy rule, if any.
+	MatchedRuleId *string `json:"matched_rule_id,omitempty"`
+
+	// Outcome Final five-step policy decision (`allow`, `ask`, or `deny`).
+	Outcome *string `json:"outcome,omitempty"`
+	Reason  *string `json:"reason,omitempty"`
+	RuleId  *string `json:"rule_id,omitempty"`
+	Scope   *string `json:"scope,omitempty"`
+
+	// Step Decision pipeline step that determined the outcome (`hard_block`, `kind`, `rule`, `taint`, or `mode`).
+	Step *string `json:"step,omitempty"`
+
+	// Tainted Whether taint escalation applied during evaluation.
+	Tainted *bool   `json:"tainted,omitempty"`
+	Then    *string `json:"then,omitempty"`
+	Version *int64  `json:"version,omitempty"`
+	WhenCel *string `json:"when_cel,omitempty"`
 }
 
 // Problem defines model for Problem.
@@ -1132,18 +1331,24 @@ type UpdatePluginParams struct {
 type ListPolicyRulesParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
 	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
-}
 
-// PutPolicyRulesJSONBody defines body for PutPolicyRules for application/json ContentType.
-type PutPolicyRulesJSONBody map[string]any
+	// Scope Filter policy rules by canonical scope (`org`, `user`, `conversation`, `plugin`, or `default`).
+	Scope *string `form:"scope,omitempty" json:"scope,omitempty"`
+
+	// RuleId Filter policy rules by exact `rule_id`.
+	RuleId *string `form:"rule_id,omitempty" json:"rule_id,omitempty"`
+
+	// Then Filter policy rules by decision outcome (`allow`, `ask`, `block`, or `deny`).
+	Then *string `form:"then,omitempty" json:"then,omitempty"`
+
+	// GrantedOnKindCard Filter policy rules by whether they were granted on an always-ask action-kind card.
+	GrantedOnKindCard *bool `form:"granted_on_kind_card,omitempty" json:"granted_on_kind_card,omitempty"`
+}
 
 // PutPolicyRulesParams defines parameters for PutPolicyRules.
 type PutPolicyRulesParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
-
-// TestPolicyRulesJSONBody defines body for TestPolicyRules for application/json ContentType.
-type TestPolicyRulesJSONBody map[string]any
 
 // TestPolicyRulesParams defines parameters for TestPolicyRules.
 type TestPolicyRulesParams struct {
@@ -1582,10 +1787,10 @@ type InstallPluginJSONRequestBody InstallPluginJSONBody
 type UpdatePluginJSONRequestBody UpdatePluginJSONBody
 
 // PutPolicyRulesJSONRequestBody defines body for PutPolicyRules for application/json ContentType.
-type PutPolicyRulesJSONRequestBody PutPolicyRulesJSONBody
+type PutPolicyRulesJSONRequestBody = PolicyRulesPutInput
 
 // TestPolicyRulesJSONRequestBody defines body for TestPolicyRules for application/json ContentType.
-type TestPolicyRulesJSONRequestBody TestPolicyRulesJSONBody
+type TestPolicyRulesJSONRequestBody = PolicyTestInput
 
 // RegisterPushTokenJSONRequestBody defines body for RegisterPushToken for application/json ContentType.
 type RegisterPushTokenJSONRequestBody RegisterPushTokenJSONBody
@@ -1655,6 +1860,382 @@ type ScimCreateUserJSONRequestBody ScimCreateUserJSONBody
 
 // ScimPatchUserJSONRequestBody defines body for ScimPatchUser for application/json ContentType.
 type ScimPatchUserJSONRequestBody ScimPatchUserJSONBody
+
+// Getter for additional properties for PolicyRulesPutInput. Returns the specified
+// element and whether it was found
+func (a PolicyRulesPutInput) Get(fieldName string) (value any, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for PolicyRulesPutInput
+func (a *PolicyRulesPutInput) Set(fieldName string, value any) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]any)
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for PolicyRulesPutInput to handle AdditionalProperties
+func (a *PolicyRulesPutInput) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := runtime.JSONUnmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["base_version"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.BaseVersion)
+		if err != nil {
+			return fmt.Errorf("error reading 'base_version': %w", err)
+		}
+		delete(object, "base_version")
+	}
+
+	if raw, found := object["delete_ids"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.DeleteIds)
+		if err != nil {
+			return fmt.Errorf("error reading 'delete_ids': %w", err)
+		}
+		delete(object, "delete_ids")
+	}
+
+	if raw, found := object["device_id"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.DeviceId)
+		if err != nil {
+			return fmt.Errorf("error reading 'device_id': %w", err)
+		}
+		delete(object, "device_id")
+	}
+
+	if raw, found := object["granted_on_kind_card"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.GrantedOnKindCard)
+		if err != nil {
+			return fmt.Errorf("error reading 'granted_on_kind_card': %w", err)
+		}
+		delete(object, "granted_on_kind_card")
+	}
+
+	if raw, found := object["id"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Id)
+		if err != nil {
+			return fmt.Errorf("error reading 'id': %w", err)
+		}
+		delete(object, "id")
+	}
+
+	if raw, found := object["reason"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Reason)
+		if err != nil {
+			return fmt.Errorf("error reading 'reason': %w", err)
+		}
+		delete(object, "reason")
+	}
+
+	if raw, found := object["rule_id"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.RuleId)
+		if err != nil {
+			return fmt.Errorf("error reading 'rule_id': %w", err)
+		}
+		delete(object, "rule_id")
+	}
+
+	if raw, found := object["rules"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Rules)
+		if err != nil {
+			return fmt.Errorf("error reading 'rules': %w", err)
+		}
+		delete(object, "rules")
+	}
+
+	if raw, found := object["scope"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Scope)
+		if err != nil {
+			return fmt.Errorf("error reading 'scope': %w", err)
+		}
+		delete(object, "scope")
+	}
+
+	if raw, found := object["then"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Then)
+		if err != nil {
+			return fmt.Errorf("error reading 'then': %w", err)
+		}
+		delete(object, "then")
+	}
+
+	if raw, found := object["version"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Version)
+		if err != nil {
+			return fmt.Errorf("error reading 'version': %w", err)
+		}
+		delete(object, "version")
+	}
+
+	if raw, found := object["when_cel"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.WhenCel)
+		if err != nil {
+			return fmt.Errorf("error reading 'when_cel': %w", err)
+		}
+		delete(object, "when_cel")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]any)
+		for fieldName, fieldBuf := range object {
+			var fieldVal any
+			err := runtime.JSONUnmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for PolicyRulesPutInput to handle AdditionalProperties
+func (a PolicyRulesPutInput) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	if a.BaseVersion != nil {
+		object["base_version"], err = runtime.JSONMarshal(a.BaseVersion)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'base_version': %w", err)
+		}
+	}
+
+	if a.DeleteIds != nil {
+		object["delete_ids"], err = runtime.JSONMarshal(a.DeleteIds)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'delete_ids': %w", err)
+		}
+	}
+
+	if a.DeviceId != nil {
+		object["device_id"], err = runtime.JSONMarshal(a.DeviceId)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'device_id': %w", err)
+		}
+	}
+
+	if a.GrantedOnKindCard != nil {
+		object["granted_on_kind_card"], err = runtime.JSONMarshal(a.GrantedOnKindCard)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'granted_on_kind_card': %w", err)
+		}
+	}
+
+	if a.Id != nil {
+		object["id"], err = runtime.JSONMarshal(a.Id)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'id': %w", err)
+		}
+	}
+
+	if a.Reason != nil {
+		object["reason"], err = runtime.JSONMarshal(a.Reason)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'reason': %w", err)
+		}
+	}
+
+	if a.RuleId != nil {
+		object["rule_id"], err = runtime.JSONMarshal(a.RuleId)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'rule_id': %w", err)
+		}
+	}
+
+	if a.Rules != nil {
+		object["rules"], err = runtime.JSONMarshal(a.Rules)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'rules': %w", err)
+		}
+	}
+
+	if a.Scope != nil {
+		object["scope"], err = runtime.JSONMarshal(a.Scope)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'scope': %w", err)
+		}
+	}
+
+	if a.Then != nil {
+		object["then"], err = runtime.JSONMarshal(a.Then)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'then': %w", err)
+		}
+	}
+
+	if a.Version != nil {
+		object["version"], err = runtime.JSONMarshal(a.Version)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'version': %w", err)
+		}
+	}
+
+	if a.WhenCel != nil {
+		object["when_cel"], err = runtime.JSONMarshal(a.WhenCel)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'when_cel': %w", err)
+		}
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = runtime.JSONMarshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return runtime.JSONMarshal(object)
+}
+
+// Getter for additional properties for PolicyTestInput. Returns the specified
+// element and whether it was found
+func (a PolicyTestInput) Get(fieldName string) (value any, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for PolicyTestInput
+func (a *PolicyTestInput) Set(fieldName string, value any) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]any)
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for PolicyTestInput to handle AdditionalProperties
+func (a *PolicyTestInput) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := runtime.JSONUnmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["action"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Action)
+		if err != nil {
+			return fmt.Errorf("error reading 'action': %w", err)
+		}
+		delete(object, "action")
+	}
+
+	if raw, found := object["device_id"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.DeviceId)
+		if err != nil {
+			return fmt.Errorf("error reading 'device_id': %w", err)
+		}
+		delete(object, "device_id")
+	}
+
+	if raw, found := object["forward"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Forward)
+		if err != nil {
+			return fmt.Errorf("error reading 'forward': %w", err)
+		}
+		delete(object, "forward")
+	}
+
+	if raw, found := object["include_stored"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.IncludeStored)
+		if err != nil {
+			return fmt.Errorf("error reading 'include_stored': %w", err)
+		}
+		delete(object, "include_stored")
+	}
+
+	if raw, found := object["mode"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Mode)
+		if err != nil {
+			return fmt.Errorf("error reading 'mode': %w", err)
+		}
+		delete(object, "mode")
+	}
+
+	if raw, found := object["rules"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Rules)
+		if err != nil {
+			return fmt.Errorf("error reading 'rules': %w", err)
+		}
+		delete(object, "rules")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]any)
+		for fieldName, fieldBuf := range object {
+			var fieldVal any
+			err := runtime.JSONUnmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for PolicyTestInput to handle AdditionalProperties
+func (a PolicyTestInput) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	if a.Action != nil {
+		object["action"], err = runtime.JSONMarshal(a.Action)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'action': %w", err)
+		}
+	}
+
+	if a.DeviceId != nil {
+		object["device_id"], err = runtime.JSONMarshal(a.DeviceId)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'device_id': %w", err)
+		}
+	}
+
+	if a.Forward != nil {
+		object["forward"], err = runtime.JSONMarshal(a.Forward)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'forward': %w", err)
+		}
+	}
+
+	if a.IncludeStored != nil {
+		object["include_stored"], err = runtime.JSONMarshal(a.IncludeStored)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'include_stored': %w", err)
+		}
+	}
+
+	if a.Mode != nil {
+		object["mode"], err = runtime.JSONMarshal(a.Mode)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'mode': %w", err)
+		}
+	}
+
+	if a.Rules != nil {
+		object["rules"], err = runtime.JSONMarshal(a.Rules)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'rules': %w", err)
+		}
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = runtime.JSONMarshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return runtime.JSONMarshal(object)
+}
 
 // RequestEditorFn is the function signature for the RequestEditor callback function
 type RequestEditorFn func(ctx context.Context, req *http.Request) error
@@ -2885,10 +3466,28 @@ type ClientInterface interface {
 
 	// ListPolicyRules List policy rules
 	//
+	// Returns cursor-paginated policy rules scoped to the authenticated caller's
+	// active tenant account from the cloud database copy (works offline while
+	// paired bots are disconnected).
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: policy, act: read}`).
+	// - Supports optional filtering by `scope`, `rule_id`, `then`, and
+	//   `granted_on_kind_card`.
+	//
 	// Corresponds with GET /api/v1/policies (the `ListPolicyRules` operationId).
 	ListPolicyRules(ctx context.Context, params *ListPolicyRulesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// PutPolicyRulesWithBody Put policy rules
+	//
+	// Validates CEL expressions, persists one or more policy rules in the cloud
+	// database copy with optimistic version checks, records a hash-chained
+	// audit entry, and enqueues ordered `policy.put` commands to paired bot
+	// devices (queued when devices are offline, per `DOMAIN-FLOWS.md` F4).
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: policy, act: admin}`).
+	// - Supports `Idempotency-Key` for safe retries.
+	// - Invalid scopes, outcomes, ULIDs, or CEL syntax return `422 application/problem+json`
+	//   with an RFC 6901 JSON `pointer` to the offending field.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2897,6 +3496,16 @@ type ClientInterface interface {
 
 	// PutPolicyRules Put policy rules
 	//
+	// Validates CEL expressions, persists one or more policy rules in the cloud
+	// database copy with optimistic version checks, records a hash-chained
+	// audit entry, and enqueues ordered `policy.put` commands to paired bot
+	// devices (queued when devices are offline, per `DOMAIN-FLOWS.md` F4).
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: policy, act: admin}`).
+	// - Supports `Idempotency-Key` for safe retries.
+	// - Invalid scopes, outcomes, ULIDs, or CEL syntax return `422 application/problem+json`
+	//   with an RFC 6901 JSON `pointer` to the offending field.
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with PUT /api/v1/policies (the `PutPolicyRules` operationId).
@@ -2904,12 +3513,32 @@ type ClientInterface interface {
 
 	// TestPolicyRulesWithBody Test policy rules
 	//
+	// Evaluates a sample action against the account's persisted policy rules
+	// and/or candidate draft rules through the five-step policy engine without
+	// mutating persisted rules. Optionally forwards live evaluation through the
+	// device tunnel when `forward: true` and `device_id` are supplied (returning
+	// `503 bot_offline` if the device is disconnected).
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: policy, act: admin}`).
+	// - Invalid CEL expressions, scopes, outcomes, or action fields return
+	//   `422 application/problem+json` with a JSON `pointer` to the field.
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /api/v1/policies/test (the `TestPolicyRules` operationId).
 	TestPolicyRulesWithBody(ctx context.Context, params *TestPolicyRulesParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// TestPolicyRules Test policy rules
+	//
+	// Evaluates a sample action against the account's persisted policy rules
+	// and/or candidate draft rules through the five-step policy engine without
+	// mutating persisted rules. Optionally forwards live evaluation through the
+	// device tunnel when `forward: true` and `device_id` are supplied (returning
+	// `503 bot_offline` if the device is disconnected).
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: policy, act: admin}`).
+	// - Invalid CEL expressions, scopes, outcomes, or action fields return
+	//   `422 application/problem+json` with a JSON `pointer` to the field.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -6259,6 +6888,14 @@ func (c *Client) UpdatePlugin(ctx context.Context, name string, params *UpdatePl
 
 // ListPolicyRules List policy rules
 //
+// Returns cursor-paginated policy rules scoped to the authenticated caller's
+// active tenant account from the cloud database copy (works offline while
+// paired bots are disconnected).
+//
+//   - Enforced by the shared Casbin enforcer (`x-authz: {obj: policy, act: read}`).
+//   - Supports optional filtering by `scope`, `rule_id`, `then`, and
+//     `granted_on_kind_card`.
+//
 // Corresponds with GET /api/v1/policies (the `ListPolicyRules` operationId).
 func (c *Client) ListPolicyRules(ctx context.Context, params *ListPolicyRulesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListPolicyRulesRequest(c.Server, params)
@@ -6273,6 +6910,16 @@ func (c *Client) ListPolicyRules(ctx context.Context, params *ListPolicyRulesPar
 }
 
 // PutPolicyRulesWithBody Put policy rules
+//
+// Validates CEL expressions, persists one or more policy rules in the cloud
+// database copy with optimistic version checks, records a hash-chained
+// audit entry, and enqueues ordered `policy.put` commands to paired bot
+// devices (queued when devices are offline, per `DOMAIN-FLOWS.md` F4).
+//
+//   - Enforced by the shared Casbin enforcer (`x-authz: {obj: policy, act: admin}`).
+//   - Supports `Idempotency-Key` for safe retries.
+//   - Invalid scopes, outcomes, ULIDs, or CEL syntax return `422 application/problem+json`
+//     with an RFC 6901 JSON `pointer` to the offending field.
 //
 // Takes any type of body and a specified content type.
 //
@@ -6291,6 +6938,16 @@ func (c *Client) PutPolicyRulesWithBody(ctx context.Context, params *PutPolicyRu
 
 // PutPolicyRules Put policy rules
 //
+// Validates CEL expressions, persists one or more policy rules in the cloud
+// database copy with optimistic version checks, records a hash-chained
+// audit entry, and enqueues ordered `policy.put` commands to paired bot
+// devices (queued when devices are offline, per `DOMAIN-FLOWS.md` F4).
+//
+//   - Enforced by the shared Casbin enforcer (`x-authz: {obj: policy, act: admin}`).
+//   - Supports `Idempotency-Key` for safe retries.
+//   - Invalid scopes, outcomes, ULIDs, or CEL syntax return `422 application/problem+json`
+//     with an RFC 6901 JSON `pointer` to the offending field.
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with PUT /api/v1/policies (the `PutPolicyRules` operationId).
@@ -6308,6 +6965,16 @@ func (c *Client) PutPolicyRules(ctx context.Context, params *PutPolicyRulesParam
 
 // TestPolicyRulesWithBody Test policy rules
 //
+// Evaluates a sample action against the account's persisted policy rules
+// and/or candidate draft rules through the five-step policy engine without
+// mutating persisted rules. Optionally forwards live evaluation through the
+// device tunnel when `forward: true` and `device_id` are supplied (returning
+// `503 bot_offline` if the device is disconnected).
+//
+//   - Enforced by the shared Casbin enforcer (`x-authz: {obj: policy, act: admin}`).
+//   - Invalid CEL expressions, scopes, outcomes, or action fields return
+//     `422 application/problem+json` with a JSON `pointer` to the field.
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /api/v1/policies/test (the `TestPolicyRules` operationId).
@@ -6324,6 +6991,16 @@ func (c *Client) TestPolicyRulesWithBody(ctx context.Context, params *TestPolicy
 }
 
 // TestPolicyRules Test policy rules
+//
+// Evaluates a sample action against the account's persisted policy rules
+// and/or candidate draft rules through the five-step policy engine without
+// mutating persisted rules. Optionally forwards live evaluation through the
+// device tunnel when `forward: true` and `device_id` are supplied (returning
+// `503 bot_offline` if the device is disconnected).
+//
+//   - Enforced by the shared Casbin enforcer (`x-authz: {obj: policy, act: admin}`).
+//   - Invalid CEL expressions, scopes, outcomes, or action fields return
+//     `422 application/problem+json` with a JSON `pointer` to the field.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -13794,6 +14471,54 @@ func NewListPolicyRulesRequest(server string, params *ListPolicyRulesParams) (*h
 
 		}
 
+		if params.Scope != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "scope", *params.Scope, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.RuleId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "rule_id", *params.RuleId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Then != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "then", *params.Then, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.GrantedOnKindCard != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "granted_on_kind_card", *params.GrantedOnKindCard, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
 		if encoded := queryValues.Encode(); encoded != "" {
 			rawQueryFragments = append(rawQueryFragments, encoded)
 		}
@@ -17692,12 +18417,30 @@ type ClientWithResponsesInterface interface {
 
 	// ListPolicyRulesWithResponse List policy rules
 	//
+	// Returns cursor-paginated policy rules scoped to the authenticated caller's
+	// active tenant account from the cloud database copy (works offline while
+	// paired bots are disconnected).
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: policy, act: read}`).
+	// - Supports optional filtering by `scope`, `rule_id`, `then`, and
+	//   `granted_on_kind_card`.
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/policies (the `ListPolicyRules` operationId).
 	ListPolicyRulesWithResponse(ctx context.Context, params *ListPolicyRulesParams, reqEditors ...RequestEditorFn) (*ListPolicyRulesResponse, error)
 
 	// PutPolicyRulesWithBodyWithResponse Put policy rules
+	//
+	// Validates CEL expressions, persists one or more policy rules in the cloud
+	// database copy with optimistic version checks, records a hash-chained
+	// audit entry, and enqueues ordered `policy.put` commands to paired bot
+	// devices (queued when devices are offline, per `DOMAIN-FLOWS.md` F4).
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: policy, act: admin}`).
+	// - Supports `Idempotency-Key` for safe retries.
+	// - Invalid scopes, outcomes, ULIDs, or CEL syntax return `422 application/problem+json`
+	//   with an RFC 6901 JSON `pointer` to the offending field.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -17706,6 +18449,16 @@ type ClientWithResponsesInterface interface {
 
 	// PutPolicyRulesWithResponse Put policy rules
 	//
+	// Validates CEL expressions, persists one or more policy rules in the cloud
+	// database copy with optimistic version checks, records a hash-chained
+	// audit entry, and enqueues ordered `policy.put` commands to paired bot
+	// devices (queued when devices are offline, per `DOMAIN-FLOWS.md` F4).
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: policy, act: admin}`).
+	// - Supports `Idempotency-Key` for safe retries.
+	// - Invalid scopes, outcomes, ULIDs, or CEL syntax return `422 application/problem+json`
+	//   with an RFC 6901 JSON `pointer` to the offending field.
+	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PUT /api/v1/policies (the `PutPolicyRules` operationId).
@@ -17713,12 +18466,32 @@ type ClientWithResponsesInterface interface {
 
 	// TestPolicyRulesWithBodyWithResponse Test policy rules
 	//
+	// Evaluates a sample action against the account's persisted policy rules
+	// and/or candidate draft rules through the five-step policy engine without
+	// mutating persisted rules. Optionally forwards live evaluation through the
+	// device tunnel when `forward: true` and `device_id` are supplied (returning
+	// `503 bot_offline` if the device is disconnected).
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: policy, act: admin}`).
+	// - Invalid CEL expressions, scopes, outcomes, or action fields return
+	//   `422 application/problem+json` with a JSON `pointer` to the field.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/policies/test (the `TestPolicyRules` operationId).
 	TestPolicyRulesWithBodyWithResponse(ctx context.Context, params *TestPolicyRulesParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*TestPolicyRulesResponse, error)
 
 	// TestPolicyRulesWithResponse Test policy rules
+	//
+	// Evaluates a sample action against the account's persisted policy rules
+	// and/or candidate draft rules through the five-step policy engine without
+	// mutating persisted rules. Optionally forwards live evaluation through the
+	// device tunnel when `forward: true` and `device_id` are supplied (returning
+	// `503 bot_offline` if the device is disconnected).
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: policy, act: admin}`).
+	// - Invalid CEL expressions, scopes, outcomes, or action fields return
+	//   `422 application/problem+json` with a JSON `pointer` to the field.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -31030,6 +31803,7 @@ func (r UpdatePluginResponse) ContentType() string {
 
 // ListPolicyRulesResponse200Headers the declared response headers of an HTTP 200 response for ListPolicyRules
 type ListPolicyRulesResponse200Headers struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -31148,6 +31922,7 @@ func (r ListPolicyRulesResponse) ContentType() string {
 
 // PutPolicyRulesResponse200Headers the declared response headers of an HTTP 200 response for PutPolicyRules
 type PutPolicyRulesResponse200Headers struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -31156,7 +31931,7 @@ type PutPolicyRulesResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *PolicyRule
+	JSON200 *PolicyRulesPutResult
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -31180,7 +31955,7 @@ type PutPolicyRulesResponse struct {
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r PutPolicyRulesResponse) GetJSON200() *PolicyRule {
+func (r PutPolicyRulesResponse) GetJSON200() *PolicyRulesPutResult {
 	return r.JSON200
 }
 
@@ -31260,6 +32035,7 @@ func (r PutPolicyRulesResponse) ContentType() string {
 
 // TestPolicyRulesResponse200Headers the declared response headers of an HTTP 200 response for TestPolicyRules
 type TestPolicyRulesResponse200Headers struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -31268,7 +32044,7 @@ type TestPolicyRulesResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *PolicyRule
+	JSON200 *PolicyTestResult
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -31292,7 +32068,7 @@ type TestPolicyRulesResponse struct {
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r TestPolicyRulesResponse) GetJSON200() *PolicyRule {
+func (r TestPolicyRulesResponse) GetJSON200() *PolicyTestResult {
 	return r.JSON200
 }
 
@@ -38776,6 +39552,14 @@ func (c *ClientWithResponses) UpdatePluginWithResponse(ctx context.Context, name
 
 // ListPolicyRulesWithResponse List policy rules
 //
+// Returns cursor-paginated policy rules scoped to the authenticated caller's
+// active tenant account from the cloud database copy (works offline while
+// paired bots are disconnected).
+//
+//   - Enforced by the shared Casbin enforcer (`x-authz: {obj: policy, act: read}`).
+//   - Supports optional filtering by `scope`, `rule_id`, `then`, and
+//     `granted_on_kind_card`.
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/policies (the `ListPolicyRules` operationId).
@@ -38788,6 +39572,16 @@ func (c *ClientWithResponses) ListPolicyRulesWithResponse(ctx context.Context, p
 }
 
 // PutPolicyRulesWithBodyWithResponse Put policy rules
+//
+// Validates CEL expressions, persists one or more policy rules in the cloud
+// database copy with optimistic version checks, records a hash-chained
+// audit entry, and enqueues ordered `policy.put` commands to paired bot
+// devices (queued when devices are offline, per `DOMAIN-FLOWS.md` F4).
+//
+//   - Enforced by the shared Casbin enforcer (`x-authz: {obj: policy, act: admin}`).
+//   - Supports `Idempotency-Key` for safe retries.
+//   - Invalid scopes, outcomes, ULIDs, or CEL syntax return `422 application/problem+json`
+//     with an RFC 6901 JSON `pointer` to the offending field.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -38802,6 +39596,16 @@ func (c *ClientWithResponses) PutPolicyRulesWithBodyWithResponse(ctx context.Con
 
 // PutPolicyRulesWithResponse Put policy rules
 //
+// Validates CEL expressions, persists one or more policy rules in the cloud
+// database copy with optimistic version checks, records a hash-chained
+// audit entry, and enqueues ordered `policy.put` commands to paired bot
+// devices (queued when devices are offline, per `DOMAIN-FLOWS.md` F4).
+//
+//   - Enforced by the shared Casbin enforcer (`x-authz: {obj: policy, act: admin}`).
+//   - Supports `Idempotency-Key` for safe retries.
+//   - Invalid scopes, outcomes, ULIDs, or CEL syntax return `422 application/problem+json`
+//     with an RFC 6901 JSON `pointer` to the offending field.
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with PUT /api/v1/policies (the `PutPolicyRules` operationId).
@@ -38815,6 +39619,16 @@ func (c *ClientWithResponses) PutPolicyRulesWithResponse(ctx context.Context, pa
 
 // TestPolicyRulesWithBodyWithResponse Test policy rules
 //
+// Evaluates a sample action against the account's persisted policy rules
+// and/or candidate draft rules through the five-step policy engine without
+// mutating persisted rules. Optionally forwards live evaluation through the
+// device tunnel when `forward: true` and `device_id` are supplied (returning
+// `503 bot_offline` if the device is disconnected).
+//
+//   - Enforced by the shared Casbin enforcer (`x-authz: {obj: policy, act: admin}`).
+//   - Invalid CEL expressions, scopes, outcomes, or action fields return
+//     `422 application/problem+json` with a JSON `pointer` to the field.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/policies/test (the `TestPolicyRules` operationId).
@@ -38827,6 +39641,16 @@ func (c *ClientWithResponses) TestPolicyRulesWithBodyWithResponse(ctx context.Co
 }
 
 // TestPolicyRulesWithResponse Test policy rules
+//
+// Evaluates a sample action against the account's persisted policy rules
+// and/or candidate draft rules through the five-step policy engine without
+// mutating persisted rules. Optionally forwards live evaluation through the
+// device tunnel when `forward: true` and `device_id` are supplied (returning
+// `503 bot_offline` if the device is disconnected).
+//
+//   - Enforced by the shared Casbin enforcer (`x-authz: {obj: policy, act: admin}`).
+//   - Invalid CEL expressions, scopes, outcomes, or action fields return
+//     `422 application/problem+json` with a JSON `pointer` to the field.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -52233,6 +53057,13 @@ func ParseListPolicyRulesResponse(rsp *http.Response) (*ListPolicyRulesResponse,
 	switch {
 	case rsp.StatusCode == 200:
 		var headers ListPolicyRulesResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -52268,7 +53099,7 @@ func ParsePutPolicyRulesResponse(rsp *http.Response) (*PutPolicyRulesResponse, e
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest PolicyRule
+		var dest PolicyRulesPutResult
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -52342,6 +53173,13 @@ func ParsePutPolicyRulesResponse(rsp *http.Response) (*PutPolicyRulesResponse, e
 	switch {
 	case rsp.StatusCode == 200:
 		var headers PutPolicyRulesResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -52377,7 +53215,7 @@ func ParseTestPolicyRulesResponse(rsp *http.Response) (*TestPolicyRulesResponse,
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest PolicyRule
+		var dest PolicyTestResult
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -52451,6 +53289,13 @@ func ParseTestPolicyRulesResponse(rsp *http.Response) (*TestPolicyRulesResponse,
 	switch {
 	case rsp.StatusCode == 200:
 		var headers TestPolicyRulesResponse200Headers
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -63679,6 +64524,58 @@ func (siw *ServerInterfaceWrapper) ListPolicyRules(w http.ResponseWriter, r *htt
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "scope" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "scope", r.URL.Query(), &params.Scope, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "scope"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "scope", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "rule_id" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "rule_id", r.URL.Query(), &params.RuleId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "rule_id"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "rule_id", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "then" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "then", r.URL.Query(), &params.Then, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "then"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "then", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "granted_on_kind_card" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "granted_on_kind_card", r.URL.Query(), &params.GrantedOnKindCard, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "granted_on_kind_card"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "granted_on_kind_card", Err: err})
 		}
 		return
 	}
@@ -88272,6 +89169,7 @@ type ListPolicyRulesResponseObject interface {
 }
 
 type ListPolicyRules200ResponseHeaders struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -88291,6 +89189,15 @@ func (response ListPolicyRules200JSONResponse) VisitListPolicyRulesResponse(w ht
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -88468,12 +89375,13 @@ type PutPolicyRulesResponseObject interface {
 }
 
 type PutPolicyRules200ResponseHeaders struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
 
 type PutPolicyRules200JSONResponse struct {
-	Body    PolicyRule
+	Body    PolicyRulesPutResult
 	Headers PutPolicyRules200ResponseHeaders
 }
 
@@ -88484,6 +89392,15 @@ func (response PutPolicyRules200JSONResponse) VisitPutPolicyRulesResponse(w http
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -88661,12 +89578,13 @@ type TestPolicyRulesResponseObject interface {
 }
 
 type TestPolicyRules200ResponseHeaders struct {
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
 
 type TestPolicyRules200JSONResponse struct {
-	Body    PolicyRule
+	Body    PolicyTestResult
 	Headers TestPolicyRules200ResponseHeaders
 }
 
@@ -88677,6 +89595,15 @@ func (response TestPolicyRules200JSONResponse) VisitTestPolicyRulesResponse(w ht
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -102984,220 +103911,275 @@ func (sh *strictHandler) ScimPatchUser(w http.ResponseWriter, r *http.Request, i
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"77/f/78AAAD//w==",
+	"7L37d9q6tvj7r2hwv2Oc9B4ISfrYa2WNM+5NU9qyVx4MkqyefXZ7QdgT0I4teUsyKaej//sdetjYYIMD",
+	"pCGJ1g+rBGRZr/nRnFPS1I+ax8KIUaBS1I5/1MaAfeD6YxdL6EKICSV0pL4Q3hhCrD7JaQS14xqhEkbA",
+	"az9/1mt/AReEUfWrD8LjJJL6z9rbRoS5RBPzO2JDJMeABjEJfCTHWCIBfAK+/pbDv2MQslZffJeQXBXj",
+	"p3pXhDkOQdpynsZcMK4+EfW+f8fAp7V6jeJQPeeZX5flWK+1fQgjJoF60z9hmmZlGmOWVyZZQ6XLZhri",
+	"72dAR3JcOz48+q1e8JIzEhJZVsxA/5jN0IchjgNZO357UFe5kzAOa8dHB+ovQs1fh/XFrvhZr3EQEaMC",
+	"dPO8x37XNuux6m0qgeqPOIoC4mHVTc2Is0EA4X/+S5guhO84jAIwT/jmBRMcEL+X6SKJZSxqxwf1miRS",
+	"JVbvyvShLRoesFgeDwJMb2s/szX8PxyGtePa/9WcDcGm+VU0O6ZApj75AZV9yc967ZTRYUC8zWrnJZkU",
+	"Vut09usD1Sl9w8967SPjA+L7QDeq0TDNpbBKHzM/P1CdZq9QEkYlcIqDDcegzaSwSskrEHCuJf6B6jX3",
+	"np/12gWTH1lM/Y0qR5nsDXUuhbW7YBIlPz9QxWav+FnX9NfEgs2q1T25bvXO2uft69aH4pqpN6HAvurB",
+	"Kpd7y8967YbiWI4ZJ/+7YQUTMHocfKCS4EAU1zP3xgerZ+4tpp4TTAI8SAq9ZjUHTPbYcBgQCiXsZxLZ",
+	"BIhxFEdCcsAhijMFeLg5ocLLlZKiegpLq6es3RaTNJveEJMASkR29jaUJnug+i++6meardYCTjyPxaau",
+	"+Sc7nP0LPJmoZqqlUB+b1KKP9gR4HCTC1EcSKKYSeSyIQyoQhQlwxEHGnIL/ar9Wr0WcRcAlMZqHxwFL",
+	"8HtYv3bIeKg+1XwsoSFJmBkOiZZUrxEtjBGWirG149r/98+Dxu8njc9///P8otO4/qvxP99+HL37+X+K",
+	"njWq1I/FH6IA057JeeE3EcSjYqXQfsMGqn1U0pOIWO2wShNGpHcL0yfWhAEWsheLe76xtOE5TNjtPTMT",
+	"Hot05Uv6IOJsYvSISr1gkm/YDZiKO+CFVTQ/3bOO6UOD6fp9tc7Y8EFiohpvw3FyS2ixOPE4kbT1Mk4w",
+	"WiSpcRhiPi38TTIW9DwcBBu8vHC4xT6RrQlUJ6d6oAfqiU3HnJfMU4vDx5OsZDTeYyyoGX2TrhpjMS4s",
+	"hPqhF3GYFP76IMOOxdJjZRCKAyij/6bDVWI+Allx/niPA0w9XUjs+0R1Lw46mU6XPIZFa1c/dIyGBAJf",
+	"IMwBKd0gAAk+Gky134TdUUJHSBLvFiQawJDpVD6gPVV7dPibHmCLJQrYoOLAHgRssOlkZvStninGj+0Q",
+	"TYzx0dt3xcAg/wu5jAiV797U6kXuq8WmYVVFfsA2FnU7S/VCrV8WyfUES1ws8mowxBL4RuN4vblEj8Ff",
+	"ppsQKiSPdesXTxAhhIxPezloDhgLAGsXhGrcQJi5b5mq6EFoeb/w62Tm5FxrUJ2OMaVQVXnxTOoNB9eD",
+	"NnkA2O9tOpGUq48sltb3vP2usGJTtS9s8k0lPbjDU1E6RNcTwwnxYKMO2NhiULrKBLZjMygUEr9E205+",
+	"7GkzudDiGJVpTZwFsHSeKFRGoeLknoynU0YlZ8H9Jvm5hx9msj9lVAlN6v6oNOpnj2w48jeFhIXhL5/l",
+	"HkRdjTBXitBGmqdxMlUamx80Iir2ueHJE/NblLa0xpMAoI/n0MjMVBX6qkV1z4bJgmx1iGSffBiCfAwA",
+	"ZBcixnX156e24CYqntZwENjl4XMsvXFxogEW8FdpU9VresW4/JcPxahW4ADvFvyTYo1uxEpN2GIdU1UA",
+	"/CvgWkqKFsONpllmblLguhZEQihWeXx1g9t3ddldbTZgMOd4OnMdL2s4YZ5f9pvYaonGjMvPZQ0obkkQ",
+	"iPcx9YOl3S0k5rK025a4iSSTOFjeP3G06ncly1fgrdI8F+WZw79jwsGvHf8zKeSsB+zIyI7JWXZ1K0GL",
+	"4jJfp1wFFodkpldnI+5bmThn+nJBpB9KJO8rdEvorjdjnJfJIQiBR8VlCJkfB6Ua6Ijj8P7CtHzgrzug",
+	"1x2N6W+l0J0fr+kwTVogbSbbB/XZmJ4N29xbisZZmw6BA/XgXFng95vU8s8+zLR27kWfsIQ7PL1f2WbP",
+	"PVi5lHRWtlFDL+rpzVQbW6l8ZP0kHgtDXCJ8QNVr/eLZfAw4kOOtO4DLFbOYzpnVGdnCYRTk/QiZkur1",
+	"puLnWMxLRF0ylriSJMdUJCrRovDy4EHcF+cF6vxJLMdAJfGU6o08HATAEdGbEuRUDwRjpyfjwa7yIu2X",
+	"/S7TEaHGbf9T6xo1cUSak8NmCP2i9Qn9tDVi5uxZTBklHg5K3nhz1v6wX7gwZjNNVmXnKliYmUqL9mB/",
+	"tI/62Auh/6osa1k1S1U+hAOCBdKzqxLfv3+51gvjso+8AJOw8CU+EVGAp71knOZfdhkZsKBxHGLa4IB9",
+	"Lbn2KaSeKs6WhZjQonYWA0KT0ptUaE+X8vhrfHDw2pv1kv4b+ohx1P+/S9oIQrM6WGVgQUMlRtj3OQih",
+	"sksHssmm1MQrGyuxAG6afo9xJGI92O0AHhLg6G4MFMWUg2DBxJKrFBH3b3rb40PG0R0MkBcQpfoWvkSA",
+	"UOJbOPjtkLJJsuXf6wvi91/VTUUiDgKoLM4/HpT2dtIwe33VYLaf1cdZJxe3jE1TqQv2C9dHs9oCUepA",
+	"kqUpcT3t+QwcrOSlg/hbIc1CxqcfSVDVSWFd/UMSwGP7pWabiArcPCVToF0bXUl+pfz593SkFM4W0w7w",
+	"kOgBKRabuDUcghm0doj199jgX3UF71d95OEID0ig5pAIEy4QDgJ2B74WFKXf4MJ5h6rfCJ+bAcwgqC+b",
+	"a5rRrKy/at75VYCNlnXDFVMGAgqIkGqom3c3ktbO9YnpCJjgIMYZTVOMMQcfAR0y7gFXRahk1c9GRwcT",
+	"XmjUbx9I89aHBkgOHLZX8s1WxI9L4nudzLpBBYIw4nu9ZDlhU2+nninK9hgs1ZM3W7aJihVsIeKS9RMO",
+	"PuHgyV7MSekeq7nRsDiX0kqgQLrXpFxBisKdL6VjzeyKQRPgg0TnU3N5v476d5xIUB+wHxKqPsSibCpk",
+	"g3+VvsI0BFJahtL/lbYnRPKyAZMqZwHBUP2bXSCpMsjVe/X+ncJh3Alw1ZWZKMCbrshA3tOcDsaqRlfh",
+	"0AniEaFtKiQOgspVUc+IHjFPgb/xLhNhJmStj4/swZfCtW39ui0tW8aDgIhxidwJMqJYxhx67LYYBPdb",
+	"JeiwgHjTblxZYYr0Az0eb6wwjTimSiNhtHdLqN/zMC+Yia95DEbNhe9RQDwigymyjyJGEabIrIU3sLi1",
+	"Ut1Q+aFkMwxSGWckagGaZVP/0buGN8YcexI4OuXMux0y7qP3WMDrI2NfJDwyrYK0F4azO13ZtVDMAYui",
+	"VdUys0M1CqZmw3aqCunm0sfgVHmMW7fY/Mhsacu/73P+NTqjjAESU/Jv1S9EjjW8Z7NtHWk/yKv+fume",
+	"3MW3qfGnzBgPfKAemCzQXp/xkcUvX4BkPRH4fl1rSvaYWwmn1XRR8l4fPGJOFJq9f0otU6qSngHErc1+",
+	"EDDvtt/s+0CnJe+YlJ1cVJ0XEiGJhzxGvZhzoN40PclIqMc1PcFHIaNMmvEXTNX4VlI0RXpKypnG5Zq+",
+	"6v2eV7Q56L0Z+ei0daYGDreGpdLjSAA+wiOsYKaHjsrXR30jUH00wZyokbBfzU6YYaVNo7hoA1xGYHwY",
+	"EqpdpUoDtDO9ZKjfuZmp81rCiGIO48jn0waPVcuhfufyajFVU4KQBTr/AAvolfZT63sEnlYodBfNzpoq",
+	"MWfFneiZnRZor3/QR3aGFggjCne6dq8q9lo1Gn4ZgxwDnwn3HRbVaHg/CLa+q5rSUQ5s1qNiSfQHGgEF",
+	"rhUw4yxuCOJbVjPTi68eEIRZ8omYD7FnmyD2iURm47Sel27auvIvBoB/GPcTiPT4jU4KXKh26yOqBmNA",
+	"/rfM71WMSiuwpYy0gEyKsh4kdcey5bQ0vjU9yvpZce4jIpJx91CknNnJCSoTQN6bi6ITy5SN1ZeK7Als",
+	"FOFpwLAxiIo5WUcijiLGtRgD0djASBA6CvL6ShwJ4FL1G0Z6DcJUCQdooDQHNCEY9Y2+tzZQS0EaRphD",
+	"A1O/Ie5wpOTXlLCRLVohW9ldVbSa/cU94osloy5xlswDT6iZyOSAsGShnZmNVwoJHEK20XKOkjX3Y805",
+	"THLbMksKr6xk8JFJajgtGVI40b6rMaB/xxCr+dxUbz+KZR+JKdVdECpK7ll86PriIHV8JR4vu5urWKh3",
+	"a/LqzM9ZatQVDauiqewxpq/i8m11vrrnKwok5b2GQV5C9GCxrZkXDkbL5WKpA3FOcSzcqLRTNsQaE+N9",
+	"emP1fAnzkJ2tPhW/4yFmxso1Wj0rdkHocCULHay/VyOwbMLzMOdTvUNCo3migDfLu4+imUMj2WYRMDrS",
+	"aqt6ZBgHQfKcHq19My0oPgK1CLWQTbg5kzFR5ELSiYqnntOAxX5DssaAyTQ7NeGkr1KNmkO7QHtqAA/J",
+	"aN8bYzoCv4+aOai/yknaysmlDNxb9i8n5Zlb3wyCPExM0+slCCKS0CxroKOopqZJl/mXmDnyHzIOSSdn",
+	"Z0iB7oCnE6nqGh8Coqzz4plpNgPc6yBh+S6SBD8bbQHJi3Zl2bwGIU+84g3/VzqqQeJQzy0lLTPOc96G",
+	"IZlAQ0iIkgEBdEQoFLj0Q21mxWKZOhQyChLzKTKp1Xx0c2XUgH6Ep31b1vxeA5/FucgSNA4HpsXsLqZ7",
+	"aOlpSSRjAcJ8FIdAJQpxhOyOTdU6Y8z9hp4dkA8SPMm4KNy/NSg6Qvie5bY0KP4G8QhFwFWVEgrOpt/F",
+	"rZWc3QngvQH2boEua0+bEtmU+Z0IUYCnd5yMxrIRepGe8ExyZRrYr0B6+6+WFkKSogW3hRJI805PobOn",
+	"T9UEIBT6+wHzcNBjNJjqWd4m0JvHSqbzZDPo4qYLRpFWO/fSJSFDW/UJvoOn9QY8Nes3VCewXnv10RgL",
+	"+scx5vrDLKRLb5ZTukUJpLLRyhaYOBmRQtclReY31QfauFeZmpNukJRjlOo5dzAYM6YVEr23Qn1gSh0v",
+	"eS8Hj0QkOTxQZqrHcsBi6iO7Qbapa4xmz95vNrLH9NLTqysGg02OQr0Dso9jycpHQmaoVBkcgsiCIlzr",
+	"U9pI/YjGTEi92YdxdNM9K9YYsQLvClNIkDAONDF5TNEYC0ToCIT6IqaSx/qT3R1SPNXMDo+XYciUO12J",
+	"nAlwcbEZK9D8rhXLdI0HoH0KKemTJU0ryxRPyAgbEdBjrael5NW9tEE142zNP7JkFlLWvfUm53SRZHbC",
+	"SOTmtz3rwVCFCaYq/zvMfRRoQ5shnChsSqkzWsTSkAyrFZrM1Lu+N8C4y2xhtadMNV5h59tEhWOW6sfq",
+	"Sa2FWSlQ7W2VNSTHnMWjsf5Bt4kthYwphQDt9d8evEaZEFB9RIbIJ8JjlGor5lWJnU+9IPahJyTjSwWK",
+	"IZtUzYSCaOFJfBj5Dk5Vfw9Tn/hYQuLmyjtD+qrOfduENsHM1VhS3mKEqTk7XZbU2IoF+Eo/uVK6z1tF",
+	"MWM0Wpip0auskv4fKFcklerVfaz3dHDMKjtvxyfyjPZmC0LURzZGlRrSZsO5TUcYfbU9s345CMpMwg/J",
+	"0l1uF9gSca/b0ZGoR3eE6i311nqvZyqHlDpat6unvl1KBYl9LHFdt8wK21IPGJxdg/UL9k4kEO2VdNyF",
+	"VkOV1Zv2Sq7jZhT2Y55Uy+fqZzpv7L8+utfS03aNQNsEup73M+WyTxaSrzvn7LKhYZOuy7RXXeEG02mx",
+	"qjWL/TIXgJIoyVmwUdKF48IF4yVrIFs3DVWplkhHRCLQEe106XWsXGVwKCvBxsudea+UUdJLXFZ9NR60",
+	"WqnGeB31tUJjK6j4VeYpW6n3qAQIhIcDI2w6bt5sEM/EsETjeRxb2MbNWzjf5pWd00zDZBXs82E6Cmm1",
+	"Q1yZMped19YHSLzSwVMSK2duW5n+NXlH5pCWrmDhTrNYjK/ZLVTebhaLcU+qB57YwfAowFK9pfhwjtgo",
+	"bE7RWOvCiAjJp2YjXMXW5fahnt0Kt1kT515YdJoSpneM+3bPX2B2DNxn419ms9u2W8+YwVWbzaR+5AMA",
+	"D7e9dxZ8p+wEKwQrwhlxCEEpIr15az7n8ZQlUfU2PaTWjStLQEwf/xxHusC04Xjw78m3IdiocBWmvk1K",
+	"NvNJlQUk4abD1g7dyO8dvW3JsWd7dLtwZF15JOzC7IBmdU9D9smHObZ7ZdbW7lks89ADlYiMaJtmbgGo",
+	"IJGCjGiP0CTe/6NL5yMFudvkfUvshcRPWV0gCqXgllTeZW/ibuzEWbnS4F2rNJclu/kfbBZeFgqIzO3Y",
+	"z3C69Ox4UT9eA/bGGWxU6E6pHulx8Bj3CR09tg6kt22W9uuI4WDroQD0gN401vA2JywhWRRtfFTzi1nw",
+	"aVFfW5oVh4NdJuqBfeyJWWlWk9+qNaFPaXsxJ3J65Y0hTEKtFsdwH8cj1hO3vdTpfNJpo9vZHT+aKIA5",
+	"ZC4WGUsZGQcPCd+b35JbkpYmnwm6SfIxad+/f7le/b6f2jQYsoIVfbNJ1C4WqcHBYznWaynmOMLnm0+X",
+	"6PP1dUfXbqYzIFX7hl5f08NF/Wl3h8+2S6rxYQIB7qNP6b67ARbaR/UHAp/I2fqBx6IpiqkPHOGINFkE",
+	"VP27X5tdj6BLc9JpZ4LJHNcmh1pTNclrx7XX+4f7B2Y731h3YOIgTq4oaP6wn9r+T308yayopaVt+7Xj",
+	"2ieQyQUI+duj/mlvY9IntdPLmNIca1k3i1Hbyq+R+jZ38dLRwcGSWyYWb5eofA9EUpWCeyAu/6zVs3d4",
+	"/Xfjs+raTBCnooztA80k2c967b8b6QUwjdwlYMuez98Ypov3xjRC0VNpYzUzV1TpRw5XPzJ/zcmbg9er",
+	"H8rdSPTm4M3qJ9KbffQDv69+IHuR05ujo9UPZK4k0Y9UeEf2ap6f9drbKk2c3r+kH3hdqYFnN6dkWKpl",
+	"JkXYP7/9rM+g+s9vSgjSOP1K7BKeKrnHIyVxiXTpk9zfGzj2ibF/a/A9vd5JfS/H/5ueBla6tJJGfW43",
+	"yUHV5XsjmZH1LR9UX7LyvWFMpNpx7aTTbpycnl7eXFxf2ZAMJhZWHhA3OszCwzOiXtzss9c1566iM1TR",
+	"svGe+dP1gbLMFJ2fOX/OV+mnQ5tDm0NbBm0GGNuim45YsDneftaXqkdN4wsWpWrSGRHy3KZ5TAbaGz0r",
+	"pDR3am6seiW7IVSfZ0o+F0g/caFX2jpxMuvE+f1yFL7LnpfeWroizJJ+2bdCSDtAOkDuKiAVS1CYwmR7",
+	"yp/Jcy3dj4kC6LXphEgw2HOan9P8HNgc2JaBzfDCom27it+6aKuo9zV/xAK49ZOZ4w6LOOxCyCa/BIcF",
+	"eZny/Qqu5pD2pmgTnl55rTlpf9nSbsRhp6R9hRPLiG6X6Z2Az1V8nVrk1CIHyh10iBmoIW7ws2O6kcqw",
+	"WEPKxMJssAlwTnwj2PYkWx60nVhmLlu6TNM76/GxMJm7Ncux0rFyp1nZiSXKEAexDEESZOai866PzfT8",
+	"Q0Vwti6u29dnrfNWMTyHAZiFg7JtFvpOqQ/m+MyvEn4dNtkJvRP6nd8MocUH+Yl4JLKeCum8nBNa0Sl+",
+	"XzHvnJ1cf7zsnheIuI4svnSJsKNTLCg7L2BRz5DGreg5gL3UFb3Iyv7uoqv5Q/1jvdxl5psW5CrmmsnL",
+	"2WpOXXO0e3E2WmQosRHrNjPHimEXkcYtTJcraSe6Xi9TTTN1d4qaQ9fLVdRwRNCtAUDqhY+I/maDnakR",
+	"6d0ayVpJr5vrz42TTvvP1j+WbL461QfNrLzeF1UvfGXQQs7RyNFol2lkRDzh0W7gqECZav64henKvVET",
+	"dltKqwLrUWfptjM5Ydyd7UxqBO+wMJogm6tMmyTVyzRuTO2deeMY9pLNmxkDZgxLvlv/ZHFGuCrtM+p0",
+	"upd/nZyVYKz5I/m4KjpB8t5KW4jSPHc0PkHaiA4lDiU7H6BgJnpPBCRNTMWdCTZT7FU50b//Cqa4tS6H",
+	"QofC54BCw4zt0dAyass8jH0imyba3HITUSVsmXQv0khM6+/MRAe0F2wmZm4VzyJNfb2Bcqcfr0qymw/t",
+	"6yKKfY8YL99L3dI/PymOVdeKMnRyGHEY2WWMGDncVZDIcdMbMyagkQSNKjUKT3W60hB3zoxbAqwkNrOj",
+	"VZZWjj3rsSe/PK7FsiiQXCzHy8mib2HxGkmYef0EUKnG++zOAEFGFHwkxozLRkAm4CNDDJ7cI0CoTjhQ",
+	"clxx7e7s8lP7onH6+fLyqtVdRFLA7D0TxSQ60z87AjkCOQLtAIEScVwfPPDdXI8sEKaI+OaiMB13HKNE",
+	"zdoaWVgsl6JF/e7Y4tjibLHn59JJpLs6quasrztOJKTml4BgWHm/0goycRhyEONyNHVNgquUhw5RDlFO",
+	"/Xl09cfKZUZR2bIFZsmAjFa0hrV1dX3SvW6cvl+EjhCs6eEgGGDvttSTfCXYaZLGyauT1ycur1eCIW82",
+	"ntcX1rbfQRx8wsGTSGI+AvkHWpBgoS9VasQCkBJV2I7Q6qvHlknslU7gxNWJ6zMQV2EH8/qyqnMQeua8",
+	"bH84ncmtvQQV02kygSP4ToRepFlfTgckCAgdNQc4wPZu3rKdu+9tkl8lqsn7nKg6Y33n99YOUuFIRN9K",
+	"1vpLpkkGFcz29sXHVrdx2m19aM8Fs0vk2xuDd7vUoWhOL54m6ZzV7ljlWPVczyh7MzHfhFf5c5FbBRah",
+	"E0Y8WL75tZ0keok7X1PmuG2vDmUvddsrmRFgNxWvWOARLIXYjU7hCOYI5gj2AgkWW/HfTXzdwWDM2O2y",
+	"xV4PyATem/RfbHJnPTrr0Tmld2LNV4snsvKM7lIBvRdvKi3/Ju+IOJsQH7jekYtlzKssJS1BUcAGohlH",
+	"AcO+WOW/eh+wwY1O6hh0PwYFbOAA5DSmJ+G+UkhAcSLmKckUKDbYJDfQIrAaVVf/uDhtvD+7fF/EqR9i",
+	"jJcGwNGCViVQhRjj3Yx641DhUPFEVuWMrK0PiLxhtSEf2IpQDu/ZC43h8J654A0OUy/YBzRgubPW+s/1",
+	"McXmD1oTJbohUFl02Pr95fXKsOVKQJ05dS8diTn2OPY8EWuKyU3gM2dErUOfOS2pScIkYkwxldr6d0cl",
+	"RyVHpWdHJSPcO0ilHwMmV9ybYG4fKARTgYdH5+cuTXCityuiZ8bBpqI3tytwPXOk1H36YLL1zc3CbhZ2",
+	"KMi6TzfjwFa8Elh640UQ3EQ+3sF51hkSDmEOYbuCMAOJ3TUkmh6jE+BCN//ypaHTXMrHYt5zWGvKtqRb",
+	"dHJkfLmLTt4cUxJC5r9fW+Hz5gStKjJPLy/+anWvTq7blxcrF6Zy0uxUwcdQBfNAdeRz5HsK51/z3Ngc",
+	"fXktcUvsK9MbZxcqFLPRRHJ31rGzjh0JHQmXX/fw6D6+MsiNOF5295VZCvhkErkFAccLx4tfsiCARonI",
+	"Pe66QFzAhE784Exwqo9DmUPZE0dZJ94Wyh5wcYBQIXnspWsDS4jXziZ13HPcc9xz3FvCPZLnxS7SL4SQ",
+	"8enSNdFzneQjCcCtiG6yIjprR7ce6sD4ctdDDXLQ0AIloaIl0doGrn2+4tWn563zy+4/VnGxqQpZCscu",
+	"YD8j1E/cOZbFk+OI48guc0RJXpYjj46REkfZF6W4PTginM3oyObI9jzIpomxPbTlLccHUZFi6rPyLRI3",
+	"1GdG/k71ha4OgQ6BDoEOgcuOE1CfJQT0EmjsKAOjAHva81a6cnCl90900nSOf27ZwIHPga8AfFd250eU",
+	"gcUurhlwFktCV1wZ000SuSWD9ZcMbCO69QJHxJe7XsBnJElomH61tpuPzySrih7Yvby5bl+0Vp6TSgTW",
+	"aXmPoeWluHRcc1x7AqejeEqLjcCWV/XWJluZuicBe+OmrdmSiyH0BePXKnFy+bej4GNQMNcFDoUOhbtt",
+	"9CpqIM2Y5L71DA/19xvA0DxfEYXXrZPTzzkOemOVNFgRMyRJ9BJDytvKOwvV4esFR/iYESA94Z58tX5c",
+	"j5lkVYHX6eeTi4vW2epIHjZbF9D5XsE3ks5wPHI8ehL3zidSvhGQ5qJtrEukAo2q+cN+soGey86el+Kq",
+	"wJRMc9zNDbaOIY4hT+YE+pYAsjWNZll42odnhHM5ObQ5tD2fULVPSj1qhhAOrPSUHU63AnhuUzoSOhI6",
+	"EjoSrjijbhGAwhQbTwOHQuARLFuJBOqnRNSJHREdER0RHRGXb7+lfgaJCTd2DYksjGJpBWbJPQZJqhe5",
+	"KGlr71YlHcpe8r0DMwbMAm8n321w38BMuCpR7PK8c3Pd6la4Y8Bm7JYm73cvQNIfjkqOSk/iToBUzjfD",
+	"0vxdAGtzqUi9av5IPla6irYcXkWGZpqzu5TWieeOXUq7NfHMX0+7kdpQujvgF0jdNzeRu4nckWJhg8C2",
+	"MLFF42LpJoHdnaCdqeII5wi3k/sEnp6p0jRxVas4h6uHdH4wHj4nb/Mpo5IzdxTGMdM5nflCeOfkB08G",
+	"9yKnZ6VqU3Y2Tq+7Z5X52cwApTT2c5ajz8oCTUnmkOOQs/NxoHPI2T3iLAsN/asI4gxTBz4HvmcXJnrH",
+	"ybda14o480CIivZqJ03tbFZnszqOOo5u2WaNMoB5uixt/oiI/7N5S4KgfIv8nyQI5rj6wFQtyCwiTo11",
+	"aqzD74vFr6LQAn6fInw5CIm5bAw4uxPAy7nbNQkTSX1v0zvb30HTQdNBs5rTUyNkxs1BCpEnx03hcQBa",
+	"av1fRkAT+bwySX/hOsuhEZk8C67uiPTGhI5QhzPJPBYItPcFBldMtcOrP9BQlU4gzAH5MCQUfEQoUs2A",
+	"xZR66gNM1LDYnxzuT3EYuI23L1yg1SifSbNIxvnTE+YAIFpyKlv97LbhuW14TtVxZKx4JFsh40nuwpPA",
+	"Q6KKUUW1uU4SO+XGifCzVm7kbKQ/OfXmDt9CuXbzBd+6MwZOuXHKjSNj1T0c+HbnTxjQCXCh21/DcPbn",
+	"qrDNmaQVaZjNe1e3x2Yq5fDi8PIEDmnmxHBGmIxcb3JYMysP1W+XPb28+KvVvTq5bl9e3Ac4uch/pbvF",
+	"zpNED4ydl7JRLN/HbpeYQ+nL3CUWzriymxytL4mGeq8wqA/JxJdunDoN0mHvSQVELQiEujb15m3UbauP",
+	"PkyIt0I9/GDTvMS4qKbuTo1zPHu5apyfyn/Cs+SbtfU3PxWrla62m+vPjQ+tv9qnrcZpt/WhiF7NgNDb",
+	"Jo4iziZL1htOTAIj0meE3rqwqfdSxRIWOmg5aO0ytKycW26hwEj6JuzKa2EPAa+ILTt61GFB4LDlsLU9",
+	"bDkIrQeh/IVALAg2oUwUDwLiNThgPbprqpOASjXmwUeDKZLjlGIe8wFh6qOWf/T27eHvKOKMDRGhOtFA",
+	"yfE2eaT3yy/ZmKp+dkRyRHJE2ikiabncJpJsVmMsEGXI4+ArQOEATUH+gTiW6jW68igCjtqdbVHoh/mw",
+	"YtOElaQqPvokv93cKOGQ4Gyrp7JFwk+EblfdQTN2NDlM2LI9qF39+0NjxC3yOfo5+j2Hc8SKFtsBYP6u",
+	"jy0RUCln0qwDimV6Uyub7ldJee6lTtadrO+8pgN5MUnEPff12kpPJpeqe85bF9ft67PWeeviOr+Mb06Q",
+	"LT0511JJriQHHNbcwTYnUo91sE2PCSSSgZjK1GRDaZrcR47+WpCgMeDA5m5FKC8OXZAxpwINYhL4iGg3",
+	"iJxqj+zEzDwowqpB0JBx7ZM96bTRCEu4wzpZHd2NgX6lfRwE/6W06z7aYxzpPw/7r+qqYfgUeYwOySjm",
+	"4KNhACCRAK5Ug/2v9CttoC9Ejlks0SyXOjKd5AtEaMMGhEJ3RI51KfpjNYd6AYv9Bo5IHwkIhl8pQpzd",
+	"aXlF/Y/qPV2IGJd9BHQCAYtA56DeFHE2UBSIAHhSGLGflCVXEJVUESEIEIcRERJm1ZCYj0AKVT8v5hyo",
+	"DKamlFiV5ujtwQEKBYqAN0xSJEkILJZ1JAgdBTAMyGisjE8/TrWRum5/jN4ioTIhtBFCyFQrYm8M+6hr",
+	"zZn07XKMJRpiogqo6ov6ZrAcI5/d0b7KTmXUt116jGLKAXtjNez7aG/IuKfaYvYUjDj2we/XdUPcRMdo",
+	"iAMB/brOBgeBVUvOsfTGyY+v/kAsMlZZQckYR2M8AUSZyiMzHoD6ESNUauSykEgJvu6Iz4C5HACWCI+U",
+	"FKG9Po8pBe73XyEcRYC5XSggHLE7igR46vWm9Tio98B3L4h91V2chagvmcTBle1tVbs4yvylnuuHqkrg",
+	"p1+rXPb6Hxp/veu/MuNjDBT1jWDtG8dizweJSdBHRKC+bSlELIvQmAlJzaRCfQScM64yTbYR63pz8LEn",
+	"VTkZR5gyOg1ZLJCHgwC4GZeKh43EKykZeneArC2txxcKCY0l6I9eQBSN2h20139z9Dvqnly3emft8/Z1",
+	"64OukB6h/S5IPm2cDCVwXTdFnXmVWkvRZ13ZRUdCniWmYTIM0PKvpWcFBfLio1qJay5pUR/GQWCTWxSZ",
+	"Qb5vesKOGDW+0qbPPJ3FlWJE8nCtPtP1jd9Ae0X+HQOfztwiOFCIXvCADBgLANNNPan6CV2zE7NMnlHT",
+	"WtdojuH/T4IktKdQlDALmZ9Ns+GAjCj4r2r12gQHsfYQaQFOKjknusnXAywgNUhqB/uH+we1ek1PCrXj",
+	"2uFvb5K/PmCpGuDo4Ohd4/CocXh4ffi344OD44OD/6nVa94YvFvwT+Rckt9mSUasdlwbscP9o3f7h0fK",
+	"MsJiXDuu/e6/e/Putffb3wb46N1vv785+g3eHh39Br+//h3evP3Ne/Pm8PW7347e1eq1OQmtHb+r10Lm",
+	"q3IFZKIMWIsJPUZvCVV10Aip6YSx6vPah5PW+eWFGtOcjTgOa8e1Uy02SiW2jVs7rql5xm/4MGkcqu/H",
+	"jMvPcyVW3ydzM7tVTZ9vyf3D397sZ1NPFnpAKxR6lGV64eDgt4WizKa82U9GFrfUhVvoH9viVupq9VqA",
+	"tQfwXNSODzI9cNJp55q/E2A5ZDxcUenyLuCyYOz97fjgra1bvpfiSE3FV+DVjmuvXx8crNdx9R1s+TvG",
+	"b/VB4kzDv840/PXNxUXr7F5tP44HT7btl7TKm0yrXJ1+bn24OWt179UwSmpVBvwh6bDdin657P55z1qm",
+	"WT52FbWQ0BGh35uH+0d/23+7gjdH2Xq33lfCfeMOBrvTm6BqC/lavcvU6tPJdevLyT9yNTtpL1ZqQIac",
+	"CfnQk9i2CJHT1HWNZ6q6/fOeCFFmsVa2Pljr5h4al7HoULKOlOqtGTuqQOXS6miBzmW/rzIIKmhUC+rQ",
+	"Ybk69K26PvFos/jGwrUEg8oe3xYJk5IqEztX1rlBsdj1KwTFZpuM0gVZOMrLwmGVga9Mn6tkrGeHfSfA",
+	"hKKCwY/2cmaTfeKFWRYrRMlp7E9QY3/AWepwQTLXmKUqLzxmHJzF645oDweCWW8I+Nbrs+Dk0x5cxCgg",
+	"xlHItDcqP8/Z5RB2R1USn5OhNE6GzLLmKfbG0Ehipy84mk+COzwVqE9ZQ0jGoY8EQxFn3wkIRGEC3Hg3",
+	"kZA4AOvvsU622tJNKMmC6ikLQ1Lg4v694Y0xx54EjgJ2B9zDQodbColEeiQgJTHaZeXD5BViQ+05sv5n",
+	"QkfaiUSokJh6ULE0bm/rY64slfjfIs4GAYT/WXDG1jOYz3pKa0qiJCZB7bg22xKK4LsH4IP/hxIsPkV4",
+	"qEbWocjA4c3R7/WaXgZV1jZj6BzTKbINrpdc7anbAYvl8SDA9LZWWew7phJFIt9dLCXaq+InXiXLywZ8",
+	"xou8KHxtKmEEHNE4HABXoiXA06s6kqE7TCQawNAgR/IpoaNC8SImFyfti9K+7rLo2hLy8azVuu7dXJz8",
+	"ddI+O3l/1sqKSRbbxvPPUZxZYp2JyNuD1zMRsVMmusklfSAh+WiWEhYKh/b0bK5Xq2IOdUSoF8R6RGDk",
+	"qcEQmGUG+B7pydFKFdJN+V1uIkPPYlD/XLaF/xPI3KSeWSO3X9xrA78ZRijCI0BhLCRSdhkK2Gik+iiW",
+	"aO+vVrdxcPTmVa1aPIn2xceGHtr55XPGbkXzR7JEabftl+259YBM4AsM1FOVdt3O8nX7bre4I892Qcu2",
+	"rtuU504kbftEkhV2dJdKe0ozhYwtHJCMgDfSrRGfz09OkSAjimXMAZlxVOFMUvf6ovGl9f7z5eWfOa4R",
+	"OlD921BjMFiJtLZJ3dKJ3ZlIhyKHoh1EkZVpBFZMtw0kla1SmyfEBz6D0UYUGgJX5Wl6Yyx1KwRggomV",
+	"IumUA5ZwOsb65kST3DHpXkxqJ81+znxw1xy6/dU7vr/aiDxSjEBeVugTwqUcudc+61jMYt/Mcqiw1bp9",
+	"8bHVbXS6l//9jxKcQTgAX5ndK0HWSlI6hjmGOYY9d4ZBRtx3ll6hEqnlsVPz4vcyY6jOI8jFUnVke6mx",
+	"VFN4oDABws7iLceRZbpZ1yZ0qplTzRzAnrtqxmfSvmPoCr2omWzNK0XWuRd9SrfvOVxVx1Wm4RyqHKp2",
+	"GlXnXoRmm3QTTIVelHy5LqdCL+oleVQg1flpp5GcO5knFVOvaXo4CAbYuy21Is+96PIkluPTJOEvlPcr",
+	"4BN3L6xbi9v+WpwSUC0AyJuN64yc3m8ZTgsI4uATDl4Sa+IPtLA6ZyJJNGKhd0/LKktyJ5124/y0syC9",
+	"EeZiSVzBjvr53Is6WEhnFznwOD3jWeoZWsxR6EUosoJemWFLr5hQaoawMrA+o0wOK+5+TYTtZfqmM6xx",
+	"bmmHsBd7U6sXIZFiYF2G5QKyrYmw+lJP80xcnUrlVCrHo+frZZ4RaTeVquYP88GedPEhAAmL2Pqgv1+C",
+	"rYLDLknGv+KoSw4+bxYPVJny+y506wuXSjMOdkgq66WxzX+BsH1z87abtx0hFs6tbgUPW7IiTCCTeT7c",
+	"RD7e5fnYWSSObI5su0U2w4ynZJHYteUql3gmy8uOhI6EjoSOhEtJaK4XDZO1+93noASxBIDXIKRTBR0A",
+	"HQAdAKsBUBHjSSmCkrFg5QaAa53oEfnndhK4nQQOjs9mJ4G0PHlMD2BFNDZ/qH9+NiMWEM+cGomLtnPG",
+	"CSc7JuFDwrIgK1VIp3M6ndNh9QXuMY1nVEVRgp+d0Tth5ZWZcgxzW/HNbX3/IfL3aGJPkgkgCRRTibDn",
+	"sZjKr9RGjUV7fREP9FWEAniP6DsXzf91IC/1wSciCvC0p6ipr2Q0eejEX2n6pwjikf1Z6seYkrbkXkPb",
+	"LeqhV/bWzRYdMu7NInyJMebgo1MsBoQiML9ytNe3zX2MfrDBv471hRB1Va9jpOa0n/1X5ppKZN5oSnD8",
+	"NT44eO3Nyqr/hr6+y9BI6HzLCcRtLLP+m4NDROhEjf+ex0G3Jw5E/48kqXoj9n2uakVHCFMmx8BtK/+H",
+	"SNo5m+MbRJnsDZXI9u2NLlRnE/tE6otD9V2CKjvVGva+TtXof6AJEWQQABrEEsU0Am5vHcyUJvOm12iY",
+	"0KRfcq/iOdQ2vjqQ3VHgJ54ZqzPJOsk1rfodddmASeIJpB/J3eGR9k/tuHZw+PeDov8OD2r1WnaYKSNA",
+	"vVd/K1c9mR2/ah5SZdDlUr/pIaPz8+Tx0mxssEpT7f9XvX9fO8LqtaWFP9AX96Wj39xK3xPE7x0cHr1+",
+	"8/bd3377HQ88H4bJ3yp9PDBH5Pjx0nyt0C5//T3udDiHKjP3Onct6OtIQ/AJ5vNXLphBnFLL3bfgtBin",
+	"xdxje0jugAysbxOqeXVOYSmNV35yc/250br4eNk9bXXnVJemnp90+UUlNUYwrqaKQFm6bIj6aprXE/zP",
+	"PvJwhAckUNpMhAnX92CzO3tTsRzD18KpfHYxc179sRrC3lIV4VX9KwU1Q2XDjwocQqKa9K+m1APf6i+8",
+	"b66ZjjiT4Emh8cFZLPWF3krdsDf9oVgAkmMiUISnAcP6GuUx8fXFNz4R+haA7Ox+09bFZ1T8YaqKrIcU",
+	"YYNYqyMJe79xOssjQn2IgPr6RuP9eWVrpUJVpjRMO5me3Vh/mBC4K1QgbA8vdL3qcq1PmCfX0yPuMePn",
+	"xvE/C2XGvlc7WYt+jiLOJhoKhb8PWOmjVhqLLQzz47dqisKbe2kAuT7+9cpAMumYcTzimErhNAKnETiN",
+	"4B4awRRFOVDvknYQMj5tGlO/dAXtE8grneJcJ/91wTn06z6SAJwD0wn67gu69ZiFiZTM5Fx/sf7qkHm+",
+	"qvOydX7Z/YfeHl6yyjMnzO6MqUOSQ9LzXFPZIpLmFlXWYlJG9WDE9xrJBSLLd+9cEt/rpClfYgSPbAu4",
+	"rTeOZy93643CBooyMEiIpn64F8+wHxKa8kw93osyIrYSa8qo6nQv/2p/aHUbJ532qrAeORl2Wtd9tK48",
+	"/hynHKeeQHCPHKl2C1SlaljzR/Ixudx22Qnj5UQr2OE3y9zt83N4dHh8ySeNnzwej1efu3OAdIB0gHSA",
+	"XOP83dPAYxTEI0JX3Q4nJA4C8Ds28Ut04Jm626ZwHjxHtpd8O5zlAYpSICR0S75Ze6nUZFB1WaJzdvOp",
+	"fXFVhLSmLWa5gmeF2Ui2c+jdSyGbw6HjluPWLnPLDlQLrA15lVfItgesH8qGXBqn94aS5cwqsEj1Py5G",
+	"rxPFXfEeJWN4h4SxPEzvnO3zMBL3zc3abtZ2qCjckjlvbOymrWGm7masPePlFofxnO/g5O3sFkdAR8Cd",
+	"XWrbTbOFBcSzvtSlR1KNU7QR4RGh+gioCQ+CeByAQMJjEeijm+UROL7SwqgbaMhZqB/zAhb7yMcSD8xZ",
+	"tGiK9u4YvxWIDYcBoYDuxiSArzTCijpowKRAmAPyifAYpeBJ8DcNpGHqlQ+loQ+LXsVRxLgUiEUGkWhI",
+	"AgmK2fr8qG6Dfh31VZPYoCGqHUywj68Uob4+uQd+j9HeLaF+z8PcLzxXekaENOGfuqp9H95ZX5/v94+6",
+	"bvleHkyRhymjxMOB6XK012d8lERKUf96jE6AC10V9bcZov06Yhz1fRjiOJD9V/u1upkp/x2D3hGdxLFS",
+	"mdZWzI2VCgrfsSdnfVH2Qvv7Vl7pg0cUDxCLpcdC1Tj6XLaO/yJu1T+DgHm3aWPQaXlLqJGzlVLdjcFE",
+	"YRnDFN0BB2RHIWIUYWpPTTewuLXnqhtqaCI1NMvKVjSMi8o6YCwATDc1joTBXwhGFnLHojvZ2qZHoZPQ",
+	"KtnD0Mlq0o/i4h8PcSBgadiSQxNeJL0KWB/J1ohoMBpMFdBACAVBYqcZUxqf6ZIkQ+24pkdFI0nUUL83",
+	"rE5rBOC4xvhIzRRqENj0qi6J/nJYr92NgfY8CPRxa9Vq+7rb/uu/0FetH3+toa/xwcHRO/N/27f7gkgw",
+	"idRb99OALV9rtZ/f5k5Eb7TSlsLr8ZfZ3BFop4S6RT8iZG5uyCqiiRK4vhFuYsVVPQmtlNHLs/Zpu3WV",
+	"OSGZl07bGSDQaesMwfeIm4qKOoqUbAiliVEdJiRkHPLznol0YjTKrzSvUuooY0qHC4mQxEOWqsgbg3cr",
+	"6oiDx7gvENbSrxhBKPhfqQlJBlTyqQnfBvTfMcQgEOM+KN2yb8qwH8WyrzmCqa/ng5m++pX6MCEeCLSn",
+	"H/bV/ExR8qVSZq2uq6uJ+h8uz0/aF42PZ5dfrvZDv48+vtmqhqsNigUVt59xMDT+hGlfz60CDxX9JCc6",
+	"iksDtU00OKMLinqi+Ig6ujlrfxBaz1G9J6ZU4u/q0ZhT1H9zdISy833E2SCA8D/VvN9XirINBIe6H0/R",
+	"u98PDtHfry4vVPPqObOf2BlsOATD4SGBwC9SpDvxRnr0tvwsejoaYOmNC3SYm0gAlyiMA0miYG4kY8lC",
+	"pW8H06wyYyRYVUCN616qGBxk1JP3StdEEZ6GOs4OmwBHbw8O0M3Vh5w2onXSRiLqjQhPy/QQnbK2XPeI",
+	"8LRE9cChDkYTCx+ZmEKqNPsHWu+o1wSho0BreIWNYyR9hGkSBCXTSNmGWWiOpcre46lyD6C+VQ9nk5GI",
+	"TizbVPF32/48M8bxBPzFPr1SX1fqTgvRHvH1RFWslx8pvfxbfVO93hkIKw2Ees1MWolL+NnWdF1Z6oKI",
+	"A2ebONvE2Sb3DJGwTdNkzkm+gW1S4ClfuOgpL7gtGyNR2Q9Cz4SWNwiPsBJH4yE3vu//EIktM+dQ/0ox",
+	"9ZuMIw9TX5tByOd4KK1SKMecxaOxzmpIJtAQEqIkA6Aj7Soncsxi+ZWGscQ6gPLsVTqXfXRpHdnBVKn3",
+	"d1hZPQGZALKBHlWpM69KbBckY0ohMJZL3z55jNSU0DdxrU26HvH72qIRsdITwEd7xgIgdPSV9t8evFYW",
+	"Uc/aO31EDMLsS4h4OLd+zuhJjJgFM3PRqmE86UxtcAhr0Wjf/lKjxlo0JXZMqfVyDWJ3zBefT7sxPfGk",
+	"nSHmjkqkw91aHPPDfjaSExnPxKlM8pzZCLXjv709qOtYkMc1LAOsnlDzul5eVyYK42RkVtuBq+IqG0Jq",
+	"N2NE9tXcFsG+x0INE6IFPVHh9BUXZv6LoKcm2pF2U4bM18+LW6ujmEZ+khbVPRUY1YUPaAjoeoLfMU03",
+	"58K348WmUYKdMw3mbYI0Cm3PdtHhCtU/VHa3Ta7XOSuZhE+ms/MVXFIoyzEdbJ1Oaw9TVzUT2XW1Isl7",
+	"0JZYZ9A7jd1p7E5jX+tw5O6r7LEYNyW7BXM2sng7XxdGSinmnViMr1Vad4jofpvx0nZzG/EctXaaWomo",
+	"IwUGJK2wp9yKxXiDUIwFoaDLd+LdXH0uI1Xzh/7XRv4pO0RkDuIsYVbhzX46X3eOyEnkrkikGQe7J49c",
+	"k4JPV4ZWuALMvXHXJn+RQRWSynfSzcguqoJD2YtDmSEB4jMUJCBLv1p7e1WaQwWedc4+NbqtT+2r6+4/",
+	"FiLFzHMtc1y57PDknHg/7bOT86xyUHFQ2fXDk4nMLh4g2n2wNO0+jeWxqRKp/CtJ/EinKp025rQxB87n",
+	"s909JedkBpYnyM7mD/vpZ5PDhN3CMme2+n2Opw+G04JsJukr3XF3p7Q69r5MN7uC0AJ9N4VvfonwAegb",
+	"DwIixuVw7ZgELtSgY5hj2LPfkqxlfUs2d35l4sHQZSWn5PqjAJOwkyR0+HL4cvh6vpcfKWFHUUban4Lq",
+	"pUZyCMsWI86nWYI52Xey72S/7LL7bQn/Qzu9ZrL/I/3c9n82b2G6RJ058f0UBaoZKt3rM8veOagcIR0h",
+	"XyghT3x/hkd0C9Nd1Y9YLAkF0fxhP1XaFNo1aSsRMc3XbQp14rljm0J5Oo5T2bTysInvxWZacWNo9/Lm",
+	"un3RWhpd/uHl7ddtj0pax83gDhE7vy9qO3zImzfr42HpHc07Oye/HBvFoc2h7QlFi98t7WeFUdLkMV2y",
+	"KSmmVvoudOwuh0CHQIdAh8DyDUQxTfiHqEbGE2Hgim3uJm03rrjD/aEo+Cy2uc960e1vd4h8ofvbLSN5",
+	"nN/a/nhm8CpG3sFgzNjt0vOGJvUXm/IZeNVsVVrU14H/HFwcXJ6Mdw3dpXKY4EX9+WvY0r2+aHxpvf98",
+	"eflnZbQccyaXXt/Y1b//Mso4o9TB0cHxORmnmh9b5ePaBmopIGOq4BgnUaRKda242uFAndOOLlnGbsOR",
+	"Y8ZTUKji3DGSeJM7r1Ve9wiO2b2Zu/U1y4emh6kOwVt6cET//nCocBqSI5wj3FM/cKIhsSnk5hShbVIO",
+	"JqrW5XH8JAccdmPaMukeC3W/3DfvMOQw9IyC8GkxVhhCkAjybqhcgoxog9CGVVyWrxRekRFt026S9CVG",
+	"Fc01gVvmczx7uct8Ch2IUMRnPEiYpn4idH2qqed7hFZd6Ltqf7poXyzlWvOH/VTdtDSiXk3lSvJ2FuYW",
+	"Vbs51jooOig+AVvTYnEzGs7FjH9YHA4JXRpg6qP+3eHQ4dDh0OGwKg4NNZ4gDiW+hQabAC8n4jW+hcsJ",
+	"cMdEx0THRMfEyvcT4lsw15juJhZvSRCscAGaJC/S9aeq7lx+Dl0v2OWXSH8KLfPF+o6+RKYqEevP9tmZ",
+	"OdRe7LbjgCUYMXVxRO+lRplucAxyDNppD5sWcEOhzSA0pzmtQ6EFvalJwohxWW41tvXvjk+OT45Pz5JP",
+	"RsB3lk8/9L+VgvWVQKrAr2XzdIH6nBjuWKC+3RDD8gB9Dytj39zc7OZmB4XcWZctEGEr3ou48BYnuZOT",
+	"rrMxHMccx3bpBqgnYGA0OUzI6guWtch106SPRz63POWWpxwWn8fyFOIZoDyqprcUkCwIBti7XRYQxqRw",
+	"WqHTCh3+HP5WRH8xsHgCqqEEsWSN7BqEs4Md8RzxHPFWbKUEsYOGsATsjZu2Cop65pPins/xUC6LenWt",
+	"nv2gU1ViX5L1bi4L6Npc2b50NHE02fnVAS27yLcCmCBFf7u+4WgerwiU69bJ6eeqPBF4siSc6BWewC8B",
+	"ilOnHAcdB59NoBo8ga2BMK9aPSAJJYuWkFCyKCeEjoWOhY6FjoWrg3axyLJQpOjYFRrGlJoINoXW5GUE",
+	"9NokmZPtQzM883J3dUekNyZ0hDqcSeaxQKC9LzC4YqoQr/5AQwUwgTAH5MOQUPARoUiVBYsp9dQHE9ds",
+	"f3K4P8Vh8Gv3YDpRWE8UcsNdjRkkk0GTjnPzxfxAJzQz0PWd5V6DA9ZTQ011D1CpJgzw0WCK5BhQyz96",
+	"+/bwd+TDhHiAvDEOAqAjQIQK4oNOkw45NMbUF2N8C7XVEnJ9c9H4fPPeyIfwSNicHDU/cRZHS+JqeiQ8",
+	"I0LaZL/Mt+qRsAuCxdxz9925CfDRJkCPhO8Bc+AFs55HQhQQIdEokY3Uu+qR8F5THvZDfcTd+lbV41Vm",
+	"vJvrz42r0/Z541P38qaz5MCnKqs5E6bl2B2qcjByMHp2MPLMqc+RFfFHp9GimtH8QZYfqlL1MKdSSkBV",
+	"4IIg7kyVE78dED8zpndH/JTsSG9cLGQd9dOuyZjTKJxG4ZC2Q0jTANlNheJGWNlY6rYwqZxYO7F2Yj3n",
+	"tYitaDyaVN9ctbqVfBZKiJ3LwpHIkei5uixiI+GPjaIF/eIe/opiSDl3hRO93XZX7Ijo1cv1+E8gH0q4",
+	"vrn52M3HDgozKIxA7g4RVrkvd2zKdcaFg5mD2c55L3fFttDF55MEU3mRCZiHAyQk9m5r9VrMg9pxbSxl",
+	"JI6bzXE8Yvs6gQQh90PQvLH1+ZEwTpVax2WxfzPie9m/bcHTv1U2s7+w57GYSpH7LiK3MM19Zfak5b4a",
+	"sPxTHqOqjnow5X7Q17fmso84m+Ag96W99DWb31i1bj4VZ7EkNF8Oe6Ix802yczRTtDCK9TxR8KUng1x2",
+	"5pKJbIN50dyfIyzhToeOSb+NgnhE5uoNIyIkn+YbP2T5bwYBG+QeI3QIXA/PbCoSBJpqmRajkkhzj22+",
+	"eWOfyFzRWEA8km+0MWO3uS+iWOSabAw4yI+rKMByyHhuLNm9jz+//fz/AwAA//8=",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

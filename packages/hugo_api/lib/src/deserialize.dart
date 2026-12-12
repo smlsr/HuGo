@@ -41,6 +41,12 @@ import 'package:hugo_api/src/model/permission_pair.dart';
 import 'package:hugo_api/src/model/plan.dart';
 import 'package:hugo_api/src/model/plugin_install.dart';
 import 'package:hugo_api/src/model/policy_rule.dart';
+import 'package:hugo_api/src/model/policy_rule_input.dart';
+import 'package:hugo_api/src/model/policy_rules_put_input.dart';
+import 'package:hugo_api/src/model/policy_rules_put_result.dart';
+import 'package:hugo_api/src/model/policy_test_action.dart';
+import 'package:hugo_api/src/model/policy_test_input.dart';
+import 'package:hugo_api/src/model/policy_test_result.dart';
 import 'package:hugo_api/src/model/problem.dart';
 import 'package:hugo_api/src/model/push_token.dart';
 import 'package:hugo_api/src/model/registry_plugin.dart';
@@ -168,6 +174,18 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PluginInstall.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PolicyRule':
           return PolicyRule.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PolicyRuleInput':
+          return PolicyRuleInput.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PolicyRulesPutInput':
+          return PolicyRulesPutInput.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PolicyRulesPutResult':
+          return PolicyRulesPutResult.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PolicyTestAction':
+          return PolicyTestAction.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PolicyTestInput':
+          return PolicyTestInput.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PolicyTestResult':
+          return PolicyTestResult.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Problem':
           return Problem.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PushToken':
