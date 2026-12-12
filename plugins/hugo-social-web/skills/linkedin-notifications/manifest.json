@@ -1,0 +1,34 @@
+{
+  "id": "linkedin-notifications",
+  "version": "1.0.0",
+  "triggerTerms": [
+    "linkedin notifications",
+    "check linkedin notifications",
+    "read linkedin mentions"
+  ],
+  "requiredCapabilities": [
+    "browser"
+  ],
+  "sites": [
+    "linkedin.com",
+    "www.linkedin.com"
+  ],
+  "actionKinds": [
+    "read"
+  ],
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "max_items": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 50,
+        "default": 10
+      }
+    }
+  },
+  "pace": {
+    "minDelayMs": 600,
+    "maxActionsPerMinute": 30
+  }
+}

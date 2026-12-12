@@ -1,0 +1,31 @@
+{
+  "site": "facebook.com",
+  "start_url": "https://www.facebook.com/pages/",
+  "title": "Acme Page | Facebook (Fixture)",
+  "initial_state": "page",
+  "states": {
+    "page": {
+      "nodes": [
+        { "ref": "e1", "role": "button", "name": "Create post" },
+        { "ref": "e2", "role": "main", "name": "Acme Official Page" }
+      ]
+    },
+    "composer": {
+      "nodes": [
+        { "ref": "e10", "role": "dialog", "name": "Create post" },
+        { "ref": "e11", "role": "textbox", "name": "Write something to Acme..." },
+        { "ref": "e12", "role": "button", "name": "Post" }
+      ]
+    },
+    "published": {
+      "nodes": [
+        { "ref": "e1", "role": "button", "name": "Create post" },
+        { "ref": "e20", "role": "status", "name": "Post published" }
+      ]
+    }
+  },
+  "transitions": [
+    { "from": "page", "on_action": "click", "target_ref": "e1", "to": "composer" },
+    { "from": "composer", "on_action": "click", "target_ref": "e12", "to": "published" }
+  ]
+}

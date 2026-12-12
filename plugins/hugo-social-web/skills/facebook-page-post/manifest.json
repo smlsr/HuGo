@@ -1,0 +1,40 @@
+{
+  "id": "facebook-page-post",
+  "version": "1.0.0",
+  "triggerTerms": [
+    "facebook page post",
+    "post to facebook page",
+    "publish on facebook"
+  ],
+  "requiredCapabilities": [
+    "browser"
+  ],
+  "sites": [
+    "facebook.com",
+    "www.facebook.com"
+  ],
+  "actionKinds": [
+    "publish"
+  ],
+  "parameters": {
+    "type": "object",
+    "required": [
+      "page_name",
+      "text"
+    ],
+    "properties": {
+      "page_name": {
+        "type": "string",
+        "minLength": 1
+      },
+      "text": {
+        "type": "string",
+        "maxLength": 5000
+      }
+    }
+  },
+  "pace": {
+    "minDelayMs": 1000,
+    "maxActionsPerMinute": 15
+  }
+}

@@ -1,0 +1,15 @@
+version: 1
+start_url: https://www.linkedin.com/notifications/
+steps:
+  - id: wait-notifications
+    do: expect
+    expect: {role: region, name_contains: "Notifications", within_ms: 5000}
+  - id: select-all
+    do: click
+    find:
+      - {role: tab, name: "All"}
+      - {role: button, name: "All"}
+    expect: {role: list, name_contains: "Notification list", within_ms: 5000}
+  - id: confirm-feed-loaded
+    do: expect
+    expect: {text_contains: "Notifications", within_ms: 5000}

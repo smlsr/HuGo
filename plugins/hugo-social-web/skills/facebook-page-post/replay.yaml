@@ -1,0 +1,25 @@
+version: 1
+start_url: https://www.facebook.com/pages/
+steps:
+  - id: open-composer
+    do: click
+    find:
+      - {role: button, name: "Create post"}
+      - {role: button, name_contains: "Write something"}
+    expect: {role: dialog, name_contains: "Create post", within_ms: 5000}
+  - id: write
+    do: type
+    find:
+      - {role: textbox, name_contains: "Write something"}
+      - {role: textbox, name_contains: "Create a public post"}
+    value: "{{ text }}"
+  - id: confirm
+    do: approve
+    summary: "Publish to Facebook Page {{ page_name }}: {{ text | truncate(80) }}"
+  - id: publish
+    do: click
+    find:
+      - {role: button, name: "Post"}
+      - {role: button, name: "Publish"}
+    expect: {text_contains: "Post published", within_ms: 10000}
+    no_retry: true

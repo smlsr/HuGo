@@ -126,3 +126,11 @@ Deterministic Agent Client Protocol (ACP) JSON-RPC 2.0 NDJSON fixtures driven by
   - Local BYOK and Ollama/vLLM runs under `hosted_by = byok` and `hosted_by = local` asserting `billed_cost_micros = 0` and zero `credit_balances` debit while recording `estimated_provider_cost_micros` for BYOK.
   - Fly/E2B compute runtime windows (`seconds`), Browserbase/Kernel cloud stealth vs. BYOK browser sessions, cloud routine DAG steps, GCS blob storage/egress bytes, monthly `usage_budgets` threshold + `402 budget_exceeded` hard-stop cases, and multi-kind nightly reconciliation drift (`<= 1%` pass vs. `> 1%` alert).
   - Concrete fixture files shipped by `CAP-BIL-METER`: `fixtures/data/billing/price_list.json` (15 global SKUs covering OpenAI, Anthropic, Google, xAI, `hugo/router-fast`, embeddings, multimodal audio/image, Fly/E2B compute, Browserbase/Kernel browser, routine DAG steps, GCS egress/standard storage, and MCP gateway calls) and `fixtures/data/billing/usage_vectors.json` (14 per-bucket normalization/costing vectors + 2 reconciliation drift vectors verified in `internal/billing/meter`).
+
+## Social-web site skill fixtures (`fixtures/data/sites/social-web/`, `PLG-FIRSTPARTY`)
+
+Deterministic offline accessibility-tree state-machine fixtures exercised by `internal/plugins/firstparty/firstparty_test.go` through `TCH-REPLAY` (`replay.Runner`) with zero live vendor calls:
+- `linkedin-feed.json`: LinkedIn feed → post composer dialog (`Text editor for creating content`, `Add media`, `Post`) → `Post successful` state transitions for `linkedin-post` (verifying mandatory `publish` approval in `ask`, `auto`, and `full` mode plus optional media upload).
+- `linkedin-notifications.json`: LinkedIn notifications region → `All` tab → `Notification list` read-only state transitions for `linkedin-notifications`.
+- `facebook-page.json`: Facebook Page → `Create post` dialog → `Post published` state transitions for `facebook-page-post`.
+- `x-home.json`: X home composer (`Post text`, `Post`) → `Your post was sent` state transitions for `x-post` (verifying 280-character truncation and mandatory `publish` approval).

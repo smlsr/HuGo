@@ -1,0 +1,42 @@
+{
+  "hugo": "1",
+  "minHugoVersion": "0.1.0",
+  "permissions": {
+    "sites": [
+      "linkedin.com",
+      "www.linkedin.com",
+      "facebook.com",
+      "www.facebook.com",
+      "x.com"
+    ],
+    "actionKinds": [
+      "read",
+      "publish"
+    ],
+    "stdioServers": [],
+    "secrets": []
+  },
+  "routines": [],
+  "botTemplates": [],
+  "policies": [
+    "policies/social-publish.cel.yaml"
+  ],
+  "pageRules": [
+    {
+      "match": "https://www.linkedin.com/feed/*",
+      "offerSkill": "linkedin-post"
+    },
+    {
+      "match": "https://www.linkedin.com/notifications/*",
+      "offerSkill": "linkedin-notifications"
+    },
+    {
+      "match": "https://www.facebook.com/*",
+      "offerSkill": "facebook-page-post"
+    },
+    {
+      "match": "https://x.com/home*",
+      "offerSkill": "x-post"
+    }
+  ]
+}

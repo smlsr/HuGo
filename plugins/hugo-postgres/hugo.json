@@ -1,0 +1,35 @@
+{
+  "hugo": "1",
+  "minHugoVersion": "0.1.0",
+  "permissions": {
+    "sites": [],
+    "actionKinds": [
+      "read"
+    ],
+    "stdioServers": [
+      {
+        "name": "postgres",
+        "command": "npx",
+        "args": [
+          "-y",
+          "@modelcontextprotocol/server-postgres@0.6.2",
+          "--read-only"
+        ],
+        "runsOn": "computer"
+      }
+    ],
+    "secrets": [
+      {
+        "name": "POSTGRES_READONLY_DSN",
+        "label": "PostgreSQL Read-Only DSN",
+        "help": "Read-only PostgreSQL connection URI using a SELECT-only role (default_transaction_read_only=on)."
+      }
+    ]
+  },
+  "routines": [],
+  "botTemplates": [],
+  "policies": [
+    "policies/postgres-readonly.cel.yaml"
+  ],
+  "pageRules": []
+}

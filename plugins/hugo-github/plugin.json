@@ -1,0 +1,19 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "hugo-github",
+  "version": "1.0.0",
+  "description": "GitHub MCP server integration with an issue triage skill for classifying, labeling, and summarizing repository issues.",
+  "author": {
+    "name": "HuGo",
+    "url": "https://hugo.ai"
+  },
+  "license": "Apache-2.0",
+  "keywords": [
+    "github",
+    "mcp",
+    "issues",
+    "triage",
+    "engineering",
+    "first-party"
+  ]
+}

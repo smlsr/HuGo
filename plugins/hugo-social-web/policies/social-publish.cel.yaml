@@ -1,0 +1,5 @@
+rules:
+  - id: ask-social-publish
+    when: 'action.kind == "publish"'
+    then: ask
+    reason: "Publishing to social media sites (LinkedIn, Facebook, X) always requires explicit human approval."

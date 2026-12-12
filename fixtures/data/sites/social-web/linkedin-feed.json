@@ -1,0 +1,32 @@
+{
+  "site": "linkedin.com",
+  "start_url": "https://www.linkedin.com/feed/",
+  "title": "Feed | LinkedIn (Fixture)",
+  "initial_state": "feed",
+  "states": {
+    "feed": {
+      "nodes": [
+        { "ref": "e1", "role": "button", "name": "Start a post" },
+        { "ref": "e2", "role": "main", "name": "Main Feed" }
+      ]
+    },
+    "composer": {
+      "nodes": [
+        { "ref": "e10", "role": "dialog", "name": "Create a post" },
+        { "ref": "e11", "role": "textbox", "name": "Text editor for creating content" },
+        { "ref": "e12", "role": "button", "name": "Add media" },
+        { "ref": "e13", "role": "button", "name": "Post" }
+      ]
+    },
+    "posted": {
+      "nodes": [
+        { "ref": "e1", "role": "button", "name": "Start a post" },
+        { "ref": "e20", "role": "status", "name": "Post successful" }
+      ]
+    }
+  },
+  "transitions": [
+    { "from": "feed", "on_action": "click", "target_ref": "e1", "to": "composer" },
+    { "from": "composer", "on_action": "click", "target_ref": "e13", "to": "posted" }
+  ]
+}
