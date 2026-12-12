@@ -1,0 +1,83 @@
+{
+  "id": "slack",
+  "rank": 4,
+  "display_name": "Slack",
+  "vendor_name": "Slack",
+  "category": "communication",
+  "auth_method": "oauth21",
+  "protocol_version": "2025-03-26",
+  "status": "ok",
+  "sample_data": {
+    "workspace": "acme-hq",
+    "channels": [
+      { "id": "C01ACMEOPS", "name": "ops-alerts", "is_private": false },
+      { "id": "C02ACMEENG", "name": "engineering", "is_private": false }
+    ],
+    "messages": [
+      { "channel": "C01ACMEOPS", "ts": "1765540800.000100", "user": "U01OWNER", "text": "Atlas nightly summary looks green." }
+    ]
+  },
+  "tools": [
+    {
+      "name": "list_channels",
+      "title": "List Channels",
+      "description": "Enumerate accessible public and private Slack channels.",
+      "inputSchema": { "type": "object", "properties": {} },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "channels": ["C01ACMEOPS", "C02ACMEENG"] }
+    },
+    {
+      "name": "read_history",
+      "title": "Read Channel History",
+      "description": "Read recent messages and thread replies from a Slack channel.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["channel"],
+        "properties": { "channel": { "type": "string" }, "limit": { "type": "integer" } }
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "channel": "C01ACMEOPS", "count": 1, "latest_text": "Atlas nightly summary looks green." }
+    },
+    {
+      "name": "search_messages",
+      "title": "Search Workspace Messages",
+      "description": "Search messages across permitted Slack channels.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["query"],
+        "properties": { "query": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "total": 1, "matches": ["1765540800.000100"] }
+    },
+    {
+      "name": "post_message",
+      "title": "Post Channel Message",
+      "description": "Publish a message or thread reply to a Slack channel (always asks).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["channel", "text"],
+        "properties": { "channel": { "type": "string" }, "text": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "ok": true, "channel": "C01ACMEOPS", "ts": "1765540900.000200" }
+    },
+    {
+      "name": "send_dm",
+      "title": "Send Direct Message",
+      "description": "Send a direct message to a Slack workspace member (always asks).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["user", "text"],
+        "properties": { "user": { "type": "string" }, "text": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "ok": true, "dm_channel": "D01OWNER", "ts": "1765540950.000300" }
+    }
+  ]
+}

@@ -1,0 +1,77 @@
+{
+  "id": "stripe",
+  "rank": 15,
+  "display_name": "Stripe",
+  "vendor_name": "Stripe",
+  "category": "billing",
+  "auth_method": "api_key",
+  "protocol_version": "2025-03-26",
+  "status": "ok",
+  "sample_data": {
+    "account": "acct_acme_fixture",
+    "customers": [
+      { "id": "cus_acme_001", "email": "owner@acme.test", "name": "Acme Corp" }
+    ],
+    "invoices": [
+      { "id": "in_acme_202612", "customer": "cus_acme_001", "amount_due": 19900, "currency": "usd", "status": "paid" }
+    ],
+    "subscriptions": [
+      { "id": "sub_acme_001", "customer": "cus_acme_001", "plan": "hugo-pro", "status": "active" }
+    ]
+  },
+  "tools": [
+    {
+      "name": "list_customers",
+      "title": "List Customers",
+      "description": "Search and list Stripe customer profiles.",
+      "inputSchema": { "type": "object", "properties": { "email": { "type": "string" } } },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "customer_ids": ["cus_acme_001"] }
+    },
+    {
+      "name": "list_invoices",
+      "title": "List Invoices",
+      "description": "Read Stripe invoices, due dates, and settlement status.",
+      "inputSchema": { "type": "object", "properties": { "customer": { "type": "string" } } },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "invoice_ids": ["in_acme_202612"], "currency": "usd" }
+    },
+    {
+      "name": "list_subscriptions",
+      "title": "List Subscriptions",
+      "description": "Inspect active, trialing, and canceled Stripe subscriptions.",
+      "inputSchema": { "type": "object", "properties": { "customer": { "type": "string" } } },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "subscription_ids": ["sub_acme_001"], "status": "active" }
+    },
+    {
+      "name": "create_charge",
+      "title": "Create Charge",
+      "description": "Initiate a payment charge or collect funds on a customer account (always asks).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["customer", "amount", "currency"],
+        "properties": { "customer": { "type": "string" }, "amount": { "type": "integer" }, "currency": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "charge_id": "ch_acme_fixture_001", "status": "succeeded_offline" }
+    },
+    {
+      "name": "create_refund",
+      "title": "Create Refund",
+      "description": "Issue a partial or full refund against a settled Stripe charge (always asks).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["charge_id"],
+        "properties": { "charge_id": { "type": "string" }, "amount": { "type": "integer" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "refund_id": "re_acme_fixture_001", "status": "succeeded_offline" }
+    }
+  ]
+}

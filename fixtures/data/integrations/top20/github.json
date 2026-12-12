@@ -1,0 +1,99 @@
+{
+  "id": "github",
+  "rank": 6,
+  "display_name": "GitHub",
+  "vendor_name": "GitHub",
+  "category": "engineering",
+  "auth_method": "oauth21",
+  "protocol_version": "2025-03-26",
+  "status": "ok",
+  "sample_data": {
+    "org": "acme",
+    "repository": "acme/atlas-service",
+    "issues": [
+      { "number": 42, "title": "Add retry jitter on webhook delivery", "state": "open" },
+      { "number": 43, "title": "Upgrade Go toolchain to 1.26.12", "state": "open" }
+    ],
+    "pull_requests": [
+      { "number": 108, "title": "feat: add integration catalog double", "state": "open", "checks": "passing" }
+    ]
+  },
+  "tools": [
+    {
+      "name": "list_issues",
+      "title": "List Repository Issues",
+      "description": "Query open and closed issues across permitted repositories.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "repo": { "type": "string" }, "state": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "repo": "acme/atlas-service", "issues": [42, 43] }
+    },
+    {
+      "name": "get_pull_request",
+      "title": "Get Pull Request",
+      "description": "Inspect pull request metadata, review status, checks, and diff summary.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["repo", "number"],
+        "properties": { "repo": { "type": "string" }, "number": { "type": "integer" } }
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "number": 108, "state": "open", "checks": "passing" }
+    },
+    {
+      "name": "list_workflows",
+      "title": "List GitHub Actions Runs",
+      "description": "Read recent GitHub Actions workflow runs and job statuses.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "repo": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true, "idempotentHint": true },
+      "policy_default": "allow",
+      "sample_result": { "runs": [{ "id": 9001, "name": "ci", "conclusion": "success" }] }
+    },
+    {
+      "name": "create_issue",
+      "title": "Create Issue",
+      "description": "Open a new issue in a GitHub repository.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["repo", "title"],
+        "properties": { "repo": { "type": "string" }, "title": { "type": "string" }, "body": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "number": 44, "status": "created_offline" }
+    },
+    {
+      "name": "create_commit",
+      "title": "Create Commit",
+      "description": "Push a commit directly to a branch in a GitHub repository (asks by default).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["repo", "branch", "message"],
+        "properties": { "repo": { "type": "string" }, "branch": { "type": "string" }, "message": { "type": "string" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "sha": "0000000000000000000000000000000000acme01", "status": "committed_offline" }
+    },
+    {
+      "name": "merge_pull_request",
+      "title": "Merge Pull Request",
+      "description": "Merge a pull request into its target branch (always asks for human approval).",
+      "inputSchema": {
+        "type": "object",
+        "required": ["repo", "number"],
+        "properties": { "repo": { "type": "string" }, "number": { "type": "integer" } }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true, "idempotentHint": false },
+      "policy_default": "ask",
+      "sample_result": { "number": 108, "merged": true, "status": "merged_offline" }
+    }
+  ]
+}

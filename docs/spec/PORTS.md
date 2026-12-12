@@ -107,7 +107,7 @@ Implemented in `pkg/ports/prodcap/` with thread-safe in-memory test fakes in `pk
 | Port (`pkg/ports/prodcap/`) | Methods | Implementation ticket | Fake (`pkg/ports/prodcap/fake`) / Conformance (`pkg/ports/prodcap/conformance`) |
 | --- | --- | --- | --- |
 | `VersionPolicyStore` | GetPolicy, UpsertPolicy, ListPolicies, EvaluateClient | `CAP-PROD-DB-SCHEMA` (`internal/store/prodcap.ClientVersionPolicyRepo`), `CAP-UPDATE-GATE` | `MemoryVersionPolicyStore` / `RunVersionPolicyStoreSuite` |
-| `IntegrationCatalog` | ListTop20, GetTemplate, MaterializeServerConfig | `CAP-TOP20-CATALOG` | `MemoryIntegrationCatalog` / `RunIntegrationCatalogSuite` |
+| `IntegrationCatalog` | ListTop20, GetTemplate, MaterializeServerConfig | `CAP-TOP20-CATALOG` (`internal/integrations/catalog.Catalog`, YAML manifests in `catalog/integrations/*.yaml`, wired in `hugo-cloud` & `hugod`; bridges to `registry.IntegrationCatalog` via `RegistryAdapter()`) | `MemoryIntegrationCatalog` / `RunIntegrationCatalogSuite` |
 | `IntegrationDetector` | Name, Detect(ctx, domain) | `CAP-MCP-DISCOVERY` (Cloud Directory, DNS TXT/SRV/Poppy, Well-Known/Link) | `MemoryIntegrationDetector` / `RunIntegrationDetectorSuite` |
 | `DNSResolver` | LookupTXT, LookupSRV | `CAP-MCP-DISCOVERY` | `MemoryDNSResolver` / `RunDNSResolverSuite` |
 | `IntegrationRouter` | ResolveRoute(ctx, accountID, botID, domain) -> `digital\|ask\|force_browser\|denied` | `CAP-MCP-DISCOVERY` / `CAP-INTEGRATION-ROUTER` | `MemoryIntegrationRouter` / `RunIntegrationRouterSuite` |

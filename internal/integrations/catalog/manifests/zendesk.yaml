@@ -1,0 +1,98 @@
+schema_version: 1
+rank: 14
+id: zendesk
+slug: zendesk
+vendor_name: Zendesk
+display_name: Support & Helpdesk (Zendesk / Intercom)
+category: support
+description: Read support queues, ticket threads, and SLA status across Zendesk and Intercom; public customer replies and ticket closures always ask first.
+providers:
+  - Zendesk
+  - Intercom
+domain_patterns:
+  - zendesk.com
+  - api.intercom.io
+connector_kind: top20
+endpoint_url: https://mcp.hugo.internal/connectors/zendesk
+fake_endpoint_path: /fake/integrations/zendesk
+transport: streamable_http
+default_runs_on: gateway
+auth_method: oauth21
+trust_tier: verified_vendor
+official_docs_url: https://developer.zendesk.com/api-reference/
+default_scopes:
+  - tickets:read
+  - tickets:write
+capabilities:
+  - list_tickets
+  - get_ticket
+  - reply_ticket
+  - close_ticket
+required_secrets:
+  - name: ZENDESK_ACCESS_TOKEN
+    label: Helpdesk OAuth Token
+    help: Scoped Zendesk or Intercom OAuth token stored as a HuGo secret reference.
+    recommended_scheme: gsm
+    required: true
+    header: Authorization
+    header_prefix: "Bearer "
+tools:
+  - name: list_tickets
+    title: List Support Tickets
+    description: Filter open, pending, and escalated customer support tickets.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: get_ticket
+    title: Get Support Ticket
+    description: Retrieve full conversation history, tags, and requester metadata for a ticket.
+    policy: allow
+    action_kind: read
+    annotations:
+      readOnlyHint: true
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: true
+  - name: reply_ticket
+    title: Reply to Support Ticket
+    description: Send a public customer reply or internal note on a support ticket (always asks).
+    policy: ask
+    action_kind: send
+    annotations:
+      readOnlyHint: false
+      destructiveHint: false
+      openWorldHint: true
+      idempotentHint: false
+  - name: close_ticket
+    title: Close Support Ticket
+    description: Mark a customer ticket solved or closed (always asks).
+    policy: ask
+    action_kind: delete
+    annotations:
+      readOnlyHint: false
+      destructiveHint: true
+      openWorldHint: true
+      idempotentHint: false
+policy_defaults:
+  list_tickets: allow
+  get_ticket: allow
+  reply_ticket: ask
+  close_ticket: ask
+  send: ask
+  delete: ask
+setup_card:
+  cta_label: Connect Helpdesk
+  test_id: integration-top20-connect-zendesk
+  hint: Connect Zendesk or Intercom via OAuth 2.1. Ticket reads work immediately; replying to customers or closing tickets always asks.
+  auth_flow: oauth21
+  fields:
+    - key: ZENDESK_ACCESS_TOKEN
+      label: Helpdesk OAuth Token Reference
+      input_kind: secret_ref
+      placeholder: gsm:ZENDESK_ACCESS_TOKEN
+      required: true
+      help: Zendesk or Intercom OAuth token stored as a HuGo secret reference.
