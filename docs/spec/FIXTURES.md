@@ -81,3 +81,11 @@ Mounted under `/fake/browser-mcp` via append-only `cmd/hugo-fakes/wire.go` so ze
 - **Kernel MCP double (`/fake/browser-mcp/kernel`):** Mock Kernel MCP API returning deterministic remote stealth session metadata, proxy affinity, persistent profile ID, and signed `live_view_url` pointing to `/fake/browser-mcp/live-view/{token}`.
 - **Mock Live View page (`/fake/browser-mcp/live-view/{token}`):** Deterministic interactive sign-in HTML page validating token expiry and marking the mock remote context authenticated once the user submits, used by `BRW-SIGNIN`, `CAP-BRW-WEB`, and `CAP-BRW-FL` takeover tests.
 - **Fault injection:** Every endpoint supports `?fault=429|timeout|captcha|host_offline` to test automatic `browserbase-mcp` → `kernel-mcp` failover, `request_sign_in` handoff, and `local_only` offline-laptop queuing.
+
+## Planned CR-009 offline doubles (`D-053`, `D-054`, `D-056`, `D-058`)
+
+Added under `cmd/hugo-fakes/` and `fixtures/data/` with zero live vendor calls:
+- `cmd/hugo-fakes/integrations/` (`/fake/integrations/{id}`): deterministic offline stub endpoints for all 20 baked-in default integrations (`mail`, `web`, `calendar`, `slack`, `teams`, `github`, `jira`, `confluence`, `linear`, `notion`, `google-workspace`, `microsoft-365`, `crm`, `zendesk`, `stripe`, `meetings`, `discord`, `cloud-storage`, `vault-mfa`, `research-news`) + sample payloads in `fixtures/data/integrations/top20/*.json` (`CAP-TOP20-CATALOG`).
+- `cmd/hugo-fakes/discovery/` (`/fake/discovery/directory.json`, `/fake/discovery/dns`, `/fake/discovery/wellknown/{domain}`): signed Cloud Known Directory feed, deterministic DNS `TXT`/`SRV` records (`_mcp.*`, `_poppy.*`, `_agent.*`), and `/.well-known/{mcp.json,agent.json,openapi.json}` + `Link: rel="mcp"` responses including SSRF/origin-mismatch negative test cases (`fixtures/data/discovery/*.json`, `CAP-MCP-DISCOVERY`).
+- `fixtures/data/mfa/`: RFC 6238 test vectors, fake Mail/SMS OTP fixture envelopes (allowed sender vs. spoofed sender vs. expired >120s), and sign-in takeover challenge pages (`CAP-MFA-BROKER`).
+- `fixtures/data/research/`: multi-source Gatherer web/MCP/doc snapshots containing both agreeing and contradicting claims for offline synthesis and citation verification (`CAP-RESEARCH-GATHERER`).

@@ -497,3 +497,59 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `routing-rule-add` | adds an ordered domain-pattern routing rule (blocks `fallback_cloud_stealth` on `local_only` rules with inline validation) |
 | `routing-rule-save` | saves policy and rules with optimistic `version` check |
 | `routing-preview-run` | simulates URL + host online/offline state and shows winning tier, backend, and fallback action |
+
+## S35 Research Gatherer (planned — `CR-009`, `D-054`; `S34` reserved by `CR-007`)
+
+- Route: `/research` · Clients: FW · Tickets: CAP-RESEARCH-FL, CAP-RESEARCH-WEB
+- Job: Launch deep multi-source Research Mode runs, inspect sub-questions, source tree, citations, and contradiction cross-checks, and export compiled Markdown/HTML/PDF deliverables.
+- Binds to: `listResearchBundles`, `getResearchBundle`, `createResearchBundle`, `cancelResearchBundle`, `exportResearchArtifact`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `research-new-btn` | opens new research bundle dialog / launches Research Mode run |
+| `research-bundle-row-<id>` | opens research bundle detail (sub-questions, sources, citations, contradictions) |
+| `research-export-md` | downloads compiled Markdown deliverable |
+| `research-export-html` | downloads compiled HTML deliverable |
+| `research-export-pdf` | downloads compiled PDF deliverable |
+| `research-cancel-btn` | cancels an active Gatherer run |
+
+## S36 Storage & Local Cache (planned — `CR-009`, `D-057`)
+
+- Route: `/storage` · Clients: FW · Tickets: CAP-STORAGE-UI
+- Job: Inspect Cloud vs. Host vs. Local Cache usage per device across all 6 categories, adjust default tier and local cache cap, pin/unpin individual objects, and run safe `Clear Cache` without touching protected `browser_auth_profiles`.
+- Binds to: `getStorageSummary`, `listStorageObjects`, `putStoragePolicy`, `pinStorageObject`, `unpinStorageObject`, `clearLocalCache`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `storage-tier-default-select` | selects default storage tier (`cloud` / `host`) for device |
+| `storage-cache-cap-input` | configures device local cache cap (GB) |
+| `storage-cache-save-btn` | saves storage tier and cache cap policy |
+| `storage-category-filter-<cat>` | filters cached objects by category (`artifacts\|recordings\|browser_cache\|skill_venvs\|offline_db\|logs_temp`) |
+| `storage-object-pin-<sha>` | pins or unpins an individual cached object against LRU eviction |
+| `storage-clear-cache-btn` | clears evictable unpinned cache after confirmation (never deletes `browser_auth_profiles` or pinned items) |
+
+## S37 Top 20 Integrations & Discovery Policies (planned — `CR-009`, `D-053`, `D-058`)
+
+- Route: `/integrations` · Clients: FW · Tickets: CAP-INTEGRATIONS-UI
+- Job: Connect baked-in Top 20 HuGo default integrations with 1-click setup cards, run multi-protocol domain discovery (Cloud Directory, DNS/Poppy, `.well-known`), approve or deny discovered digital/MCP connectors, and configure per-domain routing policies including explicit `force_browser` overrides (`CR-007` Browser MCP).
+- Binds to: `listTop20Integrations`, `listKnownDirectory`, `listDomainPolicies`, `discoverDomainIntegrations`, `decideDiscoveredIntegration`, `putDomainRoutingPolicy`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `integration-top20-card-<id>` | opens 1-click setup drawer for a Top 20 default connector |
+| `integration-connect-btn-<id>` | starts OAuth 2.1 / API key connection flow |
+| `integration-discover-input` | accepts a domain to scan via Cloud Directory + DNS/Poppy + `.well-known` |
+| `integration-discover-btn` | triggers on-demand multi-protocol discovery scan |
+| `integration-consent-approve-<id>` | approves discovered digital/MCP connector (`owner`/`admin`, `policy.Decide` + audit) |
+| `integration-consent-force-browser-<domain>` | denies digital connector and pins domain to `force_browser` (`CR-007` Browser MCP) |
+| `integration-policy-mode-<domain>` | updates per-domain routing mode (`digital_preferred\|ask_on_discover\|force_browser\|digital_only`) |
+
+## Additive Clickables on Existing Screens (planned — `CR-009`)
+
+- **Global Shell / `ForceUpdateScreen` (`D-051`):** `force-update-screen`, `force-update-action-btn`, `force-update-release-notes-link`.
+- **S02 Chat (`D-054`):** `chat-mode-research-toggle` (switches prompt execution to `mode: "research"`).
+- **S07 Routines (`D-055`):** `routine-dag-mode-toggle`, `routine-dag-add-step-btn`, `routine-dag-step-node-<key>`, `routine-dag-run-timeline`.
+- **S08 Browser / S32 Vault / Attention Drawer (`D-056`):** `mfa-quick-entry-input`, `mfa-quick-entry-submit`, `mfa-takeover-browser-btn`, `mfa-policy-local-profile-toggle`, `mfa-policy-totp-select`, `mfa-policy-otp-optin-toggle`.

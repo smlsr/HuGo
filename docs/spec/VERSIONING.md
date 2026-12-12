@@ -1059,3 +1059,17 @@ Implementation (`INF-IMAGES`, `D-022`): `.github/workflows/images.yml` runs asyn
 6. **Decide once whether heartbeat agents count in the rollups.** Proofline's fleet prober spec excludes them from `totalServices`/`upServices`/`matchedServices`, while the page spec says the counts include them (gap G-206). Pick one rule and write it in both places.
 7. **Hide detail on prod.** `public_detail=false` on prod by default; the status page stays public but shows no hostnames or error text to anonymous viewers.
 8. **Do not hard-code a version anywhere.** Every place reads the stamp (Go ldflags, Python `_buildinfo.py`, web `UI_BUILD_INFO`).
+
+---
+
+### V11. Client Version Policy and Mandatory Force-Update Gate (`CR-009`, `D-051`)
+
+To support security hotfixes, breaking protocol changes, and zero-drift rollouts across Desktop (`macos`, `windows`, `linux`), Mobile (`ios`, `android`), Web PWA (`web`), and `hugod`, `hugo-cloud-api` maintains a runtime per-platform version policy (`client_version_policies` table in planned migration `0013_product_capabilities`, edited via S29 Operator Console without rebuilding or redeploying binaries):
+
+- **Client headers:** every client HTTP request and WebSocket/tunnel handshake sends `X-Hugo-Client-Version: <version>` and `X-Hugo-Platform: <macos|windows|linux|ios|android|web|hugod>` stamped at build time (never hard-coded).
+- **Public policy endpoint:** `GET /api/v1/client/version-policy?platform=<p>` (`security: []`, `x-public-reason: clients must check force-update policy before auth`, `Cache-Control: no-store`) returns `{platform, min_supported_version, recommended_version, force_update, update_url, release_notes_url, message, updated_at}`.
+- **Server enforcement middleware (`CAP-UPDATE-GATE`):** when `HUGO_ENFORCE_CLIENT_VERSION=true` (default in staging/prod; configurable in local/dev/ci) and a request carries `X-Hugo-Client-Version` strictly below `min_supported_version` (by `(Major, Minor, Rel, Build)` semver/4-tuple comparison; `0.0.0.0.dev` exempt only when `HUGO_ENV=local` and `force_update=false`), `hugo-cloud-api` rejects API calls with HTTP `426 Upgrade Required` (`application/problem+json`, `code: "HUGO_FORCE_UPDATE_REQUIRED"`, `min_supported_version`, `current_version`, `update_url`, `message`) and `hugo-cloud-hub` closes active WebSockets with close code `4426`. Requests without `X-Hugo-Client-Version` (SSO/OAuth callbacks, inbound webhooks, server-to-server calls) pass through unaffected.
+- **Exempt routes:** `/healthz`, `/api/v1/healthz`, `/api/v1/client/version-policy`, `/api/v1/auth/logout`, and `/api/v1/admin/client-version-policies/*` (`platform:admin`) are never blocked by `426` so health probes, update bootstrap, clean sign-out, and Operator Console recovery always work even if a bad minimum version is set.
+- **Client UX:**
+  - **Soft update (`current < recommended_version`, `>= min_supported_version`):** dismissible update banner + background download (Desktop Sparkle/Velopack/AppImage + `hugod` lockstep, Web SW update prompt).
+  - **Force update (`426` / `4426` / `current < min_supported_version`):** non-dismissible `ForceUpdateScreen` (`force-update-screen`) that suspends API/WS traffic and presents the platform-native action (`Install & Restart` on Desktop, App Store / Play Immediate on Mobile, Service Worker cache bust + reload on Web PWA).

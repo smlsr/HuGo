@@ -31,3 +31,20 @@ WXT, Manifest V3; native messaging to hugod with cloud fallback; reuses web chat
 
 ## Shared rules
 Design tokens from `packages/tokens/tokens.json` → Dart (`packages/hugo_ui/lib/src/tokens.g.dart`, `HugoTokens` / `HugoTokenSet` / `HugoThemeMode`) and CSS (`packages/tokens/dist/tokens.css`, `--hugo-*` variables for `:root`/`[data-theme="dark"]`, `[data-theme="light"]`, `[data-theme="high-contrast"]`, `@media (prefers-contrast: more)`, and `@media (prefers-reduced-motion: reduce)`) via `node packages/tokens/build.mjs` (validated by `node packages/tokens/build.test.mjs`, D-039). Categories: `surface`, `fill`, `ink`, `status`, `identity`, `type`, `radius`, `control`, `motion`; every token defines explicit `dark`, `light`, and `high-contrast` values. Canonical brand artwork, transparent lockups, vector SVGs, and multi-platform app icons live under `assets/brand/` (`assets/brand/README.md`, `SCREENS.md` §Brand assets) and are consumed by `UIF-TOKENS`, `UIF-WEB-SHELL`, `UIF-FL-SHELL`, and `PKG-*`. Five states per screen. Every clickable has a user-event test asserting the visible result; tests are never deleted or skipped to pass. Actions absent from `getMyPermissions` are hidden or disabled. Status always has a text label. Motion respects reduce-motion. Experience bar (startup, scroll, first token): DESIGN.md §18.
+
+## Attention-State Dynamic Icon & Glowing Rim (`CR-009`, `D-052`)
+Shared package `packages/hugo_attention/` (Dart) and `apps/web/src/lib/attention/` (TypeScript) compute one deterministic priority-ordered `AttentionState` from live `HugoEvent` stream state (open approvals, MFA/sign-in handoffs, active runs, failed runs, offline/reconnect) using existing tokens from `packages/tokens/tokens.json`:
+
+| Priority | State | Rim / Accent Token | Visual Behavior (normal / `prefers-reduced-motion`) | Accessible Label & Badge |
+| --- | --- | --- | --- | --- |
+| 1 (highest) | `urgent` | `status.error` (`#F87171`) | Fast crimson/coral outer glow pulse / static double crimson ring | `"Urgent attention required"` + alert dot / count |
+| 2 | `attention_needed` | `status.warn` (`#F5B841`) | Warm amber/gold breathing rim + numeric badge / static amber ring + badge | `"Needs your input (<n>)"` (approvals, MFA, sign-in, discovery consent) |
+| 3 | `working` | `status.info` (`#60A5FA`) / `identity.sky` (`#38BDF8`) | Rotating cyan-blue sweep around the `hugo-mark` / static cyan-blue ring | `"Working (<n> active)"` |
+| 4 | `idle` | `identity.teal` (`#18D4C2`) -> `identity.emerald` (`#1AD674`) | Subtle calm brand cyan-emerald rim around `hugo-mark` / static calm ring | `"Ready"` |
+| 5 (lowest) | `offline` | `status.idle` (`#949DB2`) | Muted slate desaturation + disconnected badge / static slate ring | `"Offline — reconnecting"` |
+
+Rendered consistently on: macOS Menubar/Dock, Windows System Tray/Taskbar overlay, Linux AppIndicator (`PKG-NATIVE`), Web dynamic SVG `<link rel="icon">` + tab title prefix `(<n>) HuGo` (`UIF-WEB-SHELL`), iOS/Android app icon badge + Live Activities (`MOB-PUSH`, `MOB-NATIVE`), and in-app bot avatars & shell header (`FL-ROSTER`, `WEB-ROSTER`, `UIF-FL-SHELL`). Clicking an `urgent` or `attention_needed` indicator navigates straight to the highest-priority pending Approval, MFA Quick-Entry, or Discovery Consent card.
+
+## Force-Update Lock Screen & Planned Routes (`CR-009`, `D-051`, `D-054`, `D-057`, `D-058`)
+- Both `UIF-WEB-SHELL` and `UIF-FL-SHELL` attach `X-Hugo-Client-Version` and `X-Hugo-Platform` to every request and intercept HTTP `426` (`HUGO_FORCE_UPDATE_REQUIRED`) and WS close `4426` to mount the non-dismissible `ForceUpdateScreen` (`force-update-screen`).
+- Planned `CR-009` routes registered in both Web and Flutter shells: `/research` (`S35` Research Gatherer), `/storage` (`S36` Storage & Local Cache Manager), and `/integrations` (`S37` Integrations Hub, Top-20 Catalog & Discovery Policies).

@@ -35,3 +35,46 @@
 - **Per-account virtual keys & encryption at rest (`VirtualKeyManager`)**: provisions keys on account creation (`Provision`), lazily mints on first call (`EnsureKey` with per-account mutex synchronization), syncs budget updates (`SyncBudget`), and rotates keys (`Rotate` writes the new encrypted key before revoking the old key). Plaintext keys are encrypted with `EnvelopeAADCipher` (random per-record 256-bit AES-GCM DEK wrapped by a `KeyWrapper` backed by `env:KMS_KEY_DATA`, with `account_id` bound as AAD) and persisted in `virtual_keys` via `internal/store/billing`. Virtual keys, admin keys, and KMS keys are never logged.
 - **Failure handling**: transport errors and upstream `502`/`503`/`504` responses return `ports.ErrUpstreamUnavailable` (mapped by `internal/httpx` to HTTP `502` `application/problem+json` with code `upstream_unavailable`). `VirtualKeyManager.DoWithReservation` reserves via `ports.BalanceLedger` before forwarding and releases the reservation (using `context.WithoutCancel`) whenever key minting or upstream forwarding fails.
 
+## HuGo Top 20 Baked-In Default Integrations (`CR-009`, `D-053`)
+
+Shipped as declarative connector manifests under `catalog/integrations/` (`CAP-TOP20-CATALOG`), pre-seeded via `155-top20-integrations.yaml`, surfaced on `S37` (`/integrations`) with 1-click setup cards, and backed by deterministic offline doubles under `cmd/hugo-fakes/integrations/` (`/fake/integrations/{id}`):
+
+| # | Connector ID | Scope / Providers | Default Auth | Transport / Adapter | Offline Test Double |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `mail` | Gmail, Microsoft 365 Mail, IMAP/SMTP | OAuth 2.1 / App creds | MCP + `ports.Mail` | Mailpit + `/fake/integrations/mail` |
+| 2 | `web` | Web Search + Multi-Backend Browser (`CR-007`) | Built-in / API key | MCP + `CR-007` Browser | `/fake/integrations/web` |
+| 3 | `calendar` | Google Calendar, Outlook Calendar, CalDAV | OAuth 2.1 | MCP (cloud/gateway) | `/fake/integrations/calendar` |
+| 4 | `slack` | Slack Workspace (channels, threads, DMs) | OAuth 2.1 | MCP (gateway) | `/fake/integrations/slack` |
+| 5 | `teams` | Microsoft Teams (chats, channels, meetings) | OAuth 2.1 (Graph) | MCP (gateway) | `/fake/integrations/teams` |
+| 6 | `github` | GitHub (repos, PRs, issues, Actions) | OAuth 2.1 / PAT | MCP (gateway/host) | `/fake/integrations/github` |
+| 7 | `jira` | Atlassian Jira Cloud (issues, sprints, JQL) | OAuth 2.1 | MCP (gateway) | `/fake/integrations/jira` |
+| 8 | `confluence` | Atlassian Confluence (pages, spaces, CQL) | OAuth 2.1 | MCP (gateway) | `/fake/integrations/confluence` |
+| 9 | `linear` | Linear (issues, projects, cycles) | OAuth 2.1 / API key | MCP (gateway) | `/fake/integrations/linear` |
+| 10 | `notion` | Notion (pages, databases, search) | OAuth 2.1 | MCP (gateway) | `/fake/integrations/notion` |
+| 11 | `google-workspace` | Google Drive, Docs, Sheets, Slides | OAuth 2.1 | MCP (gateway) | `/fake/integrations/google-workspace` |
+| 12 | `microsoft-365` | OneDrive, SharePoint, Excel, Word | OAuth 2.1 (Graph) | MCP (gateway) | `/fake/integrations/microsoft-365` |
+| 13 | `crm` | HubSpot, Salesforce (contacts, deals, notes) | OAuth 2.1 | MCP (gateway) | `/fake/integrations/crm` |
+| 14 | `zendesk` | Zendesk Support (tickets, macros, orgs) | OAuth 2.1 / Token | MCP (gateway) | `/fake/integrations/zendesk` |
+| 15 | `stripe` | Stripe (customers, invoices, subscriptions — read-first, pay always asks) | Restricted API key | MCP (gateway) | `/fake/integrations/stripe` |
+| 16 | `meetings` | Zoom, Google Meet (recordings, transcripts, joins) | OAuth 2.1 | MCP (gateway) | `/fake/integrations/meetings` |
+| 17 | `discord` | Discord (servers, channels, webhooks) | Bot token / OAuth | MCP (gateway) | `/fake/integrations/discord` |
+| 18 | `cloud-storage` | GCS, S3, Dropbox (artifacts, Gatherer bundles) | OAuth 2.1 / Workload Identity | `ports.Blobs` + MCP | `fake-gcs` + `/fake/integrations/cloud-storage` |
+| 19 | `vault-mfa` | HuGo Encrypted Vault + TOTP + 1Password/Bitwarden bridge | Local Vault KMS | `CAP-VAULT-CORE` + `CAP-MFA-BROKER` | `/fake/integrations/vault-mfa` |
+| 20 | `research-news` | Academic/News/RSS/SEC/ArXiv feeds for Gatherer | Built-in / API key | MCP + HTTP read-only | `/fake/integrations/research-news` |
+
+## Multi-Protocol Digital Integration & MCP Discovery Engine (`CR-009`, `D-058`)
+
+`CAP-MCP-DISCOVERY` implements a pluggable `ports.IntegrationDetector` registry invoked when a bot or user references or visits `<domain>`, supporting **Digital-First when authorized** and **Explicit Deny / Force-Browser (`CR-007`) override**:
+
+| Detector | Protocol / Lookup Mechanism | Security & Origin-Binding Invariants | Offline Test Double |
+| --- | --- | --- | --- |
+| Cloud Known Directory | Signed feed from `hugo-cloud` (`known_connector_directory`, verified with `HUGO_DIRECTORY_VERIFY_PUBKEY` Ed25519 key) | Curated trust tiers (`verified_first_party`, `verified_vendor`, `community`); signed catalog checksum; cached locally with TTL | `/fake/discovery/directory.json` |
+| DNS-Based Discovery | `TXT` & `SRV` lookups via `ports.DNSResolver`: `_mcp.<domain>`, `_mcp._tcp.<domain>`, `_poppy.<domain>`, `_agent.<domain>` | Strict HTTPS-only endpoints; SSRF private/link-local/metadata IP block; origin-binding (`endpointHost == domain` or same eTLD+1 unless signed by Cloud Directory); DNSSEC status recorded; untrusted metadata cannot auto-install | `/fake/discovery/dns` + `FakeDNSResolver` |
+| Well-Known & HTTP Link | `GET https://<domain>/.well-known/{mcp.json,mcp,agent.json,openapi.json}` + `Link: <...>; rel="mcp"` response headers | Strict TLS + SSRF guard + response size/timeout cap (512 KB / 5 s); treated as untrusted tainted metadata (`POL-TAINT`) | `/fake/discovery/wellknown/{domain}` |
+
+- **Routing Policy (`integration_domain_policies`):** per-org, per-bot, and per-domain modes:
+  - `digital_preferred`: use an already-approved digital/MCP connector instead of launching a browser; if none connected and a candidate is discovered, prompt once via Discovery Consent card.
+  - `ask_on_discover`: surface the consent card (**Use Digital MCP** / **Deny & Always Use Browser** / **Use Browser Once**) before connecting any discovered endpoint.
+  - `force_browser` (or connector listed in `denied_connectors[]`): **hard-blocks** digital/MCP routing for that domain/connector and forces execution through the `CR-007` Browser MCP stack (essential when a vendor's MCP/API is incomplete, paywalled, broken, rate-limited, or untrusted).
+  - `digital_only`: allows only approved digital/MCP connectors and denies browser automation on the domain.
+- **Zero Silent Auto-Install:** newly discovered DNS / Poppy / `.well-known` endpoints are never auto-installed or auto-authorized; every connection passes `policy.Decide` + audit row (`F2`) after explicit user or org-admin approval.

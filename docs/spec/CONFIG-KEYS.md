@@ -64,3 +64,20 @@ Added to `scripts/secrets/manifest.yaml` and `config/local.env.example` when Wav
 | `BROWSER_DEFAULT_MODE` | `auto` | cloud / bot | no | Fallback routing mode (`auto \| local_only \| cloud_stateless \| cloud_stealth`) when an org has no custom policy row yet |
 | `BROWSER_PLAYWRIGHT_MCP_CMD` | `npx --no-install @playwright/mcp` | bot / companion | no | Command used by `CAP-BRW-PLAYWRIGHT` to launch local/companion Playwright MCP over stdio |
 | `BROWSER_CHROME_DEVTOOLS_ENABLED` | `false` | bot (`hugod`) | no | Device-level explicit opt-in switch for `chrome-devtools-mcp` loopback CDP attach (`D-047`; disabled by default even if org enables the backend) |
+
+## Planned product-capability keys (`CR-009`, `D-051..D-058`)
+
+Non-secret configuration and public verification keys introduced in Wave 11..13 (added to `scripts/secrets/manifest.yaml` when their owning services land):
+
+| Key | Purpose | Default (local/dev) | Owner ticket |
+| --- | --- | --- | --- |
+| `HUGO_ENFORCE_CLIENT_VERSION` | Enable server-side `426` / WS `4426` minimum-version enforcement middleware | `false` (`true` in staging/prod) | `CAP-UPDATE-GATE` |
+| `HUGO_VERSION_POLICY_CACHE_TTL` | In-memory TTL for `client_version_policies` lookups | `30s` | `CAP-UPDATE-GATE` |
+| `HUGO_DIRECTORY_VERIFY_PUBKEY` | Ed25519 public key (base64) verifying signed Cloud Known Connector Directory feed | dev test pubkey | `CAP-MCP-DISCOVERY` |
+| `HUGO_DISCOVERY_DNS_ENABLED` | Enable DNS `TXT`/`SRV` (`_mcp`, `_poppy`, `_agent`) integration discovery | `true` | `CAP-MCP-DISCOVERY` |
+| `HUGO_DISCOVERY_WELLKNOWN_TIMEOUT` | Hard timeout for `/.well-known` and `Link: rel="mcp"` probes | `5s` | `CAP-MCP-DISCOVERY` |
+| `HUGO_RESEARCH_MAX_SOURCES` | Max parallel sources gathered per Research Mode bundle | `40` | `CAP-RESEARCH-GATHERER` |
+| `HUGO_ROUTINE_DAG_MAX_PARALLEL` | Max concurrent DAG steps dispatched per routine fire | `8` | `CAP-RTN-ORCHESTRATOR` |
+| `HUGO_MFA_OTP_MAX_WINDOW_SEC` | Upper bound for opt-in scoped Mail/SMS OTP matcher lookback window | `120` | `CAP-MFA-BROKER` |
+| `HUGO_STORAGE_COMPANION_CAP_BYTES` | Default local cache cap for companion devices | `2147483648` (2 GiB) | `CAP-STORAGE-CORE` |
+| `HUGO_STORAGE_HOST_CAP_BYTES` | Default local cache cap for primary Desktop hosts | `10737418240` (10 GiB) | `CAP-STORAGE-CORE` |

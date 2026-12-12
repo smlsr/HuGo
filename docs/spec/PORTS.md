@@ -82,3 +82,18 @@ Introduced alongside `CAP-DB-SCHEMA`, `CAP-SKILL-FILES`, `CAP-SKILL-EXEC`, `CAP-
   - Sentinel errors: `ErrBrowserBackendDisabled`, `ErrHostOfflineLocalOnly`, `ErrTabConsentRequired`, `ErrNonLoopbackDevToolsRefused`, `ErrSiteBlocked`, `ErrBackendUnavailable`.
 - `pkg/ports/browser/fake` provides deterministic in-memory fakes for all 6 backend kinds and `BrowserRouter`, plus `pkg/ports/browser/conformance` asserting snapshot ref stability, sensitive-input redaction, non-loopback rejection, and `local_only` non-downgrade.
 
+## Planned product-capability ports (`CR-009`, `D-051..D-058`, owner `CAP-PROD-DB-SCHEMA`)
+
+Defined in `pkg/ports/prodcap/` with thread-safe in-memory test fakes so Wave 9..13 packages remain decoupled and offline-testable:
+
+| Port (`pkg/ports/prodcap/`) | Methods | Implementation ticket | Fake / test double |
+| --- | --- | --- | --- |
+| `VersionPolicyStore` | GetPolicy, UpsertPolicy, EvaluateClient | `CAP-UPDATE-GATE` | `MemoryVersionPolicyStore` |
+| `IntegrationCatalog` | ListTop20, GetTemplate, MaterializeServerConfig | `CAP-TOP20-CATALOG` | `StaticTop20Catalog` + `/fake/integrations/{id}` |
+| `IntegrationDetector` | Name, Detect(ctx, domain) | `CAP-MCP-DISCOVERY` (Cloud Directory, DNS TXT/SRV/Poppy, Well-Known/Link) | `/fake/discovery/*` |
+| `DNSResolver` | LookupTXT, LookupSRV | `CAP-MCP-DISCOVERY` | `FakeDNSResolver` |
+| `IntegrationRouter` | ResolveRoute(ctx, accountID, botID, domain) -> `digital\|ask\|force_browser\|denied` | `CAP-MCP-DISCOVERY` | `MemoryIntegrationRouter` |
+| `ResearchGatherer` | StartBundle, Status, Cancel, CompileDeliverable | `CAP-RESEARCH-GATHERER` | `FakeResearchGatherer` |
+| `RoutineOrchestrator` | ValidateDAG, ExecuteDAG, StepRuns | `CAP-RTN-ORCHESTRATOR` | `FakeRoutineOrchestrator` |
+| `MFABroker` | ResolveStrategy, GenerateTOTP, MatchScopedOTP, SubmitHITLCode | `CAP-MFA-BROKER` | `FakeMFABroker` |
+| `CacheManager` | Summary, ListObjects, Pin, Unpin, SetCap, ClearCache, RunEviction | `CAP-STORAGE-CORE` | `MemoryCacheManager` |
