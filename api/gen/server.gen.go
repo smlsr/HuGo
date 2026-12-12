@@ -23,6 +23,24 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for ChannelMemberMemberKind.
+const (
+	ChannelMemberMemberKindBot  ChannelMemberMemberKind = "bot"
+	ChannelMemberMemberKindUser ChannelMemberMemberKind = "user"
+)
+
+// Valid indicates whether the value is a known member of the ChannelMemberMemberKind enum.
+func (e ChannelMemberMemberKind) Valid() bool {
+	switch e {
+	case ChannelMemberMemberKindBot:
+		return true
+	case ChannelMemberMemberKindUser:
+		return true
+	default:
+		return false
+	}
+}
+
 // Account Projection of table `accounts` (secret and tenant columns never returned).
 type Account struct {
 	CreatedAt *time.Time `json:"created_at,omitempty"`
@@ -102,13 +120,54 @@ type Bot struct {
 
 // Channel Projection of table `channels` (secret and tenant columns never returned).
 type Channel struct {
-	Id           *string `json:"id,omitempty"`
+	// CommandCseq Monotonic per-device command sequence number assigned when a command was enqueued.
+	CommandCseq *int64 `json:"command_cseq,omitempty"`
+
+	// ConversationId ULID of the channel's backing conversation, when created.
+	ConversationId *string `json:"conversation_id,omitempty"`
+
+	// Id Channel ULID.
+	Id *string `json:"id,omitempty"`
+
+	// Instructions Optional channel-wide instructions shared by member bots.
 	Instructions *string `json:"instructions,omitempty"`
-	LeadBotId    *string `json:"lead_bot_id,omitempty"`
-	Name         *string `json:"name,omitempty"`
-	Routing      *string `json:"routing,omitempty"`
-	Version      *int64  `json:"version,omitempty"`
+
+	// LeadBotId Lead bot ULID used when `routing` is `lead`.
+	LeadBotId *string `json:"lead_bot_id,omitempty"`
+
+	// Members Current channel members (`bot` and `user`), when included.
+	Members *[]ChannelMember `json:"members,omitempty"`
+
+	// MessageId ULID of the persisted channel message returned by sendChannelMessage.
+	MessageId *string `json:"message_id,omitempty"`
+
+	// Name Human-readable channel name.
+	Name *string `json:"name,omitempty"`
+
+	// Queued True when a mutation or channel message was durably queued as a cloud-to-bot command while the target bot device was offline.
+	Queued *bool `json:"queued,omitempty"`
+
+	// Routing Message routing mode (`lead` or `auto`).
+	Routing *string `json:"routing,omitempty"`
+
+	// RunId ULID of the triggered bot run when a channel message was forwarded live.
+	RunId *string `json:"run_id,omitempty"`
+
+	// Version Monotonic optimistic-concurrency config version starting at 1.
+	Version *int64 `json:"version,omitempty"`
 }
+
+// ChannelMember One member belonging to a channel (`bot` or `user`; tenant columns never returned).
+type ChannelMember struct {
+	// MemberId ULID of the member bot or user.
+	MemberId string `json:"member_id"`
+
+	// MemberKind Member discriminator (`bot` or `user`).
+	MemberKind ChannelMemberMemberKind `json:"member_kind"`
+}
+
+// ChannelMemberMemberKind Member discriminator (`bot` or `user`).
+type ChannelMemberMemberKind string
 
 // Computer Projection of table `computers` (secret and tenant columns never returned).
 type Computer struct {
@@ -2221,10 +2280,31 @@ type ClientInterface interface {
 
 	// ListChannels List channels
 	//
+	// Returns a cursor-paginated list of channels owned by the authenticated
+	// caller's active tenant account, served from the cloud copy so reads
+	// succeed while bot devices are offline (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: channel, act: read}`).
+	// - Secret and tenant columns are never returned.
+	//
 	// Corresponds with GET /api/v1/channels (the `ListChannels` operationId).
 	ListChannels(ctx context.Context, params *ListChannelsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CreateChannelWithBody Create channel
+	//
+	// Creates a multi-bot channel in the authenticated caller's active tenant
+	// account and enqueues a durable `channel.create` command to the target bot
+	// device when available (`DOMAIN-FLOWS.md` F4).
+	//
+	// Request fields: `name` (required, 1..120 chars), optional `instructions`,
+	// optional `routing` (`auto` | `lead`, default `auto`), optional `lead_bot_id`
+	// (ULID; required when `routing` is `lead`), and optional `members`
+	// (`[{member_kind: "bot"|"user", member_id: "<ULID>"}]`, 2..6 bot members
+	// when provided). Plaintext secret fields are rejected with `422` and a JSON
+	// pointer and are never persisted or returned.
+	//
+	// - Supports `Idempotency-Key` for safe retries.
+	// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2233,6 +2313,20 @@ type ClientInterface interface {
 
 	// CreateChannel Create channel
 	//
+	// Creates a multi-bot channel in the authenticated caller's active tenant
+	// account and enqueues a durable `channel.create` command to the target bot
+	// device when available (`DOMAIN-FLOWS.md` F4).
+	//
+	// Request fields: `name` (required, 1..120 chars), optional `instructions`,
+	// optional `routing` (`auto` | `lead`, default `auto`), optional `lead_bot_id`
+	// (ULID; required when `routing` is `lead`), and optional `members`
+	// (`[{member_kind: "bot"|"user", member_id: "<ULID>"}]`, 2..6 bot members
+	// when provided). Plaintext secret fields are rejected with `422` and a JSON
+	// pointer and are never persisted or returned.
+	//
+	// - Supports `Idempotency-Key` for safe retries.
+	// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /api/v1/channels (the `CreateChannel` operationId).
@@ -2240,10 +2334,27 @@ type ClientInterface interface {
 
 	// GetChannel Get channel
 	//
+	// Fetches a single channel owned by the authenticated caller's active tenant
+	// account from the cloud copy (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: channel, act: read}`).
+	// - Addressing another tenant's channel returns `404 not_found` with no
+	//   existence leak.
+	//
 	// Corresponds with GET /api/v1/channels/{channelId} (the `GetChannel` operationId).
 	GetChannel(ctx context.Context, channelId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UpdateChannelWithBody Update channel
+	//
+	// Updates mutable configuration fields (`name`, `instructions`, `routing`,
+	// `lead_bot_id`) on an existing channel using optimistic-concurrency
+	// versioning (`version` mismatch returns `409 conflict`), persists to the
+	// cloud copy, and enqueues a durable `channel.update` command for the target
+	// bot device (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Supports `Idempotency-Key` for safe retries.
+	// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+	// - Addressing another tenant's channel returns `404 not_found`.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2252,12 +2363,32 @@ type ClientInterface interface {
 
 	// UpdateChannel Update channel
 	//
+	// Updates mutable configuration fields (`name`, `instructions`, `routing`,
+	// `lead_bot_id`) on an existing channel using optimistic-concurrency
+	// versioning (`version` mismatch returns `409 conflict`), persists to the
+	// cloud copy, and enqueues a durable `channel.update` command for the target
+	// bot device (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Supports `Idempotency-Key` for safe retries.
+	// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+	// - Addressing another tenant's channel returns `404 not_found`.
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with PATCH /api/v1/channels/{channelId} (the `UpdateChannel` operationId).
 	UpdateChannel(ctx context.Context, channelId string, params *UpdateChannelParams, body UpdateChannelJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// PutChannelMembersWithBody Put channel members
+	//
+	// Atomically replaces the membership list of a channel (`members`: required
+	// array of `{member_kind: "bot"|"user", member_id: "<ULID>"}`, enforcing
+	// 2..6 bot members per `DESIGN.md` §17 and verifying every referenced bot
+	// belongs to the caller's tenant), bumps `version`, and enqueues a durable
+	// `channel.members.put` command (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Supports `Idempotency-Key` for safe retries.
+	// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+	// - Addressing another tenant's channel or bot returns `404 not_found`.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2266,6 +2397,16 @@ type ClientInterface interface {
 
 	// PutChannelMembers Put channel members
 	//
+	// Atomically replaces the membership list of a channel (`members`: required
+	// array of `{member_kind: "bot"|"user", member_id: "<ULID>"}`, enforcing
+	// 2..6 bot members per `DESIGN.md` §17 and verifying every referenced bot
+	// belongs to the caller's tenant), bumps `version`, and enqueues a durable
+	// `channel.members.put` command (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Supports `Idempotency-Key` for safe retries.
+	// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+	// - Addressing another tenant's channel or bot returns `404 not_found`.
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with PUT /api/v1/channels/{channelId}/members (the `PutChannelMembers` operationId).
@@ -2273,12 +2414,40 @@ type ClientInterface interface {
 
 	// SendChannelMessageWithBody Send channel message
 	//
+	// Posts a message to a multi-bot channel (`text` non-empty string or
+	// non-empty `blocks` array). Follows `DOMAIN-FLOWS.md` F4:
+	//
+	// - When the routed bot device is online, forwards the request live through
+	//   the device tunnel (`ports.Forwarder`) and returns `200 OK`.
+	// - When the target bot device is offline and a command queue is configured,
+	//   persists the message, enqueues a durable `channel.message.send` command
+	//   (`ports.Commands`), and returns `202 Accepted` (`queued: true`).
+	// - When the bot device is offline and no command queue or target device is
+	//   available, returns `503 Service Unavailable` (`bot_offline`).
+	// - Supports `Idempotency-Key` for safe retries.
+	// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+	// - Addressing another tenant's channel returns `404 not_found`.
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /api/v1/channels/{channelId}/messages (the `SendChannelMessage` operationId).
 	SendChannelMessageWithBody(ctx context.Context, channelId string, params *SendChannelMessageParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// SendChannelMessage Send channel message
+	//
+	// Posts a message to a multi-bot channel (`text` non-empty string or
+	// non-empty `blocks` array). Follows `DOMAIN-FLOWS.md` F4:
+	//
+	// - When the routed bot device is online, forwards the request live through
+	//   the device tunnel (`ports.Forwarder`) and returns `200 OK`.
+	// - When the target bot device is offline and a command queue is configured,
+	//   persists the message, enqueues a durable `channel.message.send` command
+	//   (`ports.Commands`), and returns `202 Accepted` (`queued: true`).
+	// - When the bot device is offline and no command queue or target device is
+	//   available, returns `503 Service Unavailable` (`bot_offline`).
+	// - Supports `Idempotency-Key` for safe retries.
+	// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+	// - Addressing another tenant's channel returns `404 not_found`.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -4615,6 +4784,13 @@ func (c *Client) StartTeachSession(ctx context.Context, botId string, params *St
 
 // ListChannels List channels
 //
+// Returns a cursor-paginated list of channels owned by the authenticated
+// caller's active tenant account, served from the cloud copy so reads
+// succeed while bot devices are offline (`DOMAIN-FLOWS.md` F4).
+//
+// - Enforced by Casbin (`x-authz: {obj: channel, act: read}`).
+// - Secret and tenant columns are never returned.
+//
 // Corresponds with GET /api/v1/channels (the `ListChannels` operationId).
 func (c *Client) ListChannels(ctx context.Context, params *ListChannelsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListChannelsRequest(c.Server, params)
@@ -4629,6 +4805,20 @@ func (c *Client) ListChannels(ctx context.Context, params *ListChannelsParams, r
 }
 
 // CreateChannelWithBody Create channel
+//
+// Creates a multi-bot channel in the authenticated caller's active tenant
+// account and enqueues a durable `channel.create` command to the target bot
+// device when available (`DOMAIN-FLOWS.md` F4).
+//
+// Request fields: `name` (required, 1..120 chars), optional `instructions`,
+// optional `routing` (`auto` | `lead`, default `auto`), optional `lead_bot_id`
+// (ULID; required when `routing` is `lead`), and optional `members`
+// (`[{member_kind: "bot"|"user", member_id: "<ULID>"}]`, 2..6 bot members
+// when provided). Plaintext secret fields are rejected with `422` and a JSON
+// pointer and are never persisted or returned.
+//
+// - Supports `Idempotency-Key` for safe retries.
+// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
 //
 // Takes any type of body and a specified content type.
 //
@@ -4647,6 +4837,20 @@ func (c *Client) CreateChannelWithBody(ctx context.Context, params *CreateChanne
 
 // CreateChannel Create channel
 //
+// Creates a multi-bot channel in the authenticated caller's active tenant
+// account and enqueues a durable `channel.create` command to the target bot
+// device when available (`DOMAIN-FLOWS.md` F4).
+//
+// Request fields: `name` (required, 1..120 chars), optional `instructions`,
+// optional `routing` (`auto` | `lead`, default `auto`), optional `lead_bot_id`
+// (ULID; required when `routing` is `lead`), and optional `members`
+// (`[{member_kind: "bot"|"user", member_id: "<ULID>"}]`, 2..6 bot members
+// when provided). Plaintext secret fields are rejected with `422` and a JSON
+// pointer and are never persisted or returned.
+//
+// - Supports `Idempotency-Key` for safe retries.
+// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /api/v1/channels (the `CreateChannel` operationId).
@@ -4664,6 +4868,13 @@ func (c *Client) CreateChannel(ctx context.Context, params *CreateChannelParams,
 
 // GetChannel Get channel
 //
+// Fetches a single channel owned by the authenticated caller's active tenant
+// account from the cloud copy (`DOMAIN-FLOWS.md` F4).
+//
+//   - Enforced by Casbin (`x-authz: {obj: channel, act: read}`).
+//   - Addressing another tenant's channel returns `404 not_found` with no
+//     existence leak.
+//
 // Corresponds with GET /api/v1/channels/{channelId} (the `GetChannel` operationId).
 func (c *Client) GetChannel(ctx context.Context, channelId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetChannelRequest(c.Server, channelId)
@@ -4678,6 +4889,16 @@ func (c *Client) GetChannel(ctx context.Context, channelId string, reqEditors ..
 }
 
 // UpdateChannelWithBody Update channel
+//
+// Updates mutable configuration fields (`name`, `instructions`, `routing`,
+// `lead_bot_id`) on an existing channel using optimistic-concurrency
+// versioning (`version` mismatch returns `409 conflict`), persists to the
+// cloud copy, and enqueues a durable `channel.update` command for the target
+// bot device (`DOMAIN-FLOWS.md` F4).
+//
+// - Supports `Idempotency-Key` for safe retries.
+// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+// - Addressing another tenant's channel returns `404 not_found`.
 //
 // Takes any type of body and a specified content type.
 //
@@ -4696,6 +4917,16 @@ func (c *Client) UpdateChannelWithBody(ctx context.Context, channelId string, pa
 
 // UpdateChannel Update channel
 //
+// Updates mutable configuration fields (`name`, `instructions`, `routing`,
+// `lead_bot_id`) on an existing channel using optimistic-concurrency
+// versioning (`version` mismatch returns `409 conflict`), persists to the
+// cloud copy, and enqueues a durable `channel.update` command for the target
+// bot device (`DOMAIN-FLOWS.md` F4).
+//
+// - Supports `Idempotency-Key` for safe retries.
+// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+// - Addressing another tenant's channel returns `404 not_found`.
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with PATCH /api/v1/channels/{channelId} (the `UpdateChannel` operationId).
@@ -4712,6 +4943,16 @@ func (c *Client) UpdateChannel(ctx context.Context, channelId string, params *Up
 }
 
 // PutChannelMembersWithBody Put channel members
+//
+// Atomically replaces the membership list of a channel (`members`: required
+// array of `{member_kind: "bot"|"user", member_id: "<ULID>"}`, enforcing
+// 2..6 bot members per `DESIGN.md` §17 and verifying every referenced bot
+// belongs to the caller's tenant), bumps `version`, and enqueues a durable
+// `channel.members.put` command (`DOMAIN-FLOWS.md` F4).
+//
+// - Supports `Idempotency-Key` for safe retries.
+// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+// - Addressing another tenant's channel or bot returns `404 not_found`.
 //
 // Takes any type of body and a specified content type.
 //
@@ -4730,6 +4971,16 @@ func (c *Client) PutChannelMembersWithBody(ctx context.Context, channelId string
 
 // PutChannelMembers Put channel members
 //
+// Atomically replaces the membership list of a channel (`members`: required
+// array of `{member_kind: "bot"|"user", member_id: "<ULID>"}`, enforcing
+// 2..6 bot members per `DESIGN.md` §17 and verifying every referenced bot
+// belongs to the caller's tenant), bumps `version`, and enqueues a durable
+// `channel.members.put` command (`DOMAIN-FLOWS.md` F4).
+//
+// - Supports `Idempotency-Key` for safe retries.
+// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+// - Addressing another tenant's channel or bot returns `404 not_found`.
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with PUT /api/v1/channels/{channelId}/members (the `PutChannelMembers` operationId).
@@ -4747,6 +4998,20 @@ func (c *Client) PutChannelMembers(ctx context.Context, channelId string, params
 
 // SendChannelMessageWithBody Send channel message
 //
+// Posts a message to a multi-bot channel (`text` non-empty string or
+// non-empty `blocks` array). Follows `DOMAIN-FLOWS.md` F4:
+//
+//   - When the routed bot device is online, forwards the request live through
+//     the device tunnel (`ports.Forwarder`) and returns `200 OK`.
+//   - When the target bot device is offline and a command queue is configured,
+//     persists the message, enqueues a durable `channel.message.send` command
+//     (`ports.Commands`), and returns `202 Accepted` (`queued: true`).
+//   - When the bot device is offline and no command queue or target device is
+//     available, returns `503 Service Unavailable` (`bot_offline`).
+//   - Supports `Idempotency-Key` for safe retries.
+//   - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+//   - Addressing another tenant's channel returns `404 not_found`.
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /api/v1/channels/{channelId}/messages (the `SendChannelMessage` operationId).
@@ -4763,6 +5028,20 @@ func (c *Client) SendChannelMessageWithBody(ctx context.Context, channelId strin
 }
 
 // SendChannelMessage Send channel message
+//
+// Posts a message to a multi-bot channel (`text` non-empty string or
+// non-empty `blocks` array). Follows `DOMAIN-FLOWS.md` F4:
+//
+//   - When the routed bot device is online, forwards the request live through
+//     the device tunnel (`ports.Forwarder`) and returns `200 OK`.
+//   - When the target bot device is offline and a command queue is configured,
+//     persists the message, enqueues a durable `channel.message.send` command
+//     (`ports.Commands`), and returns `202 Accepted` (`queued: true`).
+//   - When the bot device is offline and no command queue or target device is
+//     available, returns `503 Service Unavailable` (`bot_offline`).
+//   - Supports `Idempotency-Key` for safe retries.
+//   - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+//   - Addressing another tenant's channel returns `404 not_found`.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -16968,12 +17247,33 @@ type ClientWithResponsesInterface interface {
 
 	// ListChannelsWithResponse List channels
 	//
+	// Returns a cursor-paginated list of channels owned by the authenticated
+	// caller's active tenant account, served from the cloud copy so reads
+	// succeed while bot devices are offline (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: channel, act: read}`).
+	// - Secret and tenant columns are never returned.
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/channels (the `ListChannels` operationId).
 	ListChannelsWithResponse(ctx context.Context, params *ListChannelsParams, reqEditors ...RequestEditorFn) (*ListChannelsResponse, error)
 
 	// CreateChannelWithBodyWithResponse Create channel
+	//
+	// Creates a multi-bot channel in the authenticated caller's active tenant
+	// account and enqueues a durable `channel.create` command to the target bot
+	// device when available (`DOMAIN-FLOWS.md` F4).
+	//
+	// Request fields: `name` (required, 1..120 chars), optional `instructions`,
+	// optional `routing` (`auto` | `lead`, default `auto`), optional `lead_bot_id`
+	// (ULID; required when `routing` is `lead`), and optional `members`
+	// (`[{member_kind: "bot"|"user", member_id: "<ULID>"}]`, 2..6 bot members
+	// when provided). Plaintext secret fields are rejected with `422` and a JSON
+	// pointer and are never persisted or returned.
+	//
+	// - Supports `Idempotency-Key` for safe retries.
+	// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -16982,12 +17282,33 @@ type ClientWithResponsesInterface interface {
 
 	// CreateChannelWithResponse Create channel
 	//
+	// Creates a multi-bot channel in the authenticated caller's active tenant
+	// account and enqueues a durable `channel.create` command to the target bot
+	// device when available (`DOMAIN-FLOWS.md` F4).
+	//
+	// Request fields: `name` (required, 1..120 chars), optional `instructions`,
+	// optional `routing` (`auto` | `lead`, default `auto`), optional `lead_bot_id`
+	// (ULID; required when `routing` is `lead`), and optional `members`
+	// (`[{member_kind: "bot"|"user", member_id: "<ULID>"}]`, 2..6 bot members
+	// when provided). Plaintext secret fields are rejected with `422` and a JSON
+	// pointer and are never persisted or returned.
+	//
+	// - Supports `Idempotency-Key` for safe retries.
+	// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/channels (the `CreateChannel` operationId).
 	CreateChannelWithResponse(ctx context.Context, params *CreateChannelParams, body CreateChannelJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateChannelResponse, error)
 
 	// GetChannelWithResponse Get channel
+	//
+	// Fetches a single channel owned by the authenticated caller's active tenant
+	// account from the cloud copy (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: channel, act: read}`).
+	// - Addressing another tenant's channel returns `404 not_found` with no
+	//   existence leak.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -16996,12 +17317,32 @@ type ClientWithResponsesInterface interface {
 
 	// UpdateChannelWithBodyWithResponse Update channel
 	//
+	// Updates mutable configuration fields (`name`, `instructions`, `routing`,
+	// `lead_bot_id`) on an existing channel using optimistic-concurrency
+	// versioning (`version` mismatch returns `409 conflict`), persists to the
+	// cloud copy, and enqueues a durable `channel.update` command for the target
+	// bot device (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Supports `Idempotency-Key` for safe retries.
+	// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+	// - Addressing another tenant's channel returns `404 not_found`.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PATCH /api/v1/channels/{channelId} (the `UpdateChannel` operationId).
 	UpdateChannelWithBodyWithResponse(ctx context.Context, channelId string, params *UpdateChannelParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateChannelResponse, error)
 
 	// UpdateChannelWithResponse Update channel
+	//
+	// Updates mutable configuration fields (`name`, `instructions`, `routing`,
+	// `lead_bot_id`) on an existing channel using optimistic-concurrency
+	// versioning (`version` mismatch returns `409 conflict`), persists to the
+	// cloud copy, and enqueues a durable `channel.update` command for the target
+	// bot device (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Supports `Idempotency-Key` for safe retries.
+	// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+	// - Addressing another tenant's channel returns `404 not_found`.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -17010,12 +17351,32 @@ type ClientWithResponsesInterface interface {
 
 	// PutChannelMembersWithBodyWithResponse Put channel members
 	//
+	// Atomically replaces the membership list of a channel (`members`: required
+	// array of `{member_kind: "bot"|"user", member_id: "<ULID>"}`, enforcing
+	// 2..6 bot members per `DESIGN.md` §17 and verifying every referenced bot
+	// belongs to the caller's tenant), bumps `version`, and enqueues a durable
+	// `channel.members.put` command (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Supports `Idempotency-Key` for safe retries.
+	// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+	// - Addressing another tenant's channel or bot returns `404 not_found`.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PUT /api/v1/channels/{channelId}/members (the `PutChannelMembers` operationId).
 	PutChannelMembersWithBodyWithResponse(ctx context.Context, channelId string, params *PutChannelMembersParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutChannelMembersResponse, error)
 
 	// PutChannelMembersWithResponse Put channel members
+	//
+	// Atomically replaces the membership list of a channel (`members`: required
+	// array of `{member_kind: "bot"|"user", member_id: "<ULID>"}`, enforcing
+	// 2..6 bot members per `DESIGN.md` §17 and verifying every referenced bot
+	// belongs to the caller's tenant), bumps `version`, and enqueues a durable
+	// `channel.members.put` command (`DOMAIN-FLOWS.md` F4).
+	//
+	// - Supports `Idempotency-Key` for safe retries.
+	// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+	// - Addressing another tenant's channel or bot returns `404 not_found`.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -17024,12 +17385,40 @@ type ClientWithResponsesInterface interface {
 
 	// SendChannelMessageWithBodyWithResponse Send channel message
 	//
+	// Posts a message to a multi-bot channel (`text` non-empty string or
+	// non-empty `blocks` array). Follows `DOMAIN-FLOWS.md` F4:
+	//
+	// - When the routed bot device is online, forwards the request live through
+	//   the device tunnel (`ports.Forwarder`) and returns `200 OK`.
+	// - When the target bot device is offline and a command queue is configured,
+	//   persists the message, enqueues a durable `channel.message.send` command
+	//   (`ports.Commands`), and returns `202 Accepted` (`queued: true`).
+	// - When the bot device is offline and no command queue or target device is
+	//   available, returns `503 Service Unavailable` (`bot_offline`).
+	// - Supports `Idempotency-Key` for safe retries.
+	// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+	// - Addressing another tenant's channel returns `404 not_found`.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/channels/{channelId}/messages (the `SendChannelMessage` operationId).
 	SendChannelMessageWithBodyWithResponse(ctx context.Context, channelId string, params *SendChannelMessageParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SendChannelMessageResponse, error)
 
 	// SendChannelMessageWithResponse Send channel message
+	//
+	// Posts a message to a multi-bot channel (`text` non-empty string or
+	// non-empty `blocks` array). Follows `DOMAIN-FLOWS.md` F4:
+	//
+	// - When the routed bot device is online, forwards the request live through
+	//   the device tunnel (`ports.Forwarder`) and returns `200 OK`.
+	// - When the target bot device is offline and a command queue is configured,
+	//   persists the message, enqueues a durable `channel.message.send` command
+	//   (`ports.Commands`), and returns `202 Accepted` (`queued: true`).
+	// - When the bot device is offline and no command queue or target device is
+	//   available, returns `503 Service Unavailable` (`bot_offline`).
+	// - Supports `Idempotency-Key` for safe retries.
+	// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+	// - Addressing another tenant's channel returns `404 not_found`.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -23902,6 +24291,7 @@ func (r StartTeachSessionResponse) ContentType() string {
 
 // ListChannelsResponse200Headers the declared response headers of an HTTP 200 response for ListChannels
 type ListChannelsResponse200Headers struct {
+	Link                *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -24472,11 +24862,19 @@ type SendChannelMessageResponse200Headers struct {
 	XRateLimitRemaining *int
 }
 
+// SendChannelMessageResponse202Headers the declared response headers of an HTTP 202 response for SendChannelMessage
+type SendChannelMessageResponse202Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
 type SendChannelMessageResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *Channel
+	// JSON202 the response for an HTTP 202 `application/json` response
+	JSON202 *Channel
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -24497,11 +24895,18 @@ type SendChannelMessageResponse struct {
 	ApplicationproblemJSON503 *Unavailable
 	// Headers200 the parsed response headers for an HTTP 200 response
 	Headers200 *SendChannelMessageResponse200Headers
+	// Headers202 the parsed response headers for an HTTP 202 response
+	Headers202 *SendChannelMessageResponse202Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r SendChannelMessageResponse) GetJSON200() *Channel {
 	return r.JSON200
+}
+
+// GetJSON202 returns the response for an HTTP 202 `application/json` response
+func (r SendChannelMessageResponse) GetJSON202() *Channel {
+	return r.JSON202
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
@@ -37464,6 +37869,13 @@ func (c *ClientWithResponses) StartTeachSessionWithResponse(ctx context.Context,
 
 // ListChannelsWithResponse List channels
 //
+// Returns a cursor-paginated list of channels owned by the authenticated
+// caller's active tenant account, served from the cloud copy so reads
+// succeed while bot devices are offline (`DOMAIN-FLOWS.md` F4).
+//
+// - Enforced by Casbin (`x-authz: {obj: channel, act: read}`).
+// - Secret and tenant columns are never returned.
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/channels (the `ListChannels` operationId).
@@ -37476,6 +37888,20 @@ func (c *ClientWithResponses) ListChannelsWithResponse(ctx context.Context, para
 }
 
 // CreateChannelWithBodyWithResponse Create channel
+//
+// Creates a multi-bot channel in the authenticated caller's active tenant
+// account and enqueues a durable `channel.create` command to the target bot
+// device when available (`DOMAIN-FLOWS.md` F4).
+//
+// Request fields: `name` (required, 1..120 chars), optional `instructions`,
+// optional `routing` (`auto` | `lead`, default `auto`), optional `lead_bot_id`
+// (ULID; required when `routing` is `lead`), and optional `members`
+// (`[{member_kind: "bot"|"user", member_id: "<ULID>"}]`, 2..6 bot members
+// when provided). Plaintext secret fields are rejected with `422` and a JSON
+// pointer and are never persisted or returned.
+//
+// - Supports `Idempotency-Key` for safe retries.
+// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -37490,6 +37916,20 @@ func (c *ClientWithResponses) CreateChannelWithBodyWithResponse(ctx context.Cont
 
 // CreateChannelWithResponse Create channel
 //
+// Creates a multi-bot channel in the authenticated caller's active tenant
+// account and enqueues a durable `channel.create` command to the target bot
+// device when available (`DOMAIN-FLOWS.md` F4).
+//
+// Request fields: `name` (required, 1..120 chars), optional `instructions`,
+// optional `routing` (`auto` | `lead`, default `auto`), optional `lead_bot_id`
+// (ULID; required when `routing` is `lead`), and optional `members`
+// (`[{member_kind: "bot"|"user", member_id: "<ULID>"}]`, 2..6 bot members
+// when provided). Plaintext secret fields are rejected with `422` and a JSON
+// pointer and are never persisted or returned.
+//
+// - Supports `Idempotency-Key` for safe retries.
+// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/channels (the `CreateChannel` operationId).
@@ -37502,6 +37942,13 @@ func (c *ClientWithResponses) CreateChannelWithResponse(ctx context.Context, par
 }
 
 // GetChannelWithResponse Get channel
+//
+// Fetches a single channel owned by the authenticated caller's active tenant
+// account from the cloud copy (`DOMAIN-FLOWS.md` F4).
+//
+//   - Enforced by Casbin (`x-authz: {obj: channel, act: read}`).
+//   - Addressing another tenant's channel returns `404 not_found` with no
+//     existence leak.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -37516,6 +37963,16 @@ func (c *ClientWithResponses) GetChannelWithResponse(ctx context.Context, channe
 
 // UpdateChannelWithBodyWithResponse Update channel
 //
+// Updates mutable configuration fields (`name`, `instructions`, `routing`,
+// `lead_bot_id`) on an existing channel using optimistic-concurrency
+// versioning (`version` mismatch returns `409 conflict`), persists to the
+// cloud copy, and enqueues a durable `channel.update` command for the target
+// bot device (`DOMAIN-FLOWS.md` F4).
+//
+// - Supports `Idempotency-Key` for safe retries.
+// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+// - Addressing another tenant's channel returns `404 not_found`.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with PATCH /api/v1/channels/{channelId} (the `UpdateChannel` operationId).
@@ -37528,6 +37985,16 @@ func (c *ClientWithResponses) UpdateChannelWithBodyWithResponse(ctx context.Cont
 }
 
 // UpdateChannelWithResponse Update channel
+//
+// Updates mutable configuration fields (`name`, `instructions`, `routing`,
+// `lead_bot_id`) on an existing channel using optimistic-concurrency
+// versioning (`version` mismatch returns `409 conflict`), persists to the
+// cloud copy, and enqueues a durable `channel.update` command for the target
+// bot device (`DOMAIN-FLOWS.md` F4).
+//
+// - Supports `Idempotency-Key` for safe retries.
+// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+// - Addressing another tenant's channel returns `404 not_found`.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -37542,6 +38009,16 @@ func (c *ClientWithResponses) UpdateChannelWithResponse(ctx context.Context, cha
 
 // PutChannelMembersWithBodyWithResponse Put channel members
 //
+// Atomically replaces the membership list of a channel (`members`: required
+// array of `{member_kind: "bot"|"user", member_id: "<ULID>"}`, enforcing
+// 2..6 bot members per `DESIGN.md` §17 and verifying every referenced bot
+// belongs to the caller's tenant), bumps `version`, and enqueues a durable
+// `channel.members.put` command (`DOMAIN-FLOWS.md` F4).
+//
+// - Supports `Idempotency-Key` for safe retries.
+// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+// - Addressing another tenant's channel or bot returns `404 not_found`.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with PUT /api/v1/channels/{channelId}/members (the `PutChannelMembers` operationId).
@@ -37554,6 +38031,16 @@ func (c *ClientWithResponses) PutChannelMembersWithBodyWithResponse(ctx context.
 }
 
 // PutChannelMembersWithResponse Put channel members
+//
+// Atomically replaces the membership list of a channel (`members`: required
+// array of `{member_kind: "bot"|"user", member_id: "<ULID>"}`, enforcing
+// 2..6 bot members per `DESIGN.md` §17 and verifying every referenced bot
+// belongs to the caller's tenant), bumps `version`, and enqueues a durable
+// `channel.members.put` command (`DOMAIN-FLOWS.md` F4).
+//
+// - Supports `Idempotency-Key` for safe retries.
+// - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+// - Addressing another tenant's channel or bot returns `404 not_found`.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -37568,6 +38055,20 @@ func (c *ClientWithResponses) PutChannelMembersWithResponse(ctx context.Context,
 
 // SendChannelMessageWithBodyWithResponse Send channel message
 //
+// Posts a message to a multi-bot channel (`text` non-empty string or
+// non-empty `blocks` array). Follows `DOMAIN-FLOWS.md` F4:
+//
+//   - When the routed bot device is online, forwards the request live through
+//     the device tunnel (`ports.Forwarder`) and returns `200 OK`.
+//   - When the target bot device is offline and a command queue is configured,
+//     persists the message, enqueues a durable `channel.message.send` command
+//     (`ports.Commands`), and returns `202 Accepted` (`queued: true`).
+//   - When the bot device is offline and no command queue or target device is
+//     available, returns `503 Service Unavailable` (`bot_offline`).
+//   - Supports `Idempotency-Key` for safe retries.
+//   - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+//   - Addressing another tenant's channel returns `404 not_found`.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/channels/{channelId}/messages (the `SendChannelMessage` operationId).
@@ -37580,6 +38081,20 @@ func (c *ClientWithResponses) SendChannelMessageWithBodyWithResponse(ctx context
 }
 
 // SendChannelMessageWithResponse Send channel message
+//
+// Posts a message to a multi-bot channel (`text` non-empty string or
+// non-empty `blocks` array). Follows `DOMAIN-FLOWS.md` F4:
+//
+//   - When the routed bot device is online, forwards the request live through
+//     the device tunnel (`ports.Forwarder`) and returns `200 OK`.
+//   - When the target bot device is offline and a command queue is configured,
+//     persists the message, enqueues a durable `channel.message.send` command
+//     (`ports.Commands`), and returns `202 Accepted` (`queued: true`).
+//   - When the bot device is offline and no command queue or target device is
+//     available, returns `503 Service Unavailable` (`bot_offline`).
+//   - Supports `Idempotency-Key` for safe retries.
+//   - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+//   - Addressing another tenant's channel returns `404 not_found`.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -45306,6 +45821,13 @@ func ParseListChannelsResponse(rsp *http.Response) (*ListChannelsResponse, error
 	switch {
 	case rsp.StatusCode == 200:
 		var headers ListChannelsResponse200Headers
+		if values := rsp.Header.Values("Link"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Link", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.Link = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -45783,6 +46305,13 @@ func ParseSendChannelMessageResponse(rsp *http.Response) (*SendChannelMessageRes
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 202:
+		var dest Channel
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON202 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
 		var dest BadRequest
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -45866,6 +46395,23 @@ func ParseSendChannelMessageResponse(rsp *http.Response) (*SendChannelMessageRes
 			headers.XRateLimitRemaining = &value
 		}
 		response.Headers200 = &headers
+	case rsp.StatusCode == 202:
+		var headers SendChannelMessageResponse202Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers202 = &headers
 	}
 
 	return response, nil
@@ -76035,6 +76581,7 @@ type ListChannelsResponseObject interface {
 }
 
 type ListChannels200ResponseHeaders struct {
+	Link                *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -76054,6 +76601,15 @@ func (response ListChannels200JSONResponse) VisitListChannelsResponse(w http.Res
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.Link != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Link", *response.Headers.Link, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Link: %w", err)
+			}
+			w.Header().Set("Link", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -77040,6 +77596,46 @@ func (response SendChannelMessage200JSONResponse) VisitSendChannelMessageRespons
 		}
 	}
 	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SendChannelMessage202ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type SendChannelMessage202JSONResponse struct {
+	Body    Channel
+	Headers SendChannelMessage202ResponseHeaders
+}
+
+func (response SendChannelMessage202JSONResponse) VisitSendChannelMessageResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(202)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -102984,220 +103580,259 @@ func (sh *strictHandler) ScimPatchUser(w http.ResponseWriter, r *http.Request, i
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"77/f/78AAAD//w==",
+	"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",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

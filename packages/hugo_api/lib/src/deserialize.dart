@@ -5,6 +5,7 @@ import 'package:hugo_api/src/model/audit_event.dart';
 import 'package:hugo_api/src/model/blob.dart';
 import 'package:hugo_api/src/model/bot.dart';
 import 'package:hugo_api/src/model/channel.dart';
+import 'package:hugo_api/src/model/channel_member.dart';
 import 'package:hugo_api/src/model/computer.dart';
 import 'package:hugo_api/src/model/conversation.dart';
 import 'package:hugo_api/src/model/device.dart';
@@ -96,6 +97,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Bot.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Channel':
           return Channel.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ChannelMember':
+          return ChannelMember.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Computer':
           return Computer.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Conversation':

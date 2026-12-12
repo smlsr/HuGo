@@ -52,6 +52,7 @@ export 'package:hugo_api/src/model/audit_event.dart';
 export 'package:hugo_api/src/model/blob.dart';
 export 'package:hugo_api/src/model/bot.dart';
 export 'package:hugo_api/src/model/channel.dart';
+export 'package:hugo_api/src/model/channel_member.dart';
 export 'package:hugo_api/src/model/computer.dart';
 export 'package:hugo_api/src/model/conversation.dart';
 export 'package:hugo_api/src/model/device.dart';

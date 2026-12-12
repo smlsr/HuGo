@@ -904,6 +904,23 @@ components:
       type: object
       description: 'Event: fields are completed by the owning ticket before code (rule 18).'
       additionalProperties: true
+    ChannelMember:
+      type: object
+      description: One member belonging to a channel (`bot` or `user`; tenant columns never returned).
+      required:
+        - member_kind
+        - member_id
+      properties:
+        member_kind:
+          type: string
+          enum:
+            - bot
+            - user
+          description: Member discriminator (`bot` or `user`).
+        member_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: ULID of the member bot or user.
     Channel:
       type: object
       description: Projection of table `channels` (secret and tenant columns never returned).
@@ -911,18 +928,48 @@ components:
         id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Channel ULID.
         name:
           type: string
+          description: Human-readable channel name.
         instructions:
           type: string
+          description: Optional channel-wide instructions shared by member bots.
         lead_bot_id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Lead bot ULID used when `routing` is `lead`.
         routing:
           type: string
+          description: Message routing mode (`lead` or `auto`).
         version:
           type: integer
           format: int64
+          description: Monotonic optimistic-concurrency config version starting at 1.
+        conversation_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: ULID of the channel's backing conversation, when created.
+        members:
+          type: array
+          description: Current channel members (`bot` and `user`), when included.
+          items:
+            $ref: '#/components/schemas/ChannelMember'
+        queued:
+          type: boolean
+          description: True when a mutation or channel message was durably queued as a cloud-to-bot command while the target bot device was offline.
+        command_cseq:
+          type: integer
+          format: int64
+          description: Monotonic per-device command sequence number assigned when a command was enqueued.
+        message_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: ULID of the persisted channel message returned by sendChannelMessage.
+        run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: ULID of the triggered bot run when a channel message was forwarded live.
     Routine:
       type: object
       description: Projection of table `routines` (secret and tenant columns never returned).

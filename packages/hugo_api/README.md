@@ -241,6 +241,7 @@ Class | Method | HTTP request | Description
  - [Blob](doc/Blob.md)
  - [Bot](doc/Bot.md)
  - [Channel](doc/Channel.md)
+ - [ChannelMember](doc/ChannelMember.md)
  - [Computer](doc/Computer.md)
  - [Conversation](doc/Conversation.md)
  - [Device](doc/Device.md)

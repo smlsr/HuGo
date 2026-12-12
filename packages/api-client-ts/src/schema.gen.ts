@@ -706,10 +706,33 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List channels */
+        /**
+         * List channels
+         * @description Returns a cursor-paginated list of channels owned by the authenticated
+         *     caller's active tenant account, served from the cloud copy so reads
+         *     succeed while bot devices are offline (`DOMAIN-FLOWS.md` F4).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: channel, act: read}`).
+         *     - Secret and tenant columns are never returned.
+         */
         get: operations["listChannels"];
         put?: never;
-        /** Create channel */
+        /**
+         * Create channel
+         * @description Creates a multi-bot channel in the authenticated caller's active tenant
+         *     account and enqueues a durable `channel.create` command to the target bot
+         *     device when available (`DOMAIN-FLOWS.md` F4).
+         *
+         *     Request fields: `name` (required, 1..120 chars), optional `instructions`,
+         *     optional `routing` (`auto` | `lead`, default `auto`), optional `lead_bot_id`
+         *     (ULID; required when `routing` is `lead`), and optional `members`
+         *     (`[{member_kind: "bot"|"user", member_id: "<ULID>"}]`, 2..6 bot members
+         *     when provided). Plaintext secret fields are rejected with `422` and a JSON
+         *     pointer and are never persisted or returned.
+         *
+         *     - Supports `Idempotency-Key` for safe retries.
+         *     - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+         */
         post: operations["createChannel"];
         delete?: never;
         options?: never;
@@ -724,14 +747,33 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get channel */
+        /**
+         * Get channel
+         * @description Fetches a single channel owned by the authenticated caller's active tenant
+         *     account from the cloud copy (`DOMAIN-FLOWS.md` F4).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: channel, act: read}`).
+         *     - Addressing another tenant's channel returns `404 not_found` with no
+         *       existence leak.
+         */
         get: operations["getChannel"];
         put?: never;
         post?: never;
         delete?: never;
         options?: never;
         head?: never;
-        /** Update channel */
+        /**
+         * Update channel
+         * @description Updates mutable configuration fields (`name`, `instructions`, `routing`,
+         *     `lead_bot_id`) on an existing channel using optimistic-concurrency
+         *     versioning (`version` mismatch returns `409 conflict`), persists to the
+         *     cloud copy, and enqueues a durable `channel.update` command for the target
+         *     bot device (`DOMAIN-FLOWS.md` F4).
+         *
+         *     - Supports `Idempotency-Key` for safe retries.
+         *     - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+         *     - Addressing another tenant's channel returns `404 not_found`.
+         */
         patch: operations["updateChannel"];
         trace?: never;
     };
@@ -743,7 +785,18 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Put channel members */
+        /**
+         * Put channel members
+         * @description Atomically replaces the membership list of a channel (`members`: required
+         *     array of `{member_kind: "bot"|"user", member_id: "<ULID>"}`, enforcing
+         *     2..6 bot members per `DESIGN.md` §17 and verifying every referenced bot
+         *     belongs to the caller's tenant), bumps `version`, and enqueues a durable
+         *     `channel.members.put` command (`DOMAIN-FLOWS.md` F4).
+         *
+         *     - Supports `Idempotency-Key` for safe retries.
+         *     - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+         *     - Addressing another tenant's channel or bot returns `404 not_found`.
+         */
         put: operations["putChannelMembers"];
         post?: never;
         delete?: never;
@@ -761,7 +814,22 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Send channel message */
+        /**
+         * Send channel message
+         * @description Posts a message to a multi-bot channel (`text` non-empty string or
+         *     non-empty `blocks` array). Follows `DOMAIN-FLOWS.md` F4:
+         *
+         *     - When the routed bot device is online, forwards the request live through
+         *       the device tunnel (`ports.Forwarder`) and returns `200 OK`.
+         *     - When the target bot device is offline and a command queue is configured,
+         *       persists the message, enqueues a durable `channel.message.send` command
+         *       (`ports.Commands`), and returns `202 Accepted` (`queued: true`).
+         *     - When the bot device is offline and no command queue or target device is
+         *       available, returns `503 Service Unavailable` (`bot_offline`).
+         *     - Supports `Idempotency-Key` for safe retries.
+         *     - Enforced by Casbin (`x-authz: {obj: channel, act: write}`).
+         *     - Addressing another tenant's channel returns `404 not_found`.
+         */
         post: operations["sendChannelMessage"];
         delete?: never;
         options?: never;
@@ -2507,15 +2575,48 @@ export interface components {
         Event: {
             [key: string]: unknown;
         };
+        /** @description One member belonging to a channel (`bot` or `user`; tenant columns never returned). */
+        ChannelMember: {
+            /**
+             * @description Member discriminator (`bot` or `user`).
+             * @enum {string}
+             */
+            member_kind: "bot" | "user";
+            /** @description ULID of the member bot or user. */
+            member_id: string;
+        };
         /** @description Projection of table `channels` (secret and tenant columns never returned). */
         Channel: {
+            /** @description Channel ULID. */
             id?: string;
+            /** @description Human-readable channel name. */
             name?: string;
+            /** @description Optional channel-wide instructions shared by member bots. */
             instructions?: string;
+            /** @description Lead bot ULID used when `routing` is `lead`. */
             lead_bot_id?: string;
+            /** @description Message routing mode (`lead` or `auto`). */
             routing?: string;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Monotonic optimistic-concurrency config version starting at 1.
+             */
             version?: number;
+            /** @description ULID of the channel's backing conversation, when created. */
+            conversation_id?: string;
+            /** @description Current channel members (`bot` and `user`), when included. */
+            members?: components["schemas"]["ChannelMember"][];
+            /** @description True when a mutation or channel message was durably queued as a cloud-to-bot command while the target bot device was offline. */
+            queued?: boolean;
+            /**
+             * Format: int64
+             * @description Monotonic per-device command sequence number assigned when a command was enqueued.
+             */
+            command_cseq?: number;
+            /** @description ULID of the persisted channel message returned by sendChannelMessage. */
+            message_id?: string;
+            /** @description ULID of the triggered bot run when a channel message was forwarded live. */
+            run_id?: string;
         };
         /** @description Projection of table `routines` (secret and tenant columns never returned). */
         Routine: {
@@ -4862,14 +4963,11 @@ export interface operations {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Optional RFC 8288 pagination link (`<...>; rel="next"`) when more pages remain. */
+                    Link?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "items": []
-                     *     }
-                     */
                     "application/json": {
                         items: components["schemas"]["Channel"][];
                         next_cursor?: string;
@@ -4898,7 +4996,6 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -4913,7 +5010,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["Channel"];
                 };
             };
@@ -4933,6 +5029,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description Channel ULID. */
                 channelId: string;
             };
             cookie?: never;
@@ -4947,7 +5044,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["Channel"];
                 };
             };
@@ -4969,13 +5065,13 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Channel ULID. */
                 channelId: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -4990,7 +5086,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["Channel"];
                 };
             };
@@ -5012,13 +5107,13 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Channel ULID. */
                 channelId: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -5033,7 +5128,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["Channel"];
                 };
             };
@@ -5055,20 +5149,20 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Channel ULID. */
                 channelId: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
             };
         };
         responses: {
-            /** @description OK */
+            /** @description OK (forwarded live to the channel bot) */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
@@ -5076,7 +5170,17 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    "application/json": components["schemas"]["Channel"];
+                };
+            };
+            /** @description Accepted (bot offline; durably queued as a cloud-to-bot command) */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
                     "application/json": components["schemas"]["Channel"];
                 };
             };
