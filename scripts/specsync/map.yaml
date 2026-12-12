@@ -459,3 +459,16 @@ rules:
       - "docs/spec/DOMAIN-FLOWS.md"
       - "docs/spec/SEED.md"
       - "docs/technical/**"
+
+  - id: inference
+    api: false
+    paths:
+      - "internal/inference/**"
+    targets:
+      - "docs/spec/DOMAIN-FLOWS.md"
+      - "docs/spec/OBSERVABILITY.md"
+      - "docs/spec/CONFIG-KEYS.md"
+      - "docs/spec/PORTS.md"
+      - "docs/spec/INTEGRATIONS.md"
+      - "docs/spec/DESIGN.md"
+      - "docs/technical/**"
