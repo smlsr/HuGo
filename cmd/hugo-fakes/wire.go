@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 
+	"github.com/hugo-ai/hugo/cmd/hugo-fakes/browsermcp"
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/idp"
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/llm"
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/mcp"
@@ -33,5 +34,6 @@ func registerFakes(mux *http.ServeMux, fixturesDir string) error {
 	mountFake(mux, "mcp", mcpHandler)
 	mountFakeWellKnown(mux, "mcp", mcpHandler)
 	mountFake(mux, "sink", sink.NewHandler())
+	mountFake(mux, "browser-mcp", browsermcp.NewHandlerWithConfig(browsermcp.Config{MountPrefix: "/fake/browser-mcp"}))
 	return nil
 }
