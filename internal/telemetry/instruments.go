@@ -31,42 +31,44 @@ const (
 
 // Metric names frozen in docs/spec/OBSERVABILITY.md.
 const (
-	MetricHTTPServerDuration       = "hugo.http.server.duration"
-	MetricFleetVersionMatch        = "hugo.fleet.version_match"
-	MetricAuthzDecisions           = "hugo.authz.decisions"
-	MetricAuthLogins               = "hugo.auth.logins"
-	MetricRuns                     = "hugo.runs"
-	MetricRunDuration              = "hugo.run.duration"
-	MetricToolCalls                = "hugo.tool.calls"
-	MetricPolicyDecisions          = "hugo.policy.decisions"
-	MetricApprovals                = "hugo.approvals"
-	MetricApprovalWait             = "hugo.approval.wait"
-	MetricTunnelSessions           = "hugo.tunnel.sessions"
-	MetricTunnelReconnects         = "hugo.tunnel.reconnects"
-	MetricTunnelForwardLatency     = "hugo.tunnel.forward.latency"
-	MetricSyncEvents               = "hugo.sync.events"
-	MetricSyncLagSeconds           = "hugo.sync.lag_seconds"
-	MetricEventsConnections        = "hugo.events.connections"
-	MetricComputerState            = "hugo.computer.state"
-	MetricComputerWakeDuration     = "hugo.computer.wake.duration"
-	MetricBrowserFrames            = "hugo.browser.frames"
-	MetricBrowserRouteDecisions    = "hugo.browser.route_decisions"
-	MetricMCPServerHealth          = "hugo.mcp.server.health"
-	MetricRoutineFires             = "hugo.routine.fires"
-	MetricRoutineFireLateness      = "hugo.routine.fire.lateness"
-	MetricLeaseTakeovers           = "hugo.lease.takeovers"
-	MetricInferenceTokens          = "hugo.inference.tokens"
-	MetricInferenceCostMicros      = "hugo.inference.cost_micros"
-	MetricUsageEvents              = "hugo.usage.events"
-	MetricUsageBilledCostMicros    = "hugo.usage.billed_cost_micros"
-	MetricUsageEstimatedCostMicros = "hugo.usage.estimated_cost_micros"
-	MetricUsageTokens              = "hugo.usage.tokens"
-	MetricUsageLatency             = "hugo.usage.latency"
-	MetricUsageRuntimeSeconds      = "hugo.usage.runtime_seconds"
-	MetricUsageStorageBytes        = "hugo.usage.storage_bytes"
-	MetricBillingBudgetEvents      = "hugo.billing.budget.events"
-	MetricBillingReconDriftBPS     = "hugo.billing.recon.drift_bps"
-	MetricInferenceStageOps        = "hugo.inference.stage.ops"
+	MetricHTTPServerDuration        = "hugo.http.server.duration"
+	MetricFleetVersionMatch         = "hugo.fleet.version_match"
+	MetricAuthzDecisions            = "hugo.authz.decisions"
+	MetricAuthLogins                = "hugo.auth.logins"
+	MetricRuns                      = "hugo.runs"
+	MetricRunDuration               = "hugo.run.duration"
+	MetricToolCalls                 = "hugo.tool.calls"
+	MetricPolicyDecisions           = "hugo.policy.decisions"
+	MetricApprovals                 = "hugo.approvals"
+	MetricApprovalWait              = "hugo.approval.wait"
+	MetricTunnelSessions            = "hugo.tunnel.sessions"
+	MetricTunnelReconnects          = "hugo.tunnel.reconnects"
+	MetricTunnelForwardLatency      = "hugo.tunnel.forward.latency"
+	MetricSyncEvents                = "hugo.sync.events"
+	MetricSyncLagSeconds            = "hugo.sync.lag_seconds"
+	MetricEventsConnections         = "hugo.events.connections"
+	MetricComputerState             = "hugo.computer.state"
+	MetricComputerWakeDuration      = "hugo.computer.wake.duration"
+	MetricBrowserFrames             = "hugo.browser.frames"
+	MetricBrowserRouteDecisions     = "hugo.browser.route_decisions"
+	MetricMCPServerHealth           = "hugo.mcp.server.health"
+	MetricRoutineFires              = "hugo.routine.fires"
+	MetricRoutineFireLateness       = "hugo.routine.fire.lateness"
+	MetricLeaseTakeovers            = "hugo.lease.takeovers"
+	MetricInferenceTokens           = "hugo.inference.tokens"
+	MetricInferenceCostMicros       = "hugo.inference.cost_micros"
+	MetricUsageEvents               = "hugo.usage.events"
+	MetricUsageBilledCostMicros     = "hugo.usage.billed_cost_micros"
+	MetricUsageEstimatedCostMicros  = "hugo.usage.estimated_cost_micros"
+	MetricUsageTokens               = "hugo.usage.tokens"
+	MetricUsageLatency              = "hugo.usage.latency"
+	MetricUsageRuntimeSeconds       = "hugo.usage.runtime_seconds"
+	MetricUsageStorageBytes         = "hugo.usage.storage_bytes"
+	MetricBillingBudgetEvents       = "hugo.billing.budget.events"
+	MetricBillingReconDriftBPS      = "hugo.billing.recon.drift_bps"
+	MetricInferenceStageOps         = "hugo.inference.stage.ops"
+	MetricInferenceSelections       = "hugo.inference.selections"
+	MetricInferenceSelectorDuration = "hugo.inference.selector.duration"
 )
 
 // InstrumentSpec describes a single cataloged metric instrument from
@@ -329,6 +331,20 @@ var instrumentCatalog = []InstrumentSpec{
 		Unit:        "1",
 		Description: "Short-TTL staged prompt cache operations by op (put, consume, evict, expired, miss).",
 		Attributes:  []string{"op"},
+	},
+	{
+		Name:        MetricInferenceSelections,
+		Kind:        KindCounter,
+		Unit:        "1",
+		Description: "Model selector decisions by mode, provider_scope, decision_source, and outcome.",
+		Attributes:  []string{"mode", "provider_scope", "decision_source", "outcome"},
+	},
+	{
+		Name:        MetricInferenceSelectorDuration,
+		Kind:        KindHistogram,
+		Unit:        "ms",
+		Description: "Model selector end-to-end decision latency in milliseconds by mode and decision_source.",
+		Attributes:  []string{"mode", "decision_source"},
 	},
 }
 
@@ -733,45 +749,55 @@ func NewInferenceStageOps(meter metric.Meter) (Int64Counter, error) {
 	return newCatalogInt64Counter(meter, MetricInferenceStageOps)
 }
 
-// Instruments bundles all 36 typed instruments defined in
+func NewInferenceSelections(meter metric.Meter) (Int64Counter, error) {
+	return newCatalogInt64Counter(meter, MetricInferenceSelections)
+}
+
+func NewInferenceSelectorDuration(meter metric.Meter) (Float64Histogram, error) {
+	return newCatalogFloat64Histogram(meter, MetricInferenceSelectorDuration)
+}
+
+// Instruments bundles all 38 typed instruments defined in
 // docs/spec/OBSERVABILITY.md so callers cannot mistype instrument names or units.
 type Instruments struct {
-	HTTPServerDuration       Float64Histogram
-	FleetVersionMatch        Int64Gauge
-	AuthzDecisions           Int64Counter
-	AuthLogins               Int64Counter
-	Runs                     Int64Counter
-	RunDuration              Float64Histogram
-	ToolCalls                Int64Counter
-	PolicyDecisions          Int64Counter
-	Approvals                Int64Counter
-	ApprovalWait             Float64Histogram
-	TunnelSessions           Int64Gauge
-	TunnelReconnects         Int64Counter
-	TunnelForwardLatency     Float64Histogram
-	SyncEvents               Int64Counter
-	SyncLagSeconds           Float64Gauge
-	EventsConnections        Int64Gauge
-	ComputerState            Int64Gauge
-	ComputerWakeDuration     Float64Histogram
-	BrowserFrames            Int64Counter
-	BrowserRouteDecisions    Int64Counter
-	MCPServerHealth          Int64Gauge
-	RoutineFires             Int64Counter
-	RoutineFireLateness      Float64Histogram
-	LeaseTakeovers           Int64Counter
-	InferenceTokens          Int64Counter
-	InferenceCostMicros      Int64Counter
-	UsageEvents              Int64Counter
-	UsageBilledCostMicros    Int64Counter
-	UsageEstimatedCostMicros Int64Counter
-	UsageTokens              Int64Counter
-	UsageLatency             Float64Histogram
-	UsageRuntimeSeconds      Int64Counter
-	UsageStorageBytes        Int64Counter
-	BillingBudgetEvents      Int64Counter
-	BillingReconDriftBPS     Int64Gauge
-	InferenceStageOps        Int64Counter
+	HTTPServerDuration        Float64Histogram
+	FleetVersionMatch         Int64Gauge
+	AuthzDecisions            Int64Counter
+	AuthLogins                Int64Counter
+	Runs                      Int64Counter
+	RunDuration               Float64Histogram
+	ToolCalls                 Int64Counter
+	PolicyDecisions           Int64Counter
+	Approvals                 Int64Counter
+	ApprovalWait              Float64Histogram
+	TunnelSessions            Int64Gauge
+	TunnelReconnects          Int64Counter
+	TunnelForwardLatency      Float64Histogram
+	SyncEvents                Int64Counter
+	SyncLagSeconds            Float64Gauge
+	EventsConnections         Int64Gauge
+	ComputerState             Int64Gauge
+	ComputerWakeDuration      Float64Histogram
+	BrowserFrames             Int64Counter
+	BrowserRouteDecisions     Int64Counter
+	MCPServerHealth           Int64Gauge
+	RoutineFires              Int64Counter
+	RoutineFireLateness       Float64Histogram
+	LeaseTakeovers            Int64Counter
+	InferenceTokens           Int64Counter
+	InferenceCostMicros       Int64Counter
+	UsageEvents               Int64Counter
+	UsageBilledCostMicros     Int64Counter
+	UsageEstimatedCostMicros  Int64Counter
+	UsageTokens               Int64Counter
+	UsageLatency              Float64Histogram
+	UsageRuntimeSeconds       Int64Counter
+	UsageStorageBytes         Int64Counter
+	BillingBudgetEvents       Int64Counter
+	BillingReconDriftBPS      Int64Gauge
+	InferenceStageOps         Int64Counter
+	InferenceSelections       Int64Counter
+	InferenceSelectorDuration Float64Histogram
 }
 
 // NewInstruments constructs all catalog instruments on meter.
@@ -889,6 +915,12 @@ func NewInstruments(meter metric.Meter) (*Instruments, error) {
 		return nil, err
 	}
 	if inst.InferenceStageOps, err = NewInferenceStageOps(meter); err != nil {
+		return nil, err
+	}
+	if inst.InferenceSelections, err = NewInferenceSelections(meter); err != nil {
+		return nil, err
+	}
+	if inst.InferenceSelectorDuration, err = NewInferenceSelectorDuration(meter); err != nil {
 		return nil, err
 	}
 	return &inst, nil

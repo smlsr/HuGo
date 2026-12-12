@@ -57,19 +57,12 @@ Devices export through the tunnel to the cloud collector; a user switch turns de
 | `hugo.billing.budget.events` | counter | 1 | event (threshold/exceeded), hard_stop (true/false) | inference dashboard |
 | `hugo.billing.recon.drift_bps` | gauge | 1 | kind (llm/computer/browser) | inference dashboard |
 | `hugo.inference.stage.ops` | counter | 1 | op (put/consume/evict/expired/miss) | inference dashboard |
+| `hugo.inference.selections` | counter | 1 | mode (cloud/profile/manual), provider_scope (cloud/local), decision_source (direct/router_fast/fallback_heuristic), outcome (ok/policy_denied/error) | inference dashboard |
+| `hugo.inference.selector.duration` | histogram | ms | mode, decision_source | inference dashboard |
 
 Cardinality budget: no attribute may carry an id (account, bot, run, user). Ids go in spans and logs only.
 
 Catalog and lint enforcement (`OBS-DASH`): `internal/telemetry/catalog/catalog_test.go` parses the table above and verifies 1:1 parity (name, kind, unit, attributes, and `Metric*` constants) with `internal/telemetry/instruments.go` as well as GMP PromQL metric parity across the three Cloud Monitoring dashboards; `scripts/lint/telemetry.sh` rejects any vendor telemetry import (`statsd`, `dd-trace`, `datadog`, Prometheus client, `promhttp`, OTel Prometheus pull exporter) in Go files or `go.mod` and any `/metrics` HTTP handler registration.
-
-## Planned CR-010 instruments (`CAP-MDL-SELECTOR`)
-
-Promoted into `## Instrument catalog`, `internal/telemetry/instruments.go`, and `deploy/terraform/modules/observability/dashboards.tf` (`hugo-inference`) when `CAP-MDL-SELECTOR` lands (kept separate from the active table above so `internal/telemetry/catalog` parity stays 1:1 with shipped code until wired):
-
-| Name | Kind | Unit | Attributes (allowed values) | Feeds |
-| --- | --- | --- | --- | --- |
-| `hugo.inference.selections` | counter | 1 | mode (cloud/profile/manual), provider_scope (cloud/local), decision_source (direct/router_fast/fallback_heuristic), outcome (ok/policy_denied/error) | inference dashboard |
-| `hugo.inference.selector.duration` | histogram | ms | mode, decision_source | inference dashboard |
 
 ## CR-012 usage & billing telemetry (`CAP-BIL-METER`, `INFER-CREDITS`)
 
@@ -111,3 +104,4 @@ Implemented in `deploy/terraform/modules/observability/` (`INF-TF-OTEL`, wired i
 - Short-TTL staged prompt cache (`internal/inference/stage/store.go`, `CAP-MDL-STAGE`, `D-067`): records `hugo.inference.stage.ops` (`Int64Counter`, unit `1`, attribute `op` in `put|consume|evict|expired|miss`, zero entity-ID metric attributes) via `internal/telemetry` and logs structured `infer.cap_mdl_stage` records (`op`, `outcome` only — never prompt payloads, ciphertext, Redis credentials, or KMS keys).
 - Cloud accounts API emitter (`internal/cloud/api/accounts/{handlers,appliers}.go`, `API-ACCOUNTS`): emits OTel spans (`accounts.get_account`, `accounts.update_account`, `accounts.list_members`, `accounts.invite_member`, `accounts.update_member_role`, `accounts.remove_member`, `accounts.apply_command`) and structured `api.api_accounts` JSON logs (`account_id`, `bot_id`, `run_id`, `op`, `outcome` — never tokens, secrets, passwords, or email addresses; no new catalog metrics).
 - Grant-to-Casbin sync emitter (`internal/authz/grants/{sync,backfill}.go`, `AUTH-GRANT-SYNC`): logs structured `auth.auth_grant_sync` records (`account_id`, `bot_id`, `run_id`, `outcome`, plus non-PII row counts such as `grants_added`, `grants_deleted`, `rules_inserted`, `rules_deleted`, `inserted`, `deleted`, `unchanged`; never logging e-mail addresses, tokens, secrets, or raw credentials; no new catalog metric instruments).
+- Fast model selector & classifier (`internal/inference/selector/{policy,aliases,classifier,service}.go`, `CAP-MDL-SELECTOR`, `D-066`): records `hugo.inference.selections` (`Int64Counter`, unit `1`, attributes `mode`, `provider_scope`, `decision_source`, `outcome`) and `hugo.inference.selector.duration` (`Float64Histogram`, unit `ms`, attributes `mode`, `decision_source`) with zero entity-ID metric attributes via `internal/telemetry`, and logs structured `infer.cap_mdl_selector` records (`mode`, `provider_scope`, `decision_source`, `router_latency_ms`, `outcome` — never prompt text, profile text, or secrets).

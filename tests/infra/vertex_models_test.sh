@@ -610,8 +610,14 @@ assert {
     "mistral-large-2411",
 } == primary_models, primary_models
 assert keys[0].get("aliases") == {
+    "hugo/router-fast": "gemini-2.5-flash",
     "llama-3.3-70b-instruct-maas": "meta/llama-3.3-70b-instruct-maas",
+    "router-fast": "gemini-2.5-flash",
 }, keys[0]
+assert keys[1].get("aliases") == {
+    "hugo/router-fast": "gemini-2.5-flash",
+    "router-fast": "gemini-2.5-flash",
+}, keys[1]
 
 # Open-weight Google models, needs_terms, unavailable, and bare unprefixed Meta IDs excluded from `models`.
 for excluded in [
@@ -640,12 +646,26 @@ bare_cel_re = re.compile(r'^provider == "vertex" && model == "([^"\\]+)"$')
 alias_cel_re = re.compile(r'^provider == "vertex" && \(model == "([^"\\]+)" \|\| model == "([^"\\]+)"\)$')
 
 rules = {r["id"]: r for r in cfg["governance"]["routing_rules"]}
-assert len(rules) == len(primary_models), rules
+assert len(rules) == len(primary_models) + 1, rules
+assert "hugo-router-fast" in rules, rules
 for rule_id, rule in rules.items():
     cel = rule["cel_expression"]
     assert "request." not in cel, f"invalid CEL field selection on double var `request` in {rule_id}: {cel}"
-    assert bare_cel_re.match(cel) or alias_cel_re.match(cel), f"invalid Bifrost v2.9.0 CEL in {rule_id}: {cel}"
+    if rule_id == "hugo-router-fast":
+        assert cel == 'model == "hugo/router-fast" || model == "router-fast"', cel
+    else:
+        assert bare_cel_re.match(cel) or alias_cel_re.match(cel), f"invalid Bifrost v2.9.0 CEL in {rule_id}: {cel}"
     assert sum(t["weight"] for t in rule["targets"]) == 1.0, rule
+
+router_rule = rules["hugo-router-fast"]
+assert router_rule["targets"] == [{
+    "provider": "vertex",
+    "model": "gemini-2.5-flash",
+    "provider_key_name": "vertex-us-central1",
+    "weight": 1.0,
+}], router_rule
+assert {"provider": "vertex", "model": "gemini-2.5-flash", "provider_key_name": "vertex-us-east5"} in router_rule["fallbacks"]
+assert "vertex/gemini-2.5-pro" in router_rule["fallbacks"]
 
 flash_rule = rules["vertex-route-gemini-2-5-flash"]
 assert flash_rule["cel_expression"] == 'provider == "vertex" && model == "gemini-2.5-flash"'
