@@ -17,12 +17,15 @@ package credentials
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -76,10 +79,24 @@ type MetadataUpdate struct {
 	AllowedTools    *[]string
 }
 
-// MetadataUpdater applies optimistic metadata-only updates without touching
-// encrypted envelope material or bumping rotated_at.
+// MetadataUpdater applies atomic conditional metadata-only updates without
+// touching encrypted envelope material, rotated_at, or revoked_at.
 type MetadataUpdater interface {
 	UpdateMetadata(ctx context.Context, upd MetadataUpdate) (ports.CredentialMeta, error)
+}
+
+// VisibleMetadataLister lists credential metadata pages with caller visibility
+// filtering pushed below SQL LIMIT and cursor generation so non-admins receive
+// full pages and next_cursor never encodes hidden credential ULIDs.
+type VisibleMetadataLister interface {
+	ListVisibleMeta(ctx context.Context, opts ports.ListOpts, viewerUserID string, isAdmin bool) (ports.Page[ports.CredentialMeta], error)
+}
+
+// CredentialDeleter hard-deletes an uncommitted credential row during
+// compensating rollback when initial bot-grant persistence fails outside a
+// shared capabilities.Store transaction.
+type CredentialDeleter interface {
+	Delete(ctx context.Context, id string) error
 }
 
 // EventPublisher emits metadata-only HUGO domain events (`credential.rotated`,
@@ -140,9 +157,20 @@ type Config struct {
 	// Vault performs tenant-scoped credential lifecycle operations. Required.
 	Vault ports.CredentialVault
 
-	// MetadataUpdater optionally applies metadata-only PATCH mutations without
-	// mutating ciphertext or rotated_at (backed by *capabilities.CredentialRepo).
+	// MetadataUpdater applies atomic conditional metadata-only PATCH updates
+	// without mutating ciphertext, dek_wrapped, key_version, rotated_at, or
+	// revoked_at.
 	MetadataUpdater MetadataUpdater
+
+	// VisibleLister optionally lists credentials with visibility filtering
+	// pushed into SQL before LIMIT and cursor generation. If nil and
+	// MetadataUpdater implements VisibleMetadataLister, that implementation is
+	// used automatically.
+	VisibleLister VisibleMetadataLister
+
+	// CredentialDeleter optionally removes an uncommitted credential when
+	// initial SetBotGrants fails outside a shared capabilities.Store tx.
+	CredentialDeleter CredentialDeleter
 
 	// Enforcer evaluates Casbin RBAC rules (`credential:read`, `credential:write`,
 	// `credential:admin`) for every operation. Required; fails closed if nil.
@@ -162,11 +190,12 @@ type Config struct {
 	Events EventPublisher
 
 	// IdempotencyRepo optionally enables Idempotency-Key replay and 409 conflict
-	// detection across the 5 mutation operations.
+	// detection across the 5 mutation operations (scoped per principal, method,
+	// and path, evaluated strictly after Casbin authorization).
 	IdempotencyRepo ports.Repo[httpx.IdempotencyRecord]
 
 	// Tx optionally wraps compound mutations (e.g. create + initial bot grants)
-	// in a single transaction.
+	// in a single capabilities.Store transaction.
 	Tx ports.Tx
 
 	// Clock supplies deterministic timestamps (defaults to ports.RealClock{}).
@@ -183,6 +212,8 @@ type Config struct {
 type Handler struct {
 	vault          ports.CredentialVault
 	metaUpdater    MetadataUpdater
+	visibleLister  VisibleMetadataLister
+	credDeleter    CredentialDeleter
 	enforcer       Enforcer
 	auditSink      vault.AuditSink
 	refusalAuditor enforcer.AuditRecorder
@@ -211,9 +242,17 @@ func NewHandler(cfg Config) *Handler {
 			Clock: clk,
 		})
 	}
+	visibleLister := cfg.VisibleLister
+	if visibleLister == nil {
+		if l, ok := cfg.MetadataUpdater.(VisibleMetadataLister); ok {
+			visibleLister = l
+		}
+	}
 	return &Handler{
 		vault:          cfg.Vault,
 		metaUpdater:    cfg.MetadataUpdater,
+		visibleLister:  visibleLister,
+		credDeleter:    cfg.CredentialDeleter,
 		enforcer:       cfg.Enforcer,
 		auditSink:      cfg.AuditSink,
 		refusalAuditor: cfg.RefusalAuditor,
@@ -226,20 +265,84 @@ func NewHandler(cfg Config) *Handler {
 	}
 }
 
-func (h *Handler) withIdempotency(fn http.HandlerFunc) http.HandlerFunc {
+// runIdempotent executes fn under principal-, method-, and path-scoped
+// Idempotency-Key deduplication. Callers MUST complete authentication and ALL
+// Casbin authorization checks (including credential:admin) BEFORE calling
+// runIdempotent so unauthorized principals can neither replay cached metadata
+// nor poison idempotency keys with cached 403 responses.
+func (h *Handler) runIdempotent(
+	w http.ResponseWriter,
+	r *http.Request,
+	ctx context.Context,
+	principal enforcer.Principal,
+	rawBody []byte,
+	fn http.HandlerFunc,
+) {
 	if h == nil || h.idempotency == nil {
-		return fn
+		fn(w, r)
+		return
 	}
-	wrapped := h.idempotency.Middleware(fn)
-	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
-		if _, err := ports.RequireAccount(ctx); err != nil {
-			if p, ok := enforcer.PrincipalFromContext(ctx); ok && strings.TrimSpace(p.AccountID) != "" {
-				r = r.WithContext(ports.WithAccount(ctx, p.AccountID))
-			}
+	rawKey := r.Header.Get(httpx.HeaderIdempotencyKey)
+	if rawKey == "" {
+		fn(w, r)
+		return
+	}
+	validKey, ok := validateRawIdempotencyKey(rawKey)
+	if !ok {
+		h.writeValidationError(w, ctx, http.StatusBadRequest, httpx.CodeInvalidRequest, "/header/Idempotency-Key", "Idempotency-Key must be 1 to 128 printable ASCII characters")
+		return
+	}
+
+	scopedKey := scopedIdempotencyKey(principal, r.Method, r.URL, validKey)
+	reqCtx := ports.WithAccount(ctx, principal.AccountID)
+	reqClone := r.Clone(reqCtx)
+	reqClone.Header = r.Header.Clone()
+	reqClone.Header.Set(httpx.HeaderIdempotencyKey, scopedKey)
+	if len(rawBody) > 0 {
+		reqClone.Body = io.NopCloser(bytes.NewReader(rawBody))
+		reqClone.ContentLength = int64(len(rawBody))
+	} else {
+		reqClone.Body = http.NoBody
+		reqClone.ContentLength = 0
+	}
+
+	h.idempotency.Middleware(fn).ServeHTTP(w, reqClone)
+}
+
+func validateRawIdempotencyKey(raw string) (string, bool) {
+	key := strings.TrimSpace(raw)
+	if key == "" || len(key) > httpx.MaxIdempotencyKeyLength {
+		return "", false
+	}
+	for i := 0; i < len(key); i++ {
+		if key[i] < 0x21 || key[i] > 0x7e {
+			return "", false
 		}
-		wrapped.ServeHTTP(w, r)
 	}
+	return key, true
+}
+
+func scopedIdempotencyKey(principal enforcer.Principal, method string, u *url.URL, rawKey string) string {
+	canonPath := ""
+	if u != nil {
+		canonPath = u.Path
+		if u.RawQuery != "" {
+			canonPath += "?" + u.Query().Encode()
+		}
+	}
+	sum := sha256.New()
+	_, _ = sum.Write([]byte(principal.AccountID))
+	_, _ = sum.Write([]byte{0})
+	_, _ = sum.Write([]byte(principal.UserID))
+	_, _ = sum.Write([]byte{0})
+	_, _ = sum.Write([]byte(principal.Subject))
+	_, _ = sum.Write([]byte{0})
+	_, _ = sum.Write([]byte(strings.ToUpper(strings.TrimSpace(method))))
+	_, _ = sum.Write([]byte{0})
+	_, _ = sum.Write([]byte(canonPath))
+	_, _ = sum.Write([]byte{0})
+	_, _ = sum.Write([]byte(rawKey))
+	return hex.EncodeToString(sum.Sum(nil))
 }
 
 // ListCredentials handles `GET /api/v1/credentials` (`listCredentials`).
@@ -247,11 +350,11 @@ func (h *Handler) ListCredentials(w http.ResponseWriter, r *http.Request, params
 	ctx, span := h.startSpan(r.Context(), "credentials.list")
 	defer span.End()
 
-	principal, ctx, ok := h.requirePrincipal(w, r.WithContext(ctx), "listCredentials")
-	if !ok {
+	if !h.requireVaultAndEnforcer(w, ctx, "listCredentials") {
 		return
 	}
-	if !h.requireVaultAndEnforcer(w, ctx, principal, "listCredentials") {
+	principal, ctx, ok := h.requirePrincipal(w, r.WithContext(ctx), "listCredentials")
+	if !ok {
 		return
 	}
 	if !h.enforce(w, ctx, principal, "listCredentials", "read") {
@@ -309,7 +412,7 @@ func (h *Handler) ListCredentials(w http.ResponseWriter, r *http.Request, params
 		return
 	}
 
-	page, err := h.vault.ListMeta(ctx, opts)
+	page, err := h.listVisibleCredentials(ctx, opts, principal.UserID, isAdmin)
 	if err != nil {
 		h.finishSpanErr(span, err)
 		h.mapVaultError(w, ctx, principal, "listCredentials", "", err)
@@ -318,9 +421,6 @@ func (h *Handler) ListCredentials(w http.ResponseWriter, r *http.Request, params
 
 	items := make([]gen.Credential, 0, len(page.Items))
 	for _, meta := range page.Items {
-		if !isAdmin && meta.Scope == ports.CredentialScopeUser && meta.OwnerUserID != nil && *meta.OwnerUserID != principal.UserID {
-			continue
-		}
 		items = append(items, metaToAPI(meta))
 	}
 
@@ -334,44 +434,94 @@ func (h *Handler) ListCredentials(w http.ResponseWriter, r *http.Request, params
 	writeJSONNoStore(w, http.StatusOK, resp)
 }
 
-// CreateCredential handles `POST /api/v1/credentials` (`createCredential`).
-func (h *Handler) CreateCredential(w http.ResponseWriter, r *http.Request, _ gen.CreateCredentialParams) {
-	h.withIdempotency(h.createCredential)(w, r)
+func (h *Handler) listVisibleCredentials(
+	ctx context.Context,
+	opts ports.ListOpts,
+	viewerUserID string,
+	isAdmin bool,
+) (ports.Page[ports.CredentialMeta], error) {
+	if h.visibleLister != nil {
+		return h.visibleLister.ListVisibleMeta(ctx, opts, viewerUserID, isAdmin)
+	}
+	if isAdmin {
+		return h.vault.ListMeta(ctx, opts)
+	}
+
+	// Fallback when no SQL VisibleMetadataLister is wired: pull pages until
+	// limit+1 visible items are collected (or source is exhausted) and encode
+	// ONLY the last visible item's ID as next_cursor so hidden ULIDs never leak.
+	limit := clampListLimit(opts.Limit)
+	batchOpts := ports.ListOpts{
+		Cursor: opts.Cursor,
+		Limit:  limit + 1,
+		Filter: opts.Filter,
+	}
+	visible := make([]ports.CredentialMeta, 0, limit+1)
+	for {
+		page, err := h.vault.ListMeta(ctx, batchOpts)
+		if err != nil {
+			return ports.Page[ports.CredentialMeta]{}, err
+		}
+		for _, meta := range page.Items {
+			if isMetaVisibleToUser(meta, viewerUserID) {
+				visible = append(visible, meta)
+				if len(visible) > limit {
+					nextCursor := encodeListCursor(visible[limit-1].ID)
+					return ports.Page[ports.CredentialMeta]{
+						Items:      visible[:limit],
+						NextCursor: nextCursor,
+					}, nil
+				}
+			}
+		}
+		if page.NextCursor == "" || page.NextCursor == batchOpts.Cursor {
+			break
+		}
+		batchOpts.Cursor = page.NextCursor
+	}
+	return ports.Page[ports.CredentialMeta]{Items: visible}, nil
 }
 
-func (h *Handler) createCredential(w http.ResponseWriter, r *http.Request) {
+func isMetaVisibleToUser(meta ports.CredentialMeta, viewerUserID string) bool {
+	if meta.Scope != ports.CredentialScopeUser {
+		return true
+	}
+	if meta.OwnerUserID != nil {
+		return *meta.OwnerUserID == viewerUserID
+	}
+	return meta.CreatedBy == viewerUserID
+}
+
+// CreateCredential handles `POST /api/v1/credentials` (`createCredential`).
+func (h *Handler) CreateCredential(w http.ResponseWriter, r *http.Request, _ gen.CreateCredentialParams) {
 	ctx, span := h.startSpan(r.Context(), "credentials.create")
 	defer span.End()
 
-	principal, ctx, ok := h.requirePrincipal(w, r.WithContext(ctx), "createCredential")
-	if !ok {
+	if !h.requireVaultAndEnforcer(w, ctx, "createCredential") {
 		return
 	}
-	if !h.requireVaultAndEnforcer(w, ctx, principal, "createCredential") {
+	principal, ctx, ok := h.requirePrincipal(w, r.WithContext(ctx), "createCredential")
+	if !ok {
 		return
 	}
 	if !h.enforce(w, ctx, principal, "createCredential", "write") {
 		return
 	}
 
+	rawBody, ok := h.readRequestBody(w, ctx, r)
+	if !ok {
+		return
+	}
+	defer clearBytes(rawBody)
+
 	var req gen.CreateCredentialRequest
-	if !h.decodeStrictJSON(w, ctx, r, &req) {
+	if !h.decodeStrictJSONBytes(w, ctx, rawBody, &req) {
 		return
 	}
 	// Clear caller secret references before returning so plaintext does not linger
 	// in local request structs beyond vault sealing.
 	defer clearStringMap(req.Payload)
 
-	name, ok := validateCredentialName(req.Name)
-	if !ok {
-		h.writeValidationError(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/name", "name must be 1 to 128 printable characters")
-		return
-	}
-	kind := ports.CredentialKind(strings.TrimSpace(string(req.Kind)))
-	if !kind.Valid() {
-		h.writeValidationError(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/kind", "kind must be one of login, password, api_token, totp_seed, header_bundle")
-		return
-	}
 	scope := ports.CredentialScopeUser
 	if req.Scope != nil && strings.TrimSpace(string(*req.Scope)) != "" {
 		scope = ports.CredentialScope(strings.TrimSpace(string(*req.Scope)))
@@ -380,124 +530,165 @@ func (h *Handler) createCredential(w http.ResponseWriter, r *http.Request) {
 		h.writeValidationError(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/scope", "scope must be one of user, bot, account")
 		return
 	}
-	if !validatePayloadMap(req.Payload) {
-		h.writeValidationError(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/payload", "payload must contain at least one non-empty secret entry")
-		return
-	}
 
-	var patterns []string
-	if req.SitePatterns != nil {
-		var err error
-		patterns, err = validateSitePatterns(*req.SitePatterns)
-		if err != nil {
-			h.writeValidationError(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/site_patterns", "site_patterns contains an invalid origin pattern")
-			return
-		}
-	}
-
-	var allowedTools []string
-	if req.AllowedTools != nil {
-		var err error
-		allowedTools, err = validateAllowedTools(*req.AllowedTools)
-		if err != nil {
-			h.writeValidationError(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/allowed_tools", "allowed_tools entries must be non-empty without surrounding whitespace")
-			return
-		}
-	}
-
-	var usernameHint *string
-	if req.UsernameHint != nil {
-		if len(*req.UsernameHint) > maxUsernameHintLen {
-			h.writeValidationError(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/username_hint", "username_hint exceeds maximum length")
-			return
-		}
-		if trimmed := strings.TrimSpace(*req.UsernameHint); trimmed != "" {
-			usernameHint = &trimmed
-		}
-	}
-
-	var initialBots []string
-	if req.AllowedBotIds != nil {
-		var err error
-		initialBots, err = validateULIDSlice(*req.AllowedBotIds)
-		if err != nil {
-			h.writeValidationError(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/allowed_bot_ids", "allowed_bot_ids must contain valid 26-character ULIDs")
-			return
-		}
-	}
-
+	// Enforce account-scope credential:admin BEFORE idempotency lookup/recording
+	// so non-admin callers cannot replay cached admin responses or poison keys.
 	if scope == ports.CredentialScopeAccount {
 		if !h.enforce(w, ctx, principal, "createCredential", "admin") {
 			return
 		}
 	}
 
-	var ownerUserID *string
-	if scope == ports.CredentialScopeUser {
-		uid := principal.UserID
-		ownerUserID = &uid
-	}
-
-	credID := capabilities.NewULID()
-	if !h.recordPreMutationAudit(w, ctx, principal, "createCredential", "credential.create", credID) {
-		return
-	}
-
-	createReq := ports.CredentialCreateRequest{
-		ID:           credID,
-		Scope:        scope,
-		OwnerUserID:  ownerUserID,
-		Name:         name,
-		Kind:         kind,
-		SitePatterns: patterns,
-		UsernameHint: usernameHint,
-		AllowedTools: allowedTools,
-		CreatedBy:    principal.UserID,
-		Payload:      req.Payload,
-		CreatedAt:    h.now(),
-	}
-
-	var meta ports.CredentialMeta
-	runCreate := func(opCtx context.Context) error {
-		created, err := h.vault.Create(opCtx, createReq)
-		if err != nil {
-			return err
+	h.runIdempotent(w, r, ctx, principal, rawBody, func(rw http.ResponseWriter, _ *http.Request) {
+		name, ok := validateCredentialName(req.Name)
+		if !ok {
+			h.writeValidationError(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/name", "name must be 1 to 128 printable characters")
+			return
 		}
-		meta = created
-		if len(initialBots) > 0 {
-			if err := h.vault.SetBotGrants(opCtx, created.ID, initialBots, principal.UserID); err != nil {
-				if h.tx == nil {
-					_ = h.vault.Revoke(opCtx, created.ID, h.now())
-				}
-				return err
+		kind := ports.CredentialKind(strings.TrimSpace(string(req.Kind)))
+		if !kind.Valid() {
+			h.writeValidationError(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/kind", "kind must be one of login, password, api_token, totp_seed, header_bundle")
+			return
+		}
+		if !validatePayloadMap(req.Payload) {
+			h.writeValidationError(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/payload", "payload must contain at least one non-empty secret entry")
+			return
+		}
+
+		var patterns []string
+		if req.SitePatterns != nil {
+			var err error
+			patterns, err = validateSitePatterns(*req.SitePatterns)
+			if err != nil {
+				h.writeValidationError(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/site_patterns", "site_patterns contains an invalid origin pattern")
+				return
 			}
-			updated, err := h.vault.GetMeta(opCtx, created.ID)
+		}
+
+		var allowedTools []string
+		if req.AllowedTools != nil {
+			var err error
+			allowedTools, err = validateAllowedTools(*req.AllowedTools)
+			if err != nil {
+				h.writeValidationError(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/allowed_tools", "allowed_tools entries must be non-empty without surrounding whitespace")
+				return
+			}
+		}
+
+		var usernameHint *string
+		if req.UsernameHint != nil {
+			if len(*req.UsernameHint) > maxUsernameHintLen {
+				h.writeValidationError(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/username_hint", "username_hint exceeds maximum length")
+				return
+			}
+			if trimmed := strings.TrimSpace(*req.UsernameHint); trimmed != "" {
+				usernameHint = &trimmed
+			}
+		}
+
+		var initialBots []string
+		if req.AllowedBotIds != nil {
+			var err error
+			initialBots, err = validateULIDSlice(*req.AllowedBotIds)
+			if err != nil {
+				h.writeValidationError(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/allowed_bot_ids", "allowed_bot_ids must contain valid 26-character ULIDs")
+				return
+			}
+		}
+
+		var ownerUserID *string
+		if scope == ports.CredentialScopeUser {
+			uid := principal.UserID
+			ownerUserID = &uid
+		}
+
+		credID := capabilities.NewULID()
+		if !h.recordPreMutationAudit(rw, ctx, principal, "createCredential", "credential.create", credID) {
+			return
+		}
+
+		createReq := ports.CredentialCreateRequest{
+			ID:           credID,
+			Scope:        scope,
+			OwnerUserID:  ownerUserID,
+			Name:         name,
+			Kind:         kind,
+			SitePatterns: patterns,
+			UsernameHint: usernameHint,
+			AllowedTools: allowedTools,
+			CreatedBy:    principal.UserID,
+			Payload:      req.Payload,
+			CreatedAt:    h.now(),
+		}
+
+		var meta ports.CredentialMeta
+		var createdID string
+		runCreate := func(opCtx context.Context) error {
+			created, err := h.vault.Create(opCtx, createReq)
 			if err != nil {
 				return err
 			}
-			meta = updated
+			createdID = created.ID
+			meta = created
+			if len(initialBots) > 0 {
+				if err := h.vault.SetBotGrants(opCtx, created.ID, initialBots, principal.UserID); err != nil {
+					return err
+				}
+				updated, err := h.vault.GetMeta(opCtx, created.ID)
+				if err != nil {
+					return err
+				}
+				meta = updated
+			}
+			return nil
 		}
-		return nil
-	}
 
-	var err error
-	if len(initialBots) > 0 && h.tx != nil {
-		err = h.tx.InTx(ctx, runCreate)
-	} else {
-		err = runCreate(ctx)
-	}
-	if err != nil {
-		h.finishSpanErr(span, err)
-		h.mapVaultError(w, ctx, principal, "createCredential", credID, err)
-		return
-	}
+		var err error
+		if len(initialBots) > 0 && h.tx != nil {
+			err = h.tx.InTx(ctx, runCreate)
+		} else {
+			err = runCreate(ctx)
+		}
+		if err != nil {
+			if createdID != "" {
+				h.cleanupOrphanedCreate(ctx, principal.AccountID, createdID)
+			}
+			h.finishSpanErr(span, err)
+			h.mapVaultError(rw, ctx, principal, "createCredential", credID, err)
+			return
+		}
 
-	span.SetAttributes(
-		attribute.String("credential.scope", string(meta.Scope)),
-		attribute.String("credential.kind", string(meta.Kind)),
-	)
-	h.logEvent(ctx, principal.AccountID, "", "createCredential", meta.ID, "ok")
-	writeJSONNoStore(w, http.StatusCreated, metaToAPI(meta))
+		span.SetAttributes(
+			attribute.String("credential.scope", string(meta.Scope)),
+			attribute.String("credential.kind", string(meta.Kind)),
+		)
+		h.logEvent(ctx, principal.AccountID, "", "createCredential", meta.ID, "ok")
+		writeJSONNoStore(rw, http.StatusCreated, metaToAPI(meta))
+	})
+}
+
+// cleanupOrphanedCreate ensures a failed compound create (e.g. SetBotGrants
+// error outside a shared capabilities.Store tx) leaves no active credential
+// blocking subsequent retries on the same name.
+func (h *Handler) cleanupOrphanedCreate(ctx context.Context, accountID, credID string) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	cleanupCtx = ports.WithAccount(cleanupCtx, accountID)
+
+	// If a real capabilities.Store transaction rolled back, the row is already
+	// absent and no compensating write is needed.
+	if h.tx != nil {
+		existing, getErr := h.vault.GetMeta(cleanupCtx, credID)
+		if errors.Is(getErr, ports.ErrNotFound) || (getErr == nil && existing.RevokedAt != nil) {
+			return
+		}
+	}
+	if h.credDeleter != nil {
+		if delErr := h.credDeleter.Delete(cleanupCtx, credID); delErr == nil || errors.Is(delErr, ports.ErrNotFound) {
+			return
+		}
+	}
+	_ = h.vault.Revoke(cleanupCtx, credID, h.now())
 }
 
 // GetCredential handles `GET /api/v1/credentials/{credentialId}` (`getCredential`).
@@ -505,11 +696,11 @@ func (h *Handler) GetCredential(w http.ResponseWriter, r *http.Request, credenti
 	ctx, span := h.startSpan(r.Context(), "credentials.get")
 	defer span.End()
 
-	principal, ctx, ok := h.requirePrincipal(w, r.WithContext(ctx), "getCredential")
-	if !ok {
+	if !h.requireVaultAndEnforcer(w, ctx, "getCredential") {
 		return
 	}
-	if !h.requireVaultAndEnforcer(w, ctx, principal, "getCredential") {
+	principal, ctx, ok := h.requirePrincipal(w, r.WithContext(ctx), "getCredential")
+	if !ok {
 		return
 	}
 	if !h.enforce(w, ctx, principal, "getCredential", "read") {
@@ -527,7 +718,7 @@ func (h *Handler) GetCredential(w http.ResponseWriter, r *http.Request, credenti
 		return
 	}
 
-	if meta.Scope == ports.CredentialScopeUser && meta.OwnerUserID != nil && *meta.OwnerUserID != principal.UserID {
+	if !isMetaVisibleToUser(meta, principal.UserID) {
 		if !h.enforce(w, ctx, principal, "getCredential", "admin") {
 			return
 		}
@@ -539,20 +730,14 @@ func (h *Handler) GetCredential(w http.ResponseWriter, r *http.Request, credenti
 
 // UpdateCredential handles `PATCH /api/v1/credentials/{credentialId}` (`updateCredential`).
 func (h *Handler) UpdateCredential(w http.ResponseWriter, r *http.Request, credentialId string, _ gen.UpdateCredentialParams) {
-	h.withIdempotency(func(rw http.ResponseWriter, req *http.Request) {
-		h.updateCredential(rw, req, credentialId)
-	})(w, r)
-}
-
-func (h *Handler) updateCredential(w http.ResponseWriter, r *http.Request, credentialId string) {
 	ctx, span := h.startSpan(r.Context(), "credentials.update")
 	defer span.End()
 
-	principal, ctx, ok := h.requirePrincipal(w, r.WithContext(ctx), "updateCredential")
-	if !ok {
+	if !h.requireVaultAndEnforcer(w, ctx, "updateCredential") {
 		return
 	}
-	if !h.requireVaultAndEnforcer(w, ctx, principal, "updateCredential") {
+	principal, ctx, ok := h.requirePrincipal(w, r.WithContext(ctx), "updateCredential")
+	if !ok {
 		return
 	}
 	if !h.enforce(w, ctx, principal, "updateCredential", "write") {
@@ -563,124 +748,107 @@ func (h *Handler) updateCredential(w http.ResponseWriter, r *http.Request, crede
 		return
 	}
 
-	var req gen.UpdateCredentialRequest
-	if !h.decodeStrictJSON(w, ctx, r, &req) {
-		return
-	}
-	if req.ExpectedVersion < 1 {
-		h.writeValidationError(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/expected_version", "expected_version must be >= 1")
-		return
-	}
-	if req.Name == nil && req.SitePatterns == nil && req.UsernameHint == nil && req.AllowedTools == nil {
-		h.writeValidationError(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "", "at least one metadata field must be provided")
-		return
-	}
-
-	upd := MetadataUpdate{
-		ID:              credentialId,
-		ExpectedVersion: req.ExpectedVersion,
-	}
-	if req.Name != nil {
-		name, valid := validateCredentialName(*req.Name)
-		if !valid {
-			h.writeValidationError(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/name", "name must be 1 to 128 printable characters")
-			return
-		}
-		upd.Name = &name
-	}
-	if req.SitePatterns != nil {
-		patterns, err := validateSitePatterns(*req.SitePatterns)
-		if err != nil {
-			h.writeValidationError(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/site_patterns", "site_patterns contains an invalid origin pattern")
-			return
-		}
-		upd.SitePatterns = &patterns
-	}
-	if req.UsernameHint != nil {
-		if len(*req.UsernameHint) > maxUsernameHintLen {
-			h.writeValidationError(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/username_hint", "username_hint exceeds maximum length")
-			return
-		}
-		trimmed := strings.TrimSpace(*req.UsernameHint)
-		upd.UsernameHint = &trimmed
-	}
-	if req.AllowedTools != nil {
-		tools, err := validateAllowedTools(*req.AllowedTools)
-		if err != nil {
-			h.writeValidationError(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/allowed_tools", "allowed_tools entries must be non-empty without surrounding whitespace")
-			return
-		}
-		upd.AllowedTools = &tools
-	}
-
+	// Enforce target existence (404 cross-tenant) and credential:admin BEFORE
+	// idempotency lookup/recording so non-admin callers can never replay cached
+	// responses or poison an Idempotency-Key with 403.
 	existing, ok := h.loadAndAuthorizeMutationTarget(w, ctx, principal, "updateCredential", credentialId)
 	if !ok {
 		return
 	}
-	if existing.RevokedAt != nil {
-		h.writeError(w, ctx, http.StatusConflict, httpx.CodeConflict, "credential is revoked")
+
+	rawBody, ok := h.readRequestBody(w, ctx, r)
+	if !ok {
 		return
 	}
+	defer clearBytes(rawBody)
 
-	if !h.recordPreMutationAudit(w, ctx, principal, "updateCredential", "credential.update", credentialId) {
-		return
-	}
-
-	var updated ports.CredentialMeta
-	var err error
-	if h.metaUpdater != nil {
-		updated, err = h.metaUpdater.UpdateMetadata(ctx, upd)
-	} else {
-		if upd.Name != nil && *upd.Name != existing.Name {
-			h.writeValidationError(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/name", "credential rename requires metadata updater")
+	h.runIdempotent(w, r, ctx, principal, rawBody, func(rw http.ResponseWriter, _ *http.Request) {
+		var req gen.UpdateCredentialRequest
+		if !h.decodeStrictJSONBytes(rw, ctx, rawBody, &req) {
 			return
 		}
-		rotReq := ports.CredentialRotateRequest{
-			ID:              credentialId,
-			ExpectedVersion: upd.ExpectedVersion,
+		if req.ExpectedVersion < 1 {
+			h.writeValidationError(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/expected_version", "expected_version must be >= 1")
+			return
 		}
-		if upd.SitePatterns != nil {
-			rotReq.SitePatterns = *upd.SitePatterns
+		if req.Name == nil && req.SitePatterns == nil && req.UsernameHint == nil && req.AllowedTools == nil {
+			h.writeValidationError(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "", "at least one metadata field must be provided")
+			return
 		}
-		if upd.AllowedTools != nil {
-			rotReq.AllowedTools = *upd.AllowedTools
-		}
-		if upd.UsernameHint != nil {
-			if *upd.UsernameHint == "" {
-				empty := ""
-				rotReq.UsernameHint = &empty
-			} else {
-				rotReq.UsernameHint = upd.UsernameHint
-			}
-		}
-		updated, err = h.vault.Rotate(ctx, rotReq)
-	}
-	if err != nil {
-		h.finishSpanErr(span, err)
-		h.mapVaultError(w, ctx, principal, "updateCredential", credentialId, err)
-		return
-	}
 
-	h.logEvent(ctx, principal.AccountID, "", "updateCredential", updated.ID, "ok")
-	writeJSONNoStore(w, http.StatusOK, metaToAPI(updated))
+		upd := MetadataUpdate{
+			ID:              credentialId,
+			ExpectedVersion: req.ExpectedVersion,
+		}
+		if req.Name != nil {
+			name, valid := validateCredentialName(*req.Name)
+			if !valid {
+				h.writeValidationError(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/name", "name must be 1 to 128 printable characters")
+				return
+			}
+			upd.Name = &name
+		}
+		if req.SitePatterns != nil {
+			patterns, err := validateSitePatterns(*req.SitePatterns)
+			if err != nil {
+				h.writeValidationError(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/site_patterns", "site_patterns contains an invalid origin pattern")
+				return
+			}
+			upd.SitePatterns = &patterns
+		}
+		if req.UsernameHint != nil {
+			if len(*req.UsernameHint) > maxUsernameHintLen {
+				h.writeValidationError(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/username_hint", "username_hint exceeds maximum length")
+				return
+			}
+			trimmed := strings.TrimSpace(*req.UsernameHint)
+			upd.UsernameHint = &trimmed
+		}
+		if req.AllowedTools != nil {
+			tools, err := validateAllowedTools(*req.AllowedTools)
+			if err != nil {
+				h.writeValidationError(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/allowed_tools", "allowed_tools entries must be non-empty without surrounding whitespace")
+				return
+			}
+			upd.AllowedTools = &tools
+		}
+
+		if existing.RevokedAt != nil {
+			h.writeError(rw, ctx, http.StatusConflict, httpx.CodeConflict, "credential is revoked")
+			return
+		}
+		if h.metaUpdater == nil {
+			h.logEvent(ctx, principal.AccountID, "", "updateCredential", credentialId, "metadata_updater_unavailable")
+			h.writeError(rw, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, "credential metadata updater unavailable")
+			return
+		}
+
+		if !h.recordPreMutationAudit(rw, ctx, principal, "updateCredential", "credential.update", credentialId) {
+			return
+		}
+
+		updated, err := h.metaUpdater.UpdateMetadata(ctx, upd)
+		if err != nil {
+			h.finishSpanErr(span, err)
+			h.mapVaultError(rw, ctx, principal, "updateCredential", credentialId, err)
+			return
+		}
+
+		h.logEvent(ctx, principal.AccountID, "", "updateCredential", updated.ID, "ok")
+		writeJSONNoStore(rw, http.StatusOK, metaToAPI(updated))
+	})
 }
 
 // RotateCredential handles `POST /api/v1/credentials/{credentialId}/rotate` (`rotateCredential`).
 func (h *Handler) RotateCredential(w http.ResponseWriter, r *http.Request, credentialId string, _ gen.RotateCredentialParams) {
-	h.withIdempotency(func(rw http.ResponseWriter, req *http.Request) {
-		h.rotateCredential(rw, req, credentialId)
-	})(w, r)
-}
-
-func (h *Handler) rotateCredential(w http.ResponseWriter, r *http.Request, credentialId string) {
 	ctx, span := h.startSpan(r.Context(), "credentials.rotate")
 	defer span.End()
 
-	principal, ctx, ok := h.requirePrincipal(w, r.WithContext(ctx), "rotateCredential")
-	if !ok {
+	if !h.requireVaultAndEnforcer(w, ctx, "rotateCredential") {
 		return
 	}
-	if !h.requireVaultAndEnforcer(w, ctx, principal, "rotateCredential") {
+	principal, ctx, ok := h.requirePrincipal(w, r.WithContext(ctx), "rotateCredential")
+	if !ok {
 		return
 	}
 	if !h.enforce(w, ctx, principal, "rotateCredential", "write") {
@@ -691,117 +859,120 @@ func (h *Handler) rotateCredential(w http.ResponseWriter, r *http.Request, crede
 		return
 	}
 
-	var req gen.RotateCredentialRequest
-	if !h.decodeStrictJSON(w, ctx, r, &req) {
-		return
-	}
-	if req.Payload != nil {
-		defer clearStringMap(*req.Payload)
-	}
-
-	if req.ExpectedVersion < 1 {
-		h.writeValidationError(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/expected_version", "expected_version must be >= 1")
-		return
-	}
-
-	var payload map[string]string
-	rotateAction := "rewrap"
-	if req.Payload != nil {
-		if !validatePayloadMap(*req.Payload) {
-			h.writeValidationError(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/payload", "payload must contain at least one non-empty secret entry")
-			return
-		}
-		payload = *req.Payload
-		rotateAction = "rotate"
-	}
-
-	var patterns []string
-	if req.SitePatterns != nil {
-		var err error
-		patterns, err = validateSitePatterns(*req.SitePatterns)
-		if err != nil {
-			h.writeValidationError(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/site_patterns", "site_patterns contains an invalid origin pattern")
-			return
-		}
-	}
-
-	var allowedTools []string
-	if req.AllowedTools != nil {
-		var err error
-		allowedTools, err = validateAllowedTools(*req.AllowedTools)
-		if err != nil {
-			h.writeValidationError(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/allowed_tools", "allowed_tools entries must be non-empty without surrounding whitespace")
-			return
-		}
-	}
-
-	var usernameHint *string
-	if req.UsernameHint != nil {
-		if len(*req.UsernameHint) > maxUsernameHintLen {
-			h.writeValidationError(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/username_hint", "username_hint exceeds maximum length")
-			return
-		}
-		trimmed := strings.TrimSpace(*req.UsernameHint)
-		if trimmed != "" {
-			usernameHint = &trimmed
-		}
-	}
-
 	existing, ok := h.loadAndAuthorizeMutationTarget(w, ctx, principal, "rotateCredential", credentialId)
 	if !ok {
 		return
 	}
-	if existing.RevokedAt != nil {
-		h.writeError(w, ctx, http.StatusConflict, httpx.CodeConflict, "credential is revoked")
+
+	rawBody, ok := h.readRequestBody(w, ctx, r)
+	if !ok {
 		return
 	}
+	defer clearBytes(rawBody)
 
-	if !h.recordPreMutationAudit(w, ctx, principal, "rotateCredential", "credential.rotate", credentialId) {
-		return
-	}
+	h.runIdempotent(w, r, ctx, principal, rawBody, func(rw http.ResponseWriter, _ *http.Request) {
+		var req gen.RotateCredentialRequest
+		if !h.decodeStrictJSONBytes(rw, ctx, rawBody, &req) {
+			return
+		}
+		if req.Payload != nil {
+			defer clearStringMap(*req.Payload)
+		}
 
-	rotReq := ports.CredentialRotateRequest{
-		ID:              credentialId,
-		ExpectedVersion: req.ExpectedVersion,
-		UsernameHint:    usernameHint,
-		Payload:         payload,
-		RotatedAt:       h.now(),
-	}
-	if req.SitePatterns != nil {
-		rotReq.SitePatterns = patterns
-	}
-	if req.AllowedTools != nil {
-		rotReq.AllowedTools = allowedTools
-	}
+		if req.ExpectedVersion < 1 {
+			h.writeValidationError(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/expected_version", "expected_version must be >= 1")
+			return
+		}
 
-	rotated, err := h.vault.Rotate(ctx, rotReq)
-	if err != nil {
-		h.finishSpanErr(span, err)
-		h.mapVaultError(w, ctx, principal, "rotateCredential", credentialId, err)
-		return
-	}
+		var payload map[string]string
+		rotateAction := "rewrap"
+		if req.Payload != nil {
+			if !validatePayloadMap(*req.Payload) {
+				h.writeValidationError(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/payload", "payload must contain at least one non-empty secret entry")
+				return
+			}
+			payload = *req.Payload
+			rotateAction = "rotate"
+		}
 
-	h.emitCredentialRotated(ctx, principal, rotated, rotateAction)
-	h.logEvent(ctx, principal.AccountID, "", "rotateCredential", rotated.ID, "ok")
-	writeJSONNoStore(w, http.StatusOK, metaToAPI(rotated))
+		var patterns []string
+		if req.SitePatterns != nil {
+			var err error
+			patterns, err = validateSitePatterns(*req.SitePatterns)
+			if err != nil {
+				h.writeValidationError(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/site_patterns", "site_patterns contains an invalid origin pattern")
+				return
+			}
+		}
+
+		var allowedTools []string
+		if req.AllowedTools != nil {
+			var err error
+			allowedTools, err = validateAllowedTools(*req.AllowedTools)
+			if err != nil {
+				h.writeValidationError(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/allowed_tools", "allowed_tools entries must be non-empty without surrounding whitespace")
+				return
+			}
+		}
+
+		var usernameHint *string
+		if req.UsernameHint != nil {
+			if len(*req.UsernameHint) > maxUsernameHintLen {
+				h.writeValidationError(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/username_hint", "username_hint exceeds maximum length")
+				return
+			}
+			trimmed := strings.TrimSpace(*req.UsernameHint)
+			if trimmed != "" {
+				usernameHint = &trimmed
+			}
+		}
+
+		if existing.RevokedAt != nil {
+			h.writeError(rw, ctx, http.StatusConflict, httpx.CodeConflict, "credential is revoked")
+			return
+		}
+
+		if !h.recordPreMutationAudit(rw, ctx, principal, "rotateCredential", "credential.rotate", credentialId) {
+			return
+		}
+
+		rotReq := ports.CredentialRotateRequest{
+			ID:              credentialId,
+			ExpectedVersion: req.ExpectedVersion,
+			UsernameHint:    usernameHint,
+			Payload:         payload,
+			RotatedAt:       h.now(),
+		}
+		if req.SitePatterns != nil {
+			rotReq.SitePatterns = patterns
+		}
+		if req.AllowedTools != nil {
+			rotReq.AllowedTools = allowedTools
+		}
+
+		rotated, err := h.vault.Rotate(ctx, rotReq)
+		if err != nil {
+			h.finishSpanErr(span, err)
+			h.mapVaultError(rw, ctx, principal, "rotateCredential", credentialId, err)
+			return
+		}
+
+		h.emitCredentialRotated(ctx, principal, rotated, rotateAction)
+		h.logEvent(ctx, principal.AccountID, "", "rotateCredential", rotated.ID, "ok")
+		writeJSONNoStore(rw, http.StatusOK, metaToAPI(rotated))
+	})
 }
 
 // PutCredentialGrants handles `PUT /api/v1/credentials/{credentialId}/grants` (`putCredentialGrants`).
 func (h *Handler) PutCredentialGrants(w http.ResponseWriter, r *http.Request, credentialId string, _ gen.PutCredentialGrantsParams) {
-	h.withIdempotency(func(rw http.ResponseWriter, req *http.Request) {
-		h.putCredentialGrants(rw, req, credentialId)
-	})(w, r)
-}
-
-func (h *Handler) putCredentialGrants(w http.ResponseWriter, r *http.Request, credentialId string) {
 	ctx, span := h.startSpan(r.Context(), "credentials.put_grants")
 	defer span.End()
 
-	principal, ctx, ok := h.requirePrincipal(w, r.WithContext(ctx), "putCredentialGrants")
-	if !ok {
+	if !h.requireVaultAndEnforcer(w, ctx, "putCredentialGrants") {
 		return
 	}
-	if !h.requireVaultAndEnforcer(w, ctx, principal, "putCredentialGrants") {
+	principal, ctx, ok := h.requirePrincipal(w, r.WithContext(ctx), "putCredentialGrants")
+	if !ok {
 		return
 	}
 	if !h.enforce(w, ctx, principal, "putCredentialGrants", "write") {
@@ -812,66 +983,69 @@ func (h *Handler) putCredentialGrants(w http.ResponseWriter, r *http.Request, cr
 		return
 	}
 
-	var req gen.PutCredentialGrantsRequest
-	if !h.decodeStrictJSON(w, ctx, r, &req) {
-		return
-	}
-	if req.AllowedBotIds == nil {
-		h.writeValidationError(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/allowed_bot_ids", "allowed_bot_ids is required")
-		return
-	}
-	botIDs, err := validateULIDSlice(req.AllowedBotIds)
-	if err != nil {
-		h.writeValidationError(w, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/allowed_bot_ids", "allowed_bot_ids must contain valid 26-character ULIDs")
-		return
-	}
-
 	existing, ok := h.loadAndAuthorizeMutationTarget(w, ctx, principal, "putCredentialGrants", credentialId)
 	if !ok {
 		return
 	}
-	if existing.RevokedAt != nil {
-		h.writeError(w, ctx, http.StatusConflict, httpx.CodeConflict, "credential is revoked")
+
+	rawBody, ok := h.readRequestBody(w, ctx, r)
+	if !ok {
 		return
 	}
+	defer clearBytes(rawBody)
 
-	if !h.recordPreMutationAudit(w, ctx, principal, "putCredentialGrants", "credential.grants", credentialId) {
-		return
-	}
+	h.runIdempotent(w, r, ctx, principal, rawBody, func(rw http.ResponseWriter, _ *http.Request) {
+		var req gen.PutCredentialGrantsRequest
+		if !h.decodeStrictJSONBytes(rw, ctx, rawBody, &req) {
+			return
+		}
+		if req.AllowedBotIds == nil {
+			h.writeValidationError(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/allowed_bot_ids", "allowed_bot_ids is required")
+			return
+		}
+		botIDs, err := validateULIDSlice(req.AllowedBotIds)
+		if err != nil {
+			h.writeValidationError(rw, ctx, http.StatusUnprocessableEntity, httpx.CodeValidationFailed, "/allowed_bot_ids", "allowed_bot_ids must contain valid 26-character ULIDs")
+			return
+		}
 
-	if err := h.vault.SetBotGrants(ctx, credentialId, botIDs, principal.UserID); err != nil {
-		h.finishSpanErr(span, err)
-		h.mapVaultError(w, ctx, principal, "putCredentialGrants", credentialId, err)
-		return
-	}
+		if existing.RevokedAt != nil {
+			h.writeError(rw, ctx, http.StatusConflict, httpx.CodeConflict, "credential is revoked")
+			return
+		}
 
-	meta, err := h.vault.GetMeta(ctx, credentialId)
-	if err != nil {
-		h.finishSpanErr(span, err)
-		h.mapVaultError(w, ctx, principal, "putCredentialGrants", credentialId, err)
-		return
-	}
+		if !h.recordPreMutationAudit(rw, ctx, principal, "putCredentialGrants", "credential.grants", credentialId) {
+			return
+		}
 
-	h.logEvent(ctx, principal.AccountID, "", "putCredentialGrants", meta.ID, "ok")
-	writeJSONNoStore(w, http.StatusOK, metaToAPI(meta))
+		if err := h.vault.SetBotGrants(ctx, credentialId, botIDs, principal.UserID); err != nil {
+			h.finishSpanErr(span, err)
+			h.mapVaultError(rw, ctx, principal, "putCredentialGrants", credentialId, err)
+			return
+		}
+
+		meta, err := h.vault.GetMeta(ctx, credentialId)
+		if err != nil {
+			h.finishSpanErr(span, err)
+			h.mapVaultError(rw, ctx, principal, "putCredentialGrants", credentialId, err)
+			return
+		}
+
+		h.logEvent(ctx, principal.AccountID, "", "putCredentialGrants", meta.ID, "ok")
+		writeJSONNoStore(rw, http.StatusOK, metaToAPI(meta))
+	})
 }
 
 // DeleteCredential handles `DELETE /api/v1/credentials/{credentialId}` (`deleteCredential`).
 func (h *Handler) DeleteCredential(w http.ResponseWriter, r *http.Request, credentialId string, _ gen.DeleteCredentialParams) {
-	h.withIdempotency(func(rw http.ResponseWriter, req *http.Request) {
-		h.deleteCredential(rw, req, credentialId)
-	})(w, r)
-}
-
-func (h *Handler) deleteCredential(w http.ResponseWriter, r *http.Request, credentialId string) {
 	ctx, span := h.startSpan(r.Context(), "credentials.delete")
 	defer span.End()
 
-	principal, ctx, ok := h.requirePrincipal(w, r.WithContext(ctx), "deleteCredential")
-	if !ok {
+	if !h.requireVaultAndEnforcer(w, ctx, "deleteCredential") {
 		return
 	}
-	if !h.requireVaultAndEnforcer(w, ctx, principal, "deleteCredential") {
+	principal, ctx, ok := h.requirePrincipal(w, r.WithContext(ctx), "deleteCredential")
+	if !ok {
 		return
 	}
 	if !h.enforce(w, ctx, principal, "deleteCredential", "write") {
@@ -886,30 +1060,43 @@ func (h *Handler) deleteCredential(w http.ResponseWriter, r *http.Request, crede
 	if !ok {
 		return
 	}
-	if existing.RevokedAt != nil {
-		h.logEvent(ctx, principal.AccountID, "", "deleteCredential", credentialId, "already_revoked")
-		buildinfo.WriteHealthHeader(w)
-		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(http.StatusNoContent)
-		return
+
+	var rawBody []byte
+	if r.Body != nil && r.Body != http.NoBody {
+		var readOK bool
+		rawBody, readOK = h.readRequestBody(w, ctx, r)
+		if !readOK {
+			return
+		}
+		defer clearBytes(rawBody)
 	}
 
-	if !h.recordPreMutationAudit(w, ctx, principal, "deleteCredential", "credential.revoke", credentialId) {
-		return
-	}
+	h.runIdempotent(w, r, ctx, principal, rawBody, func(rw http.ResponseWriter, _ *http.Request) {
+		if existing.RevokedAt != nil {
+			h.logEvent(ctx, principal.AccountID, "", "deleteCredential", credentialId, "already_revoked")
+			buildinfo.WriteHealthHeader(rw)
+			rw.Header().Set("Cache-Control", "no-store")
+			rw.WriteHeader(http.StatusNoContent)
+			return
+		}
 
-	revokedAt := h.now()
-	if err := h.vault.Revoke(ctx, credentialId, revokedAt); err != nil {
-		h.finishSpanErr(span, err)
-		h.mapVaultError(w, ctx, principal, "deleteCredential", credentialId, err)
-		return
-	}
+		if !h.recordPreMutationAudit(rw, ctx, principal, "deleteCredential", "credential.revoke", credentialId) {
+			return
+		}
 
-	h.emitCredentialRevoked(ctx, principal, existing, revokedAt)
-	h.logEvent(ctx, principal.AccountID, "", "deleteCredential", credentialId, "ok")
-	buildinfo.WriteHealthHeader(w)
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusNoContent)
+		revokedAt := h.now()
+		if err := h.vault.Revoke(ctx, credentialId, revokedAt); err != nil {
+			h.finishSpanErr(span, err)
+			h.mapVaultError(rw, ctx, principal, "deleteCredential", credentialId, err)
+			return
+		}
+
+		h.emitCredentialRevoked(ctx, principal, existing, revokedAt)
+		h.logEvent(ctx, principal.AccountID, "", "deleteCredential", credentialId, "ok")
+		buildinfo.WriteHealthHeader(rw)
+		rw.Header().Set("Cache-Control", "no-store")
+		rw.WriteHeader(http.StatusNoContent)
+	})
 }
 
 // --- Helpers ---
@@ -926,9 +1113,13 @@ func (h *Handler) requirePrincipal(w http.ResponseWriter, r *http.Request, op st
 	return principal, ctx, true
 }
 
-func (h *Handler) requireVaultAndEnforcer(w http.ResponseWriter, ctx context.Context, principal enforcer.Principal, op string) bool {
+func (h *Handler) requireVaultAndEnforcer(w http.ResponseWriter, ctx context.Context, op string) bool {
 	if h == nil || h.vault == nil || h.enforcer == nil {
-		h.logEvent(ctx, principal.AccountID, "", op, "", "service_unavailable")
+		acctID := ""
+		if p, ok := enforcer.PrincipalFromContext(ctx); ok {
+			acctID = p.AccountID
+		}
+		h.logEvent(ctx, acctID, "", op, "", "service_unavailable")
 		h.writeError(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, "credential vault service unavailable")
 		return false
 	}
@@ -979,8 +1170,7 @@ func (h *Handler) loadAndAuthorizeMutationTarget(
 		h.mapVaultError(w, ctx, principal, op, credentialID, err)
 		return ports.CredentialMeta{}, false
 	}
-	requiresAdmin := meta.Scope == ports.CredentialScopeAccount ||
-		(meta.Scope == ports.CredentialScopeUser && meta.OwnerUserID != nil && *meta.OwnerUserID != principal.UserID)
+	requiresAdmin := meta.Scope == ports.CredentialScopeAccount || !isMetaVisibleToUser(meta, principal.UserID)
 	if requiresAdmin {
 		if !h.enforce(w, ctx, principal, op, "admin") {
 			return ports.CredentialMeta{}, false
@@ -1072,21 +1262,25 @@ func (h *Handler) emitCredentialRevoked(ctx context.Context, principal enforcer.
 	}
 }
 
-func (h *Handler) decodeStrictJSON(w http.ResponseWriter, ctx context.Context, r *http.Request, dst any) bool {
+func (h *Handler) readRequestBody(w http.ResponseWriter, ctx context.Context, r *http.Request) ([]byte, bool) {
 	if r.Body == nil {
 		h.writeError(w, ctx, http.StatusBadRequest, httpx.CodeInvalidRequest, "request body is required")
-		return false
+		return nil, false
 	}
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
 			h.writeError(w, ctx, http.StatusRequestEntityTooLarge, httpx.CodePayloadTooLarge, "request payload exceeds maximum size")
-			return false
+			return nil, false
 		}
 		h.writeError(w, ctx, http.StatusBadRequest, httpx.CodeInvalidRequest, "unable to read request body")
-		return false
+		return nil, false
 	}
+	return raw, true
+}
+
+func (h *Handler) decodeStrictJSONBytes(w http.ResponseWriter, ctx context.Context, raw []byte, dst any) bool {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		h.writeError(w, ctx, http.StatusBadRequest, httpx.CodeInvalidRequest, "request body is required")
@@ -1330,5 +1524,11 @@ func clearStringMap(m map[string]string) {
 	for k := range m {
 		m[k] = ""
 		delete(m, k)
+	}
+}
+
+func clearBytes(b []byte) {
+	for i := range b {
+		b[i] = 0
 	}
 }

@@ -269,16 +269,17 @@ func newVaultTestHarness(t *testing.T) *vaultTestHarness {
 	}
 
 	credHandler := credentials.NewHandler(credentials.Config{
-		Vault:           vaultSvc,
-		MetadataUpdater: credentials.NewRepoMetadataUpdater(capStore.Credentials(), capStore),
-		Enforcer:        enf,
-		AuditSink:       auditSink,
-		RefusalAuditor:  refusalAuditor,
-		Events:          credentials.NewBusEventPublisher(bus, clk),
-		IdempotencyRepo: idemRepo,
-		Tx:              capStore,
-		Clock:           clk,
-		Logger:          logger,
+		Vault:             vaultSvc,
+		MetadataUpdater:   credentials.NewRepoMetadataUpdater(capStore.Credentials(), capStore.DB()),
+		CredentialDeleter: capStore.Credentials(),
+		Enforcer:          enf,
+		AuditSink:         auditSink,
+		RefusalAuditor:    refusalAuditor,
+		Events:            credentials.NewBusEventPublisher(bus, clk),
+		IdempotencyRepo:   idemRepo,
+		Tx:                capStore,
+		Clock:             clk,
+		Logger:            logger,
 	})
 
 	meSrv := enforcer.WrapServer(gen.Unimplemented{}, enforcer.NewMeHandler(enf, logger))
@@ -1441,5 +1442,727 @@ func TestAC1_WireAppComposesWithCloudApp(t *testing.T) {
 	}
 	if len(listResp.Items) != 1 || listResp.Items[0].Name != "wired-cred" {
 		t.Fatalf("unexpected wired list response: %+v", listResp)
+	}
+}
+
+// --- Bugbot Round 1 Regression & Race Tests ---
+
+// Fix 1: Atomic conditional SQL UPDATE in repoMetadataUpdater never clobbers
+// concurrent rotations or un-revokes deleted credentials under -race.
+func TestAC1_BugbotFix1_ConcurrentPatchVsRotateAndRevokeNeverClobbers(t *testing.T) {
+	ctx := context.Background()
+	h := newVaultTestHarness(t)
+	ownerTok := h.mintToken("owner@acme.test", "acme")
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+
+	// Part A: Concurrent PATCH vs POST /rotate across repeated rounds.
+	for round := 0; round < 6; round++ {
+		initialSecret := "initial-secret-round-" + string(rune('a'+round))
+		rotatedSecret := "rotated-secret-round-" + string(rune('a'+round))
+		rec := h.doRequest(http.MethodPost, "/api/v1/credentials", ownerTok, map[string]any{
+			"name":            "race-rot-" + string(rune('a'+round)),
+			"scope":           "account",
+			"kind":            "login",
+			"site_patterns":   []string{"https://race.acme.test/*"},
+			"allowed_tools":   []string{"browser_use_credential"},
+			"allowed_bot_ids": []string{acmeAtlasBotID},
+			"payload":         map[string]string{"password": initialSecret},
+		}, nil)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("round %d create status = %d, want 201; body=%s", round, rec.Code, rec.Body.String())
+		}
+		var created gen.Credential
+		if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+			t.Fatalf("unmarshal created: %v", err)
+		}
+
+		// Snapshot original encrypted row before race.
+		beforeRow, err := h.capStore.Credentials().Get(acmeCtx, created.Id)
+		if err != nil {
+			t.Fatalf("Get before race: %v", err)
+		}
+
+		patchBody, _ := json.Marshal(map[string]any{
+			"expected_version": created.Version,
+			"username_hint":    "patched-hint",
+		})
+		rotBody, _ := json.Marshal(map[string]any{
+			"expected_version": created.Version,
+			"payload":          map[string]string{"password": rotatedSecret},
+		})
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var patchCode, rotCode int
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			req := httptest.NewRequest(http.MethodPatch, "/api/v1/credentials/"+created.Id, bytes.NewReader(patchBody))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+ownerTok)
+			rw := httptest.NewRecorder()
+			h.router.ServeHTTP(rw, req)
+			patchCode = rw.Code
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/credentials/"+created.Id+"/rotate", bytes.NewReader(rotBody))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+ownerTok)
+			rw := httptest.NewRecorder()
+			h.router.ServeHTTP(rw, req)
+			rotCode = rw.Code
+		}()
+		close(start)
+		wg.Wait()
+
+		// Exactly one CAS winner (200) and one loser (409).
+		if !((patchCode == http.StatusOK && rotCode == http.StatusConflict) ||
+			(rotCode == http.StatusOK && patchCode == http.StatusConflict)) {
+			t.Fatalf("round %d expected exactly one 200 and one 409, got patch=%d rotate=%d", round, patchCode, rotCode)
+		}
+
+		afterRow, err := h.capStore.Credentials().Get(acmeCtx, created.Id)
+		if err != nil {
+			t.Fatalf("Get after race: %v", err)
+		}
+		if afterRow.Version != 2 {
+			t.Fatalf("round %d version = %d, want 2", round, afterRow.Version)
+		}
+
+		resolved, err := h.vaultSvc.ResolveForAction(acmeCtx, ports.ResolveCredentialRequest{
+			CredentialID: created.Id,
+			BotID:        acmeAtlasBotID,
+			Tool:         "browser_use_credential",
+			Origin:       "https://race.acme.test/login",
+		})
+		if err != nil {
+			t.Fatalf("round %d ResolveForAction: %v", round, err)
+		}
+
+		if rotCode == http.StatusOK {
+			if resolved.Payload["password"] != rotatedSecret {
+				t.Fatalf("round %d PATCH clobbered rotated secret: got %q, want %q", round, resolved.Payload["password"], rotatedSecret)
+			}
+			if bytes.Equal(afterRow.Ciphertext, beforeRow.Ciphertext) {
+				t.Fatalf("round %d rotated ciphertext unexpectedly reverted to pre-rotation bytes", round)
+			}
+		} else {
+			if resolved.Payload["password"] != initialSecret {
+				t.Fatalf("round %d PATCH corrupted secret payload", round)
+			}
+			if !bytes.Equal(afterRow.Ciphertext, beforeRow.Ciphertext) || !bytes.Equal(afterRow.DEKWrapped, beforeRow.DEKWrapped) {
+				t.Fatalf("round %d metadata-only PATCH modified ciphertext or DEKWrapped", round)
+			}
+			if afterRow.RotatedAt != nil {
+				t.Fatalf("round %d metadata-only PATCH bumped rotated_at: %v", round, afterRow.RotatedAt)
+			}
+		}
+	}
+
+	// Part B: Concurrent PATCH vs DELETE must never un-revoke a deleted credential.
+	for round := 0; round < 6; round++ {
+		rec := h.doRequest(http.MethodPost, "/api/v1/credentials", ownerTok, map[string]any{
+			"name":            "race-del-" + string(rune('a'+round)),
+			"scope":           "account",
+			"kind":            "api_token",
+			"site_patterns":   []string{"https://del.acme.test/*"},
+			"allowed_tools":   []string{"skill_run_script"},
+			"allowed_bot_ids": []string{acmeAtlasBotID},
+			"payload":         map[string]string{"token": "del-race-token"},
+		}, nil)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("del round %d create status = %d", round, rec.Code)
+		}
+		var created gen.Credential
+		if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+
+		patchBody, _ := json.Marshal(map[string]any{
+			"expected_version": created.Version,
+			"username_hint":    "late-patch",
+		})
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var patchCode, delCode int
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			req := httptest.NewRequest(http.MethodPatch, "/api/v1/credentials/"+created.Id, bytes.NewReader(patchBody))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+ownerTok)
+			rw := httptest.NewRecorder()
+			h.router.ServeHTTP(rw, req)
+			patchCode = rw.Code
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			req := httptest.NewRequest(http.MethodDelete, "/api/v1/credentials/"+created.Id, nil)
+			req.Header.Set("Authorization", "Bearer "+ownerTok)
+			rw := httptest.NewRecorder()
+			h.router.ServeHTTP(rw, req)
+			delCode = rw.Code
+		}()
+		close(start)
+		wg.Wait()
+
+		if delCode != http.StatusNoContent {
+			t.Fatalf("del round %d DELETE status = %d, want 204", round, delCode)
+		}
+		if patchCode != http.StatusOK && patchCode != http.StatusConflict {
+			t.Fatalf("del round %d PATCH status = %d, want 200 or 409", round, patchCode)
+		}
+
+		// Credential MUST remain revoked (never reset revoked_at back to NULL).
+		afterMeta, err := h.capStore.Credentials().GetMeta(acmeCtx, created.Id)
+		if err != nil {
+			t.Fatalf("GetMeta after del race: %v", err)
+		}
+		if afterMeta.RevokedAt == nil {
+			t.Fatalf("del round %d PATCH un-revoked deleted credential (revoked_at is nil)", round)
+		}
+
+		// Subsequent PATCH against revoked credential via UpdateMetadata MUST return 409.
+		latePatch := h.doRequest(http.MethodPatch, "/api/v1/credentials/"+created.Id, ownerTok, map[string]any{
+			"expected_version": afterMeta.Version,
+			"username_hint":    "after-revoke",
+		}, nil)
+		if latePatch.Code != http.StatusConflict {
+			t.Fatalf("del round %d post-revoke PATCH status = %d, want 409", round, latePatch.Code)
+		}
+
+		// Runtime resolution MUST fail closed with ErrCredentialRevoked.
+		if _, err := h.vaultSvc.ResolveForAction(acmeCtx, ports.ResolveCredentialRequest{
+			CredentialID: created.Id,
+			BotID:        acmeAtlasBotID,
+			Tool:         "skill_run_script",
+			Origin:       "https://del.acme.test/api",
+		}); !errors.Is(err, ports.ErrCredentialRevoked) {
+			t.Fatalf("del round %d ResolveForAction err = %v, want ErrCredentialRevoked", round, err)
+		}
+	}
+}
+
+// Fix 2: Casbin credential:admin runs BEFORE idempotency lookup/recording, and
+// idempotency keys are isolated per principal + method + path so non-admins can
+// neither replay admin responses nor poison idempotency keys with cached 403s.
+func TestAC2_BugbotFix2_IdempotencyRunsAfterAdminAuthzAndScopingByPrincipal(t *testing.T) {
+	h := newVaultTestHarness(t)
+	ownerTok := h.mintToken("owner@acme.test", "acme")
+	memberTok := h.mintToken("member@acme.test", "acme")
+
+	// 1. Owner creates an account-scoped credential with Idempotency-Key.
+	acctBody := map[string]any{
+		"name":          "admin-idem-acct",
+		"scope":         "account",
+		"kind":          "api_token",
+		"username_hint": "owner-only-hint",
+		"payload":       map[string]string{"token": "owner-acct-secret"},
+	}
+	ownerCreateHdrs := map[string]string{httpx.HeaderIdempotencyKey: "shared-key-create-acct"}
+	r1 := h.doRequest(http.MethodPost, "/api/v1/credentials", ownerTok, acctBody, ownerCreateHdrs)
+	if r1.Code != http.StatusCreated {
+		t.Fatalf("owner create account cred status = %d, want 201; body=%s", r1.Code, r1.Body.String())
+	}
+	var acctCred gen.Credential
+	if err := json.Unmarshal(r1.Body.Bytes(), &acctCred); err != nil {
+		t.Fatalf("unmarshal acctCred: %v", err)
+	}
+
+	// Member replaying the EXACT SAME request + owner's Idempotency-Key MUST get 403 (never 201 cached metadata).
+	memberReplayCreate := h.doRequest(http.MethodPost, "/api/v1/credentials", memberTok, acctBody, ownerCreateHdrs)
+	if memberReplayCreate.Code != http.StatusForbidden {
+		t.Fatalf("member replaying owner account create Idempotency-Key status = %d, want 403; body=%s", memberReplayCreate.Code, memberReplayCreate.Body.String())
+	}
+	if strings.Contains(memberReplayCreate.Body.String(), acctCred.Id) || strings.Contains(memberReplayCreate.Body.String(), "owner-only-hint") {
+		t.Fatalf("member 403 response leaked owner metadata: %s", memberReplayCreate.Body.String())
+	}
+
+	// Owner's own replay still returns cached 201 with identical ID.
+	ownerReplayCreate := h.doRequest(http.MethodPost, "/api/v1/credentials", ownerTok, acctBody, ownerCreateHdrs)
+	if ownerReplayCreate.Code != http.StatusCreated {
+		t.Fatalf("owner replay status = %d, want 201; body=%s", ownerReplayCreate.Code, ownerReplayCreate.Body.String())
+	}
+	var replayed gen.Credential
+	if err := json.Unmarshal(ownerReplayCreate.Body.Bytes(), &replayed); err != nil {
+		t.Fatalf("unmarshal replayed: %v", err)
+	}
+	if replayed.Id != acctCred.Id {
+		t.Fatalf("owner replay returned new id %q, want %q", replayed.Id, acctCred.Id)
+	}
+
+	// 2. Owner PATCHes account credential with Idempotency-Key; member replaying SAME PATCH + key MUST get 403.
+	patchBody := map[string]any{
+		"expected_version": acctCred.Version,
+		"username_hint":    "updated-admin-hint",
+	}
+	patchHdrs := map[string]string{httpx.HeaderIdempotencyKey: "shared-key-patch-acct"}
+	rPatch := h.doRequest(http.MethodPatch, "/api/v1/credentials/"+acctCred.Id, ownerTok, patchBody, patchHdrs)
+	if rPatch.Code != http.StatusOK {
+		t.Fatalf("owner PATCH status = %d, want 200; body=%s", rPatch.Code, rPatch.Body.String())
+	}
+	memberReplayPatch := h.doRequest(http.MethodPatch, "/api/v1/credentials/"+acctCred.Id, memberTok, patchBody, patchHdrs)
+	if memberReplayPatch.Code != http.StatusForbidden {
+		t.Fatalf("member replaying owner PATCH Idempotency-Key status = %d, want 403; body=%s", memberReplayPatch.Code, memberReplayPatch.Body.String())
+	}
+	if strings.Contains(memberReplayPatch.Body.String(), "updated-admin-hint") {
+		t.Fatalf("member PATCH replay leaked cached metadata: %s", memberReplayPatch.Body.String())
+	}
+
+	// 3. Cache poisoning: member attempts unauthorized PATCH FIRST with key `poison-key` (403);
+	// owner then uses the SAME key `poison-key` and MUST succeed with 200 (not member's 403).
+	poisonHdrs := map[string]string{httpx.HeaderIdempotencyKey: "poison-key-001"}
+	poisonBody := map[string]any{
+		"expected_version": 2,
+		"username_hint":    "post-poison-ok",
+	}
+	memberPoison := h.doRequest(http.MethodPatch, "/api/v1/credentials/"+acctCred.Id, memberTok, poisonBody, poisonHdrs)
+	if memberPoison.Code != http.StatusForbidden {
+		t.Fatalf("member poison attempt status = %d, want 403", memberPoison.Code)
+	}
+	ownerAfterPoison := h.doRequest(http.MethodPatch, "/api/v1/credentials/"+acctCred.Id, ownerTok, poisonBody, poisonHdrs)
+	if ownerAfterPoison.Code != http.StatusOK {
+		t.Fatalf("owner request after member poison attempt status = %d, want 200; body=%s", ownerAfterPoison.Code, ownerAfterPoison.Body.String())
+	}
+
+	// 4. Cross-principal isolation on user-scoped credentials: owner and member both pass
+	// the SAME Idempotency-Key string; each creates their own isolated credential.
+	sharedUserHdrs := map[string]string{httpx.HeaderIdempotencyKey: "same-user-key-999"}
+	ownerUserRec := h.doRequest(http.MethodPost, "/api/v1/credentials", ownerTok, map[string]any{
+		"name":    "owner-user-idem",
+		"scope":   "user",
+		"kind":    "password",
+		"payload": map[string]string{"password": "owner-pw"},
+	}, sharedUserHdrs)
+	if ownerUserRec.Code != http.StatusCreated {
+		t.Fatalf("owner user create status = %d, want 201", ownerUserRec.Code)
+	}
+	var ownerUserCred gen.Credential
+	_ = json.Unmarshal(ownerUserRec.Body.Bytes(), &ownerUserCred)
+
+	memberUserRec := h.doRequest(http.MethodPost, "/api/v1/credentials", memberTok, map[string]any{
+		"name":    "member-user-idem",
+		"scope":   "user",
+		"kind":    "password",
+		"payload": map[string]string{"password": "member-pw"},
+	}, sharedUserHdrs)
+	if memberUserRec.Code != http.StatusCreated {
+		t.Fatalf("member user create with same Idempotency-Key status = %d, want 201; body=%s", memberUserRec.Code, memberUserRec.Body.String())
+	}
+	var memberUserCred gen.Credential
+	_ = json.Unmarshal(memberUserRec.Body.Bytes(), &memberUserCred)
+	if memberUserCred.Id == ownerUserCred.Id {
+		t.Fatalf("member received owner's cached credential ID %q", ownerUserCred.Id)
+	}
+
+	// Verify refusal audit recorded member's denied attempts.
+	foundDeny := false
+	for _, ev := range h.refusalAuditor.Events() {
+		if ev.Outcome == "deny" && ev.Actor == enforcer.SubjectForUser(acmeMemberID) && ev.Act == "admin" {
+			foundDeny = true
+			break
+		}
+	}
+	if !foundDeny {
+		t.Fatalf("expected refusal audit row for member's denied credential:admin Idempotency-Key replay")
+	}
+}
+
+type foreignStoreTx struct {
+	calls int
+}
+
+func (f *foreignStoreTx) InTx(ctx context.Context, fn func(context.Context) error) error {
+	f.calls++
+	// Mirrors mcpskills.Store.InTx: opens a tx under a foreign context key that
+	// capabilities.Store does NOT observe, so capabilities writes auto-commit.
+	return fn(ctx)
+}
+
+// Fix 3: When a.Tx belongs to a foreign store (e.g. mcpskills.Store claiming a.Tx
+// before capabilities.WireCloud), WireApp does NOT pass that foreign Tx as
+// capabilities' transaction, and a failed SetBotGrants cleans up the uncommitted
+// credential so retries on the same name immediately succeed.
+func TestAC3_BugbotFix3_WireAppFailedSetBotGrantsLeavesNoOrphanAndAllowsRetry(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "wire_orphan_test.db")
+	runner, err := migrate.OpenBot(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("migrate.OpenBot: %v", err)
+	}
+	if _, err := runner.Up(ctx); err != nil {
+		_ = runner.Close()
+		t.Fatalf("migrate.OpenBot Up: %v", err)
+	}
+	_ = runner.Close()
+
+	clk := corefakes.NewFakeClock(time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC))
+	cStore, err := corestore.Open(ctx, corestore.Config{
+		Dialect: corestore.DialectSQLite,
+		DSN:     dbPath,
+		Clock:   clk,
+	})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = cStore.Close() })
+
+	if err := cStore.Migrate(ctx); err != nil {
+		t.Fatalf("corestore.Migrate: %v", err)
+	}
+	if err := capabilities.MigrateSQLite(ctx, cStore.SQLDB()); err != nil {
+		t.Fatalf("capabilities.MigrateSQLite: %v", err)
+	}
+	capStore, err := capabilities.NewFromGORM(cStore.DB(), capabilities.DialectSQLite, capabilities.WithClock(clk))
+	if err != nil {
+		t.Fatalf("capabilities.NewFromGORM: %v", err)
+	}
+	seedAccountsUsersAndBots(t, ctx, cStore)
+	if _, err := authzload.NewLoader(cStore, nil).LoadDefault(ctx); err != nil {
+		t.Fatalf("authzload.LoadDefault: %v", err)
+	}
+
+	kmsKey := make([]byte, 32)
+	if _, err := rand.Read(kmsKey); err != nil {
+		t.Fatalf("rand.Read: %v", err)
+	}
+	sec := corefakes.NewMemorySecrets()
+	_ = sec.Put(ctx, "env:SESSION_SIGNING_KEY", testSigningKeyHex)
+	_ = sec.Put(ctx, vault.DefaultKMSKeySecretRef, hex.EncodeToString(kmsKey))
+
+	foreignTx := &foreignStoreTx{}
+	cloudApp, err := app.New(ctx, app.Config{
+		Role:        app.RoleAPI,
+		Env:         "local",
+		ServiceName: "hugo-cloud-api",
+	},
+		app.WithClock(clk),
+		app.WithSecrets(sec),
+		app.WithPlannedSpec(loadBundledOpenAPISpec(t)),
+		app.WithRegistrations(
+			fleet.WireApp,
+			func(a *app.App) {
+				// Simulate mcpskills.WireCloud claiming a.Tx before capabilities.WireCloud.
+				a.Tx = foreignTx
+				a.Repos.Register("core.store", cStore)
+				a.Repos.Register(capabilities.RepoNameCredentials, capStore.Credentials())
+				a.Bus = corefakes.NewMemoryBus(clk)
+			},
+			enforcer.WireApp,
+			credentials.WireApp,
+		),
+	)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = cloudApp.Close(context.Background()) })
+
+	rawEnf, _ := cloudApp.Repos.Lookup("authz.enforcer")
+	enf := rawEnf.(*enforcer.Enforcer)
+	if _, err := enf.AddGroupingPolicy(ctx, enforcer.SubjectForUser(acmeOwnerID), "role:owner", enforcer.DomainForAccount(acmeAccountID)); err != nil {
+		t.Fatalf("AddGroupingPolicy: %v", err)
+	}
+	tok, err := dev.MintToken(dev.MintOptions{
+		User:       "owner@acme.test",
+		Account:    "acme",
+		Env:        "local",
+		SigningKey: testSigningKeyHex,
+		Now:        clk.Now,
+		TTL:        time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("MintToken: %v", err)
+	}
+
+	// Attempt create with a non-existent bot ULID so SetBotGrants fails with FK error.
+	unknownBotID := "01J000000000000000000000FF"
+	badBody, _ := json.Marshal(map[string]any{
+		"name":            "retryable-cred",
+		"scope":           "account",
+		"kind":            "api_token",
+		"allowed_bot_ids": []string{unknownBotID},
+		"payload":         map[string]string{"token": "retry-secret-1"},
+	})
+	badReq := httptest.NewRequest(http.MethodPost, "/api/v1/credentials", bytes.NewReader(badBody))
+	badReq.Header.Set("Content-Type", "application/json")
+	badReq.Header.Set("Authorization", "Bearer "+tok)
+	badRec := httptest.NewRecorder()
+	cloudApp.Router.ServeHTTP(badRec, badReq)
+	if badRec.Code >= 200 && badRec.Code < 300 {
+		t.Fatalf("expected non-2xx when SetBotGrants fails with unknown bot, got %d; body=%s", badRec.Code, badRec.Body.String())
+	}
+
+	// Foreign Tx must NOT have been called by credentials handler.
+	if foreignTx.calls != 0 {
+		t.Fatalf("credentials handler unexpectedly called foreign a.Tx (%d times)", foreignTx.calls)
+	}
+
+	// No orphaned active or tombstoned credential may exist.
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/credentials?include_revoked=true", nil)
+	listReq.Header.Set("Authorization", "Bearer "+tok)
+	listRec := httptest.NewRecorder()
+	cloudApp.Router.ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("list after failed create status = %d, want 200; body=%s", listRec.Code, listRec.Body.String())
+	}
+	var listResp gen.CredentialList
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("unmarshal list: %v", err)
+	}
+	if len(listResp.Items) != 0 {
+		t.Fatalf("expected 0 credentials after failed SetBotGrants cleanup, got %d: %+v", len(listResp.Items), listResp.Items)
+	}
+
+	// Immediate retry with the EXACT SAME name and valid atlas bot MUST succeed (201).
+	goodBody, _ := json.Marshal(map[string]any{
+		"name":            "retryable-cred",
+		"scope":           "account",
+		"kind":            "api_token",
+		"allowed_bot_ids": []string{acmeAtlasBotID},
+		"payload":         map[string]string{"token": "retry-secret-2"},
+	})
+	goodReq := httptest.NewRequest(http.MethodPost, "/api/v1/credentials", bytes.NewReader(goodBody))
+	goodReq.Header.Set("Content-Type", "application/json")
+	goodReq.Header.Set("Authorization", "Bearer "+tok)
+	goodRec := httptest.NewRecorder()
+	cloudApp.Router.ServeHTTP(goodRec, goodReq)
+	if goodRec.Code != http.StatusCreated {
+		t.Fatalf("retry create with same name status = %d, want 201; body=%s", goodRec.Code, goodRec.Body.String())
+	}
+	var created gen.Credential
+	if err := json.Unmarshal(goodRec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal retry created: %v", err)
+	}
+	if created.Name != "retryable-cred" || len(created.AllowedBotIds) != 1 || created.AllowedBotIds[0] != acmeAtlasBotID {
+		t.Fatalf("unexpected retried credential: %+v", created)
+	}
+}
+
+// Fix 4: Non-admin ListCredentials pushes visibility filtering before LIMIT and
+// cursor generation so preceding/trailing hidden user credentials never cause
+// empty/under-filled pages or leak hidden ULIDs in next_cursor.
+func TestAC2_BugbotFix4_NonAdminListPaginationSkipsHiddenCredentialsCleanly(t *testing.T) {
+	h := newVaultTestHarness(t)
+	ownerTok := h.mintToken("owner@acme.test", "acme")
+	memberTok := h.mintToken("member@acme.test", "acme")
+
+	hiddenIDs := make(map[string]bool)
+	// Create 5 owner-private user-scoped credentials FIRST (lowest ULIDs).
+	for i := 0; i < 5; i++ {
+		rec := h.doRequest(http.MethodPost, "/api/v1/credentials", ownerTok, map[string]any{
+			"name":    "owner-hidden-pre-" + string(rune('a'+i)),
+			"scope":   "user",
+			"kind":    "password",
+			"payload": map[string]string{"password": "pw"},
+		}, nil)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create hidden pre %d status = %d", i, rec.Code)
+		}
+		var c gen.Credential
+		_ = json.Unmarshal(rec.Body.Bytes(), &c)
+		hiddenIDs[c.Id] = true
+	}
+
+	// Create 3 visible credentials for member (own user, bot, account).
+	wantVisible := make([]string, 0, 3)
+	for _, spec := range []struct {
+		tok   string
+		name  string
+		scope string
+	}{
+		{memberTok, "vis-1-member-user", "user"},
+		{ownerTok, "vis-2-bot", "bot"},
+		{ownerTok, "vis-3-account", "account"},
+	} {
+		rec := h.doRequest(http.MethodPost, "/api/v1/credentials", spec.tok, map[string]any{
+			"name":    spec.name,
+			"scope":   spec.scope,
+			"kind":    "api_token",
+			"payload": map[string]string{"token": "tok"},
+		}, nil)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create visible %s status = %d; body=%s", spec.name, rec.Code, rec.Body.String())
+		}
+		var c gen.Credential
+		_ = json.Unmarshal(rec.Body.Bytes(), &c)
+		wantVisible = append(wantVisible, c.Id)
+	}
+
+	// Create 2 more owner-private user-scoped credentials AFTER (highest ULIDs).
+	for i := 0; i < 2; i++ {
+		rec := h.doRequest(http.MethodPost, "/api/v1/credentials", ownerTok, map[string]any{
+			"name":    "owner-hidden-post-" + string(rune('a'+i)),
+			"scope":   "user",
+			"kind":    "password",
+			"payload": map[string]string{"password": "pw"},
+		}, nil)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create hidden post %d status = %d", i, rec.Code)
+		}
+		var c gen.Credential
+		_ = json.Unmarshal(rec.Body.Bytes(), &c)
+		hiddenIDs[c.Id] = true
+	}
+
+	// Verify pagination both via SQL-pushdown handler (h.router) and via fallback
+	// vault-lister path (VisibleLister == nil).
+	fallbackHandler := credentials.NewHandler(credentials.Config{
+		Vault:          h.vaultSvc,
+		Enforcer:       h.enforcer,
+		AuditSink:      h.auditSink,
+		RefusalAuditor: h.refusalAuditor,
+		Clock:          h.clock,
+	})
+	verifyPagination := func(label string, fetch func(path string) *httptest.ResponseRecorder) {
+		t.Helper()
+
+		// Page 1 (limit=2): MUST return 2 full visible items and cursor pointing to visible[1].
+		r1 := fetch("/api/v1/credentials?limit=2")
+		if r1.Code != http.StatusOK {
+			t.Fatalf("[%s] page 1 status = %d, want 200; body=%s", label, r1.Code, r1.Body.String())
+		}
+		var p1 gen.CredentialList
+		if err := json.Unmarshal(r1.Body.Bytes(), &p1); err != nil {
+			t.Fatalf("[%s] unmarshal page 1: %v", label, err)
+		}
+		if len(p1.Items) != 2 {
+			t.Fatalf("[%s] page 1 len = %d, want 2 (items=%+v)", label, len(p1.Items), p1.Items)
+		}
+		if p1.Items[0].Id != wantVisible[0] || p1.Items[1].Id != wantVisible[1] {
+			t.Fatalf("[%s] page 1 ids = [%s, %s], want [%s, %s]", label, p1.Items[0].Id, p1.Items[1].Id, wantVisible[0], wantVisible[1])
+		}
+		if p1.NextCursor == nil || *p1.NextCursor == "" {
+			t.Fatalf("[%s] page 1 expected non-empty next_cursor", label)
+		}
+		decodedCursor, err := base64.RawURLEncoding.DecodeString(*p1.NextCursor)
+		if err != nil {
+			t.Fatalf("[%s] decode next_cursor: %v", label, err)
+		}
+		if hiddenIDs[string(decodedCursor)] {
+			t.Fatalf("[%s] page 1 next_cursor leaked hidden credential ULID %q", label, string(decodedCursor))
+		}
+		if string(decodedCursor) != wantVisible[1] {
+			t.Fatalf("[%s] page 1 decoded next_cursor = %q, want %q", label, string(decodedCursor), wantVisible[1])
+		}
+
+		// Page 2 (limit=2, cursor=p1.NextCursor): MUST return 1 visible item and next_cursor == nil
+		// (even though 2 hidden owner credentials exist after it).
+		r2 := fetch("/api/v1/credentials?limit=2&cursor=" + *p1.NextCursor)
+		if r2.Code != http.StatusOK {
+			t.Fatalf("[%s] page 2 status = %d, want 200; body=%s", label, r2.Code, r2.Body.String())
+		}
+		var p2 gen.CredentialList
+		if err := json.Unmarshal(r2.Body.Bytes(), &p2); err != nil {
+			t.Fatalf("[%s] unmarshal page 2: %v", label, err)
+		}
+		if len(p2.Items) != 1 || p2.Items[0].Id != wantVisible[2] {
+			t.Fatalf("[%s] page 2 items = %+v, want [%s]", label, p2.Items, wantVisible[2])
+		}
+		if p2.NextCursor != nil {
+			t.Fatalf("[%s] page 2 expected nil next_cursor when only hidden rows remain, got %q", label, *p2.NextCursor)
+		}
+	}
+
+	verifyPagination("sql-pushdown", func(path string) *httptest.ResponseRecorder {
+		return h.doRequest(http.MethodGet, path, memberTok, nil, nil)
+	})
+
+	verifyPagination("vault-fallback", func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req = req.WithContext(enforcer.WithPrincipal(req.Context(), enforcer.Principal{
+			UserID:    acmeMemberID,
+			AccountID: acmeAccountID,
+			Subject:   enforcer.SubjectForUser(acmeMemberID),
+		}))
+		q := req.URL.Query()
+		var params gen.ListCredentialsParams
+		if lim := q.Get("limit"); lim == "2" {
+			v := 2
+			params.Limit = &v
+		}
+		if cur := q.Get("cursor"); cur != "" {
+			params.Cursor = &cur
+		}
+		rec := httptest.NewRecorder()
+		fallbackHandler.ListCredentials(rec, req, params)
+		return rec
+	})
+}
+
+// Fix 5: credentials.WireApp always wraps a.Server on RoleAPI so missing
+// enforcer or vault dependencies fail closed with 503 application/problem+json
+// and Cache-Control: no-store rather than exposing bare 501 gen.Unimplemented{}.
+func TestAC1_BugbotFix5_WireAppWithoutEnforcerOrVaultFailsClosedWith503(t *testing.T) {
+	ctx := context.Background()
+	clk := corefakes.NewFakeClock(time.Date(2026, 12, 12, 17, 0, 0, 0, time.UTC))
+
+	cloudApp, err := app.New(ctx, app.Config{
+		Role:        app.RoleAPI,
+		Env:         "local",
+		ServiceName: "hugo-cloud-api",
+	},
+		app.WithClock(clk),
+		app.WithPlannedSpec(loadBundledOpenAPISpec(t)),
+		app.WithRegistrations(
+			fleet.WireApp,
+			credentials.WireApp,
+		),
+	)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = cloudApp.Close(context.Background()) })
+
+	sampleID := "01J00000000000000000000031"
+	routes := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, "/api/v1/credentials", ""},
+		{http.MethodPost, "/api/v1/credentials", `{}`},
+		{http.MethodGet, "/api/v1/credentials/" + sampleID, ""},
+		{http.MethodPatch, "/api/v1/credentials/" + sampleID, `{}`},
+		{http.MethodDelete, "/api/v1/credentials/" + sampleID, ""},
+		{http.MethodPost, "/api/v1/credentials/" + sampleID + "/rotate", `{}`},
+		{http.MethodPut, "/api/v1/credentials/" + sampleID + "/grants", `{}`},
+	}
+
+	for _, tc := range routes {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		if tc.body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		cloudApp.Router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s %s status = %d, want 503 (never bare 501); body=%s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/problem+json") {
+			t.Errorf("%s %s Content-Type = %q, want application/problem+json", tc.method, tc.path, ct)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("%s %s Cache-Control = %q, want no-store", tc.method, tc.path, cc)
+		}
+		var prob map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &prob); err != nil {
+			t.Errorf("%s %s invalid problem+json body: %v (raw=%s)", tc.method, tc.path, err, rec.Body.String())
+		} else if prob["code"] != httpx.CodeUnavailable {
+			t.Errorf("%s %s problem.code = %v, want %q", tc.method, tc.path, prob["code"], httpx.CodeUnavailable)
+		}
+	}
+
+	// Verify planned routes still return 501 problem+json untouched.
+	plannedReq := httptest.NewRequest(http.MethodGet, "/api/v1/audit/events", nil)
+	plannedRec := httptest.NewRecorder()
+	cloudApp.Router.ServeHTTP(plannedRec, plannedReq)
+	if plannedRec.Code != http.StatusNotImplemented {
+		t.Fatalf("planned GET /api/v1/audit/events status = %d, want 501; body=%s", plannedRec.Code, plannedRec.Body.String())
 	}
 }
