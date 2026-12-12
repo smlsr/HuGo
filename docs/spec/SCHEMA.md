@@ -91,6 +91,8 @@ Rules: ULID primary keys generated where the row is born; every tenant table car
 | `account_entitlement_overrides` | tenant | `account_id` ulid pk/fk=accounts, `key` text pk, `value` jsonb nn, `set_by` text nn, `reason` text nn, `set_at` ts nn |
 | `key_escrow` | tenant | `id` ulid pk, `account_id` ulid nn, `device_id` ulid nn/fk=devices, `name` text nn, `ciphertext` bytea nn |
 
+- **GORM store (`internal/store/computers/`, `DB-COMPUTERS`):** implements `ports.Tx` (`Store`), `ports.ComputerRepo[Computer]`, `ports.SignInRequestRepo[SignInRequest]`, `ports.PlanRepo[Plan]` (global scope), `ports.EntitlementOverrideRepo[EntitlementOverride]` (composite PK `(account_id, key)` where `ports.Repo` `id` maps to `key`), and `ports.KeyEscrowRepo[KeyEscrow]` across PostgreSQL 17 (`gorm.io/driver/postgres`) and pure-Go SQLite (`modernc.org/sqlite`, D-040). All four tenant repositories resolve `account_id` via `ports.RequireAccount(ctx)` (returning `ports.ErrMissingAccount` when absent), return `ports.ErrNotFound` for cross-tenant reads/deletes, guard single-PK upserts atomically with `ON CONFLICT (id) DO UPDATE ... WHERE <table>.account_id = ?` (`ports.ErrConflict` on cross-tenant ID collision), trim Postgres `char(26)` padding on scan, silence GORM SQL logging, and redact `KeyEscrow.Ciphertext` via `slog.LogValuer`. Compatible with `internal/seed.NewTypedRepoAdapter` for `010-plans.yaml` (`SEED-CORE`) and `220-computers.yaml` (`SEED-OPS`).
+
 ## 0008_billing
 
 | Table | Scope | Columns (type, flags) |
