@@ -27,6 +27,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
 	meterfake "github.com/hugo-ai/hugo/internal/billing/meter/fake"
+	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/entitlements"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	"github.com/hugo-ai/hugo/internal/seed"
@@ -1885,7 +1886,16 @@ func TestAC8_DomainRulesOverridesSubAllocationOwnProviderAndLogging(t *testing.T
 		}
 
 		// Included hours are 100/100 exhausted:
-		// - Managed cloud companion is blocked with computer_hours_limit.
+		// - Managed cloud companion is blocked with computer_hours_limit even when EstimatedHours == 0 (pre-flight check).
+		err = h.service.CheckComputerHours(ctx, acmeAccountID, entitlements.CheckComputerHoursRequest{
+			Provider:       "fly",
+			EstimatedHours: 0,
+		})
+		if !errors.As(err, &le) || le.Code != entitlements.CodeComputerHoursLimit || le.Limit != 100 || le.Scope != entitlements.ScopeAccount {
+			t.Fatalf("expected computer_hours_limit(100) when used==limit and est==0, got %v", err)
+		}
+
+		// - Managed cloud companion is also blocked with positive EstimatedHours.
 		err = h.service.CheckComputerHours(ctx, acmeAccountID, entitlements.CheckComputerHoursRequest{
 			Provider:       "fly",
 			EstimatedHours: 1.0,
@@ -1911,7 +1921,7 @@ func TestAC8_DomainRulesOverridesSubAllocationOwnProviderAndLogging(t *testing.T
 			t.Fatalf("local Docker computer must not consume included hours: %v", err)
 		}
 
-		// Member hours sub-allocation check.
+		// Member hours sub-allocation check (both est == 0 at exact cap and est > 0).
 		allocs := []entitlements.MemberAllocation{{UserID: acmeMemberID, ComputerHoursPerMo: intPtr(10)}}
 		_, err = h.service.PutOverrides(ctx, acmeAccountID, entitlements.PutOverridesInput{
 			SetBy:             "user:" + operatorID,
@@ -1921,6 +1931,25 @@ func TestAC8_DomainRulesOverridesSubAllocationOwnProviderAndLogging(t *testing.T
 		})
 		if err != nil {
 			t.Fatalf("PutOverrides(hours): %v", err)
+		}
+		// Under account cap (100 < 200) and under member cap (9.5 < 10) with est == 0 -> allowed.
+		if err := h.service.CheckComputerHours(ctx, acmeAccountID, entitlements.CheckComputerHoursRequest{
+			Provider:        "fly",
+			EstimatedHours:  0,
+			MemberUserID:    acmeMemberID,
+			MemberHoursUsed: f64Ptr(9.5),
+		}); err != nil {
+			t.Fatalf("expected member hours check under cap with est==0 to pass, got %v", err)
+		}
+		// At exact member cap (10.0 == 10) with est == 0 -> blocked with computer_hours_limit!
+		err = h.service.CheckComputerHours(ctx, acmeAccountID, entitlements.CheckComputerHoursRequest{
+			Provider:        "fly",
+			EstimatedHours:  0,
+			MemberUserID:    acmeMemberID,
+			MemberHoursUsed: f64Ptr(10.0),
+		})
+		if !errors.As(err, &le) || le.Code != entitlements.CodeComputerHoursLimit || le.Limit != 10 || le.Scope != entitlements.ScopeMember {
+			t.Fatalf("expected member computer_hours_limit(10) when memberUsed==cap and est==0, got %v", err)
 		}
 		err = h.service.CheckComputerHours(ctx, acmeAccountID, entitlements.CheckComputerHoursRequest{
 			Provider:        "fly",
@@ -1988,6 +2017,301 @@ func TestAC8_DomainRulesOverridesSubAllocationOwnProviderAndLogging(t *testing.T
 			for _, field := range []string{"account_id", "bot_id", "run_id", "outcome"} {
 				if _, ok := entry[field]; !ok {
 					t.Errorf("api.api_entitlements log missing field %q: %s", field, line)
+				}
+			}
+		}
+	})
+
+	t.Run("nil_enforcer_handlers_and_wireapp_fail_closed", func(t *testing.T) {
+		h := setupHTTPHarness(t)
+		nilHandler := entitlements.NewHandler(entitlements.HandlerConfig{
+			Service:  h.service,
+			Enforcer: nil,
+		})
+
+		ownerCtx := enforcer.WithPrincipal(ctx, enforcer.Principal{
+			UserID:      acmeOwnerID,
+			Subject:     enforcer.SubjectForUser(acmeOwnerID),
+			Email:       "owner@acme.test",
+			AccountID:   acmeAccountID,
+			AccountSlug: "acme",
+		})
+		getReq := httptest.NewRequest(http.MethodGet, "/api/v1/entitlements", nil).WithContext(ownerCtx)
+		getRec := httptest.NewRecorder()
+		nilHandler.GetEntitlements(getRec, getReq)
+		if getRec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("GetEntitlements with nil enforcer status = %d, want 503 (body=%s)", getRec.Code, getRec.Body.String())
+		}
+
+		opCtx := enforcer.WithPrincipal(ctx, enforcer.Principal{
+			UserID:      operatorID,
+			Subject:     enforcer.SubjectForUser(operatorID),
+			Email:       "operator@hugo.test",
+			AccountID:   acmeAccountID,
+			AccountSlug: "acme",
+		})
+		putBody := `{"reason":"must fail closed","overrides":{"max_companions":99}}`
+		putReq := httptest.NewRequest(http.MethodPut, "/api/v1/admin/accounts/"+acmeAccountID+"/entitlement-overrides", strings.NewReader(putBody)).WithContext(opCtx)
+		putRec := httptest.NewRecorder()
+		nilHandler.PutEntitlementOverrides(putRec, putReq, acmeAccountID, gen.PutEntitlementOverridesParams{})
+		if putRec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("PutEntitlementOverrides with nil enforcer status = %d, want 503 (body=%s)", putRec.Code, putRec.Body.String())
+		}
+
+		// WireApp without authz.enforcer must also fail closed (503 unavailable, 0 overrides written).
+		wiredApp := &app.App{
+			Config: app.Config{Role: app.RoleAPI},
+			Repos:  app.NewRepos(),
+			Logger: slog.New(slog.DiscardHandler),
+			Clock:  fakes.NewFakeClock(fixedNow),
+		}
+		wiredApp.Repos.Register("core.store", h.coreStore)
+		entitlements.WireApp(wiredApp)
+		if wiredApp.Server == nil {
+			t.Fatalf("WireApp did not attach server wrapper")
+		}
+		wGetRec := httptest.NewRecorder()
+		wiredApp.Server.GetEntitlements(wGetRec, httptest.NewRequest(http.MethodGet, "/api/v1/entitlements", nil).WithContext(ownerCtx))
+		if wGetRec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("WireApp(no enforcer) GetEntitlements status = %d, want 503", wGetRec.Code)
+		}
+		wPutRec := httptest.NewRecorder()
+		wiredApp.Server.PutEntitlementOverrides(
+			wPutRec,
+			httptest.NewRequest(http.MethodPut, "/api/v1/admin/accounts/"+acmeAccountID+"/entitlement-overrides", strings.NewReader(putBody)).WithContext(opCtx),
+			acmeAccountID,
+			gen.PutEntitlementOverridesParams{},
+		)
+		if wPutRec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("WireApp(no enforcer) PutEntitlementOverrides status = %d, want 503", wPutRec.Code)
+		}
+		ovRows, err := h.compStore.EntitlementOverrides().ListAll(ports.WithAccount(ctx, acmeAccountID))
+		if err != nil {
+			t.Fatalf("ListAll overrides: %v", err)
+		}
+		if len(ovRows) != 0 {
+			t.Fatalf("expected 0 overrides written when enforcer is nil, got %d", len(ovRows))
+		}
+	})
+
+	t.Run("same_tenant_platform_operator_put_overrides_allowed_via_platform_domain", func(t *testing.T) {
+		h := setupHTTPHarness(t)
+		// Operator whose active session account IS acme (`sameTenant == true`)
+		// updates overrides on acme. Must be evaluated against PlatformDomain ("*").
+		sameTenantOpCtx := enforcer.WithPrincipal(ctx, enforcer.Principal{
+			UserID:      operatorID,
+			Subject:     enforcer.SubjectForUser(operatorID),
+			Email:       "operator@hugo.test",
+			AccountID:   acmeAccountID,
+			AccountSlug: "acme",
+		})
+		body := `{"reason":"same-tenant operator override","overrides":{"max_companions":9}}`
+		req := httptest.NewRequest(
+			http.MethodPut,
+			"/api/v1/admin/accounts/"+acmeAccountID+"/entitlement-overrides",
+			strings.NewReader(body),
+		).WithContext(sameTenantOpCtx)
+		rec := httptest.NewRecorder()
+		h.handler.PutEntitlementOverrides(rec, req, acmeAccountID, gen.PutEntitlementOverridesParams{})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("same-tenant operator PutEntitlementOverrides status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+		}
+		var updated gen.Entitlements
+		if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
+			t.Fatalf("unmarshal response: %v", err)
+		}
+		if updated.Limits.MaxCompanions != 9 {
+			t.Fatalf("updated MaxCompanions = %d, want 9", updated.Limits.MaxCompanions)
+		}
+
+		// Same-tenant non-operator (member) calling handler directly -> 403 forbidden.
+		memberCtx := enforcer.WithPrincipal(ctx, enforcer.Principal{
+			UserID:      acmeMemberID,
+			Subject:     enforcer.SubjectForUser(acmeMemberID),
+			Email:       "member@acme.test",
+			AccountID:   acmeAccountID,
+			AccountSlug: "acme",
+		})
+		mRec := httptest.NewRecorder()
+		h.handler.PutEntitlementOverrides(
+			mRec,
+			httptest.NewRequest(http.MethodPut, "/api/v1/admin/accounts/"+acmeAccountID+"/entitlement-overrides", strings.NewReader(body)).WithContext(memberCtx),
+			acmeAccountID,
+			gen.PutEntitlementOverridesParams{},
+		)
+		if mRec.Code != http.StatusForbidden {
+			t.Fatalf("same-tenant member PutEntitlementOverrides status = %d, want 403", mRec.Code)
+		}
+
+		// Cross-tenant non-operator (globex owner targeting acme) calling handler directly -> 404 not_found.
+		globexCtx := enforcer.WithPrincipal(ctx, enforcer.Principal{
+			UserID:      globexOwnerID,
+			Subject:     enforcer.SubjectForUser(globexOwnerID),
+			Email:       "owner@globex.test",
+			AccountID:   globexAccountID,
+			AccountSlug: "globex",
+		})
+		gRec := httptest.NewRecorder()
+		h.handler.PutEntitlementOverrides(
+			gRec,
+			httptest.NewRequest(http.MethodPut, "/api/v1/admin/accounts/"+acmeAccountID+"/entitlement-overrides", strings.NewReader(body)).WithContext(globexCtx),
+			acmeAccountID,
+			gen.PutEntitlementOverridesParams{},
+		)
+		if gRec.Code != http.StatusNotFound {
+			t.Fatalf("cross-tenant globex PutEntitlementOverrides status = %d, want 404", gRec.Code)
+		}
+	})
+
+	t.Run("stale_single_member_allocations_reconciled_on_put_overrides", func(t *testing.T) {
+		h := newUnitHarness(t)
+		teamCtx := ports.WithAccount(ctx, teamAccountID)
+
+		// Seed legacy single-member allocation keys (`member_allocation:<user_id>`).
+		_, err := h.service.PutOverrides(ctx, teamAccountID, entitlements.PutOverridesInput{
+			SetBy:  "user:" + operatorID,
+			Reason: "seed single-member overrides",
+			Overrides: map[string]any{
+				"member_allocation:" + acmeMemberID: map[string]any{"max_companions": 8},
+				"member_allocation:*":               map[string]any{"max_companions": 4},
+			},
+		})
+		if err != nil {
+			t.Fatalf("PutOverrides(single-member): %v", err)
+		}
+		before, err := h.service.ResolveForMember(ctx, teamAccountID, acmeMemberID)
+		if err != nil || before.MaxCompanions != 8 {
+			t.Fatalf("before ResolveForMember = %+v (err=%v), want MaxCompanions=8", before, err)
+		}
+
+		// Unrelated override mutation must preserve existing single-member rows.
+		if _, err := h.service.PutOverrides(ctx, teamAccountID, entitlements.PutOverridesInput{
+			SetBy:     "user:" + operatorID,
+			Reason:    "unrelated bot limit update",
+			Overrides: map[string]any{"max_bots": 120},
+		}); err != nil {
+			t.Fatalf("PutOverrides(unrelated): %v", err)
+		}
+		preserved, err := h.service.ResolveForMember(ctx, teamAccountID, acmeMemberID)
+		if err != nil || preserved.MaxCompanions != 8 {
+			t.Fatalf("after unrelated update ResolveForMember = %+v (err=%v), want MaxCompanions=8", preserved, err)
+		}
+
+		// Replacing via MemberAllocations MUST delete stale `member_allocation:*`
+		// rows in the same transaction so they cannot shadow the new value.
+		replacement := []entitlements.MemberAllocation{
+			{UserID: acmeMemberID, MaxCompanions: intPtr(2)},
+		}
+		if _, err := h.service.PutOverrides(ctx, teamAccountID, entitlements.PutOverridesInput{
+			SetBy:             "user:" + operatorID,
+			Reason:            "replace member allocations via bulk field",
+			MemberAllocations: &replacement,
+		}); err != nil {
+			t.Fatalf("PutOverrides(replacement): %v", err)
+		}
+		afterReplace, err := h.service.ResolveForMember(ctx, teamAccountID, acmeMemberID)
+		if err != nil {
+			t.Fatalf("ResolveForMember after replace: %v", err)
+		}
+		if afterReplace.MaxCompanions != 2 {
+			t.Fatalf("stale member_allocation shadowed replacement: MaxCompanions = %d, want 2", afterReplace.MaxCompanions)
+		}
+		page, err := h.overrides.List(teamCtx, ports.ListOpts{Limit: ports.MaxPageLimit})
+		if err != nil {
+			t.Fatalf("List overrides: %v", err)
+		}
+		for _, ov := range page.Items {
+			if strings.HasPrefix(ov.Key, entitlements.KeyMemberAllocationPrefix) {
+				t.Errorf("stale single-member key %q was not deleted on MemberAllocations replace", ov.Key)
+			}
+		}
+
+		// Re-seed a single-member key and clear all allocations with empty slice `[]`.
+		if _, err := h.service.PutOverrides(ctx, teamAccountID, entitlements.PutOverridesInput{
+			SetBy:  "user:" + operatorID,
+			Reason: "re-seed single-member override",
+			Overrides: map[string]any{
+				"member_allocation:" + acmeAdminID: map[string]any{"max_companions": 6},
+			},
+		}); err != nil {
+			t.Fatalf("PutOverrides(re-seed): %v", err)
+		}
+		emptyAllocs := []entitlements.MemberAllocation{}
+		clearedResp, err := h.service.PutOverrides(ctx, teamAccountID, entitlements.PutOverridesInput{
+			SetBy:             "user:" + operatorID,
+			Reason:            "clear all member allocations",
+			MemberAllocations: &emptyAllocs,
+		})
+		if err != nil {
+			t.Fatalf("PutOverrides(clear empty slice): %v", err)
+		}
+		if len(clearedResp.MemberAllocations) != 0 {
+			t.Fatalf("expected 0 member allocations after empty-slice clear, got %+v", clearedResp.MemberAllocations)
+		}
+		afterClear, err := h.service.ResolveForMember(ctx, teamAccountID, acmeAdminID)
+		if err != nil {
+			t.Fatalf("ResolveForMember after clear: %v", err)
+		}
+		if afterClear.MaxCompanions != 40 {
+			t.Fatalf("expected admin to fall back to team pool 40 after clear, got %d", afterClear.MaxCompanions)
+		}
+	})
+
+	t.Run("concurrent_put_overrides_preserves_member_pool_invariant", func(t *testing.T) {
+		for trial := 0; trial < 20; trial++ {
+			h := newUnitHarness(t)
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			errs := make([]error, 2)
+
+			wg.Add(2)
+			// Goroutine A: shrink org pool max_companions from 40 -> 3.
+			go func() {
+				defer wg.Done()
+				<-start
+				_, errs[0] = h.service.PutOverrides(ctx, teamAccountID, entitlements.PutOverridesInput{
+					SetBy:     "user:" + operatorID,
+					Reason:    "concurrent pool shrink",
+					Overrides: map[string]any{"max_companions": 3},
+				})
+			}()
+			// Goroutine B: set member cap max_companions = 10 (invalid if pool shrunk to 3).
+			go func() {
+				defer wg.Done()
+				<-start
+				allocs := []entitlements.MemberAllocation{
+					{UserID: acmeMemberID, MaxCompanions: intPtr(10)},
+				}
+				_, errs[1] = h.service.PutOverrides(ctx, teamAccountID, entitlements.PutOverridesInput{
+					SetBy:             "user:" + operatorID,
+					Reason:            "concurrent member cap increase",
+					MemberAllocations: &allocs,
+				})
+			}()
+
+			close(start)
+			wg.Wait()
+
+			// Exactly one of the two conflicting mutations must win, and the
+			// second must be rejected with 422 validation_failed.
+			succeeded := 0
+			for _, e := range errs {
+				if e == nil {
+					succeeded++
+				}
+			}
+			if succeeded != 1 {
+				t.Fatalf("trial %d: expected exactly 1 mutation to succeed and 1 to reject, got errs=%v", trial, errs)
+			}
+
+			detailed, err := h.service.ResolveDetailed(ctx, teamAccountID)
+			if err != nil {
+				t.Fatalf("trial %d: ResolveDetailed: %v", trial, err)
+			}
+			for _, a := range detailed.MemberAllocations {
+				if a.MaxCompanions != nil && *a.MaxCompanions > detailed.Effective.MaxCompanions {
+					t.Fatalf("trial %d: pool invariant broken: member %s cap=%d > org pool=%d",
+						trial, a.UserID, *a.MaxCompanions, detailed.Effective.MaxCompanions)
 				}
 			}
 		}

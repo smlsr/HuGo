@@ -77,18 +77,19 @@ func (h *Handler) GetEntitlements(w http.ResponseWriter, r *http.Request) {
 		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("entitlements service unavailable"))
 		return
 	}
+	if h.enforcer == nil {
+		h.logHTTP(ctx, principal.AccountID, "authz_enforcer_unavailable")
+		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("authorization service unavailable"))
+		return
+	}
 
 	// Defense-in-depth cross-tenant and Casbin checks when Handler is invoked
-	// directly without enforcer.Middleware in front of it.
+	// directly without enforcer.Middleware in front of it. Always fail closed.
 	if targetRaw, hasTarget := explicitTargetAccount(r); hasTarget && !h.isSameTenant(ctx, principal, targetRaw) {
-		platformAllowed := false
-		if h.enforcer != nil {
-			var err error
-			platformAllowed, err = h.enforcer.Enforce(ctx, principal.Subject, enforcer.PlatformDomain, authzObjEntitlement, authzActRead)
-			if err != nil {
-				httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
-				return
-			}
+		platformAllowed, err := h.enforcer.Enforce(ctx, principal.Subject, enforcer.PlatformDomain, authzObjEntitlement, authzActRead)
+		if err != nil {
+			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
+			return
 		}
 		if !platformAllowed {
 			enforcer.RejectCrossTenant(w, r, principal, authzObjEntitlement, authzActRead, h.auditor, h.enforcer, h.logger)
@@ -96,16 +97,14 @@ func (h *Handler) GetEntitlements(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if h.enforcer != nil {
-		allowed, err := h.enforcer.Enforce(ctx, principal.Subject, principal.Domain(), authzObjEntitlement, authzActRead)
-		if err != nil {
-			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
-			return
-		}
-		if !allowed {
-			httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
-			return
-		}
+	allowed, err := h.enforcer.Enforce(ctx, principal.Subject, principal.Domain(), authzObjEntitlement, authzActRead)
+	if err != nil {
+		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
+		return
+	}
+	if !allowed {
+		httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
+		return
 	}
 
 	payload, err := h.service.GetEntitlements(ctx, principal.AccountID)
@@ -139,30 +138,27 @@ func (h *Handler) PutEntitlementOverrides(
 		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("entitlements service unavailable"))
 		return
 	}
+	if h.enforcer == nil {
+		h.logHTTP(ctx, principal.AccountID, "authz_enforcer_unavailable")
+		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("authorization service unavailable"))
+		return
+	}
 
-	if h.enforcer != nil {
-		sameTenant := h.isSameTenant(ctx, principal, accountId)
-		if !sameTenant {
-			platformAllowed, err := h.enforcer.Enforce(ctx, principal.Subject, enforcer.PlatformDomain, authzObjPlatform, authzActAdmin)
-			if err != nil {
-				httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
-				return
-			}
-			if !platformAllowed {
-				enforcer.RejectCrossTenant(w, r, principal, authzObjPlatform, authzActAdmin, h.auditor, h.enforcer, h.logger)
-				return
-			}
-		} else {
-			allowed, err := h.enforcer.Enforce(ctx, principal.Subject, principal.Domain(), authzObjPlatform, authzActAdmin)
-			if err != nil {
-				httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
-				return
-			}
-			if !allowed {
-				httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
-				return
-			}
+	// `putEntitlementOverrides` requires `platform:admin`, which is granted in
+	// `enforcer.PlatformDomain` ("*"), even when `accountId` matches the
+	// operator's active session account.
+	platformAllowed, err := h.enforcer.Enforce(ctx, principal.Subject, enforcer.PlatformDomain, authzObjPlatform, authzActAdmin)
+	if err != nil {
+		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
+		return
+	}
+	if !platformAllowed {
+		if !h.isSameTenant(ctx, principal, accountId) {
+			enforcer.RejectCrossTenant(w, r, principal, authzObjPlatform, authzActAdmin, h.auditor, h.enforcer, h.logger)
+			return
 		}
+		httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
+		return
 	}
 
 	if params.IdempotencyKey != nil {
@@ -528,6 +524,7 @@ func WireApp(a *app.App) {
 		Routines:  usageQueries,
 		Usage:     usageQueries,
 		Tx:        compStore,
+		Locker:    usageQueries,
 		Auditor:   overrideAuditor,
 		Clock:     a.Clock,
 		Logger:    a.Logger,
@@ -546,9 +543,29 @@ func WireApp(a *app.App) {
 
 	a.Repos.Register("entitlements.service", svc)
 
+	if a.Config.Role != app.RoleAPI {
+		return
+	}
+
 	var enf *enforcer.Enforcer
 	if rawEnf, hasEnf := a.Repos.Lookup("authz.enforcer"); hasEnf {
 		enf, _ = rawEnf.(*enforcer.Enforcer)
+	}
+	if enf == nil && a.Enforcer != nil {
+		enf, _ = a.Enforcer.(*enforcer.Enforcer)
+	}
+	if enf == nil {
+		if a.Logger != nil {
+			a.Logger.LogAttrs(context.Background(), slog.LevelError, LogEventName,
+				slog.String("account_id", ""),
+				slog.String("bot_id", ""),
+				slog.String("run_id", ""),
+				slog.String("outcome", "wire_enforcer_missing"),
+			)
+		}
+		// Fail closed: wire the handler with nil enforcer so both endpoints
+		// reject every call with 503 unavailable rather than serving data
+		// without Casbin enforcement.
 	}
 
 	handler := NewHandler(HandlerConfig{

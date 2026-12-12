@@ -7,6 +7,8 @@ package entitlements
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +18,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -281,6 +284,12 @@ type AuditWriter interface {
 	RecordOverrideMutation(ctx context.Context, ev OverrideAuditEvent) error
 }
 
+// AccountMutationLocker optionally serializes entitlement override mutations
+// for an account across replicas (for example via PostgreSQL advisory locks).
+type AccountMutationLocker interface {
+	WithAccountLock(ctx context.Context, accountID string, fn func(ctx context.Context) error) error
+}
+
 // Config configures a Service.
 type Config struct {
 	Accounts    AccountStore
@@ -292,9 +301,45 @@ type Config struct {
 	Usage       UsageMeterSource
 	MemberUsage MemberUsageSource
 	Tx          ports.Tx
+	Locker      AccountMutationLocker
 	Auditor     AuditWriter
 	Clock       ports.Clock
 	Logger      *slog.Logger
+}
+
+type accountLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+type accountLocker struct {
+	mu      sync.Mutex
+	entries map[string]*accountLockEntry
+}
+
+func (l *accountLocker) Lock(accountID string) func() {
+	l.mu.Lock()
+	if l.entries == nil {
+		l.entries = make(map[string]*accountLockEntry)
+	}
+	entry, ok := l.entries[accountID]
+	if !ok {
+		entry = &accountLockEntry{}
+		l.entries[accountID] = entry
+	}
+	entry.refs++
+	l.mu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		l.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(l.entries, accountID)
+		}
+		l.mu.Unlock()
+	}
 }
 
 // Service resolves account entitlements, aggregates usage, persists operator
@@ -309,9 +354,11 @@ type Service struct {
 	usage       UsageMeterSource
 	memberUsage MemberUsageSource
 	tx          ports.Tx
+	locker      AccountMutationLocker
 	auditor     AuditWriter
 	clock       ports.Clock
 	logger      *slog.Logger
+	acctLocks   accountLocker
 }
 
 // NewService constructs a Service after validating required store dependencies.
@@ -346,6 +393,7 @@ func NewService(cfg Config) (*Service, error) {
 		usage:       cfg.Usage,
 		memberUsage: cfg.MemberUsage,
 		tx:          cfg.Tx,
+		locker:      cfg.Locker,
 		auditor:     cfg.Auditor,
 		clock:       clk,
 		logger:      logger,
@@ -588,6 +636,7 @@ func (s *Service) PutOverrides(ctx context.Context, accountID string, in PutOver
 	}
 
 	toDelete := make(map[string]struct{}, len(in.Clear))
+	reconcileMemberAllocations := false
 	for i, rawKey := range in.Clear {
 		key, keyErr := normalizeOverrideKey(rawKey)
 		if keyErr != nil {
@@ -595,6 +644,9 @@ func (s *Service) PutOverrides(ctx context.Context, accountID string, in PutOver
 				Field:   fmt.Sprintf("/clear/%d", i),
 				Message: keyErr.Error(),
 			}
+		}
+		if key == KeyMemberAllocations {
+			reconcileMemberAllocations = true
 		}
 		toDelete[key] = struct{}{}
 	}
@@ -609,6 +661,9 @@ func (s *Service) PutOverrides(ctx context.Context, accountID string, in PutOver
 				Field:   "/overrides/" + rawKey,
 				Message: keyErr.Error(),
 			}
+		}
+		if key == KeyMemberAllocations {
+			reconcileMemberAllocations = true
 		}
 		if rawVal == nil {
 			toDelete[key] = struct{}{}
@@ -634,6 +689,7 @@ func (s *Service) PutOverrides(ctx context.Context, accountID string, in PutOver
 	}
 
 	if in.MemberAllocations != nil {
+		reconcileMemberAllocations = true
 		allocs := *in.MemberAllocations
 		if len(allocs) == 0 {
 			toDelete[KeyMemberAllocations] = struct{}{}
@@ -658,24 +714,134 @@ func (s *Service) PutOverrides(ctx context.Context, accountID string, in PutOver
 		}
 	}
 
-	// Simulate post-mutation state before writing to guarantee member
-	// sub-allocations never exceed the account's resulting effective pool.
-	plan, err := s.plans.Get(ctx, acct.PlanID)
-	if err != nil {
-		return gen.Entitlements{}, fmt.Errorf("entitlements: load plan %q: %w", acct.PlanID, err)
-	}
-	defaults, err := parsePlanEntitlements(plan.Entitlements)
-	if err != nil {
+	// Serialize per-account override mutations in-process and (when configured)
+	// across PostgreSQL replicas so concurrent pool reductions and member
+	// sub-allocation increases cannot race past the pool invariant check.
+	unlock := s.acctLocks.Lock(acct.ID)
+	defer unlock()
+	if err := ctx.Err(); err != nil {
 		return gen.Entitlements{}, err
 	}
-	acctCtx := ports.WithAccount(ctx, acct.ID)
+
+	var result gen.Entitlements
+	runLocked := func(lockCtx context.Context) error {
+		plan, err := s.plans.Get(lockCtx, acct.PlanID)
+		if err != nil {
+			return fmt.Errorf("entitlements: load plan %q: %w", acct.PlanID, err)
+		}
+		defaults, err := parsePlanEntitlements(plan.Entitlements)
+		if err != nil {
+			return err
+		}
+
+		// Pre-validate post-mutation state (including reconciling stale
+		// `member_allocation:<user_id>` rows) before writing the audit event so
+		// invalid requests never leave audit rows behind.
+		acctCtx := ports.WithAccount(lockCtx, acct.ID)
+		updatedKeys, clearedKeys, err := s.reconcileAndValidateOverrides(
+			acctCtx, defaults, toPut, toDelete, reconcileMemberAllocations,
+		)
+		if err != nil {
+			return err
+		}
+
+		// Write the hash-chained audit record first (fail-closed, outside the
+		// override repository transaction so stores with independent GORM tx
+		// context keys never nest transactions or deadlock single-connection pools).
+		if s.auditor != nil {
+			if auditErr := s.auditor.RecordOverrideMutation(acctCtx, OverrideAuditEvent{
+				At:          now,
+				AccountID:   acct.ID,
+				Actor:       setBy,
+				UpdatedKeys: updatedKeys,
+				ClearedKeys: clearedKeys,
+				Reason:      reason,
+			}); auditErr != nil {
+				return fmt.Errorf("entitlements: record audit event: %w", auditErr)
+			}
+		}
+
+		persist := func(txCtx context.Context) error {
+			scopedCtx := ports.WithAccount(txCtx, acct.ID)
+			// Re-read existing overrides, reconcile stale per-member keys, and
+			// re-validate pool invariants atomically inside the transaction.
+			txUpdatedKeys, txClearedKeys, txErr := s.reconcileAndValidateOverrides(
+				scopedCtx, defaults, toPut, toDelete, reconcileMemberAllocations,
+			)
+			if txErr != nil {
+				return txErr
+			}
+			for _, k := range txClearedKeys {
+				if delErr := s.overrides.Delete(scopedCtx, k); delErr != nil && !errors.Is(delErr, ports.ErrNotFound) {
+					return delErr
+				}
+			}
+			for _, k := range txUpdatedKeys {
+				if putErr := s.overrides.Put(scopedCtx, toPut[k]); putErr != nil {
+					return putErr
+				}
+			}
+			return nil
+		}
+
+		if s.tx != nil {
+			if err := s.tx.InTx(lockCtx, persist); err != nil {
+				return err
+			}
+		} else {
+			if err := persist(lockCtx); err != nil {
+				return err
+			}
+		}
+
+		result, err = s.GetEntitlements(lockCtx, acct.ID)
+		return err
+	}
+
+	if s.locker != nil {
+		err = s.locker.WithAccountLock(ctx, acct.ID, runLocked)
+	} else {
+		err = runLocked(ctx)
+	}
+	if err != nil {
+		s.log(ctx, acct.ID, "", "", "put_overrides_error")
+		return gen.Entitlements{}, err
+	}
+
+	s.log(ctx, acct.ID, "", "", "put_overrides_ok")
+	return result, nil
+}
+
+func (s *Service) reconcileAndValidateOverrides(
+	acctCtx context.Context,
+	defaults Entitlements,
+	toPut map[string]computers.EntitlementOverride,
+	baseToDelete map[string]struct{},
+	reconcileMemberAllocations bool,
+) (updatedKeys []string, clearedKeys []string, err error) {
 	existing, err := s.listAllOverrides(acctCtx)
 	if err != nil {
-		return gen.Entitlements{}, err
+		return nil, nil, err
 	}
+
+	effectiveDelete := make(map[string]struct{}, len(baseToDelete))
+	for k := range baseToDelete {
+		effectiveDelete[k] = struct{}{}
+	}
+	if reconcileMemberAllocations {
+		for _, ov := range existing {
+			k := strings.TrimSpace(ov.Key)
+			if strings.HasPrefix(k, KeyMemberAllocationPrefix) {
+				if _, explicitlySet := toPut[k]; !explicitlySet {
+					effectiveDelete[k] = struct{}{}
+				}
+			}
+		}
+	}
+
 	mergedMap := make(map[string]computers.EntitlementOverride, len(existing)+len(toPut))
 	for _, ov := range existing {
-		if _, del := toDelete[ov.Key]; del {
+		if _, del := effectiveDelete[ov.Key]; del {
 			continue
 		}
 		mergedMap[ov.Key] = ov
@@ -691,68 +857,25 @@ func (s *Service) PutOverrides(ctx context.Context, accountID string, in PutOver
 
 	postLimits, postAllocs, err := applyOverrides(defaults, mergedList)
 	if err != nil {
-		return gen.Entitlements{}, &httpx.FieldError{Field: "/overrides", Message: err.Error()}
+		return nil, nil, &httpx.FieldError{Field: "/overrides", Message: err.Error()}
 	}
 	if err := validateMemberAllocationsAgainstPool(postAllocs, postLimits); err != nil {
-		return gen.Entitlements{}, err
+		return nil, nil, err
 	}
 
-	updatedKeys := make([]string, 0, len(toPut))
+	updatedKeys = make([]string, 0, len(toPut))
 	for k := range toPut {
 		updatedKeys = append(updatedKeys, k)
 	}
 	sort.Strings(updatedKeys)
 
-	clearedKeys := make([]string, 0, len(toDelete))
-	for k := range toDelete {
+	clearedKeys = make([]string, 0, len(effectiveDelete))
+	for k := range effectiveDelete {
 		clearedKeys = append(clearedKeys, k)
 	}
 	sort.Strings(clearedKeys)
 
-	// Write the hash-chained audit record first (fail-closed, outside the
-	// override repository transaction so stores with independent GORM tx
-	// context keys never nest transactions or deadlock single-connection pools).
-	if s.auditor != nil {
-		if auditErr := s.auditor.RecordOverrideMutation(ports.WithAccount(ctx, acct.ID), OverrideAuditEvent{
-			At:          now,
-			AccountID:   acct.ID,
-			Actor:       setBy,
-			UpdatedKeys: updatedKeys,
-			ClearedKeys: clearedKeys,
-			Reason:      reason,
-		}); auditErr != nil {
-			s.log(ctx, acct.ID, "", "", "put_overrides_error")
-			return gen.Entitlements{}, fmt.Errorf("entitlements: record audit event: %w", auditErr)
-		}
-	}
-
-	persist := func(txCtx context.Context) error {
-		scopedCtx := ports.WithAccount(txCtx, acct.ID)
-		for _, k := range clearedKeys {
-			if delErr := s.overrides.Delete(scopedCtx, k); delErr != nil && !errors.Is(delErr, ports.ErrNotFound) {
-				return delErr
-			}
-		}
-		for _, k := range updatedKeys {
-			if putErr := s.overrides.Put(scopedCtx, toPut[k]); putErr != nil {
-				return putErr
-			}
-		}
-		return nil
-	}
-
-	if s.tx != nil {
-		err = s.tx.InTx(ctx, persist)
-	} else {
-		err = persist(ctx)
-	}
-	if err != nil {
-		s.log(ctx, acct.ID, "", "", "put_overrides_error")
-		return gen.Entitlements{}, err
-	}
-
-	s.log(ctx, acct.ID, "", "", "put_overrides_ok")
-	return s.GetEntitlements(ctx, acct.ID)
+	return updatedKeys, clearedKeys, nil
 }
 
 // CheckCreateCompanion enforces provider allowlist, size allowlist, account
@@ -1034,8 +1157,8 @@ func (s *Service) CheckComputerHours(ctx context.Context, accountID string, req 
 		est = 0
 	}
 	limits := resolved.Effective
-	if usage.ComputerHoursUsed+est > float64(limits.ComputerHoursPerMo) ||
-		(est == 0 && usage.ComputerHoursUsed >= float64(limits.ComputerHoursPerMo) && limits.ComputerHoursPerMo == 0) {
+	if (est == 0 && usage.ComputerHoursUsed >= float64(limits.ComputerHoursPerMo)) ||
+		(est > 0 && usage.ComputerHoursUsed+est > float64(limits.ComputerHoursPerMo)) {
 		s.log(ctx, resolved.AccountID, "", "", CodeComputerHoursLimit)
 		return &LimitError{
 			Code:    CodeComputerHoursLimit,
@@ -1058,7 +1181,8 @@ func (s *Service) CheckComputerHours(ctx context.Context, accountID string, req 
 				return err
 			}
 		}
-		if memberUsed+est > float64(capVal) || (est == 0 && memberUsed >= float64(capVal) && capVal == 0) {
+		if (est == 0 && memberUsed >= float64(capVal)) ||
+			(est > 0 && memberUsed+est > float64(capVal)) {
 			s.log(ctx, resolved.AccountID, "", "", CodeComputerHoursLimit)
 			return &LimitError{
 				Code:    CodeComputerHoursLimit,
@@ -2049,4 +2173,36 @@ func hasTableColumn(ctx context.Context, db *gorm.DB, table, column string) bool
 		}
 	}
 	return db.WithContext(ctx).Migrator().HasColumn(table, column)
+}
+
+// WithAccountLock acquires a PostgreSQL transaction-scoped advisory lock for
+// accountID so concurrent override mutations across replicas serialize cleanly.
+// On SQLite (single-connection pool) it delegates directly to fn, relying on
+// Service's in-process per-account mutex.
+func (q *GORMUsageQueries) WithAccountLock(ctx context.Context, accountID string, fn func(ctx context.Context) error) error {
+	if fn == nil {
+		return nil
+	}
+	if q == nil || q.db == nil || !isPostgresDialect(q.db) {
+		return fn(ctx)
+	}
+	lockKey := advisoryLockKey(accountID)
+	return q.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", lockKey).Error; err != nil {
+			return err
+		}
+		return fn(ctx)
+	})
+}
+
+func isPostgresDialect(db *gorm.DB) bool {
+	if db == nil || db.Dialector == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(strings.TrimSpace(db.Dialector.Name())), "postgres")
+}
+
+func advisoryLockKey(accountID string) int64 {
+	sum := sha256.Sum256([]byte("hugo:entitlements:overrides:" + strings.TrimSpace(accountID)))
+	return int64(binary.BigEndian.Uint64(sum[:8]))
 }
