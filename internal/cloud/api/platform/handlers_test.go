@@ -3540,5 +3540,100 @@ func TestBugbotRound3_StagedPromotionRetirementLookupAndWildcardSync(t *testing.
 		if cmds := env.commands.List(sentinelAcct, "dev-bad-slug"); len(cmds) != 0 {
 			t.Fatalf("Case D must not enqueue under sentinel account, got %+v", cmds)
 		}
+
+		// Case E: Lowercase ULID header resolves case-insensitively to canonical uppercase ULID
+		// with AccountLookup wired.
+		lowerGlobexID := strings.ToLower(globexAccountID)
+		if rec := doReq(http.MethodPut, "/api/v1/admin/plans/wc-sync-lower-ulid", wildcardOp, map[string]string{
+			platformapi.HeaderTargetDevice: "dev-globex-lower-ulid",
+			enforcer.HeaderTargetAccount:   lowerGlobexID,
+		}, map[string]any{
+			"name":         "Wildcard Lower ULID Plan",
+			"entitlements": map[string]any{"max_bots": 2},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("Case E (lowercase ULID) status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+		}
+		if cmds := env.commands.List(globexAccountID, "dev-globex-lower-ulid"); len(cmds) != 1 {
+			t.Fatalf("Case E expected 1 command under canonical uppercase globexAccountID, got %+v", cmds)
+		}
+		if cmds := env.commands.List(lowerGlobexID, "dev-globex-lower-ulid"); len(cmds) != 0 {
+			t.Fatalf("Case E must not enqueue under lowercase ULID, got %+v", cmds)
+		}
+
+		// Case F: With nil AccountLookup, authenticated principal slug match resolves to
+		// canonical uppercase principal.AccountID, lowercase ULID resolves to uppercase ULID,
+		// and a 26-char non-ULID slug is rejected fail-closed.
+		nilLookupCmds := fakes.NewMemoryCommands(env.clock)
+		nilLookupHandler := platformapi.NewHandler(platformapi.Config{
+			Enforcer: env.enforcer,
+			Plans:    env.plans,
+			Auditor:  env.auditChain,
+			Commands: nilLookupCmds,
+			Clock:    env.clock,
+			Logger:   env.logger,
+		})
+		rNil := chi.NewRouter()
+		platformapi.MountLocalRoutes(rNil, nilLookupHandler)
+		doNil := func(path string, principal enforcer.Principal, headers map[string]string) *httptest.ResponseRecorder {
+			raw, _ := json.Marshal(map[string]any{
+				"name":         "Nil Lookup Plan",
+				"entitlements": map[string]any{"max_bots": 1},
+			})
+			req := httptest.NewRequest(http.MethodPut, "https://hugo.localtest.me"+path, bytes.NewReader(raw))
+			req.Header.Set("Content-Type", "application/json")
+			for k, v := range headers {
+				req.Header.Set(k, v)
+			}
+			req = req.WithContext(enforcer.WithPrincipal(req.Context(), principal))
+			rec := httptest.NewRecorder()
+			rNil.ServeHTTP(rec, req)
+			return rec
+		}
+
+		// F1: Principal slug match with nil AccountLookup resolves to uppercase acmeAccountID.
+		lowerAcmePrincipal := enforcer.Principal{
+			Subject:     enforcer.SubjectForUser(operatorUserID),
+			UserID:      operatorUserID,
+			AccountID:   strings.ToLower(acmeAccountID),
+			AccountSlug: "acme",
+		}
+		if rec := doNil("/api/v1/admin/plans/nil-slug-match", lowerAcmePrincipal, map[string]string{
+			platformapi.HeaderTargetDevice: "dev-nil-slug-match",
+			enforcer.HeaderTargetAccount:   "acme",
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("Case F1 status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+		}
+		if cmds := nilLookupCmds.List(acmeAccountID, "dev-nil-slug-match"); len(cmds) != 1 {
+			t.Fatalf("Case F1 expected 1 command under canonical uppercase acmeAccountID, got %+v", cmds)
+		}
+
+		// F2: Lowercase Crockford ULID with nil AccountLookup resolves to uppercase ULID.
+		if rec := doNil("/api/v1/admin/plans/nil-lower-ulid", wildcardOp, map[string]string{
+			platformapi.HeaderTargetDevice: "dev-nil-lower-ulid",
+			enforcer.HeaderTargetAccount:   lowerGlobexID,
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("Case F2 status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+		}
+		if cmds := nilLookupCmds.List(globexAccountID, "dev-nil-lower-ulid"); len(cmds) != 1 {
+			t.Fatalf("Case F2 expected 1 command under canonical uppercase globexAccountID, got %+v", cmds)
+		}
+
+		// F3: 26-char non-ULID slug (invalid Crockford Base32) is rejected fail-closed!
+		const twentySixCharSlug = "abcdefghijklmnopqrstuvwxyz"
+		if rec := doNil("/api/v1/admin/plans/nil-26char-slug", wildcardOp, map[string]string{
+			platformapi.HeaderTargetDevice: "dev-nil-26char-slug",
+			enforcer.HeaderTargetAccount:   twentySixCharSlug,
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("Case F3 status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+		}
+		if cmds := nilLookupCmds.List(twentySixCharSlug, "dev-nil-26char-slug"); len(cmds) != 0 {
+			t.Fatalf("Case F3 must reject 26-char non-ULID slug, got %+v", cmds)
+		}
+		if cmds := nilLookupCmds.List(strings.ToUpper(twentySixCharSlug), "dev-nil-26char-slug"); len(cmds) != 0 {
+			t.Fatalf("Case F3 must reject uppercased 26-char non-ULID slug, got %+v", cmds)
+		}
+		if cmds := nilLookupCmds.List(sentinelAcct, "dev-nil-26char-slug"); len(cmds) != 0 {
+			t.Fatalf("Case F3 must not fall back to sentinel account, got %+v", cmds)
+		}
 	})
 }

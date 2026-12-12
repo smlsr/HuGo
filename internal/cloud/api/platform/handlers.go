@@ -1595,25 +1595,20 @@ func isValidSyncAccountID(acct string) bool {
 	return acct != "" && acct != platformAuditAccountID
 }
 
-func isCanonicalAccountID(raw string) bool {
-	s := strings.TrimSpace(raw)
-	if len(s) != 26 || s == platformAuditAccountID {
-		return false
+func canonicalULIDAccountID(raw string) (string, bool) {
+	upper := strings.ToUpper(strings.TrimSpace(raw))
+	if upper == "" || upper == platformAuditAccountID || !corestore.IsValidULID(upper) {
+		return "", false
 	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
-			return false
-		}
-	}
-	return true
+	return upper, true
 }
 
 // resolveDeviceSyncAccount resolves the owning tenant account ID for a
 // cloud-to-bot sync command. Precedence:
 //  1. Explicit target account from request header/query (X-Hugo-Account /
-//     account_id / account), resolving account slugs via AccountLookup when wired
-//     (failing closed on unknown accounts so unverified slugs are never queued).
+//     account_id / account), resolving account slugs and case-insensitive ULIDs
+//     via AccountLookup when wired (failing closed on unknown accounts), or
+//     matching the authenticated principal / canonical Crockford Base32 ULID.
 //  2. Owning account_id of deviceID looked up via DeviceAccountLookup (`devices`).
 //  3. Authenticated principal.AccountID or non-sentinel account bound to ctx.
 //
@@ -1631,13 +1626,32 @@ func (h *Handler) resolveDeviceSyncAccount(r *http.Request, principal authzenfor
 			return ""
 		}
 		if h != nil && h.accountLookup != nil {
-			if resolved, err := h.accountLookup(ctx, normalized); err == nil && isValidSyncAccountID(resolved) {
+			lookupKey := normalized
+			if upper, ok := canonicalULIDAccountID(normalized); ok {
+				lookupKey = upper
+			}
+			if resolved, err := h.accountLookup(ctx, lookupKey); err == nil && isValidSyncAccountID(resolved) {
+				if upper, ok := canonicalULIDAccountID(resolved); ok {
+					return upper
+				}
 				return strings.TrimSpace(resolved)
+			}
+			if principalMatchesAccount(principal, normalized) && isValidSyncAccountID(principal.AccountID) {
+				if upper, ok := canonicalULIDAccountID(principal.AccountID); ok {
+					return upper
+				}
+				return strings.TrimSpace(principal.AccountID)
 			}
 			return ""
 		}
-		if isCanonicalAccountID(normalized) {
-			return normalized
+		if principalMatchesAccount(principal, normalized) && isValidSyncAccountID(principal.AccountID) {
+			if upper, ok := canonicalULIDAccountID(principal.AccountID); ok {
+				return upper
+			}
+			return strings.TrimSpace(principal.AccountID)
+		}
+		if upper, ok := canonicalULIDAccountID(normalized); ok {
+			return upper
 		}
 		return ""
 	}
