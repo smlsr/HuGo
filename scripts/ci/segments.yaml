@@ -197,7 +197,7 @@ segments:
       - "install/**"
       - "releases/**"
       - "tooling/**"
-      - "lefthook.yml"
+      - ".githooks/**"
       - "VERSION"
       - ".github/**"
       - "tests/infra/**"

@@ -22,7 +22,7 @@ run_go_dirs_if_present() {
 
 case "$phase" in
   lint)
-    python3 - scripts/ci/segments.yaml lefthook.yml <<'PYEOF'
+    python3 - scripts/ci/segments.yaml .githooks/pre-push <<'PYEOF'
 import sys
 
 required_segments = [
@@ -40,7 +40,7 @@ if not isinstance(seg_cfg, dict):
     raise SystemExit("scripts/ci/segments.yaml must be a YAML mapping")
 
 triggers = seg_cfg.get("all_triggers") or []
-for req_trig in ("scripts/ci/segments.yaml", "make/**"):
+for req_trig in ("Makefile", "make/**"):
     if req_trig not in triggers:
         raise SystemExit(f"scripts/ci/segments.yaml missing all_triggers entry: {req_trig}")
 
@@ -60,15 +60,10 @@ for name in required_segments:
         if not cmds.get(ph):
             raise SystemExit(f"segment {name} missing commands.{ph}")
 
-lh = yaml.safe_load(open(sys.argv[2], encoding="utf-8"))
-pre_push = (lh or {}).get("pre-push") or {}
-cmds = pre_push.get("commands") or {}
-if not cmds:
-    raise SystemExit("lefthook.yml missing pre-push.commands")
-joined = " ".join(str(c.get("run", "")) for c in cmds.values() if isinstance(c, dict))
-if "make ci-local" not in joined or "HUGO_SKIP_CI" not in joined:
-    raise SystemExit("lefthook.yml pre-push must call 'make ci-local' and honor HUGO_SKIP_CI")
-print("[infra-segment:lint] segments.yaml and lefthook.yml valid")
+hook = open(sys.argv[2], encoding="utf-8").read()
+if "scripts/ci/prepush-gate.sh" not in hook:
+    raise SystemExit(".githooks/pre-push must invoke scripts/ci/prepush-gate.sh")
+print("[infra-segment:lint] segments.yaml and .githooks/pre-push valid")
 PYEOF
 
     sh_dirs=()
@@ -187,7 +182,7 @@ for t in all_t:
       printf 'make help emitted GNU Make override warning:\n%s\n' "$out" >&2
       exit 1
     fi
-    for target in help fmt lint ci-local ci-fast; do
+    for target in help fmt lint hooks ci-local ci-fast; do
       if ! printf '%s\n' "$out" | grep -qE "^  ${target}[[:space:]]"; then
         printf 'make help missing target %q:\n%s\n' "$target" "$out" >&2
         exit 1

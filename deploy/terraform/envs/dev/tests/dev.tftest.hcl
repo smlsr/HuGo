@@ -163,6 +163,11 @@ run "AC1_dev_env_composes_foundation_data_and_gke_modules" {
     condition     = output.vertex_quota_project_id == "demo-hugo-proj" && output.vertex_regions == tolist(["us-central1"]) && output.vertex_org_policy_managed == false && output.vertex_bifrost_env["VERTEX_PROJECT_ID"] == "demo-hugo-proj" && output.vertex_bifrost_env["GOOGLE_CLOUD_QUOTA_PROJECT"] == "demo-hugo-proj"
     error_message = "Expected dev environment module.vertex outputs to wire quota project, region, and Bifrost env."
   }
+
+  assert {
+    condition     = output.cloudbuild_enabled_apis == tolist(["cloudbuild.googleapis.com"]) && output.cloudbuild_bucket_name == "demo-hugo-proj-hugo-ci-cache" && output.cloudbuild_bucket_url == "gs://demo-hugo-proj-hugo-ci-cache" && output.cloudbuild_worker_service_account_email != ""
+    error_message = "Expected dev environment module.cloudbuild to enable cloudbuild.googleapis.com, provision demo-hugo-proj-hugo-ci-cache, and export worker SA."
+  }
 }
 
 run "AC2_dev_env_rejects_public_sql_ip" {

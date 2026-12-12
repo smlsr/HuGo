@@ -190,6 +190,9 @@ cloud-up: ## Stand up ENV=<env> end to end: tf-apply, kube, secrets, vertex, dep
 				"-backend-config=bucket=$${expected_bucket}" \
 				"-backend-config=prefix=$${expected_prefix}"; \
 		fi; \
+		if [ -z "$${tf_plan_file}" ] && [ -f scripts/cloud/adopt-cloudbuild.sh ]; then \
+			bash scripts/cloud/adopt-cloudbuild.sh --dir "$${env_dir}" --project "$${project}" --tf-bin "$${tf_bin}" --gcloud-bin "$${gcloud_bin}"; \
+		fi; \
 		apply_args=(apply -input=false); \
 		if [ -n "$${tf_plan_file}" ]; then \
 			case "$${tf_plan_file}" in \

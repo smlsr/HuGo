@@ -127,3 +127,16 @@ module "vertex" {
   manage_org_policy             = var.vertex_manage_org_policy
   org_policy_allowed_models     = var.vertex_org_policy_allowed_models
 }
+
+module "cloudbuild" {
+  source = "../../modules/cloudbuild"
+
+  project_id                 = var.project_id
+  region                     = var.region
+  env                        = "dev"
+  create_bucket              = var.cloudbuild_create_bucket
+  create_worker_sa           = var.cloudbuild_create_worker_sa
+  enabled_services           = module.foundation.enabled_services
+  submitter_service_accounts = var.cloudbuild_submitter_service_accounts
+  labels                     = var.labels
+}

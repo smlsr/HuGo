@@ -1,0 +1,67 @@
+# Warm shared Go module/build caches on refs/heads/main so PR lanes restore them without
+# writing duplicate refs/pull/*/merge caches (CR-013).
+name: cache-warm
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - go.mod
+      - go.sum
+      - .github/workflows/cache-warm.yml
+  schedule:
+    - cron: "0 9 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cache-warm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  warm-go-cache:
+    name: Warm Go build and module cache
+    if: vars.HUGO_CI_BACKEND == 'github' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go 1.26.12
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.12"
+          cache: false
+
+      - name: Restore existing main Go cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-${{ runner.arch }}-go-warm-1.26.12-${{ hashFiles('go.sum') }}-${{ github.sha }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-go-warm-1.26.12-${{ hashFiles('go.sum') }}-
+            ${{ runner.os }}-${{ runner.arch }}-go-warm-1.26.12-
+
+      - name: Warm GOMODCACHE and GOCACHE
+        run: |
+          set -euo pipefail
+          go mod download
+          go build ./...
+          go test -run '^$' ./...
+
+      - name: Save warmed Go cache
+        if: success()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-${{ runner.arch }}-go-warm-1.26.12-${{ hashFiles('go.sum') }}-${{ github.sha }}-${{ github.run_id }}
