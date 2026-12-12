@@ -10,6 +10,11 @@
 | xAI (Grok API, own key & Bifrost `xai` route) | `Driver` / `InferenceUpstream` | `internal/engine/xai` (direct `https://api.x.ai/v1`), Bifrost `providers.xai` (`INFER-BIFROST`) | engine shown `unavailable` with reason `no_key` when `XAI_API_KEY` missing; 502 `upstream_unavailable` via Bifrost | `/fake/xai`, `fixtures/data/engines/xai/`, `fixtures/data/llm/xai.yaml` |
 | Agent CLIs (ACP) | `Driver` | `internal/engine/acp`, per-provider flag off by default | hidden when off | fixture ACP agent |
 | Fly Machines, E2B, Docker | `Provider` | `internal/computer/*` | `ErrProviderUnavailable`, `ErrRateLimited` | hugo-fakes providers |
+| Playwright MCP (stateless & local persistent profile) | `BrowserBackend` | `internal/browser/playwright` (local `hugod` or companion `hugo-boxd`; `CR-007`, `D-045`) | fallback to next configured backend in `backend_order` or `box-chromedp` | `/fake/browser-mcp/playwright` |
+| Chrome DevTools MCP (local opt-in CDP attach) | `BrowserBackend` | `internal/browser/devtools` (paired local `hugod` loopback/pipe only; `CR-007`, `D-047`) | refuse non-loopback or unconsented tabs (`tab_consent_required`); queue if host offline | `/fake/browser-mcp/devtools` |
+| Browserbase MCP (managed cloud stealth browser) | `BrowserBackend` | `internal/browser/cloudmcp` (via `MCP-GATEWAY` or direct HTTPS; `CR-007`, `D-045..D-047`) | failover to next configured Tier-3 backend (e.g. `kernel-mcp`), else surface `provider_unavailable` | `/fake/browser-mcp/browserbase` |
+| Kernel MCP (managed cloud stealth browser) | `BrowserBackend` | `internal/browser/cloudmcp` (via `MCP-GATEWAY` or direct HTTPS; `CR-007`, `D-045..D-047`) | failover to next configured Tier-3 backend (e.g. `browserbase-mcp`), else surface `provider_unavailable` | `/fake/browser-mcp/kernel` |
+| Custom remote Browser MCP / CDP endpoint | `BrowserBackend` | `internal/browser/cloudmcp` (org-configured HTTPS Streamable-HTTP/CDP escape hatch; `CR-007`) | SSRF-guarded; fails cleanly to next configured backend | `/fake/browser-mcp/playwright` |
 | MCP servers | `MCPSession` | stdio, streamable HTTP, SSE, cloud gateway | one reconnect card | `/fake/mcp` |
 | Connector catalogs (Composio and similar) | MCP server entry | optional plugin | not on the critical path | not used in tests |
 | OIDC IdPs | ssokit | `internal/auth/*` | 503 `upstream_unavailable` | fake IdP |

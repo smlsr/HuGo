@@ -4,7 +4,7 @@ Every screen of the Flutter app (F) and the React web app and portal (W). Design
 
 UX rules: five states on every screen (loading, empty, error, ready, offline); every clickable below has the `data-testid` (web) or widget `Key` (Flutter) shown and a user-event test asserting the stated result; actions the caller lacks in `getMyPermissions` are hidden or disabled; status is never shown by colour alone; the version footer `ui-version` is on every screen.
 
-Shell navigation: Roster · Approvals · Assignments · Routines · Skills · Knowledge · Credentials · Plugins · MCP · Companions · Devices · Models · Audit · Settings; portal adds Billing · Plan · Members · SSO · Policies · Knowledge Admin · Publisher; operators add Operator.
+Shell navigation: Roster · Approvals · Assignments · Routines · Skills · Knowledge · Credentials · Plugins · MCP · Browser · Companions · Devices · Models · Audit · Settings; portal adds Billing · Plan · Members · SSO · Policies · Knowledge Admin · Browser Backends · Publisher; operators add Operator.
 
 ## Brand assets (`CR-006`)
 
@@ -90,6 +90,7 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `bot-model-pick` | saves the model role (shows provider badges including `xAI` / Grok; filters `computer` role to vision-capable models such as `grok-4`, `grok-4-fast-*`, `grok-2-vision-1212`) |
 | `bot-mode-pick` | saves the approval mode |
 | `bot-placement-pick` | saves placement |
+| `bot-browser-routing` | opens bot browser backend & routing override (`S34`) |
 | `bot-export` | downloads the export file |
 
 ## S06 Create a bot
@@ -108,16 +109,16 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 
 ## S07 Live computer
 
-- Route: `/computers/:computerId/live` · Clients: FW · Tickets: FL-LIVE-COMPUTER, WEB-LIVE-COMPUTER
-- Job: Watch a bot's browser or desktop, take over, and hand back.
+- Route: `/computers/:computerId/live` · Clients: FW · Tickets: FL-LIVE-COMPUTER, WEB-LIVE-COMPUTER (plus shared `ProviderLiveViewFrame` / `ProviderLiveViewPane` from `CAP-BRW-WEB`, `CAP-BRW-FL` for `handoff_mode: provider_live_view`, `D-047`)
+- Job: Watch a bot's browser or desktop (`box_screencast`, managed cloud `provider_live_view` from Browserbase/Kernel, or local host notice), take over, and hand back.
 - Binds to: `openComputerScreen`, `restartComputerBrowser`, `listSignInRequests`, `takeOverSignIn`, `finishSignIn`, `cancelSignIn`
 - States: loading, empty, error, ready, offline
 
 | Clickable (test id) | Result |
 | --- | --- |
-| `screen-takeover` | input goes to the computer |
+| `screen-takeover` | input goes to the computer or sandboxed provider Live View frame |
 | `screen-handback` | bot resumes |
-| `signin-finish` | sign-in card closes |
+| `signin-finish` | sign-in card closes and bot resumes with persistent session/context |
 | `browser-restart` | Chrome restarts on the same profile |
 
 ## S08 Terminal and files
@@ -475,3 +476,24 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | `knowledge-proposal-reject` | marks proposal rejected with reason (`knowledge:admin`) |
 | `knowledge-promote` | promotes a validated `agent_knowledge` or `task_knowledge` entry to `global_knowledge` |
 | `knowledge-undo` | restores the selected prior revision |
+
+## S34 Browser Backends & Routing (`CR-007`; `S31`..`S33` reserved by `CR-003`)
+
+- Route: `/browser-backends` (app) and `/portal/browser-backends` (portal) · Clients: FW · Tickets: `CAP-BRW-FL`, `CAP-BRW-WEB`
+- Job: Configure multi-backend Browser MCP adapters (`playwright-mcp`, `playwright-persistent-mcp`, opt-in local `chrome-devtools-mcp`, managed cloud `browserbase-mcp`, `kernel-mcp`, and `custom-mcp-browser`), manage BYOK/org credentials (metadata-only, never displaying secret values), edit hierarchical org/bot routing defaults and ordered domain-pattern rules (with explicit offline-laptop fallback and VPN non-downgrade badges), and test URL routing decisions.
+- Binds to: `listBrowserBackends`, `createBrowserBackend`, `updateBrowserBackend`, `deleteBrowserBackend`, `testBrowserBackend`, `getOrgBrowserRouting`, `putOrgBrowserRouting`, `getBotBrowserRouting`, `putBotBrowserRouting`, `deleteBotBrowserRouting`, `previewBrowserRouting`
+- States: loading, empty, error, ready, offline
+
+| Clickable (test id) | Result |
+| --- | --- |
+| `browser-backend-add` | opens backend configuration modal (`playwright-mcp`, `playwright-persistent-mcp`, `chrome-devtools-mcp`, `browserbase-mcp`, `kernel-mcp`, `custom-mcp-browser`) |
+| `browser-backend-save` | saves backend config and encrypted BYOK secret (secret input cleared; never returned) |
+| `browser-backend-toggle` | enables or disables backend (hidden/disabled without `browser_backend:admin`) |
+| `browser-backend-test` | probes backend health and displays status badge + latency with text label |
+| `devtools-optin-toggle` | toggles local `hugod` Chrome DevTools MCP consent and shows loopback + allowlist warning |
+| `devtools-revoke-tabs` | immediately revokes all active Chrome DevTools MCP tab consents on local `hugod` |
+| `routing-scope-pick` | switches between Org Default and per-bot override (`?bot=:botId`) |
+| `routing-mode-pick` | selects routing mode (`auto`, `local_only`, `cloud_stateless`, `cloud_stealth`) |
+| `routing-rule-add` | adds an ordered domain-pattern routing rule (blocks `fallback_cloud_stealth` on `local_only` rules with inline validation) |
+| `routing-rule-save` | saves policy and rules with optimistic `version` check |
+| `routing-preview-run` | simulates URL + host online/offline state and shows winning tier, backend, and fallback action |

@@ -51,3 +51,16 @@ Every secret key in the table above is declared in the append-only manifest `scr
 - **Missing required `provided` secret**: exits with status `2`, naming the missing key and the exact `gcloud secrets versions add` (or local env) command to populate it, printing zero secret values.
 - **Generator formats (`D-011`)**: `random32` (32 random bytes as 64 lowercase hex chars), `ed25519` (32-byte Ed25519 seed as 64 lowercase hex chars, matching `ed25519.NewKeyFromSeed`, `make up` `preflight.sh`, and `INF-TOKENS`), `rsa-jwk` (single-line compact RFC 7517 RSA-2048 private JWK JSON with `alg=RS256` and SHA-256 `kid`), and `provided` (supplied externally).
 - **Runtime adapters**: `internal/secrets/gsm` implements `ports.Secrets` over Google Cloud Secret Manager with a thread-safe 5-minute TTL cache; `internal/secrets/env` implements `ports.Secrets` over process environment variables and `config/local.env`.
+
+## Planned browser backend configuration & secret keys (`CR-007`, `CAP-BRW-CLOUD-MCP`, `D-046`)
+
+Added to `scripts/secrets/manifest.yaml` and `config/local.env.example` when Wave 11 `CAP-BRW-CLOUD-MCP` lands (kept separate from the Wave 0..7 baseline table above until wired):
+
+| Key | Default | Scope | Secret | Notes |
+| --- | --- | --- | --- | --- |
+| `BROWSERBASE_API_KEY` | none (uses `/fake/browser-mcp/browserbase` in local/ci/dev) | cloud / gateway | yes | Platform/org-managed Browserbase API key (`provided`, optional; tenants may also supply KMS-encrypted BYOK keys on `browser_backends`) |
+| `BROWSERBASE_PROJECT_ID` | none (`fake-bb-project` locally) | cloud / gateway | no | Default Browserbase project ID when using platform-managed key |
+| `KERNEL_API_KEY` | none (uses `/fake/browser-mcp/kernel` in local/ci/dev) | cloud / gateway | yes | Platform/org-managed Kernel MCP API key (`provided`, optional; tenants may also supply KMS-encrypted BYOK keys on `browser_backends`) |
+| `BROWSER_DEFAULT_MODE` | `auto` | cloud / bot | no | Fallback routing mode (`auto \| local_only \| cloud_stateless \| cloud_stealth`) when an org has no custom policy row yet |
+| `BROWSER_PLAYWRIGHT_MCP_CMD` | `npx --no-install @playwright/mcp` | bot / companion | no | Command used by `CAP-BRW-PLAYWRIGHT` to launch local/companion Playwright MCP over stdio |
+| `BROWSER_CHROME_DEVTOOLS_ENABLED` | `false` | bot (`hugod`) | no | Device-level explicit opt-in switch for `chrome-devtools-mcp` loopback CDP attach (`D-047`; disabled by default even if org enables the backend) |
