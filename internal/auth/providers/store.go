@@ -1,0 +1,683 @@
+// Package providers implements ssokit's provider.Store over the `oidc_providers`
+// table and ssokit's shared oidc.StateStore over `sso_states` with KMS-encrypted
+// pending state payloads (AUTH-PROVIDER-STORE, docs/spec/AUTH-TENANCY.md §§3-4).
+package providers
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/hugo-ai/hugo/api/gen"
+	"github.com/hugo-ai/hugo/internal/buildinfo"
+	"github.com/hugo-ai/hugo/internal/cloud/app"
+	corestore "github.com/hugo-ai/hugo/internal/store/core"
+	"github.com/hugo-ai/hugo/internal/vault"
+	"github.com/hugo-ai/hugo/pkg/ports"
+	ssooidc "github.com/ttec-digital-humanify/ssokit/oidc"
+	"github.com/ttec-digital-humanify/ssokit/provider"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+const (
+	// LogEvent is the structured slog event name emitted by AUTH-PROVIDER-STORE.
+	LogEvent = "auth.auth_provider_store"
+
+	// RepoKeyProviderStore is the app.Repos registration key for *Store.
+	RepoKeyProviderStore = "auth.provider_store"
+
+	// RepoKeyStateStore is the app.Repos registration key for *StateStore.
+	RepoKeyStateStore = "auth.state_store"
+
+	// DefaultTokensKMSKeyRef is the ports.Secrets reference for the KMS `tokens`
+	// key used to wrap per-state DEKs encrypting sso_states.pending payloads.
+	DefaultTokensKMSKeyRef = "env:KMS_KEY_TOKENS"
+
+	oidcProvidersTable = "oidc_providers"
+	maxProviderIDLen   = 26
+)
+
+// ErrNotFound is returned when an OIDC provider record does not exist in the
+// caller's tenant (or when no enabled provider matches an IdP). It unwraps to
+// both provider.ErrNotFound and ports.ErrNotFound so ssokit lookup/parties and
+// HTTP handlers map missing or cross-tenant records to 404 without leaking
+// existence across accounts.
+var ErrNotFound = &multiError{
+	msg:     "auth/providers: oidc provider not found",
+	targets: []error{provider.ErrNotFound, ports.ErrNotFound},
+}
+
+// ErrDuplicateEnabledIDP is returned by Store.Put when another enabled record
+// already exists for the same idp slug (HTTP 409 Conflict).
+var ErrDuplicateEnabledIDP = fmt.Errorf("auth/providers: an enabled provider already exists for this idp: %w", ports.ErrConflict)
+
+// ErrSecretResolution is returned when ResolveSecret cannot resolve a non-empty
+// secret_ref through ports.Secrets. It wraps oidc.ErrProviderUnavailable so
+// ssokit browser start maps resolution outages to HTTP 503.
+var ErrSecretResolution = fmt.Errorf("auth/providers: failed to resolve provider secret_ref: %w", ssooidc.ErrProviderUnavailable)
+
+type multiError struct {
+	msg     string
+	targets []error
+}
+
+func (e *multiError) Error() string { return e.msg }
+
+func (e *multiError) Unwrap() []error { return e.targets }
+
+func newInvalidSecretRefError() error {
+	fe := &provider.FieldError{
+		Field:   "secret_ref",
+		Message: "secret_ref must be a valid secret reference (env:, gsm:, or keychain:)",
+	}
+	return &multiError{
+		msg:     fe.Error(),
+		targets: []error{fe, ports.ErrInvalidSecretRef, ports.ErrInvalidInput},
+	}
+}
+
+func newInvalidIDError(msg string) error {
+	fe := &provider.FieldError{
+		Field:   "id",
+		Message: msg,
+	}
+	return &multiError{
+		msg:     fe.Error(),
+		targets: []error{fe, ports.ErrInvalidInput},
+	}
+}
+
+// StoreOption customizes Store construction.
+type StoreOption func(*Store)
+
+// WithLogger attaches a structured logger to Store.
+func WithLogger(logger *slog.Logger) StoreOption {
+	return func(s *Store) {
+		if logger != nil {
+			s.logger = logger
+		}
+	}
+}
+
+// Store implements github.com/ttec-digital-humanify/ssokit/provider.Store over
+// the `oidc_providers` table. Provider rows persist `secret_ref` only; client
+// secrets are never stored in the table and are resolved on demand through
+// ports.Secrets.
+type Store struct {
+	db      *gorm.DB
+	secrets ports.Secrets
+	logger  *slog.Logger
+}
+
+var _ provider.Store = (*Store)(nil)
+
+// NewStore builds a provider.Store over db with optional ports.Secrets for
+// on-demand client secret resolution.
+func NewStore(db *gorm.DB, secrets ports.Secrets, opts ...StoreOption) (*Store, error) {
+	if db == nil {
+		return nil, fmt.Errorf("%w: nil gorm db", ports.ErrInvalidInput)
+	}
+	s := &Store{
+		db:      db,
+		secrets: secrets,
+		logger:  slog.Default(),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s, nil
+}
+
+// NewStoreFromCore builds a provider.Store backed by a *corestore.Store.
+func NewStoreFromCore(cs *corestore.Store, secrets ports.Secrets, opts ...StoreOption) (*Store, error) {
+	if cs == nil || cs.DB() == nil {
+		return nil, fmt.Errorf("%w: nil core store", ports.ErrInvalidInput)
+	}
+	return NewStore(cs.DB(), secrets, opts...)
+}
+
+// List returns all OIDC providers belonging to the caller's account ordered by
+// id. It requires an account in ctx via ports.RequireAccount.
+func (s *Store) List(ctx context.Context) ([]provider.Provider, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		s.logOutcome(ctx, slog.LevelWarn, "", "provider_list_missing_account")
+		return nil, err
+	}
+
+	var rows []corestore.OIDCProvider
+	if err := s.db.WithContext(ctx).
+		Table(oidcProvidersTable).
+		Where("account_id = ?", acct).
+		Order("id ASC").
+		Find(&rows).Error; err != nil {
+		s.logOutcome(ctx, slog.LevelError, acct, "provider_list_error")
+		return nil, mapDBError(err)
+	}
+
+	out := make([]provider.Provider, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, rowToProvider(row))
+	}
+	s.logOutcome(ctx, slog.LevelInfo, acct, "provider_list_ok", slog.Int("count", len(out)))
+	return out, nil
+}
+
+// Get returns one OIDC provider by id scoped to the caller's account. Missing
+// records and records belonging to another account both return ErrNotFound (404).
+func (s *Store) Get(ctx context.Context, id string) (provider.Provider, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return provider.Provider{}, err
+	}
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		s.logOutcome(ctx, slog.LevelWarn, "", "provider_get_missing_account")
+		return provider.Provider{}, err
+	}
+	id = strings.TrimRight(strings.TrimSpace(id), " ")
+	if id == "" {
+		return provider.Provider{}, ErrNotFound
+	}
+
+	var row corestore.OIDCProvider
+	err = s.db.WithContext(ctx).
+		Table(oidcProvidersTable).
+		Where("id = ? AND account_id = ?", id, acct).
+		First(&row).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			s.logOutcome(ctx, slog.LevelInfo, acct, "provider_get_not_found")
+			return provider.Provider{}, ErrNotFound
+		}
+		s.logOutcome(ctx, slog.LevelError, acct, "provider_get_error")
+		return provider.Provider{}, mapDBError(err)
+	}
+
+	s.logOutcome(ctx, slog.LevelInfo, acct, "provider_get_ok", slog.String("idp", row.IDP))
+	return rowToProvider(row), nil
+}
+
+// Put validates and upserts an OIDC provider record for the caller's account.
+// It enforces:
+//   - tenant scoping via ports.RequireAccount(ctx) (cross-tenant writes fail
+//     with ports.ErrConflict);
+//   - ssokit provider.Normalize and provider.Validate (*provider.FieldError);
+//   - non-empty SecretRef must be a valid ports.SecretRef (env:, gsm:, keychain:)
+//     so raw client secrets are never persisted;
+//   - at most one enabled record per idp slug (second enabled record fails
+//     atomically with ErrDuplicateEnabledIDP / ports.ErrConflict).
+func (s *Store) Put(ctx context.Context, p provider.Provider) (provider.Provider, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return provider.Provider{}, err
+	}
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		s.logOutcome(ctx, slog.LevelWarn, "", "provider_put_missing_account")
+		return provider.Provider{}, err
+	}
+
+	p.Org = strings.TrimRight(strings.TrimSpace(p.Org), " ")
+	if p.Org == "" {
+		p.Org = acct
+	} else if p.Org != acct {
+		s.logOutcome(ctx, slog.LevelWarn, acct, "provider_put_cross_tenant_refused")
+		return provider.Provider{}, ports.ErrConflict
+	}
+
+	p.ID = strings.TrimRight(strings.TrimSpace(p.ID), " ")
+	if p.ID == "" {
+		p.ID = corestore.NewULID()
+	} else {
+		if len(p.ID) > maxProviderIDLen {
+			return provider.Provider{}, newInvalidIDError("id must be at most 26 characters")
+		}
+		if hasWhitespaceOrControl(p.ID) {
+			return provider.Provider{}, newInvalidIDError("id must not contain whitespace or control characters")
+		}
+	}
+
+	if p.RedirectURIs != nil {
+		redirects := make([]string, len(p.RedirectURIs))
+		copy(redirects, p.RedirectURIs)
+		p.RedirectURIs = redirects
+	}
+	if p.Scopes != nil {
+		scopes := make([]string, len(p.Scopes))
+		copy(scopes, p.Scopes)
+		p.Scopes = scopes
+	}
+
+	p = provider.Normalize(p)
+	if err := provider.Validate(p); err != nil {
+		s.logOutcome(ctx, slog.LevelWarn, acct, "provider_put_validation_failed")
+		return provider.Provider{}, err
+	}
+
+	if p.SecretRef != "" {
+		parsedRef, err := ports.ParseSecretRef(p.SecretRef)
+		if err != nil {
+			s.logOutcome(ctx, slog.LevelWarn, acct, "provider_put_invalid_secret_ref")
+			return provider.Provider{}, newInvalidSecretRefError()
+		}
+		p.SecretRef = parsedRef.String()
+	}
+
+	row := providerToRow(p)
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector.Name() == string(corestore.DialectPostgres) {
+			if err := tx.Exec("SELECT set_config('app.account_id', ?, true)", acct).Error; err != nil {
+				return mapDBError(err)
+			}
+			if row.Enabled {
+				lockKey := "hugo:oidc_providers:enabled_idp:" + row.IDP
+				if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", lockKey).Error; err != nil {
+					return mapDBError(err)
+				}
+			}
+		}
+
+		if row.Enabled {
+			var existingIDs []string
+			if err := tx.Table(oidcProvidersTable).
+				Where("idp = ? AND enabled = ? AND id <> ?", row.IDP, true, row.ID).
+				Limit(1).
+				Pluck("id", &existingIDs).Error; err != nil {
+				return mapDBError(err)
+			}
+			if len(existingIDs) > 0 {
+				return ErrDuplicateEnabledIDP
+			}
+		}
+
+		onConflict := clause.OnConflict{
+			Columns:   []clause.Column{{Name: "id"}},
+			DoUpdates: clause.AssignmentColumns([]string{"idp", "issuer", "client_id", "secret_ref", "redirect_uris", "enabled"}),
+			Where: clause.Where{
+				Exprs: []clause.Expression{
+					clause.Expr{SQL: oidcProvidersTable + ".account_id = excluded.account_id"},
+				},
+			},
+		}
+		res := tx.Table(oidcProvidersTable).Clauses(onConflict).Create(&row)
+		if res.Error != nil {
+			return mapDBError(res.Error)
+		}
+		if res.RowsAffected == 0 {
+			return ports.ErrConflict
+		}
+		return nil
+	})
+	if err != nil {
+		outcome := "provider_put_error"
+		if errors.Is(err, ErrDuplicateEnabledIDP) {
+			outcome = "provider_put_duplicate_enabled_idp"
+		} else if errors.Is(err, ports.ErrConflict) {
+			outcome = "provider_put_conflict"
+		}
+		s.logOutcome(ctx, slog.LevelWarn, acct, outcome, slog.String("idp", p.IDP))
+		return provider.Provider{}, err
+	}
+
+	saved := rowToProvider(row)
+	s.logOutcome(ctx, slog.LevelInfo, acct, "provider_put_ok",
+		slog.String("idp", saved.IDP),
+		slog.Bool("enabled", saved.Enabled),
+	)
+	return saved, nil
+}
+
+// EnabledByIDP returns the sole enabled provider matching idp, or ErrNotFound
+// when none is enabled. Pre-authentication login/callback flows may call
+// EnabledByIDP without an account in ctx; when an account is present in ctx,
+// the query narrows to that account.
+func (s *Store) EnabledByIDP(ctx context.Context, idp string) (provider.Provider, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return provider.Provider{}, err
+	}
+	idp = strings.TrimSpace(idp)
+	if idp == "" || !provider.IDPPattern.MatchString(idp) {
+		return provider.Provider{}, ErrNotFound
+	}
+
+	acct, hasAcct := ports.AccountFromContext(ctx)
+	q := s.db.WithContext(ctx).
+		Table(oidcProvidersTable).
+		Where("idp = ? AND enabled = ?", idp, true)
+	if hasAcct {
+		q = q.Where("account_id = ?", acct)
+	}
+
+	var rows []corestore.OIDCProvider
+	if err := q.Order("id ASC").Limit(2).Find(&rows).Error; err != nil {
+		s.logOutcome(ctx, slog.LevelError, acct, "provider_enabled_by_idp_error", slog.String("idp", idp))
+		return provider.Provider{}, mapDBError(err)
+	}
+	if len(rows) == 0 {
+		s.logOutcome(ctx, slog.LevelInfo, acct, "provider_enabled_by_idp_not_found", slog.String("idp", idp))
+		return provider.Provider{}, ErrNotFound
+	}
+	if len(rows) > 1 {
+		s.logOutcome(ctx, slog.LevelError, acct, "provider_enabled_by_idp_ambiguous", slog.String("idp", idp))
+		return provider.Provider{}, fmt.Errorf("%w: %w", ErrDuplicateEnabledIDP, ssooidc.ErrProviderUnavailable)
+	}
+
+	out := rowToProvider(rows[0])
+	s.logOutcome(ctx, slog.LevelInfo, out.Org, "provider_enabled_by_idp_ok", slog.String("idp", out.IDP))
+	return out, nil
+}
+
+// Delete removes an OIDC provider belonging to the caller's account. Missing
+// records and records belonging to another account both return ErrNotFound.
+func (s *Store) Delete(ctx context.Context, id string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		s.logOutcome(ctx, slog.LevelWarn, "", "provider_delete_missing_account")
+		return err
+	}
+	id = strings.TrimRight(strings.TrimSpace(id), " ")
+	if id == "" {
+		return ErrNotFound
+	}
+
+	res := s.db.WithContext(ctx).
+		Table(oidcProvidersTable).
+		Where("id = ? AND account_id = ?", id, acct).
+		Delete(&corestore.OIDCProvider{})
+	if res.Error != nil {
+		s.logOutcome(ctx, slog.LevelError, acct, "provider_delete_error")
+		return mapDBError(res.Error)
+	}
+	if res.RowsAffected == 0 {
+		s.logOutcome(ctx, slog.LevelInfo, acct, "provider_delete_not_found")
+		return ErrNotFound
+	}
+	s.logOutcome(ctx, slog.LevelInfo, acct, "provider_delete_ok")
+	return nil
+}
+
+// ResolveSecret resolves a provider's secret_ref through ports.Secrets on demand
+// for confidential OIDC client code exchange. Empty refs return ("", nil) for
+// public PKCE clients. Neither the ref string nor the resolved secret value is
+// ever logged or echoed in returned errors.
+func (s *Store) ResolveSecret(ctx context.Context, ref string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return "", nil
+	}
+	parsedRef, err := ports.ParseSecretRef(ref)
+	if err != nil {
+		s.logOutcome(ctx, slog.LevelWarn, "", "provider_secret_ref_invalid")
+		return "", fmt.Errorf("%w: invalid secret reference", ErrSecretResolution)
+	}
+	if s.secrets == nil {
+		s.logOutcome(ctx, slog.LevelError, "", "provider_secret_store_unconfigured")
+		return "", fmt.Errorf("%w: secrets port unavailable", ErrSecretResolution)
+	}
+
+	raw, err := s.secrets.Get(ctx, parsedRef.String())
+	if err != nil {
+		s.logOutcome(ctx, slog.LevelError, "", "provider_secret_resolve_error")
+		return "", ErrSecretResolution
+	}
+
+	secret := strings.TrimSpace(raw)
+	if secret == "" {
+		s.logOutcome(ctx, slog.LevelError, "", "provider_secret_empty")
+		return "", fmt.Errorf("%w: empty client secret", ErrSecretResolution)
+	}
+	return secret, nil
+}
+
+// SecretResolver returns a callback compatible with kit.Config.Secrets and
+// ssokit's oidc.BrowserDeps.Secrets.
+func (s *Store) SecretResolver() func(ctx context.Context, ref string) (string, error) {
+	return s.ResolveSecret
+}
+
+// ToAPI projects a stored provider.Provider onto the generated OpenAPI
+// gen.OidcProvider DTO. It strips secret_ref, never carries a client secret,
+// and never exposes account_id (AUTH-TENANCY.md §4 invariant 13).
+func ToAPI(p provider.Provider) gen.OidcProvider {
+	id := p.ID
+	idp := p.IDP
+	issuer := p.Issuer
+	clientID := p.ClientID
+	enabled := p.Enabled
+	redirects := make([]string, len(p.RedirectURIs))
+	copy(redirects, p.RedirectURIs)
+	return gen.OidcProvider{
+		Id:           &id,
+		Idp:          &idp,
+		Issuer:       &issuer,
+		ClientId:     &clientID,
+		RedirectUris: redirects,
+		Enabled:      &enabled,
+	}
+}
+
+// ToAPIList projects a slice of provider.Provider onto generated
+// gen.OidcProvider DTOs without secret_ref or client secrets.
+func ToAPIList(items []provider.Provider) []gen.OidcProvider {
+	out := make([]gen.OidcProvider, 0, len(items))
+	for _, item := range items {
+		out = append(out, ToAPI(item))
+	}
+	return out
+}
+
+// GetAPI reads a provider for the caller's tenant and projects it onto the
+// generated gen.OidcProvider DTO (guaranteed free of secret_ref and secrets).
+func (s *Store) GetAPI(ctx context.Context, id string) (gen.OidcProvider, error) {
+	p, err := s.Get(ctx, id)
+	if err != nil {
+		return gen.OidcProvider{}, err
+	}
+	return ToAPI(p), nil
+}
+
+// ListAPI reads all providers for the caller's tenant and projects them onto
+// generated gen.OidcProvider DTOs (guaranteed free of secret_ref and secrets).
+func (s *Store) ListAPI(ctx context.Context) ([]gen.OidcProvider, error) {
+	items, err := s.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return ToAPIList(items), nil
+}
+
+// WireApp registers the OIDC provider.Store ("auth.provider_store") and shared
+// KMS-encrypted oidc.StateStore ("auth.state_store") on a.Repos when
+// "core.store" is wired in hugo-cloud.
+func WireApp(a *app.App) {
+	if a == nil || a.Repos == nil {
+		return
+	}
+	rawStore, ok := a.Repos.Lookup("core.store")
+	if !ok {
+		return
+	}
+	cs, ok := rawStore.(*corestore.Store)
+	if !ok || cs == nil || cs.DB() == nil {
+		return
+	}
+
+	provStore, err := NewStoreFromCore(cs, a.Secrets, WithLogger(a.Logger))
+	if err != nil {
+		logWireOutcome(a.Logger, slog.LevelError, "wire_provider_store_failed")
+		return
+	}
+	a.Repos.Register(RepoKeyProviderStore, provStore)
+	logWireOutcome(a.Logger, slog.LevelInfo, "wire_provider_store_ok")
+
+	if a.Secrets == nil {
+		logWireOutcome(a.Logger, slog.LevelWarn, "wire_state_store_skipped_no_secrets")
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	wrapper, err := NewTokensKeyWrapperFromSecrets(ctx, a.Secrets, DefaultTokensKMSKeyRef)
+	if err != nil {
+		logWireOutcome(a.Logger, slog.LevelWarn, "wire_state_store_skipped_kms_unavailable")
+		return
+	}
+	stateStore, err := NewStateStoreFromCore(cs, wrapper,
+		WithStateClock(a.Clock),
+		WithStateLogger(a.Logger),
+	)
+	if err != nil {
+		if ring, ok := wrapper.(*vault.LocalKeyRing); ok {
+			ring.Close()
+		}
+		logWireOutcome(a.Logger, slog.LevelError, "wire_state_store_failed")
+		return
+	}
+	if ring, ok := wrapper.(*vault.LocalKeyRing); ok {
+		a.AddCloser(func(context.Context) error {
+			ring.Close()
+			return nil
+		})
+	}
+	a.Repos.Register(RepoKeyStateStore, stateStore)
+	logWireOutcome(a.Logger, slog.LevelInfo, "wire_state_store_ok")
+}
+
+func rowToProvider(row corestore.OIDCProvider) provider.Provider {
+	var secretRef string
+	if row.SecretRef != nil {
+		secretRef = strings.TrimSpace(*row.SecretRef)
+	}
+	redirects := make([]string, len(row.RedirectURIs))
+	copy(redirects, row.RedirectURIs)
+	return provider.Normalize(provider.Provider{
+		ID:           strings.TrimRight(strings.TrimSpace(row.ID), " "),
+		Org:          strings.TrimRight(strings.TrimSpace(row.AccountID), " "),
+		IDP:          row.IDP,
+		Issuer:       row.Issuer,
+		ClientID:     row.ClientID,
+		RedirectURIs: redirects,
+		SecretRef:    secretRef,
+		Enabled:      row.Enabled,
+	})
+}
+
+func providerToRow(p provider.Provider) corestore.OIDCProvider {
+	var secretRef *string
+	if p.SecretRef != "" {
+		ref := p.SecretRef
+		secretRef = &ref
+	}
+	redirects := make(corestore.StringSliceJSON, len(p.RedirectURIs))
+	copy(redirects, p.RedirectURIs)
+	return corestore.OIDCProvider{
+		ID:           p.ID,
+		AccountID:    p.Org,
+		IDP:          p.IDP,
+		Issuer:       p.Issuer,
+		ClientID:     p.ClientID,
+		SecretRef:    secretRef,
+		RedirectURIs: redirects,
+		Enabled:      p.Enabled,
+	}
+}
+
+func (s *Store) logOutcome(ctx context.Context, level slog.Level, accountID, outcome string, extra ...slog.Attr) {
+	if s.logger == nil {
+		return
+	}
+	attrs := make([]slog.Attr, 0, 4+len(extra))
+	attrs = append(attrs,
+		slog.String("account_id", accountID),
+		slog.String("bot_id", ""),
+		slog.String("run_id", ""),
+		slog.String("outcome", outcome),
+	)
+	attrs = append(attrs, extra...)
+	s.logger.LogAttrs(ctx, level, LogEvent, attrs...)
+}
+
+func logWireOutcome(logger *slog.Logger, level slog.Level, outcome string) {
+	if logger == nil {
+		return
+	}
+	logger.LogAttrs(context.Background(), level, LogEvent,
+		slog.String("account_id", ""),
+		slog.String("bot_id", ""),
+		slog.String("run_id", ""),
+		slog.String("outcome", outcome),
+		slog.String("version", buildinfo.FullVersion()),
+		slog.String("commit", buildinfo.ShortHash()),
+	)
+}
+
+func hasWhitespaceOrControl(s string) bool {
+	for _, r := range s {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func mapDBError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrNotFound
+	}
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return ports.ErrConflict
+	}
+	msg := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(msg, "unique constraint"),
+		strings.Contains(msg, "duplicate key"),
+		strings.Contains(msg, "sqlstate 23505"):
+		return ports.ErrConflict
+	case strings.Contains(msg, "foreign key constraint"),
+		strings.Contains(msg, "sqlstate 23503"):
+		return ports.ErrInvalidInput
+	}
+	return err
+}
+
+func zeroBytes(b []byte) {
+	for i := range b {
+		b[i] = 0
+	}
+}
