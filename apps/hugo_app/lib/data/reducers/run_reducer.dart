@@ -850,6 +850,7 @@ class RunStreamState {
       case SigninRequestedEvent():
       case SkillProposedEvent():
       case SkillSavedEvent():
+      case SkillScriptExecutedEvent():
       case TeachDraftedEvent():
       case TeachStartedEvent():
       case TeachStoppedEvent():

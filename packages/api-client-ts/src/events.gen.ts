@@ -35,6 +35,7 @@ export const EVENT_TYPES = [
   'signin.requested',
   'skill.proposed',
   'skill.saved',
+  'skill.script.executed',
   'teach.drafted',
   'teach.started',
   'teach.stopped',
@@ -539,6 +540,24 @@ export interface SkillSavedEvent extends EventEnvelopeBase {
   data: SkillSavedData;
 }
 
+export interface SkillScriptExecutedData {
+  skill_id: string;
+  script_path: string;
+  script_sha256: string;
+  runtime: 'python3' | 'bash';
+  exit_code: number;
+  duration_ms: number;
+  decision: 'allow' | 'ask' | 'deny';
+  output_sha?: string;
+  timed_out?: boolean;
+  truncated?: boolean;
+}
+
+export interface SkillScriptExecutedEvent extends EventEnvelopeBase {
+  readonly type: 'skill.script.executed';
+  data: SkillScriptExecutedData;
+}
+
 export interface TeachDraftedData {
   session_id: string;
   digest?: string;
@@ -656,6 +675,7 @@ export type HugoEvent =
   | SigninRequestedEvent
   | SkillProposedEvent
   | SkillSavedEvent
+  | SkillScriptExecutedEvent
   | TeachDraftedEvent
   | TeachStartedEvent
   | TeachStoppedEvent
@@ -698,6 +718,7 @@ export interface EventDataByType {
   'signin.requested': SigninRequestedData;
   'skill.proposed': SkillProposedData;
   'skill.saved': SkillSavedData;
+  'skill.script.executed': SkillScriptExecutedData;
   'teach.drafted': TeachDraftedData;
   'teach.started': TeachStartedData;
   'teach.stopped': TeachStoppedData;
@@ -784,6 +805,8 @@ export function matchHugoEvent<R>(event: HugoEvent, handlers: HugoEventHandlers<
       return handlers['skill.proposed'](event);
     case 'skill.saved':
       return handlers['skill.saved'](event);
+    case 'skill.script.executed':
+      return handlers['skill.script.executed'](event);
     case 'teach.drafted':
       return handlers['teach.drafted'](event);
     case 'teach.started':
