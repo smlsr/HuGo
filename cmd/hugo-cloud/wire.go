@@ -6,6 +6,7 @@ import (
 
 	"github.com/hugo-ai/hugo/internal/auth/apikeys"
 	authproviders "github.com/hugo-ai/hugo/internal/auth/providers"
+	scimusers "github.com/hugo-ai/hugo/internal/auth/scim/users"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
 	cloudaudit "github.com/hugo-ai/hugo/internal/cloud/api/audit"
@@ -78,4 +79,5 @@ func init() {
 	register(policiesapi.WireApp)
 	register(runsapi.WireApp)
 	register(cloudaudit.WireApp)
+	register(scimusers.WireApp)
 }

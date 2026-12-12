@@ -10,6 +10,11 @@ import 'package:hugo_api/src/deserialize.dart';
 import 'package:dio/dio.dart';
 
 import 'package:hugo_api/src/model/problem.dart';
+import 'package:hugo_api/src/model/scim_error.dart';
+import 'package:hugo_api/src/model/scim_patch_op.dart';
+import 'package:hugo_api/src/model/scim_user.dart';
+import 'package:hugo_api/src/model/scim_user_create_request.dart';
+import 'package:hugo_api/src/model/scim_user_list_response.dart';
 
 class ScimApi {
 
@@ -121,7 +126,7 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
   /// 
   ///
   /// Parameters:
-  /// * [requestBody] 
+  /// * [scimUserCreateRequest] 
   /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
@@ -130,10 +135,10 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
   /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
   /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
   ///
-  /// Returns a [Future] containing a [Response] with a [Map<String, Object?>] as data
+  /// Returns a [Future] containing a [Response] with a [ScimUser] as data
   /// Throws [DioException] if API call or serialization fails
-  Future<Response<Map<String, Object?>>> scimCreateUser({ 
-    required Map<String, Object?> requestBody,
+  Future<Response<ScimUser>> scimCreateUser({ 
+    required ScimUserCreateRequest scimUserCreateRequest,
     String? idempotencyKey,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
@@ -155,6 +160,14 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
             'type': 'http',
             'scheme': 'bearer',
             'name': 'scimBearer',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
           },
         ],
         ...?extra,
@@ -166,7 +179,7 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
     dynamic _bodyData;
 
     try {
-      _bodyData = jsonEncode(requestBody);
+      _bodyData = jsonEncode(scimUserCreateRequest);
 
     } catch(error, stackTrace) {
       throw DioException(
@@ -189,11 +202,11 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
       onReceiveProgress: onReceiveProgress,
     );
 
-    Map<String, Object?>? _responseData;
+    ScimUser? _responseData;
 
     try {
 final rawData = _response.data;
-_responseData = rawData == null ? null : deserialize<Map<String, Object?>, Object?>(rawData, 'Map<String, Object?>', growable: true);
+_responseData = rawData == null ? null : deserialize<ScimUser, ScimUser>(rawData, 'ScimUser', growable: true);
 
     } catch (error, stackTrace) {
       throw DioException(
@@ -205,7 +218,7 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
       );
     }
 
-    return Response<Map<String, Object?>>(
+    return Response<ScimUser>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -311,6 +324,14 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
             'type': 'http',
             'scheme': 'bearer',
             'name': 'scimBearer',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
           },
         ],
         ...?extra,
@@ -341,9 +362,9 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
   /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
   /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
   ///
-  /// Returns a [Future] containing a [Response] with a [Map<String, Object?>] as data
+  /// Returns a [Future] containing a [Response] with a [ScimUser] as data
   /// Throws [DioException] if API call or serialization fails
-  Future<Response<Map<String, Object?>>> scimGetUser({ 
+  Future<Response<ScimUser>> scimGetUser({ 
     required String id,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
@@ -364,6 +385,14 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
             'type': 'http',
             'scheme': 'bearer',
             'name': 'scimBearer',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
           },
         ],
         ...?extra,
@@ -379,11 +408,11 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
       onReceiveProgress: onReceiveProgress,
     );
 
-    Map<String, Object?>? _responseData;
+    ScimUser? _responseData;
 
     try {
 final rawData = _response.data;
-_responseData = rawData == null ? null : deserialize<Map<String, Object?>, Object?>(rawData, 'Map<String, Object?>', growable: true);
+_responseData = rawData == null ? null : deserialize<ScimUser, ScimUser>(rawData, 'ScimUser', growable: true);
 
     } catch (error, stackTrace) {
       throw DioException(
@@ -395,7 +424,7 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
       );
     }
 
-    return Response<Map<String, Object?>>(
+    return Response<ScimUser>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -487,6 +516,9 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
   /// 
   ///
   /// Parameters:
+  /// * [filter] - Optional RFC 7644 §3.4.2.2 `eq` filter expression (e.g. `userName eq \"dana@acme.test\"`), parsed with `ssokit/scim.ParseEq`.
+  /// * [startIndex] - 1-based RFC 7644 pagination index.
+  /// * [count] - Maximum number of User resources to return per page (0 returns only `totalResults`).
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -494,9 +526,12 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
   /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
   /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
   ///
-  /// Returns a [Future] containing a [Response] with a [Map<String, Object?>] as data
+  /// Returns a [Future] containing a [Response] with a [ScimUserListResponse] as data
   /// Throws [DioException] if API call or serialization fails
-  Future<Response<Map<String, Object?>>> scimListUsers({ 
+  Future<Response<ScimUserListResponse>> scimListUsers({ 
+    String? filter,
+    int? startIndex = 1,
+    int? count = 50,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -516,6 +551,14 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
             'type': 'http',
             'scheme': 'bearer',
             'name': 'scimBearer',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
           },
         ],
         ...?extra,
@@ -523,19 +566,26 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
       validateStatus: validateStatus,
     );
 
+    final _queryParameters = <String, dynamic>{
+      if (filter != null) r'filter': filter,
+      if (startIndex != null) r'startIndex': startIndex,
+      if (count != null) r'count': count,
+    };
+
     final _response = await _dio.request<Object>(
       _path,
       options: _options,
+      queryParameters: _queryParameters,
       cancelToken: cancelToken,
       onSendProgress: onSendProgress,
       onReceiveProgress: onReceiveProgress,
     );
 
-    Map<String, Object?>? _responseData;
+    ScimUserListResponse? _responseData;
 
     try {
 final rawData = _response.data;
-_responseData = rawData == null ? null : deserialize<Map<String, Object?>, Object?>(rawData, 'Map<String, Object?>', growable: true);
+_responseData = rawData == null ? null : deserialize<ScimUserListResponse, ScimUserListResponse>(rawData, 'ScimUserListResponse', growable: true);
 
     } catch (error, stackTrace) {
       throw DioException(
@@ -547,7 +597,7 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
       );
     }
 
-    return Response<Map<String, Object?>>(
+    return Response<ScimUserListResponse>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -666,7 +716,7 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
   ///
   /// Parameters:
   /// * [id] 
-  /// * [requestBody] 
+  /// * [scimPatchOp] 
   /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
@@ -675,11 +725,11 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
   /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
   /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
   ///
-  /// Returns a [Future] containing a [Response] with a [Map<String, Object?>] as data
+  /// Returns a [Future] containing a [Response] with a [ScimUser] as data
   /// Throws [DioException] if API call or serialization fails
-  Future<Response<Map<String, Object?>>> scimPatchUser({ 
+  Future<Response<ScimUser>> scimPatchUser({ 
     required String id,
-    required Map<String, Object?> requestBody,
+    required ScimPatchOp scimPatchOp,
     String? idempotencyKey,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
@@ -701,6 +751,14 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
             'type': 'http',
             'scheme': 'bearer',
             'name': 'scimBearer',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'apiKey',
+          },{
+            'type': 'http',
+            'scheme': 'bearer',
+            'name': 'session',
           },
         ],
         ...?extra,
@@ -712,7 +770,7 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
     dynamic _bodyData;
 
     try {
-      _bodyData = jsonEncode(requestBody);
+      _bodyData = jsonEncode(scimPatchOp);
 
     } catch(error, stackTrace) {
       throw DioException(
@@ -735,11 +793,11 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
       onReceiveProgress: onReceiveProgress,
     );
 
-    Map<String, Object?>? _responseData;
+    ScimUser? _responseData;
 
     try {
 final rawData = _response.data;
-_responseData = rawData == null ? null : deserialize<Map<String, Object?>, Object?>(rawData, 'Map<String, Object?>', growable: true);
+_responseData = rawData == null ? null : deserialize<ScimUser, ScimUser>(rawData, 'ScimUser', growable: true);
 
     } catch (error, stackTrace) {
       throw DioException(
@@ -751,7 +809,7 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
       );
     }
 
-    return Response<Map<String, Object?>>(
+    return Response<ScimUser>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
