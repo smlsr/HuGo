@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -13,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +27,7 @@ import (
 
 	"github.com/hugo-ai/hugo/api/gen"
 	hugodev "github.com/hugo-ai/hugo/cmd/hugo/dev"
+	"github.com/hugo-ai/hugo/internal/agent/contextasm"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
 	localapi "github.com/hugo-ai/hugo/internal/bot/api"
@@ -34,6 +38,7 @@ import (
 	memstore "github.com/hugo-ai/hugo/internal/memory/store"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	"github.com/hugo-ai/hugo/internal/store/bots"
+	"github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/devices"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
@@ -292,7 +297,7 @@ func newTestFixture(t *testing.T) *testFixture {
 	}
 	if err := dStore.BotLeases.Put(acmeCtx, devices.BotLease{
 		BotID: atlasBotID, AccountID: acmeAccountID, DeviceID: acmeDeviceID,
-		Fence: 1, ExpiresAt: now.Add(time.Hour),
+		Fence: 1, ExpiresAt: time.Now().UTC().Add(time.Hour),
 	}); err != nil {
 		t.Fatalf("seed acme bot lease: %v", err)
 	}
@@ -1405,7 +1410,7 @@ func TestAC6_VerifyDevTokenEndToEndAndSideEffects(t *testing.T) {
 	}
 	if err := dStore.BotLeases.Put(acmeCtx, devices.BotLease{
 		BotID: atlasBotID, AccountID: acmeAccountID, DeviceID: acmeDeviceID,
-		Fence: 1, ExpiresAt: now.Add(time.Hour),
+		Fence: 1, ExpiresAt: time.Now().UTC().Add(time.Hour),
 	}); err != nil {
 		t.Fatalf("seed lease: %v", err)
 	}
@@ -1756,9 +1761,13 @@ func TestAC7_ConflictsMemoryOffIdempotencyScrubbingLogsAppliersAndLocalHugod(t *
 		t.Fatalf("expected permanent invalid_path rejection, got res=%+v err=%v", res, err)
 	}
 
-	// 6. Local hugod HTTP handler (NewLocalHandler + WireHugod): serves all 7 memory ops with local Identity + scope checks.
+	// 6. Local hugod HTTP handler (NewLocalHandler + WireHugod): serves all 7 memory ops with local Identity + Casbin + scope checks.
+	if _, err := fx.enforcer.AddGroupingPolicy(context.Background(), "user:tunnel-1", "role:member", authzenforcer.DomainForAccount(acmeAccountID)); err != nil {
+		t.Fatalf("grant role:member to user:tunnel-1: %v", err)
+	}
 	localH, err := cloudmemory.NewLocalHandler(cloudmemory.LocalConfig{
 		Handler:          fx.handler,
+		Authorizer:       cloudmemory.NewCasbinLocalAuthorizer(fx.enforcer),
 		DefaultAccountID: acmeAccountID,
 		Logger:           fx.logger,
 	})
@@ -1784,9 +1793,10 @@ func TestAC7_ConflictsMemoryOffIdempotencyScrubbingLogsAppliersAndLocalHugod(t *
 		t.Fatalf("local owner listMemoryFiles status = %d, want 200; body=%s", w.Code, w.Body.String())
 	}
 
-	// Scoped tunnel caller with only memory:read -> 200 on read, 403 on write.
+	// Scoped tunnel caller (on verified TransportTunnel) with only memory:read -> 200 on read, 403 on write.
 	tunnelReadReq := httptest.NewRequest(http.MethodGet, "/api/v1/memory/shared", nil)
-	tunnelReadReq = tunnelReadReq.WithContext(localapi.WithIdentity(tunnelReadReq.Context(), localapi.Identity{
+	tunnelReadCtx := botapp.WithTransport(tunnelReadReq.Context(), botapp.TransportTunnel)
+	tunnelReadReq = tunnelReadReq.WithContext(localapi.WithIdentity(tunnelReadCtx, localapi.Identity{
 		Actor: "user:tunnel-1", AccountID: acmeAccountID, Transport: botapp.TransportTunnel, Scopes: []string{"memory:read"},
 	}))
 	w = httptest.NewRecorder()
@@ -1797,7 +1807,8 @@ func TestAC7_ConflictsMemoryOffIdempotencyScrubbingLogsAppliersAndLocalHugod(t *
 
 	tunnelWriteReq := httptest.NewRequest(http.MethodPut, "/api/v1/memory/shared", strings.NewReader(`{"path":"shared/MEMORY.md","content":"nope","base_rev":1}`))
 	tunnelWriteReq.Header.Set("Content-Type", "application/json")
-	tunnelWriteReq = tunnelWriteReq.WithContext(localapi.WithIdentity(tunnelWriteReq.Context(), localapi.Identity{
+	tunnelWriteCtx := botapp.WithTransport(tunnelWriteReq.Context(), botapp.TransportTunnel)
+	tunnelWriteReq = tunnelWriteReq.WithContext(localapi.WithIdentity(tunnelWriteCtx, localapi.Identity{
 		Actor: "user:tunnel-1", AccountID: acmeAccountID, Transport: botapp.TransportTunnel, Scopes: []string{"memory:read"},
 	}))
 	w = httptest.NewRecorder()
@@ -1816,4 +1827,1276 @@ func TestAC7_ConflictsMemoryOffIdempotencyScrubbingLogsAppliersAndLocalHugod(t *
 		t.Fatalf("botapp.New(WireHugod): %v", err)
 	}
 	_ = ba.Close(context.Background())
+}
+
+// --- Round 1 Bugbot Regression Tests (Defects 1–7) ---
+
+type spyLocalAuthorizer struct {
+	mu     sync.Mutex
+	calls  [][4]string
+	allow  bool
+	retErr error
+}
+
+func (s *spyLocalAuthorizer) Can(_ context.Context, sub, dom, obj, act string) (bool, error) {
+	s.mu.Lock()
+	s.calls = append(s.calls, [4]string{sub, dom, obj, act})
+	s.mu.Unlock()
+	return s.allow, s.retErr
+}
+
+type flakyCommands struct {
+	failRemaining atomic.Int32
+	delegate      ports.Commands
+	failErr       error
+}
+
+func (f *flakyCommands) Enqueue(ctx context.Context, deviceID string, cmdType string, payload json.RawMessage) (ports.Command, error) {
+	if f.failRemaining.Add(-1) >= 0 {
+		if f.failErr != nil {
+			return ports.Command{}, f.failErr
+		}
+		return ports.Command{}, errors.New("injected command enqueue failure")
+	}
+	return f.delegate.Enqueue(ctx, deviceID, cmdType, payload)
+}
+
+type fixedClock struct {
+	now time.Time
+}
+
+func (c fixedClock) Now() time.Time                         { return c.now }
+func (c fixedClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
+
+// TestBugbot1_HandlerFailClosedCasbinAndLazyWireApp verifies Defect 1:
+// Handler fails closed on nil/typed-nil Casbin enforcer (503), missing Principal (401),
+// cross-tenant mismatch (404 + audit), same-tenant deny (403 + audit), and WireApp
+// lazily resolves a.Enforcer / authz.enforcer regardless of registration order.
+func TestBugbot1_HandlerFailClosedCasbinAndLazyWireApp(t *testing.T) {
+	fx := newTestFixture(t)
+
+	// 1. Direct Handler with nil Enforcer fails closed with 503.
+	nilEnfHandler, err := cloudmemory.NewHandler(cloudmemory.Config{
+		Bots:        fx.botsStore.Bots(),
+		MemoryFiles: fx.botsStore.MemoryFiles(),
+		Journal:     fx.botsStore.MemoryJournal(),
+		Logger:      fx.logger,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler(nil enforcer): %v", err)
+	}
+	ownerPrincipal := authzenforcer.Principal{
+		Subject:   authzenforcer.SubjectForUser(acmeOwnerID),
+		UserID:    acmeOwnerID,
+		AccountID: acmeAccountID,
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/bots/"+atlasBotID+"/memory", nil)
+	req = req.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(req.Context(), acmeAccountID), ownerPrincipal))
+	w := httptest.NewRecorder()
+	nilEnfHandler.ListMemoryFiles(w, req, atlasBotID, gen.ListMemoryFilesParams{})
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("nil enforcer status = %d, want 503; body=%s", w.Code, w.Body.String())
+	}
+
+	// 2. Typed-nil *authzenforcer.Enforcer in EnforcerInterface also fails closed with 503.
+	var typedNil *authzenforcer.Enforcer
+	typedNilHandler, err := cloudmemory.NewHandler(cloudmemory.Config{
+		Bots:              fx.botsStore.Bots(),
+		MemoryFiles:       fx.botsStore.MemoryFiles(),
+		Journal:           fx.botsStore.MemoryJournal(),
+		EnforcerInterface: typedNil,
+		Logger:            fx.logger,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler(typed nil enforcer): %v", err)
+	}
+	w = httptest.NewRecorder()
+	typedNilHandler.GetSharedMemory(w, req)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("typed-nil enforcer status = %d, want 503; body=%s", w.Code, w.Body.String())
+	}
+
+	// 3. Missing Principal returns 401 even when context carries an account ID.
+	unauthReq := httptest.NewRequest(http.MethodGet, "/api/v1/memory/shared", nil)
+	unauthReq = unauthReq.WithContext(ports.WithAccount(unauthReq.Context(), acmeAccountID))
+	w = httptest.NewRecorder()
+	fx.handler.GetSharedMemory(w, unauthReq)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("missing principal status = %d, want 401; body=%s", w.Code, w.Body.String())
+	}
+
+	// 4. Direct Handler invocation (no upstream Casbin middleware) enforces Casbin fail-closed:
+	// viewer denied 403 + refusal audit on writeMemoryFile.
+	beforeAudits := len(fx.auditor.Events())
+	viewerPrincipal := authzenforcer.Principal{
+		Subject:   authzenforcer.SubjectForUser(acmeViewerID),
+		UserID:    acmeViewerID,
+		AccountID: acmeAccountID,
+	}
+	denyReq := httptest.NewRequest(http.MethodPut, "/api/v1/bots/"+atlasBotID+"/memory/file",
+		strings.NewReader(`{"path":"MEMORY.md","content":"nope","base_rev":1}`))
+	denyReq.Header.Set("Content-Type", "application/json")
+	denyReq = denyReq.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(denyReq.Context(), acmeAccountID), viewerPrincipal))
+	w = httptest.NewRecorder()
+	fx.handler.WriteMemoryFile(w, denyReq, atlasBotID, gen.WriteMemoryFileParams{})
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("direct handler viewer write status = %d, want 403; body=%s", w.Code, w.Body.String())
+	}
+	if len(fx.auditor.Events()) <= beforeAudits {
+		t.Fatalf("expected refusal audit event on direct 403 deny")
+	}
+
+	// 5. Cross-tenant mismatch via X-Hugo-Account header, query account_id, and context account -> 404 + audit.
+	for _, tc := range []struct {
+		name string
+		req  func() *http.Request
+	}{
+		{
+			name: "header_mismatch",
+			req: func() *http.Request {
+				r := httptest.NewRequest(http.MethodGet, "/api/v1/memory/shared", nil)
+				r.Header.Set(authzenforcer.HeaderTargetAccount, globexAccountID)
+				return r.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(r.Context(), acmeAccountID), ownerPrincipal))
+			},
+		},
+		{
+			name: "query_mismatch",
+			req: func() *http.Request {
+				r := httptest.NewRequest(http.MethodGet, "/api/v1/memory/shared?account_id="+globexAccountID, nil)
+				return r.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(r.Context(), acmeAccountID), ownerPrincipal))
+			},
+		},
+		{
+			name: "context_mismatch",
+			req: func() *http.Request {
+				r := httptest.NewRequest(http.MethodGet, "/api/v1/memory/shared", nil)
+				return r.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(r.Context(), globexAccountID), ownerPrincipal))
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prev := len(fx.auditor.Events())
+			rec := httptest.NewRecorder()
+			fx.handler.GetSharedMemory(rec, tc.req())
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("%s status = %d, want 404; body=%s", tc.name, rec.Code, rec.Body.String())
+			}
+			if len(fx.auditor.Events()) <= prev {
+				t.Fatalf("%s expected cross-tenant refusal audit event", tc.name)
+			}
+		})
+	}
+
+	// 6. WireApp registered BEFORE authzenforcer.WireApp lazily resolves the enforcer.
+	t.Setenv("HUGO_JWT_SECRET", testSigningKeyHex)
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "wire_lazy_enf.db")
+	runner, err := migrate.OpenBot(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("migrate.OpenBot: %v", err)
+	}
+	if _, err := runner.Up(ctx); err != nil {
+		_ = runner.Close()
+		t.Fatalf("migrate.OpenBot Up: %v", err)
+	}
+	_ = runner.Close()
+
+	cStore, err := corestore.Open(ctx, corestore.Config{Dialect: corestore.DialectSQLite, DSN: dbPath})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	if err := cStore.Migrate(ctx); err != nil {
+		_ = cStore.Close()
+		t.Fatalf("corestore.Migrate: %v", err)
+	}
+	sqlDB, _ := cStore.DB().DB()
+	if err := devices.MigrateSQLiteCloudTables(ctx, sqlDB); err != nil {
+		_ = cStore.Close()
+		t.Fatalf("MigrateSQLiteCloudTables: %v", err)
+	}
+	if _, err := approvals.OpenGORM(cStore.DB()); err != nil {
+		_ = cStore.Close()
+		t.Fatalf("approvals.OpenGORM: %v", err)
+	}
+	now := time.Now().UTC()
+	_ = cStore.Accounts().Put(ctx, corestore.Account{ID: acmeAccountID, Name: "Acme", Slug: "acme", PlanID: "pro", CreatedAt: now})
+	ownerName, viewerName := "Owner", "Viewer"
+	_ = cStore.Users().Put(ctx, corestore.User{ID: acmeOwnerID, Email: "owner@acme.test", DisplayName: &ownerName, AuthType: "sso", Status: "active", CreatedAt: now})
+	_ = cStore.Users().Put(ctx, corestore.User{ID: acmeViewerID, Email: "viewer@acme.test", DisplayName: &viewerName, AuthType: "sso", Status: "active", CreatedAt: now})
+	if _, err := authzload.NewLoader(cStore, nil).LoadDefault(ctx); err != nil {
+		_ = cStore.Close()
+		t.Fatalf("LoadDefault policy.csv: %v", err)
+	}
+
+	a, err := cloudapp.New(
+		ctx,
+		cloudapp.Config{Role: cloudapp.RoleAPI, ServiceName: "hugo-cloud", Env: "local", ListenAddr: "127.0.0.1:0"},
+		cloudapp.WithRegistrations(
+			func(a *cloudapp.App) { a.Repos.Register("core.store", cStore) },
+			authzload.WireApp,
+			cloudmemory.WireApp,   // registered BEFORE authzenforcer.WireApp!
+			authzenforcer.WireApp, // populates a.Enforcer + authz.enforcer later!
+		),
+	)
+	if err != nil {
+		_ = cStore.Close()
+		t.Fatalf("cloudapp.New: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = a.Close(context.Background())
+		_ = cStore.Close()
+	})
+
+	rawEnf, ok := a.Repos.Lookup("authz.enforcer")
+	if !ok {
+		t.Fatalf("expected authz.enforcer")
+	}
+	enf := rawEnf.(*authzenforcer.Enforcer)
+	_, _ = enf.AddGroupingPolicy(ctx, authzenforcer.SubjectForUser(acmeOwnerID), "role:owner", authzenforcer.DomainForAccount(acmeAccountID))
+	_, _ = enf.AddGroupingPolicy(ctx, authzenforcer.SubjectForUser(acmeViewerID), "role:viewer", authzenforcer.DomainForAccount(acmeAccountID))
+
+	rawMemH, ok := a.Repos.Lookup("api.memory")
+	if !ok {
+		t.Fatalf("expected api.memory handler registered")
+	}
+	wiredH := rawMemH.(*cloudmemory.Handler)
+
+	// Owner succeeds on lazily resolved enforcer.
+	okReq := httptest.NewRequest(http.MethodGet, "/api/v1/memory/shared", nil)
+	okReq = okReq.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(okReq.Context(), acmeAccountID), ownerPrincipal))
+	rec := httptest.NewRecorder()
+	wiredH.GetSharedMemory(rec, okReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("lazy WireApp owner getSharedMemory = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Viewer denied on lazily resolved enforcer (direct call bypassing middleware).
+	vReq := httptest.NewRequest(http.MethodPut, "/api/v1/memory/shared", strings.NewReader(`{"path":"shared/MEMORY.md","content":"x","base_rev":0}`))
+	vReq.Header.Set("Content-Type", "application/json")
+	vReq = vReq.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(vReq.Context(), acmeAccountID), viewerPrincipal))
+	rec = httptest.NewRecorder()
+	wiredH.PutSharedMemory(rec, vReq, gen.PutSharedMemoryParams{})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("lazy WireApp viewer putSharedMemory = %d, want 403; body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 7. WireApp WITHOUT authzenforcer.WireApp fails closed with 503.
+	aNoEnf, err := cloudapp.New(
+		ctx,
+		cloudapp.Config{Role: cloudapp.RoleAPI, ServiceName: "hugo-cloud", Env: "local", ListenAddr: "127.0.0.1:0"},
+		cloudapp.WithRegistrations(
+			func(a *cloudapp.App) { a.Repos.Register("core.store", cStore) },
+			cloudmemory.WireApp,
+		),
+	)
+	if err != nil {
+		t.Fatalf("cloudapp.New(without enforcer): %v", err)
+	}
+	t.Cleanup(func() { _ = aNoEnf.Close(context.Background()) })
+	rawNoEnfH, ok := aNoEnf.Repos.Lookup("api.memory")
+	if !ok {
+		t.Fatalf("expected api.memory registered")
+	}
+	rec = httptest.NewRecorder()
+	rawNoEnfH.(*cloudmemory.Handler).GetSharedMemory(rec, okReq)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("WireApp without enforcer status = %d, want 503; body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestBugbot2_LocalHandlerAndWireHugodCasbinStrictTransport verifies Defect 2:
+// LocalHandler requires a non-nil Authorizer (fail-closed 503 if unset), applies
+// defaultAccountID BEFORE authorizeLocal, trusts X-Hugo-* headers ONLY over verified
+// TransportTunnel (stripping/ignoring them on loopback), and WireHugod wires real Casbin.
+func TestBugbot2_LocalHandlerAndWireHugodCasbinStrictTransport(t *testing.T) {
+	fx := newTestFixture(t)
+
+	// 1. Nil and typed-nil Authorizer rejected at construction.
+	if _, err := cloudmemory.NewLocalHandler(cloudmemory.LocalConfig{Handler: fx.handler}); !errors.Is(err, ports.ErrInvalidInput) {
+		t.Fatalf("NewLocalHandler(nil authorizer) err = %v, want ErrInvalidInput", err)
+	}
+	var typedNilAuth *cloudmemory.CasbinLocalAuthorizer
+	if _, err := cloudmemory.NewLocalHandler(cloudmemory.LocalConfig{Handler: fx.handler, Authorizer: typedNilAuth}); !errors.Is(err, ports.ErrInvalidInput) {
+		t.Fatalf("NewLocalHandler(typed nil authorizer) err = %v, want ErrInvalidInput", err)
+	}
+
+	// 2. Zero-value LocalHandler and NewCasbinLocalAuthorizer(nil) fail closed with 503.
+	var zeroLH cloudmemory.LocalHandler
+	w := httptest.NewRecorder()
+	zeroLH.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/memory/shared", nil))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("zero LocalHandler status = %d, want 503", w.Code)
+	}
+
+	nilEnfLH, err := cloudmemory.NewLocalHandler(cloudmemory.LocalConfig{
+		Handler:          fx.handler,
+		Authorizer:       cloudmemory.NewCasbinLocalAuthorizer(nil),
+		DefaultAccountID: acmeAccountID,
+	})
+	if err != nil {
+		t.Fatalf("NewLocalHandler(NewCasbinLocalAuthorizer(nil)): %v", err)
+	}
+	ownerReq := httptest.NewRequest(http.MethodGet, "/api/v1/memory/shared", nil)
+	ownerReq = ownerReq.WithContext(localapi.WithIdentity(ownerReq.Context(), localapi.Identity{
+		Actor: "owner", Transport: botapp.TransportLoopback, IsOwner: true,
+	}))
+	w = httptest.NewRecorder()
+	nilEnfLH.ServeHTTP(w, ownerReq)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("CasbinLocalAuthorizer(nil) status = %d, want 503; body=%s", w.Code, w.Body.String())
+	}
+
+	// 3. defaultAccountID fallback is applied BEFORE calling authorizeLocal.
+	spy := &spyLocalAuthorizer{allow: true}
+	spyLH, err := cloudmemory.NewLocalHandler(cloudmemory.LocalConfig{
+		Handler:          fx.handler,
+		Authorizer:       spy,
+		DefaultAccountID: acmeAccountID,
+	})
+	if err != nil {
+		t.Fatalf("NewLocalHandler(spy): %v", err)
+	}
+	emptyAcctReq := httptest.NewRequest(http.MethodGet, "/api/v1/memory/shared", nil)
+	emptyAcctReq = emptyAcctReq.WithContext(localapi.WithIdentity(emptyAcctReq.Context(), localapi.Identity{
+		Actor: "owner", AccountID: "", Transport: botapp.TransportLoopback, IsOwner: true,
+	}))
+	w = httptest.NewRecorder()
+	spyLH.ServeHTTP(w, emptyAcctReq)
+	if w.Code != http.StatusOK {
+		t.Fatalf("spy LocalHandler status = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+	if len(spy.calls) != 1 || spy.calls[0][1] != acmeAccountID {
+		t.Fatalf("expected authorizeLocal called with defaulted dom=%q, got calls=%v", acmeAccountID, spy.calls)
+	}
+
+	// 4. X-Hugo-* headers are IGNORED and STRIPPED on non-tunnel transports (loopback/socket).
+	casbinLH, err := cloudmemory.NewLocalHandler(cloudmemory.LocalConfig{
+		Handler:          fx.handler,
+		Authorizer:       cloudmemory.NewCasbinLocalAuthorizer(fx.enforcer),
+		DefaultAccountID: acmeAccountID,
+	})
+	if err != nil {
+		t.Fatalf("NewLocalHandler(casbin): %v", err)
+	}
+
+	// 4a. Unauthenticated loopback request with spoofed X-Hugo-Actor/Scopes/Account -> 401.
+	spoofUnauth := httptest.NewRequest(http.MethodGet, "/api/v1/memory/shared", nil)
+	spoofUnauth.Header.Set(localapi.HeaderActor, "role:owner")
+	spoofUnauth.Header.Set(localapi.HeaderScopes, "memory:read,memory:write")
+	spoofUnauth.Header.Set(localapi.HeaderAccount, acmeAccountID)
+	w = httptest.NewRecorder()
+	casbinLH.ServeHTTP(w, spoofUnauth)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("spoofed loopback X-Hugo-* unauth status = %d, want 401; body=%s", w.Code, w.Body.String())
+	}
+
+	// 4b. Authenticated loopback owner with spoofed X-Hugo-Account: globex -> headers stripped, stays in acme (200).
+	spoofLoopbackOwner := httptest.NewRequest(http.MethodGet, "/api/v1/memory/shared", nil)
+	spoofLoopbackOwner.Header.Set(localapi.HeaderActor, "role:viewer")
+	spoofLoopbackOwner.Header.Set(localapi.HeaderAccount, globexAccountID)
+	spoofLoopbackOwner = spoofLoopbackOwner.WithContext(localapi.WithIdentity(spoofLoopbackOwner.Context(), localapi.Identity{
+		Actor: "owner", AccountID: acmeAccountID, Transport: botapp.TransportLoopback, IsOwner: true,
+	}))
+	w = httptest.NewRecorder()
+	casbinLH.ServeHTTP(w, spoofLoopbackOwner)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Acme Shared Memory") {
+		t.Fatalf("loopback owner with spoofed headers = (%d, %s), want 200 Acme Shared Memory", w.Code, w.Body.String())
+	}
+
+	// 4c. Verified TransportTunnel trusts X-Hugo-* headers AND enforces BOTH Casbin AND X-Hugo-Scopes.
+	viewerSub := authzenforcer.SubjectForUser(acmeViewerID)
+	tunnelViewerWrite := httptest.NewRequest(http.MethodPut, "/api/v1/memory/shared",
+		strings.NewReader(`{"path":"shared/MEMORY.md","content":"bypass","base_rev":1}`))
+	tunnelViewerWrite.Header.Set("Content-Type", "application/json")
+	tunnelViewerWrite.Header.Set(localapi.HeaderActor, viewerSub)
+	tunnelViewerWrite.Header.Set(localapi.HeaderScopes, "memory:write") // spoofed scope; Casbin viewer has no memory:write!
+	tunnelViewerWrite.Header.Set(localapi.HeaderAccount, acmeAccountID)
+	tunnelViewerWrite = tunnelViewerWrite.WithContext(botapp.WithTransport(tunnelViewerWrite.Context(), botapp.TransportTunnel))
+	w = httptest.NewRecorder()
+	casbinLH.ServeHTTP(w, tunnelViewerWrite)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("tunnel viewer with memory:write scope must be denied by Casbin -> got %d, want 403; body=%s", w.Code, w.Body.String())
+	}
+
+	// Verified TransportTunnel with Casbin member + memory:write scope succeeds.
+	memberSub := authzenforcer.SubjectForUser(acmeMemberID)
+	tunnelMemberWrite := httptest.NewRequest(http.MethodPut, "/api/v1/memory/shared",
+		strings.NewReader(`{"path":"shared/MEMORY.md","content":"# Tunnel Member Update\n","base_rev":1}`))
+	tunnelMemberWrite.Header.Set("Content-Type", "application/json")
+	tunnelMemberWrite.Header.Set(localapi.HeaderActor, memberSub)
+	tunnelMemberWrite.Header.Set(localapi.HeaderScopes, "memory:write")
+	tunnelMemberWrite.Header.Set(localapi.HeaderAccount, acmeAccountID)
+	tunnelMemberWrite = tunnelMemberWrite.WithContext(botapp.WithTransport(tunnelMemberWrite.Context(), botapp.TransportTunnel))
+	w = httptest.NewRecorder()
+	casbinLH.ServeHTTP(w, tunnelMemberWrite)
+	if w.Code != http.StatusOK {
+		t.Fatalf("tunnel member with memory:write scope = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+
+	// 5. WireHugod end-to-end HTTP check: real Casbin enforcer allows local install owner and denies tunnel viewer write.
+	ba, err := botapp.New(context.Background(), botapp.Config{
+		DataDir:          t.TempDir(),
+		DisableTelemetry: true,
+		Registrars:       []func(*botapp.App) error{cloudmemory.WireHugod},
+	})
+	if err != nil {
+		t.Fatalf("botapp.New(WireHugod): %v", err)
+	}
+	t.Cleanup(func() { _ = ba.Close(context.Background()) })
+
+	hugodRead := httptest.NewRequest(http.MethodGet, "/api/v1/memory/shared", nil)
+	hugodRead.Header.Set("Authorization", "Bearer "+ba.InstallToken())
+	w = httptest.NewRecorder()
+	ba.Router().ServeHTTP(w, hugodRead)
+	if w.Code != http.StatusOK {
+		t.Fatalf("WireHugod loopback GET /api/v1/memory/shared = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+
+	hugodTunnelDeny := httptest.NewRequest(http.MethodPut, "/api/v1/memory/shared",
+		strings.NewReader(`{"path":"shared/MEMORY.md","content":"nope","base_rev":0}`))
+	hugodTunnelDeny.Header.Set("Content-Type", "application/json")
+	hugodTunnelDeny.Header.Set("Authorization", "Bearer "+ba.InstallToken())
+	hugodTunnelDeny.Header.Set(localapi.HeaderActor, "role:viewer")
+	hugodTunnelDeny.Header.Set(localapi.HeaderScopes, "memory:write")
+	hugodTunnelDeny = hugodTunnelDeny.WithContext(botapp.WithTransport(hugodTunnelDeny.Context(), botapp.TransportTunnel))
+	w = httptest.NewRecorder()
+	ba.Router().ServeHTTP(w, hugodTunnelDeny)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("WireHugod tunnel viewer PUT /api/v1/memory/shared = %d, want 403; body=%s", w.Code, w.Body.String())
+	}
+}
+
+// TestBugbot3_IdempotencyScopedPerPrincipalAfterCasbin verifies Defect 3:
+// Casbin runs BEFORE idempotency lookup, and Idempotency-Key is strictly scoped by
+// (accountID, principal.Subject, method, path, key) so same-tenant principals never
+// replay or collide on one another's keys.
+func TestBugbot3_IdempotencyScopedPerPrincipalAfterCasbin(t *testing.T) {
+	fx := newTestFixture(t)
+
+	ownerPrincipal := authzenforcer.Principal{
+		Subject: authzenforcer.SubjectForUser(acmeOwnerID), UserID: acmeOwnerID, AccountID: acmeAccountID,
+	}
+	memberPrincipal := authzenforcer.Principal{
+		Subject: authzenforcer.SubjectForUser(acmeMemberID), UserID: acmeMemberID, AccountID: acmeAccountID,
+	}
+	viewerPrincipal := authzenforcer.Principal{
+		Subject: authzenforcer.SubjectForUser(acmeViewerID), UserID: acmeViewerID, AccountID: acmeAccountID,
+	}
+
+	const sharedKey = "same-tenant-shared-key-001"
+	doDirectWrite := func(p authzenforcer.Principal, body, key string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPut, "/api/v1/bots/"+atlasBotID+"/memory/file", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		if key != "" {
+			r.Header.Set(httpx.HeaderIdempotencyKey, key)
+		}
+		r = r.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(r.Context(), acmeAccountID), p))
+		rec := httptest.NewRecorder()
+		fx.handler.WriteMemoryFile(rec, r, atlasBotID, gen.WriteMemoryFileParams{})
+		return rec
+	}
+
+	// 1. Owner writes rev 1 with sharedKey -> 200.
+	ownerBody := `{"path":"memory/scoped.md","content":"owner v1","base_rev":0}`
+	w := doDirectWrite(ownerPrincipal, ownerBody, sharedKey)
+	if w.Code != http.StatusOK {
+		t.Fatalf("owner write status = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+
+	// 2. Unauthorized viewer in the SAME tenant with the EXACT same Idempotency-Key & body -> 403 (never replays owner's 200!).
+	w = doDirectWrite(viewerPrincipal, ownerBody, sharedKey)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("viewer same Idempotency-Key status = %d, want 403; body=%s", w.Code, w.Body.String())
+	}
+
+	// 3. Authorized member in the SAME tenant using the SAME Idempotency-Key with a new body -> 200 (no 409 collision, no owner replay!).
+	memberBody := `{"path":"memory/scoped.md","content":"member v2","base_rev":1}`
+	w = doDirectWrite(memberPrincipal, memberBody, sharedKey)
+	if w.Code != http.StatusOK {
+		t.Fatalf("member same Idempotency-Key status = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+	var memberFile gen.MemoryFile
+	if err := json.Unmarshal(w.Body.Bytes(), &memberFile); err != nil || memberFile.Rev != 2 || memberFile.Content != "member v2" {
+		t.Fatalf("expected member rev=2 content='member v2', got %+v err=%v", memberFile, err)
+	}
+
+	// 4. Owner replaying their own key with original body gets their original rev=1 response (not member's rev=2!).
+	w = doDirectWrite(ownerPrincipal, ownerBody, sharedKey)
+	if w.Code != http.StatusOK {
+		t.Fatalf("owner replay status = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+	var ownerReplay gen.MemoryFile
+	if err := json.Unmarshal(w.Body.Bytes(), &ownerReplay); err != nil || ownerReplay.Rev != 1 || ownerReplay.Content != "owner v1" {
+		t.Fatalf("expected owner replay rev=1 content='owner v1', got %+v err=%v", ownerReplay, err)
+	}
+
+	// 5. Owner reusing their own key with a DIFFERENT body on the same path -> 409 idempotency_key_reuse.
+	w = doDirectWrite(ownerPrincipal, `{"path":"memory/scoped.md","content":"different","base_rev":2}`, sharedKey)
+	if w.Code != http.StatusConflict || decodeProblem(t, w.Body.Bytes())["code"] != httpx.CodeIdempotencyKeyReuse {
+		t.Fatalf("owner reuse different body = (%d, %s), want 409 idempotency_key_reuse", w.Code, w.Body.String())
+	}
+
+	// 6. Owner using the same Idempotency-Key on a DIFFERENT path (/api/v1/memory/shared) -> 200 (path-scoped!).
+	sharedReq := httptest.NewRequest(http.MethodPut, "/api/v1/memory/shared",
+		strings.NewReader(`{"path":"shared/MEMORY.md","content":"shared with same key","base_rev":1}`))
+	sharedReq.Header.Set("Content-Type", "application/json")
+	sharedReq.Header.Set(httpx.HeaderIdempotencyKey, sharedKey)
+	sharedReq = sharedReq.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(sharedReq.Context(), acmeAccountID), ownerPrincipal))
+	rec := httptest.NewRecorder()
+	fx.handler.PutSharedMemory(rec, sharedReq, gen.PutSharedMemoryParams{})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("owner same key on different path status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 7. Whitespace-only Idempotency-Key -> 400 invalid_request with pointer /header/Idempotency-Key.
+	w = doDirectWrite(ownerPrincipal, `{"path":"memory/ws.md","content":"x","base_rev":0}`, "   ")
+	if w.Code != http.StatusBadRequest || decodeProblem(t, w.Body.Bytes())["pointer"] != "/header/Idempotency-Key" {
+		t.Fatalf("whitespace Idempotency-Key = (%d, %s), want 400 /header/Idempotency-Key", w.Code, w.Body.String())
+	}
+}
+
+// TestBugbot4_ResolveBotDevicesLeaseValidityPairedComputerNoBroadcast verifies Defect 4:
+// Expired/released/zero-fence/revoked leases are ignored, paired bot.ComputerID ->
+// computer.DeviceID is resolved strictly without broadcast, single-bot commands are never
+// broadcast across multi-device accounts, and PutSharedMemory still fans out to all active devices.
+func TestBugbot4_ResolveBotDevicesLeaseValidityPairedComputerNoBroadcast(t *testing.T) {
+	fx := newTestFixture(t)
+	ctx := context.Background()
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+	fixedNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	compStore, err := computers.NewStore(fx.coreStore.DB(), computers.DialectSQLite)
+	if err != nil {
+		t.Fatalf("computers.NewStore: %v", err)
+	}
+
+	const (
+		dev2ID   = "01J00000000000000000DEVAC2"
+		devRevID = "01J00000000000000000DEVREV"
+		comp1ID  = "01J00000000000000000CMP001"
+		compRev  = "01J00000000000000000CMPREV"
+	)
+	revTime := fixedNow.Add(-time.Hour)
+	_ = fx.devStore.Devices.Put(acmeCtx, devices.Device{
+		ID: dev2ID, AccountID: acmeAccountID, Name: "acme-second",
+		Kind: devices.DeviceKindDesktop, PublicKey: []byte("11111111111111111111111111111111"), CreatedAt: fixedNow,
+	})
+	_ = fx.devStore.Devices.Put(acmeCtx, devices.Device{
+		ID: devRevID, AccountID: acmeAccountID, Name: "acme-revoked",
+		Kind: devices.DeviceKindDesktop, PublicKey: []byte("22222222222222222222222222222222"), RevokedAt: &revTime, CreatedAt: fixedNow,
+	})
+	dev2Ptr := dev2ID
+	devRevPtr := devRevID
+	_ = compStore.Computers().Put(acmeCtx, computers.Computer{
+		ID: comp1ID, AccountID: acmeAccountID, Name: "comp-1", Provider: "local", Size: "s", State: "running", Role: "companion",
+		DeviceID: &dev2Ptr, CreatedAt: fixedNow,
+	})
+	_ = compStore.Computers().Put(acmeCtx, computers.Computer{
+		ID: compRev, AccountID: acmeAccountID, Name: "comp-rev", Provider: "local", Size: "s", State: "running", Role: "companion",
+		DeviceID: &devRevPtr, CreatedAt: fixedNow,
+	})
+
+	h, err := cloudmemory.NewHandler(cloudmemory.Config{
+		Bots:        fx.botsStore.Bots(),
+		MemoryFiles: fx.botsStore.MemoryFiles(),
+		Journal:     fx.botsStore.MemoryJournal(),
+		Tx:          fx.botsStore,
+		DB:          fx.coreStore.DB(),
+		BotLeases:   fx.devStore.BotLeases,
+		Devices:     fx.devStore.Devices,
+		Computers:   compStore.Computers(),
+		Enforcer:    fx.enforcer,
+		Auditor:     fx.auditor,
+		Clock:       fixedClock{now: fixedNow},
+		Logger:      fx.logger,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+
+	ownerPrincipal := authzenforcer.Principal{
+		Subject: authzenforcer.SubjectForUser(acmeOwnerID), UserID: acmeOwnerID, AccountID: acmeAccountID,
+	}
+	countCmds := func(devID string) int {
+		list, err := fx.devStore.Commands.ListPending(acmeCtx, devID, 100)
+		if err != nil {
+			t.Fatalf("ListPending(%s): %v", devID, err)
+		}
+		return len(list)
+	}
+	writeBotFile := func(botID, path, content string, baseRev int64) {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{"path": path, "content": content, "base_rev": baseRev})
+		r := httptest.NewRequest(http.MethodPut, "/api/v1/bots/"+botID+"/memory/file", bytes.NewReader(payload))
+		r.Header.Set("Content-Type", "application/json")
+		r = r.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(r.Context(), acmeAccountID), ownerPrincipal))
+		rec := httptest.NewRecorder()
+		h.WriteMemoryFile(rec, r, botID, gen.WriteMemoryFileParams{})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("writeBotFile(%s, %s) = %d; body=%s", botID, path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 1. Expired lease (ExpiresAt <= now) without ComputerID -> 0 commands enqueued anywhere!
+	_ = fx.devStore.BotLeases.Put(acmeCtx, devices.BotLease{
+		BotID: atlasBotID, AccountID: acmeAccountID, DeviceID: acmeDeviceID,
+		Fence: 2, ExpiresAt: fixedNow.Add(-time.Second),
+	})
+	writeBotFile(atlasBotID, "memory/lease-expired.md", "v1", 0)
+	if countCmds(acmeDeviceID) != 0 || countCmds(dev2ID) != 0 || countCmds(devRevID) != 0 {
+		t.Fatalf("expired lease must enqueue 0 commands; got dev1=%d dev2=%d rev=%d",
+			countCmds(acmeDeviceID), countCmds(dev2ID), countCmds(devRevID))
+	}
+
+	// 2. Released Unix-epoch sentinel lease (1970-01-01) -> 0 commands enqueued!
+	_ = fx.devStore.BotLeases.Put(acmeCtx, devices.BotLease{
+		BotID: atlasBotID, AccountID: acmeAccountID, DeviceID: acmeDeviceID,
+		Fence: 3, ExpiresAt: time.Unix(0, 0).UTC(),
+	})
+	writeBotFile(atlasBotID, "memory/lease-released.md", "v1", 0)
+	if countCmds(acmeDeviceID) != 0 || countCmds(dev2ID) != 0 {
+		t.Fatalf("released sentinel lease must enqueue 0 commands; got dev1=%d dev2=%d",
+			countCmds(acmeDeviceID), countCmds(dev2ID))
+	}
+
+	// 3. Active lease pointing at a REVOKED device -> 0 commands enqueued!
+	_ = fx.devStore.BotLeases.Put(acmeCtx, devices.BotLease{
+		BotID: atlasBotID, AccountID: acmeAccountID, DeviceID: devRevID,
+		Fence: 4, ExpiresAt: fixedNow.Add(time.Hour),
+	})
+	writeBotFile(atlasBotID, "memory/lease-revoked.md", "v1", 0)
+	if countCmds(acmeDeviceID) != 0 || countCmds(dev2ID) != 0 || countCmds(devRevID) != 0 {
+		t.Fatalf("revoked leased device must enqueue 0 commands; got dev1=%d dev2=%d rev=%d",
+			countCmds(acmeDeviceID), countCmds(dev2ID), countCmds(devRevID))
+	}
+
+	// 4. Expired lease + paired ComputerID -> routes STRICTLY to paired computer's unrevoked device (dev2ID only!).
+	_ = fx.devStore.BotLeases.Put(acmeCtx, devices.BotLease{
+		BotID: atlasBotID, AccountID: acmeAccountID, DeviceID: acmeDeviceID,
+		Fence: 5, ExpiresAt: time.Unix(0, 0).UTC(),
+	})
+	atlasBot, _ := fx.botsStore.Bots().Get(acmeCtx, atlasBotID)
+	comp1Ptr := comp1ID
+	atlasBot.ComputerID = &comp1Ptr
+	if err := fx.botsStore.Bots().Put(acmeCtx, atlasBot); err != nil {
+		t.Fatalf("pair atlasBot to comp1: %v", err)
+	}
+	writeBotFile(atlasBotID, "memory/paired-comp.md", "v1", 0)
+	if countCmds(dev2ID) != 1 || countCmds(acmeDeviceID) != 0 {
+		t.Fatalf("paired computer must route ONLY to dev2ID; got dev1=%d dev2=%d",
+			countCmds(acmeDeviceID), countCmds(dev2ID))
+	}
+
+	// 5. Paired ComputerID whose device is REVOKED -> 0 commands (never leaks to acmeDeviceID!).
+	compRevPtr := compRev
+	atlasBot.ComputerID = &compRevPtr
+	_ = fx.botsStore.Bots().Put(acmeCtx, atlasBot)
+	writeBotFile(atlasBotID, "memory/paired-revoked.md", "v1", 0)
+	if countCmds(dev2ID) != 1 || countCmds(acmeDeviceID) != 0 || countCmds(devRevID) != 0 {
+		t.Fatalf("revoked paired computer must enqueue 0 new commands; got dev1=%d dev2=%d rev=%d",
+			countCmds(acmeDeviceID), countCmds(dev2ID), countCmds(devRevID))
+	}
+
+	// 6. Unpaired bot with NO lease on multi-device account -> NEVER broadcasts single-bot write!
+	writeBotFile(quietBotID, "SOUL.md", "# Quiet Soul Updated\n", 1)
+	if countCmds(acmeDeviceID) != 0 || countCmds(dev2ID) != 1 {
+		t.Fatalf("unpaired bot must NOT broadcast across account devices; got dev1=%d dev2=%d",
+			countCmds(acmeDeviceID), countCmds(dev2ID))
+	}
+
+	// 7. Account-wide PutSharedMemory STILL fans out to ALL active unrevoked devices (dev1 + dev2, NOT devRevID!).
+	sharedReq := httptest.NewRequest(http.MethodPut, "/api/v1/memory/shared",
+		strings.NewReader(`{"path":"shared/MEMORY.md","content":"# Broadcast Shared\n","base_rev":1}`))
+	sharedReq.Header.Set("Content-Type", "application/json")
+	sharedReq = sharedReq.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(sharedReq.Context(), acmeAccountID), ownerPrincipal))
+	rec := httptest.NewRecorder()
+	h.PutSharedMemory(rec, sharedReq, gen.PutSharedMemoryParams{})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PutSharedMemory = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	if countCmds(acmeDeviceID) != 1 || countCmds(dev2ID) != 2 || countCmds(devRevID) != 0 {
+		t.Fatalf("PutSharedMemory must fan out to all active devices (dev1=1, dev2=2, rev=0); got dev1=%d dev2=%d rev=%d",
+			countCmds(acmeDeviceID), countCmds(dev2ID), countCmds(devRevID))
+	}
+
+	// 8. Single-bot, single-device account with NO lease and NO ComputerID -> resolves lone host device (globex has 1 bot, 1 device, 0 leases).
+	globexCtx := ports.WithAccount(ctx, globexAccountID)
+	globexPrincipal := authzenforcer.Principal{
+		Subject: authzenforcer.SubjectForUser(globexOwnerID), UserID: globexOwnerID, AccountID: globexAccountID,
+	}
+	gReq := httptest.NewRequest(http.MethodPut, "/api/v1/bots/"+globexBotID+"/memory/file",
+		strings.NewReader(`{"path":"memory/solo.md","content":"solo host","base_rev":0}`))
+	gReq.Header.Set("Content-Type", "application/json")
+	gReq = gReq.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(gReq.Context(), globexAccountID), globexPrincipal))
+	rec = httptest.NewRecorder()
+	h.WriteMemoryFile(rec, gReq, globexBotID, gen.WriteMemoryFileParams{})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("single-bot host write = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	gCmds, err := fx.devStore.Commands.ListPending(globexCtx, globexDeviceID, 10)
+	if err != nil || len(gCmds) != 1 {
+		t.Fatalf("single-bot host expected 1 queued command on globexDeviceID, got len=%d err=%v", len(gCmds), err)
+	}
+}
+
+// TestBugbot5_ScrubTextPreservesSecretPlaceholdersAndApplierReplay verifies Defect 5:
+// scrubText preserves [secret:<name>], {{secret:<name>}}, and [REDACTED:secret:<name>]
+// placeholders without mangling them into [secret:[REDACTED]], while still scrubbing real
+// secrets, and bot-side applier idempotent replay matches cleanly.
+func TestBugbot5_ScrubTextPreservesSecretPlaceholdersAndApplierReplay(t *testing.T) {
+	fx := newTestFixture(t)
+	ctx := context.Background()
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+
+	const namedSecretVal = "crm-super-live-secret-99887766"
+	fileStore, err := memstore.New(memstore.Config{
+		Tx:          fx.botsStore,
+		MemoryFiles: fx.botsStore.MemoryFiles(),
+		Journal:     fx.botsStore.MemoryJournal(),
+		BotRepo:     fx.botsStore.Bots(),
+		Secrets: []contextasm.NamedSecret{
+			{Name: "crm_key", Value: namedSecretVal},
+		},
+	})
+	if err != nil {
+		t.Fatalf("memstore.New(with NamedSecret): %v", err)
+	}
+
+	h, err := cloudmemory.NewHandler(cloudmemory.Config{
+		Store:       fileStore,
+		Bots:        fx.botsStore.Bots(),
+		MemoryFiles: fx.botsStore.MemoryFiles(),
+		Journal:     fx.botsStore.MemoryJournal(),
+		Tx:          fx.botsStore,
+		Commands:    newTestCommandAdapter(fx.devStore.Commands),
+		BotLeases:   fx.devStore.BotLeases,
+		Devices:     fx.devStore.Devices,
+		Enforcer:    fx.enforcer,
+		Logger:      fx.logger,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+
+	ownerPrincipal := authzenforcer.Principal{
+		Subject: authzenforcer.SubjectForUser(acmeOwnerID), UserID: acmeOwnerID, AccountID: acmeAccountID,
+	}
+	inputContent := "CRM uses " + namedSecretVal +
+		"\nKeep [secret:crm_key]" +
+		"\nRaw api_key=sk-1234567890abcdef1234567890" +
+		"\nx-api-key: rawhdrvalue999\n"
+	bodyBytes, _ := json.Marshal(map[string]any{
+		"path":     "memory/placeholders.md",
+		"content":  inputContent,
+		"base_rev": 0,
+	})
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/bots/"+atlasBotID+"/memory/file", bytes.NewReader(bodyBytes))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(req.Context(), acmeAccountID), ownerPrincipal))
+	rec := httptest.NewRecorder()
+	h.WriteMemoryFile(rec, req, atlasBotID, gen.WriteMemoryFileParams{})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("WriteMemoryFile = %d; body=%s", rec.Code, rec.Body.String())
+	}
+
+	var wrote gen.MemoryFile
+	if err := json.Unmarshal(rec.Body.Bytes(), &wrote); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if strings.Contains(wrote.Content, namedSecretVal) || strings.Contains(wrote.Content, "sk-1234567890") || strings.Contains(wrote.Content, "rawhdrvalue999") {
+		t.Fatalf("real secret leaked in response content: %q", wrote.Content)
+	}
+	if strings.Contains(wrote.Content, "[secret:[REDACTED]]") {
+		t.Fatalf("placeholder was mangled into [secret:[REDACTED]]: %q", wrote.Content)
+	}
+	if strings.Count(wrote.Content, "[secret:crm_key]") != 2 {
+		t.Fatalf("expected 2 intact [secret:crm_key] placeholders, got: %q", wrote.Content)
+	}
+
+	// ReadMemoryFile also preserves [secret:crm_key] verbatim.
+	readReq := httptest.NewRequest(http.MethodGet, "/api/v1/bots/"+atlasBotID+"/memory/file?path=memory/placeholders.md", nil)
+	readReq = readReq.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(readReq.Context(), acmeAccountID), ownerPrincipal))
+	p := "memory/placeholders.md"
+	rec = httptest.NewRecorder()
+	h.ReadMemoryFile(rec, readReq, atlasBotID, gen.ReadMemoryFileParams{Path: &p})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "[secret:crm_key]") || strings.Contains(rec.Body.String(), "[secret:[REDACTED]]") {
+		t.Fatalf("ReadMemoryFile mangled placeholder: (%d, %s)", rec.Code, rec.Body.String())
+	}
+
+	// Verify [secret:crm_key], {{secret:stripe_key}}, and [REDACTED:secret:openai_key]
+	// all survive handlers.go's scrubText verbatim in ListMemoryFiles and ListMemoryJournal,
+	// while raw inline secrets in the same text are still redacted.
+	allContent := "A=[secret:crm_key] B={{secret:stripe_key}} C=[REDACTED:secret:openai_key] raw_secret=supersecretval99"
+	wantAll := "A=[secret:crm_key] B={{secret:stripe_key}} C=[REDACTED:secret:openai_key] raw_secret=[REDACTED]"
+	_ = fx.botsStore.MemoryFiles().Put(acmeCtx, bots.MemoryFile{
+		AccountID: acmeAccountID,
+		BotID:     atlasBotID,
+		Path:      "memory/all-placeholders.md",
+		Content:   allContent,
+		Rev:       1,
+		UpdatedAt: time.Now().UTC(),
+	})
+	_ = fx.botsStore.MemoryJournal().Put(acmeCtx, bots.MemoryJournal{
+		ID:        "01J00000000000000000JRNPLC",
+		AccountID: acmeAccountID,
+		BotID:     atlasBotID,
+		Path:      "memory/all-placeholders.md",
+		After:     &allContent,
+		Actor:     "person:" + acmeOwnerID,
+		CreatedAt: time.Now().UTC(),
+	})
+
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/bots/"+atlasBotID+"/memory", nil)
+	listReq = listReq.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(listReq.Context(), acmeAccountID), ownerPrincipal))
+	rec = httptest.NewRecorder()
+	h.ListMemoryFiles(rec, listReq, atlasBotID, gen.ListMemoryFilesParams{})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ListMemoryFiles = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	var listResp struct {
+		Items []gen.MemoryFile `json:"items"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &listResp)
+	foundAll := false
+	for _, it := range listResp.Items {
+		if it.Path == "memory/all-placeholders.md" {
+			foundAll = true
+			if it.Content != wantAll {
+				t.Fatalf("ListMemoryFiles all-placeholders content = %q, want %q", it.Content, wantAll)
+			}
+		}
+	}
+	if !foundAll {
+		t.Fatalf("expected memory/all-placeholders.md in ListMemoryFiles response")
+	}
+
+	jPath := "memory/all-placeholders.md"
+	jReq := httptest.NewRequest(http.MethodGet, "/api/v1/bots/"+atlasBotID+"/memory/journal?path="+jPath, nil)
+	jReq = jReq.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(jReq.Context(), acmeAccountID), ownerPrincipal))
+	rec = httptest.NewRecorder()
+	h.ListMemoryJournal(rec, jReq, atlasBotID, gen.ListMemoryJournalParams{Path: &jPath})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ListMemoryJournal = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	var jResp struct {
+		Items []gen.MemoryJournalEntry `json:"items"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &jResp)
+	if len(jResp.Items) != 1 || jResp.Items[0].After == nil || *jResp.Items[0].After != wantAll {
+		t.Fatalf("ListMemoryJournal all-placeholders = %+v, want After=%q", jResp.Items, wantAll)
+	}
+
+	// Bot-side applier applies & idempotently replays MemoryWriteCommand containing [secret:crm_key]!
+	queued, err := fx.devStore.Commands.ListPending(acmeCtx, acmeDeviceID, 10)
+	if err != nil || len(queued) != 1 {
+		t.Fatalf("expected 1 queued command, got len=%d err=%v", len(queued), err)
+	}
+	botDBPath := filepath.Join(t.TempDir(), "bot_placeholders.db")
+	botRunner, err := migrate.OpenBot(ctx, botDBPath)
+	if err != nil {
+		t.Fatalf("migrate.OpenBot: %v", err)
+	}
+	_, _ = botRunner.Up(ctx)
+	_ = botRunner.Close()
+	botCore, err := corestore.Open(ctx, corestore.Config{Dialect: corestore.DialectSQLite, DSN: botDBPath})
+	if err != nil {
+		t.Fatalf("corestore.Open(bot): %v", err)
+	}
+	t.Cleanup(func() { _ = botCore.Close() })
+	botBots, _ := bots.New(botCore.DB(), bots.DialectSQLite)
+	_ = botBots.Bots().Put(acmeCtx, bots.Bot{ID: atlasBotID, AccountID: acmeAccountID, Name: "atlas", Placement: "local", ApprovalMode: "supervised", MemoryOn: true, CreatedAt: fx.now})
+	botFileStore, _ := memstore.New(memstore.Config{
+		Tx: botBots, MemoryFiles: botBots.MemoryFiles(), Journal: botBots.MemoryJournal(), BotRepo: botBots.Bots(),
+	})
+	reg := newFakeApplierRegistry()
+	if err := cloudmemory.RegisterAppliers(reg, botFileStore, fx.logger); err != nil {
+		t.Fatalf("RegisterAppliers: %v", err)
+	}
+
+	// First apply + idempotent replay must BOTH succeed without revision_conflict!
+	for attempt := 1; attempt <= 2; attempt++ {
+		res, dispErr := reg.Dispatch(ctx, queued[0].ToPortCommand())
+		if dispErr != nil || res.Rejected {
+			t.Fatalf("applier attempt %d failed: res=%+v err=%v", attempt, res, dispErr)
+		}
+	}
+	applied, err := botFileStore.ReadFile(acmeCtx, atlasBotID, "memory/placeholders.md")
+	if err != nil || strings.Count(applied.Content, "[secret:crm_key]") != 2 {
+		t.Fatalf("bot applied content = (%+v, %v), want 2 [secret:crm_key] placeholders", applied, err)
+	}
+}
+
+// TestBugbot6_AtomicCommandEnqueueRollbackAndRetry verifies Defect 6:
+// Memory write/undo and command enqueue execute atomically (via shared SQL tx when DB is
+// wired, or compensating rollback when a custom Commands fake fails), so retrying with the
+// same base_rev + Idempotency-Key succeeds with 200 instead of hitting a spurious 409 conflict.
+func TestBugbot6_AtomicCommandEnqueueRollbackAndRetry(t *testing.T) {
+	ownerPrincipal := authzenforcer.Principal{
+		Subject: authzenforcer.SubjectForUser(acmeOwnerID), UserID: acmeOwnerID, AccountID: acmeAccountID,
+	}
+
+	// Subtest A: Shared SQL transaction rollback when INSERT INTO commands fails.
+	t.Run("shared_sql_tx_rollback_and_retry", func(t *testing.T) {
+		fx := newTestFixture(t)
+		acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+
+		h, err := cloudmemory.NewHandler(cloudmemory.Config{
+			Bots:        fx.botsStore.Bots(),
+			MemoryFiles: fx.botsStore.MemoryFiles(),
+			Journal:     fx.botsStore.MemoryJournal(),
+			Tx:          fx.botsStore,
+			DB:          fx.coreStore.DB(),
+			Enforcer:    fx.enforcer,
+			Logger:      fx.logger,
+		})
+		if err != nil {
+			t.Fatalf("NewHandler(with DB): %v", err)
+		}
+
+		// Install SQLite trigger forcing commands INSERT to fail mid-transaction.
+		if err := fx.coreStore.DB().Exec(`CREATE TRIGGER fail_cmd_insert BEFORE INSERT ON commands BEGIN SELECT RAISE(ABORT, 'simulated enqueue failure'); END;`).Error; err != nil {
+			t.Fatalf("create trigger: %v", err)
+		}
+
+		const idemKey = "atomic-sql-write-1"
+		writeBody := `{"path":"memory/atomic-sql.md","content":"atomic v1","base_rev":0}`
+		doWrite := func() *httptest.ResponseRecorder {
+			r := httptest.NewRequest(http.MethodPut, "/api/v1/bots/"+atlasBotID+"/memory/file", strings.NewReader(writeBody))
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set(httpx.HeaderIdempotencyKey, idemKey)
+			r = r.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(r.Context(), acmeAccountID), ownerPrincipal))
+			rec := httptest.NewRecorder()
+			h.WriteMemoryFile(rec, r, atlasBotID, gen.WriteMemoryFileParams{})
+			return rec
+		}
+
+		rec := doWrite()
+		if rec.Code < 500 {
+			t.Fatalf("expected 5xx on failed SQL enqueue, got %d; body=%s", rec.Code, rec.Body.String())
+		}
+		if _, err := fx.botsStore.MemoryFiles().Get(acmeCtx, bots.MemoryFileKey(atlasBotID, "memory/atomic-sql.md")); !errors.Is(err, ports.ErrNotFound) {
+			t.Fatalf("expected memory_files row rolled back, got err=%v", err)
+		}
+		jPage, _ := fx.botsStore.MemoryJournal().ListByBotPath(acmeCtx, atlasBotID, "memory/atomic-sql.md", ports.ListOpts{Limit: 10})
+		if len(jPage.Items) != 0 {
+			t.Fatalf("expected 0 journal rows after tx rollback, got %d", len(jPage.Items))
+		}
+
+		// Drop trigger and retry the EXACT same request (base_rev=0 + same Idempotency-Key) -> 200 OK!
+		if err := fx.coreStore.DB().Exec(`DROP TRIGGER fail_cmd_insert;`).Error; err != nil {
+			t.Fatalf("drop trigger: %v", err)
+		}
+		rec = doWrite()
+		if rec.Code != http.StatusOK {
+			t.Fatalf("retry after SQL rollback = %d, want 200 (no spurious 409!); body=%s", rec.Code, rec.Body.String())
+		}
+		cmds, _ := fx.devStore.Commands.ListPending(acmeCtx, acmeDeviceID, 10)
+		if len(cmds) != 1 || cmds[0].Type != cloudmemory.CommandTypeMemoryWrite {
+			t.Fatalf("expected 1 queued memory.write command after retry, got %+v", cmds)
+		}
+	})
+
+	// Subtest B: Compensating rollback with injected flaky ports.Commands on write, undo, and shared write.
+	t.Run("compensating_rollback_on_flaky_commands", func(t *testing.T) {
+		fx := newTestFixture(t)
+		acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+
+		flaky := &flakyCommands{delegate: newTestCommandAdapter(fx.devStore.Commands)}
+		h, err := cloudmemory.NewHandler(cloudmemory.Config{
+			Bots:        fx.botsStore.Bots(),
+			MemoryFiles: fx.botsStore.MemoryFiles(),
+			Journal:     fx.botsStore.MemoryJournal(),
+			Tx:          fx.botsStore,
+			Commands:    flaky,
+			BotLeases:   fx.devStore.BotLeases,
+			Devices:     fx.devStore.Devices,
+			Enforcer:    fx.enforcer,
+			Logger:      fx.logger,
+		})
+		if err != nil {
+			t.Fatalf("NewHandler(flaky): %v", err)
+		}
+
+		// 1. WriteMemoryFile (update existing rev=1 -> rev=2): first fails, rollback restores rev=1, retry succeeds 200!
+		flaky.failRemaining.Store(1)
+		writeReq := func() *httptest.ResponseRecorder {
+			r := httptest.NewRequest(http.MethodPut, "/api/v1/bots/"+atlasBotID+"/memory/file",
+				strings.NewReader(`{"path":"MEMORY.md","content":"updated after retry","base_rev":1}`))
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set(httpx.HeaderIdempotencyKey, "flaky-write-1")
+			r = r.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(r.Context(), acmeAccountID), ownerPrincipal))
+			rec := httptest.NewRecorder()
+			h.WriteMemoryFile(rec, r, atlasBotID, gen.WriteMemoryFileParams{})
+			return rec
+		}
+		if rec := writeReq(); rec.Code < 500 {
+			t.Fatalf("first flaky write = %d, want 5xx", rec.Code)
+		}
+		cur, err := fx.botsStore.MemoryFiles().Get(acmeCtx, bots.MemoryFileKey(atlasBotID, "MEMORY.md"))
+		if err != nil || cur.Rev != 1 {
+			t.Fatalf("expected MEMORY.md rolled back to rev=1, got (%+v, %v)", cur, err)
+		}
+		if rec := writeReq(); rec.Code != http.StatusOK {
+			t.Fatalf("retry flaky write = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+
+		// 2. UndoMemoryChange: first fails, rollback restores rev=2, retry succeeds 200!
+		jPage, _ := fx.botsStore.MemoryJournal().ListByBotPath(acmeCtx, atlasBotID, "MEMORY.md", ports.ListOpts{Limit: 10})
+		latestJID := jPage.Items[0].ID
+		flaky.failRemaining.Store(1)
+		undoReq := func() *httptest.ResponseRecorder {
+			r := httptest.NewRequest(http.MethodPost, "/api/v1/bots/"+atlasBotID+"/memory/undo",
+				strings.NewReader(fmt.Sprintf(`{"journal_id":%q}`, latestJID)))
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set(httpx.HeaderIdempotencyKey, "flaky-undo-1")
+			r = r.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(r.Context(), acmeAccountID), ownerPrincipal))
+			rec := httptest.NewRecorder()
+			h.UndoMemoryChange(rec, r, atlasBotID, gen.UndoMemoryChangeParams{})
+			return rec
+		}
+		if rec := undoReq(); rec.Code < 500 {
+			t.Fatalf("first flaky undo = %d, want 5xx", rec.Code)
+		}
+		cur, _ = fx.botsStore.MemoryFiles().Get(acmeCtx, bots.MemoryFileKey(atlasBotID, "MEMORY.md"))
+		if cur.Rev != 2 {
+			t.Fatalf("expected MEMORY.md rolled back to rev=2 after undo enqueue fail, got rev=%d", cur.Rev)
+		}
+		if rec := undoReq(); rec.Code != http.StatusOK {
+			t.Fatalf("retry flaky undo = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+
+		// 3. PutSharedMemory: first fails, rollback restores rev=1, retry succeeds 200!
+		flaky.failRemaining.Store(1)
+		sharedReq := func() *httptest.ResponseRecorder {
+			r := httptest.NewRequest(http.MethodPut, "/api/v1/memory/shared",
+				strings.NewReader(`{"path":"shared/MEMORY.md","content":"shared after retry","base_rev":1}`))
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set(httpx.HeaderIdempotencyKey, "flaky-shared-1")
+			r = r.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(r.Context(), acmeAccountID), ownerPrincipal))
+			rec := httptest.NewRecorder()
+			h.PutSharedMemory(rec, r, gen.PutSharedMemoryParams{})
+			return rec
+		}
+		if rec := sharedReq(); rec.Code < 500 {
+			t.Fatalf("first flaky shared write = %d, want 5xx", rec.Code)
+		}
+		curShared, _ := fx.botsStore.MemoryFiles().Get(acmeCtx, bots.MemoryFileKey(acmeAccountID, "shared/MEMORY.md"))
+		if curShared.Rev != 1 {
+			t.Fatalf("expected shared/MEMORY.md rolled back to rev=1, got rev=%d", curShared.Rev)
+		}
+		if rec := sharedReq(); rec.Code != http.StatusOK {
+			t.Fatalf("retry flaky shared write = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+	})
+}
+
+// TestBugbot7_ReplicatedUndoCreationPaginationAndDiskBootstrapped verifies Defect 7:
+// applyReplicatedMemoryUndo reverts file creation (RestoredContent == nil) even when
+// a file has > 50 or > 200 revisions (paginated journal lookup) OR was disk-bootstrapped
+// with 0 local journal rows, while rejecting revision_conflict if local rev diverged.
+func TestBugbot7_ReplicatedUndoCreationPaginationAndDiskBootstrapped(t *testing.T) {
+	ctx := context.Background()
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+	now := time.Now().UTC()
+
+	setupBotStore := func(t *testing.T) (*bots.Store, *memstore.FileStore, string) {
+		t.Helper()
+		dataDir := t.TempDir()
+		dbPath := filepath.Join(dataDir, "bot.db")
+		runner, err := migrate.OpenBot(ctx, dbPath)
+		if err != nil {
+			t.Fatalf("migrate.OpenBot: %v", err)
+		}
+		if _, err := runner.Up(ctx); err != nil {
+			_ = runner.Close()
+			t.Fatalf("migrate.OpenBot Up: %v", err)
+		}
+		_ = runner.Close()
+		cStore, err := corestore.Open(ctx, corestore.Config{Dialect: corestore.DialectSQLite, DSN: dbPath})
+		if err != nil {
+			t.Fatalf("corestore.Open: %v", err)
+		}
+		t.Cleanup(func() { _ = cStore.Close() })
+		bStore, err := bots.New(cStore.DB(), bots.DialectSQLite)
+		if err != nil {
+			t.Fatalf("bots.New: %v", err)
+		}
+		if err := bStore.Bots().Put(acmeCtx, bots.Bot{
+			ID: atlasBotID, AccountID: acmeAccountID, Name: "atlas",
+			Placement: "local", ApprovalMode: "supervised", MemoryOn: true, CreatedAt: now,
+		}); err != nil {
+			t.Fatalf("seed bot: %v", err)
+		}
+		fs, err := memstore.New(memstore.Config{
+			DataDir:          dataDir,
+			DefaultAccountID: acmeAccountID,
+			Tx:               bStore,
+			MemoryFiles:      bStore.MemoryFiles(),
+			Journal:          bStore.MemoryJournal(),
+			BotRepo:          bStore.Bots(),
+		})
+		if err != nil {
+			t.Fatalf("memstore.New: %v", err)
+		}
+		return bStore, fs, dataDir
+	}
+
+	// Subtest A: 215 revisions (> 50 AND > MaxPageLimit 200!) with WithApplierRepos paginates to creation row.
+	t.Run("paginates_past_200_revisions", func(t *testing.T) {
+		bStore, fs, dataDir := setupBotStore(t)
+		actor := memstore.Actor{Kind: memstore.ActorPerson, ID: acmeOwnerID}
+		for rev := int64(0); rev < 215; rev++ {
+			if _, err := fs.Write(acmeCtx, atlasBotID, "memory/deep.md", fmt.Sprintf("rev %d", rev+1), rev, actor); err != nil {
+				t.Fatalf("write rev %d: %v", rev+1, err)
+			}
+		}
+
+		reg := newFakeApplierRegistry()
+		if err := cloudmemory.RegisterAppliers(
+			reg, fs, slog.New(slog.DiscardHandler),
+			cloudmemory.WithApplierRepos(bStore.MemoryFiles(), bStore.MemoryJournal(), bStore, dataDir),
+		); err != nil {
+			t.Fatalf("RegisterAppliers: %v", err)
+		}
+
+		undoPayload, _ := json.Marshal(cloudmemory.MemoryUndoCommand{
+			BotID:           atlasBotID,
+			JournalID:       "01J00000000000000000CLDJRN", // unknown cloud journal ID
+			Path:            "memory/deep.md",
+			BaseRev:         215,
+			TargetRev:       0,
+			RestoredContent: nil,
+			HasTargetState:  true,
+			Actor:           "person:" + acmeOwnerID,
+		})
+		res, err := reg.Dispatch(ctx, ports.Command{
+			DeviceID: acmeDeviceID, CSeq: 1, AccountID: acmeAccountID,
+			Type: cloudmemory.CommandTypeMemoryUndo, Payload: undoPayload,
+		})
+		if err != nil || res.Rejected {
+			t.Fatalf("replicated undo across 215 revisions failed: res=%+v err=%v", res, err)
+		}
+		if _, readErr := fs.ReadFile(acmeCtx, atlasBotID, "memory/deep.md"); !errors.Is(readErr, memstore.ErrNotFound) {
+			t.Fatalf("expected memory/deep.md deleted after creation undo, got err=%v", readErr)
+		}
+		// Replay is idempotent.
+		res, err = reg.Dispatch(ctx, ports.Command{
+			DeviceID: acmeDeviceID, CSeq: 1, AccountID: acmeAccountID,
+			Type: cloudmemory.CommandTypeMemoryUndo, Payload: undoPayload,
+		})
+		if err != nil || res.Rejected {
+			t.Fatalf("replicated undo idempotent replay failed: res=%+v err=%v", res, err)
+		}
+	})
+
+	// Subtest B: 60 revisions (> 50) without WithApplierRepos (default 3-arg RegisterAppliers) still succeeds!
+	t.Run("over_50_revisions_without_opts", func(t *testing.T) {
+		_, fs, _ := setupBotStore(t)
+		actor := memstore.Actor{Kind: memstore.ActorPerson, ID: acmeOwnerID}
+		for rev := int64(0); rev < 60; rev++ {
+			if _, err := fs.Write(acmeCtx, atlasBotID, "memory/sixty.md", fmt.Sprintf("rev %d", rev+1), rev, actor); err != nil {
+				t.Fatalf("write rev %d: %v", rev+1, err)
+			}
+		}
+
+		reg := newFakeApplierRegistry()
+		if err := cloudmemory.RegisterAppliers(reg, fs, slog.New(slog.DiscardHandler)); err != nil {
+			t.Fatalf("RegisterAppliers: %v", err)
+		}
+
+		undoPayload, _ := json.Marshal(cloudmemory.MemoryUndoCommand{
+			BotID:           atlasBotID,
+			JournalID:       "01J00000000000000000CLD060",
+			Path:            "memory/sixty.md",
+			BaseRev:         60,
+			TargetRev:       0,
+			RestoredContent: nil,
+			HasTargetState:  true,
+			Actor:           "person:" + acmeOwnerID,
+		})
+		res, err := reg.Dispatch(ctx, ports.Command{
+			DeviceID: acmeDeviceID, CSeq: 1, AccountID: acmeAccountID,
+			Type: cloudmemory.CommandTypeMemoryUndo, Payload: undoPayload,
+		})
+		if err != nil || res.Rejected {
+			t.Fatalf("replicated undo across 60 revisions failed: res=%+v err=%v", res, err)
+		}
+		if _, readErr := fs.ReadFile(acmeCtx, atlasBotID, "memory/sixty.md"); !errors.Is(readErr, memstore.ErrNotFound) {
+			t.Fatalf("expected memory/sixty.md deleted, got err=%v", readErr)
+		}
+	})
+
+	// Subtest C: Disk-bootstrapped file with ZERO local journal entries.
+	t.Run("disk_bootstrapped_file_direct_delete_and_conflict_guard", func(t *testing.T) {
+		bStore, fs, dataDir := setupBotStore(t)
+
+		// Seed both SQL memory_files row (rev=3, NO journal rows!) and on-disk file.
+		diskPath := filepath.Join(dataDir, "bots", atlasBotID, "memory", "bootstrapped.md")
+		if err := os.MkdirAll(filepath.Dir(diskPath), 0o750); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.WriteFile(diskPath, []byte("# Bootstrapped from disk\n"), 0o600); err != nil {
+			t.Fatalf("write disk file: %v", err)
+		}
+		if err := bStore.MemoryFiles().Put(acmeCtx, bots.MemoryFile{
+			AccountID: acmeAccountID,
+			BotID:     atlasBotID,
+			Path:      "memory/bootstrapped.md",
+			Content:   "# Bootstrapped from disk\n",
+			Rev:       3,
+			UpdatedAt: now,
+		}); err != nil {
+			t.Fatalf("seed memory_files row: %v", err)
+		}
+
+		reg := newFakeApplierRegistry()
+		if err := cloudmemory.RegisterAppliers(
+			reg, fs, slog.New(slog.DiscardHandler),
+			cloudmemory.WithApplierRepos(bStore.MemoryFiles(), bStore.MemoryJournal(), bStore, dataDir),
+		); err != nil {
+			t.Fatalf("RegisterAppliers: %v", err)
+		}
+
+		// Mismatched BaseRev -> rejected with revision_conflict, file stays intact.
+		badPayload, _ := json.Marshal(cloudmemory.MemoryUndoCommand{
+			BotID:           atlasBotID,
+			JournalID:       "01J00000000000000000CLDBST",
+			Path:            "memory/bootstrapped.md",
+			BaseRev:         99,
+			TargetRev:       0,
+			RestoredContent: nil,
+			HasTargetState:  true,
+		})
+		res, err := reg.Dispatch(ctx, ports.Command{
+			DeviceID: acmeDeviceID, CSeq: 1, AccountID: acmeAccountID,
+			Type: cloudmemory.CommandTypeMemoryUndo, Payload: badPayload,
+		})
+		if err != nil || !res.Rejected || res.Reason != "revision_conflict" {
+			t.Fatalf("mismatched BaseRev on bootstrapped file: res=%+v err=%v, want revision_conflict", res, err)
+		}
+
+		// Matching BaseRev -> removes SQL row + disk file cleanly without journal_not_found!
+		okPayload, _ := json.Marshal(cloudmemory.MemoryUndoCommand{
+			BotID:           atlasBotID,
+			JournalID:       "01J00000000000000000CLDBST",
+			Path:            "memory/bootstrapped.md",
+			BaseRev:         3,
+			TargetRev:       0,
+			RestoredContent: nil,
+			HasTargetState:  true,
+		})
+		res, err = reg.Dispatch(ctx, ports.Command{
+			DeviceID: acmeDeviceID, CSeq: 2, AccountID: acmeAccountID,
+			Type: cloudmemory.CommandTypeMemoryUndo, Payload: okPayload,
+		})
+		if err != nil || res.Rejected {
+			t.Fatalf("matching BaseRev undo on bootstrapped file failed: res=%+v err=%v", res, err)
+		}
+		if _, readErr := fs.ReadFile(acmeCtx, atlasBotID, "memory/bootstrapped.md"); !errors.Is(readErr, memstore.ErrNotFound) {
+			t.Fatalf("expected memory/bootstrapped.md deleted from FileStore, got err=%v", readErr)
+		}
+		if _, statErr := os.Stat(diskPath); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("expected disk file removed, stat err=%v", statErr)
+		}
+	})
 }

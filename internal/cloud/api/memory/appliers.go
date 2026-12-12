@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
-	"sync"
 	"time"
+	"unicode"
 
 	"github.com/go-chi/chi/v5"
 
@@ -19,9 +21,11 @@ import (
 	localapi "github.com/hugo-ai/hugo/internal/bot/api"
 	botapp "github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/bot/eventlog"
+	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	memstore "github.com/hugo-ai/hugo/internal/memory/store"
 	"github.com/hugo-ai/hugo/internal/store/bots"
+	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/pkg/ports"
 )
 
@@ -68,10 +72,48 @@ type SharedMemoryWriteCommand struct {
 	UpdatedAt time.Time `json:"updated_at,omitempty"`
 }
 
+// ApplierOption configures optional backing repositories and disk root for
+// RegisterAppliers so replicated creation-undo commands can paginate unlimited
+// journal histories and directly remove disk-bootstrapped files.
+type ApplierOption func(*applierDeps)
+
+type applierDeps struct {
+	memoryFiles memstore.MemoryFileStore
+	journal     ports.MemoryJournalRepo[bots.MemoryJournal]
+	tx          ports.Tx
+	dataDir     string
+	clock       ports.Clock
+}
+
+// WithApplierRepos attaches the local SQL repositories and DataDir backing
+// store so applyReplicatedMemoryUndo paginates unlimited journal history and
+// handles disk-bootstrapped files cleanly.
+func WithApplierRepos(
+	memoryFiles memstore.MemoryFileStore,
+	journal ports.MemoryJournalRepo[bots.MemoryJournal],
+	tx ports.Tx,
+	dataDir string,
+) ApplierOption {
+	return func(d *applierDeps) {
+		d.memoryFiles = memoryFiles
+		d.journal = journal
+		d.tx = tx
+		d.dataDir = strings.TrimSpace(dataDir)
+	}
+}
+
+// WithApplierDataDir attaches a confined local dataDir root for disk-backed
+// FileStore instances without SQL repositories.
+func WithApplierDataDir(dataDir string) ApplierOption {
+	return func(d *applierDeps) {
+		d.dataDir = strings.TrimSpace(dataDir)
+	}
+}
+
 // RegisterAppliers registers the three bot-side memory command appliers
 // (`memory.write`, `memory.undo`, `memory.shared.write`) on reg so hugod
 // applies cloud-queued memory mutations cleanly and idempotently.
-func RegisterAppliers(reg ports.Appliers, store *memstore.FileStore, logger *slog.Logger) error {
+func RegisterAppliers(reg ports.Appliers, store *memstore.FileStore, logger *slog.Logger, opts ...ApplierOption) error {
 	if reg == nil {
 		return fmt.Errorf("%w: appliers registry is required", ports.ErrInvalidInput)
 	}
@@ -81,6 +123,12 @@ func RegisterAppliers(reg ports.Appliers, store *memstore.FileStore, logger *slo
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
+	deps := applierDeps{clock: ports.RealClock{}}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&deps)
+		}
+	}
 
 	if err := reg.Register(CommandTypeMemoryWrite, func(ctx context.Context, cmd ports.Command) (ports.CommandResult, error) {
 		return applyMemoryWrite(ctx, store, logger, cmd)
@@ -88,7 +136,7 @@ func RegisterAppliers(reg ports.Appliers, store *memstore.FileStore, logger *slo
 		return err
 	}
 	if err := reg.Register(CommandTypeMemoryUndo, func(ctx context.Context, cmd ports.Command) (ports.CommandResult, error) {
-		return applyMemoryUndo(ctx, store, logger, cmd)
+		return applyMemoryUndo(ctx, store, deps, logger, cmd)
 	}); err != nil {
 		return err
 	}
@@ -124,7 +172,7 @@ func applyMemoryWrite(ctx context.Context, store *memstore.FileStore, logger *sl
 	if err != nil {
 		var ce *memstore.ConflictError
 		if errors.As(err, &ce) {
-			if p.Rev > 0 && ce.CurrentRev == p.Rev && ce.CurrentContent == scrubText(p.Content) {
+			if p.Rev > 0 && ce.CurrentRev == p.Rev && canonicalReplayContent(ce.CurrentContent) == canonicalReplayContent(p.Content) {
 				ack, _ := json.Marshal(map[string]any{"bot_id": p.BotID, "path": canonical, "rev": ce.CurrentRev, "replayed": true})
 				logApplier(ctx, logger, acctID, p.BotID, p.RunID, CommandTypeMemoryWrite, "applied_idempotent")
 				return ports.CommandResult{Data: ack}, nil
@@ -144,7 +192,7 @@ func applyMemoryWrite(ctx context.Context, store *memstore.FileStore, logger *sl
 	return ports.CommandResult{Data: ack}, nil
 }
 
-func applyMemoryUndo(ctx context.Context, store *memstore.FileStore, logger *slog.Logger, cmd ports.Command) (ports.CommandResult, error) {
+func applyMemoryUndo(ctx context.Context, store *memstore.FileStore, deps applierDeps, logger *slog.Logger, cmd ports.Command) (ports.CommandResult, error) {
 	acctID := strings.TrimSpace(cmd.AccountID)
 	if acctID == "" {
 		return ports.CommandResult{Rejected: true, Reason: "missing_account_id"}, nil
@@ -162,7 +210,7 @@ func applyMemoryUndo(ctx context.Context, store *memstore.FileStore, logger *slo
 	if err := store.Undo(acctCtx, p.BotID, p.JournalID); err != nil {
 		if errors.Is(err, memstore.ErrNotFound) || errors.Is(err, ports.ErrNotFound) {
 			if p.HasTargetState && strings.TrimSpace(p.Path) != "" {
-				return applyReplicatedMemoryUndo(acctCtx, store, logger, acctID, p)
+				return applyReplicatedMemoryUndo(acctCtx, store, deps, logger, acctID, p)
 			}
 			logApplier(ctx, logger, acctID, p.BotID, "", CommandTypeMemoryUndo, "rejected_not_found")
 			return ports.CommandResult{Rejected: true, Reason: "journal_not_found"}, nil
@@ -182,7 +230,7 @@ func applyMemoryUndo(ctx context.Context, store *memstore.FileStore, logger *slo
 // applyReplicatedMemoryUndo converges a bot's local store when the cloud's
 // journal ULID does not exist locally (because the bot assigned its own local
 // journal ULIDs when applying earlier replicated memory.write commands).
-func applyReplicatedMemoryUndo(ctx context.Context, store *memstore.FileStore, logger *slog.Logger, acctID string, p MemoryUndoCommand) (ports.CommandResult, error) {
+func applyReplicatedMemoryUndo(ctx context.Context, store *memstore.FileStore, deps applierDeps, logger *slog.Logger, acctID string, p MemoryUndoCommand) (ports.CommandResult, error) {
 	canonical, isShared, err := memstore.NormalizePath(p.Path)
 	if err != nil || isShared {
 		return ports.CommandResult{Rejected: true, Reason: "invalid_path"}, nil
@@ -191,7 +239,7 @@ func applyReplicatedMemoryUndo(ctx context.Context, store *memstore.FileStore, l
 		actor := parseCommandActor(p.Actor, "")
 		baseRev := p.BaseRev
 		if cur, readErr := store.ReadFile(ctx, p.BotID, canonical); readErr == nil {
-			if p.TargetRev > 0 && cur.Rev == p.TargetRev && cur.Content == scrubText(*p.RestoredContent) {
+			if p.TargetRev > 0 && cur.Rev == p.TargetRev && canonicalReplayContent(cur.Content) == canonicalReplayContent(*p.RestoredContent) {
 				ack, _ := json.Marshal(map[string]any{"bot_id": p.BotID, "journal_id": p.JournalID, "path": canonical, "rev": cur.Rev, "replayed": true})
 				logApplier(ctx, logger, acctID, p.BotID, "", CommandTypeMemoryUndo, "applied_idempotent")
 				return ports.CommandResult{Data: ack}, nil
@@ -212,33 +260,188 @@ func applyReplicatedMemoryUndo(ctx context.Context, store *memstore.FileStore, l
 		return ports.CommandResult{Data: ack}, nil
 	}
 
-	// Undo of file creation: delete if still present by undoing the local creation entry.
-	if _, readErr := store.ReadFile(ctx, p.BotID, canonical); errors.Is(readErr, memstore.ErrNotFound) {
+	// Undo of file creation: if already absent, ack idempotently.
+	cur, readErr := store.ReadFile(ctx, p.BotID, canonical)
+	if errors.Is(readErr, memstore.ErrNotFound) {
 		ack, _ := json.Marshal(map[string]any{"bot_id": p.BotID, "journal_id": p.JournalID, "path": canonical, "replayed": true})
 		logApplier(ctx, logger, acctID, p.BotID, "", CommandTypeMemoryUndo, "applied_idempotent")
 		return ports.CommandResult{Data: ack}, nil
-	} else if readErr != nil {
+	}
+	if readErr != nil {
 		return ports.CommandResult{}, readErr
 	}
-	entries, listErr := store.ListJournal(ctx, p.BotID, canonical, 50)
-	if listErr != nil {
-		return ports.CommandResult{}, listErr
+
+	// 1. Prefer full cursor-paginated journal lookup when the SQL journal repo
+	// is available so files with any number of revisions (50+, 200+, 1000+)
+	// locate their original creation entry without truncation.
+	creationID, findErr := findCreationJournalID(ctx, store, deps, p.BotID, canonical)
+	if findErr != nil {
+		return ports.CommandResult{}, findErr
 	}
-	for _, e := range entries {
-		if e.Before == nil {
-			if undoErr := store.Undo(ctx, p.BotID, e.ID); undoErr != nil {
-				if isPermanentMemoryErr(undoErr) {
-					return ports.CommandResult{Rejected: true, Reason: permanentReason(undoErr)}, nil
-				}
-				return ports.CommandResult{}, undoErr
+	if creationID != "" {
+		if undoErr := store.Undo(ctx, p.BotID, creationID); undoErr != nil {
+			if isPermanentMemoryErr(undoErr) {
+				return ports.CommandResult{Rejected: true, Reason: permanentReason(undoErr)}, nil
 			}
-			ack, _ := json.Marshal(map[string]any{"bot_id": p.BotID, "journal_id": p.JournalID, "path": canonical})
-			logApplier(ctx, logger, acctID, p.BotID, "", CommandTypeMemoryUndo, "applied")
-			return ports.CommandResult{Data: ack}, nil
+			return ports.CommandResult{}, undoErr
 		}
+		ack, _ := json.Marshal(map[string]any{"bot_id": p.BotID, "journal_id": p.JournalID, "path": canonical})
+		logApplier(ctx, logger, acctID, p.BotID, "", CommandTypeMemoryUndo, "applied")
+		return ports.CommandResult{Data: ack}, nil
 	}
+
+	// 2. Fallback for disk-bootstrapped files (zero local creation journal row):
+	// remove the target file directly once the revision matches.
+	if p.BaseRev > 0 && cur.Rev != p.BaseRev {
+		logApplier(ctx, logger, acctID, p.BotID, "", CommandTypeMemoryUndo, "rejected_conflict")
+		return ports.CommandResult{Rejected: true, Reason: "revision_conflict"}, nil
+	}
+	if deps.memoryFiles != nil || deps.dataDir != "" {
+		if delErr := deleteFileDirect(ctx, deps, acctID, p.BotID, canonical, cur.Content, p.JournalID); delErr != nil {
+			if isPermanentMemoryErr(delErr) {
+				return ports.CommandResult{Rejected: true, Reason: permanentReason(delErr)}, nil
+			}
+			return ports.CommandResult{}, delErr
+		}
+		ack, _ := json.Marshal(map[string]any{"bot_id": p.BotID, "journal_id": p.JournalID, "path": canonical})
+		logApplier(ctx, logger, acctID, p.BotID, "", CommandTypeMemoryUndo, "applied")
+		return ports.CommandResult{Data: ack}, nil
+	}
+
 	logApplier(ctx, logger, acctID, p.BotID, "", CommandTypeMemoryUndo, "rejected_not_found")
 	return ports.CommandResult{Rejected: true, Reason: "journal_not_found"}, nil
+}
+
+func findCreationJournalID(
+	ctx context.Context,
+	store *memstore.FileStore,
+	deps applierDeps,
+	botID, canonical string,
+) (string, error) {
+	if deps.journal != nil {
+		cursor := ""
+		for {
+			page, err := deps.journal.List(ctx, ports.ListOpts{
+				Cursor: cursor,
+				Limit:  ports.MaxPageLimit,
+				Filter: map[string]string{
+					"bot_id": botID,
+					"path":   canonical,
+				},
+			})
+			if err != nil {
+				return "", err
+			}
+			for _, row := range page.Items {
+				if row.Before == nil {
+					return row.ID, nil
+				}
+			}
+			if page.NextCursor == "" {
+				break
+			}
+			cursor = page.NextCursor
+		}
+		return "", nil
+	}
+
+	entries, err := store.ListJournal(ctx, botID, canonical, ports.MaxPageLimit)
+	if err != nil {
+		return "", err
+	}
+	for i := len(entries) - 1; i >= 0; i-- {
+		if entries[i].Before == nil {
+			return entries[i].ID, nil
+		}
+	}
+	return "", nil
+}
+
+func deleteFileDirect(
+	ctx context.Context,
+	deps applierDeps,
+	accountID, botID, canonical, prevContent, journalID string,
+) error {
+	now := time.Now().UTC()
+	if deps.clock != nil {
+		now = deps.clock.Now().UTC()
+	}
+	if deps.memoryFiles != nil {
+		run := func(txCtx context.Context) error {
+			if err := deps.memoryFiles.Delete(txCtx, bots.MemoryFileKey(botID, canonical)); err != nil && !errors.Is(err, ports.ErrNotFound) {
+				return err
+			}
+			if deps.journal != nil {
+				before := scrubText(prevContent)
+				if err := deps.journal.Put(txCtx, bots.MemoryJournal{
+					ID:        corestore.NewULID(),
+					AccountID: accountID,
+					BotID:     botID,
+					Path:      canonical,
+					Before:    &before,
+					After:     nil,
+					Actor:     "undo:" + journalID,
+					CreatedAt: now,
+				}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		if deps.tx != nil {
+			if err := deps.tx.InTx(ctx, run); err != nil {
+				return err
+			}
+		} else if err := run(ctx); err != nil {
+			return err
+		}
+	}
+
+	if deps.dataDir != "" {
+		if err := removeConfinedBotFile(deps.dataDir, botID, canonical); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func removeConfinedBotFile(dataDir, botID, canonical string) error {
+	root, err := os.OpenRoot(dataDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("api/memory: open data root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	rel := "bots/" + botID + "/" + canonical
+	parts := strings.Split(rel, "/")
+	cur := ""
+	for i, part := range parts {
+		if cur == "" {
+			cur = part
+		} else {
+			cur += "/" + part
+		}
+		info, lstatErr := root.Lstat(filepath.FromSlash(cur))
+		if lstatErr != nil {
+			if errors.Is(lstatErr, os.ErrNotExist) {
+				return nil
+			}
+			return lstatErr
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return memstore.ErrPathEscape
+		}
+		if i < len(parts)-1 && !info.IsDir() {
+			return memstore.ErrInvalidPath
+		}
+	}
+	if err := root.Remove(filepath.FromSlash(rel)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func applySharedMemoryWrite(ctx context.Context, store *memstore.FileStore, logger *slog.Logger, cmd ports.Command) (ports.CommandResult, error) {
@@ -269,7 +472,7 @@ func applySharedMemoryWrite(ctx context.Context, store *memstore.FileStore, logg
 	if err != nil {
 		var ce *memstore.ConflictError
 		if errors.As(err, &ce) {
-			if p.Rev > 0 && ce.CurrentRev == p.Rev && ce.CurrentContent == scrubText(p.Content) {
+			if p.Rev > 0 && ce.CurrentRev == p.Rev && canonicalReplayContent(ce.CurrentContent) == canonicalReplayContent(p.Content) {
 				ack, _ := json.Marshal(map[string]any{"path": canonical, "rev": ce.CurrentRev, "replayed": true})
 				logApplier(ctx, logger, acctID, "", p.RunID, CommandTypeSharedMemoryWrite, "applied_idempotent")
 				return ports.CommandResult{Data: ack}, nil
@@ -365,6 +568,36 @@ func MemoryOperationKeys() map[gen.OperationKey]struct{} {
 	}
 }
 
+var errAuthorizerUnavailable = errors.New("api/memory: local authorizer unavailable")
+
+// CasbinLocalAuthorizer adapts a Casbin app.Enforcer (such as
+// *authzenforcer.Enforcer) to localapi.Authorizer for hugod's local API.
+type CasbinLocalAuthorizer struct {
+	enforcer app.Enforcer
+}
+
+// NewCasbinLocalAuthorizer returns a localapi.Authorizer backed by enforcer.
+func NewCasbinLocalAuthorizer(enforcer app.Enforcer) *CasbinLocalAuthorizer {
+	return &CasbinLocalAuthorizer{enforcer: enforcer}
+}
+
+// Can evaluates (sub, dom, obj, act) through Casbin, normalizing bare account
+// IDs to Casbin's "acct:<id>" domain prefix and failing closed if unconfigured.
+func (a *CasbinLocalAuthorizer) Can(ctx context.Context, sub, dom, obj, act string) (bool, error) {
+	if a == nil || isNilEnforcer(a.enforcer) {
+		return false, errAuthorizerUnavailable
+	}
+	sub = strings.TrimSpace(sub)
+	dom = strings.TrimSpace(dom)
+	if sub == "" || dom == "" {
+		return false, nil
+	}
+	if dom != authzenforcer.PlatformDomain && !strings.HasPrefix(dom, authzenforcer.AccountDomainPrefix) {
+		dom = authzenforcer.DomainForAccount(dom)
+	}
+	return a.enforcer.Enforce(ctx, sub, dom, obj, act)
+}
+
 // LocalConfig configures a local hugod HTTP handler serving the 7 memory operations.
 type LocalConfig struct {
 	Handler          *Handler
@@ -384,11 +617,25 @@ type LocalHandler struct {
 	router           chi.Router
 }
 
+func isNilAuthorizer(a localapi.Authorizer) bool {
+	if a == nil {
+		return true
+	}
+	if ca, ok := a.(*CasbinLocalAuthorizer); ok && ca == nil {
+		return true
+	}
+	return false
+}
+
 // NewLocalHandler constructs a LocalHandler exposing all 7 memory operations
-// on a Chi router using the generated OpenAPI handler bindings.
+// on a Chi router using the generated OpenAPI handler bindings. Authorizer is
+// required so local requests never bypass Casbin.
 func NewLocalHandler(cfg LocalConfig) (*LocalHandler, error) {
 	if cfg.Handler == nil {
 		return nil, fmt.Errorf("%w: LocalHandler requires a non-nil Handler", ports.ErrInvalidInput)
+	}
+	if isNilAuthorizer(cfg.Authorizer) {
+		return nil, fmt.Errorf("%w: LocalHandler requires a non-nil Authorizer", ports.ErrInvalidInput)
 	}
 	acct := strings.TrimSpace(cfg.DefaultAccountID)
 	if acct == "" {
@@ -421,70 +668,197 @@ func NewLocalHandler(cfg LocalConfig) (*LocalHandler, error) {
 
 // ServeHTTP dispatches local memory API requests through authz and generated routes.
 func (l *LocalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if l == nil || isNilAuthorizer(l.authorizer) || l.router == nil {
+		httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errAuthorizerUnavailable)
+		return
+	}
 	l.router.ServeHTTP(w, r)
 }
 
 func (l *LocalHandler) authzMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ident, ok := localapi.IdentityFromContext(r.Context())
+		if isNilAuthorizer(l.authorizer) {
+			httpx.ErrorContext(w, r.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, errAuthorizerUnavailable)
+			return
+		}
+
+		ident, req, ok := l.resolveLocalIdentity(r)
 		if !ok {
 			httpx.ErrorContext(w, r.Context(), http.StatusUnauthorized, httpx.CodeInvalidCredentials, errors.New("authentication required"))
 			return
 		}
 
-		obj, act, matched := l.lookupMemoryAuthz(r)
+		// Apply defaultAccountID fallback BEFORE calling authorizeLocal so the
+		// Casbin domain is always populated.
+		acct := strings.TrimSpace(ident.AccountID)
+		if acct == "" {
+			if ctxAcct, hasCtx := ports.AccountFromContext(req.Context()); hasCtx && strings.TrimSpace(ctxAcct) != "" {
+				acct = strings.TrimSpace(ctxAcct)
+			} else {
+				acct = l.defaultAccountID
+			}
+		}
+		ident.AccountID = acct
+
+		obj, act, matched := l.lookupMemoryAuthz(req)
 		if !matched {
-			httpx.ErrorContext(w, r.Context(), http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
+			httpx.ErrorContext(w, req.Context(), http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
 			return
 		}
 
-		allowed, err := l.authorizeLocal(r.Context(), ident, obj, act)
+		allowed, err := l.authorizeLocal(req.Context(), ident, obj, act)
 		if err != nil {
-			httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
+			if errors.Is(err, errAuthorizerUnavailable) {
+				httpx.ErrorContext(w, req.Context(), http.StatusServiceUnavailable, httpx.CodeUnavailable, err)
+				return
+			}
+			httpx.ErrorContext(w, req.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
 			return
 		}
 		if !allowed {
-			httpx.ErrorContext(w, r.Context(), http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
+			httpx.ErrorContext(w, req.Context(), http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
 			return
 		}
 
-		acct := strings.TrimSpace(ident.AccountID)
-		if acct == "" {
-			acct = l.defaultAccountID
-		}
-		ctx := ports.WithAccount(r.Context(), acct)
-		ctx = authzenforcer.WithPrincipal(ctx, authzenforcer.Principal{
-			Subject:   ident.Actor,
-			UserID:    ident.Actor,
-			AccountID: acct,
-		})
-		next.ServeHTTP(w, r.WithContext(ctx))
-	})
-}
-
-func (l *LocalHandler) authorizeLocal(ctx context.Context, ident localapi.Identity, obj, act string) (bool, error) {
-	if l.authorizer != nil {
 		sub := ident.Actor
 		if ident.IsOwner {
 			sub = "role:owner"
 		}
-		ok, err := l.authorizer.Can(ctx, sub, ident.AccountID, obj, act)
-		if err != nil || !ok {
-			return false, err
+		ctx := ports.WithAccount(req.Context(), acct)
+		ctx = authzenforcer.WithPrincipal(ctx, authzenforcer.Principal{
+			Subject:   sub,
+			UserID:    ident.Actor,
+			AccountID: acct,
+		})
+		next.ServeHTTP(w, req.WithContext(ctx))
+	})
+}
+
+// resolveLocalIdentity resolves the local or tunnel caller identity while
+// ensuring X-Hugo-* headers are trusted ONLY over verified TransportTunnel.
+func (l *LocalHandler) resolveLocalIdentity(r *http.Request) (localapi.Identity, *http.Request, bool) {
+	transport := botapp.TransportFromContext(r.Context())
+
+	if transport == botapp.TransportTunnel {
+		if ident, ok := localapi.IdentityFromContext(r.Context()); ok {
+			if ident.Transport != botapp.TransportTunnel || !isSafeLocalHeaderToken(ident.Actor) {
+				return localapi.Identity{}, r, false
+			}
+			return ident, r, true
 		}
-		if !ident.IsOwner && !localHasScope(ident.Scopes, obj, act) {
-			return false, nil
+		actor := strings.TrimSpace(r.Header.Get(localapi.HeaderActor))
+		if !isSafeLocalHeaderToken(actor) {
+			return localapi.Identity{}, r, false
 		}
-		return true, nil
+		acct := strings.TrimSpace(r.Header.Get(localapi.HeaderAccount))
+		if acct != "" && !isSafeLocalHeaderToken(acct) {
+			return localapi.Identity{}, r, false
+		}
+		return localapi.Identity{
+			Actor:     actor,
+			AccountID: acct,
+			Transport: botapp.TransportTunnel,
+			IsOwner:   false,
+			Scopes:    parseLocalTunnelScopes(r.Header.Get(localapi.HeaderScopes)),
+		}, r, true
 	}
+
+	// Non-tunnel transport (loopback/socket): never trust X-Hugo-* headers, and
+	// strip them from the forwarded request so downstream handlers cannot observe them.
+	sanitized := stripHugoIdentityHeaders(r)
+
+	if ident, ok := localapi.IdentityFromContext(sanitized.Context()); ok {
+		if ident.Transport == botapp.TransportTunnel || !ident.IsOwner {
+			return localapi.Identity{}, sanitized, false
+		}
+		ident.Actor = localapi.LocalOwnerActor
+		ident.Transport = transport
+		ident.Scopes = nil
+		return ident, sanitized, true
+	}
+
+	if caller, ok := botapp.CallerFromContext(sanitized.Context()); ok && caller.IsOwner {
+		return localapi.Identity{
+			Actor:     localapi.LocalOwnerActor,
+			Transport: transport,
+			IsOwner:   true,
+		}, sanitized, true
+	}
+
+	return localapi.Identity{}, sanitized, false
+}
+
+func stripHugoIdentityHeaders(r *http.Request) *http.Request {
+	if r == nil {
+		return r
+	}
+	if r.Header.Get(localapi.HeaderActor) == "" &&
+		r.Header.Get(localapi.HeaderScopes) == "" &&
+		r.Header.Get(localapi.HeaderAccount) == "" {
+		return r
+	}
+	cloned := r.Clone(r.Context())
+	cloned.Header = r.Header.Clone()
+	cloned.Header.Del(localapi.HeaderActor)
+	cloned.Header.Del(localapi.HeaderScopes)
+	cloned.Header.Del(localapi.HeaderAccount)
+	return cloned
+}
+
+func isSafeLocalHeaderToken(v string) bool {
+	if v == "" || len(v) > 256 {
+		return false
+	}
+	for _, r := range v {
+		if r < 0x21 || r == 0x7f || unicode.IsControl(r) || unicode.IsSpace(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func parseLocalTunnelScopes(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	fields := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || unicode.IsSpace(r)
+	})
+	if len(fields) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(fields))
+	seen := make(map[string]struct{}, len(fields))
+	for _, f := range fields {
+		s := strings.ToLower(strings.TrimSpace(f))
+		if s == "" || len(s) > 128 {
+			continue
+		}
+		if _, dup := seen[s]; dup {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out
+}
+
+func (l *LocalHandler) authorizeLocal(ctx context.Context, ident localapi.Identity, obj, act string) (bool, error) {
+	if l == nil || isNilAuthorizer(l.authorizer) {
+		return false, errAuthorizerUnavailable
+	}
+	sub := ident.Actor
 	if ident.IsOwner {
-		tbl, err := loadLocalCasbinPolicy()
-		if err != nil {
-			return false, err
-		}
-		return tbl.allowed("role:owner", obj, act), nil
+		sub = "role:owner"
 	}
-	return localHasScope(ident.Scopes, obj, act), nil
+	ok, err := l.authorizer.Can(ctx, sub, ident.AccountID, obj, act)
+	if err != nil || !ok {
+		return false, err
+	}
+	if !ident.IsOwner && !localHasScope(ident.Scopes, obj, act) {
+		return false, nil
+	}
+	return true, nil
 }
 
 func (l *LocalHandler) lookupMemoryAuthz(r *http.Request) (obj, act string, ok bool) {
@@ -516,60 +890,34 @@ func localHasScope(scopes []string, obj, act string) bool {
 	return false
 }
 
-type localPolicyKey struct {
-	sub string
-	obj string
-	act string
-}
-
-type localPolicyTable struct {
-	allow map[localPolicyKey]struct{}
-	deny  map[localPolicyKey]struct{}
-}
-
-func (t *localPolicyTable) allowed(sub, obj, act string) bool {
-	if t == nil {
-		return false
-	}
-	k := localPolicyKey{sub: sub, obj: obj, act: act}
-	if _, denied := t.deny[k]; denied {
-		return false
-	}
-	_, ok := t.allow[k]
-	return ok
-}
-
-var (
-	localPolicyOnce sync.Once
-	localPolicyTbl  *localPolicyTable
-	localPolicyErr  error
-)
-
-func loadLocalCasbinPolicy() (*localPolicyTable, error) {
-	localPolicyOnce.Do(func() {
-		rows, err := authzload.ParseDefaultPolicy()
-		if err != nil {
-			localPolicyErr = err
-			return
-		}
-		tbl := &localPolicyTable{
-			allow: make(map[localPolicyKey]struct{}, len(rows)),
-			deny:  make(map[localPolicyKey]struct{}),
-		}
-		for _, row := range rows {
-			if row.Dom != "*" {
-				continue
-			}
-			k := localPolicyKey{sub: row.Sub, obj: row.Obj, act: row.Act}
-			if row.Eft == "deny" {
-				tbl.deny[k] = struct{}{}
-			} else if row.Eft == "allow" {
-				tbl.allow[k] = struct{}{}
-			}
-		}
-		localPolicyTbl = tbl
+func newLocalCasbinEnforcer(ctx context.Context, logger *slog.Logger, clock ports.Clock) (*authzenforcer.Enforcer, *corestore.Store, error) {
+	cStore, err := corestore.Open(ctx, corestore.Config{
+		Dialect: corestore.DialectSQLite,
+		DSN:     ":memory:",
+		Logger:  logger,
+		Clock:   clock,
 	})
-	return localPolicyTbl, localPolicyErr
+	if err != nil {
+		return nil, nil, fmt.Errorf("api/memory: open local casbin store: %w", err)
+	}
+	if err := cStore.Migrate(ctx); err != nil {
+		_ = cStore.Close()
+		return nil, nil, fmt.Errorf("api/memory: migrate local casbin store: %w", err)
+	}
+	if _, err := authzload.NewLoader(cStore, logger).LoadDefault(ctx); err != nil {
+		_ = cStore.Close()
+		return nil, nil, fmt.Errorf("api/memory: load local casbin policy: %w", err)
+	}
+	enf, err := authzenforcer.New(authzenforcer.Config{
+		DB:     cStore.DB(),
+		Logger: logger,
+		Clock:  clock,
+	})
+	if err != nil {
+		_ = cStore.Close()
+		return nil, nil, fmt.Errorf("api/memory: init local casbin enforcer: %w", err)
+	}
+	return enf, cStore, nil
 }
 
 // WireHugod attaches the 3 bot-side memory command appliers and the 7 local
@@ -583,6 +931,19 @@ func WireHugod(a *botapp.App) error {
 	if err != nil {
 		return fmt.Errorf("api/memory: open hugod bots store: %w", err)
 	}
+
+	enf, casbinStore, err := newLocalCasbinEnforcer(context.Background(), a.Logger, a.Clock)
+	if err != nil {
+		return err
+	}
+	a.AddCloseHook(func(ctx context.Context) error {
+		closeErr := enf.Close(ctx)
+		storeErr := casbinStore.Close()
+		if closeErr != nil {
+			return closeErr
+		}
+		return storeErr
+	})
 
 	var sink memstore.EventSink
 	if evLog := eventlog.FromApp(a); evLog != nil {
@@ -606,7 +967,12 @@ func WireHugod(a *botapp.App) error {
 	}
 
 	if a.Appliers != nil {
-		if err := RegisterAppliers(a.Appliers, memStore, a.Logger); err != nil {
+		if err := RegisterAppliers(
+			a.Appliers,
+			memStore,
+			a.Logger,
+			WithApplierRepos(botsStore.MemoryFiles(), botsStore.MemoryJournal(), botsStore, a.Config.DataDir),
+		); err != nil {
 			return fmt.Errorf("api/memory: register appliers: %w", err)
 		}
 	}
@@ -617,6 +983,7 @@ func WireHugod(a *botapp.App) error {
 		MemoryFiles:  botsStore.MemoryFiles(),
 		Journal:      botsStore.MemoryJournal(),
 		Tx:           botsStore,
+		Enforcer:     enf,
 		MaxBodyBytes: a.Config.MaxBodyBytes,
 		Clock:        a.Clock,
 		Logger:       a.Logger,
@@ -628,6 +995,7 @@ func WireHugod(a *botapp.App) error {
 
 	lh, err := NewLocalHandler(LocalConfig{
 		Handler:          h,
+		Authorizer:       NewCasbinLocalAuthorizer(enf),
 		DefaultAccountID: localapi.DefaultAccountID,
 		Logger:           a.Logger,
 	})

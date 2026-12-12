@@ -7,6 +7,8 @@ package memory
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +26,8 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/hugo-ai/hugo/api/gen"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
@@ -32,6 +36,7 @@ import (
 	memstore "github.com/hugo-ai/hugo/internal/memory/store"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	"github.com/hugo-ai/hugo/internal/store/bots"
+	"github.com/hugo-ai/hugo/internal/store/computers"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/devices"
 	"github.com/hugo-ai/hugo/internal/telemetry"
@@ -47,8 +52,10 @@ const (
 )
 
 var (
-	reHeaderSecret = regexp.MustCompile(`(?i)\b(cookie|set-cookie|x-bf-vk|x-api-key|x-hugo-token|x-auth-token)\b(\s*[:=]\s*)(?:("(?:\\.|[^"\\])*")|('(?:\\.|[^'\\])*')|(\[REDACTED\]|[^\r\n;,"'}\]]+))`)
-	reULID         = regexp.MustCompile(`^[0-9A-HJKMNP-TV-Z]{26}$`)
+	reHeaderSecret          = regexp.MustCompile(`(?i)\b(cookie|set-cookie|x-bf-vk|x-api-key|x-hugo-token|x-auth-token)\b(\s*[:=]\s*)(?:("(?:\\.|[^"\\])*")|('(?:\\.|[^'\\])*')|(\[REDACTED\]|[^\r\n;,"'}\]]+))`)
+	reSecretPlaceholder     = regexp.MustCompile(`(?:\[secret:[A-Za-z0-9._-]+\]|\{\{secret:[A-Za-z0-9._-]+\}\}|\[REDACTED:secret:[A-Za-z0-9._-]+\]|\[REDACTED\])`)
+	reExtraRedactedBrackets = regexp.MustCompile(`\[REDACTED\]+`)
+	reULID                  = regexp.MustCompile(`^[0-9A-HJKMNP-TV-Z]{26}$`)
 )
 
 // Config configures a Handler serving the 7 OpenAPI memory operations.
@@ -66,8 +73,15 @@ type Config struct {
 	// Journal lists paginated memory_journal entries and validates journal ownership (required).
 	Journal ports.MemoryJournalRepo[bots.MemoryJournal]
 
-	// Tx optionally supplies transaction support when constructing a default FileStore.
+	// Tx optionally supplies transaction support when constructing a default FileStore
+	// or performing compensating rollback outside a shared SQL transaction.
 	Tx ports.Tx
+
+	// DB optionally supplies the shared *gorm.DB backing bots, devices, and
+	// computers so memory writes/undo and command enqueues commit atomically in
+	// one SQL transaction. When DB is nil or a custom Commands implementation is
+	// injected, Handler rolls back the memory mutation if command enqueue fails.
+	DB *gorm.DB
 
 	// Commands optionally enqueues ordered cloud-to-bot commands (`memory.write`,
 	// `memory.undo`, `memory.shared.write`) after persisting cloud writes (F4).
@@ -77,17 +91,27 @@ type Config struct {
 	BotLeases ports.BotLeaseRepo[devices.BotLease]
 
 	// Devices resolves active non-revoked devices in an account for shared memory
-	// fan-out and fallback routing when no explicit bot lease exists.
+	// fan-out and single-bot host verification.
 	Devices ports.DeviceRepo[devices.Device]
 
-	// IdempotencyRepo stores tenant-scoped Idempotency-Key responses for mutation
+	// Computers resolves bot.ComputerID -> computer.DeviceID when a bot has no
+	// active execution lease.
+	Computers ports.ComputerRepo[computers.Computer]
+
+	// Bus optionally publishes gen.MemoryChangedEvent after committed SQL transactions.
+	Bus ports.Bus
+
+	// IdempotencyRepo stores principal-scoped Idempotency-Key responses for mutation
 	// retries. Defaults to a concurrency-safe in-memory repository when nil.
 	IdempotencyRepo ports.Repo[httpx.IdempotencyRecord]
 
-	// Enforcer and Auditor optionally record cross-tenant refusal metrics and
-	// audit events via authzenforcer.RejectCrossTenant without target names.
-	Enforcer *authzenforcer.Enforcer
-	Auditor  authzenforcer.AuditRecorder
+	// Enforcer, EnforcerInterface, and ResolveEnforcer supply the Casbin
+	// enforcer invoked fail-closed by Handler on every operation. If none
+	// resolves to a non-nil enforcer, Handler fails closed with 503.
+	Enforcer          *authzenforcer.Enforcer
+	EnforcerInterface app.Enforcer
+	ResolveEnforcer   func() app.Enforcer
+	Auditor           authzenforcer.AuditRecorder
 
 	// MaxBodyBytes bounds JSON request body decoding (defaults to httpx.DefaultMaxBodyBytes).
 	MaxBodyBytes int64
@@ -107,21 +131,32 @@ type Config struct {
 
 // Handler implements the 7 OpenAPI memory operations on gen.ServerInterface.
 type Handler struct {
-	store        *memstore.FileStore
-	bots         ports.BotRepo[bots.Bot]
-	memoryFiles  memstore.MemoryFileStore
-	journal      ports.MemoryJournalRepo[bots.MemoryJournal]
-	commands     ports.Commands
-	botLeases    ports.BotLeaseRepo[devices.BotLease]
-	devices      ports.DeviceRepo[devices.Device]
-	idempotency  *httpx.IdempotencyMiddleware
-	enforcer     *authzenforcer.Enforcer
-	auditor      authzenforcer.AuditRecorder
-	maxBodyBytes int64
-	maxFileBytes int
-	clock        ports.Clock
-	logger       *slog.Logger
-	tracer       trace.Tracer
+	store         *memstore.FileStore
+	bots          ports.BotRepo[bots.Bot]
+	memoryFiles   memstore.MemoryFileStore
+	journal       ports.MemoryJournalRepo[bots.MemoryJournal]
+	tx            ports.Tx
+	sqlDB         *gorm.DB
+	useSQLTx      bool
+	botsDialect   bots.Dialect
+	devDialect    devices.Dialect
+	compDialect   computers.Dialect
+	commands      ports.Commands
+	botLeases     ports.BotLeaseRepo[devices.BotLease]
+	devices       ports.DeviceRepo[devices.Device]
+	computers     ports.ComputerRepo[computers.Computer]
+	bus           ports.Bus
+	idempotency   *httpx.IdempotencyMiddleware
+	enforcer      *authzenforcer.Enforcer
+	enforcerIface app.Enforcer
+	resolveEnf    func() app.Enforcer
+	auditor       authzenforcer.AuditRecorder
+	maxBodyBytes  int64
+	maxFileBytes  int
+	clock         ports.Clock
+	logger        *slog.Logger
+	tracer        trace.Tracer
+	telemetry     *telemetry.Providers
 }
 
 // NewHandler validates cfg and constructs a memory API Handler.
@@ -178,6 +213,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 			MemoryFiles:  cfg.MemoryFiles,
 			Journal:      cfg.Journal,
 			BotRepo:      cfg.Bots,
+			Bus:          cfg.Bus,
 			MaxFileBytes: maxFile,
 			Clock:        clk,
 			Telemetry:    cfg.Telemetry,
@@ -200,22 +236,74 @@ func NewHandler(cfg Config) (*Handler, error) {
 		MaxBodyBytes: maxBody,
 	})
 
+	botsDialect := bots.DialectSQLite
+	devDialect := devices.DialectSQLite
+	compDialect := computers.DialectSQLite
+	commands := cfg.Commands
+	botLeases := cfg.BotLeases
+	devRepo := cfg.Devices
+	compRepo := cfg.Computers
+	useSQLTx := false
+
+	if cfg.DB != nil && cfg.DB.Dialector != nil {
+		switch strings.ToLower(strings.TrimSpace(cfg.DB.Dialector.Name())) {
+		case "postgres", "postgresql", "pgx":
+			botsDialect = bots.DialectPostgres
+			devDialect = devices.DialectPostgres
+			compDialect = computers.DialectPostgres
+		default:
+			botsDialect = bots.DialectSQLite
+			devDialect = devices.DialectSQLite
+			compDialect = computers.DialectSQLite
+		}
+		if commands == nil {
+			if devStore, err := devices.NewStore(cfg.DB, devDialect, devices.WithClock(clk), devices.WithLogger(logger)); err == nil {
+				commands = devicesCommandsAdapter{repo: devStore.Commands}
+				if botLeases == nil {
+					botLeases = devStore.BotLeases
+				}
+				if devRepo == nil {
+					devRepo = devStore.Devices
+				}
+			}
+			useSQLTx = commands != nil
+		} else if _, isSQLAdapter := commands.(devicesCommandsAdapter); isSQLAdapter {
+			useSQLTx = true
+		}
+		if compRepo == nil {
+			if compStore, err := computers.NewStore(cfg.DB, compDialect, computers.WithLogger(logger)); err == nil {
+				compRepo = compStore.Computers()
+			}
+		}
+	}
+
 	return &Handler{
-		store:        fileStore,
-		bots:         cfg.Bots,
-		memoryFiles:  cfg.MemoryFiles,
-		journal:      cfg.Journal,
-		commands:     cfg.Commands,
-		botLeases:    cfg.BotLeases,
-		devices:      cfg.Devices,
-		idempotency:  idemMW,
-		enforcer:     cfg.Enforcer,
-		auditor:      cfg.Auditor,
-		maxBodyBytes: maxBody,
-		maxFileBytes: maxFile,
-		clock:        clk,
-		logger:       logger,
-		tracer:       tracer,
+		store:         fileStore,
+		bots:          cfg.Bots,
+		memoryFiles:   cfg.MemoryFiles,
+		journal:       cfg.Journal,
+		tx:            cfg.Tx,
+		sqlDB:         cfg.DB,
+		useSQLTx:      useSQLTx,
+		botsDialect:   botsDialect,
+		devDialect:    devDialect,
+		compDialect:   compDialect,
+		commands:      commands,
+		botLeases:     botLeases,
+		devices:       devRepo,
+		computers:     compRepo,
+		bus:           cfg.Bus,
+		idempotency:   idemMW,
+		enforcer:      cfg.Enforcer,
+		enforcerIface: cfg.EnforcerInterface,
+		resolveEnf:    cfg.ResolveEnforcer,
+		auditor:       cfg.Auditor,
+		maxBodyBytes:  maxBody,
+		maxFileBytes:  maxFile,
+		clock:         clk,
+		logger:        logger,
+		tracer:        tracer,
+		telemetry:     cfg.Telemetry,
 	}, nil
 }
 
@@ -224,9 +312,8 @@ func (h *Handler) ListMemoryFiles(w http.ResponseWriter, r *http.Request, botID 
 	ctx, span := h.tracer.Start(r.Context(), "cloud.api.memory.list_files")
 	defer span.End()
 
-	accountID, err := ports.RequireAccount(ctx)
-	if err != nil {
-		h.writeError(w, r, "", "", "", "listMemoryFiles", "missing_account", err)
+	ctx, _, accountID, ok := h.authorizeOperation(w, r.WithContext(ctx), "listMemoryFiles")
+	if !ok {
 		return
 	}
 
@@ -279,9 +366,8 @@ func (h *Handler) ReadMemoryFile(w http.ResponseWriter, r *http.Request, botID s
 	ctx, span := h.tracer.Start(r.Context(), "cloud.api.memory.read_file")
 	defer span.End()
 
-	accountID, err := ports.RequireAccount(ctx)
-	if err != nil {
-		h.writeError(w, r, "", "", "", "readMemoryFile", "missing_account", err)
+	ctx, _, accountID, ok := h.authorizeOperation(w, r.WithContext(ctx), "readMemoryFile")
+	if !ok {
 		return
 	}
 
@@ -339,20 +425,18 @@ func (h *Handler) ReadMemoryFile(w http.ResponseWriter, r *http.Request, botID s
 
 // WriteMemoryFile handles PUT /api/v1/bots/{botId}/memory/file (`writeMemoryFile`).
 func (h *Handler) WriteMemoryFile(w http.ResponseWriter, r *http.Request, botID string, _ gen.WriteMemoryFileParams) {
-	h.idempotency.Middleware(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
-		h.handleWriteMemoryFile(rw, req, botID)
-	})).ServeHTTP(w, r)
-}
-
-func (h *Handler) handleWriteMemoryFile(w http.ResponseWriter, r *http.Request, botID string) {
-	ctx, span := h.tracer.Start(r.Context(), "cloud.api.memory.write_file")
-	defer span.End()
-
-	accountID, err := ports.RequireAccount(ctx)
-	if err != nil {
-		h.writeError(w, r, "", "", "", "writeMemoryFile", "missing_account", err)
+	ctx, principal, accountID, ok := h.authorizeOperation(w, r, "writeMemoryFile")
+	if !ok {
 		return
 	}
+	h.runWithIdempotency(w, r.WithContext(ctx), accountID, principal, func(rw http.ResponseWriter, req *http.Request) {
+		h.handleWriteMemoryFile(rw, req, accountID, botID)
+	})
+}
+
+func (h *Handler) handleWriteMemoryFile(w http.ResponseWriter, r *http.Request, accountID, botID string) {
+	ctx, span := h.tracer.Start(r.Context(), "cloud.api.memory.write_file")
+	defer span.End()
 
 	bot, ok := h.requireOwnedBot(w, r.WithContext(ctx), accountID, botID, "memory", "write", "writeMemoryFile")
 	if !ok {
@@ -400,32 +484,16 @@ func (h *Handler) handleWriteMemoryFile(w http.ResponseWriter, r *http.Request, 
 	}
 
 	actor := actorFromContext(ctx, runID)
-	newRev, writeErr := h.store.Write(ctx, bot.ID, canonical, content, baseRev, actor)
-	if writeErr != nil {
-		h.writeMutationError(w, r.WithContext(ctx), accountID, bot.ID, runID, "writeMemoryFile", writeErr)
-		return
-	}
-
-	updatedAt := h.nowUTC()
-	scrubbed := scrubText(content)
-	if saved, readErr := h.store.ReadFile(ctx, bot.ID, canonical); readErr == nil && saved.Rev == newRev {
-		scrubbed = saved.Content
-		updatedAt = saved.UpdatedAt
-	}
-
-	if err := h.enqueueBotCommand(ctx, accountID, bot.ID, runID, CommandTypeMemoryWrite, MemoryWriteCommand{
-		BotID:     bot.ID,
-		Path:      canonical,
-		Content:   scrubbed,
-		BaseRev:   baseRev,
-		Rev:       newRev,
-		RunID:     runID,
-		Actor:     actor.Label(),
-		UpdatedAt: updatedAt,
-	}); err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, "command_enqueue_error")
-		h.writeError(w, r.WithContext(ctx), accountID, bot.ID, runID, "writeMemoryFile", "command_enqueue_error", err)
+	scrubbed, newRev, updatedAt, mutErr := h.executeBotWrite(ctx, accountID, bot, canonical, content, baseRev, runID, actor)
+	if mutErr != nil {
+		var enqErr *commandEnqueueError
+		if errors.As(mutErr, &enqErr) {
+			span.RecordError(enqErr.err)
+			span.SetStatus(codes.Error, "command_enqueue_error")
+			h.writeError(w, r.WithContext(ctx), accountID, bot.ID, runID, "writeMemoryFile", "command_enqueue_error", enqErr.err)
+			return
+		}
+		h.writeMutationError(w, r.WithContext(ctx), accountID, bot.ID, runID, "writeMemoryFile", mutErr)
 		return
 	}
 
@@ -438,20 +506,18 @@ func (h *Handler) handleWriteMemoryFile(w http.ResponseWriter, r *http.Request, 
 
 // UndoMemoryChange handles POST /api/v1/bots/{botId}/memory/undo (`undoMemoryChange`).
 func (h *Handler) UndoMemoryChange(w http.ResponseWriter, r *http.Request, botID string, _ gen.UndoMemoryChangeParams) {
-	h.idempotency.Middleware(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
-		h.handleUndoMemoryChange(rw, req, botID)
-	})).ServeHTTP(w, r)
-}
-
-func (h *Handler) handleUndoMemoryChange(w http.ResponseWriter, r *http.Request, botID string) {
-	ctx, span := h.tracer.Start(r.Context(), "cloud.api.memory.undo")
-	defer span.End()
-
-	accountID, err := ports.RequireAccount(ctx)
-	if err != nil {
-		h.writeError(w, r, "", "", "", "undoMemoryChange", "missing_account", err)
+	ctx, principal, accountID, ok := h.authorizeOperation(w, r, "undoMemoryChange")
+	if !ok {
 		return
 	}
+	h.runWithIdempotency(w, r.WithContext(ctx), accountID, principal, func(rw http.ResponseWriter, req *http.Request) {
+		h.handleUndoMemoryChange(rw, req, accountID, botID)
+	})
+}
+
+func (h *Handler) handleUndoMemoryChange(w http.ResponseWriter, r *http.Request, accountID, botID string) {
+	ctx, span := h.tracer.Start(r.Context(), "cloud.api.memory.undo")
+	defer span.End()
 
 	bot, ok := h.requireOwnedBot(w, r.WithContext(ctx), accountID, botID, "memory", "write", "undoMemoryChange")
 	if !ok {
@@ -483,50 +549,17 @@ func (h *Handler) handleUndoMemoryChange(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	var preUndoRev int64
-	if cur, curErr := h.store.ReadFile(ctx, bot.ID, entry.Path); curErr == nil {
-		preUndoRev = cur.Rev
-	}
-
-	if err := h.store.Undo(ctx, bot.ID, journalID); err != nil {
-		h.writeMutationError(w, r.WithContext(ctx), accountID, bot.ID, "", "undoMemoryChange", err)
-		return
-	}
-
-	now := h.nowUTC()
-	var (
-		result          gen.MemoryFile
-		restoredContent *string
-	)
-	if entry.Before == nil {
-		result = toGenMemoryFile(bot.ID, entry.Path, "", 0, now)
-	} else if saved, readErr := h.store.ReadFile(ctx, bot.ID, entry.Path); readErr == nil {
-		result = toGenMemoryFile(saved.BotID, saved.Path, saved.Content, saved.Rev, saved.UpdatedAt)
-		c := result.Content
-		restoredContent = &c
-	} else if errors.Is(readErr, memstore.ErrNotFound) {
-		result = toGenMemoryFile(bot.ID, entry.Path, "", 0, now)
-	} else {
-		c := scrubText(*entry.Before)
-		result = toGenMemoryFile(bot.ID, entry.Path, c, preUndoRev+1, now)
-		restoredContent = &c
-	}
-
 	actor := actorFromContext(ctx, "")
-	if err := h.enqueueBotCommand(ctx, accountID, bot.ID, "", CommandTypeMemoryUndo, MemoryUndoCommand{
-		BotID:           bot.ID,
-		JournalID:       journalID,
-		Path:            entry.Path,
-		BaseRev:         preUndoRev,
-		TargetRev:       result.Rev,
-		RestoredContent: restoredContent,
-		HasTargetState:  true,
-		Actor:           actor.Label(),
-		UpdatedAt:       result.UpdatedAt,
-	}); err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, "command_enqueue_error")
-		h.writeError(w, r.WithContext(ctx), accountID, bot.ID, "", "undoMemoryChange", "command_enqueue_error", err)
+	result, mutErr := h.executeBotUndo(ctx, accountID, bot, entry, journalID, actor)
+	if mutErr != nil {
+		var enqErr *commandEnqueueError
+		if errors.As(mutErr, &enqErr) {
+			span.RecordError(enqErr.err)
+			span.SetStatus(codes.Error, "command_enqueue_error")
+			h.writeError(w, r.WithContext(ctx), accountID, bot.ID, "", "undoMemoryChange", "command_enqueue_error", enqErr.err)
+			return
+		}
+		h.writeMutationError(w, r.WithContext(ctx), accountID, bot.ID, "", "undoMemoryChange", mutErr)
 		return
 	}
 
@@ -541,9 +574,8 @@ func (h *Handler) ListMemoryJournal(w http.ResponseWriter, r *http.Request, botI
 	ctx, span := h.tracer.Start(r.Context(), "cloud.api.memory.list_journal")
 	defer span.End()
 
-	accountID, err := ports.RequireAccount(ctx)
-	if err != nil {
-		h.writeError(w, r, "", "", "", "listMemoryJournal", "missing_account", err)
+	ctx, _, accountID, ok := h.authorizeOperation(w, r.WithContext(ctx), "listMemoryJournal")
+	if !ok {
 		return
 	}
 
@@ -634,9 +666,8 @@ func (h *Handler) GetSharedMemory(w http.ResponseWriter, r *http.Request) {
 	ctx, span := h.tracer.Start(r.Context(), "cloud.api.memory.get_shared")
 	defer span.End()
 
-	accountID, err := ports.RequireAccount(ctx)
-	if err != nil {
-		h.writeError(w, r, "", "", "", "getSharedMemory", "missing_account", err)
+	ctx, _, accountID, ok := h.authorizeOperation(w, r.WithContext(ctx), "getSharedMemory")
+	if !ok {
 		return
 	}
 
@@ -663,20 +694,18 @@ func (h *Handler) GetSharedMemory(w http.ResponseWriter, r *http.Request) {
 
 // PutSharedMemory handles PUT /api/v1/memory/shared (`putSharedMemory`).
 func (h *Handler) PutSharedMemory(w http.ResponseWriter, r *http.Request, _ gen.PutSharedMemoryParams) {
-	h.idempotency.Middleware(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
-		h.handlePutSharedMemory(rw, req)
-	})).ServeHTTP(w, r)
-}
-
-func (h *Handler) handlePutSharedMemory(w http.ResponseWriter, r *http.Request) {
-	ctx, span := h.tracer.Start(r.Context(), "cloud.api.memory.put_shared")
-	defer span.End()
-
-	accountID, err := ports.RequireAccount(ctx)
-	if err != nil {
-		h.writeError(w, r, "", "", "", "putSharedMemory", "missing_account", err)
+	ctx, principal, accountID, ok := h.authorizeOperation(w, r, "putSharedMemory")
+	if !ok {
 		return
 	}
+	h.runWithIdempotency(w, r.WithContext(ctx), accountID, principal, func(rw http.ResponseWriter, req *http.Request) {
+		h.handlePutSharedMemory(rw, req, accountID)
+	})
+}
+
+func (h *Handler) handlePutSharedMemory(w http.ResponseWriter, r *http.Request, accountID string) {
+	ctx, span := h.tracer.Start(r.Context(), "cloud.api.memory.put_shared")
+	defer span.End()
 
 	rawBody, decodeErr := h.decodeJSONObject(w, r)
 	if decodeErr != nil {
@@ -723,31 +752,16 @@ func (h *Handler) handlePutSharedMemory(w http.ResponseWriter, r *http.Request) 
 	}
 
 	actor := actorFromContext(ctx, runID)
-	newRev, writeErr := h.store.Write(ctx, memstore.SharedBotID, canonical, content, baseRev, actor)
-	if writeErr != nil {
-		h.writeMutationError(w, r.WithContext(ctx), accountID, "", runID, "putSharedMemory", writeErr)
-		return
-	}
-
-	updatedAt := h.nowUTC()
-	scrubbed := scrubText(content)
-	if saved, readErr := h.store.ReadFile(ctx, memstore.SharedBotID, canonical); readErr == nil && saved.Rev == newRev {
-		scrubbed = saved.Content
-		updatedAt = saved.UpdatedAt
-	}
-
-	if err := h.enqueueAccountCommand(ctx, accountID, runID, CommandTypeSharedMemoryWrite, SharedMemoryWriteCommand{
-		Path:      canonical,
-		Content:   scrubbed,
-		BaseRev:   baseRev,
-		Rev:       newRev,
-		RunID:     runID,
-		Actor:     actor.Label(),
-		UpdatedAt: updatedAt,
-	}); err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, "command_enqueue_error")
-		h.writeError(w, r.WithContext(ctx), accountID, "", runID, "putSharedMemory", "command_enqueue_error", err)
+	scrubbed, newRev, updatedAt, mutErr := h.executeSharedWrite(ctx, accountID, canonical, content, baseRev, runID, actor)
+	if mutErr != nil {
+		var enqErr *commandEnqueueError
+		if errors.As(mutErr, &enqErr) {
+			span.RecordError(enqErr.err)
+			span.SetStatus(codes.Error, "command_enqueue_error")
+			h.writeError(w, r.WithContext(ctx), accountID, "", runID, "putSharedMemory", "command_enqueue_error", enqErr.err)
+			return
+		}
+		h.writeMutationError(w, r.WithContext(ctx), accountID, "", runID, "putSharedMemory", mutErr)
 		return
 	}
 
@@ -756,6 +770,754 @@ func (h *Handler) handlePutSharedMemory(w http.ResponseWriter, r *http.Request) 
 	span.SetStatus(codes.Ok, "ok")
 	h.logEvent(ctx, slog.LevelInfo, accountID, "", runID, "putSharedMemory", "ok")
 	_ = httpx.WriteJSON(w, http.StatusOK, toGenMemoryFile(accountID, canonical, scrubbed, newRev, updatedAt))
+}
+
+// --- Fail-closed Casbin authorization & principal-scoped idempotency ---
+
+func isNilEnforcer(e app.Enforcer) bool {
+	if e == nil {
+		return true
+	}
+	if concrete, ok := e.(*authzenforcer.Enforcer); ok && concrete == nil {
+		return true
+	}
+	return false
+}
+
+func (h *Handler) resolveEnforcer() app.Enforcer {
+	if h == nil {
+		return nil
+	}
+	if !isNilEnforcer(h.enforcer) {
+		return h.enforcer
+	}
+	if !isNilEnforcer(h.enforcerIface) {
+		return h.enforcerIface
+	}
+	if h.resolveEnf != nil {
+		if e := h.resolveEnf(); !isNilEnforcer(e) {
+			return e
+		}
+	}
+	return nil
+}
+
+func (h *Handler) concreteEnforcer(e app.Enforcer) *authzenforcer.Enforcer {
+	if concrete, ok := e.(*authzenforcer.Enforcer); ok && concrete != nil {
+		return concrete
+	}
+	if h != nil && h.enforcer != nil {
+		return h.enforcer
+	}
+	return nil
+}
+
+func (h *Handler) authorizeOperation(
+	w http.ResponseWriter,
+	r *http.Request,
+	operation string,
+) (context.Context, authzenforcer.Principal, string, bool) {
+	ctx := r.Context()
+	enf := h.resolveEnforcer()
+	if enf == nil {
+		h.logEvent(ctx, slog.LevelError, "", "", "", operation, "enforcer_unavailable")
+		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("authorization enforcer unavailable"))
+		return nil, authzenforcer.Principal{}, "", false
+	}
+
+	principal, ok := authzenforcer.PrincipalFromContext(ctx)
+	if !ok || strings.TrimSpace(principal.Subject) == "" || strings.TrimSpace(principal.AccountID) == "" {
+		h.logEvent(ctx, slog.LevelWarn, "", "", "", operation, "unauthenticated")
+		httpx.ErrorContext(w, ctx, http.StatusUnauthorized, httpx.CodeInvalidCredentials, authzenforcer.ErrUnauthenticated)
+		return nil, authzenforcer.Principal{}, "", false
+	}
+
+	entry, found := gen.LookupOperationAuthz(operation)
+	if !found || entry.Obj == "" || entry.Act == "" {
+		h.recordForbiddenRefusal(ctx, principal, operation, entry.Obj, entry.Act)
+		httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
+		return nil, authzenforcer.Principal{}, "", false
+	}
+
+	accountID := strings.TrimSpace(principal.AccountID)
+	platformAuthorized := false
+
+	// Check every explicit tenant selector (context account, X-Hugo-Account, query params)
+	// against the authenticated principal's account; cross-tenant attempts return 404 + audit.
+	var targetCandidates []string
+	if ctxAcct, hasCtx := ports.AccountFromContext(ctx); hasCtx && strings.TrimSpace(ctxAcct) != "" {
+		targetCandidates = append(targetCandidates, strings.TrimSpace(ctxAcct))
+	}
+	if r != nil {
+		if hdrAcct := strings.TrimSpace(r.Header.Get(authzenforcer.HeaderTargetAccount)); hdrAcct != "" {
+			targetCandidates = append(targetCandidates, hdrAcct)
+		}
+		if r.URL != nil {
+			q := r.URL.Query()
+			if qAcct := strings.TrimSpace(q.Get("account_id")); qAcct != "" {
+				targetCandidates = append(targetCandidates, qAcct)
+			} else if qAcct := strings.TrimSpace(q.Get("account")); qAcct != "" {
+				targetCandidates = append(targetCandidates, qAcct)
+			}
+		}
+	}
+
+	for _, candidate := range targetCandidates {
+		if matchesPrincipalAccount(principal, candidate) {
+			continue
+		}
+		allowed, err := enf.Enforce(ctx, principal.Subject, authzenforcer.PlatformDomain, entry.Obj, entry.Act)
+		if err != nil {
+			h.logEvent(ctx, slog.LevelError, accountID, "", "", operation, "authz_error")
+			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
+			return nil, authzenforcer.Principal{}, "", false
+		}
+		if !allowed {
+			authzenforcer.RejectCrossTenant(w, r, principal, entry.Obj, entry.Act, h.auditor, h.concreteEnforcer(enf), h.logger)
+			return nil, authzenforcer.Principal{}, "", false
+		}
+		platformAuthorized = true
+		normalized := strings.TrimPrefix(candidate, authzenforcer.AccountDomainPrefix)
+		if normalized != "" {
+			accountID = normalized
+		}
+	}
+
+	ctx = ports.WithAccount(ctx, accountID)
+	if !platformAuthorized {
+		allowed, err := enf.Enforce(ctx, principal.Subject, principal.Domain(), entry.Obj, entry.Act)
+		if err != nil {
+			h.logEvent(ctx, slog.LevelError, accountID, "", "", operation, "authz_error")
+			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
+			return nil, authzenforcer.Principal{}, "", false
+		}
+		if !allowed {
+			h.recordForbiddenRefusal(ctx, principal, operation, entry.Obj, entry.Act)
+			httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
+			return nil, authzenforcer.Principal{}, "", false
+		}
+	}
+
+	return ctx, principal, accountID, true
+}
+
+func matchesPrincipalAccount(p authzenforcer.Principal, raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return true
+	}
+	trimmed = strings.TrimPrefix(trimmed, authzenforcer.AccountDomainPrefix)
+	if strings.EqualFold(trimmed, strings.TrimSpace(p.AccountID)) {
+		return true
+	}
+	if slug := strings.TrimSpace(p.AccountSlug); slug != "" && strings.EqualFold(trimmed, slug) {
+		return true
+	}
+	return false
+}
+
+func (h *Handler) recordForbiddenRefusal(ctx context.Context, principal authzenforcer.Principal, operation, obj, act string) {
+	h.logEvent(ctx, slog.LevelWarn, principal.AccountID, "", "", operation, "forbidden")
+	if h.auditor == nil {
+		return
+	}
+	target := obj
+	if target == "" {
+		target = "memory"
+	}
+	_ = h.auditor.RecordAuthzRefusal(ctx, authzenforcer.RefusalAuditEvent{
+		At:        h.nowUTC(),
+		AccountID: principal.AccountID,
+		Actor:     sanitizeAuditActor(principal),
+		Obj:       obj,
+		Act:       act,
+		Operation: operation,
+		Target:    target,
+		Outcome:   "deny",
+		Reason:    "forbidden",
+		Status:    http.StatusForbidden,
+	})
+}
+
+func sanitizeAuditActor(p authzenforcer.Principal) string {
+	for _, candidate := range []string{p.UserID, p.Subject} {
+		c := strings.TrimSpace(candidate)
+		if c != "" && !strings.Contains(c, "@") {
+			return c
+		}
+	}
+	return "unknown"
+}
+
+func (h *Handler) runWithIdempotency(
+	w http.ResponseWriter,
+	r *http.Request,
+	accountID string,
+	principal authzenforcer.Principal,
+	fn func(http.ResponseWriter, *http.Request),
+) {
+	if h.idempotency == nil {
+		fn(w, r)
+		return
+	}
+	rawKey := r.Header.Get(httpx.HeaderIdempotencyKey)
+	if rawKey == "" {
+		fn(w, r)
+		return
+	}
+	if err := validateRawIdempotencyKey(rawKey); err != nil {
+		httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, err)
+		return
+	}
+	path := ""
+	if r.URL != nil {
+		path = r.URL.Path
+	}
+	scopedKey := scopedIdempotencyKey(accountID, principal.Subject, r.Method, path, rawKey)
+	cloned := r.Clone(r.Context())
+	cloned.Header = r.Header.Clone()
+	cloned.Header.Set(httpx.HeaderIdempotencyKey, scopedKey)
+	h.idempotency.Middleware(http.HandlerFunc(fn)).ServeHTTP(w, cloned)
+}
+
+func validateRawIdempotencyKey(key string) error {
+	if len(key) > httpx.MaxIdempotencyKeyLength {
+		return &httpx.FieldError{
+			Field:   "/header/" + httpx.HeaderIdempotencyKey,
+			Message: fmt.Sprintf("must be at most %d characters", httpx.MaxIdempotencyKeyLength),
+		}
+	}
+	for i := 0; i < len(key); i++ {
+		if key[i] < 0x21 || key[i] > 0x7e {
+			return &httpx.FieldError{
+				Field:   "/header/" + httpx.HeaderIdempotencyKey,
+				Message: "must contain printable ASCII characters without whitespace",
+			}
+		}
+	}
+	return nil
+}
+
+func scopedIdempotencyKey(accountID, subject, method, path, rawKey string) string {
+	sum := sha256.New()
+	writeLenPrefixed(sum, strings.TrimSpace(accountID))
+	writeLenPrefixed(sum, strings.TrimSpace(subject))
+	writeLenPrefixed(sum, strings.ToUpper(strings.TrimSpace(method)))
+	writeLenPrefixed(sum, strings.TrimSpace(path))
+	writeLenPrefixed(sum, rawKey)
+	return hex.EncodeToString(sum.Sum(nil))
+}
+
+func writeLenPrefixed(w io.Writer, s string) {
+	_, _ = fmt.Fprintf(w, "%d:%s|", len(s), s)
+}
+
+// --- Atomic write/undo + command enqueue (SQL tx or compensating rollback) ---
+
+type commandEnqueueError struct {
+	err error
+}
+
+func (e *commandEnqueueError) Error() string { return e.err.Error() }
+func (e *commandEnqueueError) Unwrap() error { return e.err }
+
+type memoryMutationSnapshot struct {
+	storageBotID   string
+	path           string
+	prevFile       bots.MemoryFile
+	prevFileExists bool
+	prevJournalIDs map[string]struct{}
+}
+
+func (h *Handler) snapshotMemoryState(ctx context.Context, storageBotID, canonical string) (memoryMutationSnapshot, error) {
+	snap := memoryMutationSnapshot{
+		storageBotID:   storageBotID,
+		path:           canonical,
+		prevJournalIDs: make(map[string]struct{}),
+	}
+	if prev, err := h.memoryFiles.Get(ctx, bots.MemoryFileKey(storageBotID, canonical)); err == nil {
+		snap.prevFile = prev
+		snap.prevFileExists = true
+	} else if !errors.Is(err, ports.ErrNotFound) {
+		return memoryMutationSnapshot{}, err
+	}
+
+	cursor := ""
+	for {
+		page, err := h.journal.List(ctx, ports.ListOpts{
+			Cursor: cursor,
+			Limit:  ports.MaxPageLimit,
+			Filter: map[string]string{
+				"bot_id": storageBotID,
+				"path":   canonical,
+			},
+		})
+		if err != nil {
+			return memoryMutationSnapshot{}, err
+		}
+		for _, row := range page.Items {
+			snap.prevJournalIDs[row.ID] = struct{}{}
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	return snap, nil
+}
+
+func (h *Handler) rollbackMemoryState(ctx context.Context, snap memoryMutationSnapshot) {
+	restore := func(txCtx context.Context) error {
+		if snap.prevFileExists {
+			_ = h.memoryFiles.Put(txCtx, snap.prevFile)
+		} else {
+			_ = h.memoryFiles.Delete(txCtx, bots.MemoryFileKey(snap.storageBotID, snap.path))
+		}
+		cursor := ""
+		var addedIDs []string
+		for {
+			page, err := h.journal.List(txCtx, ports.ListOpts{
+				Cursor: cursor,
+				Limit:  ports.MaxPageLimit,
+				Filter: map[string]string{
+					"bot_id": snap.storageBotID,
+					"path":   snap.path,
+				},
+			})
+			if err != nil {
+				break
+			}
+			for _, row := range page.Items {
+				if _, existed := snap.prevJournalIDs[row.ID]; !existed {
+					addedIDs = append(addedIDs, row.ID)
+				}
+			}
+			if page.NextCursor == "" {
+				break
+			}
+			cursor = page.NextCursor
+		}
+		for _, id := range addedIDs {
+			_ = h.journal.Delete(txCtx, id)
+		}
+		return nil
+	}
+	if h.tx != nil {
+		_ = h.tx.InTx(ctx, restore)
+		return
+	}
+	_ = restore(ctx)
+}
+
+type txCommandsAdapter struct {
+	tx      *gorm.DB
+	dialect devices.Dialect
+	clock   ports.Clock
+}
+
+func (a txCommandsAdapter) Enqueue(ctx context.Context, deviceID string, cmdType string, payload json.RawMessage) (ports.Command, error) {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return ports.Command{}, err
+	}
+	deviceID = strings.TrimSpace(deviceID)
+	cmdType = strings.TrimSpace(cmdType)
+	if deviceID == "" || cmdType == "" || len(payload) == 0 || !json.Valid(payload) {
+		return ports.Command{}, ports.ErrInvalidInput
+	}
+	txDB := a.tx.WithContext(ctx)
+	q := txDB.Table("devices").Select("id").Where("id = ? AND account_id = ? AND revoked_at IS NULL", deviceID, acct)
+	if a.dialect == devices.DialectPostgres {
+		q = q.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	var lockedID string
+	if err := q.Take(&lockedID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ports.Command{}, ports.ErrNotFound
+		}
+		return ports.Command{}, err
+	}
+	var maxCSeq int64
+	if err := txDB.Table("commands").
+		Select("COALESCE(MAX(cseq), 0)").
+		Where("device_id = ? AND account_id = ?", deviceID, acct).
+		Scan(&maxCSeq).Error; err != nil {
+		return ports.Command{}, err
+	}
+	now := time.Now().UTC()
+	if a.clock != nil {
+		now = a.clock.Now().UTC()
+	}
+	now = now.Truncate(time.Microsecond)
+	row := devices.Command{
+		DeviceID:  deviceID,
+		CSeq:      maxCSeq + 1,
+		AccountID: acct,
+		Type:      cmdType,
+		Payload:   devices.JSONB(payload),
+		Status:    devices.CommandStatusPending,
+		CreatedAt: now,
+	}
+	if err := txDB.Create(&row).Error; err != nil {
+		return ports.Command{}, err
+	}
+	return row.ToPortCommand(), nil
+}
+
+func (h *Handler) runInSharedSQLTx(
+	ctx context.Context,
+	accountID string,
+	fn func(txMem *memstore.FileStore, txBots *bots.Store, txDevs *devices.Store, txComps *computers.Store, txCmds ports.Commands) error,
+) error {
+	return h.sqlDB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if h.botsDialect == bots.DialectPostgres {
+			if err := tx.Exec("SELECT set_config('app.account_id', ?, true)", accountID).Error; err != nil {
+				return err
+			}
+		}
+		txBots, err := bots.New(tx, h.botsDialect, bots.WithClock(h.clock), bots.WithLogger(h.logger))
+		if err != nil {
+			return err
+		}
+		txDevs, err := devices.NewStore(tx, h.devDialect, devices.WithClock(h.clock), devices.WithLogger(h.logger))
+		if err != nil {
+			return err
+		}
+		txComps, err := computers.NewStore(tx, h.compDialect, computers.WithLogger(h.logger))
+		if err != nil {
+			return err
+		}
+		txMem, err := memstore.New(memstore.Config{
+			MemoryFiles:  txBots.MemoryFiles(),
+			Journal:      txBots.MemoryJournal(),
+			BotRepo:      txBots.Bots(),
+			MaxFileBytes: h.maxFileBytes,
+			Clock:        h.clock,
+			Telemetry:    h.telemetry,
+		})
+		if err != nil {
+			return err
+		}
+		txCmds := txCommandsAdapter{tx: tx, dialect: h.devDialect, clock: h.clock}
+		return fn(txMem, txBots, txDevs, txComps, txCmds)
+	})
+}
+
+func (h *Handler) publishMemoryChanged(ctx context.Context, accountID, storageBotID, canonical string, rev, prevRev int64, actorLabel, op string) {
+	if h.bus == nil {
+		return
+	}
+	ev := gen.MemoryChangedEvent{
+		Path:      canonical,
+		Rev:       rev,
+		Actor:     actorLabel,
+		Operation: op,
+	}
+	if prevRev > 0 {
+		p := prevRev
+		ev.PreviousRev = &p
+	}
+	if payload, err := json.Marshal(ev); err == nil {
+		topic := "memory.changed." + accountID
+		if storageBotID != "" {
+			topic = "memory.changed." + storageBotID
+		}
+		_ = h.bus.Publish(ctx, topic, payload)
+	}
+}
+
+func (h *Handler) executeBotWrite(
+	ctx context.Context,
+	accountID string,
+	bot bots.Bot,
+	canonical, content string,
+	baseRev int64,
+	runID string,
+	actor memstore.Actor,
+) (scrubbed string, newRev int64, updatedAt time.Time, err error) {
+	if h.useSQLTx && h.sqlDB != nil {
+		err = h.runInSharedSQLTx(ctx, accountID, func(txMem *memstore.FileStore, txBots *bots.Store, txDevs *devices.Store, txComps *computers.Store, txCmds ports.Commands) error {
+			rev, writeErr := txMem.Write(ctx, bot.ID, canonical, content, baseRev, actor)
+			if writeErr != nil {
+				return writeErr
+			}
+			newRev = rev
+			updatedAt = h.nowUTC()
+			scrubbed = scrubText(content)
+			if saved, readErr := txMem.ReadFile(ctx, bot.ID, canonical); readErr == nil && saved.Rev == newRev {
+				scrubbed = saved.Content
+				updatedAt = saved.UpdatedAt
+			}
+			if enqErr := h.enqueueBotCommandWith(
+				ctx,
+				txCmds,
+				txDevs.BotLeases,
+				txDevs.Devices,
+				txComps.Computers(),
+				txBots.Bots(),
+				accountID,
+				bot,
+				runID,
+				CommandTypeMemoryWrite,
+				MemoryWriteCommand{
+					BotID:     bot.ID,
+					Path:      canonical,
+					Content:   scrubbed,
+					BaseRev:   baseRev,
+					Rev:       newRev,
+					RunID:     runID,
+					Actor:     actor.Label(),
+					UpdatedAt: updatedAt,
+				},
+			); enqErr != nil {
+				return &commandEnqueueError{err: enqErr}
+			}
+			return nil
+		})
+		if err == nil {
+			h.publishMemoryChanged(ctx, accountID, bot.ID, canonical, newRev, baseRev, actor.Label(), "write")
+		}
+		return scrubbed, newRev, updatedAt, err
+	}
+
+	var (
+		snap    memoryMutationSnapshot
+		hasSnap bool
+	)
+	if h.commands != nil {
+		if s, snapErr := h.snapshotMemoryState(ctx, bot.ID, canonical); snapErr == nil {
+			snap = s
+			hasSnap = true
+		}
+	}
+
+	newRev, err = h.store.Write(ctx, bot.ID, canonical, content, baseRev, actor)
+	if err != nil {
+		return "", 0, time.Time{}, err
+	}
+	updatedAt = h.nowUTC()
+	scrubbed = scrubText(content)
+	if saved, readErr := h.store.ReadFile(ctx, bot.ID, canonical); readErr == nil && saved.Rev == newRev {
+		scrubbed = saved.Content
+		updatedAt = saved.UpdatedAt
+	}
+
+	if enqErr := h.enqueueBotCommand(ctx, accountID, bot, runID, CommandTypeMemoryWrite, MemoryWriteCommand{
+		BotID:     bot.ID,
+		Path:      canonical,
+		Content:   scrubbed,
+		BaseRev:   baseRev,
+		Rev:       newRev,
+		RunID:     runID,
+		Actor:     actor.Label(),
+		UpdatedAt: updatedAt,
+	}); enqErr != nil {
+		if hasSnap {
+			h.rollbackMemoryState(ctx, snap)
+		}
+		return "", 0, time.Time{}, &commandEnqueueError{err: enqErr}
+	}
+	return scrubbed, newRev, updatedAt, nil
+}
+
+func (h *Handler) executeBotUndo(
+	ctx context.Context,
+	accountID string,
+	bot bots.Bot,
+	entry bots.MemoryJournal,
+	journalID string,
+	actor memstore.Actor,
+) (result gen.MemoryFile, err error) {
+	var preUndoRev int64
+	if h.useSQLTx && h.sqlDB != nil {
+		err = h.runInSharedSQLTx(ctx, accountID, func(txMem *memstore.FileStore, txBots *bots.Store, txDevs *devices.Store, txComps *computers.Store, txCmds ports.Commands) error {
+			if cur, curErr := txMem.ReadFile(ctx, bot.ID, entry.Path); curErr == nil {
+				preUndoRev = cur.Rev
+			}
+			if undoErr := txMem.Undo(ctx, bot.ID, journalID); undoErr != nil {
+				return undoErr
+			}
+			var restoredContent *string
+			result, restoredContent = h.buildUndoResult(ctx, txMem, bot.ID, entry, preUndoRev)
+			if enqErr := h.enqueueBotCommandWith(
+				ctx,
+				txCmds,
+				txDevs.BotLeases,
+				txDevs.Devices,
+				txComps.Computers(),
+				txBots.Bots(),
+				accountID,
+				bot,
+				"",
+				CommandTypeMemoryUndo,
+				MemoryUndoCommand{
+					BotID:           bot.ID,
+					JournalID:       journalID,
+					Path:            entry.Path,
+					BaseRev:         preUndoRev,
+					TargetRev:       result.Rev,
+					RestoredContent: restoredContent,
+					HasTargetState:  true,
+					Actor:           actor.Label(),
+					UpdatedAt:       result.UpdatedAt,
+				},
+			); enqErr != nil {
+				return &commandEnqueueError{err: enqErr}
+			}
+			return nil
+		})
+		if err == nil {
+			h.publishMemoryChanged(ctx, accountID, bot.ID, entry.Path, result.Rev, preUndoRev, "undo:"+journalID, "undo")
+		}
+		return result, err
+	}
+
+	if cur, curErr := h.store.ReadFile(ctx, bot.ID, entry.Path); curErr == nil {
+		preUndoRev = cur.Rev
+	}
+	var (
+		snap    memoryMutationSnapshot
+		hasSnap bool
+	)
+	if h.commands != nil {
+		if s, snapErr := h.snapshotMemoryState(ctx, bot.ID, entry.Path); snapErr == nil {
+			snap = s
+			hasSnap = true
+		}
+	}
+
+	if undoErr := h.store.Undo(ctx, bot.ID, journalID); undoErr != nil {
+		return gen.MemoryFile{}, undoErr
+	}
+	var restoredContent *string
+	result, restoredContent = h.buildUndoResult(ctx, h.store, bot.ID, entry, preUndoRev)
+
+	if enqErr := h.enqueueBotCommand(ctx, accountID, bot, "", CommandTypeMemoryUndo, MemoryUndoCommand{
+		BotID:           bot.ID,
+		JournalID:       journalID,
+		Path:            entry.Path,
+		BaseRev:         preUndoRev,
+		TargetRev:       result.Rev,
+		RestoredContent: restoredContent,
+		HasTargetState:  true,
+		Actor:           actor.Label(),
+		UpdatedAt:       result.UpdatedAt,
+	}); enqErr != nil {
+		if hasSnap {
+			h.rollbackMemoryState(ctx, snap)
+		}
+		return gen.MemoryFile{}, &commandEnqueueError{err: enqErr}
+	}
+	return result, nil
+}
+
+func (h *Handler) buildUndoResult(
+	ctx context.Context,
+	store *memstore.FileStore,
+	botID string,
+	entry bots.MemoryJournal,
+	preUndoRev int64,
+) (gen.MemoryFile, *string) {
+	now := h.nowUTC()
+	if entry.Before == nil {
+		return toGenMemoryFile(botID, entry.Path, "", 0, now), nil
+	}
+	if saved, readErr := store.ReadFile(ctx, botID, entry.Path); readErr == nil {
+		res := toGenMemoryFile(saved.BotID, saved.Path, saved.Content, saved.Rev, saved.UpdatedAt)
+		c := res.Content
+		return res, &c
+	} else if errors.Is(readErr, memstore.ErrNotFound) {
+		return toGenMemoryFile(botID, entry.Path, "", 0, now), nil
+	}
+	c := scrubText(*entry.Before)
+	return toGenMemoryFile(botID, entry.Path, c, preUndoRev+1, now), &c
+}
+
+func (h *Handler) executeSharedWrite(
+	ctx context.Context,
+	accountID, canonical, content string,
+	baseRev int64,
+	runID string,
+	actor memstore.Actor,
+) (scrubbed string, newRev int64, updatedAt time.Time, err error) {
+	if h.useSQLTx && h.sqlDB != nil {
+		err = h.runInSharedSQLTx(ctx, accountID, func(txMem *memstore.FileStore, _ *bots.Store, txDevs *devices.Store, _ *computers.Store, txCmds ports.Commands) error {
+			rev, writeErr := txMem.Write(ctx, memstore.SharedBotID, canonical, content, baseRev, actor)
+			if writeErr != nil {
+				return writeErr
+			}
+			newRev = rev
+			updatedAt = h.nowUTC()
+			scrubbed = scrubText(content)
+			if saved, readErr := txMem.ReadFile(ctx, memstore.SharedBotID, canonical); readErr == nil && saved.Rev == newRev {
+				scrubbed = saved.Content
+				updatedAt = saved.UpdatedAt
+			}
+			if enqErr := h.enqueueAccountCommandWith(
+				ctx,
+				txCmds,
+				txDevs.Devices,
+				accountID,
+				runID,
+				CommandTypeSharedMemoryWrite,
+				SharedMemoryWriteCommand{
+					Path:      canonical,
+					Content:   scrubbed,
+					BaseRev:   baseRev,
+					Rev:       newRev,
+					RunID:     runID,
+					Actor:     actor.Label(),
+					UpdatedAt: updatedAt,
+				},
+			); enqErr != nil {
+				return &commandEnqueueError{err: enqErr}
+			}
+			return nil
+		})
+		if err == nil {
+			h.publishMemoryChanged(ctx, accountID, accountID, canonical, newRev, baseRev, actor.Label(), "write")
+		}
+		return scrubbed, newRev, updatedAt, err
+	}
+
+	var (
+		snap    memoryMutationSnapshot
+		hasSnap bool
+	)
+	if h.commands != nil {
+		// Shared memory rows are stored in memory_files/memory_journal under storageBotID = accountID.
+		if s, snapErr := h.snapshotMemoryState(ctx, accountID, canonical); snapErr == nil {
+			snap = s
+			hasSnap = true
+		}
+	}
+
+	newRev, err = h.store.Write(ctx, memstore.SharedBotID, canonical, content, baseRev, actor)
+	if err != nil {
+		return "", 0, time.Time{}, err
+	}
+	updatedAt = h.nowUTC()
+	scrubbed = scrubText(content)
+	if saved, readErr := h.store.ReadFile(ctx, memstore.SharedBotID, canonical); readErr == nil && saved.Rev == newRev {
+		scrubbed = saved.Content
+		updatedAt = saved.UpdatedAt
+	}
+
+	if enqErr := h.enqueueAccountCommand(ctx, accountID, runID, CommandTypeSharedMemoryWrite, SharedMemoryWriteCommand{
+		Path:      canonical,
+		Content:   scrubbed,
+		BaseRev:   baseRev,
+		Rev:       newRev,
+		RunID:     runID,
+		Actor:     actor.Label(),
+		UpdatedAt: updatedAt,
+	}); enqErr != nil {
+		if hasSnap {
+			h.rollbackMemoryState(ctx, snap)
+		}
+		return "", 0, time.Time{}, &commandEnqueueError{err: enqErr}
+	}
+	return scrubbed, newRev, updatedAt, nil
 }
 
 // --- Tenant ownership, command enqueue, validation, and error mapping ---
@@ -796,7 +1558,7 @@ func (h *Handler) requireOwnedBot(
 func (h *Handler) rejectBotNotFound(w http.ResponseWriter, r *http.Request, accountID, obj, act, operation string) {
 	if principal, ok := authzenforcer.PrincipalFromContext(r.Context()); ok {
 		// Never leak bot existence or target tenant across account boundaries.
-		authzenforcer.RejectCrossTenant(w, r, principal, obj, act, h.auditor, h.enforcer, h.logger)
+		authzenforcer.RejectCrossTenant(w, r, principal, obj, act, h.auditor, h.concreteEnforcer(h.resolveEnforcer()), h.logger)
 		return
 	}
 	h.logEvent(r.Context(), slog.LevelInfo, accountID, "", "", operation, "not_found")
@@ -805,13 +1567,30 @@ func (h *Handler) rejectBotNotFound(w http.ResponseWriter, r *http.Request, acco
 
 func (h *Handler) enqueueBotCommand(
 	ctx context.Context,
-	accountID, botID, runID, cmdType string,
+	accountID string,
+	bot bots.Bot,
+	runID, cmdType string,
 	payload any,
 ) error {
-	if h.commands == nil {
+	return h.enqueueBotCommandWith(ctx, h.commands, h.botLeases, h.devices, h.computers, h.bots, accountID, bot, runID, cmdType, payload)
+}
+
+func (h *Handler) enqueueBotCommandWith(
+	ctx context.Context,
+	commands ports.Commands,
+	botLeases ports.BotLeaseRepo[devices.BotLease],
+	devRepo ports.DeviceRepo[devices.Device],
+	compRepo ports.ComputerRepo[computers.Computer],
+	botRepo ports.BotRepo[bots.Bot],
+	accountID string,
+	bot bots.Bot,
+	runID, cmdType string,
+	payload any,
+) error {
+	if commands == nil {
 		return nil
 	}
-	targetDevices, err := h.resolveBotDevices(ctx, botID)
+	targetDevices, err := h.resolveBotDevicesWith(ctx, botLeases, devRepo, compRepo, botRepo, bot)
 	if err != nil {
 		return err
 	}
@@ -823,10 +1602,10 @@ func (h *Handler) enqueueBotCommand(
 		return err
 	}
 	for _, deviceID := range targetDevices {
-		if _, err := h.commands.Enqueue(ctx, deviceID, cmdType, raw); err != nil {
+		if _, err := commands.Enqueue(ctx, deviceID, cmdType, raw); err != nil {
 			if errors.Is(err, ports.ErrNotFound) {
 				// Device was revoked concurrently between lookup and enqueue.
-				h.logEvent(ctx, slog.LevelWarn, accountID, botID, runID, cmdType, "device_gone_skipped")
+				h.logEvent(ctx, slog.LevelWarn, accountID, bot.ID, runID, cmdType, "device_gone_skipped")
 				continue
 			}
 			return err
@@ -840,10 +1619,20 @@ func (h *Handler) enqueueAccountCommand(
 	accountID, runID, cmdType string,
 	payload any,
 ) error {
-	if h.commands == nil || h.devices == nil {
+	return h.enqueueAccountCommandWith(ctx, h.commands, h.devices, accountID, runID, cmdType, payload)
+}
+
+func (h *Handler) enqueueAccountCommandWith(
+	ctx context.Context,
+	commands ports.Commands,
+	devRepo ports.DeviceRepo[devices.Device],
+	accountID, runID, cmdType string,
+	payload any,
+) error {
+	if commands == nil || devRepo == nil {
 		return nil
 	}
-	deviceIDs, err := h.listActiveDeviceIDs(ctx)
+	deviceIDs, err := listActiveDeviceIDsWith(ctx, devRepo)
 	if err != nil {
 		return err
 	}
@@ -855,7 +1644,7 @@ func (h *Handler) enqueueAccountCommand(
 		return err
 	}
 	for _, deviceID := range deviceIDs {
-		if _, err := h.commands.Enqueue(ctx, deviceID, cmdType, raw); err != nil {
+		if _, err := commands.Enqueue(ctx, deviceID, cmdType, raw); err != nil {
 			if errors.Is(err, ports.ErrNotFound) {
 				h.logEvent(ctx, slog.LevelWarn, accountID, "", runID, cmdType, "device_gone_skipped")
 				continue
@@ -866,35 +1655,112 @@ func (h *Handler) enqueueAccountCommand(
 	return nil
 }
 
-func (h *Handler) resolveBotDevices(ctx context.Context, botID string) ([]string, error) {
-	if h.botLeases != nil {
-		lease, err := h.botLeases.Get(ctx, botID)
-		if err == nil && strings.TrimSpace(lease.DeviceID) != "" {
-			devID := strings.TrimSpace(lease.DeviceID)
-			if h.devices == nil {
-				return []string{devID}, nil
-			}
-			if dev, devErr := h.devices.Get(ctx, devID); devErr == nil && dev.RevokedAt == nil {
-				return []string{devID}, nil
-			} else if devErr != nil && !errors.Is(devErr, ports.ErrNotFound) {
-				return nil, devErr
-			}
-		}
+func (h *Handler) resolveBotDevicesWith(
+	ctx context.Context,
+	botLeases ports.BotLeaseRepo[devices.BotLease],
+	devRepo ports.DeviceRepo[devices.Device],
+	compRepo ports.ComputerRepo[computers.Computer],
+	botRepo ports.BotRepo[bots.Bot],
+	bot bots.Bot,
+) ([]string, error) {
+	if devRepo == nil {
+		return nil, nil
+	}
+	now := h.nowUTC()
+
+	// 1. Prefer an active, unexpired, non-released lease (Fence >= 1 && ExpiresAt > now)
+	// pointing at an unrevoked device.
+	hasLeaseRow := false
+	if botLeases != nil {
+		lease, err := botLeases.Get(ctx, bot.ID)
 		if err != nil && !errors.Is(err, ports.ErrNotFound) {
 			return nil, err
 		}
+		if err == nil {
+			hasLeaseRow = true
+			if lease.Fence >= 1 && lease.ExpiresAt.After(now) {
+				if devID := strings.TrimSpace(lease.DeviceID); devID != "" {
+					dev, devErr := devRepo.Get(ctx, devID)
+					if devErr == nil && dev.RevokedAt == nil {
+						return []string{devID}, nil
+					}
+					if devErr != nil && !errors.Is(devErr, ports.ErrNotFound) {
+						return nil, devErr
+					}
+				}
+			}
+		}
 	}
-	if h.devices == nil {
+
+	// 2. If the bot is explicitly paired to a computer, route ONLY to that
+	// computer's unrevoked device (never fall back to unrelated devices).
+	if bot.ComputerID != nil && strings.TrimSpace(*bot.ComputerID) != "" {
+		if compRepo == nil {
+			return nil, nil
+		}
+		comp, err := compRepo.Get(ctx, strings.TrimSpace(*bot.ComputerID))
+		if err != nil {
+			if errors.Is(err, ports.ErrNotFound) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		if comp.DeviceID == nil || strings.TrimSpace(*comp.DeviceID) == "" {
+			return nil, nil
+		}
+		devID := strings.TrimSpace(*comp.DeviceID)
+		dev, devErr := devRepo.Get(ctx, devID)
+		if devErr != nil {
+			if errors.Is(devErr, ports.ErrNotFound) {
+				return nil, nil
+			}
+			return nil, devErr
+		}
+		if dev.RevokedAt != nil {
+			return nil, nil
+		}
+		return []string{devID}, nil
+	}
+
+	// 3. Single-bot host fallback only: never revive an expired/released/revoked
+	// lease row and never broadcast single-bot commands to multiple devices or
+	// accounts with multiple bots.
+	if hasLeaseRow {
 		return nil, nil
 	}
-	return h.listActiveDeviceIDs(ctx)
+	active, err := listActiveDeviceIDsWith(ctx, devRepo)
+	if err != nil {
+		return nil, err
+	}
+	if len(active) != 1 {
+		return nil, nil
+	}
+	singleBot, err := isOnlyBotInAccount(ctx, botRepo, bot.ID)
+	if err != nil {
+		return nil, err
+	}
+	if !singleBot {
+		return nil, nil
+	}
+	return []string{active[0]}, nil
 }
 
-func (h *Handler) listActiveDeviceIDs(ctx context.Context) ([]string, error) {
+func isOnlyBotInAccount(ctx context.Context, botRepo ports.BotRepo[bots.Bot], botID string) (bool, error) {
+	if botRepo == nil {
+		return false, nil
+	}
+	page, err := botRepo.List(ctx, ports.ListOpts{Limit: 2})
+	if err != nil {
+		return false, err
+	}
+	return len(page.Items) == 1 && page.Items[0].ID == botID && page.NextCursor == "", nil
+}
+
+func listActiveDeviceIDsWith(ctx context.Context, devRepo ports.DeviceRepo[devices.Device]) ([]string, error) {
 	var ids []string
 	cursor := ""
 	for {
-		page, err := h.devices.List(ctx, ports.ListOpts{
+		page, err := devRepo.List(ctx, ports.ListOpts{
 			Cursor: cursor,
 			Limit:  ports.MaxPageLimit,
 		})
@@ -1207,7 +2073,20 @@ func scrubText(in string) string {
 	if in == "" {
 		return ""
 	}
-	out := telemetry.ScrubString(in, false)
+	// Preserve canonical memstore secret placeholders ([secret:<name>],
+	// {{secret:<name>}}, [REDACTED:secret:<name>]) across scrub passes so
+	// telemetry.ScrubString's inline secret matcher does not mangle them.
+	sentinelPrefix := "\x00HUGOPRES"
+	for strings.Contains(in, sentinelPrefix) {
+		sentinelPrefix += "_"
+	}
+	var preserved []string
+	out := reSecretPlaceholder.ReplaceAllStringFunc(in, func(m string) string {
+		tok := fmt.Sprintf("%s%d\x00", sentinelPrefix, len(preserved))
+		preserved = append(preserved, m)
+		return tok
+	})
+	out = telemetry.ScrubString(out, false)
 	out = reHeaderSecret.ReplaceAllStringFunc(out, func(match string) string {
 		parts := reHeaderSecret.FindStringSubmatch(match)
 		if len(parts) < 6 {
@@ -1226,7 +2105,14 @@ func scrubText(in string) string {
 			return prefix + telemetry.RedactedPlaceholder
 		}
 	})
+	for i, orig := range preserved {
+		out = strings.ReplaceAll(out, fmt.Sprintf("%s%d\x00", sentinelPrefix, i), orig)
+	}
 	return out
+}
+
+func canonicalReplayContent(in string) string {
+	return reExtraRedactedBrackets.ReplaceAllString(scrubText(in), telemetry.RedactedPlaceholder)
 }
 
 // --- Cloud server delegation & hugo-cloud WireApp ---
@@ -1358,9 +2244,11 @@ func WireApp(a *app.App) {
 
 	botsDialect := bots.DialectPostgres
 	devDialect := devices.DialectPostgres
+	compDialect := computers.DialectPostgres
 	if cStore.Dialect() == corestore.DialectSQLite {
 		botsDialect = bots.DialectSQLite
 		devDialect = devices.DialectSQLite
+		compDialect = computers.DialectSQLite
 	}
 
 	botsStore, err := bots.New(cStore.DB(), botsDialect, bots.WithClock(a.Clock), bots.WithLogger(a.Logger))
@@ -1372,6 +2260,7 @@ func WireApp(a *app.App) {
 	var (
 		botLeases ports.BotLeaseRepo[devices.BotLease]
 		devRepo   ports.DeviceRepo[devices.Device]
+		compRepo  ports.ComputerRepo[computers.Computer]
 		commands  = a.Commands
 	)
 	if devStore, devErr := devices.NewStore(cStore.DB(), devDialect, devices.WithClock(a.Clock), devices.WithLogger(a.Logger)); devErr == nil {
@@ -1381,11 +2270,24 @@ func WireApp(a *app.App) {
 			commands = devicesCommandsAdapter{repo: devStore.Commands}
 		}
 	}
-
-	var enf *authzenforcer.Enforcer
-	if rawEnf, ok := a.Repos.Lookup("authz.enforcer"); ok {
-		enf, _ = rawEnf.(*authzenforcer.Enforcer)
+	if compStore, compErr := computers.NewStore(cStore.DB(), compDialect, computers.WithLogger(a.Logger)); compErr == nil {
+		compRepo = compStore.Computers()
 	}
+
+	resolveEnf := func() app.Enforcer {
+		if !isNilEnforcer(a.Enforcer) {
+			return a.Enforcer
+		}
+		if a.Repos != nil {
+			if rawEnf, ok := a.Repos.Lookup("authz.enforcer"); ok && rawEnf != nil {
+				if e, ok := rawEnf.(app.Enforcer); ok && !isNilEnforcer(e) {
+					return e
+				}
+			}
+		}
+		return nil
+	}
+
 	var auditor authzenforcer.AuditRecorder
 	if appStore, appErr := approvals.OpenGORM(cStore.DB(), approvals.WithLogger(a.Logger), approvals.WithClock(a.Clock)); appErr == nil {
 		auditor = authzenforcer.NewAuditChainAdapter(appStore.AuditChain())
@@ -1411,11 +2313,14 @@ func WireApp(a *app.App) {
 		MemoryFiles:     botsStore.MemoryFiles(),
 		Journal:         botsStore.MemoryJournal(),
 		Tx:              botsStore,
+		DB:              cStore.DB(),
 		Commands:        commands,
 		BotLeases:       botLeases,
 		Devices:         devRepo,
+		Computers:       compRepo,
+		Bus:             a.Bus,
 		IdempotencyRepo: a.Repos.Idempotency,
-		Enforcer:        enf,
+		ResolveEnforcer: resolveEnf,
 		Auditor:         auditor,
 		MaxBodyBytes:    a.Config.MaxBodyBytes,
 		Clock:           a.Clock,
