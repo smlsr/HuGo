@@ -20,9 +20,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -72,8 +74,72 @@ const (
 	// client_version_policies lookups (CAP-UPDATE-GATE deliverable 1).
 	DefaultCacheTTL = 15 * time.Second
 
-	adminPolicyPrefix = "/api/v1/admin/client-version-policies"
+	adminPolicyPrefix        = "/api/v1/admin/client-version-policies"
+	maxRemotePolicyBodyBytes = 64 << 10
 )
+
+// PolicyFetcher retrieves a single platform's active ClientVersionPolicy from
+// an upstream source when no local Postgres store is attached (for example,
+// hugo-cloud RoleHub querying RoleAPI's public /api/v1/client/version-policy).
+type PolicyFetcher interface {
+	FetchPolicy(ctx context.Context, platform prodcap.Platform) (prodcap.ClientVersionPolicy, error)
+}
+
+// HTTPPolicyFetcher fetches GET <BaseURL>/api/v1/client/version-policy?platform=<p>.
+type HTTPPolicyFetcher struct {
+	BaseURL string
+	Client  *http.Client
+}
+
+// FetchPolicy retrieves platform's version policy from hugo-cloud's public
+// version-policy endpoint.
+func (f *HTTPPolicyFetcher) FetchPolicy(ctx context.Context, platform prodcap.Platform) (prodcap.ClientVersionPolicy, error) {
+	if f == nil {
+		return prodcap.ClientVersionPolicy{}, errors.New("versiongate: nil http policy fetcher")
+	}
+	base := strings.TrimRight(strings.TrimSpace(f.BaseURL), "/")
+	if base == "" {
+		return prodcap.ClientVersionPolicy{}, errors.New("versiongate: policy api base url is empty")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	endpoint := base + "/api/v1/client/version-policy?platform=" + url.QueryEscape(string(platform))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return prodcap.ClientVersionPolicy{}, err
+	}
+	req.Header.Set("Accept", "application/json")
+
+	client := f.Client
+	if client == nil {
+		client = &http.Client{Timeout: 2 * time.Second}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return prodcap.ClientVersionPolicy{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode == http.StatusNotFound {
+		return prodcap.ClientVersionPolicy{}, ports.ErrNotFound
+	}
+	if resp.StatusCode != http.StatusOK {
+		return prodcap.ClientVersionPolicy{}, fmt.Errorf("versiongate: unexpected status %d fetching policy", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRemotePolicyBodyBytes))
+	if err != nil {
+		return prodcap.ClientVersionPolicy{}, err
+	}
+	var pol prodcap.ClientVersionPolicy
+	if err := json.Unmarshal(body, &pol); err != nil {
+		return prodcap.ClientVersionPolicy{}, fmt.Errorf("versiongate: decode remote policy: %w", err)
+	}
+	if pol.Platform == "" {
+		pol.Platform = platform
+	}
+	return pol, nil
+}
 
 // SessionEvictor evicts active WebSocket tunnel sessions whose reported version
 // falls strictly below minSupportedVersion with close code 4426.
@@ -143,6 +209,18 @@ type Config struct {
 	// store registration order varies).
 	StoreLookup func() prodcap.VersionPolicyStore
 
+	// PolicyFetcher optionally fetches policies from an upstream endpoint when
+	// no local VersionPolicyStore is available (e.g. RoleHub pods without Postgres).
+	PolicyFetcher PolicyFetcher
+
+	// PolicyFetcherLookup lazily resolves a PolicyFetcher.
+	PolicyFetcherLookup func() PolicyFetcher
+
+	// InitialPolicies optionally seeds the in-memory policy cache at startup
+	// (retained across TTL expirations on storeless RoleHub replicas until
+	// updated by a bus PolicyChangedMessage or remote fetch).
+	InitialPolicies []prodcap.ClientVersionPolicy
+
 	// Bus directly provides cross-replica pub/sub for cache invalidation,
 	// hub WS eviction, and client.update.required event emission.
 	Bus ports.Bus
@@ -183,26 +261,29 @@ type Config struct {
 }
 
 type cachedPolicy struct {
-	policy    prodcap.ClientVersionPolicy
-	found     bool
-	expiresAt time.Time
+	policy             prodcap.ClientVersionPolicy
+	found              bool
+	expiresAt          time.Time
+	retainWithoutStore bool
 }
 
 // Gate enforces CR-009 client version policies across HTTP APIs (426) and
 // WebSocket tunnel connections (4426) with an in-memory TTL cache and immediate
 // invalidation on operator policy updates.
 type Gate struct {
-	store         prodcap.VersionPolicyStore
-	storeLookup   func() prodcap.VersionPolicyStore
-	bus           ports.Bus
-	busLookup     func() ports.Bus
-	evictor       SessionEvictor
-	evictorLookup func() SessionEvictor
-	clock         ports.Clock
-	logger        *slog.Logger
-	tracer        trace.Tracer
-	cacheTTL      time.Duration
-	env           string
+	store               prodcap.VersionPolicyStore
+	storeLookup         func() prodcap.VersionPolicyStore
+	policyFetcher       PolicyFetcher
+	policyFetcherLookup func() PolicyFetcher
+	bus                 ports.Bus
+	busLookup           func() ports.Bus
+	evictor             SessionEvictor
+	evictorLookup       func() SessionEvictor
+	clock               ports.Clock
+	logger              *slog.Logger
+	tracer              trace.Tracer
+	cacheTTL            time.Duration
+	env                 string
 
 	enforceStatic  atomic.Bool
 	hasStaticForce atomic.Bool
@@ -236,19 +317,21 @@ func New(cfg Config) *Gate {
 	}
 
 	g := &Gate{
-		store:         cfg.Store,
-		storeLookup:   cfg.StoreLookup,
-		bus:           cfg.Bus,
-		busLookup:     cfg.BusLookup,
-		evictor:       cfg.Evictor,
-		evictorLookup: cfg.EvictorLookup,
-		clock:         clk,
-		logger:        logger,
-		tracer:        tracer,
-		cacheTTL:      ttl,
-		env:           env,
-		enforceLookup: cfg.EnforceLookup,
-		cache:         make(map[prodcap.Platform]cachedPolicy, len(prodcap.AllPlatforms)),
+		store:               cfg.Store,
+		storeLookup:         cfg.StoreLookup,
+		policyFetcher:       cfg.PolicyFetcher,
+		policyFetcherLookup: cfg.PolicyFetcherLookup,
+		bus:                 cfg.Bus,
+		busLookup:           cfg.BusLookup,
+		evictor:             cfg.Evictor,
+		evictorLookup:       cfg.EvictorLookup,
+		clock:               clk,
+		logger:              logger,
+		tracer:              tracer,
+		cacheTTL:            ttl,
+		env:                 env,
+		enforceLookup:       cfg.EnforceLookup,
+		cache:               make(map[prodcap.Platform]cachedPolicy, len(prodcap.AllPlatforms)),
 	}
 	if cfg.Enforce != nil {
 		g.hasStaticForce.Store(true)
@@ -256,7 +339,38 @@ func New(cfg Config) *Gate {
 	} else {
 		g.enforceStatic.Store(defaultEnforceForEnv(env))
 	}
+	now := clk.Now().UTC()
+	for _, pol := range cfg.InitialPolicies {
+		if !pol.Platform.Valid() || strings.TrimSpace(pol.MinSupportedVersion) == "" {
+			continue
+		}
+		g.cache[pol.Platform] = cachedPolicy{
+			policy:             pol,
+			found:              true,
+			expiresAt:          now.Add(ttl),
+			retainWithoutStore: true,
+		}
+	}
 	return g
+}
+
+// SetPolicy directly populates or replaces a platform's cached policy in memory.
+// On storeless replicas (such as RoleHub pods without Postgres), policies set
+// via SetPolicy or PolicyChangedMessage are retained across CacheTTL until
+// updated or invalidated.
+func (g *Gate) SetPolicy(policy prodcap.ClientVersionPolicy) {
+	if g == nil || !policy.Platform.Valid() {
+		return
+	}
+	now := g.clock.Now().UTC()
+	g.cacheMu.Lock()
+	g.cache[policy.Platform] = cachedPolicy{
+		policy:             policy,
+		found:              true,
+		expiresAt:          now.Add(g.cacheTTL),
+		retainWithoutStore: true,
+	}
+	g.cacheMu.Unlock()
 }
 
 // SetEnforce updates the static enforcement toggle at runtime (useful in tests
@@ -359,6 +473,7 @@ func (g *Gate) Evaluate(ctx context.Context, platform prodcap.Platform, clientVe
 		}, nil
 	}
 
+	effectiveMin := effectiveRequiredVersion(pol.MinSupportedVersion, pol.RecommendedVersion, pol.ForceUpdate)
 	normalized := normalizePolicyVersion(rawVersion)
 	eval, evalErr := prodcap.EvaluatePolicy(pol, normalized)
 	if evalErr != nil {
@@ -368,7 +483,7 @@ func (g *Gate) Evaluate(ctx context.Context, platform prodcap.Platform, clientVe
 				ClientVersion:       rawVersion,
 				Status:              prodcap.VersionUpdateRequired,
 				ForceUpdate:         true,
-				MinSupportedVersion: pol.MinSupportedVersion,
+				MinSupportedVersion: effectiveMin,
 				RecommendedVersion:  pol.RecommendedVersion,
 				UpdateURL:           pol.UpdateURL,
 				ReleaseNotesURL:     pol.ReleaseNotesURL,
@@ -378,6 +493,9 @@ func (g *Gate) Evaluate(ctx context.Context, platform prodcap.Platform, clientVe
 		return prodcap.ClientVersionEvaluation{}, evalErr
 	}
 	eval.ClientVersion = rawVersion
+	if effectiveMin != "" {
+		eval.MinSupportedVersion = effectiveMin
+	}
 	return eval, nil
 }
 
@@ -473,11 +591,15 @@ func (g *Gate) NotifyPolicyUpdated(ctx context.Context, policy prodcap.ClientVer
 	}
 
 	now := g.clock.Now().UTC()
+	if policy.UpdatedAt.IsZero() {
+		policy.UpdatedAt = now
+	}
 	g.cacheMu.Lock()
 	g.cache[policy.Platform] = cachedPolicy{
-		policy:    policy,
-		found:     true,
-		expiresAt: now.Add(g.cacheTTL),
+		policy:             policy,
+		found:              true,
+		expiresAt:          now.Add(g.cacheTTL),
+		retainWithoutStore: true,
 	}
 	g.cacheMu.Unlock()
 
@@ -489,7 +611,7 @@ func (g *Gate) NotifyPolicyUpdated(ctx context.Context, policy prodcap.ClientVer
 		UpdateURL:           policy.UpdateURL,
 		ReleaseNotesURL:     policy.ReleaseNotesURL,
 		Message:             policy.Message,
-		UpdatedAt:           now,
+		UpdatedAt:           policy.UpdatedAt,
 	}
 	if bus := g.resolveBus(); bus != nil {
 		if payload, err := json.Marshal(msg); err == nil {
@@ -568,8 +690,43 @@ func (g *Gate) handlePolicyChangedPayload(ctx context.Context, payload []byte) {
 		g.logEvent(ctx, slog.LevelWarn, "", "bus_message_ignored", "malformed_policy_changed")
 		return
 	}
-	g.Invalidate(msg.Platform)
+	g.applyPolicyChanged(msg)
 	g.evictOutdatedForPolicy(ctx, msg)
+}
+
+func (g *Gate) applyPolicyChanged(msg PolicyChangedMessage) {
+	if !msg.Platform.Valid() {
+		return
+	}
+	if strings.TrimSpace(msg.MinSupportedVersion) == "" {
+		g.Invalidate(msg.Platform)
+		return
+	}
+	now := g.clock.Now().UTC()
+	pol := prodcap.ClientVersionPolicy{
+		Platform:            msg.Platform,
+		MinSupportedVersion: msg.MinSupportedVersion,
+		RecommendedVersion:  msg.RecommendedVersion,
+		ForceUpdate:         msg.ForceUpdate,
+		UpdateURL:           msg.UpdateURL,
+		ReleaseNotesURL:     msg.ReleaseNotesURL,
+		Message:             msg.Message,
+		UpdatedAt:           msg.UpdatedAt,
+	}
+	g.cacheMu.Lock()
+	if existing, ok := g.cache[msg.Platform]; ok && existing.found &&
+		!msg.UpdatedAt.IsZero() && !existing.policy.UpdatedAt.IsZero() &&
+		msg.UpdatedAt.Before(existing.policy.UpdatedAt) {
+		g.cacheMu.Unlock()
+		return
+	}
+	g.cache[msg.Platform] = cachedPolicy{
+		policy:             pol,
+		found:              true,
+		expiresAt:          now.Add(g.cacheTTL),
+		retainWithoutStore: true,
+	}
+	g.cacheMu.Unlock()
 }
 
 func (g *Gate) evictOutdatedForPolicy(ctx context.Context, msg PolicyChangedMessage) {
@@ -580,7 +737,8 @@ func (g *Gate) evictOutdatedForPolicy(ctx context.Context, msg PolicyChangedMess
 	if evictor == nil {
 		return
 	}
-	threshold := effectiveEvictionThreshold(msg.MinSupportedVersion, msg.RecommendedVersion, msg.ForceUpdate)
+	effectiveMin := effectiveRequiredVersion(msg.MinSupportedVersion, msg.RecommendedVersion, msg.ForceUpdate)
+	threshold := normalizePolicyVersion(effectiveMin)
 	if threshold == "" {
 		return
 	}
@@ -594,8 +752,8 @@ func (g *Gate) evictOutdatedForPolicy(ctx context.Context, msg PolicyChangedMess
 		g.logEvent(ctx, slog.LevelInfo, msg.Platform, "ws_evicted_4426", CodeForceUpdateRequired)
 		g.publishUpdateRequired(ctx, ClientUpdateRequiredData{
 			Platform:            msg.Platform,
-			CurrentVersion:      "<" + threshold,
-			MinSupportedVersion: msg.MinSupportedVersion,
+			CurrentVersion:      "<" + effectiveMin,
+			MinSupportedVersion: effectiveMin,
 			RecommendedVersion:  msg.RecommendedVersion,
 			UpdateURL:           msg.UpdateURL,
 			ReleaseNotesURL:     msg.ReleaseNotesURL,
@@ -606,22 +764,24 @@ func (g *Gate) evictOutdatedForPolicy(ctx context.Context, msg PolicyChangedMess
 	}
 }
 
-func effectiveEvictionThreshold(minSupported, recommended string, forceUpdate bool) string {
-	minNorm := normalizePolicyVersion(minSupported)
-	if minNorm == "" {
-		return ""
+// effectiveRequiredVersion returns the effective minimum version required to
+// pass version-gate enforcement: max(minSupported, recommended) when
+// forceUpdate is true, or minSupported otherwise.
+func effectiveRequiredVersion(minSupported, recommended string, forceUpdate bool) string {
+	minTrim := strings.TrimSpace(minSupported)
+	recTrim := strings.TrimSpace(recommended)
+	if !forceUpdate || recTrim == "" {
+		return minTrim
 	}
-	if !forceUpdate {
-		return minNorm
+	if minTrim == "" {
+		return recTrim
 	}
-	recNorm := normalizePolicyVersion(recommended)
-	if recNorm == "" {
-		return minNorm
-	}
+	minNorm := normalizePolicyVersion(minTrim)
+	recNorm := normalizePolicyVersion(recTrim)
 	if cmp, err := prodcap.CompareVersions(recNorm, minNorm); err == nil && cmp > 0 {
-		return recNorm
+		return recTrim
 	}
-	return minNorm
+	return minTrim
 }
 
 func (g *Gate) getPolicyCached(ctx context.Context, platform prodcap.Platform) (prodcap.ClientVersionPolicy, bool, error) {
@@ -634,13 +794,54 @@ func (g *Gate) getPolicyCached(ctx context.Context, platform prodcap.Platform) (
 		return entry.policy, entry.found, nil
 	}
 
-	store := g.resolveStore()
-	if store == nil {
-		return prodcap.ClientVersionPolicy{}, false, nil
+	if store := g.resolveStore(); store != nil {
+		pol, err := store.GetPolicy(ctx, platform)
+		if err != nil {
+			if errors.Is(err, ports.ErrNotFound) {
+				g.cacheMu.Lock()
+				g.cache[platform] = cachedPolicy{
+					found:     false,
+					expiresAt: now.Add(g.cacheTTL),
+				}
+				g.cacheMu.Unlock()
+				return prodcap.ClientVersionPolicy{}, false, nil
+			}
+			return prodcap.ClientVersionPolicy{}, false, err
+		}
+
+		g.cacheMu.Lock()
+		g.cache[platform] = cachedPolicy{
+			policy:    pol,
+			found:     true,
+			expiresAt: now.Add(g.cacheTTL),
+		}
+		g.cacheMu.Unlock()
+		return pol, true, nil
 	}
 
-	pol, err := store.GetPolicy(ctx, platform)
-	if err != nil {
+	// Storeless replica (e.g. hugo-cloud RoleHub where UsesPostgres() is false):
+	// fetch from remote PolicyFetcher if configured, retaining bus-pushed or
+	// bootstrapped policies across transient fetch failures and TTL expirations.
+	if fetcher := g.resolvePolicyFetcher(); fetcher != nil {
+		pol, err := fetcher.FetchPolicy(ctx, platform)
+		if err == nil {
+			g.cacheMu.Lock()
+			if existing, hasExisting := g.cache[platform]; hasExisting && existing.found &&
+				!pol.UpdatedAt.IsZero() && !existing.policy.UpdatedAt.IsZero() &&
+				pol.UpdatedAt.Before(existing.policy.UpdatedAt) {
+				res := existing.policy
+				g.cacheMu.Unlock()
+				return res, true, nil
+			}
+			g.cache[platform] = cachedPolicy{
+				policy:             pol,
+				found:              true,
+				expiresAt:          now.Add(g.cacheTTL),
+				retainWithoutStore: true,
+			}
+			g.cacheMu.Unlock()
+			return pol, true, nil
+		}
 		if errors.Is(err, ports.ErrNotFound) {
 			g.cacheMu.Lock()
 			g.cache[platform] = cachedPolicy{
@@ -650,17 +851,17 @@ func (g *Gate) getPolicyCached(ctx context.Context, platform prodcap.Platform) (
 			g.cacheMu.Unlock()
 			return prodcap.ClientVersionPolicy{}, false, nil
 		}
+		if ok && entry.retainWithoutStore && entry.found {
+			g.logEvent(ctx, slog.LevelWarn, platform, "remote_fetch_error", "using_cached_policy")
+			return entry.policy, true, nil
+		}
 		return prodcap.ClientVersionPolicy{}, false, err
 	}
 
-	g.cacheMu.Lock()
-	g.cache[platform] = cachedPolicy{
-		policy:    pol,
-		found:     true,
-		expiresAt: now.Add(g.cacheTTL),
+	if ok && entry.retainWithoutStore {
+		return entry.policy, entry.found, nil
 	}
-	g.cacheMu.Unlock()
-	return pol, true, nil
+	return prodcap.ClientVersionPolicy{}, false, nil
 }
 
 func (g *Gate) resolveStore() prodcap.VersionPolicyStore {
@@ -669,6 +870,16 @@ func (g *Gate) resolveStore() prodcap.VersionPolicyStore {
 	}
 	if g.storeLookup != nil {
 		return g.storeLookup()
+	}
+	return nil
+}
+
+func (g *Gate) resolvePolicyFetcher() PolicyFetcher {
+	if g.policyFetcher != nil {
+		return g.policyFetcher
+	}
+	if g.policyFetcherLookup != nil {
+		return g.policyFetcherLookup()
 	}
 	return nil
 }
@@ -741,6 +952,21 @@ func (g *Gate) logEvent(ctx context.Context, level slog.Level, platform prodcap.
 // WriteForceUpdateProblem writes the canonical RFC 9457 HTTP 426 Upgrade
 // Required response with code HUGO_FORCE_UPDATE_REQUIRED and version headers.
 func WriteForceUpdateProblem(w http.ResponseWriter, ctx context.Context, eval prodcap.ClientVersionEvaluation, currentVersion string) {
+	minSupported := strings.TrimSpace(eval.MinSupportedVersion)
+	if eval.ForceUpdate {
+		if rec := strings.TrimSpace(eval.RecommendedVersion); rec != "" && minSupported != "" {
+			curNorm := normalizePolicyVersion(currentVersion)
+			minNorm := normalizePolicyVersion(minSupported)
+			recNorm := normalizePolicyVersion(rec)
+			if curNorm != "" && minNorm != "" && recNorm != "" {
+				if cmpCur, err := prodcap.CompareVersions(curNorm, minNorm); err == nil && cmpCur >= 0 {
+					if cmpRec, err := prodcap.CompareVersions(recNorm, minNorm); err == nil && cmpRec > 0 {
+						minSupported = rec
+					}
+				}
+			}
+		}
+	}
 	body := ForceUpdateProblem{
 		Type:                httpx.DefaultProblemType,
 		Title:               http.StatusText(http.StatusUpgradeRequired),
@@ -749,7 +975,7 @@ func WriteForceUpdateProblem(w http.ResponseWriter, ctx context.Context, eval pr
 		Detail:              "Client build version is below minimum supported version",
 		Platform:            string(eval.Platform),
 		CurrentVersion:      strings.TrimSpace(currentVersion),
-		MinSupportedVersion: eval.MinSupportedVersion,
+		MinSupportedVersion: minSupported,
 		RecommendedVersion:  eval.RecommendedVersion,
 		UpdateURL:           eval.UpdateURL,
 		ReleaseNotesURL:     eval.ReleaseNotesURL,

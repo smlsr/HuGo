@@ -2,6 +2,8 @@ package versiongate
 
 import (
 	"context"
+	"encoding/json"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -78,6 +80,19 @@ func WireApp(a *app.App) {
 		return val
 	}
 
+	var (
+		remoteFetcher   PolicyFetcher
+		initialPolicies []prodcap.ClientVersionPolicy
+	)
+	if a.Config.Role == app.RoleHub {
+		if apiBaseURL := resolveHubPolicyAPIURL(wireCtx, a.Secrets); apiBaseURL != "" {
+			remoteFetcher = &HTTPPolicyFetcher{BaseURL: apiBaseURL}
+		}
+		if rawJSON := configValue(wireCtx, a.Secrets, "HUGO_VERSION_POLICIES_JSON"); rawJSON != "" {
+			initialPolicies = parseInitialPoliciesJSON(rawJSON)
+		}
+	}
+
 	gate := New(Config{
 		StoreLookup: func() prodcap.VersionPolicyStore {
 			if a.Repos != nil {
@@ -91,6 +106,8 @@ func WireApp(a *app.App) {
 			}
 			return deriveFromCoreStore()
 		},
+		PolicyFetcher:   remoteFetcher,
+		InitialPolicies: initialPolicies,
 		BusLookup: func() ports.Bus {
 			if a.Bus != nil {
 				return a.Bus
@@ -187,4 +204,47 @@ func parseTTLConfig(raw string, fallback time.Duration) time.Duration {
 		return fallback
 	}
 	return d
+}
+
+func resolveHubPolicyAPIURL(ctx context.Context, secrets ports.Secrets) string {
+	for _, key := range []string{"HUGO_VERSION_POLICY_API_URL", "HUGO_API_BASE_URL", "HUGO_API_URL"} {
+		raw := strings.TrimSpace(configValue(ctx, secrets, key))
+		if raw == "" {
+			continue
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u == nil || u.Host == "" {
+			continue
+		}
+		scheme := strings.ToLower(u.Scheme)
+		if scheme == "http" || scheme == "https" {
+			return strings.TrimRight(raw, "/")
+		}
+	}
+	return ""
+}
+
+func parseInitialPoliciesJSON(raw string) []prodcap.ClientVersionPolicy {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var list []prodcap.ClientVersionPolicy
+	if err := json.Unmarshal([]byte(raw), &list); err == nil && len(list) > 0 {
+		return list
+	}
+	var byPlatform map[string]prodcap.ClientVersionPolicy
+	if err := json.Unmarshal([]byte(raw), &byPlatform); err == nil && len(byPlatform) > 0 {
+		out := make([]prodcap.ClientVersionPolicy, 0, len(byPlatform))
+		for k, pol := range byPlatform {
+			if !pol.Platform.Valid() {
+				pol.Platform = prodcap.Platform(strings.ToLower(strings.TrimSpace(k)))
+			}
+			if pol.Platform.Valid() {
+				out = append(out, pol)
+			}
+		}
+		return out
+	}
+	return nil
 }

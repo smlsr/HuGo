@@ -166,7 +166,7 @@ func TestAC1_PollerEmitsClientUpdateRequired(t *testing.T) {
 		if evt.Type != selfupdate.EventTypeClientUpdateRequired ||
 			evt.Data.Platform != prodcap.PlatformHugod ||
 			evt.Data.CurrentVersion != "0.1.0.5.abcdef123" ||
-			evt.Data.MinSupportedVersion != "0.2.0" {
+			evt.Data.MinSupportedVersion != "0.2.1" {
 			t.Fatalf("unexpected client.update.required payload: %+v", evt)
 		}
 	case <-time.After(2 * time.Second):
@@ -578,4 +578,384 @@ func waitForCount(t *testing.T, counter *atomic.Int32, want int32, timeout time.
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatalf("counter = %d, want >= %d after %v", counter.Load(), want, timeout)
+}
+
+// TestRegression_ForceUpdateHigherRecommendedReportsEffectiveTargetVersion
+// covers Bugbot Round 1 Finding 2 (MEDIUM) on hugod: when ForceUpdate is true
+// and RecommendedVersion > MinSupportedVersion, LockstepState.TargetVersion and
+// client.update.required must report max(MinSupportedVersion, RecommendedVersion).
+func TestRegression_ForceUpdateHigherRecommendedReportsEffectiveTargetVersion(t *testing.T) {
+	ctx := context.Background()
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 16, 10, 0, 0, time.UTC))
+	bus := fakes.NewMemoryBus(clk)
+
+	sub, err := bus.Subscribe(ctx, selfupdate.EventTypeClientUpdateRequired)
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+
+	coord := selfupdate.New(selfupdate.Config{
+		CurrentVersion: "0.2.5.0.dev",
+		Platform:       prodcap.PlatformHugod,
+		StagingDir:     t.TempDir(),
+		Bus:            bus,
+		Clock:          clk,
+		PolicyFetcher: policyFetcherFunc(func(_ context.Context, p prodcap.Platform, _ string) (prodcap.ClientVersionPolicy, error) {
+			return prodcap.ClientVersionPolicy{
+				Platform:            p,
+				MinSupportedVersion: "0.2.0",
+				RecommendedVersion:  "0.3.0",
+				ForceUpdate:         true,
+				UpdateURL:           "https://hugo.localtest.me/update/hugod",
+				Message:             "Mandatory upgrade to 0.3.0",
+				UpdatedAt:           clk.Now(),
+			}, nil
+		}),
+	})
+
+	res, err := coord.PollOnce(ctx)
+	if err != nil {
+		t.Fatalf("PollOnce: %v", err)
+	}
+	if !res.EventEmitted {
+		t.Fatal("expected client.update.required event emitted")
+	}
+	if res.Evaluation.MinSupportedVersion != "0.3.0" {
+		t.Fatalf("PollResult.Evaluation.MinSupportedVersion = %q, want 0.3.0", res.Evaluation.MinSupportedVersion)
+	}
+	if st := coord.Status(); st.Lockstep.TargetVersion != "0.3.0" {
+		t.Fatalf("Lockstep.TargetVersion = %q, want 0.3.0", st.Lockstep.TargetVersion)
+	}
+
+	select {
+	case msg := <-sub.Messages():
+		var evt selfupdate.ClientUpdateRequiredEvent
+		if err := json.Unmarshal(msg.Payload, &evt); err != nil {
+			t.Fatalf("unmarshal event: %v", err)
+		}
+		if evt.Data.MinSupportedVersion != "0.3.0" || evt.Data.RecommendedVersion != "0.3.0" {
+			t.Fatalf("event min/rec = %q/%q, want 0.3.0/0.3.0", evt.Data.MinSupportedVersion, evt.Data.RecommendedVersion)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for client.update.required event")
+	}
+
+	// Contrast case: ForceUpdate=false with 0.1.0 < min 0.2.0 < rec 0.3.0 must
+	// keep TargetVersion = 0.2.0.
+	coordNoForce := selfupdate.New(selfupdate.Config{
+		CurrentVersion: "0.1.0.0.dev",
+		Platform:       prodcap.PlatformHugod,
+		StagingDir:     t.TempDir(),
+		Clock:          clk,
+		PolicyFetcher: policyFetcherFunc(func(_ context.Context, p prodcap.Platform, _ string) (prodcap.ClientVersionPolicy, error) {
+			return prodcap.ClientVersionPolicy{
+				Platform:            p,
+				MinSupportedVersion: "0.2.0",
+				RecommendedVersion:  "0.3.0",
+				ForceUpdate:         false,
+				UpdateURL:           "https://hugo.localtest.me/update/hugod",
+				UpdatedAt:           clk.Now(),
+			}, nil
+		}),
+	})
+	if _, err := coordNoForce.PollOnce(ctx); err != nil {
+		t.Fatalf("PollOnce(ForceUpdate=false): %v", err)
+	}
+	if st := coordNoForce.Status(); st.Lockstep.TargetVersion != "0.2.0" {
+		t.Fatalf("ForceUpdate=false TargetVersion = %q, want 0.2.0", st.Lockstep.TargetVersion)
+	}
+}
+
+// TestRegression_RehydratePersistedLockstepAndPreserveAcrossPolls covers Bugbot
+// Round 1 Finding 3 (MEDIUM): New must rehydrate persisted lockstep.json and
+// current.json from StagingDir before Wire's initial PollOnce runs, and polls
+// must preserve active staged/handoff state when the staged version satisfies
+// the policy target.
+func TestRegression_RehydratePersistedLockstepAndPreserveAcrossPolls(t *testing.T) {
+	ctx := context.Background()
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 16, 20, 0, 0, time.UTC))
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	payload := []byte("hugod-0.2.0-rehydrate-payload")
+	artSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(payload)
+	}))
+	defer artSrv.Close()
+
+	stagingDir := t.TempDir()
+	coord1 := selfupdate.New(selfupdate.Config{
+		CurrentVersion:    "0.1.0",
+		Platform:          prodcap.PlatformHugod,
+		StagingDir:        stagingDir,
+		AllowLoopbackHTTP: true,
+		ArtifactFetcher:   &selfupdate.HTTPArtifactFetcher{AllowLoopbackHTTP: true},
+		Verifier:          selfupdate.Ed25519Verifier{Keys: map[string]ed25519.PublicKey{"k1": pub}},
+		Clock:             clk,
+	})
+
+	manifest := selfupdate.ReleaseManifest{
+		Platform:  prodcap.PlatformHugod,
+		Version:   "0.2.0",
+		URL:       artSrv.URL + "/hugod-0.2.0",
+		SHA256:    sha256Hex(payload),
+		SizeBytes: int64(len(payload)),
+	}
+	if _, err := coord1.StageUpdate(ctx, signReleaseManifest(t, priv, "k1", manifest)); err != nil {
+		t.Fatalf("StageUpdate: %v", err)
+	}
+	receipt, err := coord1.PrepareDesktopLockstep(ctx, selfupdate.LockstepHandoffRequest{
+		DesktopTargetVersion: "0.2.0",
+	})
+	if err != nil {
+		t.Fatalf("PrepareDesktopLockstep: %v", err)
+	}
+
+	// Simulate hugod process restart BEFORE the upgrade is applied.
+	var (
+		polMu      sync.Mutex
+		minVersion = "0.2.0"
+	)
+	var restartApplied atomic.Int32
+	coord2 := selfupdate.New(selfupdate.Config{
+		CurrentVersion: "0.1.0",
+		Platform:       prodcap.PlatformHugod,
+		StagingDir:     stagingDir,
+		Clock:          clk,
+		PolicyFetcher: policyFetcherFunc(func(_ context.Context, p prodcap.Platform, _ string) (prodcap.ClientVersionPolicy, error) {
+			polMu.Lock()
+			mv := minVersion
+			polMu.Unlock()
+			return prodcap.ClientVersionPolicy{
+				Platform:            p,
+				MinSupportedVersion: mv,
+				RecommendedVersion:  mv,
+				ForceUpdate:         true,
+				UpdateURL:           "https://hugo.localtest.me/update/hugod",
+				UpdatedAt:           clk.Now(),
+			}, nil
+		}),
+		OnRestartRequested: func(_ context.Context, staged selfupdate.StagedUpdate) error {
+			if staged.Version != "0.2.0" {
+				t.Errorf("OnRestartRequested version = %q, want 0.2.0", staged.Version)
+			}
+			restartApplied.Add(1)
+			return nil
+		},
+	})
+
+	// Immediately after New, persisted StateHandoffReady + staged + token hash must be loaded.
+	st := coord2.Status()
+	if st.State != selfupdate.StateHandoffReady {
+		t.Fatalf("rehydrated state = %q, want %q", st.State, selfupdate.StateHandoffReady)
+	}
+	if st.Staged == nil || st.Staged.Version != "0.2.0" {
+		t.Fatalf("rehydrated staged = %+v, want version 0.2.0", st.Staged)
+	}
+	if st.Lockstep.DesktopTargetVersion != "0.2.0" || st.Lockstep.HandoffTokenHash == "" {
+		t.Fatalf("rehydrated lockstep = %+v, want desktop_target=0.2.0 and non-empty token hash", st.Lockstep)
+	}
+
+	// Initial startup PollOnce for the same target (0.2.0) MUST preserve StateHandoffReady
+	// and NOT clobber lockstep.json or handoffTokenHash!
+	if _, err := coord2.PollOnce(ctx); err != nil {
+		t.Fatalf("PollOnce after rehydrate: %v", err)
+	}
+	if st := coord2.Status(); st.State != selfupdate.StateHandoffReady || st.Lockstep.HandoffTokenHash == "" {
+		t.Fatalf("state after matching PollOnce = %+v, want preserved StateHandoffReady with token hash", st)
+	}
+
+	// Pre-restart handoff token must still work after restart + initial poll!
+	if err := coord2.ConfirmLockstepApply(ctx, receipt.HandoffToken); err != nil {
+		t.Fatalf("ConfirmLockstepApply with pre-restart token: %v", err)
+	}
+	if restartApplied.Load() != 1 {
+		t.Fatalf("restartApplied = %d, want 1", restartApplied.Load())
+	}
+
+	// If operator later raises policy strictly above staged 0.2.0 -> 0.3.0 while
+	// awaiting Desktop in StateStagedAwaitingDesktop, PollOnce must transition to
+	// StateUpdateRequired with TargetVersion=0.3.0 so stale staged binary isn't used.
+	stagingDir2 := t.TempDir()
+	coord3 := selfupdate.New(selfupdate.Config{
+		CurrentVersion:    "0.1.0",
+		Platform:          prodcap.PlatformHugod,
+		StagingDir:        stagingDir2,
+		AllowLoopbackHTTP: true,
+		ArtifactFetcher:   &selfupdate.HTTPArtifactFetcher{AllowLoopbackHTTP: true},
+		Verifier:          selfupdate.Ed25519Verifier{Keys: map[string]ed25519.PublicKey{"k1": pub}},
+		Clock:             clk,
+	})
+	if _, err := coord3.StageUpdate(ctx, signReleaseManifest(t, priv, "k1", manifest)); err != nil {
+		t.Fatalf("StageUpdate(coord3): %v", err)
+	}
+	// Remove lockstep.json to also exercise current.json-only rehydration.
+	if err := os.Remove(filepath.Join(stagingDir2, "lockstep.json")); err != nil {
+		t.Fatalf("remove lockstep.json: %v", err)
+	}
+	coord4 := selfupdate.New(selfupdate.Config{
+		CurrentVersion: "0.1.0",
+		Platform:       prodcap.PlatformHugod,
+		StagingDir:     stagingDir2,
+		Clock:          clk,
+		PolicyFetcher: policyFetcherFunc(func(_ context.Context, p prodcap.Platform, _ string) (prodcap.ClientVersionPolicy, error) {
+			return prodcap.ClientVersionPolicy{
+				Platform:            p,
+				MinSupportedVersion: "0.3.0",
+				RecommendedVersion:  "0.3.0",
+				ForceUpdate:         true,
+				UpdatedAt:           clk.Now(),
+			}, nil
+		}),
+	})
+	if st := coord4.Status(); st.State != selfupdate.StateStagedAwaitingDesktop || st.Staged == nil || st.Staged.Version != "0.2.0" {
+		t.Fatalf("current.json-only rehydrate = %+v, want StateStagedAwaitingDesktop v0.2.0", st)
+	}
+	if _, err := coord4.PollOnce(ctx); err != nil {
+		t.Fatalf("PollOnce(0.3.0 superseding 0.2.0): %v", err)
+	}
+	if st := coord4.Status(); st.State != selfupdate.StateUpdateRequired || st.Lockstep.TargetVersion != "0.3.0" {
+		t.Fatalf("superseded staged state = %+v, want StateUpdateRequired target=0.3.0", st)
+	}
+
+	// Once hugod actually restarts as 0.2.0, New starts cleanly in StateIdle!
+	coordUpgraded := selfupdate.New(selfupdate.Config{
+		CurrentVersion: "0.2.0",
+		Platform:       prodcap.PlatformHugod,
+		StagingDir:     stagingDir,
+		Clock:          clk,
+	})
+	if st := coordUpgraded.Status(); st.State != selfupdate.StateIdle {
+		t.Fatalf("upgraded hugod state = %q, want %q", st.State, selfupdate.StateIdle)
+	}
+}
+
+// TestRegression_FailedRestartCallbackRollsBackHandoffStateAndToken covers
+// Bugbot Round 1 Finding 4 (MEDIUM): when OnRestartRequested fails transiently,
+// ConfirmLockstepApply must roll back state, lockstep.json, and handoffTokenHash
+// to StateHandoffReady so retrying with the same token succeeds instead of
+// wedging in StateRestarting.
+func TestRegression_FailedRestartCallbackRollsBackHandoffStateAndToken(t *testing.T) {
+	ctx := context.Background()
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 16, 30, 0, 0, time.UTC))
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	payload := []byte("hugod-0.2.0-restart-rollback")
+	artSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(payload)
+	}))
+	defer artSrv.Close()
+
+	var (
+		failRestart atomic.Bool
+		hookCalls   atomic.Int32
+	)
+	failRestart.Store(true)
+	errDrainBusy := errors.New("drain busy: active bot run in progress")
+
+	stagingDir := t.TempDir()
+	coord := selfupdate.New(selfupdate.Config{
+		CurrentVersion:    "0.1.0",
+		Platform:          prodcap.PlatformHugod,
+		StagingDir:        stagingDir,
+		AllowLoopbackHTTP: true,
+		ArtifactFetcher:   &selfupdate.HTTPArtifactFetcher{AllowLoopbackHTTP: true},
+		Verifier:          selfupdate.Ed25519Verifier{Keys: map[string]ed25519.PublicKey{"k1": pub}},
+		Clock:             clk,
+		OnRestartRequested: func(_ context.Context, _ selfupdate.StagedUpdate) error {
+			hookCalls.Add(1)
+			if failRestart.Load() {
+				return errDrainBusy
+			}
+			return nil
+		},
+	})
+
+	manifest := selfupdate.ReleaseManifest{
+		Platform:  prodcap.PlatformHugod,
+		Version:   "0.2.0",
+		URL:       artSrv.URL + "/hugod-0.2.0",
+		SHA256:    sha256Hex(payload),
+		SizeBytes: int64(len(payload)),
+	}
+	if _, err := coord.StageUpdate(ctx, signReleaseManifest(t, priv, "k1", manifest)); err != nil {
+		t.Fatalf("StageUpdate: %v", err)
+	}
+	receipt, err := coord.PrepareDesktopLockstep(ctx, selfupdate.LockstepHandoffRequest{
+		DesktopTargetVersion: "0.2.0",
+	})
+	if err != nil {
+		t.Fatalf("PrepareDesktopLockstep: %v", err)
+	}
+	initialTokenHash := coord.Status().Lockstep.HandoffTokenHash
+	if initialTokenHash == "" {
+		t.Fatal("expected non-empty initial HandoffTokenHash")
+	}
+
+	// First ConfirmLockstepApply fails inside OnRestartRequested.
+	if err := coord.ConfirmLockstepApply(ctx, receipt.HandoffToken); !errors.Is(err, errDrainBusy) {
+		t.Fatalf("first ConfirmLockstepApply err = %v, want %v", err, errDrainBusy)
+	}
+
+	// In-memory state AND persisted lockstep.json must be rolled back to StateHandoffReady
+	// with the handoff token hash intact!
+	st := coord.Status()
+	if st.State != selfupdate.StateHandoffReady {
+		t.Fatalf("state after failed restart hook = %q, want %q", st.State, selfupdate.StateHandoffReady)
+	}
+	if st.Lockstep.State != selfupdate.StateHandoffReady || st.Lockstep.HandoffTokenHash != initialTokenHash {
+		t.Fatalf("lockstep after failed restart = %+v, want state=handoff_ready with intact token hash", st.Lockstep)
+	}
+
+	rawLockstep, err := os.ReadFile(filepath.Join(stagingDir, "lockstep.json"))
+	if err != nil {
+		t.Fatalf("read lockstep.json after rollback: %v", err)
+	}
+	var diskLockstep selfupdate.LockstepState
+	if err := json.Unmarshal(rawLockstep, &diskLockstep); err != nil {
+		t.Fatalf("unmarshal lockstep.json: %v", err)
+	}
+	if diskLockstep.State != selfupdate.StateHandoffReady || diskLockstep.HandoffTokenHash != initialTokenHash {
+		t.Fatalf("disk lockstep.json = %+v, want state=handoff_ready with intact token hash", diskLockstep)
+	}
+
+	// Retry concurrently with the SAME token once the transient drain issue clears:
+	// exactly one goroutine must succeed and consume the one-time token!
+	failRestart.Store(false)
+	const workers = 4
+	var (
+		wg        sync.WaitGroup
+		succeeded atomic.Int32
+		invalid   atomic.Int32
+	)
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			defer wg.Done()
+			err := coord.ConfirmLockstepApply(ctx, receipt.HandoffToken)
+			switch {
+			case err == nil:
+				succeeded.Add(1)
+			case errors.Is(err, selfupdate.ErrInvalidHandoffToken):
+				invalid.Add(1)
+			default:
+				t.Errorf("unexpected concurrent ConfirmLockstepApply err: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if succeeded.Load() != 1 || invalid.Load() != workers-1 {
+		t.Fatalf("concurrent retry results: succeeded=%d invalid=%d, want 1 and %d", succeeded.Load(), invalid.Load(), workers-1)
+	}
+	if hookCalls.Load() != 2 {
+		t.Fatalf("hookCalls = %d, want 2 (1 failed + 1 retry)", hookCalls.Load())
+	}
+	if st := coord.Status(); st.State != selfupdate.StateRestarting || st.Lockstep.HandoffTokenHash != "" {
+		t.Fatalf("final state after successful retry = %+v, want StateRestarting with consumed token", st)
+	}
 }

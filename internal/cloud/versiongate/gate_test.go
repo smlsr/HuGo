@@ -340,7 +340,7 @@ func TestAC1_ForceUpdate426AuthenticatedUnauthenticatedAndWS4426(t *testing.T) {
 	reqAuth.Header.Set(versiongate.HeaderClientVersion, "0.1.5")
 	recAuth := httptest.NewRecorder()
 	r.ServeHTTP(recAuth, reqAuth)
-	assertForceUpdate426(t, recAuth, "0.1.5", "0.2.0", "https://hugo.localtest.me/update/web", "Critical security update required")
+	assertForceUpdate426(t, recAuth, "0.1.5", "0.2.1", "https://hugo.localtest.me/update/web", "Critical security update required")
 
 	// 2. Unauthenticated API call on protected endpoint with outdated 0.1.5 ALSO gets HTTP 426 (not 401!).
 	reqUnauthProtected := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
@@ -348,7 +348,7 @@ func TestAC1_ForceUpdate426AuthenticatedUnauthenticatedAndWS4426(t *testing.T) {
 	reqUnauthProtected.Header.Set(versiongate.HeaderClientVersion, "0.1.5")
 	recUnauthProtected := httptest.NewRecorder()
 	r.ServeHTTP(recUnauthProtected, reqUnauthProtected)
-	assertForceUpdate426(t, recUnauthProtected, "0.1.5", "0.2.0", "https://hugo.localtest.me/update/web", "Critical security update required")
+	assertForceUpdate426(t, recUnauthProtected, "0.1.5", "0.2.1", "https://hugo.localtest.me/update/web", "Critical security update required")
 
 	// 3. Unauthenticated API call on non-exempt public endpoint with outdated 0.1.5 gets HTTP 426.
 	reqUnauthPublic := httptest.NewRequest(http.MethodGet, "/api/v1/registry/plugins", nil)
@@ -356,7 +356,7 @@ func TestAC1_ForceUpdate426AuthenticatedUnauthenticatedAndWS4426(t *testing.T) {
 	reqUnauthPublic.Header.Set(versiongate.HeaderClientVersion, "0.1.5")
 	recUnauthPublic := httptest.NewRecorder()
 	r.ServeHTTP(recUnauthPublic, reqUnauthPublic)
-	assertForceUpdate426(t, recUnauthPublic, "0.1.5", "0.2.0", "https://hugo.localtest.me/update/web", "Critical security update required")
+	assertForceUpdate426(t, recUnauthPublic, "0.1.5", "0.2.1", "https://hugo.localtest.me/update/web", "Critical security update required")
 
 	// 4. Active WS client at 0.1.5 immediately receives close code 4426 via Bus fan-out.
 	readCtx, cancelRead := context.WithTimeout(ctx, 3*time.Second)
@@ -382,7 +382,7 @@ func TestAC1_ForceUpdate426AuthenticatedUnauthenticatedAndWS4426(t *testing.T) {
 			if evt.Type != versiongate.EventTypeClientUpdateRequired {
 				t.Fatalf("event type = %q, want %q", evt.Type, versiongate.EventTypeClientUpdateRequired)
 			}
-			if evt.Data.Platform == prodcap.PlatformWeb && evt.Data.MinSupportedVersion == "0.2.0" {
+			if evt.Data.Platform == prodcap.PlatformWeb && evt.Data.MinSupportedVersion == "0.2.1" {
 				if evt.Data.Transport == "http" {
 					sawHTTP = true
 				}
@@ -927,5 +927,450 @@ func TestAC4_SeedManifest265Idempotent(t *testing.T) {
 	}
 	if res2.RowsChanged != 0 {
 		t.Fatalf("second Run reported %d rows changed, want 0 (idempotent)", res2.RowsChanged)
+	}
+}
+
+// TestRegression_RoleHubEnforcesVersionGateWithoutPostgresStore covers Bugbot
+// Round 1 Finding 1 (HIGH): on hugo-cloud RoleHub where UsesPostgres() is false
+// and no Postgres VersionPolicyStore exists, policies pushed over ports.Bus
+// (PolicyChangedMessage), fetched via RoleAPI's public version-policy endpoint,
+// or bootstrapped via HUGO_VERSION_POLICIES_JSON must enforce WS 4426 handshakes
+// and live session eviction even after CacheTTL elapses.
+func TestRegression_RoleHubEnforcesVersionGateWithoutPostgresStore(t *testing.T) {
+	ctx := context.Background()
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC))
+	bus := fakes.NewMemoryBus(clk)
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	verifier := &staticVerifier{
+		devices: map[string]struct {
+			accountID string
+			pub       ed25519.PublicKey
+		}{
+			"dev-hub-storeless": {accountID: "acct-acme", pub: pub},
+		},
+	}
+
+	noExportOpts := app.WithTelemetryOptions(
+		telemetry.WithEndpoint("http://127.0.0.1:1"),
+		telemetry.WithExportTimeout(50*time.Millisecond),
+		telemetry.WithMetricInterval(time.Hour),
+		telemetry.WithLogWriter(&bytes.Buffer{}),
+		telemetry.WithWarningWriter(&bytes.Buffer{}),
+		telemetry.WithSetGlobal(false),
+		telemetry.WithDisableRetry(),
+	)
+
+	// Subtest 1: Pure storeless RoleHub (no Postgres, no HTTP policy URL) fed
+	// exclusively via ports.Bus PolicyChangedMessage.
+	t.Run("BusPolicyChangedEnforcesAndRetainsPastTTLWithoutStore", func(t *testing.T) {
+		hubApp, err := app.New(ctx, app.Config{
+			Role:        app.RoleHub,
+			Env:         "prod",
+			ServiceName: "hugo-cloud-hub",
+		},
+			app.WithClock(clk),
+			noExportOpts,
+			app.WithSecrets(fakes.NewMemorySecrets(map[string]string{
+				"env:HUGO_ENFORCE_CLIENT_VERSION": "true",
+			})),
+			app.WithRegistrations(
+				func(a *app.App) {
+					a.Bus = bus
+					// Deliberately NO core.store and NO prodcap.client_version_policies!
+					a.Repos.Register("devices.verifier", verifier)
+				},
+				tunnelhub.WireApp,
+				versiongate.WireApp,
+			),
+		)
+		if err != nil {
+			t.Fatalf("app.New(RoleHub): %v", err)
+		}
+		defer func() { _ = hubApp.Close(ctx) }()
+
+		if _, hasStore := hubApp.Repos.Lookup(prodcapstore.RepoNameClientVersionPolicies); hasStore {
+			t.Fatal("expected RoleHub test to run with NO Postgres VersionPolicyStore")
+		}
+
+		rawGate, ok := hubApp.Repos.Lookup(versiongate.RepoNameGate)
+		if !ok {
+			t.Fatal("expected versiongate.gate registered on RoleHub")
+		}
+		gate := rawGate.(*versiongate.Gate)
+
+		listenerCtx, cancelListener := context.WithCancel(ctx)
+		listenerDone := make(chan error, 1)
+		go func() { listenerDone <- gate.RunBusListener(listenerCtx) }()
+		defer func() {
+			cancelListener()
+			<-listenerDone
+		}()
+
+		// Give subscriber loop a moment to attach to bus.
+		time.Sleep(15 * time.Millisecond)
+
+		hubSrv := httptest.NewServer(hubApp.Router)
+		defer hubSrv.Close()
+		wsURL := "ws" + strings.TrimPrefix(hubSrv.URL, "http") + "/api/v1/tunnel"
+
+		// Connect an active 0.1.0.0.dev WS session before any policy is broadcast.
+		ws1, _, err := dialTunnelWS(t, wsURL, priv, "dev-hub-storeless", prodcap.PlatformHugod, "0.1.0.0.dev")
+		if err != nil {
+			t.Fatalf("initial WS connect on storeless RoleHub: %v", err)
+		}
+		defer func() { _ = ws1.CloseNow() }()
+
+		// RoleAPI broadcasts PolicyChangedMessage on ports.Bus.
+		msg := versiongate.PolicyChangedMessage{
+			Platform:            prodcap.PlatformHugod,
+			MinSupportedVersion: "0.2.0",
+			RecommendedVersion:  "0.3.0",
+			ForceUpdate:         true,
+			UpdateURL:           "https://hugo.localtest.me/update/hugod",
+			Message:             "Security hotfix required",
+			UpdatedAt:           clk.Now().UTC(),
+		}
+		payload, _ := json.Marshal(msg)
+		if err := bus.Publish(ctx, versiongate.BusTopicPolicyChanged, payload); err != nil {
+			t.Fatalf("publish policy changed: %v", err)
+		}
+
+		// Active outdated session must receive WS close 4426.
+		readCtx, cancelRead := context.WithTimeout(ctx, 2*time.Second)
+		defer cancelRead()
+		_, _, readErr := ws1.Read(readCtx)
+		if status := websocket.CloseStatus(readErr); status != versiongate.CloseCodeForceUpdate {
+			t.Fatalf("live WS close status = %v (err=%v), want %v (4426)", status, readErr, versiongate.CloseCodeForceUpdate)
+		}
+
+		// Advance clock well past DefaultCacheTTL (15s): storeless RoleHub must
+		// retain the bus-pushed policy and continue blocking outdated handshakes!
+		clk.Advance(2 * time.Minute)
+
+		eval, err := gate.Evaluate(ctx, prodcap.PlatformHugod, "0.1.0.0.dev")
+		if err != nil {
+			t.Fatalf("storeless RoleHub Evaluate: %v", err)
+		}
+		if eval.Status != prodcap.VersionUpdateRequired || !eval.ForceUpdate {
+			t.Fatalf("storeless RoleHub Evaluate(0.1.0.0.dev) = %+v, want VersionUpdateRequired+ForceUpdate", eval)
+		}
+		if eval.MinSupportedVersion != "0.3.0" {
+			t.Fatalf("storeless RoleHub effective MinSupportedVersion = %q, want 0.3.0", eval.MinSupportedVersion)
+		}
+
+		// Reconnect attempt by 0.2.5.0.dev (below force_update recommended 0.3.0)
+		// must be rejected on handshake!
+		wsOutdated, respOutdated, err := dialTunnelWS(t, wsURL, priv, "dev-hub-storeless", prodcap.PlatformHugod, "0.2.5.0.dev")
+		if err == nil {
+			_ = wsOutdated.CloseNow()
+			t.Fatal("expected outdated 0.2.5.0.dev WS handshake to be rejected on storeless RoleHub after TTL")
+		}
+		if respOutdated != nil && respOutdated.StatusCode != http.StatusUpgradeRequired {
+			t.Fatalf("outdated handshake HTTP status = %d, want 426", respOutdated.StatusCode)
+		}
+
+		// Compliant 0.3.0.0.dev client must connect cleanly!
+		wsCompliant, _, err := dialTunnelWS(t, wsURL, priv, "dev-hub-storeless", prodcap.PlatformHugod, "0.3.0.0.dev")
+		if err != nil {
+			t.Fatalf("compliant 0.3.0.0.dev WS connect on storeless RoleHub failed: %v", err)
+		}
+		_ = wsCompliant.CloseNow()
+	})
+
+	// Subtest 2: Cold-start storeless RoleHub fetches policy lazily via RoleAPI's
+	// public GET /api/v1/client/version-policy and falls back to retained cache
+	// if RoleAPI later returns an error.
+	t.Run("ColdStartRoleHubFetchesFromAPIAndRetainsOnTransientFailure", func(t *testing.T) {
+		var failAPI atomic.Bool
+		apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if failAPI.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if r.URL.Path != "/api/v1/client/version-policy" {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(prodcap.ClientVersionPolicy{
+				Platform:            prodcap.Platform(r.URL.Query().Get("platform")),
+				MinSupportedVersion: "0.4.0",
+				RecommendedVersion:  "0.4.0",
+				ForceUpdate:         false,
+				UpdateURL:           "https://hugo.localtest.me/update",
+				UpdatedAt:           clk.Now().UTC(),
+			})
+		}))
+		defer apiSrv.Close()
+
+		hubApp, err := app.New(ctx, app.Config{
+			Role:        app.RoleHub,
+			Env:         "prod",
+			ServiceName: "hugo-cloud-hub",
+		},
+			app.WithClock(clk),
+			noExportOpts,
+			app.WithSecrets(fakes.NewMemorySecrets(map[string]string{
+				"env:HUGO_ENFORCE_CLIENT_VERSION": "true",
+				"env:HUGO_API_BASE_URL":           apiSrv.URL,
+			})),
+			app.WithRegistrations(
+				func(a *app.App) { a.Repos.Register("devices.verifier", verifier) },
+				tunnelhub.WireApp,
+				versiongate.WireApp,
+			),
+		)
+		if err != nil {
+			t.Fatalf("app.New(RoleHub): %v", err)
+		}
+		defer func() { _ = hubApp.Close(ctx) }()
+
+		rawGate, _ := hubApp.Repos.Lookup(versiongate.RepoNameGate)
+		gate := rawGate.(*versiongate.Gate)
+
+		eval, err := gate.Evaluate(ctx, prodcap.PlatformHugod, "0.3.0")
+		if err != nil {
+			t.Fatalf("cold-start RoleHub Evaluate: %v", err)
+		}
+		if eval.Status != prodcap.VersionUpdateRequired || !eval.ForceUpdate {
+			t.Fatalf("cold-start Evaluate(0.3.0) = %+v, want VersionUpdateRequired+ForceUpdate", eval)
+		}
+
+		// Expire TTL and fail the upstream API: retained cache must still block 0.3.0!
+		failAPI.Store(true)
+		clk.Advance(time.Minute)
+		eval2, err := gate.Evaluate(ctx, prodcap.PlatformHugod, "0.3.0")
+		if err != nil {
+			t.Fatalf("fallback Evaluate during API outage returned err: %v", err)
+		}
+		if eval2.Status != prodcap.VersionUpdateRequired || !eval2.ForceUpdate {
+			t.Fatalf("fallback Evaluate(0.3.0) = %+v, want retained VersionUpdateRequired+ForceUpdate", eval2)
+		}
+	})
+
+	// Subtest 3: Bootstrap via HUGO_VERSION_POLICIES_JSON warms storeless RoleHub
+	// with zero DB and zero HTTP calls.
+	t.Run("BootstrapJSONWarmsStorelessRoleHub", func(t *testing.T) {
+		bootstrapJSON, _ := json.Marshal([]prodcap.ClientVersionPolicy{{
+			Platform:            prodcap.PlatformHugod,
+			MinSupportedVersion: "0.5.0",
+			RecommendedVersion:  "0.5.0",
+			ForceUpdate:         false,
+		}})
+		hubApp, err := app.New(ctx, app.Config{
+			Role:        app.RoleHub,
+			Env:         "prod",
+			ServiceName: "hugo-cloud-hub",
+		},
+			app.WithClock(clk),
+			noExportOpts,
+			app.WithSecrets(fakes.NewMemorySecrets(map[string]string{
+				"env:HUGO_ENFORCE_CLIENT_VERSION": "true",
+				"env:HUGO_VERSION_POLICIES_JSON":  string(bootstrapJSON),
+			})),
+			app.WithRegistrations(tunnelhub.WireApp, versiongate.WireApp),
+		)
+		if err != nil {
+			t.Fatalf("app.New(RoleHub): %v", err)
+		}
+		defer func() { _ = hubApp.Close(ctx) }()
+
+		rawGate, _ := hubApp.Repos.Lookup(versiongate.RepoNameGate)
+		gate := rawGate.(*versiongate.Gate)
+		eval, err := gate.Evaluate(ctx, prodcap.PlatformHugod, "0.4.9")
+		if err != nil {
+			t.Fatalf("bootstrapped Evaluate: %v", err)
+		}
+		if eval.Status != prodcap.VersionUpdateRequired || !eval.ForceUpdate || eval.MinSupportedVersion != "0.5.0" {
+			t.Fatalf("bootstrapped Evaluate(0.4.9) = %+v, want VersionUpdateRequired min=0.5.0", eval)
+		}
+	})
+}
+
+// TestRegression_ForceUpdateHigherRecommendedVersionReportsEffectiveMinimum
+// covers Bugbot Round 1 Finding 2 (MEDIUM): when ForceUpdate is true and
+// RecommendedVersion > MinSupportedVersion, HTTP 426 Problem JSON,
+// client.update.required events (HTTP & WS), and Gate.Evaluate must report
+// max(MinSupportedVersion, RecommendedVersion) so clients do not upgrade to an
+// intermediate version and loop on 426/4426.
+func TestRegression_ForceUpdateHigherRecommendedVersionReportsEffectiveMinimum(t *testing.T) {
+	ctx := context.Background()
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC))
+	store := &countingPolicyStore{MemoryVersionPolicyStore: prodcapfake.NewVersionPolicyStore(clk)}
+	bus := fakes.NewMemoryBus(clk)
+
+	if err := store.UpsertPolicy(ctx, prodcap.ClientVersionPolicy{
+		Platform:            prodcap.PlatformWeb,
+		MinSupportedVersion: "0.2.0",
+		RecommendedVersion:  "0.3.0",
+		ForceUpdate:         true,
+		UpdateURL:           "https://hugo.localtest.me/update/web",
+		Message:             "Mandatory jump to 0.3.0",
+		UpdatedBy:           "operator@hugo.test",
+		UpdatedAt:           clk.Now(),
+	}); err != nil {
+		t.Fatalf("seed web policy: %v", err)
+	}
+	if err := store.UpsertPolicy(ctx, prodcap.ClientVersionPolicy{
+		Platform:            prodcap.PlatformMacOS,
+		MinSupportedVersion: "0.2.0",
+		RecommendedVersion:  "0.3.0",
+		ForceUpdate:         false,
+		UpdateURL:           "https://hugo.localtest.me/update/macos",
+		Message:             "Min 0.2.0 required, 0.3.0 recommended",
+		UpdatedBy:           "operator@hugo.test",
+		UpdatedAt:           clk.Now(),
+	}); err != nil {
+		t.Fatalf("seed macos policy: %v", err)
+	}
+
+	sub, err := bus.Subscribe(ctx, versiongate.EventTypeClientUpdateRequired)
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	verifier := &staticVerifier{
+		devices: map[string]struct {
+			accountID string
+			pub       ed25519.PublicKey
+		}{
+			"dev-eff-min": {accountID: "acct-acme", pub: pub},
+		},
+	}
+	hub := tunnelhub.New(tunnelhub.Config{
+		Verifier:   verifier,
+		Bus:        bus,
+		Clock:      clk,
+		ServerName: "hugo.localtest.me",
+	})
+	defer func() { _ = hub.Close() }()
+	gate := versiongate.New(versiongate.Config{
+		Store:   store,
+		Bus:     bus,
+		Evictor: hub,
+		Clock:   clk,
+		Env:     "prod",
+		Enforce: boolPtr(true),
+	})
+	hub.SetVersionGate(gate)
+
+	r := chi.NewRouter()
+	r.Use(gate.Middleware())
+	r.Get("/api/v1/bots", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	// 1. ForceUpdate=true, min=0.2.0, rec=0.3.0: client at 0.2.5 must receive 426
+	// reporting min_supported_version="0.3.0" (effective required version).
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+	req.Header.Set(versiongate.HeaderClientPlatform, "web")
+	req.Header.Set(versiongate.HeaderClientVersion, "0.2.5")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUpgradeRequired {
+		t.Fatalf("GET /api/v1/bots (0.2.5 under force_update rec=0.3.0) status = %d, want 426", rec.Code)
+	}
+	var prob versiongate.ForceUpdateProblem
+	if err := json.Unmarshal(rec.Body.Bytes(), &prob); err != nil {
+		t.Fatalf("unmarshal 426: %v", err)
+	}
+	if prob.MinSupportedVersion != "0.3.0" || prob.RecommendedVersion != "0.3.0" {
+		t.Fatalf("426 problem min/rec = %q/%q, want 0.3.0/0.3.0", prob.MinSupportedVersion, prob.RecommendedVersion)
+	}
+
+	select {
+	case msg := <-sub.Messages():
+		var evt versiongate.ClientUpdateRequiredEvent
+		if err := json.Unmarshal(msg.Payload, &evt); err != nil {
+			t.Fatalf("unmarshal HTTP event: %v", err)
+		}
+		if evt.Data.MinSupportedVersion != "0.3.0" {
+			t.Fatalf("HTTP client.update.required min_supported_version = %q, want 0.3.0", evt.Data.MinSupportedVersion)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for HTTP client.update.required event")
+	}
+
+	// 2. Malformed version under ForceUpdate=true must also report 0.3.0.
+	if eval, err := gate.Evaluate(ctx, prodcap.PlatformWeb, "not-a-version"); !errors.Is(err, ports.ErrInvalidInput) || eval.MinSupportedVersion != "0.3.0" {
+		t.Fatalf("malformed Evaluate = (%+v, %v), want ErrInvalidInput with MinSupportedVersion=0.3.0", eval, err)
+	}
+
+	// 3. WS 4426 live eviction with ForceUpdate=true, min=0.2.0, rec=0.3.0 must
+	// evict 0.2.5 session and emit WS client.update.required with min="0.3.0".
+	hubSrv := httptest.NewServer(hub)
+	defer hubSrv.Close()
+	wsURL := "ws" + strings.TrimPrefix(hubSrv.URL, "http") + "/api/v1/tunnel"
+
+	wsConn, _, err := dialTunnelWS(t, wsURL, priv, "dev-eff-min", prodcap.PlatformHugod, "0.2.5.0.dev")
+	if err != nil {
+		t.Fatalf("dial WS 0.2.5: %v", err)
+	}
+	defer func() { _ = wsConn.CloseNow() }()
+
+	gate.NotifyPolicyUpdated(ctx, prodcap.ClientVersionPolicy{
+		Platform:            prodcap.PlatformHugod,
+		MinSupportedVersion: "0.2.0",
+		RecommendedVersion:  "0.3.0",
+		ForceUpdate:         true,
+		UpdateURL:           "https://hugo.localtest.me/update/hugod",
+		Message:             "Force upgrade to 0.3.0",
+		UpdatedAt:           clk.Now().UTC(),
+	})
+
+	readCtx, cancelRead := context.WithTimeout(ctx, 2*time.Second)
+	defer cancelRead()
+	_, _, readErr := wsConn.Read(readCtx)
+	if status := websocket.CloseStatus(readErr); status != versiongate.CloseCodeForceUpdate {
+		t.Fatalf("WS close status = %v (err=%v), want 4426", status, readErr)
+	}
+
+	select {
+	case msg := <-sub.Messages():
+		var evt versiongate.ClientUpdateRequiredEvent
+		if err := json.Unmarshal(msg.Payload, &evt); err != nil {
+			t.Fatalf("unmarshal WS event: %v", err)
+		}
+		if evt.Data.Transport != "ws" || evt.Data.MinSupportedVersion != "0.3.0" || evt.Data.CurrentVersion != "<0.3.0" {
+			t.Fatalf("WS client.update.required = %+v, want transport=ws min=0.3.0 current=<0.3.0", evt.Data)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for WS client.update.required event")
+	}
+
+	// 4. Contrast case: ForceUpdate=false, min=0.2.0, rec=0.3.0.
+	// Client 0.1.0 is blocked and MUST be told min_supported_version="0.2.0" (not 0.3.0),
+	// while client 0.2.5 proceeds with 200 OK.
+	reqMacOld := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+	reqMacOld.Header.Set(versiongate.HeaderClientPlatform, "macos")
+	reqMacOld.Header.Set(versiongate.HeaderClientVersion, "0.1.0")
+	recMacOld := httptest.NewRecorder()
+	r.ServeHTTP(recMacOld, reqMacOld)
+	if recMacOld.Code != http.StatusUpgradeRequired {
+		t.Fatalf("macos 0.1.0 status = %d, want 426", recMacOld.Code)
+	}
+	var probMac versiongate.ForceUpdateProblem
+	_ = json.Unmarshal(recMacOld.Body.Bytes(), &probMac)
+	if probMac.MinSupportedVersion != "0.2.0" || probMac.RecommendedVersion != "0.3.0" {
+		t.Fatalf("ForceUpdate=false 426 min/rec = %q/%q, want 0.2.0/0.3.0", probMac.MinSupportedVersion, probMac.RecommendedVersion)
+	}
+
+	reqMacOK := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+	reqMacOK.Header.Set(versiongate.HeaderClientPlatform, "macos")
+	reqMacOK.Header.Set(versiongate.HeaderClientVersion, "0.2.5")
+	recMacOK := httptest.NewRecorder()
+	r.ServeHTTP(recMacOK, reqMacOK)
+	if recMacOK.Code != http.StatusOK {
+		t.Fatalf("macos 0.2.5 (ForceUpdate=false) status = %d, want 200", recMacOK.Code)
 	}
 }

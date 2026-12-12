@@ -377,6 +377,7 @@ func New(cfg Config) *Coordinator {
 			UpdatedAt:      clk.Now().UTC(),
 		},
 	}
+	c.rehydrateFromDisk()
 	return c
 }
 
@@ -413,12 +414,13 @@ func (c *Coordinator) PollOnce(ctx context.Context) (PollResult, error) {
 				ReleaseNotesURL:     forceErr.ReleaseNotesURL,
 				Message:             forceErr.Message,
 			}
+			effectiveMin := effectiveRequiredVersion(pol.MinSupportedVersion, pol.RecommendedVersion, true)
 			eval := prodcap.ClientVersionEvaluation{
 				Platform:            c.platform,
 				ClientVersion:       c.currentVersion,
 				Status:              prodcap.VersionUpdateRequired,
 				ForceUpdate:         true,
-				MinSupportedVersion: pol.MinSupportedVersion,
+				MinSupportedVersion: effectiveMin,
 				RecommendedVersion:  pol.RecommendedVersion,
 				UpdateURL:           pol.UpdateURL,
 				ReleaseNotesURL:     pol.ReleaseNotesURL,
@@ -441,6 +443,9 @@ func (c *Coordinator) PollOnce(ctx context.Context) (PollResult, error) {
 		return PollResult{}, err
 	}
 	eval.ClientVersion = c.currentVersion
+	if effectiveMin := effectiveRequiredVersion(pol.MinSupportedVersion, pol.RecommendedVersion, pol.ForceUpdate); effectiveMin != "" {
+		eval.MinSupportedVersion = effectiveMin
+	}
 
 	emitted := c.recordPollAndMaybeEmit(ctx, pol, eval, "policy_poll")
 	return PollResult{
@@ -468,13 +473,33 @@ func (c *Coordinator) recordPollAndMaybeEmit(
 	c.lastEval = &evalCopy
 
 	if eval.Status == prodcap.VersionUpdateRequired && eval.ForceUpdate {
-		dedupKey := fmt.Sprintf("%s|%s|%t|%s", pol.MinSupportedVersion, pol.RecommendedVersion, pol.ForceUpdate, pol.UpdateURL)
-		if c.state == StateIdle || c.state == StateRolledBack || c.state == StateFailed {
+		effectiveMin := effectiveRequiredVersion(pol.MinSupportedVersion, pol.RecommendedVersion, pol.ForceUpdate)
+		dedupKey := fmt.Sprintf("%s|%s|%t|%s", effectiveMin, pol.RecommendedVersion, pol.ForceUpdate, pol.UpdateURL)
+		switch c.state {
+		case StateStagedAwaitingDesktop, StateHandoffReady:
+			// Preserve active staged/lockstep handoff state across polls when
+			// the staged binary already satisfies or matches the required target.
+			if !stagedSatisfiesVersion(c.staged, effectiveMin) {
+				c.state = StateUpdateRequired
+				c.handoffTokenHash = ""
+				c.lockstep.State = StateUpdateRequired
+				c.lockstep.TargetVersion = effectiveMin
+				c.lockstep.HandoffTokenHash = ""
+				c.lockstep.UpdatedAt = now
+				_ = c.persistLockstepLocked()
+			}
+		case StateIdle, StateRolledBack, StateFailed:
 			c.state = StateUpdateRequired
 			c.lockstep.State = StateUpdateRequired
-			c.lockstep.TargetVersion = pol.MinSupportedVersion
+			c.lockstep.TargetVersion = effectiveMin
 			c.lockstep.UpdatedAt = now
 			_ = c.persistLockstepLocked()
+		case StateUpdateRequired:
+			if c.lockstep.TargetVersion != effectiveMin {
+				c.lockstep.TargetVersion = effectiveMin
+				c.lockstep.UpdatedAt = now
+				_ = c.persistLockstepLocked()
+			}
 		}
 		if c.lastEmittedKey != dedupKey {
 			c.lastEmittedKey = dedupKey
@@ -485,7 +510,7 @@ func (c *Coordinator) recordPollAndMaybeEmit(
 				Data: ClientUpdateRequiredData{
 					Platform:            c.platform,
 					CurrentVersion:      c.currentVersion,
-					MinSupportedVersion: pol.MinSupportedVersion,
+					MinSupportedVersion: effectiveMin,
 					RecommendedVersion:  pol.RecommendedVersion,
 					ForceUpdate:         true,
 					UpdateURL:           pol.UpdateURL,
@@ -822,20 +847,41 @@ func (c *Coordinator) ConfirmLockstepApply(ctx context.Context, handoffToken str
 		return ErrInvalidHandoffToken
 	}
 	staged := *c.staged
+	prevState := c.state
+	prevTokenHash := c.handoffTokenHash
+	prevLockstep := c.lockstep
 	c.state = StateRestarting
 	c.handoffTokenHash = ""
 	c.lockstep.State = StateRestarting
 	c.lockstep.HandoffTokenHash = ""
 	c.lockstep.UpdatedAt = c.clock.Now().UTC()
-	persistErr := c.persistLockstepLocked()
-	c.mu.Unlock()
-	if persistErr != nil {
+	if persistErr := c.persistLockstepLocked(); persistErr != nil {
+		c.state = prevState
+		c.handoffTokenHash = prevTokenHash
+		c.lockstep = prevLockstep
+		c.mu.Unlock()
 		return fmt.Errorf("selfupdate: persist restarting state: %w", persistErr)
 	}
+	c.mu.Unlock()
 
 	c.logEvent(ctx, slog.LevelInfo, "lockstep_apply", staged.Version)
 	if c.onRestartRequested != nil {
-		return c.onRestartRequested(ctx, staged)
+		if err := c.onRestartRequested(ctx, staged); err != nil {
+			c.mu.Lock()
+			// Roll back only if no concurrent state change (such as Rollback or
+			// StageUpdate) superseded StateRestarting while the hook was running.
+			if c.state == StateRestarting {
+				c.state = prevState
+				c.handoffTokenHash = prevTokenHash
+				c.lockstep = prevLockstep
+				c.lockstep.LastError = "restart_requested_failed"
+				c.lockstep.UpdatedAt = c.clock.Now().UTC()
+				_ = c.persistLockstepLocked()
+			}
+			c.mu.Unlock()
+			c.logEvent(ctx, slog.LevelWarn, "lockstep_apply_failed", staged.Version)
+			return err
+		}
 	}
 	return nil
 }
@@ -934,6 +980,204 @@ func (c *Coordinator) persistLockstepLocked() error {
 		return err
 	}
 	return writeFileAtomic(filepath.Join(c.stagingDir, "lockstep.json"), data, 0o600)
+}
+
+func (c *Coordinator) rehydrateFromDisk() {
+	if c.stagingDir == "" {
+		return
+	}
+
+	var currentStaged *StagedUpdate
+	if raw, err := os.ReadFile(filepath.Join(c.stagingDir, "current.json")); err == nil {
+		var s StagedUpdate
+		if jsonErr := json.Unmarshal(raw, &s); jsonErr == nil {
+			if valid, ok := c.validatePersistedStaged(s); ok {
+				currentStaged = &valid
+			}
+		} else {
+			c.logEvent(context.Background(), slog.LevelWarn, "rehydrate_skipped", "malformed_current_json")
+		}
+	}
+
+	var (
+		persisted   LockstepState
+		hasLockstep bool
+	)
+	if raw, err := os.ReadFile(filepath.Join(c.stagingDir, "lockstep.json")); err == nil {
+		if jsonErr := json.Unmarshal(raw, &persisted); jsonErr == nil {
+			hasLockstep = true
+		} else {
+			c.logEvent(context.Background(), slog.LevelWarn, "rehydrate_skipped", "malformed_lockstep_json")
+		}
+	}
+
+	var staged *StagedUpdate
+	if hasLockstep && persisted.Staged != nil {
+		if valid, ok := c.validatePersistedStaged(*persisted.Staged); ok {
+			staged = &valid
+		}
+	}
+	if staged == nil && currentStaged != nil {
+		staged = currentStaged
+	}
+
+	// If the running hugod version has already reached or surpassed the staged
+	// or target version, treat the upgrade as complete and stay in StateIdle.
+	targetVer := ""
+	if staged != nil {
+		targetVer = staged.Version
+	} else if hasLockstep {
+		targetVer = strings.TrimSpace(persisted.TargetVersion)
+	}
+	if targetVer != "" {
+		if cmp, err := prodcap.CompareVersions(normalizePolicyVersion(c.currentVersion), normalizePolicyVersion(targetVer)); err == nil && cmp >= 0 {
+			if hasLockstep && persisted.CurrentVersion != "" && persisted.CurrentVersion != c.currentVersion {
+				c.lockstep.PreviousVersion = persisted.CurrentVersion
+			}
+			return
+		}
+	}
+
+	if hasLockstep {
+		persisted.CurrentVersion = c.currentVersion
+		if staged != nil {
+			s1 := *staged
+			s2 := *staged
+			c.staged = &s1
+			persisted.Staged = &s2
+			if strings.TrimSpace(persisted.TargetVersion) == "" {
+				persisted.TargetVersion = staged.Version
+			}
+		} else {
+			persisted.Staged = nil
+		}
+
+		tokenHash := strings.TrimSpace(persisted.HandoffTokenHash)
+		switch persisted.State {
+		case StateHandoffReady:
+			if c.staged != nil && tokenHash != "" {
+				c.state = StateHandoffReady
+				c.handoffTokenHash = tokenHash
+				persisted.HandoffTokenHash = tokenHash
+			} else if c.staged != nil {
+				c.state = StateStagedAwaitingDesktop
+				persisted.State = StateStagedAwaitingDesktop
+				persisted.HandoffTokenHash = ""
+			} else {
+				c.state = StateIdle
+				persisted.State = StateIdle
+				persisted.HandoffTokenHash = ""
+			}
+		case StateStagedAwaitingDesktop:
+			if c.staged != nil {
+				c.state = StateStagedAwaitingDesktop
+			} else {
+				c.state = StateIdle
+				persisted.State = StateIdle
+			}
+			persisted.HandoffTokenHash = ""
+		case StateStaging:
+			// An interrupted Staging download before atomic rename falls back
+			// to any previously verified staged binary, or Idle.
+			if c.staged != nil {
+				c.state = StateStagedAwaitingDesktop
+				persisted.State = StateStagedAwaitingDesktop
+			} else {
+				c.state = StateIdle
+				persisted.State = StateIdle
+			}
+			persisted.HandoffTokenHash = ""
+		case StateUpdateRequired, StateRolledBack, StateFailed, StateRestarting, StateIdle:
+			c.state = persisted.State
+			persisted.HandoffTokenHash = ""
+		default:
+			if c.staged != nil {
+				c.state = StateStagedAwaitingDesktop
+				persisted.State = StateStagedAwaitingDesktop
+			} else {
+				c.state = StateIdle
+				persisted.State = StateIdle
+			}
+			persisted.HandoffTokenHash = ""
+		}
+		c.lockstep = persisted
+		return
+	}
+
+	if staged != nil {
+		s1 := *staged
+		s2 := *staged
+		c.staged = &s1
+		c.state = StateStagedAwaitingDesktop
+		c.lockstep.State = StateStagedAwaitingDesktop
+		c.lockstep.TargetVersion = staged.Version
+		c.lockstep.Staged = &s2
+		if !staged.StagedAt.IsZero() {
+			c.lockstep.UpdatedAt = staged.StagedAt
+		}
+	}
+}
+
+func (c *Coordinator) validatePersistedStaged(s StagedUpdate) (StagedUpdate, bool) {
+	ver := strings.TrimSpace(s.Version)
+	if ver == "" || !safeVersionRe.MatchString(ver) || strings.Contains(ver, "..") || strings.ContainsAny(ver, `/\`) {
+		return StagedUpdate{}, false
+	}
+	sha := strings.ToLower(strings.TrimSpace(s.SHA256))
+	if !sha256HexRe.MatchString(sha) {
+		return StagedUpdate{}, false
+	}
+	binPath := filepath.Clean(strings.TrimSpace(s.BinaryPath))
+	if binPath == "" {
+		return StagedUpdate{}, false
+	}
+	rel, err := filepath.Rel(filepath.Clean(c.stagingDir), binPath)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return StagedUpdate{}, false
+	}
+	info, err := os.Stat(binPath)
+	if err != nil || info.IsDir() {
+		return StagedUpdate{}, false
+	}
+	if !s.Platform.Valid() {
+		s.Platform = c.platform
+	}
+	s.Version = ver
+	s.SHA256 = sha
+	s.BinaryPath = binPath
+	return s, true
+}
+
+func stagedSatisfiesVersion(staged *StagedUpdate, requiredVersion string) bool {
+	if staged == nil {
+		return false
+	}
+	req := strings.TrimSpace(requiredVersion)
+	if req == "" {
+		return true
+	}
+	cmp, err := prodcap.CompareVersions(normalizePolicyVersion(staged.Version), normalizePolicyVersion(req))
+	return err == nil && cmp >= 0
+}
+
+// effectiveRequiredVersion returns the effective minimum version required to
+// pass version-gate enforcement: max(minSupported, recommended) when
+// forceUpdate is true, or minSupported otherwise.
+func effectiveRequiredVersion(minSupported, recommended string, forceUpdate bool) string {
+	minTrim := strings.TrimSpace(minSupported)
+	recTrim := strings.TrimSpace(recommended)
+	if !forceUpdate || recTrim == "" {
+		return minTrim
+	}
+	if minTrim == "" {
+		return recTrim
+	}
+	minNorm := normalizePolicyVersion(minTrim)
+	recNorm := normalizePolicyVersion(recTrim)
+	if cmp, err := prodcap.CompareVersions(recNorm, minNorm); err == nil && cmp > 0 {
+		return recTrim
+	}
+	return minTrim
 }
 
 func (c *Coordinator) publishEvent(ctx context.Context, topic string, evt any) {
