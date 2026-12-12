@@ -1,7 +1,7 @@
 {
-  "name": "HuGo — HUMANIFYOS",
+  "name": "HuGo",
   "short_name": "HuGo",
-  "description": "HuGo (HUMANIFYOS) autonomous bot roster, chat, approvals, and companion computer console.",
+  "description": "HuGo autonomous bot roster, chat, approvals, and companion computer console.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

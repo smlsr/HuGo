@@ -37,7 +37,7 @@ function HomePage({
       <div className="flex items-center gap-3">
         <img
           src="/hugo-lockup-dark.svg"
-          alt="HuGo — HUMANIFYOS"
+          alt="HuGo"
           data-testid="brand-lockup"
           className="h-12 w-auto"
         />

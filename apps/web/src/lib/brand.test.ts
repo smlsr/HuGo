@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inflateSync } from 'node:zlib';
 import { createElement } from 'react';
 import { createMemoryHistory } from '@tanstack/react-router';
 import { QueryClient } from '@tanstack/react-query';
@@ -42,6 +43,55 @@ function readIcoSizes(filePath: string): number[] {
     sizes.push(width);
   }
   return sizes.sort((a, b) => a - b);
+}
+
+function paethPredictor(a: number, b: number, c: number): number {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+function decodeRgbaPng(filePath: string): { width: number; height: number; pixels: Uint8Array } {
+  const buf = readFileSync(filePath);
+  const hdr = readPngHeader(filePath);
+  expect(hdr.colorType).toBe(6);
+  const idatChunks: Buffer[] = [];
+  let offset = 8;
+  while (offset < buf.length) {
+    const length = buf.readUInt32BE(offset);
+    const type = buf.subarray(offset + 4, offset + 8).toString('ascii');
+    if (type === 'IDAT') {
+      idatChunks.push(buf.subarray(offset + 8, offset + 8 + length));
+    }
+    offset += 12 + length;
+    if (type === 'IEND') break;
+  }
+  const raw = inflateSync(Buffer.concat(idatChunks));
+  const bpp = 4;
+  const stride = hdr.width * bpp;
+  const pixels = new Uint8Array(hdr.height * stride);
+  for (let y = 0; y < hdr.height; y += 1) {
+    const rowStart = y * (stride + 1);
+    const filter = raw[rowStart];
+    const outRow = y * stride;
+    for (let i = 0; i < stride; i += 1) {
+      const x = raw[rowStart + 1 + i];
+      const a = i >= bpp ? pixels[outRow + i - bpp] : 0;
+      const b = y > 0 ? pixels[outRow - stride + i] : 0;
+      const c = y > 0 && i >= bpp ? pixels[outRow - stride + i - bpp] : 0;
+      let val = x;
+      if (filter === 1) val = (x + a) & 0xff;
+      else if (filter === 2) val = (x + b) & 0xff;
+      else if (filter === 3) val = (x + ((a + b) >> 1)) & 0xff;
+      else if (filter === 4) val = (x + paethPredictor(a, b, c)) & 0xff;
+      pixels[outRow + i] = val;
+    }
+  }
+  return { width: hdr.width, height: hdr.height, pixels };
 }
 
 afterEach(() => {
@@ -225,7 +275,58 @@ describe('CR-006 HuGo brand artwork, SVGs, and multi-platform icon kit', () => {
 
     const logo = await screen.findByTestId('brand-lockup');
     expect(logo).toHaveAttribute('src', '/hugo-lockup-dark.svg');
-    expect(logo).toHaveAttribute('alt', 'HuGo — HUMANIFYOS');
+    expect(logo).toHaveAttribute('alt', 'HuGo');
     expect(screen.getByTestId('ui-version')).toHaveTextContent(`v${stubBuildInfo.version}`);
+  });
+
+  it('AC5: CR-011 removes legacy Humanify branding from lockup SVGs, lockup PNGs, web metadata, and docs', () => {
+    const textFiles = [
+      join(BRAND_DIR, 'hugo-lockup-dark.svg'),
+      join(BRAND_DIR, 'hugo-lockup-light.svg'),
+      join(WEB_PUBLIC_DIR, 'hugo-lockup-dark.svg'),
+      join(WEB_PUBLIC_DIR, 'hugo-lockup-light.svg'),
+      join(BRAND_DIR, 'README.md'),
+      join(REPO_ROOT, 'README.md'),
+      join(REPO_ROOT, 'apps/web/index.html'),
+      join(WEB_PUBLIC_DIR, 'manifest.webmanifest'),
+    ];
+    for (const filePath of textFiles) {
+      const content = readFileSync(filePath, 'utf8');
+      expect(content.toLowerCase(), `${filePath} must not reference Humanify`).not.toContain(
+        'humanify',
+      );
+    }
+
+    const manifest = JSON.parse(
+      readFileSync(join(WEB_PUBLIC_DIR, 'manifest.webmanifest'), 'utf8'),
+    ) as { name: string; short_name: string };
+    expect(manifest.name).toBe('HuGo');
+    expect(manifest.short_name).toBe('HuGo');
+
+    for (const [name, groupId] of [
+      ['hugo-lockup-dark.svg', 'hd-wordmark'],
+      ['hugo-lockup-light.svg', 'hl-wordmark'],
+    ] as const) {
+      const svg = readFileSync(join(BRAND_DIR, name), 'utf8');
+      expect(svg).toContain('aria-label="HuGo"');
+      const groupMatch = svg.match(new RegExp(`<g id="${groupId}"[^>]*>([\\s\\S]*?)</g>`));
+      expect(groupMatch, `${name} should contain #${groupId}`).not.toBeNull();
+      const paths = groupMatch![1].match(/<path\b/g) ?? [];
+      expect(paths.length, `${name} #${groupId} must contain only the hugo wordmark path`).toBe(1);
+    }
+
+    // Both transparent lockup PNGs must have zero non-transparent pixels in the former subtitle box.
+    for (const name of ['hugo-lockup-dark.png', 'hugo-lockup-light.png']) {
+      const { width, pixels } = decodeRgbaPng(join(BRAND_DIR, name));
+      let nonTransparent = 0;
+      for (let y = 550; y <= 680; y += 1) {
+        for (let x = 780; x <= 1370; x += 1) {
+          if (pixels[(y * width + x) * 4 + 3] > 0) {
+            nonTransparent += 1;
+          }
+        }
+      }
+      expect(nonTransparent, `${name} must have no pixels in former subtitle region`).toBe(0);
+    }
   });
 });
