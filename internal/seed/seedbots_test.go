@@ -1,12 +1,14 @@
 package seed_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -27,6 +29,8 @@ import (
 	routinescloud "github.com/hugo-ai/hugo/internal/routines/cloud"
 	routinesfire "github.com/hugo-ai/hugo/internal/routines/fire"
 	"github.com/hugo-ai/hugo/internal/seed"
+	skillloader "github.com/hugo-ai/hugo/internal/skills/loader"
+	skillstore "github.com/hugo-ai/hugo/internal/skills/store"
 	botsstore "github.com/hugo-ai/hugo/internal/store/bots"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	mcpskillsstore "github.com/hugo-ai/hugo/internal/store/mcp-skills"
@@ -588,14 +592,25 @@ func TestSEEDBOTS_AC1_EmptyDBRosterHistorySkillsRoutinesMCPMemory(t *testing.T) 
 			t.Errorf("skill %q source = %q, want %q", name, sk.Source, wantSource)
 		}
 	}
-	// linkedin-post digest matches examples/skills/linkedin-post/SKILL.md.
-	rawLinkedInSkill, err := os.ReadFile(filepath.Join(root, "examples", "skills", "linkedin-post", "SKILL.md"))
-	if err != nil {
-		t.Fatalf("read examples/skills/linkedin-post/SKILL.md: %v", err)
+	// Every seeded skill must store a canonical bundle digest distinct from its
+	// content_ref blob SHA-256, and linkedin-post must match the full bundle under
+	// examples/skills/linkedin-post/ (SKILL.md + manifest.json + replay.yaml).
+	for _, sk := range gotSkills {
+		rawBlobSHA := strings.TrimPrefix(sk.ContentRef, "blob:")
+		if sk.Digest == "sha256:"+rawBlobSHA {
+			t.Errorf("skill %q digest %q must be canonical bundle digest, not raw content_ref blob hash", sk.Name, sk.Digest)
+		}
 	}
-	wantLinkedInDigest := fmt.Sprintf("sha256:%x", sha256.Sum256(rawLinkedInSkill))
-	if gotSkills["linkedin-post"].Digest != wantLinkedInDigest {
-		t.Errorf("linkedin-post digest = %q, want %q", gotSkills["linkedin-post"].Digest, wantLinkedInDigest)
+	loadedLinkedIn, err := skillloader.Load(filepath.Join(root, "examples", "skills", "linkedin-post"),
+		skillloader.WithSource(skillloader.SourcePlugin),
+		skillloader.WithScope(skillloader.ScopeBot),
+		skillloader.WithRevision(1),
+	)
+	if err != nil {
+		t.Fatalf("skillloader.Load(examples/skills/linkedin-post): %v", err)
+	}
+	if gotSkills["linkedin-post"].Digest != loadedLinkedIn.Digest {
+		t.Errorf("linkedin-post digest = %q, want canonical bundle digest %q", gotSkills["linkedin-post"].Digest, loadedLinkedIn.Digest)
 	}
 	recs, err := mcpSkillsRepoStore.TeachRecordings().ListByBot(acmeCtx, seedBotsAtlasID, ports.ListOpts{Limit: 10})
 	if err != nil {
@@ -1028,5 +1043,215 @@ func TestSEEDBOTS_AC4_ManifestValidationOrderNoSecretsAndReadme(t *testing.T) {
 		if !strings.Contains(readme, token) {
 			t.Errorf("seed/seed-bots/README.md missing reference to %q", token)
 		}
+	}
+}
+
+const (
+	seedExportLeadsSkillMD = `---
+name: export-leads
+description: Export this week's qualified leads from the Acme CRM to a workspace CSV file.
+---
+
+# Export Leads
+
+## Steps
+1. Open https://hugo.localtest.me/fake/sites/crm.
+2. Click ` + "`btn-export`" + ` to export this week's qualified leads to a workspace CSV file.
+3. Return the exported row count and CSV workspace path.
+`
+
+	seedWeeklyReportSkillMD = `---
+name: weekly-report
+description: Compile weekly revenue, pipeline, and ops highlights into an executive digest.
+---
+
+# Weekly Report
+
+## Steps
+1. Read ` + "`memory/release-cadence.md`" + ` for the weekly executive digest structure.
+2. Summarize revenue, active pipeline, and ` + "`#ops`" + ` highlights for ` + "`owner@acme.test`" + `.
+3. Ask for human approval before sending the digest externally.
+`
+)
+
+// TestSEEDBOTS_SkillBundleDigestVerification is a regression test ensuring all
+// three seeded skills (`export-leads`, `weekly-report`, `linkedin-post`) and
+// their revision-1 rows store canonical bundle digests computed by
+// loader.ComputeDigest / ports.ComputeSkillBundleDigest (distinct from
+// content_ref blob hashes) and pass skillstore.Store.LoadRevision without
+// ErrDigestMismatch (including SKILL.md + manifest.json + replay.yaml for
+// linkedin-post).
+func TestSEEDBOTS_SkillBundleDigestVerification(t *testing.T) {
+	root := seedCoreRepoRoot(t)
+	ctx := context.Background()
+	store, seedStore, clk, logger := openSeedBotsSQLite(t)
+
+	runner, err := seed.NewRunner(seedStore, seed.WithFS(seedBotsFS(t, root)), seed.WithLogger(logger))
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	if _, err := runner.Run(ctx, seed.RunOptions{}); err != nil {
+		t.Fatalf("Runner.Run: %v", err)
+	}
+
+	mcpSkillsRepoStore, err := mcpskillsstore.New(mcpskillsstore.DialectSQLite, store.SQLDB(), mcpskillsstore.WithClock(clk), mcpskillsstore.WithLogger(logger))
+	if err != nil {
+		t.Fatalf("mcpskillsstore.New: %v", err)
+	}
+
+	acmeCtx := ports.WithAccount(ctx, seedCoreAcmeID)
+	memBlobs := fakes.NewMemoryBlobs(clk)
+
+	// Populate single-file SKILL.md blobs for export-leads and weekly-report.
+	if _, err := memBlobs.Put(acmeCtx, bytes.NewReader([]byte(seedExportLeadsSkillMD)), "text/markdown"); err != nil {
+		t.Fatalf("put export-leads blob: %v", err)
+	}
+	if _, err := memBlobs.Put(acmeCtx, bytes.NewReader([]byte(seedWeeklyReportSkillMD)), "text/markdown"); err != nil {
+		t.Fatalf("put weekly-report blob: %v", err)
+	}
+
+	// Populate all 3 files + canonical bundle manifest JSON blob for linkedin-post.
+	type seedBundleManifestFile struct {
+		Path        string `json:"path"`
+		BlobSHA     string `json:"blob_sha"`
+		SHA256      string `json:"sha256"`
+		Mode        uint32 `json:"mode"`
+		Size        int64  `json:"size"`
+		ContentType string `json:"content_type"`
+		Executable  bool   `json:"executable"`
+	}
+	type seedBundleManifest struct {
+		Version int                      `json:"version"`
+		Digest  string                   `json:"digest"`
+		Files   []seedBundleManifestFile `json:"files"`
+	}
+
+	lpDir := filepath.Join(root, "examples", "skills", "linkedin-post")
+	lpFiles := []struct {
+		rel string
+		ct  string
+	}{
+		{"SKILL.md", "text/markdown"},
+		{"manifest.json", "application/json"},
+		{"replay.yaml", "application/yaml"},
+	}
+	var (
+		lpBundleFiles   []skillloader.BundleFile
+		lpManifestFiles []seedBundleManifestFile
+	)
+	for _, f := range lpFiles {
+		data, err := os.ReadFile(filepath.Join(lpDir, f.rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", f.rel, err)
+		}
+		info, err := memBlobs.Put(acmeCtx, bytes.NewReader(data), f.ct)
+		if err != nil {
+			t.Fatalf("put %s blob: %v", f.rel, err)
+		}
+		sum := sha256.Sum256(data)
+		hexSum := hex.EncodeToString(sum[:])
+		lpBundleFiles = append(lpBundleFiles, skillloader.BundleFile{
+			Path:   f.rel,
+			SHA256: hexSum,
+			Mode:   0o644,
+			Size:   int64(len(data)),
+		})
+		lpManifestFiles = append(lpManifestFiles, seedBundleManifestFile{
+			Path:        f.rel,
+			BlobSHA:     info.SHA256,
+			SHA256:      hexSum,
+			Mode:        0o644,
+			Size:        int64(len(data)),
+			ContentType: f.ct,
+			Executable:  false,
+		})
+	}
+	lpDigest := skillloader.ComputeDigest(lpBundleFiles)
+	manifestJSON, err := json.Marshal(seedBundleManifest{
+		Version: 1,
+		Digest:  lpDigest,
+		Files:   lpManifestFiles,
+	})
+	if err != nil {
+		t.Fatalf("marshal linkedin-post manifest: %v", err)
+	}
+	if _, err := memBlobs.Put(acmeCtx, bytes.NewReader(manifestJSON), "application/vnd.hugo.skill-bundle+json"); err != nil {
+		t.Fatalf("put linkedin-post manifest blob: %v", err)
+	}
+
+	skStore, err := skillstore.New(skillstore.Config{
+		Skills:    mcpSkillsRepoStore.Skills(),
+		Revisions: mcpSkillsRepoStore.SkillRevisions(),
+		Blobs:     memBlobs,
+		Clock:     clk,
+		Logger:    logger,
+	})
+	if err != nil {
+		t.Fatalf("skillstore.New: %v", err)
+	}
+
+	wantSkills := []struct {
+		id        string
+		name      string
+		wantFiles []string
+	}{
+		{"01J0SEED000000000000SK0001", "export-leads", []string{"SKILL.md"}},
+		{"01J0SEED000000000000SK0002", "weekly-report", []string{"SKILL.md"}},
+		{"01J0SEED000000000000SK0003", "linkedin-post", []string{"SKILL.md", "manifest.json", "replay.yaml"}},
+	}
+
+	for _, tc := range wantSkills {
+		t.Run(tc.name, func(t *testing.T) {
+			saved, err := skStore.LoadRevision(acmeCtx, tc.id, 1)
+			if err != nil {
+				t.Fatalf("LoadRevision(%s, rev 1) failed: %v", tc.name, err)
+			}
+			if saved.Loaded.Digest != saved.Skill.Digest {
+				t.Errorf("%s loaded digest = %q, skill digest = %q", tc.name, saved.Loaded.Digest, saved.Skill.Digest)
+			}
+			if saved.Loaded.Digest != saved.Revision.Digest {
+				t.Errorf("%s loaded digest = %q, revision digest = %q", tc.name, saved.Loaded.Digest, saved.Revision.Digest)
+			}
+			if wantLoader := skillloader.ComputeDigest(saved.Loaded.Files); saved.Skill.Digest != wantLoader {
+				t.Errorf("%s digest = %q, loader.ComputeDigest = %q", tc.name, saved.Skill.Digest, wantLoader)
+			}
+			portsFiles := make([]ports.SkillFile, 0, len(saved.Loaded.Files))
+			gotPaths := make([]string, 0, len(saved.Files))
+			for _, bf := range saved.Loaded.Files {
+				portsFiles = append(portsFiles, ports.SkillFile{
+					Path:       bf.Path,
+					SHA256:     bf.SHA256,
+					Executable: bf.Mode&0o111 != 0,
+				})
+				gotPaths = append(gotPaths, bf.Path)
+			}
+			if wantPorts := "sha256:" + ports.ComputeSkillBundleDigest(portsFiles); saved.Skill.Digest != wantPorts {
+				t.Errorf("%s digest = %q, ports.ComputeSkillBundleDigest = %q", tc.name, saved.Skill.Digest, wantPorts)
+			}
+			rawBlobSHA := strings.TrimPrefix(saved.Revision.ContentRef, "blob:")
+			if saved.Skill.Digest == "sha256:"+rawBlobSHA {
+				t.Errorf("%s digest equals raw content_ref blob hash %q; must be canonical bundle digest", tc.name, saved.Skill.Digest)
+			}
+			slices.Sort(gotPaths)
+			wantPaths := slices.Clone(tc.wantFiles)
+			slices.Sort(wantPaths)
+			if !slices.Equal(gotPaths, wantPaths) {
+				t.Errorf("%s loaded files = %v, want %v", tc.name, gotPaths, wantPaths)
+			}
+		})
+	}
+
+	// Negative regression check: storing the raw SKILL.md SHA-256 as revision digest
+	// must be rejected by skillstore.Store.LoadRevision with ErrDigestMismatch.
+	var rawExportRef string
+	if err := store.SQLDB().QueryRow(`SELECT content_ref FROM skill_revisions WHERE skill_id = ? AND revision = 1`, "01J0SEED000000000000SK0001").Scan(&rawExportRef); err != nil {
+		t.Fatalf("query export-leads content_ref: %v", err)
+	}
+	rawDigest := "sha256:" + strings.TrimPrefix(rawExportRef, "blob:")
+	if _, err := store.SQLDB().ExecContext(ctx, `UPDATE skill_revisions SET digest = ? WHERE skill_id = ? AND revision = 1`, rawDigest, "01J0SEED000000000000SK0001"); err != nil {
+		t.Fatalf("corrupt export-leads digest: %v", err)
+	}
+	if _, err := skStore.LoadRevision(acmeCtx, "01J0SEED000000000000SK0001", 1); !errors.Is(err, skillstore.ErrDigestMismatch) {
+		t.Fatalf("LoadRevision with raw file hash digest err = %v, want ErrDigestMismatch", err)
 	}
 }
