@@ -4,15 +4,18 @@
 package token_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -82,7 +85,9 @@ type testStack struct {
 	root        string
 	store       *corestore.Store
 	approvals   *approvals.Store
+	auditor     authzenforcer.AuditRecorder
 	enforcer    *authzenforcer.Enforcer
+	kit         *kit.Kit
 	sessions    *authweb.SessionService
 	webHandler  *authweb.Handler
 	tokenHandle *authtoken.Handler
@@ -336,7 +341,9 @@ func newTestStack(t *testing.T, env string) *testStack {
 		root:        root,
 		store:       store,
 		approvals:   appStore,
+		auditor:     auditor,
 		enforcer:    enf,
+		kit:         authKit,
 		sessions:    sessions,
 		webHandler:  webHandler,
 		tokenHandle: tokenHandler,
@@ -1019,4 +1026,842 @@ func TestAC7_WireAppAndNoSecretsLogged(t *testing.T) {
 		t.Fatalf("expected WireApp to wrap app.Server")
 	}
 	_ = ctx
+}
+
+// TestLogoutAmbientForeignRefreshCookieIgnored verifies Finding 2:
+// When LogoutRequest.RefreshToken is omitted and an ambient `hugo_refresh`
+// browser cookie belongs to a DIFFERENT tenant or DIFFERENT user, Logout
+// ignores the stale cookie, revokes `principal.SessionID`, clears the cookie,
+// and leaves the foreign session active (while explicit RefreshToken still
+// returns 404/403).
+func TestLogoutAmbientForeignRefreshCookieIgnored(t *testing.T) {
+	st := newTestStack(t, "local")
+	ctx := context.Background()
+
+	// Issue a session for owner@acme.test and a foreign-tenant session for owner@globex.test.
+	acmeSess, err := st.sessions.IssueSession(ctx, authweb.AccountIdentity{
+		AccountID:   testAcmeAccountID,
+		AccountSlug: "acme",
+		UserID:      testOwnerAcmeID,
+		Email:       "owner@acme.test",
+	})
+	if err != nil {
+		t.Fatalf("IssueSession acme: %v", err)
+	}
+	globexSess, err := st.sessions.IssueSession(ctx, authweb.AccountIdentity{
+		AccountID:   testGlobexAccountID,
+		AccountSlug: "globex",
+		UserID:      testOwnerGlobexID,
+		Email:       "owner@globex.test",
+	})
+	if err != nil {
+		t.Fatalf("IssueSession globex: %v", err)
+	}
+
+	// Case A: Ambient cookie belongs to Globex while caller is authenticated as Acme.
+	resp, body := st.postJSON("/api/v1/auth/logout", map[string]any{}, map[string]string{
+		"Authorization": "Bearer " + *acmeSess.AccessToken,
+		"Cookie":        authweb.RefreshCookieName + "=" + *globexSess.RefreshToken,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 ignoring stale cross-tenant cookie, got %d: %s", resp.StatusCode, string(body))
+	}
+	var acmeRow, globexRow corestore.Session
+	if err := st.store.DB().Table("sessions").Where("id = ?", *acmeSess.SessionId).First(&acmeRow).Error; err != nil {
+		t.Fatalf("load acme session: %v", err)
+	}
+	if acmeRow.RevokedAt == nil {
+		t.Fatalf("expected caller's acme session %s to be revoked", *acmeSess.SessionId)
+	}
+	if err := st.store.DB().Table("sessions").Where("id = ?", *globexSess.SessionId).First(&globexRow).Error; err != nil {
+		t.Fatalf("load globex session: %v", err)
+	}
+	if globexRow.RevokedAt != nil {
+		t.Fatalf("expected foreign-tenant globex session %s to remain active", *globexSess.SessionId)
+	}
+
+	// Case B: Ambient cookie belongs to another user in the SAME tenant (multi@acme.test).
+	acmeSess2, err := st.sessions.IssueSession(ctx, authweb.AccountIdentity{
+		AccountID:   testAcmeAccountID,
+		AccountSlug: "acme",
+		UserID:      testOwnerAcmeID,
+		Email:       "owner@acme.test",
+	})
+	if err != nil {
+		t.Fatalf("IssueSession acme2: %v", err)
+	}
+	multiAcmeSess, err := st.sessions.IssueSession(ctx, authweb.AccountIdentity{
+		AccountID:   testAcmeAccountID,
+		AccountSlug: "acme",
+		UserID:      testMultiUserID,
+		Email:       "multi@acme.test",
+	})
+	if err != nil {
+		t.Fatalf("IssueSession multi: %v", err)
+	}
+
+	resp2, body2 := st.postJSON("/api/v1/auth/logout", map[string]any{}, map[string]string{
+		"Authorization": "Bearer " + *acmeSess2.AccessToken,
+		"Cookie":        authweb.RefreshCookieName + "=" + *multiAcmeSess.RefreshToken,
+	})
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 ignoring stale same-tenant other-user cookie, got %d: %s", resp2.StatusCode, string(body2))
+	}
+	var acmeRow2, multiRow corestore.Session
+	if err := st.store.DB().Table("sessions").Where("id = ?", *acmeSess2.SessionId).First(&acmeRow2).Error; err != nil {
+		t.Fatalf("load acme2 session: %v", err)
+	}
+	if acmeRow2.RevokedAt == nil {
+		t.Fatalf("expected caller's acme2 session to be revoked")
+	}
+	if err := st.store.DB().Table("sessions").Where("id = ?", *multiAcmeSess.SessionId).First(&multiRow).Error; err != nil {
+		t.Fatalf("load multi session: %v", err)
+	}
+	if multiRow.RevokedAt != nil {
+		t.Fatalf("expected other user's session in same tenant to remain active")
+	}
+
+	// Case C: Explicit refresh_token targeting foreign tenant STILL returns 404,
+	// and explicit refresh_token targeting same-tenant foreign user STILL returns 403.
+	acmeSess3, err := st.sessions.IssueSession(ctx, authweb.AccountIdentity{
+		AccountID:   testAcmeAccountID,
+		AccountSlug: "acme",
+		UserID:      testOwnerAcmeID,
+		Email:       "owner@acme.test",
+	})
+	if err != nil {
+		t.Fatalf("IssueSession acme3: %v", err)
+	}
+	resp3, _ := st.postJSON("/api/v1/auth/logout", map[string]any{
+		"refresh_token": *globexSess.RefreshToken,
+	}, map[string]string{
+		"Authorization": "Bearer " + *acmeSess3.AccessToken,
+	})
+	if resp3.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for explicit cross-tenant refresh_token, got %d", resp3.StatusCode)
+	}
+	resp4, _ := st.postJSON("/api/v1/auth/logout", map[string]any{
+		"refresh_token": *multiAcmeSess.RefreshToken,
+	}, map[string]string{
+		"Authorization": "Bearer " + *acmeSess3.AccessToken,
+	})
+	if resp4.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for explicit same-tenant foreign-user refresh_token, got %d", resp4.StatusCode)
+	}
+}
+
+// TestLogoutAPIKeyCannotRevokeArbitraryUserSessionsAndPopulatesEventUserID
+// verifies Finding 3:
+//   - Callers with principal.UserID == "" (e.g. account API keys holding only
+//     self:write) receive 403 when attempting to revoke another user's session
+//     via session_id, refresh_token, or all_sessions (and 404 for foreign tenant).
+//   - When a caller with UserID == "" revokes its own matching principal.SessionID,
+//     SessionRevokedEvent.UserID is populated from the target session row's UserID.
+func TestLogoutAPIKeyCannotRevokeArbitraryUserSessionsAndPopulatesEventUserID(t *testing.T) {
+	st := newTestStack(t, "local")
+	ctx := context.Background()
+
+	apiKeySub := "key:01JKEY00000000000000000001"
+	if _, err := st.enforcer.AddPolicy(ctx, apiKeySub, "acct:"+testAcmeAccountID, "self", "write", "allow"); err != nil {
+		t.Fatalf("AddPolicy api key self:write: %v", err)
+	}
+
+	ownerAcmeSess, err := st.sessions.IssueSession(ctx, authweb.AccountIdentity{
+		AccountID:   testAcmeAccountID,
+		AccountSlug: "acme",
+		UserID:      testOwnerAcmeID,
+		Email:       "owner@acme.test",
+	})
+	if err != nil {
+		t.Fatalf("IssueSession owner acme: %v", err)
+	}
+	ownerGlobexSess, err := st.sessions.IssueSession(ctx, authweb.AccountIdentity{
+		AccountID:   testGlobexAccountID,
+		AccountSlug: "globex",
+		UserID:      testOwnerGlobexID,
+		Email:       "owner@globex.test",
+	})
+	if err != nil {
+		t.Fatalf("IssueSession owner globex: %v", err)
+	}
+
+	callDirect := func(principal authzenforcer.Principal, payload map[string]any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		reqCtx := authzenforcer.WithPrincipal(req.Context(), principal)
+		reqCtx = ports.WithAccount(reqCtx, principal.AccountID)
+		req = req.WithContext(reqCtx)
+		rec := httptest.NewRecorder()
+		st.tokenHandle.Logout(rec, req, gen.LogoutParams{})
+		return rec
+	}
+
+	apiKeyPrincipal := authzenforcer.Principal{
+		Subject:     apiKeySub,
+		AccountID:   testAcmeAccountID,
+		AccountSlug: "acme",
+		UserID:      "",
+		SessionID:   "",
+	}
+
+	// 1. Explicit same-tenant user session_id -> 403 forbidden.
+	if rec := callDirect(apiKeyPrincipal, map[string]any{"session_id": *ownerAcmeSess.SessionId}); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for API key revoking user session_id, got %d: %s", rec.Code, rec.Body.String())
+	}
+	// 2. Explicit same-tenant user refresh_token -> 403 forbidden.
+	if rec := callDirect(apiKeyPrincipal, map[string]any{"refresh_token": *ownerAcmeSess.RefreshToken}); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for API key revoking user refresh_token, got %d: %s", rec.Code, rec.Body.String())
+	}
+	// 3. all_sessions: true -> 403 forbidden.
+	if rec := callDirect(apiKeyPrincipal, map[string]any{"all_sessions": true}); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for API key with all_sessions=true, got %d: %s", rec.Code, rec.Body.String())
+	}
+	// 4. Cross-tenant session_id -> 404 not_found.
+	if rec := callDirect(apiKeyPrincipal, map[string]any{"session_id": *ownerGlobexSess.SessionId}); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for API key targeting foreign-tenant session_id, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Verify ownerAcmeSess is still active and zero revocation events were published.
+	var row corestore.Session
+	if err := st.store.DB().Table("sessions").Where("id = ?", *ownerAcmeSess.SessionId).First(&row).Error; err != nil {
+		t.Fatalf("query ownerAcmeSess: %v", err)
+	}
+	if row.RevokedAt != nil {
+		t.Fatalf("expected ownerAcmeSess to remain unrevoked after API key attempts")
+	}
+	if evts := st.bus.Published(string(gen.EventTypeSessionRevoked)); len(evts) != 0 {
+		t.Fatalf("expected 0 session.revoked events, got %d", len(evts))
+	}
+
+	// 5. Caller with UserID == "" but matching SessionID == ownerAcmeSess.SessionId
+	// succeeds AND populates SessionRevokedEvent.UserID from row.UserID.
+	boundPrincipal := authzenforcer.Principal{
+		Subject:     apiKeySub,
+		AccountID:   testAcmeAccountID,
+		AccountSlug: "acme",
+		UserID:      "",
+		SessionID:   *ownerAcmeSess.SessionId,
+	}
+	if rec := callDirect(boundPrincipal, map[string]any{}); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for caller matching its own SessionID, got %d: %s", rec.Code, rec.Body.String())
+	}
+	evts := st.bus.Published(string(gen.EventTypeSessionRevoked))
+	if len(evts) != 1 {
+		t.Fatalf("expected 1 session.revoked event, got %d", len(evts))
+	}
+	var env gen.EventEnvelope
+	if err := json.Unmarshal(evts[0].Payload, &env); err != nil {
+		t.Fatalf("unmarshal EventEnvelope: %v", err)
+	}
+	var revokedEvt gen.SessionRevokedEvent
+	if err := json.Unmarshal(env.Data, &revokedEvt); err != nil {
+		t.Fatalf("unmarshal SessionRevokedEvent: %v", err)
+	}
+	if revokedEvt.SessionID != *ownerAcmeSess.SessionId {
+		t.Fatalf("expected SessionID %s, got %s", *ownerAcmeSess.SessionId, revokedEvt.SessionID)
+	}
+	if revokedEvt.UserID != testOwnerAcmeID {
+		t.Fatalf("expected SessionRevokedEvent.UserID=%s from session row, got %q", testOwnerAcmeID, revokedEvt.UserID)
+	}
+}
+
+// TestChooserSingleUseAcrossReplicasAndRedis verifies Finding 4:
+//   - Two independent Handler replicas sharing the same DB (sso_states) cannot
+//     replay a chooser ticket across replicas.
+//   - RedisChooserStore executes atomic `SET <key> 1 NX EX <ttl>` across
+//     independent replicas and supports Release on transient failure.
+func TestChooserSingleUseAcrossReplicasAndRedis(t *testing.T) {
+	st := newTestStack(t, "local")
+	multiToken := readFixtureToken(t, st.root, "multi_account.jwt")
+
+	// Build two completely independent Handler replicas sharing only st.store.DB().
+	replica1, err := authtoken.NewHandler(authtoken.HandlerConfig{
+		DB:       st.store.DB(),
+		Kit:      st.kit,
+		Sessions: st.sessions,
+		Enforcer: st.enforcer,
+		Auditor:  st.auditor,
+		Bus:      st.bus,
+		Env:      "local",
+		Clock:    st.clock,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler replica1: %v", err)
+	}
+	replica2, err := authtoken.NewHandler(authtoken.HandlerConfig{
+		DB:       st.store.DB(),
+		Kit:      st.kit,
+		Sessions: st.sessions,
+		Enforcer: st.enforcer,
+		Auditor:  st.auditor,
+		Bus:      st.bus,
+		Env:      "local",
+		Clock:    st.clock,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler replica2: %v", err)
+	}
+
+	// Mint chooser ticket via replica1 Login.
+	loginRaw, _ := json.Marshal(map[string]any{
+		"auth_type": "sso",
+		"idp":       "fake",
+		"id_token":  multiToken,
+		"nonce":     fixtureNonce,
+	})
+	loginRec := httptest.NewRecorder()
+	replica1.Login(loginRec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(loginRaw)), gen.LoginParams{})
+	if loginRec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 from multi-account login, got %d: %s", loginRec.Code, loginRec.Body.String())
+	}
+	var challenge gen.ChooserChallenge
+	if err := json.Unmarshal(loginRec.Body.Bytes(), &challenge); err != nil {
+		t.Fatalf("unmarshal ChooserChallenge: %v", err)
+	}
+
+	// Consume on replica1 -> 200 OK.
+	chooseRaw1, _ := json.Marshal(map[string]any{
+		"chooser_ticket": challenge.ChooserTicket,
+		"account_id":     "acme",
+	})
+	chooseRec1 := httptest.NewRecorder()
+	replica1.ChooseAccount(chooseRec1, httptest.NewRequest(http.MethodPost, "/api/v1/auth/choose-account", bytes.NewReader(chooseRaw1)), gen.ChooseAccountParams{})
+	if chooseRec1.Code != http.StatusOK {
+		t.Fatalf("expected 200 on replica1 ChooseAccount, got %d: %s", chooseRec1.Code, chooseRec1.Body.String())
+	}
+
+	// Replay same ticket on replica2 (different Handler instance, fresh memory) -> 401!
+	chooseRaw2, _ := json.Marshal(map[string]any{
+		"chooser_ticket": challenge.ChooserTicket,
+		"account_id":     "globex",
+	})
+	chooseRec2 := httptest.NewRecorder()
+	replica2.ChooseAccount(chooseRec2, httptest.NewRequest(http.MethodPost, "/api/v1/auth/choose-account", bytes.NewReader(chooseRaw2)), gen.ChooseAccountParams{})
+	if chooseRec2.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on cross-replica chooser replay, got %d: %s", chooseRec2.Code, chooseRec2.Body.String())
+	}
+
+	// Now verify RedisChooserStore atomic `SET <key> 1 NX EX <ttl>` + `DEL <key>`
+	// across two separate stores talking to an in-process fake RESP Redis server.
+	redisAddr, getCommands := startFakeRESPRedis(t)
+	rs1, err := authtoken.NewRedisChooserStore("redis://"+redisAddr+"/0", authtoken.WithRedisChooserClock(st.clock))
+	if err != nil {
+		t.Fatalf("NewRedisChooserStore rs1: %v", err)
+	}
+	rs2, err := authtoken.NewRedisChooserStore("redis://"+redisAddr+"/0", authtoken.WithRedisChooserClock(st.clock))
+	if err != nil {
+		t.Fatalf("NewRedisChooserStore rs2: %v", err)
+	}
+
+	ctx := context.Background()
+	exp := st.clock.Now().UTC().Add(5 * time.Minute)
+	claimed1, err := rs1.Consume(ctx, "chooser:consumed:test-digest-1", exp)
+	if err != nil || !claimed1 {
+		t.Fatalf("expected first Redis Consume to succeed, got claimed=%v err=%v", claimed1, err)
+	}
+	claimed2, err := rs2.Consume(ctx, "chooser:consumed:test-digest-1", exp)
+	if err != nil || claimed2 {
+		t.Fatalf("expected second Redis Consume on replica 2 to be rejected, got claimed=%v err=%v", claimed2, err)
+	}
+
+	// Verify Release (`DEL`) unlocks the key on transient failure recovery.
+	if err := rs1.Release(ctx, "chooser:consumed:test-digest-1"); err != nil {
+		t.Fatalf("Redis Release: %v", err)
+	}
+	claimed3, err := rs2.Consume(ctx, "chooser:consumed:test-digest-1", exp)
+	if err != nil || !claimed3 {
+		t.Fatalf("expected Redis Consume after Release to succeed, got claimed=%v err=%v", claimed3, err)
+	}
+
+	cmds := getCommands()
+	foundSetNXEX := false
+	for _, cmd := range cmds {
+		if len(cmd) == 6 && strings.EqualFold(cmd[0], "SET") &&
+			cmd[1] == "chooser:consumed:test-digest-1" &&
+			strings.EqualFold(cmd[3], "NX") &&
+			strings.EqualFold(cmd[4], "EX") {
+			foundSetNXEX = true
+			break
+		}
+	}
+	if !foundSetNXEX {
+		t.Fatalf("expected Redis SET <key> 1 NX EX <ttl> command, saw: %v", cmds)
+	}
+}
+
+func startFakeRESPRedis(t *testing.T) (string, func() [][]string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen fake redis: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	var (
+		mu   sync.Mutex
+		keys = make(map[string]string)
+		cmds [][]string
+	)
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				br := bufio.NewReader(c)
+				for {
+					args, err := readRESPArray(br)
+					if err != nil {
+						return
+					}
+					if len(args) == 0 {
+						continue
+					}
+					mu.Lock()
+					cmds = append(cmds, args)
+					op := strings.ToUpper(args[0])
+					switch op {
+					case "SET":
+						if len(args) >= 4 && strings.EqualFold(args[3], "NX") {
+							if _, exists := keys[args[1]]; exists {
+								mu.Unlock()
+								_, _ = io.WriteString(c, "$-1\r\n")
+								continue
+							}
+						}
+						keys[args[1]] = args[2]
+						mu.Unlock()
+						_, _ = io.WriteString(c, "+OK\r\n")
+					case "DEL":
+						deleted := 0
+						for _, k := range args[1:] {
+							if _, exists := keys[k]; exists {
+								delete(keys, k)
+								deleted++
+							}
+						}
+						mu.Unlock()
+						_, _ = io.WriteString(c, ":"+strconv.Itoa(deleted)+"\r\n")
+					default:
+						mu.Unlock()
+						_, _ = io.WriteString(c, "+OK\r\n")
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	return ln.Addr().String(), func() [][]string {
+		mu.Lock()
+		defer mu.Unlock()
+		out := make([][]string, len(cmds))
+		copy(out, cmds)
+		return out
+	}
+}
+
+func readRESPArray(br *bufio.Reader) ([]string, error) {
+	hdr, err := br.ReadString('\n')
+	if err != nil {
+		return nil, err
+	}
+	hdr = strings.TrimRight(hdr, "\r\n")
+	if !strings.HasPrefix(hdr, "*") {
+		return nil, io.EOF
+	}
+	n, err := strconv.Atoi(hdr[1:])
+	if err != nil {
+		return nil, err
+	}
+	args := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		lenLine, err := br.ReadString('\n')
+		if err != nil {
+			return nil, err
+		}
+		lenLine = strings.TrimRight(lenLine, "\r\n")
+		if !strings.HasPrefix(lenLine, "$") {
+			return nil, io.EOF
+		}
+		sz, err := strconv.Atoi(lenLine[1:])
+		if err != nil {
+			return nil, err
+		}
+		buf := make([]byte, sz+2)
+		if _, err := io.ReadFull(br, buf); err != nil {
+			return nil, err
+		}
+		args = append(args, string(buf[:sz]))
+	}
+	return args, nil
+}
+
+// TestIdempotencyAcrossLoginChooseAccountAndLogout verifies Finding 5:
+//   - Login replays cached 200/202 responses on identical Idempotency-Key + body,
+//     does not create duplicate sessions, and returns 409 on payload mismatch.
+//   - ChooseAccount retries with the SAME Idempotency-Key + body return the
+//     cached 200 Session (instead of 401), handle concurrent duplicate retries
+//     race-free, return 409 on body mismatch, and still reject replay on a
+//     different Idempotency-Key with 401.
+//   - Logout replays cached 200 without duplicating session.revoked bus events
+//     and returns 409 on body mismatch.
+func TestIdempotencyAcrossLoginChooseAccountAndLogout(t *testing.T) {
+	st := newTestStack(t, "local")
+	singleToken := readFixtureToken(t, st.root, "good.jwt")
+	multiToken := readFixtureToken(t, st.root, "multi_account.jwt")
+
+	// --- 1. Login Idempotency-Key ---
+	loginHeaders := map[string]string{"Idempotency-Key": "idem-login-1"}
+	resp1, body1 := st.postJSON("/api/v1/auth/login", map[string]any{
+		"auth_type": "sso",
+		"idp":       "fake",
+		"id_token":  singleToken,
+		"nonce":     fixtureNonce,
+	}, loginHeaders)
+	if resp1.StatusCode != http.StatusOK {
+		t.Fatalf("login 1 expected 200, got %d: %s", resp1.StatusCode, string(body1))
+	}
+	var sess1 gen.Session
+	if err := json.Unmarshal(body1, &sess1); err != nil {
+		t.Fatalf("unmarshal sess1: %v", err)
+	}
+
+	// Replay with same key & semantically identical body -> same session_id & tokens.
+	resp2, body2 := st.postJSON("/api/v1/auth/login", map[string]any{
+		"nonce":     fixtureNonce,
+		"id_token":  singleToken,
+		"idp":       "fake",
+		"auth_type": "sso",
+	}, loginHeaders)
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("login replay expected 200, got %d: %s", resp2.StatusCode, string(body2))
+	}
+	var sess2 gen.Session
+	if err := json.Unmarshal(body2, &sess2); err != nil {
+		t.Fatalf("unmarshal sess2: %v", err)
+	}
+	if *sess1.SessionId != *sess2.SessionId || *sess1.AccessToken != *sess2.AccessToken {
+		t.Fatalf("expected identical replayed login session, got sid1=%s sid2=%s", *sess1.SessionId, *sess2.SessionId)
+	}
+	var loginSessionCount int64
+	if err := st.store.DB().Table("sessions").Where("user_id = ?", testOwnerAcmeID).Count(&loginSessionCount).Error; err != nil {
+		t.Fatalf("count sessions: %v", err)
+	}
+	if loginSessionCount != 1 {
+		t.Fatalf("expected 1 session row after idempotent login replay, got %d", loginSessionCount)
+	}
+
+	// Reuse same Idempotency-Key with DIFFERENT body -> 409 idempotency_key_reuse.
+	respConflict, bodyConflict := st.postJSON("/api/v1/auth/login", map[string]any{
+		"auth_type": "sso",
+		"idp":       "fake",
+		"id_token":  multiToken,
+		"nonce":     fixtureNonce,
+	}, loginHeaders)
+	if respConflict.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 on login Idempotency-Key reuse with different body, got %d: %s", respConflict.StatusCode, string(bodyConflict))
+	}
+	var conflictProb httpx.Problem
+	if err := json.Unmarshal(bodyConflict, &conflictProb); err != nil || conflictProb.Code != httpx.CodeIdempotencyKeyReuse {
+		t.Fatalf("expected idempotency_key_reuse problem, got %s", string(bodyConflict))
+	}
+
+	// --- 2. ChooseAccount Idempotency-Key (including concurrent -race retries) ---
+	chResp, chBody := st.postJSON("/api/v1/auth/login", map[string]any{
+		"auth_type": "sso",
+		"idp":       "fake",
+		"id_token":  multiToken,
+		"nonce":     fixtureNonce,
+	}, map[string]string{"Idempotency-Key": "idem-login-multi"})
+	if chResp.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202 for multi-account login, got %d: %s", chResp.StatusCode, string(chBody))
+	}
+	var challenge gen.ChooserChallenge
+	if err := json.Unmarshal(chBody, &challenge); err != nil {
+		t.Fatalf("unmarshal challenge: %v", err)
+	}
+
+	// Concurrent retries with the SAME Idempotency-Key must ALL get identical 200 Session.
+	const workers = 6
+	var wg sync.WaitGroup
+	results := make([]gen.Session, workers)
+	statuses := make([]int, workers)
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		idx := i
+		go func() {
+			defer wg.Done()
+			r, b := st.postJSON("/api/v1/auth/choose-account", map[string]any{
+				"chooser_ticket": challenge.ChooserTicket,
+				"account_id":     "acme",
+			}, map[string]string{"Idempotency-Key": "idem-choose-1"})
+			statuses[idx] = r.StatusCode
+			_ = json.Unmarshal(b, &results[idx])
+		}()
+	}
+	wg.Wait()
+	for i := 0; i < workers; i++ {
+		if statuses[i] != http.StatusOK {
+			t.Fatalf("worker %d: expected 200 on idempotent choose-account retry, got %d", i, statuses[i])
+		}
+		if results[i].SessionId == nil || *results[i].SessionId != *results[0].SessionId {
+			t.Fatalf("worker %d: expected identical session_id %v, got %v", i, results[0].SessionId, results[i].SessionId)
+		}
+	}
+	var multiSessionCount int64
+	if err := st.store.DB().Table("sessions").Where("user_id = ?", testMultiUserID).Count(&multiSessionCount).Error; err != nil {
+		t.Fatalf("count multi sessions: %v", err)
+	}
+	if multiSessionCount != 1 {
+		t.Fatalf("expected 1 session row for multi user after concurrent idempotent choose-account, got %d", multiSessionCount)
+	}
+
+	// Reuse same ChooseAccount Idempotency-Key with DIFFERENT account_id -> 409!
+	chConflictResp, chConflictBody := st.postJSON("/api/v1/auth/choose-account", map[string]any{
+		"chooser_ticket": challenge.ChooserTicket,
+		"account_id":     "globex",
+	}, map[string]string{"Idempotency-Key": "idem-choose-1"})
+	if chConflictResp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 on choose-account key reuse with different body, got %d: %s", chConflictResp.StatusCode, string(chConflictBody))
+	}
+
+	// Different Idempotency-Key with the SAME already-consumed chooser ticket -> 401!
+	chReplayResp, _ := st.postJSON("/api/v1/auth/choose-account", map[string]any{
+		"chooser_ticket": challenge.ChooserTicket,
+		"account_id":     "acme",
+	}, map[string]string{"Idempotency-Key": "idem-choose-2"})
+	if chReplayResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 replaying consumed chooser ticket under new Idempotency-Key, got %d", chReplayResp.StatusCode)
+	}
+
+	// --- 3. Logout Idempotency-Key ---
+	logoutHeaders := map[string]string{
+		"Authorization":   "Bearer " + *sess1.AccessToken,
+		"Idempotency-Key": "idem-logout-1",
+	}
+	loResp1, loBody1 := st.postJSON("/api/v1/auth/logout", map[string]any{}, logoutHeaders)
+	if loResp1.StatusCode != http.StatusOK {
+		t.Fatalf("logout 1 expected 200, got %d: %s", loResp1.StatusCode, string(loBody1))
+	}
+	if evts := st.bus.Published(string(gen.EventTypeSessionRevoked)); len(evts) != 1 {
+		t.Fatalf("expected 1 session.revoked event after first logout, got %d", len(evts))
+	}
+
+	// Replay logout with same Idempotency-Key + same body -> 200, NO duplicate event!
+	loResp2, loBody2 := st.postJSON("/api/v1/auth/logout", map[string]any{}, logoutHeaders)
+	if loResp2.StatusCode != http.StatusOK {
+		t.Fatalf("logout replay expected 200, got %d: %s", loResp2.StatusCode, string(loBody2))
+	}
+	if string(loBody2) != string(loBody1) {
+		t.Fatalf("expected identical replayed logout body, got %s vs %s", string(loBody2), string(loBody1))
+	}
+	if evts := st.bus.Published(string(gen.EventTypeSessionRevoked)); len(evts) != 1 {
+		t.Fatalf("expected still 1 session.revoked event after idempotent logout replay, got %d", len(evts))
+	}
+
+	// Reuse same logout Idempotency-Key with DIFFERENT body -> 409!
+	loConflictResp, loConflictBody := st.postJSON("/api/v1/auth/logout", map[string]any{
+		"all_sessions": true,
+	}, logoutHeaders)
+	if loConflictResp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 on logout Idempotency-Key reuse with different body, got %d: %s", loConflictResp.StatusCode, string(loConflictBody))
+	}
+	var loProb httpx.Problem
+	if err := json.Unmarshal(loConflictBody, &loProb); err != nil || loProb.Code != httpx.CodeIdempotencyKeyReuse {
+		t.Fatalf("expected idempotency_key_reuse problem on logout, got %s", string(loConflictBody))
+	}
+}
+
+// TestLogoutFailedTransactionRollsBackPartialRevocation verifies Finding 6:
+// When reqSessionID belongs to the caller and an explicit refresh_token in the
+// same request targets another tenant (404) or another user (403), the GORM
+// transaction rolls back so reqSessionID is NOT partially revoked.
+func TestLogoutFailedTransactionRollsBackPartialRevocation(t *testing.T) {
+	st := newTestStack(t, "local")
+	ctx := context.Background()
+
+	ownSess, err := st.sessions.IssueSession(ctx, authweb.AccountIdentity{
+		AccountID:   testAcmeAccountID,
+		AccountSlug: "acme",
+		UserID:      testOwnerAcmeID,
+		Email:       "owner@acme.test",
+	})
+	if err != nil {
+		t.Fatalf("IssueSession own: %v", err)
+	}
+	globexSess, err := st.sessions.IssueSession(ctx, authweb.AccountIdentity{
+		AccountID:   testGlobexAccountID,
+		AccountSlug: "globex",
+		UserID:      testOwnerGlobexID,
+		Email:       "owner@globex.test",
+	})
+	if err != nil {
+		t.Fatalf("IssueSession globex: %v", err)
+	}
+	otherAcmeUserSess, err := st.sessions.IssueSession(ctx, authweb.AccountIdentity{
+		AccountID:   testAcmeAccountID,
+		AccountSlug: "acme",
+		UserID:      testMultiUserID,
+		Email:       "multi@acme.test",
+	})
+	if err != nil {
+		t.Fatalf("IssueSession other acme user: %v", err)
+	}
+
+	// Case A: cross-tenant refresh_token fails with 404 and rolls back reqSessionID update.
+	respA, _ := st.postJSON("/api/v1/auth/logout", map[string]any{
+		"session_id":    *ownSess.SessionId,
+		"refresh_token": *globexSess.RefreshToken,
+	}, map[string]string{
+		"Authorization": "Bearer " + *ownSess.AccessToken,
+	})
+	if respA.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for cross-tenant partial logout, got %d", respA.StatusCode)
+	}
+	var ownRow corestore.Session
+	if err := st.store.DB().Table("sessions").Where("id = ?", *ownSess.SessionId).First(&ownRow).Error; err != nil {
+		t.Fatalf("query ownSess after cross-tenant failure: %v", err)
+	}
+	if ownRow.RevokedAt != nil {
+		t.Fatalf("expected ownSess to remain unrevoked after rolled-back 404 logout transaction")
+	}
+
+	// Case B: same-tenant foreign-user refresh_token fails with 403 and rolls back reqSessionID update.
+	respB, _ := st.postJSON("/api/v1/auth/logout", map[string]any{
+		"session_id":    *ownSess.SessionId,
+		"refresh_token": *otherAcmeUserSess.RefreshToken,
+	}, map[string]string{
+		"Authorization": "Bearer " + *ownSess.AccessToken,
+	})
+	if respB.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for foreign-user partial logout, got %d", respB.StatusCode)
+	}
+	if err := st.store.DB().Table("sessions").Where("id = ?", *ownSess.SessionId).First(&ownRow).Error; err != nil {
+		t.Fatalf("query ownSess after forbidden failure: %v", err)
+	}
+	if ownRow.RevokedAt != nil {
+		t.Fatalf("expected ownSess to remain unrevoked after rolled-back 403 logout transaction")
+	}
+	if evts := st.bus.Published(string(gen.EventTypeSessionRevoked)); len(evts) != 0 {
+		t.Fatalf("expected 0 session.revoked events after rolled-back transactions, got %d", len(evts))
+	}
+}
+
+// TestLogoutFailsClosedWhenAuthorizerIsNil verifies Finding 7:
+// Logout fails CLOSED (500) instead of skipping Casbin `(self, write)` when
+// resolveAuthorizer returns nil.
+func TestLogoutFailsClosedWhenAuthorizerIsNil(t *testing.T) {
+	st := newTestStack(t, "local")
+	ctx := context.Background()
+
+	sess, err := st.sessions.IssueSession(ctx, authweb.AccountIdentity{
+		AccountID:   testAcmeAccountID,
+		AccountSlug: "acme",
+		UserID:      testOwnerAcmeID,
+		Email:       "owner@acme.test",
+	})
+	if err != nil {
+		t.Fatalf("IssueSession: %v", err)
+	}
+
+	hNoAuthz, err := authtoken.NewHandler(authtoken.HandlerConfig{
+		DB:       st.store.DB(),
+		Sessions: st.sessions,
+		Bus:      st.bus,
+		Env:      "local",
+		Clock:    st.clock,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler without authorizer: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", strings.NewReader(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(authzenforcer.WithPrincipal(req.Context(), authzenforcer.Principal{
+		Subject:     "user:" + testOwnerAcmeID,
+		AccountID:   testAcmeAccountID,
+		AccountSlug: "acme",
+		UserID:      testOwnerAcmeID,
+		SessionID:   *sess.SessionId,
+	}))
+	rec := httptest.NewRecorder()
+	hNoAuthz.Logout(rec, req, gen.LogoutParams{})
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 fail-closed when Casbin authorizer is nil, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var row corestore.Session
+	if err := st.store.DB().Table("sessions").Where("id = ?", *sess.SessionId).First(&row).Error; err != nil {
+		t.Fatalf("query session: %v", err)
+	}
+	if row.RevokedAt != nil {
+		t.Fatalf("expected session NOT to be revoked when authorizer is nil")
+	}
+	if evts := st.bus.Published(string(gen.EventTypeSessionRevoked)); len(evts) != 0 {
+		t.Fatalf("expected 0 session.revoked events when authorizer is nil, got %d", len(evts))
+	}
+}
+
+// TestLogoutSameTenantXHugoAccountHeadersAccepted verifies Finding 8:
+// sameTenantPrincipal strips `acct:` prefix and resolves principal.AccountSlug
+// via h.db when unset so valid same-tenant X-Hugo-Account headers succeed,
+// while foreign or empty-after-prefix headers still return 404.
+func TestLogoutSameTenantXHugoAccountHeadersAccepted(t *testing.T) {
+	st := newTestStack(t, "local")
+	ctx := context.Background()
+
+	newSessionAndCall := func(targetHeader string) int {
+		sess, err := st.sessions.IssueSession(ctx, authweb.AccountIdentity{
+			AccountID:   testAcmeAccountID,
+			AccountSlug: "acme",
+			UserID:      testOwnerAcmeID,
+			Email:       "owner@acme.test",
+		})
+		if err != nil {
+			t.Fatalf("IssueSession: %v", err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", strings.NewReader(`{}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(authzenforcer.HeaderTargetAccount, targetHeader)
+		// Deliberately leave AccountSlug empty to verify DB slug lookup fallback.
+		reqCtx := authzenforcer.WithPrincipal(req.Context(), authzenforcer.Principal{
+			Subject:     "user:" + testOwnerAcmeID,
+			AccountID:   testAcmeAccountID,
+			AccountSlug: "",
+			UserID:      testOwnerAcmeID,
+			SessionID:   *sess.SessionId,
+		})
+		reqCtx = ports.WithAccount(reqCtx, testAcmeAccountID)
+		req = req.WithContext(reqCtx)
+		rec := httptest.NewRecorder()
+		st.tokenHandle.Logout(rec, req, gen.LogoutParams{})
+		return rec.Code
+	}
+
+	for _, validHdr := range []string{
+		testAcmeAccountID,
+		authzenforcer.AccountDomainPrefix + testAcmeAccountID,
+		"acme",
+		authzenforcer.AccountDomainPrefix + "acme",
+	} {
+		if code := newSessionAndCall(validHdr); code != http.StatusOK {
+			t.Fatalf("expected 200 for valid same-tenant X-Hugo-Account %q, got %d", validHdr, code)
+		}
+	}
+
+	for _, invalidHdr := range []string{
+		testGlobexAccountID,
+		authzenforcer.AccountDomainPrefix + testGlobexAccountID,
+		"globex",
+		authzenforcer.AccountDomainPrefix + "globex",
+		authzenforcer.AccountDomainPrefix,
+	} {
+		if code := newSessionAndCall(invalidHdr); code != http.StatusNotFound {
+			t.Fatalf("expected 404 for cross-tenant/invalid X-Hugo-Account %q, got %d", invalidHdr, code)
+		}
+	}
 }

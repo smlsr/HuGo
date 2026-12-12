@@ -34,6 +34,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/pkg/ports"
+	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 )
 
 const (
@@ -80,6 +81,16 @@ type HandlerConfig struct {
 	// Bus publishes `session.revoked` events on logout.
 	Bus ports.Bus
 
+	// ChooserStore optionally coordinates single-use chooser ticket consumption
+	// across API replicas (for example via Redis SET NX EX). When nil, Handler
+	// still enforces cross-replica single-use consumption in the shared DB's
+	// `sso_states` table whenever DB is configured.
+	ChooserStore ChooserStore
+
+	// IdempotencyRepo persists Idempotency-Key responses for Login,
+	// ChooseAccount, and Logout. Defaults to a bounded in-memory repo when nil.
+	IdempotencyRepo ports.Repo[httpx.IdempotencyRecord]
+
 	// Env is the runtime environment (`local`, `ci`, `dev`, `staging`, `prod`).
 	// `{auth_type: "test", token}` is accepted ONLY when dev.IsAllowedEnv(Env).
 	Env string
@@ -102,6 +113,9 @@ type Handler struct {
 	enforcerResolver EnforcerResolver
 	auditor          enforcer.AuditRecorder
 	bus              ports.Bus
+	chooserStore     ChooserStore
+	idemRepo         ports.Repo[httpx.IdempotencyRecord]
+	logoutIdem       *httpx.IdempotencyMiddleware
 	env              string
 	clock            ports.Clock
 	logger           *slog.Logger
@@ -110,6 +124,9 @@ type Handler struct {
 
 	chooserMu       sync.Mutex
 	consumedChooser map[string]time.Time
+
+	pubIdemMu   sync.Mutex
+	pubInflight map[string]*publicInflightCall
 }
 
 // NewHandler constructs a Handler from cfg.
@@ -136,6 +153,16 @@ func NewHandler(cfg HandlerConfig) (*Handler, error) {
 		authz = cfg.Enforcer
 	}
 
+	idemRepo := cfg.IdempotencyRepo
+	if idemRepo == nil {
+		idemRepo = fakes.NewMemoryRepo(httpx.IdempotencyRecordID, fakes.WithClone(httpx.CloneIdempotencyRecord))
+	}
+	logoutIdem := httpx.NewIdempotencyMiddleware(httpx.IdempotencyConfig{
+		Repo:         idemRepo,
+		Clock:        clk,
+		MaxBodyBytes: maxAuthBodySize,
+	})
+
 	return &Handler{
 		db:               cfg.DB,
 		kit:              cfg.Kit,
@@ -145,10 +172,14 @@ func NewHandler(cfg HandlerConfig) (*Handler, error) {
 		enforcerResolver: cfg.EnforcerResolver,
 		auditor:          cfg.Auditor,
 		bus:              cfg.Bus,
+		chooserStore:     cfg.ChooserStore,
+		idemRepo:         idemRepo,
+		logoutIdem:       logoutIdem,
 		env:              env,
 		clock:            clk,
 		logger:           cfg.Logger,
 		consumedChooser:  make(map[string]time.Time),
+		pubInflight:      make(map[string]*publicInflightCall),
 	}, nil
 }
 
@@ -164,17 +195,21 @@ func NewHandler(cfg HandlerConfig) (*Handler, error) {
 // Every token or link refusal answers with the single uniform `401 invalid_credentials`
 // body without logging tokens, secrets, or e-mail addresses.
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request, params gen.LoginParams) {
-	ctx := r.Context()
 	writeNoStoreHeaders(w)
-
-	if !validateIdempotencyHeader(w, r, params.IdempotencyKey) {
-		return
-	}
 
 	if h == nil || h.sessions == nil {
 		kit.WriteError(w, r, ssooidc.ErrProviderUnavailable)
 		return
 	}
+
+	h.servePublicIdempotent(w, r, "login", params.IdempotencyKey, authweb.DefaultAccessTTL, nil, func(w http.ResponseWriter, r *http.Request) {
+		h.loginOnce(w, r)
+	})
+}
+
+func (h *Handler) loginOnce(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	writeNoStoreHeaders(w)
 
 	var req gen.LoginRequest
 	if !decodeJSONBody(w, r, &req, false) {
@@ -613,34 +648,6 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any, allowEmpty 
 	return true
 }
 
-func validateIdempotencyHeader(w http.ResponseWriter, r *http.Request, key *gen.IdempotencyKey) bool {
-	if key == nil {
-		return true
-	}
-	raw := strings.TrimSpace(string(*key))
-	if raw == "" || len(raw) > httpx.MaxIdempotencyKeyLength {
-		httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, httpx.Problem{
-			Status:  http.StatusBadRequest,
-			Code:    httpx.CodeInvalidRequest,
-			Detail:  "Idempotency-Key must be 1 to 128 printable ASCII characters",
-			Pointer: "/header/Idempotency-Key",
-		})
-		return false
-	}
-	for i := 0; i < len(raw); i++ {
-		if raw[i] < 0x21 || raw[i] > 0x7e {
-			httpx.ErrorContext(w, r.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, httpx.Problem{
-				Status:  http.StatusBadRequest,
-				Code:    httpx.CodeInvalidRequest,
-				Detail:  "Idempotency-Key must be 1 to 128 printable ASCII characters",
-				Pointer: "/header/Idempotency-Key",
-			})
-			return false
-		}
-	}
-	return true
-}
-
 func writeNoStoreHeaders(w http.ResponseWriter) {
 	buildinfo.WriteHealthHeader(w)
 	w.Header().Set("Cache-Control", "no-store")
@@ -814,13 +821,35 @@ func WireApp(a *app.App) {
 		auditor = enforcer.NewAuditChainAdapter(appStore.AuditChain())
 	}
 
+	var chooserStore ChooserStore
+	if raw, ok := a.Repos.Lookup("auth.chooser_store"); ok && raw != nil {
+		chooserStore, _ = raw.(ChooserStore)
+	}
+	if chooserStore == nil && strings.TrimSpace(a.Config.RedisURL) != "" {
+		if rs, rsErr := NewRedisChooserStore(
+			a.Config.RedisURL,
+			WithRedisChooserClock(a.Clock),
+			WithRedisChooserCA(a.Config.RedisTLSCAFile, a.Config.RedisTLSCAPEM),
+		); rsErr == nil {
+			chooserStore = rs
+		}
+	}
+
 	resolver := func() (Authorizer, *enforcer.Enforcer) {
 		var enf *enforcer.Enforcer
 		if raw, ok := a.Repos.Lookup("authz.enforcer"); ok && raw != nil {
-			enf, _ = raw.(*enforcer.Enforcer)
+			if concrete, ok := raw.(*enforcer.Enforcer); ok && concrete != nil {
+				enf = concrete
+			}
 		}
 		if a.Enforcer != nil {
-			return a.Enforcer, enf
+			if concrete, ok := a.Enforcer.(*enforcer.Enforcer); ok {
+				if concrete != nil {
+					return concrete, concrete
+				}
+			} else {
+				return a.Enforcer, enf
+			}
 		}
 		if enf != nil {
 			return enf, enf
@@ -835,6 +864,8 @@ func WireApp(a *app.App) {
 		EnforcerResolver: resolver,
 		Auditor:          auditor,
 		Bus:              a.Bus,
+		ChooserStore:     chooserStore,
+		IdempotencyRepo:  a.Repos.Idempotency,
 		Env:              a.Config.Env,
 		Clock:            a.Clock,
 		Logger:           a.Logger,

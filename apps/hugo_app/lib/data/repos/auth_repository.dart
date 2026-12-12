@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hugo_api/hugo_api.dart';
@@ -20,10 +22,12 @@ class AuthRepository {
     this.eventEmitter,
     this.onAccountChanged,
     DateTime Function()? clock,
-  })  : _authApi = api.getAuthApi(),
+  })  : _dio = api.dio,
+        _authApi = api.getAuthApi(),
         _meApi = api.getMeApi(),
         _clock = clock ?? DateTime.now;
 
+  final Dio _dio;
   final AuthApi _authApi;
   final MeApi _meApi;
   final AuthTokenStore tokenStore;
@@ -37,16 +41,57 @@ class AuthRepository {
       ? const <String, Object?>{}
       : Map<String, Object?>.from(session.toJson());
 
+  Map<String, dynamic> _decodeJsonMap(Object? rawData) {
+    if (rawData is Map<String, dynamic>) {
+      return rawData;
+    }
+    if (rawData is Map) {
+      return rawData.map((key, value) => MapEntry(key.toString(), value));
+    }
+    if (rawData is String && rawData.trim().isNotEmpty) {
+      final decoded = jsonDecode(rawData);
+      if (decoded is Map) {
+        return decoded.map((key, value) => MapEntry(key.toString(), value));
+      }
+    }
+    return <String, dynamic>{};
+  }
+
   Future<Map<String, Object?>> login(
     Map<String, Object?> requestBody, {
     String? idempotencyKey,
   }) async {
     try {
-      final resp = await _authApi.login(
-        loginRequest: LoginRequest.fromJson(requestBody),
-        idempotencyKey: resolveIdempotencyKey(idempotencyKey),
+      final resolvedKey = resolveIdempotencyKey(idempotencyKey);
+      final encodedBody = jsonEncode(LoginRequest.fromJson(requestBody));
+      final resp = await _dio.request<Object>(
+        r'/api/v1/auth/login',
+        data: encodedBody,
+        options: Options(
+          method: r'POST',
+          headers: <String, dynamic>{
+            r'Idempotency-Key': resolvedKey,
+          },
+          extra: <String, dynamic>{
+            'secure': <Map<String, String>>[],
+          },
+          contentType: 'application/json',
+        ),
       );
-      final data = _sessionToMap(resp.data);
+      final rawMap = _decodeJsonMap(resp.data);
+      // POST /api/v1/auth/login returns 202 Accepted with ChooserChallenge when
+      // the user has multiple active accounts; generated AuthApi.login
+      // deserializes all 2xx responses as Session and would drop chooser fields.
+      if (resp.statusCode == 202) {
+        try {
+          final challenge = ChooserChallenge.fromJson(rawMap);
+          return Map<String, Object?>.from(challenge.toJson());
+        } on Object {
+          return Map<String, Object?>.from(rawMap);
+        }
+      }
+      final session = rawMap.isEmpty ? null : Session.fromJson(rawMap);
+      final data = _sessionToMap(session);
       await _storeTokensIfPresent(data);
       return data;
     } on DioException catch (err) {
