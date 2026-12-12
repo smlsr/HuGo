@@ -1,0 +1,150 @@
+# Seeded personas and account memberships (`SEED-CORE`, docs/spec/SEED.md).
+# Eleven personas aligned with fixtures/data/idp/users.yaml:
+#   - owner, admin, member, viewer, approver @acme.test (Acme Robotics)
+#   - owner, admin, member, viewer, approver @globex.test (Globex)
+#   - operator@hugo.test (HuGo Platform)
+# Loaded after 020-accounts; idempotent natural-key upserts on [email] and [account_id, user_id].
+version: 1
+name: 030-users
+depends_on:
+  - 020-accounts
+sections:
+  - entity: users
+    natural_key: [email]
+    records:
+      # --- Account: acme (Acme Robotics, pro) ---
+      - id: 01J00000000000000000ACME01
+        email: owner@acme.test
+        display_name: Acme Owner
+        auth_type: sso
+        idp: fake
+        idp_subject: fake-sub-owner-acme
+        status: active
+        created_at: "2026-01-01T00:00:00Z"
+      - id: 01J00000000000000000ACME02
+        email: admin@acme.test
+        display_name: Acme Admin
+        auth_type: sso
+        idp: fake
+        idp_subject: fake-sub-admin-acme
+        status: active
+        created_at: "2026-01-01T00:00:00Z"
+      - id: 01J00000000000000000ACME03
+        email: member@acme.test
+        display_name: Acme Member
+        auth_type: sso
+        idp: fake
+        idp_subject: fake-sub-member-acme
+        status: active
+        created_at: "2026-01-01T00:00:00Z"
+      - id: 01J00000000000000000ACME04
+        email: viewer@acme.test
+        display_name: Acme Viewer
+        auth_type: sso
+        idp: fake
+        idp_subject: fake-sub-viewer-acme
+        status: active
+        created_at: "2026-01-01T00:00:00Z"
+      - id: 01J00000000000000000ACME05
+        email: approver@acme.test
+        display_name: Acme Approver
+        auth_type: sso
+        idp: fake
+        idp_subject: fake-sub-approver-acme
+        status: active
+        created_at: "2026-01-01T00:00:00Z"
+
+      # --- Account: globex (Globex, free) ---
+      - id: 01J00000000000000000GLOB01
+        email: owner@globex.test
+        display_name: Globex Owner
+        auth_type: sso
+        idp: fake
+        idp_subject: fake-sub-owner-globex
+        status: active
+        created_at: "2026-01-01T00:00:00Z"
+      - id: 01J00000000000000000GLOB02
+        email: admin@globex.test
+        display_name: Globex Admin
+        auth_type: sso
+        idp: fake
+        idp_subject: fake-sub-admin-globex
+        status: active
+        created_at: "2026-01-01T00:00:00Z"
+      - id: 01J00000000000000000GLOB03
+        email: member@globex.test
+        display_name: Globex Member
+        auth_type: sso
+        idp: fake
+        idp_subject: fake-sub-member-globex
+        status: active
+        created_at: "2026-01-01T00:00:00Z"
+      - id: 01J00000000000000000GLOB04
+        email: viewer@globex.test
+        display_name: Globex Viewer
+        auth_type: sso
+        idp: fake
+        idp_subject: fake-sub-viewer-globex
+        status: active
+        created_at: "2026-01-01T00:00:00Z"
+      - id: 01J00000000000000000GLOB05
+        email: approver@globex.test
+        display_name: Globex Approver
+        auth_type: sso
+        idp: fake
+        idp_subject: fake-sub-approver-globex
+        status: active
+        created_at: "2026-01-01T00:00:00Z"
+
+      # --- Platform operator ---
+      - id: 01J00000000000000000PLAT01
+        email: operator@hugo.test
+        display_name: Hugo Platform Operator
+        auth_type: sso
+        idp: fake
+        idp_subject: fake-sub-operator-hugo
+        status: active
+        created_at: "2026-01-01T00:00:00Z"
+
+  - entity: memberships
+    natural_key: [account_id, user_id]
+    tenant_scoped: true
+    records:
+      # --- Account: acme ---
+      - account_id: 01J0000000000000000000ACME
+        user_id: 01J00000000000000000ACME01
+        created_at: "2026-01-01T00:00:00Z"
+      - account_id: 01J0000000000000000000ACME
+        user_id: 01J00000000000000000ACME02
+        created_at: "2026-01-01T00:00:00Z"
+      - account_id: 01J0000000000000000000ACME
+        user_id: 01J00000000000000000ACME03
+        created_at: "2026-01-01T00:00:00Z"
+      - account_id: 01J0000000000000000000ACME
+        user_id: 01J00000000000000000ACME04
+        created_at: "2026-01-01T00:00:00Z"
+      - account_id: 01J0000000000000000000ACME
+        user_id: 01J00000000000000000ACME05
+        created_at: "2026-01-01T00:00:00Z"
+
+      # --- Account: globex ---
+      - account_id: 01J0000000000000000000GLOB
+        user_id: 01J00000000000000000GLOB01
+        created_at: "2026-01-01T00:00:00Z"
+      - account_id: 01J0000000000000000000GLOB
+        user_id: 01J00000000000000000GLOB02
+        created_at: "2026-01-01T00:00:00Z"
+      - account_id: 01J0000000000000000000GLOB
+        user_id: 01J00000000000000000GLOB03
+        created_at: "2026-01-01T00:00:00Z"
+      - account_id: 01J0000000000000000000GLOB
+        user_id: 01J00000000000000000GLOB04
+        created_at: "2026-01-01T00:00:00Z"
+      - account_id: 01J0000000000000000000GLOB
+        user_id: 01J00000000000000000GLOB05
+        created_at: "2026-01-01T00:00:00Z"
+
+      # --- Platform operator ---
+      - account_id: 01J0000000000000000000PLAT
+        user_id: 01J00000000000000000PLAT01
+        created_at: "2026-01-01T00:00:00Z"

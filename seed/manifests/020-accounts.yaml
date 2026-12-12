@@ -1,0 +1,24 @@
+# Seeded tenant and platform accounts (`SEED-CORE`, docs/spec/SEED.md).
+# Loaded after 010-plans; idempotent natural-key upsert on `slug`.
+version: 1
+name: 020-accounts
+depends_on:
+  - 010-plans
+entity: accounts
+natural_key: [slug]
+records:
+  - id: 01J0000000000000000000ACME
+    name: Acme Robotics
+    slug: acme
+    plan_id: pro
+    created_at: "2026-01-01T00:00:00Z"
+  - id: 01J0000000000000000000GLOB
+    name: Globex
+    slug: globex
+    plan_id: free
+    created_at: "2026-01-01T00:00:00Z"
+  - id: 01J0000000000000000000PLAT
+    name: HuGo Platform
+    slug: platform
+    plan_id: team
+    created_at: "2026-01-01T00:00:00Z"

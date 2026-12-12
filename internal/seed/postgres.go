@@ -23,6 +23,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	authzgrants "github.com/hugo-ai/hugo/internal/authz/grants"
+	authzload "github.com/hugo-ai/hugo/internal/authz/load"
+	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
 )
 
@@ -95,6 +98,33 @@ func (s *PostgresStore) Close() error {
 		return nil
 	}
 	return s.db.Close()
+}
+
+// AfterSeed reconciles Casbin policy (`p`) rows from config/casbin/policy.csv
+// and grouping (`g`) rows from `grants` whenever a seed run applied a manifest
+// containing the `grants` entity. Both operations are idempotent and leave
+// `report.RowsChanged` at 0 on an unchanged second run.
+func (s *PostgresStore) AfterSeed(ctx context.Context, report Report) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	seededGrants := false
+	for _, m := range report.Manifests {
+		if slices.Contains(m.Entities, "grants") {
+			seededGrants = true
+			break
+		}
+	}
+	if !seededGrants {
+		return nil
+	}
+	if _, err := authzload.LoadDefault(ctx, s.db, authzload.DialectPostgres); err != nil {
+		return fmt.Errorf("seed: load casbin policy rows: %w", err)
+	}
+	if _, err := authzgrants.BackfillSQL(ctx, s.db, corestore.DialectPostgres); err != nil {
+		return fmt.Errorf("seed: backfill casbin g rows: %w", err)
+	}
+	return nil
 }
 
 // InTx runs fn inside a single PostgreSQL transaction, committing on nil error

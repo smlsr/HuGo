@@ -437,6 +437,10 @@ func validateSection(file string, idx int, sec Section) error {
 	return nil
 }
 
+type postSeedHook interface {
+	AfterSeed(ctx context.Context, report Report) error
+}
+
 // Run loads all manifests from the configured filesystem and executes them
 // inside a single transaction. When opts.Reset is true, all referenced entities
 // are cleared in reverse dependency order before applying manifests.
@@ -539,6 +543,13 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) (Report, error) {
 	if err != nil {
 		r.logOutcome(ctx, slog.LevelError, "failed", len(manifests), report.RowsChanged, report.RowsReset, opts.Reset)
 		return Report{}, err
+	}
+
+	if hook, ok := r.store.(postSeedHook); ok {
+		if hookErr := hook.AfterSeed(ctx, report); hookErr != nil {
+			r.logOutcome(ctx, slog.LevelError, "failed", len(manifests), report.RowsChanged, report.RowsReset, opts.Reset)
+			return Report{}, hookErr
+		}
 	}
 
 	outcome := "up_to_date"
