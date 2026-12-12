@@ -2698,6 +2698,9 @@ func TestRound2Bugbot3_WireAppReadinessCheckAndLazyWorkloadIdentity(t *testing.T
 		if err := devices.MigrateSQLiteCloudTables(ctx, sqlDB); err != nil {
 			t.Fatalf("MigrateSQLiteCloudTables: %v", err)
 		}
+		if err := prodcap.MigrateSQLite(ctx, sqlDB); err != nil {
+			t.Fatalf("prodcap.MigrateSQLite: %v", err)
+		}
 		if err := core.Accounts().Put(ctx, corestore.Account{ID: acmeAccountID, Name: "Acme", Slug: "acme", PlanID: "pro", CreatedAt: fixedNow}); err != nil {
 			t.Fatalf("seed account: %v", err)
 		}
@@ -2903,5 +2906,134 @@ func TestRound2Bugbot4_ListStagedErrorReturns503NotFalse404(t *testing.T) {
 	}, nil)
 	if fin404.Code != http.StatusNotFound {
 		t.Fatalf("finalize genuinely missing object status=%d, want 404; body=%s", fin404.Code, fin404.Body.String())
+	}
+}
+
+// TestRound3Bugbot1_WireAppSQLiteWithoutPreRegisteredProdcapPersistsTiers verifies Round 3 Bugbot:
+// When blobs.WireApp wires against corestore on DialectSQLite without pre-registering
+// prodcap in a.Repos, resolveTierStoreAndTx MUST unconditionally construct a paired
+// *prodcap.Store over core.DB() (with zero HasTable startup probe) so storage_object_tiers
+// rows persist and update end-to-end.
+func TestRound3Bugbot1_WireAppSQLiteWithoutPreRegisteredProdcapPersistsTiers(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "round3_sqlite_no_prereg.db")
+	fixedNow := time.Date(2026, 12, 12, 18, 0, 0, 0, time.UTC)
+	clk := fakes.NewFakeClock(fixedNow)
+
+	core, err := corestore.Open(ctx, corestore.Config{Dialect: corestore.DialectSQLite, DSN: dbPath})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = core.Close() })
+	if err := core.Migrate(ctx); err != nil {
+		t.Fatalf("core.Migrate: %v", err)
+	}
+	sqlDB, _ := core.DB().DB()
+	if err := devices.MigrateSQLiteCloudTables(ctx, sqlDB); err != nil {
+		t.Fatalf("MigrateSQLiteCloudTables: %v", err)
+	}
+	if err := prodcap.MigrateSQLite(ctx, sqlDB); err != nil {
+		t.Fatalf("prodcap.MigrateSQLite: %v", err)
+	}
+	if err := core.Accounts().Put(ctx, corestore.Account{ID: acmeAccountID, Name: "Acme", Slug: "acme", PlanID: "pro", CreatedAt: fixedNow}); err != nil {
+		t.Fatalf("seed account: %v", err)
+	}
+	ownerName := "Owner Acme"
+	if err := core.Users().Put(ctx, corestore.User{ID: acmeOwnerID, Email: "owner@acme.test", DisplayName: &ownerName, AuthType: "sso", Status: "active", CreatedAt: fixedNow}); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	if _, err := authzload.NewLoader(core, nil).LoadDefault(ctx); err != nil {
+		t.Fatalf("LoadDefault: %v", err)
+	}
+	enfSeed, err := enforcer.New(enforcer.Config{DB: core.DB()})
+	if err != nil {
+		t.Fatalf("enforcer.New: %v", err)
+	}
+	_, _ = enfSeed.AddGroupingPolicy(ctx, enforcer.SubjectForUser(acmeOwnerID), "role:owner", enforcer.DomainForAccount(acmeAccountID))
+	_ = enfSeed.Close(ctx)
+
+	gcsDouble := newTestGCSDouble(t)
+	t.Setenv("HUGO_ENV", "local")
+	t.Setenv("SESSION_SIGNING_KEY", testSigningKeyHex)
+	t.Setenv("STORAGE_EMULATOR_HOST", gcsDouble.server.URL)
+	t.Setenv("STORAGE_PUBLIC_URL", "")
+	t.Setenv("BLOBS_BUCKET", "blobs")
+
+	// Intentionally DO NOT register prodcap.store or prodcap.RepoNameStorageObjectTiers.
+	cloudApp, err := app.New(ctx, app.Config{
+		Role:        app.RoleAPI,
+		Env:         "local",
+		BlobsBucket: "blobs",
+	},
+		app.WithClock(clk),
+		app.WithRegistrations(
+			func(a *app.App) { a.Repos.Register("core.store", core) },
+			enforcer.WireApp,
+			blobs.WireApp,
+		),
+	)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = cloudApp.Close(context.Background()) })
+
+	tok := mintToken(t, "owner@acme.test", "acme")
+	payload := []byte("sqlite-unconditional-prodcap-tier-persistence")
+	digest := sha256Hex(payload)
+	const devID = "01J00000000000000000000099"
+
+	initRec := doJSON(t, cloudApp.Router, http.MethodPost, "/api/v1/blobs/uploads", tok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256":       digest,
+		"size":         int64(len(payload)),
+		"content_type": "text/plain",
+		"device_id":    devID,
+	}, nil)
+	if initRec.Code != http.StatusOK {
+		t.Fatalf("initiate status=%d body=%s", initRec.Code, initRec.Body.String())
+	}
+	var initOut gen.Blob
+	_ = json.Unmarshal(initRec.Body.Bytes(), &initOut)
+	putSignedURL(t, *initOut.UploadUrl, http.MethodPut, *initOut.UploadHeaders, payload)
+
+	finRec := doJSON(t, cloudApp.Router, http.MethodPost, "/api/v1/blobs/uploads", tok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256":       digest,
+		"size":         int64(len(payload)),
+		"content_type": "text/plain",
+		"device_id":    devID,
+		"storage_tier": "host",
+		"category":     "recordings",
+		"pinned":       true,
+		"finalize":     true,
+	}, nil)
+	if finRec.Code != http.StatusOK {
+		t.Fatalf("finalize status=%d body=%s", finRec.Code, finRec.Body.String())
+	}
+
+	// Advance clock and GET with explicit device_id to prove read-path tier updates persist too.
+	clk.Advance(10 * time.Minute)
+	readTime := clk.Now().UTC()
+	getRec := doJSON(t, cloudApp.Router, http.MethodGet, "/api/v1/blobs/"+digest+"?device_id="+devID+"&redirect=false", tok, nil, nil)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET blob status=%d body=%s", getRec.Code, getRec.Body.String())
+	}
+
+	verifyStore, err := prodcap.NewFromGORM(core.DB(), prodcap.DialectSQLite, prodcap.WithClock(clk))
+	if err != nil {
+		t.Fatalf("prodcap.NewFromGORM(verify): %v", err)
+	}
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+	rows, err := verifyStore.StorageObjectTiers().List(acmeCtx, ports.ListOpts{
+		Filter: map[string]string{"device_id": devID, "blob_sha": digest},
+	})
+	if err != nil {
+		t.Fatalf("List storage_object_tiers: %v", err)
+	}
+	if len(rows.Items) != 1 ||
+		rows.Items[0].Tier != "host" ||
+		rows.Items[0].Category != "recordings" ||
+		!rows.Items[0].Pinned ||
+		!rows.Items[0].CloudSynced ||
+		!rows.Items[0].LastAccessedAt.Equal(readTime) {
+		t.Fatalf("persisted storage_object_tiers = %+v, want 1 row (host, recordings, pinned=true, cloud_synced=true, last_accessed_at=%v)", rows.Items, readTime)
 	}
 }

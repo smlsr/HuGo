@@ -1738,7 +1738,7 @@ func resolveTierStoreAndTx(a *app.App, core *corestore.Store, dialect prodcap.Di
 		}
 	}
 
-	if core != nil && core.DB() != nil && core.DB().Migrator().HasTable(&prodcap.StorageObjectTier{}) {
+	if core != nil && core.DB() != nil {
 		ps, err := prodcap.NewFromGORM(core.DB(), dialect, prodcap.WithLogger(a.Logger), prodcap.WithClock(a.Clock))
 		if err != nil {
 			return nil, nil, err
