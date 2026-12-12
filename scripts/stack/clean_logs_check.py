@@ -3,7 +3,8 @@
 
 The checker is intentionally conservative:
 - local/default: inspects Docker Compose logs plus `.local/otel/logs.jsonl`
-- cloud envs: inspects Google Cloud Logging when `gcloud` and a project are available
+  (both OTLP ProtoJSON `LogsData` envelopes and flat JSON log lines)
+- cloud envs: inspects Google Cloud Logging when `gcloud` (`GCLOUD_BIN`) and a project are available
 - allowlist patterns come from `--allow` flags and `CLEAN_LOGS_ALLOWLIST`
 """
 
@@ -14,11 +15,14 @@ import datetime as dt
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
+import tempfile
+import time
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -26,6 +30,38 @@ STACK_ENV_FILE = REPO_ROOT / "config" / "local.env"
 STACK_COMPOSE_FILE = REPO_ROOT / "deploy" / "compose" / "core" / "compose.yaml"
 STACK_PREFLIGHT = REPO_ROOT / "deploy" / "compose" / "core" / "preflight.sh"
 OTEL_LOG_FILE = REPO_ROOT / ".local" / "otel" / "logs.jsonl"
+
+GCP_PROJECT_ENV_VARS = (
+    "OTEL_GCP_PROJECT_ID",
+    "PROJECT",
+    "GCP_PROJECT_ID",
+    "GOOGLE_CLOUD_PROJECT",
+    "CLOUDSDK_CORE_PROJECT",
+    "PROJECT_ID",
+    "VERTEX_PROJECT_ID",
+)
+GCP_LOG_LIMIT = 500
+
+EXPLICIT_NON_PROBLEM_LEVELS = (
+    "info",
+    "debug",
+    "dbg",
+    "trace",
+    "trc",
+    "notice",
+    "verbose",
+    "silly",
+    "default",
+    "ok",
+    "fine",
+    "finer",
+    "finest",
+    "unspecified",
+)
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
+_BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
+_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
 
 
 @dataclass(frozen=True)
@@ -36,7 +72,24 @@ class Record:
     raw: str
 
 
-def parse_args() -> argparse.Namespace:
+def resolve_gcp_project(explicit: str | None = None, env: Mapping[str, str] | None = None) -> str:
+    if explicit and explicit.strip():
+        return explicit.strip()
+    environ = os.environ if env is None else env
+    for key in GCP_PROJECT_ENV_VARS:
+        value = environ.get(key, "").strip()
+        if value:
+            return value
+    return ""
+
+
+def resolve_gcloud_bin(env: Mapping[str, str] | None = None) -> str:
+    environ = os.environ if env is None else env
+    value = environ.get("GCLOUD_BIN", "").strip()
+    return value or "gcloud"
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env", default=os.environ.get("ENV") or os.environ.get("HUGO_ENV") or "local")
     parser.add_argument(
@@ -45,12 +98,17 @@ def parse_args() -> argparse.Namespace:
         default=int(os.environ.get("CLEAN_LOGS_SINCE_SECONDS", "900")),
         help="Lookback window for log inspection",
     )
-    parser.add_argument("--project", default=os.environ.get("OTEL_GCP_PROJECT_ID") or os.environ.get("VERTEX_PROJECT_ID"))
+    parser.add_argument("--project", default=None, help="GCP project ID for cloud logging checks")
     parser.add_argument("--allow", action="append", default=[], help="Regex for an accepted WARN/ERROR signature")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable summary")
     parser.add_argument("--selftest", action="store_true", help="Run parser self-tests and exit")
     parser.add_argument("--max-report", type=int, default=20, help="Maximum findings to print")
-    return parser.parse_args()
+    parser.add_argument(
+        "--verify-report",
+        default="",
+        help="Optional verification/report.json path to patch with passed=false and a clean-logs failure on non-zero exit",
+    )
+    return parser.parse_args(argv)
 
 
 def read_allowlist(extra: Iterable[str]) -> list[re.Pattern[str]]:
@@ -76,33 +134,266 @@ def run(cmd: list[str], env: dict[str, str] | None = None, timeout: int = 30) ->
     )
 
 
-def normalize_severity(value: object) -> str | None:
-    if value is None:
-        return None
+def classify_severity_text(value: object) -> tuple[str | None, bool]:
+    """Return (problem_severity, has_explicit_level) for text severity/level tokens."""
+    if value is None or isinstance(value, bool):
+        return None, False
     text = str(value).strip().lower()
     if not text:
-        return None
+        return None, False
+    if text.startswith("severity_number_"):
+        text = text[len("severity_number_") :]
     if text.startswith("warn"):
-        return "WARN"
-    if text.startswith(("err", "fatal", "panic", "crit")):
-        return "ERROR"
+        return "WARN", True
+    if text.startswith(("err", "fatal", "panic", "crit", "alert", "emerg")):
+        return "ERROR", True
+    if text.startswith(EXPLICIT_NON_PROBLEM_LEVELS):
+        return None, True
+    return None, False
+
+
+def classify_otlp_severity_number(value: object) -> tuple[str | None, bool]:
+    """Classify OTLP SeverityNumber (1..24 int/digit string or SEVERITY_NUMBER_* enum)."""
+    if value is None or isinstance(value, bool):
+        return None, False
+    if isinstance(value, int):
+        num = value
+    elif isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None, False
+        if raw.upper().startswith("SEVERITY_NUMBER_"):
+            suffix = raw[len("SEVERITY_NUMBER_") :].lower()
+            if suffix == "unspecified":
+                return None, False
+            return classify_severity_text(suffix)
+        if not raw.isdigit():
+            return None, False
+        num = int(raw)
+    else:
+        return None, False
+    if num <= 0:
+        return None, False
+    if num >= 17:
+        return "ERROR", True
+    if num >= 13:
+        return "WARN", True
+    return None, True
+
+
+def normalize_severity(value: object) -> str | None:
+    severity, _ = classify_severity_text(value)
+    return severity
+
+
+def classify_mapping_severity(payload: Mapping[str, object]) -> tuple[str | None, bool]:
+    """Inspect a structured log mapping for severity/level fields."""
+    saw_explicit_non_problem = False
+
+    for key in ("severityNumber", "severity_number"):
+        if key in payload:
+            sev, explicit = classify_otlp_severity_number(payload.get(key))
+            if sev:
+                return sev, True
+            if explicit:
+                saw_explicit_non_problem = True
+
+    for key in ("severity", "severityText", "severity_text", "level", "lvl"):
+        if key in payload:
+            sev, explicit = classify_severity_text(payload.get(key))
+            if sev:
+                return sev, True
+            if explicit:
+                saw_explicit_non_problem = True
+
+    nested = payload.get("jsonPayload")
+    if isinstance(nested, dict):
+        for key in ("severityNumber", "severity_number"):
+            if key in nested:
+                sev, explicit = classify_otlp_severity_number(nested.get(key))
+                if sev:
+                    return sev, True
+                if explicit:
+                    saw_explicit_non_problem = True
+        for key in ("severity", "severityText", "severity_text", "level", "lvl"):
+            if key in nested:
+                sev, explicit = classify_severity_text(nested.get(key))
+                if sev:
+                    return sev, True
+                if explicit:
+                    saw_explicit_non_problem = True
+
+    return None, saw_explicit_non_problem
+
+
+def _extract_any_value(val: object) -> object:
+    if not isinstance(val, dict):
+        return val
+    for key in ("stringValue", "intValue", "doubleValue", "boolValue", "bytesValue"):
+        if key in val:
+            return val[key]
+    if "arrayValue" in val and isinstance(val["arrayValue"], dict):
+        items = val["arrayValue"].get("values")
+        if isinstance(items, list):
+            return [_extract_any_value(item) for item in items]
+    if "kvlistValue" in val and isinstance(val["kvlistValue"], dict):
+        pairs = val["kvlistValue"].get("values")
+        if isinstance(pairs, list):
+            return _otlp_attrs_to_dict(pairs)
+    return val
+
+
+def _otlp_attrs_to_dict(attrs: object) -> dict[str, object]:
+    out: dict[str, object] = {}
+    if not isinstance(attrs, list):
+        return out
+    for item in attrs:
+        if isinstance(item, dict) and isinstance(item.get("key"), str):
+            out[item["key"]] = _extract_any_value(item.get("value"))
+    return out
+
+
+def parse_timestamp(value: object) -> dt.datetime | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        if value <= 0:
+            return None
+        if value >= 10**17:
+            secs = value / 1_000_000_000
+        elif value >= 10**14:
+            secs = value / 1_000_000
+        elif value >= 10**11:
+            secs = value / 1_000
+        else:
+            secs = float(value)
+        try:
+            return dt.datetime.fromtimestamp(secs, tz=dt.timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    if isinstance(value, float):
+        if value <= 0:
+            return None
+        if value >= 1e17:
+            secs = value / 1e9
+        elif value >= 1e14:
+            secs = value / 1e6
+        elif value >= 1e11:
+            secs = value / 1e3
+        else:
+            secs = value
+        try:
+            return dt.datetime.fromtimestamp(secs, tz=dt.timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None
+        if re.fullmatch(r"\d+", raw):
+            return parse_timestamp(int(raw))
+        if re.fullmatch(r"\d+\.\d+", raw):
+            return parse_timestamp(float(raw))
+        iso = raw[:-1] + "+00:00" if raw.endswith(("Z", "z")) else raw
+        try:
+            parsed = dt.datetime.fromisoformat(iso)
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        return parsed.astimezone(dt.timezone.utc)
     return None
 
 
+def extract_record_timestamp(mapping: Mapping[str, object]) -> dt.datetime | None:
+    for key in ("timeUnixNano", "observedTimeUnixNano", "ts", "timestamp", "time", "@timestamp"):
+        if key in mapping:
+            parsed = parse_timestamp(mapping.get(key))
+            if parsed is not None:
+                return parsed
+    return None
+
+
+def _extract_otlp_log_message(log_record: Mapping[str, object], attrs: Mapping[str, object]) -> str:
+    body_val = _extract_any_value(log_record.get("body"))
+    if isinstance(body_val, str) and body_val.strip():
+        return body_val.strip()
+    if isinstance(body_val, dict):
+        for key in ("msg", "message", "detail", "error"):
+            candidate = body_val.get(key)
+            if isinstance(candidate, str) and candidate.strip():
+                return candidate.strip()
+        if body_val:
+            return json.dumps(body_val, sort_keys=True)
+    elif body_val is not None and not isinstance(body_val, dict):
+        text = str(body_val).strip()
+        if text:
+            return text
+    for key in ("msg", "message", "error", "detail", "body"):
+        candidate = attrs.get(key)
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
+    return json.dumps(log_record, sort_keys=True)
+
+
+def extract_otlp_log_records(
+    payload: Mapping[str, object],
+    default_source: str = "otel:file",
+    cutoff: dt.datetime | None = None,
+) -> tuple[list[Record], int]:
+    """Parse OTLP ProtoJSON `LogsData` (`resourceLogs[].scopeLogs[].logRecords[]`)."""
+    records: list[Record] = []
+    scanned = 0
+    resource_logs = payload.get("resourceLogs")
+    if not isinstance(resource_logs, list):
+        return records, scanned
+
+    for rl in resource_logs:
+        if not isinstance(rl, dict):
+            continue
+        resource = rl.get("resource")
+        res_attrs = _otlp_attrs_to_dict(resource.get("attributes")) if isinstance(resource, dict) else {}
+        svc_name = str(res_attrs.get("service.name") or "").strip()
+        source = f"otel:{svc_name}" if svc_name else default_source
+
+        scope_logs = rl.get("scopeLogs")
+        if not isinstance(scope_logs, list):
+            continue
+        for sl in scope_logs:
+            if not isinstance(sl, dict):
+                continue
+            log_records = sl.get("logRecords")
+            if not isinstance(log_records, list):
+                continue
+            for lr in log_records:
+                if not isinstance(lr, dict):
+                    continue
+                ts = extract_record_timestamp(lr)
+                if cutoff is not None and ts is not None and ts < cutoff:
+                    continue
+                scanned += 1
+                attrs = _otlp_attrs_to_dict(lr.get("attributes"))
+                severity, explicit = classify_mapping_severity(lr)
+                if not severity and not explicit:
+                    severity, _ = classify_mapping_severity(attrs)
+                if not severity:
+                    continue
+                message = _extract_otlp_log_message(lr, attrs)
+                raw_str = json.dumps(lr, sort_keys=True)
+                records.append(Record(source=source, severity=severity, message=message, raw=raw_str))
+    return records, scanned
+
+
 def extract_mapping_record(source: str, payload: dict[str, object], raw: str) -> Record | None:
-    severity = None
-    for key in ("severity", "severity_text", "level", "lvl"):
-        severity = normalize_severity(payload.get(key))
-        if severity:
-            break
-    if not severity and isinstance(payload.get("jsonPayload"), dict):
-        severity = normalize_severity(payload["jsonPayload"].get("level"))  # type: ignore[index]
+    severity, _ = classify_mapping_severity(payload)
     if not severity:
         return None
 
     message = None
     for key in ("msg", "message", "textPayload", "body", "detail"):
         value = payload.get(key)
+        if key == "body" and isinstance(value, dict):
+            value = _extract_any_value(value)
         if isinstance(value, str) and value.strip():
             message = value.strip()
             break
@@ -118,25 +409,51 @@ def extract_mapping_record(source: str, payload: dict[str, object], raw: str) ->
     return Record(source=source, severity=severity, message=message, raw=raw.strip())
 
 
-def parse_line_record(source: str, line: str) -> Record | None:
-    line = line.rstrip()
-    json_start = line.find("{")
-    if json_start >= 0:
+def _parse_embedded_json_dict(line: str) -> dict[str, object] | None:
+    idx = line.find("{")
+    while idx >= 0:
         try:
-            payload = json.loads(line[json_start:])
+            payload = json.loads(line[idx:])
         except json.JSONDecodeError:
-            payload = None
+            idx = line.find("{", idx + 1)
+            continue
         if isinstance(payload, dict):
+            return payload
+        return None
+    return None
+
+
+def parse_line_records(source: str, line: str, *, cutoff: dt.datetime | None = None) -> list[Record]:
+    line = line.rstrip()
+    if not line.strip():
+        return []
+    payload = _parse_embedded_json_dict(line)
+    if isinstance(payload, dict):
+        if "resourceLogs" in payload:
+            env_records, _ = extract_otlp_log_records(payload, default_source=source, cutoff=cutoff)
+            return env_records
+        if "resourceMetrics" in payload or "resourceSpans" in payload:
+            return []
+        severity, explicit = classify_mapping_severity(payload)
+        if severity:
             record = extract_mapping_record(source, payload, line)
-            if record:
-                return record
+            return [record] if record else []
+        if explicit:
+            # Explicit non-WARN/ERROR level (info/debug/trace/severityNumber<13): never fall through to regex.
+            return []
+
     match = re.search(r"\b(ERROR|ERR|WARN|WARNING|FATAL|PANIC|CRITICAL)\b", line, re.IGNORECASE)
     if not match:
-        return None
+        return []
     severity = normalize_severity(match.group(1))
     if not severity:
-        return None
-    return Record(source=source, severity=severity, message=line.strip(), raw=line.strip())
+        return []
+    return [Record(source=source, severity=severity, message=line.strip(), raw=line.strip())]
+
+
+def parse_line_record(source: str, line: str) -> Record | None:
+    records = parse_line_records(source, line)
+    return records[0] if records else None
 
 
 def collect_docker_records(since_seconds: int) -> tuple[list[Record], int]:
@@ -171,31 +488,65 @@ def collect_docker_records(since_seconds: int) -> tuple[list[Record], int]:
             if left.strip():
                 service = f"docker:{left.strip()}"
             rest = right.strip()
-        record = parse_line_record(service, rest)
-        if record:
-            records.append(record)
+        records.extend(parse_line_records(service, rest))
     return records, scanned
 
 
-def collect_otel_file_records() -> tuple[list[Record], int]:
-    if not OTEL_LOG_FILE.exists():
+def collect_otel_file_records(
+    since_seconds: int | None = None,
+    *,
+    otel_log_file: Path | None = None,
+    now: dt.datetime | None = None,
+) -> tuple[list[Record], int]:
+    path = OTEL_LOG_FILE if otel_log_file is None else otel_log_file
+    if not path.exists():
         return [], 0
+
+    cutoff: dt.datetime | None = None
+    if since_seconds is not None and since_seconds > 0:
+        ref_now = now if now is not None else dt.datetime.now(dt.timezone.utc)
+        cutoff = ref_now - dt.timedelta(seconds=since_seconds)
+
     records: list[Record] = []
     scanned = 0
-    for line in OTEL_LOG_FILE.read_text().splitlines():
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         if not line.strip():
             continue
-        scanned += 1
         try:
             payload = json.loads(line)
         except json.JSONDecodeError:
             continue
         if not isinstance(payload, dict):
             continue
+        if "resourceLogs" in payload:
+            env_records, env_scanned = extract_otlp_log_records(payload, default_source="otel:file", cutoff=cutoff)
+            records.extend(env_records)
+            scanned += env_scanned
+            continue
+        if "resourceMetrics" in payload or "resourceSpans" in payload:
+            continue
+        ts = extract_record_timestamp(payload)
+        if cutoff is not None and ts is not None and ts < cutoff:
+            continue
+        scanned += 1
         record = extract_mapping_record("otel:file", payload, line)
         if record:
             records.append(record)
     return records, scanned
+
+
+def build_gcp_logging_filter(since_iso: str) -> str:
+    hugo_scope = " OR ".join(
+        (
+            'resource.labels.namespace_name="hugo"',
+            'resource.labels.namespace_name="hugo-system"',
+            'labels."k8s-pod/app.kubernetes.io/part-of"="hugo"',
+            'jsonPayload.service=~"^hugo"',
+            'resource.labels.container_name=~"^(hugo|bifrost|otel)"',
+            'logName=~"/logs/hugo"',
+        )
+    )
+    return f'timestamp>="{since_iso}" AND severity>=WARNING AND ({hugo_scope})'
 
 
 def keep_cloud_entry(entry: dict[str, object]) -> bool:
@@ -206,29 +557,46 @@ def keep_cloud_entry(entry: dict[str, object]) -> bool:
     if isinstance(labels, dict):
         container_name = str(labels.get("container_name", ""))
         namespace_name = str(labels.get("namespace_name", ""))
+    entry_labels = entry.get("labels")
+    part_of = ""
+    if isinstance(entry_labels, dict):
+        part_of = str(entry_labels.get("k8s-pod/app.kubernetes.io/part-of", ""))
+    log_name = str(entry.get("logName", ""))
     json_payload = entry.get("jsonPayload", {})
     service = json_payload.get("service", "") if isinstance(json_payload, dict) else ""
     text_payload = str(entry.get("textPayload", ""))
     return (
-        container_name.startswith("hugo")
-        or namespace_name in {"hugo", "hugo-system"}
+        namespace_name in {"hugo", "hugo-system"}
+        or part_of == "hugo"
+        or container_name.startswith(("hugo", "bifrost", "otel"))
         or str(service).startswith("hugo")
+        or "/logs/hugo" in log_name
         or "hugo" in text_payload.lower()
     )
 
 
-def collect_gcp_records(project: str, since_seconds: int) -> tuple[list[Record], int]:
+def collect_gcp_records(
+    project: str,
+    since_seconds: int,
+    *,
+    gcloud_bin: str | None = None,
+) -> tuple[list[Record], int]:
     if not project:
-        raise RuntimeError("cloud clean-log check requires --project or OTEL_GCP_PROJECT_ID")
+        raise RuntimeError(
+            "cloud clean-log check requires --project or one of "
+            "OTEL_GCP_PROJECT_ID, PROJECT, GCP_PROJECT_ID, GOOGLE_CLOUD_PROJECT, "
+            "CLOUDSDK_CORE_PROJECT, PROJECT_ID, VERTEX_PROJECT_ID"
+        )
     since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=since_seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    filter_expr = f'timestamp>="{since}" AND severity>=WARNING'
+    filter_expr = build_gcp_logging_filter(since)
+    bin_path = gcloud_bin or resolve_gcloud_bin()
     cmd = [
-        "gcloud",
+        bin_path,
         "logging",
         "read",
         filter_expr,
         f"--project={project}",
-        "--limit=200",
+        f"--limit={GCP_LOG_LIMIT}",
         "--format=json",
     ]
     result = run(cmd, timeout=60)
@@ -246,7 +614,7 @@ def collect_gcp_records(project: str, since_seconds: int) -> tuple[list[Record],
         if not isinstance(entry, dict) or not keep_cloud_entry(entry):
             continue
         scanned += 1
-        severity = normalize_severity(entry.get("severity"))
+        severity, _ = classify_mapping_severity(entry)
         if not severity:
             continue
         json_payload = entry.get("jsonPayload")
@@ -278,28 +646,264 @@ def unexpected_findings(records: Iterable[Record], allowlist: list[re.Pattern[st
     return findings
 
 
+def sanitize_report_error(raw: str) -> str:
+    cleaned = _ANSI_RE.sub("", raw)
+    cleaned = _BEARER_RE.sub("Bearer [REDACTED]", cleaned)
+    cleaned = _JWT_RE.sub("[REDACTED_JWT]", cleaned)
+    return cleaned.strip()
+
+
+def patch_verify_report(report_path: Path, error_message: str, duration_ms: int = 0) -> bool:
+    """Record a clean-logs failure in verification/report.json so passed is never true on failure."""
+    if not report_path.is_file():
+        return False
+    try:
+        doc = json.loads(report_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(doc, dict):
+        return False
+
+    raw_cases = doc.get("cases")
+    cases = list(raw_cases) if isinstance(raw_cases, list) else []
+    cases = [c for c in cases if not (isinstance(c, dict) and c.get("id") == "clean-logs")]
+    cases.append(
+        {
+            "id": "clean-logs",
+            "name": "Clean logs gate (zero unexpected WARN/ERROR)",
+            "source": "data",
+            "area": "data",
+            "project": "data",
+            "status": "fail",
+            "duration_ms": max(0, int(duration_ms)),
+            "error": sanitize_report_error(error_message),
+        }
+    )
+    doc["cases"] = cases
+    doc["passed"] = False
+
+    summary = doc.get("summary")
+    if not isinstance(summary, dict):
+        summary = {}
+    summary["total"] = len(cases)
+    summary["passed"] = sum(1 for c in cases if isinstance(c, dict) and c.get("status") == "pass")
+    summary["failed"] = sum(1 for c in cases if isinstance(c, dict) and c.get("status") == "fail")
+    summary["skipped"] = sum(1 for c in cases if isinstance(c, dict) and c.get("status") == "skip")
+    summary["playwright"] = sum(1 for c in cases if isinstance(c, dict) and c.get("source") == "playwright")
+    summary["api"] = sum(1 for c in cases if isinstance(c, dict) and c.get("source") == "api")
+    summary["data"] = sum(1 for c in cases if isinstance(c, dict) and c.get("source") == "data")
+    doc["summary"] = summary
+
+    fd, tmp_name = tempfile.mkstemp(prefix=".report.", suffix=".tmp", dir=str(report_path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, indent=2)
+            fh.write("\n")
+        os.chmod(tmp_name, 0o644)
+        os.replace(tmp_name, report_path)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+    return True
+
+
 def run_selftest() -> int:
-    samples = [
-        parse_line_record("docker:hugo-cloud-api", '{"level":"warn","msg":"cache warming"}'),
-        parse_line_record("docker:hugo-cloud-api", '2026-12-12T16:00:00Z ERROR boom'),
-        extract_mapping_record(
-            "gcp:logging",
-            {"severity": "WARNING", "jsonPayload": {"service": "hugo-web", "message": "edge drift"}},
-            '{"severity":"WARNING"}',
-        ),
-    ]
-    assert samples[0] and samples[0].severity == "WARN"
-    assert samples[1] and samples[1].severity == "ERROR"
-    assert samples[2] and samples[2].message == "edge drift"
+    # 1. Structured JSON WARN/ERROR and plain-text WARN/ERROR.
+    warn_rec = parse_line_record("docker:hugo-cloud-api", '{"level":"warn","msg":"cache warming"}')
+    err_rec = parse_line_record("docker:hugo-cloud-api", "2026-12-12T16:00:00Z ERROR boom")
+    prefix_err_rec = parse_line_record("docker:hugo-cloud-api", '2026-12-12T16:00:00Z ERROR failed {"path":"/api"}')
+    gcp_rec = extract_mapping_record(
+        "gcp:logging",
+        {"severity": "WARNING", "jsonPayload": {"service": "hugo-web", "message": "edge drift"}},
+        '{"severity":"WARNING"}',
+    )
+    assert warn_rec and warn_rec.severity == "WARN"
+    assert err_rec and err_rec.severity == "ERROR"
+    assert prefix_err_rec and prefix_err_rec.severity == "ERROR"
+    assert gcp_rec and gcp_rec.message == "edge drift"
+
+    # 2. Structured JSON info/debug/trace/severityNumber<13 MUST NEVER fall through to plain-text regex.
+    for benign_line in (
+        '{"level":"info","msg":"usage.recorded","outcome":"error","route":"/errors"}',
+        '2026-12-12T16:00:00Z {"level":"info","msg":"usage.recorded","outcome":"error","route":"/errors"}',
+        '{"level":"debug","msg":"error handler initialized","warn":"disabled"}',
+        '{"level":"trace","msg":"fatal retry budget checked"}',
+        '{"severityNumber":9,"severityText":"INFO","body":{"stringValue":"handled error on /errors"}}',
+    ):
+        assert parse_line_records("docker:hugo-cloud-api", benign_line) == [], f"false positive on {benign_line!r}"
+
+    # 3. OTLP ProtoJSON LogsData envelopes + flat JSON lines + --since-seconds filtering.
+    ref_now = dt.datetime(2026, 12, 12, 16, 0, 0, tzinfo=dt.timezone.utc)
+    recent_ns = str(int((ref_now - dt.timedelta(seconds=30)).timestamp() * 1_000_000_000))
+    old_ns = str(int((ref_now - dt.timedelta(seconds=3600)).timestamp() * 1_000_000_000))
+    otlp_envelope = {
+        "resourceLogs": [
+            {
+                "resource": {
+                    "attributes": [
+                        {"key": "service.name", "value": {"stringValue": "hugo-cloud-api"}},
+                    ]
+                },
+                "scopeLogs": [
+                    {
+                        "scope": {"name": "github.com/hugo-ai/hugo/internal/telemetry"},
+                        "logRecords": [
+                            {
+                                "timeUnixNano": recent_ns,
+                                "severityNumber": 9,
+                                "severityText": "INFO",
+                                "body": {"stringValue": "usage.recorded outcome=error route=/errors"},
+                            },
+                            {
+                                "timeUnixNano": recent_ns,
+                                "severityNumber": 13,
+                                "body": {"stringValue": "slow query warning"},
+                            },
+                            {
+                                "timeUnixNano": "0",
+                                "observedTimeUnixNano": recent_ns,
+                                "severityNumber": 17,
+                                "severityText": "ERROR",
+                                "body": {"stringValue": "db pool exhausted"},
+                                "attributes": [{"key": "code", "value": {"stringValue": "E_DB"}}],
+                            },
+                            {
+                                "timeUnixNano": old_ns,
+                                "severityNumber": 17,
+                                "severityText": "ERROR",
+                                "body": {"stringValue": "stale error outside lookback"},
+                            },
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+    otlp_info_only = {
+        "resourceLogs": [
+            {
+                "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "hugo-web"}}]},
+                "scopeLogs": [
+                    {
+                        "logRecords": [
+                            {
+                                "timeUnixNano": recent_ns,
+                                "severityNumber": 9,
+                                "severityText": "INFO",
+                                "body": {"stringValue": "route=/errors outcome=error"},
+                            }
+                        ]
+                    }
+                ],
+            }
+        ]
+    }
+    assert parse_line_records("docker:hugo-otel-collector", json.dumps(otlp_info_only)) == []
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        otel_path = tmp / "logs.jsonl"
+        flat_recent_warn = json.dumps({"ts": "2026-12-12T15:59:45Z", "level": "warn", "msg": "flat warning"})
+        flat_old_err = json.dumps({"ts": "2026-12-12T14:00:00Z", "level": "error", "msg": "stale flat error"})
+        flat_info = json.dumps({"ts": "2026-12-12T15:59:50Z", "level": "info", "msg": "ok", "outcome": "error"})
+        otel_path.write_text(
+            "\n".join([json.dumps(otlp_envelope), flat_recent_warn, flat_old_err, flat_info]) + "\n",
+            encoding="utf-8",
+        )
+        otel_records, otel_scanned = collect_otel_file_records(
+            since_seconds=300,
+            otel_log_file=otel_path,
+            now=ref_now,
+        )
+        assert otel_scanned == 5, f"expected 5 in-window records, got {otel_scanned}"
+        assert len(otel_records) == 3, f"expected 3 findings, got {otel_records}"
+        assert {(r.source, r.severity, r.message) for r in otel_records} == {
+            ("otel:hugo-cloud-api", "WARN", "slow query warning"),
+            ("otel:hugo-cloud-api", "ERROR", "db pool exhausted"),
+            ("otel:file", "WARN", "flat warning"),
+        }
+
+        # 4. GCP project resolution across all supported env vars.
+        assert resolve_gcp_project("explicit-proj", {"PROJECT": "env-proj"}) == "explicit-proj"
+        for env_key in GCP_PROJECT_ENV_VARS:
+            assert resolve_gcp_project(None, {env_key: f"proj-{env_key.lower()}"}) == f"proj-{env_key.lower()}"
+
+        # 5. GCLOUD_BIN override + server-side HuGo Cloud Logging filter + --limit=500.
+        args_log = tmp / "gcloud-args.json"
+        mock_gcloud = tmp / "mock-gcloud"
+        mock_gcloud.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, pathlib, sys\n"
+            f"pathlib.Path({str(args_log)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n"
+            "print(json.dumps([\n"
+            "  {'severity': 'WARNING', 'resource': {'labels': {'namespace_name': 'hugo', 'container_name': 'bifrost'}}, 'jsonPayload': {'message': 'bifrost retry'}},\n"
+            "  {'severity': 'ERROR', 'resource': {'labels': {'namespace_name': 'kube-system', 'container_name': 'coredns'}}, 'textPayload': 'noise'}\n"
+            "]))\n",
+            encoding="utf-8",
+        )
+        mock_gcloud.chmod(mock_gcloud.stat().st_mode | stat.S_IXUSR)
+        prev_gcloud_bin = os.environ.get("GCLOUD_BIN")
+        os.environ["GCLOUD_BIN"] = str(mock_gcloud)
+        try:
+            gcp_records, gcp_scanned = collect_gcp_records("hugo-517401", 600)
+        finally:
+            if prev_gcloud_bin is None:
+                os.environ.pop("GCLOUD_BIN", None)
+            else:
+                os.environ["GCLOUD_BIN"] = prev_gcloud_bin
+        invoked_args = json.loads(args_log.read_text(encoding="utf-8"))
+        assert invoked_args[0:2] == ["logging", "read"], invoked_args
+        assert "--project=hugo-517401" in invoked_args, invoked_args
+        assert f"--limit={GCP_LOG_LIMIT}" in invoked_args, invoked_args
+        filter_arg = invoked_args[2]
+        for snippet in (
+            "severity>=WARNING",
+            'resource.labels.namespace_name="hugo"',
+            'resource.labels.namespace_name="hugo-system"',
+            'labels."k8s-pod/app.kubernetes.io/part-of"="hugo"',
+            'jsonPayload.service=~"^hugo"',
+            'resource.labels.container_name=~"^(hugo|bifrost|otel)"',
+        ):
+            assert snippet in filter_arg, f"filter missing {snippet!r}: {filter_arg}"
+        assert gcp_scanned == 1 and len(gcp_records) == 1 and gcp_records[0].message == "bifrost retry"
+
+        # 6. Verification report patching consistency.
+        rep_path = tmp / "report.json"
+        rep_path.write_text(
+            json.dumps(
+                {
+                    "schema_version": "1.0",
+                    "passed": True,
+                    "summary": {"total": 1, "passed": 1, "failed": 0, "skipped": 0, "playwright": 0, "api": 1, "data": 0},
+                    "cases": [{"id": "smoke-1", "name": "Smoke", "source": "api", "status": "pass", "duration_ms": 10}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        assert patch_verify_report(rep_path, "unexpected ERROR Bearer secret_token_123", duration_ms=42)
+        patched = json.loads(rep_path.read_text(encoding="utf-8"))
+        assert patched["passed"] is False
+        assert patched["summary"]["total"] == 2
+        assert patched["summary"]["passed"] == 1
+        assert patched["summary"]["failed"] == 1
+        assert patched["summary"]["data"] == 1
+        clean_case = [c for c in patched["cases"] if c["id"] == "clean-logs"][0]
+        assert clean_case["status"] == "fail"
+        assert "secret_token_123" not in clean_case["error"]
+        assert "Bearer [REDACTED]" in clean_case["error"]
+
+    # 7. Allowlist filtering.
     allowlist = read_allowlist([r"cache warming"])
-    findings = unexpected_findings([samples[0], samples[1]], allowlist)  # type: ignore[list-item]
+    findings = unexpected_findings([warn_rec, err_rec], allowlist)
     assert len(findings) == 1 and findings[0].severity == "ERROR"
     print("selftest: ok")
     return 0
 
 
-def main() -> int:
-    args = parse_args()
+def main(argv: list[str] | None = None) -> int:
+    started = time.monotonic()
+    args = parse_args(argv)
     if args.selftest:
         return run_selftest()
 
@@ -308,26 +912,32 @@ def main() -> int:
     scanned = 0
     sources: list[str] = []
     env_name = str(args.env or "local").lower()
+    project = resolve_gcp_project(args.project)
+    verify_report_path = Path(args.verify_report) if args.verify_report else None
 
     try:
         if env_name == "local":
             docker_records, docker_scanned = collect_docker_records(args.since_seconds)
-            otel_records, otel_scanned = collect_otel_file_records()
+            otel_records, otel_scanned = collect_otel_file_records(args.since_seconds)
             records.extend(docker_records)
             records.extend(otel_records)
             scanned += docker_scanned + otel_scanned
             sources.extend(["docker-compose", ".local/otel/logs.jsonl"])
         else:
-            gcp_records, gcp_scanned = collect_gcp_records(str(args.project or ""), args.since_seconds)
+            gcp_records, gcp_scanned = collect_gcp_records(project, args.since_seconds)
             records.extend(gcp_records)
             scanned += gcp_scanned
-            sources.append(f"gcp:{args.project}")
-    except (RuntimeError, subprocess.TimeoutExpired) as exc:
+            sources.append(f"gcp:{project}")
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+        duration_ms = int((time.monotonic() - started) * 1000)
+        err_text = f"clean-log check failed: {exc}"
+        if verify_report_path is not None:
+            patch_verify_report(verify_report_path, err_text, duration_ms=duration_ms)
         summary = {"ok": False, "error": str(exc), "scanned": scanned, "sources": sources}
         if args.json:
             print(json.dumps(summary, indent=2))
         else:
-            print(f"clean-log check failed: {exc}", file=sys.stderr)
+            print(err_text, file=sys.stderr)
         return 2
 
     findings = unexpected_findings(records, allowlist)
@@ -341,6 +951,17 @@ def main() -> int:
         ],
         "truncated": max(0, len(findings) - args.max_report),
     }
+    if findings and verify_report_path is not None:
+        duration_ms = int((time.monotonic() - started) * 1000)
+        preview = "; ".join(f"[{item.source}] {item.severity}: {item.message}" for item in findings[:5])
+        if len(findings) > 5:
+            preview += f"; ... ({len(findings) - 5} more)"
+        patch_verify_report(
+            verify_report_path,
+            f"unexpected WARN/ERROR records found ({len(findings)} of {scanned} scanned): {preview}",
+            duration_ms=duration_ms,
+        )
+
     if args.json:
         print(json.dumps(summary, indent=2))
     elif findings:

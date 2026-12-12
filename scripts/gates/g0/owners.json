@@ -276,6 +276,10 @@
       "owner": "INF-HUGOD-SKELETON",
       "action": "Run make up and inspect make logs S=hugod; verify socket /run/hugo/hugod.sock, 127.0.0.1:7717, and hugo --socket version parity."
     },
+    "hugo-boxd": {
+      "owner": "BOX-TRANSPORT",
+      "action": "Verify hugo-boxd /healthz version parity and unauthenticated /box 401 enforcement via scripts/ready.d/26-boxd.sh."
+    },
     "otel-healthz": {
       "owner": "INF-COMPOSE-OTEL",
       "action": "Run make up and inspect make logs S=hugo-otel-collector for /_shim/otel/healthz."
@@ -285,8 +289,14 @@
       "action": "Run make verify-otel and verify .local/otel/*.jsonl receives spans and metrics from local services."
     },
     "clean-logs": {
-      "owner": "CAP-CLEAN-LOG-SWEEP",
-      "action": "Run python3 scripts/stack/clean_logs_check.py --env ${ENV:-local} and resolve every unexpected WARN / ERROR across docker-compose services, .local/otel/logs.jsonl, or Cloud Logging before re-running make ready."
+      "local": {
+        "owner": "INF-COMPOSE-OTEL",
+        "action": "Run python3 scripts/stack/clean_logs_check.py --env local and resolve every unexpected WARN / ERROR across docker-compose services and .local/otel/logs.jsonl before re-running make ready."
+      },
+      "dev": {
+        "owner": "INF-TF-OTEL",
+        "action": "Run python3 scripts/stack/clean_logs_check.py --env dev and resolve every unexpected WARN / ERROR in Google Cloud Logging before re-running make ready ENV=dev."
+      }
     },
     "otlp": {
       "local": {

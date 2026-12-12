@@ -4,6 +4,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TARGET_ENV="${ENV:-${HUGO_ENV:-local}}"
+TARGET_PROJECT="${OTEL_GCP_PROJECT_ID:-${PROJECT:-${GCP_PROJECT_ID:-${GOOGLE_CLOUD_PROJECT:-${CLOUDSDK_CORE_PROJECT:-${PROJECT_ID:-${VERTEX_PROJECT_ID:-}}}}}}}"
 
 json_escape() {
   printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\t/\\t/g' | tr '\n' ' '
@@ -19,9 +20,14 @@ emit_check() {
     "$(json_escape "$fix")"
 }
 
+cmd=(python3 "$REPO_ROOT/scripts/stack/clean_logs_check.py" --env "$TARGET_ENV")
+if [ -n "$TARGET_PROJECT" ]; then
+  cmd+=(--project "$TARGET_PROJECT")
+fi
+
 output="$(
-  ENV="$TARGET_ENV" HUGO_ENV="$TARGET_ENV" \
-    python3 "$REPO_ROOT/scripts/stack/clean_logs_check.py" --env "$TARGET_ENV" 2>&1
+  ENV="$TARGET_ENV" HUGO_ENV="$TARGET_ENV" GCLOUD_BIN="${GCLOUD_BIN:-gcloud}" \
+    "${cmd[@]}" 2>&1
 )" || rc=$?
 rc="${rc:-0}"
 
