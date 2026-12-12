@@ -31,6 +31,7 @@ import (
 	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
 	prodcapstore "github.com/hugo-ai/hugo/internal/store/prodcap"
+	tunnelforward "github.com/hugo-ai/hugo/internal/tunnel/forward"
 	tunnelhub "github.com/hugo-ai/hugo/internal/tunnel/hub"
 	tunnelrouting "github.com/hugo-ai/hugo/internal/tunnel/routing"
 	"github.com/hugo-ai/hugo/internal/vault"
@@ -96,4 +97,5 @@ func init() {
 	register(skillsapi.WireCloud)
 	register(tunnelhub.WireApp)
 	register(tunnelrouting.WireApp)
+	register(tunnelforward.WireApp)
 }
