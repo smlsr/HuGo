@@ -639,19 +639,30 @@ func NewCasbinLocalAuthorizer(enforcer app.Enforcer) *CasbinLocalAuthorizer {
 
 // Can evaluates (sub, dom, obj, act) through Casbin, normalizing bare account
 // IDs to Casbin's "acct:<id>" domain prefix and failing closed if unconfigured.
+// Local authorizers are strictly account-scoped and never grant PlatformDomain ("*").
 func (a *CasbinLocalAuthorizer) Can(ctx context.Context, sub, dom, obj, act string) (bool, error) {
 	if a == nil || isNilEnforcer(a.enforcer) {
 		return false, errAuthorizerUnavailable
 	}
 	sub = strings.TrimSpace(sub)
 	dom = strings.TrimSpace(dom)
-	if sub == "" || dom == "" {
+	if sub == "" || dom == "" || dom == authzenforcer.PlatformDomain {
 		return false, nil
 	}
-	if dom != authzenforcer.PlatformDomain && !strings.HasPrefix(dom, authzenforcer.AccountDomainPrefix) {
+	if !strings.HasPrefix(dom, authzenforcer.AccountDomainPrefix) {
 		dom = authzenforcer.DomainForAccount(dom)
 	}
 	return a.enforcer.Enforce(ctx, sub, dom, obj, act)
+}
+
+func sameAccountDomain(dom, accountID string) bool {
+	dom = strings.TrimSpace(dom)
+	acct := strings.TrimSpace(accountID)
+	if dom == "" || acct == "" || dom == authzenforcer.PlatformDomain || acct == authzenforcer.PlatformDomain {
+		return false
+	}
+	return strings.TrimPrefix(dom, authzenforcer.AccountDomainPrefix) ==
+		strings.TrimPrefix(acct, authzenforcer.AccountDomainPrefix)
 }
 
 // hugodCasbinAuthorizer backs WireHugod's LocalHandler using real Casbin
@@ -671,25 +682,29 @@ func (a *hugodCasbinAuthorizer) Can(ctx context.Context, sub, dom, obj, act stri
 	}
 	sub = strings.TrimSpace(sub)
 	dom = strings.TrimSpace(dom)
-	if sub == "" || dom == "" {
+	// Local authorizers are strictly account-scoped and must reject PlatformDomain
+	// ("*") immediately before consulting Casbin or tunnel delegation.
+	if sub == "" || dom == "" || dom == authzenforcer.PlatformDomain {
 		return false, nil
 	}
-	if dom != authzenforcer.PlatformDomain && !strings.HasPrefix(dom, authzenforcer.AccountDomainPrefix) {
+	if !strings.HasPrefix(dom, authzenforcer.AccountDomainPrefix) {
 		dom = authzenforcer.DomainForAccount(dom)
+	}
+
+	// Handle any case-variant role:* subject directly and never allow fallback
+	// to tunnel role:member delegation. Non-canonical casing (e.g. Role:viewer)
+	// is rejected immediately so it cannot bypass Casbin or escalate privileges.
+	lowerSub := strings.ToLower(sub)
+	if strings.HasPrefix(lowerSub, "role:") {
+		if sub != lowerSub {
+			return false, nil
+		}
+		return a.enforcer.Enforce(ctx, sub, dom, obj, act)
 	}
 
 	ok, err := a.enforcer.Enforce(ctx, sub, dom, obj, act)
 	if err != nil || ok {
 		return ok, err
-	}
-	// Never grant platform-wide ("*") cross-tenant overrides via tunnel delegation.
-	if dom == authzenforcer.PlatformDomain {
-		return false, nil
-	}
-	// Explicit Casbin role subjects (e.g. role:viewer, role:approver) were already
-	// evaluated directly against policy.csv and denied.
-	if strings.HasPrefix(sub, "role:") {
-		return false, nil
 	}
 	// If this enforcer holds explicit user->role grouping rows for sub in dom,
 	// respect the deny returned by Enforce above.
@@ -699,12 +714,16 @@ func (a *hugodCasbinAuthorizer) Can(ctx context.Context, sub, dom, obj, act stri
 		}
 	}
 	// Only verified TransportTunnel calls carrying a non-owner tunnel identity
-	// may delegate to a cloud-forwarded X-Hugo-Role or X-Hugo-Scopes check.
+	// whose actor and account domain match (sub, dom) may delegate to a
+	// cloud-forwarded X-Hugo-Role or X-Hugo-Scopes check.
 	if botapp.TransportFromContext(ctx) != botapp.TransportTunnel {
 		return false, nil
 	}
 	ident, hasIdent := localapi.IdentityFromContext(ctx)
 	if !hasIdent || ident.Transport != botapp.TransportTunnel || ident.IsOwner {
+		return false, nil
+	}
+	if sub != strings.TrimSpace(ident.Actor) || !sameAccountDomain(dom, ident.AccountID) {
 		return false, nil
 	}
 	if !localHasScope(ident.Scopes, obj, act) {
@@ -732,15 +751,19 @@ func (e localAuthorizerEnforcer) Enforce(ctx context.Context, sub, dom, obj, act
 	if isNilAuthorizer(e.authorizer) {
 		return false, errAuthorizerUnavailable
 	}
-	if dom != authzenforcer.PlatformDomain {
-		if approved, ok := localAuthzApprovalFromContext(ctx); ok {
-			normDom := strings.TrimPrefix(strings.TrimSpace(dom), authzenforcer.AccountDomainPrefix)
-			if approved.sub == strings.TrimSpace(sub) &&
-				approved.accountID == normDom &&
-				approved.obj == obj &&
-				approved.act == act {
-				return true, nil
-			}
+	dom = strings.TrimSpace(dom)
+	// Local authorizers are strictly account-scoped and must never be asked to
+	// grant PlatformDomain ("*") cross-tenant access.
+	if dom == "" || dom == authzenforcer.PlatformDomain {
+		return false, nil
+	}
+	if approved, ok := localAuthzApprovalFromContext(ctx); ok {
+		normDom := strings.TrimPrefix(dom, authzenforcer.AccountDomainPrefix)
+		if approved.sub == strings.TrimSpace(sub) &&
+			approved.accountID == normDom &&
+			approved.obj == obj &&
+			approved.act == act {
+			return true, nil
 		}
 	}
 	return e.authorizer.Can(ctx, sub, dom, obj, act)

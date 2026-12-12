@@ -15,11 +15,14 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -32,6 +35,7 @@ import (
 
 	"github.com/hugo-ai/hugo/api/gen"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
+	"github.com/hugo-ai/hugo/internal/bot/eventlog"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/httpx"
 	memstore "github.com/hugo-ai/hugo/internal/memory/store"
@@ -1263,8 +1267,14 @@ func (h *Handler) runInSharedSQLTx(
 		txStoreCfg.MemoryFiles = txBots.MemoryFiles()
 		txStoreCfg.Journal = txBots.MemoryJournal()
 		txStoreCfg.BotRepo = txBots.Bots()
-		// Publish bus events only after the surrounding SQL transaction commits.
+		// Defer all non-transactional external side effects (Bus, Events,
+		// Knowledge, DataDir) until AFTER h.sqlDB.Transaction commits so a
+		// rolled-back transaction never leaves phantom events, disk writes,
+		// or bumped KnowledgeBridge revisions.
 		txStoreCfg.Bus = nil
+		txStoreCfg.Events = nil
+		txStoreCfg.Knowledge = nil
+		txStoreCfg.DataDir = ""
 		if txStoreCfg.MaxFileBytes <= 0 {
 			txStoreCfg.MaxFileBytes = h.maxFileBytes
 		}
@@ -1281,6 +1291,262 @@ func (h *Handler) runInSharedSQLTx(
 		txCmds := txCommandsAdapter{tx: tx, dialect: h.devDialect, clock: h.clock}
 		return fn(txMem, txBots, txDevs, txComps, txCmds)
 	})
+}
+
+var postCommitDiskTmpSeq atomic.Uint64
+
+func memoryDiskRelPath(storageBotID, canonical string, isShared bool) string {
+	if isShared {
+		return canonical
+	}
+	return "bots/" + storageBotID + "/" + canonical
+}
+
+func verifyDataDirNoSymlinks(root *os.Root, relSlash string, allowMissing bool) error {
+	parts := strings.Split(relSlash, "/")
+	cur := ""
+	for _, p := range parts {
+		if p == "" || p == "." {
+			continue
+		}
+		if cur == "" {
+			cur = p
+		} else {
+			cur += "/" + p
+		}
+		info, err := root.Lstat(filepath.FromSlash(cur))
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				if allowMissing {
+					return nil
+				}
+				return memstore.ErrNotFound
+			}
+			return memstore.ErrPathEscape
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return memstore.ErrPathEscape
+		}
+	}
+	return nil
+}
+
+func checkDataDirConfinement(dataDir, storageBotID, canonical string, isShared bool) error {
+	if dataDir == "" {
+		return nil
+	}
+	root, err := os.OpenRoot(dataDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("api/memory: open data root: %w", err)
+	}
+	defer root.Close()
+	return verifyDataDirNoSymlinks(root, memoryDiskRelPath(storageBotID, canonical, isShared), true)
+}
+
+func writeDataDirConfined(dataDir, storageBotID, canonical string, isShared bool, content string) error {
+	if dataDir == "" {
+		return nil
+	}
+	root, err := os.OpenRoot(dataDir)
+	if err != nil {
+		return fmt.Errorf("api/memory: open data root: %w", err)
+	}
+	defer root.Close()
+
+	rel := memoryDiskRelPath(storageBotID, canonical, isShared)
+	if err := verifyDataDirNoSymlinks(root, rel, true); err != nil {
+		return err
+	}
+	relOS := filepath.FromSlash(rel)
+	parentOS := filepath.Dir(relOS)
+	if parentOS != "." && parentOS != "" {
+		if err := root.MkdirAll(parentOS, 0o750); err != nil {
+			return fmt.Errorf("api/memory: mkdir data root: %w", err)
+		}
+	}
+	if err := verifyDataDirNoSymlinks(root, rel, true); err != nil {
+		return err
+	}
+	tmpName := filepath.Join(parentOS, fmt.Sprintf(".tmp-mem-%d-%d", os.Getpid(), postCommitDiskTmpSeq.Add(1)))
+	f, err := root.OpenFile(tmpName, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("api/memory: create temp file: %w", err)
+	}
+	if _, err := f.WriteString(content); err != nil {
+		_ = f.Close()
+		_ = root.Remove(tmpName)
+		return fmt.Errorf("api/memory: write temp file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = root.Remove(tmpName)
+		return fmt.Errorf("api/memory: close temp file: %w", err)
+	}
+	if err := root.Rename(tmpName, relOS); err != nil {
+		_ = root.Remove(tmpName)
+		return fmt.Errorf("api/memory: rename temp file: %w", err)
+	}
+	return nil
+}
+
+func removeDataDirConfined(dataDir, storageBotID, canonical string, isShared bool) error {
+	if dataDir == "" {
+		return nil
+	}
+	root, err := os.OpenRoot(dataDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("api/memory: open data root: %w", err)
+	}
+	defer root.Close()
+	rel := memoryDiskRelPath(storageBotID, canonical, isShared)
+	if err := verifyDataDirNoSymlinks(root, rel, true); err != nil {
+		return err
+	}
+	if err := root.Remove(filepath.FromSlash(rel)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("api/memory: remove file: %w", err)
+	}
+	return nil
+}
+
+func (h *Handler) appendPostCommitEvent(
+	ctx context.Context,
+	storageBotID, runID, canonical string,
+	rev, prevRev int64,
+	actorLabel, op string,
+	at time.Time,
+) {
+	if h.storeCfg.Events == nil {
+		return
+	}
+	ev := gen.MemoryChangedEvent{
+		Path:      canonical,
+		Rev:       rev,
+		Actor:     actorLabel,
+		Operation: op,
+	}
+	if prevRev > 0 {
+		p := prevRev
+		ev.PreviousRev = &p
+	}
+	_, _ = h.storeCfg.Events.Append(ctx, eventlog.AppendRequest{
+		BotID: storageBotID,
+		RunID: runID,
+		At:    at,
+		Event: ev,
+	})
+}
+
+func (h *Handler) applyPostCommitWriteSideEffects(
+	ctx context.Context,
+	accountID, storageBotID, canonical string,
+	isShared bool,
+	content string,
+	baseRev, newRev int64,
+	beforePtr *string,
+	actor memstore.Actor,
+	runID string,
+	updatedAt time.Time,
+) {
+	if h.storeCfg.DataDir != "" {
+		if err := writeDataDirConfined(h.storeCfg.DataDir, storageBotID, canonical, isShared, content); err != nil {
+			h.logEvent(ctx, slog.LevelWarn, accountID, storageBotID, runID, "post_commit_disk_write", "error")
+		}
+	}
+	if h.storeCfg.Knowledge != nil {
+		layer := memstore.KnowledgeLayerAgent
+		scopeID := storageBotID
+		sourceBot := storageBotID
+		if isShared || storageBotID == accountID || storageBotID == memstore.SharedBotID {
+			layer = memstore.KnowledgeLayerGlobal
+			scopeID = accountID
+			sourceBot = ""
+		}
+		status := memstore.KnowledgeStatusActive
+		if layer == memstore.KnowledgeLayerGlobal && actor.Kind == memstore.ActorBot {
+			status = memstore.KnowledgeStatusProposed
+		}
+		entry := memstore.KnowledgeEntry{
+			AccountID:   accountID,
+			Layer:       layer,
+			ScopeID:     scopeID,
+			Key:         canonical,
+			Title:       canonical,
+			Content:     content,
+			Status:      status,
+			Rev:         newRev,
+			SourceRunID: runID,
+			SourceBotID: sourceBot,
+			UpdatedBy:   actor.Label(),
+			UpdatedAt:   updatedAt,
+		}
+		if _, err := h.storeCfg.Knowledge.PutEntryIfRev(ctx, entry, baseRev, beforePtr, "memory:"+canonical); err != nil {
+			h.logEvent(ctx, slog.LevelWarn, accountID, storageBotID, runID, "post_commit_knowledge_sync", "error")
+		}
+	}
+	h.appendPostCommitEvent(ctx, storageBotID, runID, canonical, newRev, baseRev, actor.Label(), "write", updatedAt)
+	h.publishMemoryChanged(ctx, accountID, storageBotID, canonical, newRev, baseRev, actor.Label(), "write")
+}
+
+func (h *Handler) applyPostCommitUndoSideEffects(
+	ctx context.Context,
+	accountID, storageBotID, canonical string,
+	isShared bool,
+	journalID string,
+	preUndoRev, newRev int64,
+	beforeUndoPtr, restoredContentPtr *string,
+	updatedAt time.Time,
+) {
+	undoActor := "undo:" + journalID
+	if h.storeCfg.DataDir != "" {
+		var diskErr error
+		if restoredContentPtr == nil {
+			diskErr = removeDataDirConfined(h.storeCfg.DataDir, storageBotID, canonical, isShared)
+		} else {
+			diskErr = writeDataDirConfined(h.storeCfg.DataDir, storageBotID, canonical, isShared, *restoredContentPtr)
+		}
+		if diskErr != nil {
+			h.logEvent(ctx, slog.LevelWarn, accountID, storageBotID, "", "post_commit_disk_undo", "error")
+		}
+	}
+	if h.storeCfg.Knowledge != nil {
+		layer := memstore.KnowledgeLayerAgent
+		scopeID := storageBotID
+		sourceBot := storageBotID
+		if isShared || storageBotID == accountID || storageBotID == memstore.SharedBotID {
+			layer = memstore.KnowledgeLayerGlobal
+			scopeID = accountID
+			sourceBot = ""
+		}
+		if restoredContentPtr == nil {
+			if err := h.storeCfg.Knowledge.ArchiveEntry(ctx, layer, scopeID, canonical, preUndoRev, beforeUndoPtr, undoActor, "", undoActor); err != nil && !errors.Is(err, ports.ErrNotFound) {
+				h.logEvent(ctx, slog.LevelWarn, accountID, storageBotID, "", "post_commit_knowledge_archive", "error")
+			}
+		} else {
+			entry := memstore.KnowledgeEntry{
+				AccountID:   accountID,
+				Layer:       layer,
+				ScopeID:     scopeID,
+				Key:         canonical,
+				Title:       canonical,
+				Content:     *restoredContentPtr,
+				Status:      memstore.KnowledgeStatusActive,
+				Rev:         newRev,
+				SourceBotID: sourceBot,
+				UpdatedBy:   undoActor,
+				UpdatedAt:   updatedAt,
+			}
+			if _, err := h.storeCfg.Knowledge.PutEntryIfRev(ctx, entry, preUndoRev, beforeUndoPtr, "memory:"+canonical); err != nil {
+				h.logEvent(ctx, slog.LevelWarn, accountID, storageBotID, "", "post_commit_knowledge_undo", "error")
+			}
+		}
+	}
+	h.appendPostCommitEvent(ctx, storageBotID, "", canonical, newRev, preUndoRev, undoActor, "undo", updatedAt)
+	h.publishMemoryChanged(ctx, accountID, storageBotID, canonical, newRev, preUndoRev, undoActor, "undo")
 }
 
 func (h *Handler) publishMemoryChanged(ctx context.Context, accountID, storageBotID, canonical string, rev, prevRev int64, actorLabel, op string) {
@@ -1316,7 +1582,15 @@ func (h *Handler) executeBotWrite(
 	actor memstore.Actor,
 ) (scrubbed string, newRev int64, updatedAt time.Time, err error) {
 	if h.useSQLTx && h.sqlDB != nil {
+		var beforePtr *string
 		err = h.runInSharedSQLTx(ctx, accountID, func(txMem *memstore.FileStore, txBots *bots.Store, txDevs *devices.Store, txComps *computers.Store, txCmds ports.Commands) error {
+			if confErr := checkDataDirConfinement(h.storeCfg.DataDir, bot.ID, canonical, false); confErr != nil {
+				return confErr
+			}
+			if prev, readErr := txMem.ReadFile(ctx, bot.ID, canonical); readErr == nil {
+				c := prev.Content
+				beforePtr = &c
+			}
 			rev, writeErr := txMem.Write(ctx, bot.ID, canonical, content, baseRev, actor)
 			if writeErr != nil {
 				return writeErr
@@ -1355,7 +1629,7 @@ func (h *Handler) executeBotWrite(
 			return nil
 		})
 		if err == nil {
-			h.publishMemoryChanged(ctx, accountID, bot.ID, canonical, newRev, baseRev, actor.Label(), "write")
+			h.applyPostCommitWriteSideEffects(ctx, accountID, bot.ID, canonical, false, scrubbed, baseRev, newRev, beforePtr, actor, runID, updatedAt)
 		}
 		return scrubbed, newRev, updatedAt, err
 	}
@@ -1410,14 +1684,23 @@ func (h *Handler) executeBotUndo(
 ) (result gen.MemoryFile, err error) {
 	var preUndoRev int64
 	if h.useSQLTx && h.sqlDB != nil {
+		var (
+			beforeUndoPtr   *string
+			restoredContent *string
+		)
+		isShared := strings.HasPrefix(entry.Path, "shared/")
 		err = h.runInSharedSQLTx(ctx, accountID, func(txMem *memstore.FileStore, txBots *bots.Store, txDevs *devices.Store, txComps *computers.Store, txCmds ports.Commands) error {
+			if confErr := checkDataDirConfinement(h.storeCfg.DataDir, bot.ID, entry.Path, isShared); confErr != nil {
+				return confErr
+			}
 			if cur, curErr := txMem.ReadFile(ctx, bot.ID, entry.Path); curErr == nil {
 				preUndoRev = cur.Rev
+				c := cur.Content
+				beforeUndoPtr = &c
 			}
 			if undoErr := txMem.Undo(ctx, bot.ID, journalID); undoErr != nil {
 				return undoErr
 			}
-			var restoredContent *string
 			result, restoredContent = h.buildUndoResult(ctx, txMem, bot.ID, entry, preUndoRev)
 			if enqErr := h.enqueueBotCommandWith(
 				ctx,
@@ -1447,7 +1730,7 @@ func (h *Handler) executeBotUndo(
 			return nil
 		})
 		if err == nil {
-			h.publishMemoryChanged(ctx, accountID, bot.ID, entry.Path, result.Rev, preUndoRev, "undo:"+journalID, "undo")
+			h.applyPostCommitUndoSideEffects(ctx, accountID, bot.ID, entry.Path, isShared, journalID, preUndoRev, result.Rev, beforeUndoPtr, restoredContent, result.UpdatedAt)
 		}
 		return result, err
 	}
@@ -1521,7 +1804,15 @@ func (h *Handler) executeSharedWrite(
 	actor memstore.Actor,
 ) (scrubbed string, newRev int64, updatedAt time.Time, err error) {
 	if h.useSQLTx && h.sqlDB != nil {
+		var beforePtr *string
 		err = h.runInSharedSQLTx(ctx, accountID, func(txMem *memstore.FileStore, _ *bots.Store, txDevs *devices.Store, _ *computers.Store, txCmds ports.Commands) error {
+			if confErr := checkDataDirConfinement(h.storeCfg.DataDir, accountID, canonical, true); confErr != nil {
+				return confErr
+			}
+			if prev, readErr := txMem.ReadFile(ctx, memstore.SharedBotID, canonical); readErr == nil {
+				c := prev.Content
+				beforePtr = &c
+			}
 			rev, writeErr := txMem.Write(ctx, memstore.SharedBotID, canonical, content, baseRev, actor)
 			if writeErr != nil {
 				return writeErr
@@ -1555,7 +1846,7 @@ func (h *Handler) executeSharedWrite(
 			return nil
 		})
 		if err == nil {
-			h.publishMemoryChanged(ctx, accountID, accountID, canonical, newRev, baseRev, actor.Label(), "write")
+			h.applyPostCommitWriteSideEffects(ctx, accountID, accountID, canonical, true, scrubbed, baseRev, newRev, beforePtr, actor, runID, updatedAt)
 		}
 		return scrubbed, newRev, updatedAt, err
 	}

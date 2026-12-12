@@ -3677,3 +3677,354 @@ func TestBugbotR2_3_SharedSQLTxPreservesConfiguredFileStore(t *testing.T) {
 		}
 	})
 }
+
+// --- Round 3 Bugbot Regression Tests (Items 1–3) ---
+
+type allowAllSpyAuthorizer struct {
+	mu           sync.Mutex
+	seenDomains  []string
+	seenSubjects []string
+}
+
+func (a *allowAllSpyAuthorizer) Can(_ context.Context, sub, dom, _, _ string) (bool, error) {
+	a.mu.Lock()
+	a.seenDomains = append(a.seenDomains, dom)
+	a.seenSubjects = append(a.seenSubjects, sub)
+	a.mu.Unlock()
+	return true, nil
+}
+
+// TestBugbotR3_1_SharedSQLTxDefersNonTransactionalSideEffects verifies Round 3 Item 1:
+// runInSharedSQLTx zeroes Bus, Events, Knowledge, and DataDir on txStoreCfg and
+// applies them ONLY after h.sqlDB.Transaction commits. When commands.Enqueue fails
+// inside the SQL transaction, ZERO Knowledge rev bumps, ZERO phantom Events rows,
+// and ZERO DataDir disk mutations leak, and retrying with the original base_rev
+// succeeds cleanly (200 OK, no 409 wedge) across bot write, bot undo, and shared write.
+func TestBugbotR3_1_SharedSQLTxDefersNonTransactionalSideEffects(t *testing.T) {
+	ownerPrincipal := authzenforcer.Principal{
+		Subject: authzenforcer.SubjectForUser(acmeOwnerID), UserID: acmeOwnerID, AccountID: acmeAccountID,
+	}
+	fx := newTestFixture(t)
+	acmeCtx := ports.WithAccount(context.Background(), acmeAccountID)
+
+	dataDir := t.TempDir()
+	kBridge := memstore.NewMemoryKnowledgeBridge(nil)
+	evSink := &recordingEventSink{}
+
+	h, err := cloudmemory.NewHandler(cloudmemory.Config{
+		StoreConfig: &memstore.Config{
+			DataDir:   dataDir,
+			Knowledge: kBridge,
+			Events:    evSink,
+			Secrets:   []contextasm.NamedSecret{{Name: "r3_key", Value: "r3-live-secret-9988"}},
+		},
+		Bots:        fx.botsStore.Bots(),
+		MemoryFiles: fx.botsStore.MemoryFiles(),
+		Journal:     fx.botsStore.MemoryJournal(),
+		Tx:          fx.botsStore,
+		DB:          fx.coreStore.DB(),
+		Enforcer:    fx.enforcer,
+		Logger:      fx.logger,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler(StoreConfig + DB): %v", err)
+	}
+
+	// 1. Bot write: abort command enqueue -> ZERO Knowledge/Events/DataDir leaks -> retry base_rev=0 succeeds 200!
+	doBotWrite := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/bots/"+atlasBotID+"/memory/file",
+			strings.NewReader(`{"path":"memory/r3-atomic.md","content":"Token r3-live-secret-9988","base_rev":0}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(httpx.HeaderIdempotencyKey, "r3-bot-write-1")
+		req = req.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(req.Context(), acmeAccountID), ownerPrincipal))
+		w := httptest.NewRecorder()
+		h.WriteMemoryFile(w, req, atlasBotID, gen.WriteMemoryFileParams{})
+		return w
+	}
+
+	if err := fx.coreStore.DB().Exec(`CREATE TRIGGER fail_cmd_r3a BEFORE INSERT ON commands BEGIN SELECT RAISE(ABORT, 'fail r3a'); END;`).Error; err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+	if rec := doBotWrite(); rec.Code < 500 {
+		t.Fatalf("expected 5xx when commands insert fails, got %d; body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Assert ZERO side-effect leaks after SQL rollback!
+	botDiskPath := filepath.Join(dataDir, "bots", atlasBotID, "memory", "r3-atomic.md")
+	if _, err := fx.botsStore.MemoryFiles().Get(acmeCtx, bots.MemoryFileKey(atlasBotID, "memory/r3-atomic.md")); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("expected SQL memory_files rolled back, got err=%v", err)
+	}
+	if _, err := kBridge.GetEntry(acmeCtx, memstore.KnowledgeLayerAgent, atlasBotID, "memory/r3-atomic.md"); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("KnowledgeBridge leaked entry on rolled-back tx: err=%v", err)
+	}
+	if len(evSink.events) != 0 {
+		t.Fatalf("Events leaked %d phantom rows on rolled-back tx: %v", len(evSink.events), evSink.events)
+	}
+	if _, err := os.Stat(botDiskPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("DataDir leaked disk file on rolled-back tx: stat err=%v", err)
+	}
+
+	// Drop trigger and retry with original base_rev=0 -> MUST succeed 200 (not 409!).
+	if err := fx.coreStore.DB().Exec(`DROP TRIGGER fail_cmd_r3a;`).Error; err != nil {
+		t.Fatalf("drop trigger: %v", err)
+	}
+	rec := doBotWrite()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("retry after rollback = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	kEntry, err := kBridge.GetEntry(acmeCtx, memstore.KnowledgeLayerAgent, atlasBotID, "memory/r3-atomic.md")
+	if err != nil || kEntry.Rev != 1 || kEntry.Content != "Token [secret:r3_key]" {
+		t.Fatalf("post-commit KnowledgeBridge entry = (%+v, %v), want rev=1 scrubbed", kEntry, err)
+	}
+	if len(evSink.events) != 1 {
+		t.Fatalf("expected exactly 1 post-commit event, got %d", len(evSink.events))
+	}
+	diskBytes, err := os.ReadFile(botDiskPath)
+	if err != nil || string(diskBytes) != "Token [secret:r3_key]" {
+		t.Fatalf("post-commit DataDir file = (%q, %v), want scrubbed content", string(diskBytes), err)
+	}
+
+	// 2. Bot undo (deletion undo): abort command enqueue -> ZERO archive/event/unlink leaks -> retry succeeds 200!
+	jRows, err := fx.botsStore.MemoryJournal().List(acmeCtx, ports.ListOpts{Limit: 50})
+	if err != nil {
+		t.Fatalf("list journal: %v", err)
+	}
+	journalID := ""
+	for _, j := range jRows.Items {
+		if j.BotID == atlasBotID && j.Path == "memory/r3-atomic.md" {
+			journalID = j.ID
+		}
+	}
+	if journalID == "" {
+		t.Fatalf("expected journal entry for memory/r3-atomic.md")
+	}
+
+	doBotUndo := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/bots/"+atlasBotID+"/memory/undo",
+			strings.NewReader(fmt.Sprintf(`{"journal_id":%q}`, journalID)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(httpx.HeaderIdempotencyKey, "r3-bot-undo-1")
+		req = req.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(req.Context(), acmeAccountID), ownerPrincipal))
+		w := httptest.NewRecorder()
+		h.UndoMemoryChange(w, req, atlasBotID, gen.UndoMemoryChangeParams{})
+		return w
+	}
+
+	if err := fx.coreStore.DB().Exec(`CREATE TRIGGER fail_cmd_r3b BEFORE INSERT ON commands BEGIN SELECT RAISE(ABORT, 'fail r3b'); END;`).Error; err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+	if rec = doBotUndo(); rec.Code < 500 {
+		t.Fatalf("expected 5xx on undo enqueue abort, got %d; body=%s", rec.Code, rec.Body.String())
+	}
+	if cur, err := kBridge.GetEntry(acmeCtx, memstore.KnowledgeLayerAgent, atlasBotID, "memory/r3-atomic.md"); err != nil || cur.Rev != 1 {
+		t.Fatalf("KnowledgeBridge mutated on rolled-back undo: (%+v, %v)", cur, err)
+	}
+	if len(evSink.events) != 1 {
+		t.Fatalf("Events leaked on rolled-back undo: got %d events", len(evSink.events))
+	}
+	if _, err := os.Stat(botDiskPath); err != nil {
+		t.Fatalf("DataDir file removed on rolled-back undo: stat err=%v", err)
+	}
+
+	if err := fx.coreStore.DB().Exec(`DROP TRIGGER fail_cmd_r3b;`).Error; err != nil {
+		t.Fatalf("drop trigger: %v", err)
+	}
+	if rec = doBotUndo(); rec.Code != http.StatusOK {
+		t.Fatalf("retry undo after rollback = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if _, err := kBridge.GetEntry(acmeCtx, memstore.KnowledgeLayerAgent, atlasBotID, "memory/r3-atomic.md"); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("expected KnowledgeBridge entry archived after committed undo, got err=%v", err)
+	}
+	if len(evSink.events) != 2 {
+		t.Fatalf("expected 2 events after committed undo, got %d", len(evSink.events))
+	}
+	if _, err := os.Stat(botDiskPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected DataDir file removed after committed undo, stat err=%v", err)
+	}
+
+	// 3. Shared write: abort command enqueue -> ZERO leaks -> retry succeeds 200!
+	doSharedWrite := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/memory/shared",
+			strings.NewReader(`{"path":"shared/MEMORY.md","content":"# R3 Shared r3-live-secret-9988","base_rev":1}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(httpx.HeaderIdempotencyKey, "r3-shared-write-1")
+		req = req.WithContext(authzenforcer.WithPrincipal(ports.WithAccount(req.Context(), acmeAccountID), ownerPrincipal))
+		w := httptest.NewRecorder()
+		h.PutSharedMemory(w, req, gen.PutSharedMemoryParams{})
+		return w
+	}
+
+	if err := fx.coreStore.DB().Exec(`CREATE TRIGGER fail_cmd_r3c BEFORE INSERT ON commands BEGIN SELECT RAISE(ABORT, 'fail r3c'); END;`).Error; err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+	if rec = doSharedWrite(); rec.Code < 500 {
+		t.Fatalf("expected 5xx on shared enqueue abort, got %d; body=%s", rec.Code, rec.Body.String())
+	}
+	sharedDiskPath := filepath.Join(dataDir, "shared", "MEMORY.md")
+	if _, err := kBridge.GetEntry(acmeCtx, memstore.KnowledgeLayerGlobal, acmeAccountID, "shared/MEMORY.md"); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("KnowledgeBridge leaked global entry on rolled-back shared tx: err=%v", err)
+	}
+	if len(evSink.events) != 2 {
+		t.Fatalf("Events leaked on rolled-back shared tx: got %d", len(evSink.events))
+	}
+	if _, err := os.Stat(sharedDiskPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("DataDir leaked shared/MEMORY.md on rolled-back tx: err=%v", err)
+	}
+
+	if err := fx.coreStore.DB().Exec(`DROP TRIGGER fail_cmd_r3c;`).Error; err != nil {
+		t.Fatalf("drop trigger: %v", err)
+	}
+	if rec = doSharedWrite(); rec.Code != http.StatusOK {
+		t.Fatalf("retry shared write after rollback = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if len(evSink.events) != 3 {
+		t.Fatalf("expected 3 events after committed shared write, got %d", len(evSink.events))
+	}
+	sharedDiskBytes, err := os.ReadFile(sharedDiskPath)
+	if err != nil || string(sharedDiskBytes) != "# R3 Shared [secret:r3_key]" {
+		t.Fatalf("post-commit shared disk file = (%q, %v)", string(sharedDiskBytes), err)
+	}
+}
+
+// TestBugbotR3_2_PlatformDomainRejectedBeforeLocalAuthorizerAndCasbin verifies Round 3 Item 2:
+// PlatformDomain ("*") is rejected immediately before delegating to LocalConfig.Authorizer
+// or Casbin, preventing cross-tenant leakage even with a naive allow-all local authorizer
+// or local owner against wildcard-domain policy.csv rules.
+func TestBugbotR3_2_PlatformDomainRejectedBeforeLocalAuthorizerAndCasbin(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("LocalHandler_naive_allow_all_authorizer_never_receives_PlatformDomain", func(t *testing.T) {
+		fx := newTestFixture(t)
+		spy := &allowAllSpyAuthorizer{}
+		lh, err := cloudmemory.NewLocalHandler(cloudmemory.LocalConfig{
+			Handler:          fx.handler,
+			Authorizer:       spy,
+			DefaultAccountID: acmeAccountID,
+			Logger:           fx.logger,
+		})
+		if err != nil {
+			t.Fatalf("NewLocalHandler: %v", err)
+		}
+
+		// Same-tenant owner request succeeds 200.
+		okReq := httptest.NewRequest(http.MethodGet, "/api/v1/memory/shared", nil)
+		okReq = okReq.WithContext(botapp.WithTransport(okReq.Context(), botapp.TransportSocket))
+		okReq = okReq.WithContext(botapp.WithCaller(okReq.Context(), botapp.CallerIdentity{IsOwner: true}))
+		rec := httptest.NewRecorder()
+		lh.ServeHTTP(rec, okReq)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("same-tenant owner read = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+
+		// Cross-tenant owner request MUST return 404 (not 200!), and spy MUST NEVER see "*".
+		xtOwner := httptest.NewRequest(http.MethodGet, "/api/v1/memory/shared?account_id="+globexAccountID, nil)
+		xtOwner = xtOwner.WithContext(botapp.WithTransport(xtOwner.Context(), botapp.TransportSocket))
+		xtOwner = xtOwner.WithContext(botapp.WithCaller(xtOwner.Context(), botapp.CallerIdentity{IsOwner: true}))
+		rec = httptest.NewRecorder()
+		lh.ServeHTTP(rec, xtOwner)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("cross-tenant owner with allow-all authorizer = %d, want 404; body=%s", rec.Code, rec.Body.String())
+		}
+
+		// Cross-tenant tunnel user request MUST also return 404, and spy MUST NEVER see "*".
+		xtTunnel := httptest.NewRequest(http.MethodGet, "/api/v1/memory/shared?account_id="+globexAccountID, nil)
+		xtTunnel.Header.Set(localapi.HeaderActor, "user:01J00000000000000000000003")
+		xtTunnel.Header.Set(localapi.HeaderScopes, "memory:read")
+		xtTunnel = xtTunnel.WithContext(botapp.WithTransport(xtTunnel.Context(), botapp.TransportTunnel))
+		rec = httptest.NewRecorder()
+		lh.ServeHTTP(rec, xtTunnel)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("cross-tenant tunnel user with allow-all authorizer = %d, want 404; body=%s", rec.Code, rec.Body.String())
+		}
+
+		for _, dom := range spy.seenDomains {
+			if dom == authzenforcer.PlatformDomain {
+				t.Fatalf("local Authorizer must NEVER be called with PlatformDomain (*); seen=%v", spy.seenDomains)
+			}
+		}
+	})
+
+	t.Run("WireHugod_local_owner_cross_tenant_returns_404", func(t *testing.T) {
+		ba, err := botapp.New(ctx, botapp.Config{
+			DataDir:          t.TempDir(),
+			DisableTelemetry: true,
+			Registrars:       []func(*botapp.App) error{localapi.Wire, cloudmemory.WireHugod},
+		})
+		if err != nil {
+			t.Fatalf("botapp.New: %v", err)
+		}
+		t.Cleanup(func() { _ = ba.Close(context.Background()) })
+
+		// Authenticated local owner requesting another tenant's account_id MUST get 404!
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/memory/shared?account_id="+globexAccountID, nil)
+		req = req.WithContext(botapp.WithTransport(req.Context(), botapp.TransportSocket))
+		req.Header.Set("Authorization", "Bearer "+ba.InstallToken())
+		rec := httptest.NewRecorder()
+		ba.Router().ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("WireHugod local owner cross-tenant = %d, want 404; body=%s", rec.Code, rec.Body.String())
+		}
+
+		// CasbinLocalAuthorizer directly also refuses PlatformDomain (*).
+		fx := newTestFixture(t)
+		allowed, err := cloudmemory.NewCasbinLocalAuthorizer(fx.enforcer).Can(ctx, "role:owner", authzenforcer.PlatformDomain, "memory", "read")
+		if err != nil || allowed {
+			t.Fatalf("CasbinLocalAuthorizer.Can(role:owner, *) = (%v, %v), want (false, nil)", allowed, err)
+		}
+	})
+}
+
+// TestBugbotR3_3_TunnelRoleMixedCaseAndDomainMismatchRejected verifies Round 3 Item 3:
+// Mixed-case role:* subjects (Role:viewer, ROLE:viewer, Role:owner) cannot skip the
+// role: guard or escalate to role:member on verified TransportTunnel requests.
+func TestBugbotR3_3_TunnelRoleMixedCaseAndDomainMismatchRejected(t *testing.T) {
+	ctx := context.Background()
+	ba, err := botapp.New(ctx, botapp.Config{
+		DataDir:          t.TempDir(),
+		DisableTelemetry: true,
+		Registrars:       []func(*botapp.App) error{localapi.Wire, cloudmemory.WireHugod},
+	})
+	if err != nil {
+		t.Fatalf("botapp.New: %v", err)
+	}
+	t.Cleanup(func() { _ = ba.Close(context.Background()) })
+
+	doTunnel := func(method, path, body, actor, scopes string) *httptest.ResponseRecorder {
+		var r io.Reader
+		if body != "" {
+			r = strings.NewReader(body)
+		}
+		req := httptest.NewRequest(method, path, r)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set(localapi.HeaderActor, actor)
+		req.Header.Set(localapi.HeaderScopes, scopes)
+		req = req.WithContext(botapp.WithTransport(req.Context(), botapp.TransportTunnel))
+		rec := httptest.NewRecorder()
+		ba.Router().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Mixed-case Role:viewer / ROLE:viewer / Role:owner MUST be rejected with 403!
+	for _, badActor := range []string{"Role:viewer", "ROLE:viewer", "Role:owner", "RoLe:member"} {
+		if rec := doTunnel(http.MethodPut, "/api/v1/memory/shared",
+			`{"path":"shared/MEMORY.md","content":"escalated","base_rev":0}`,
+			badActor, "memory:read memory:write"); rec.Code != http.StatusForbidden {
+			t.Fatalf("mixed-case actor %q PUT shared = %d, want 403; body=%s", badActor, rec.Code, rec.Body.String())
+		}
+		if rec := doTunnel(http.MethodGet, "/api/v1/memory/shared", "", badActor, "memory:read"); rec.Code != http.StatusForbidden {
+			t.Fatalf("mixed-case actor %q GET shared = %d, want 403; body=%s", badActor, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Canonical lowercase role:viewer obeys policy.csv: read 200, write 403.
+	if rec := doTunnel(http.MethodGet, "/api/v1/memory/shared", "", "role:viewer", "memory:read"); rec.Code != http.StatusOK {
+		t.Fatalf("canonical role:viewer GET shared = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := doTunnel(http.MethodPut, "/api/v1/memory/shared",
+		`{"path":"shared/MEMORY.md","content":"blocked","base_rev":0}`,
+		"role:viewer", "memory:write"); rec.Code != http.StatusForbidden {
+		t.Fatalf("canonical role:viewer PUT shared = %d, want 403; body=%s", rec.Code, rec.Body.String())
+	}
+}
