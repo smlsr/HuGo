@@ -75,6 +75,27 @@ assert_contains() {
   fi
 }
 
+list_expected_non_docker_infra_tests() {
+  local repo_dir="$1"
+  (
+    cd "$repo_dir"
+    for t in tests/infra/*_test.sh; do
+      [ -f "$t" ] || continue
+      base="$(basename "$t")"
+      is_docker=0
+      case "$base" in
+        stack_*_test.sh|computer_image_test.sh|*_local_test.sh) is_docker=1 ;;
+      esac
+      if [ "$is_docker" -eq 0 ] && grep -Eq '(^|[[:space:]])(make([[:space:]]+[^;|&]+)?[[:space:]]+up([[:space:]]|$)|docker[[:space:]]+(compose|build|run|ps|exec|stop|rm))' "$t"; then
+        is_docker=1
+      fi
+      if [ "$is_docker" -eq 0 ]; then
+        printf '%s\n' "$t"
+      fi
+    done
+  ) | LC_ALL=C sort
+}
+
 PASS_COUNT=0
 FAIL_COUNT=0
 
@@ -424,21 +445,7 @@ PYEOF
   # 4b. Infra mode across 4 shards against real tests/infra/: exact disjoint union with 0 omissions.
   local infra_all_expected infra_non_docker_expected infra_union_nd infra_union_all
   infra_all_expected="$(cd "$REPO_ROOT" && find tests/infra -maxdepth 1 -type f -name '*_test.sh' | sed 's|^\./||' | LC_ALL=C sort)"
-  infra_non_docker_expected="$(
-    cd "$REPO_ROOT"
-    for t in tests/infra/*_test.sh; do
-      [ -f "$t" ] || continue
-      base="$(basename "$t")"
-      is_docker=0
-      case "$base" in
-        stack_*_test.sh|computer_image_test.sh|*_local_test.sh) is_docker=1 ;;
-      esac
-      if [ "$is_docker" -eq 0 ] && grep -Eq '(^|[[:space:]])(make([[:space:]]+[^;|&]+)?[[:space:]]+up([[:space:]]|$)|docker[[:space:]]+(compose|build|run|ps|exec|stop|rm))' "$t"; then
-        is_docker=1
-      fi
-      [ "$is_docker" -eq 0 ] && printf '%s\n' "$t"
-    done | LC_ALL=C sort
-  )"
+  infra_non_docker_expected="$(list_expected_non_docker_infra_tests "$REPO_ROOT")"
   : > "${tmp_dir}/infra_nd_union.txt"
   : > "${tmp_dir}/infra_all_union.txt"
   for s in 1 2 3 4; do
@@ -487,12 +494,25 @@ SHEOF
     printf "printf 'make_up_test.sh\\\\n' >> '%s'\n" "${ran_log}"
     printf 'exit 1\n'
   } > "${infra_repo}/tests/infra/make_up_test.sh"
-  chmod +x "${infra_repo}/tests/infra/stack_fake_test.sh" "${infra_repo}/tests/infra/make_up_test.sh"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf '%s %s\n' "make" "up"
+    printf "printf 'z_stack_test.sh\\\\n' >> '%s'\n" "${ran_log}"
+    printf 'exit 1\n'
+  } > "${infra_repo}/tests/infra/z_stack_test.sh"
+  chmod +x "${infra_repo}/tests/infra/stack_fake_test.sh" "${infra_repo}/tests/infra/make_up_test.sh" "${infra_repo}/tests/infra/z_stack_test.sh"
+
+  # Verify the non-Docker classifier loop succeeds under pipefail even when the alphabetically last file is a Docker test.
+  local z_fixture_expected z_fixture_actual
+  z_fixture_expected="$(list_expected_non_docker_infra_tests "$infra_repo")"
+  z_fixture_actual="$(cd "$infra_repo" && bash scripts/ci/shard.sh infra 1/1 tests/infra)"
+  assert_eq "$z_fixture_expected" "$z_fixture_actual" "AC4 classifier loop handles alphabetically last Docker test z_stack_test.sh"
 
   local shard1_out shard2_out
   shard1_out="$(cd "$infra_repo" && env -u HUGO_CI_SKIP_INFRA_TESTS -u HUGO_CI_DOCKER_TESTS SHARD_INDEX=1 SHARD_TOTAL=4 bash scripts/ci/infra-segment.sh unit 2>&1)"
   assert_contains "skipping Docker stack test tests/infra/stack_fake_test.sh" "$shard1_out" "AC4 infra-segment shard 1 logs skipped stack test"
   assert_contains "skipping Docker stack test tests/infra/make_up_test.sh" "$shard1_out" "AC4 infra-segment shard 1 logs skipped make_up_test"
+  assert_contains "skipping Docker stack test tests/infra/z_stack_test.sh" "$shard1_out" "AC4 infra-segment shard 1 logs skipped z_stack_test"
   for s in 2 3 4; do
     shard2_out="$(cd "$infra_repo" && env -u HUGO_CI_SKIP_INFRA_TESTS -u HUGO_CI_DOCKER_TESTS SHARD_INDEX="$s" SHARD_TOTAL=4 bash scripts/ci/infra-segment.sh unit 2>&1)"
     if [[ "$shard2_out" == *"skipping Docker stack test"* ]]; then

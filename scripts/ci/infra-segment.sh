@@ -69,12 +69,16 @@ PYEOF
 
     sh_dirs=()
     for d in scripts install deploy/compose make/core tests/infra tests/drills; do
-      [ -d "$d" ] && sh_dirs+=("$d")
+      if [ -d "$d" ]; then
+        sh_dirs+=("$d")
+      fi
     done
     if [ "${#sh_dirs[@]}" -gt 0 ]; then
       sh_files="$(find "${sh_dirs[@]}" -type f -name '*.sh' | LC_ALL=C sort)"
       while IFS= read -r script; do
-        [ -n "$script" ] && bash -n "$script"
+        if [ -n "$script" ]; then
+          bash -n "$script"
+        fi
       done <<< "$sh_files"
     fi
     echo "[infra-segment:lint] shell syntax checks passed"
@@ -120,7 +124,9 @@ for t in all_t:
         print(t)
 ' "$all_infra_tests" "$non_docker_tests")"
       while IFS= read -r dt; do
-        [ -n "$dt" ] && printf '[infra-segment:unit] skipping Docker stack test %s (set HUGO_CI_DOCKER_TESTS=1 to run)\n' "$dt"
+        if [ -n "$dt" ]; then
+          printf '[infra-segment:unit] skipping Docker stack test %s (set HUGO_CI_DOCKER_TESTS=1 to run)\n' "$dt"
+        fi
       done <<< "$skipped_docker_tests"
     fi
 
@@ -133,7 +139,9 @@ for t in all_t:
     shard_tests_raw="$(bash "${SCRIPT_DIR}/shard.sh" "${shard_args[@]}")"
     shard_tests=()
     while IFS= read -r t; do
-      [ -n "$t" ] && shard_tests+=("$t")
+      if [ -n "$t" ]; then
+        shard_tests+=("$t")
+      fi
     done <<< "$shard_tests_raw"
 
     if [ "${#shard_tests[@]}" -eq 0 ]; then
