@@ -13,13 +13,16 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,13 +32,24 @@ import (
 	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 )
 
-// fakeGCSDouble implements both the GCS JSON API endpoints used by gcs.Store
-// and the XML API signed-URL endpoints (`PUT/GET /{bucket}/{object}`) used by
-// direct browser/companion uploads against `fake-gcs-server`.
+// fakeGCSDouble implements the GCS JSON API endpoints (including resumable
+// uploads and media downloads, which do not require publicHostMatcher on
+// fsouza/fake-gcs-server:1.52.3) and the XML API signed-URL endpoints
+// (`PUT/GET /{bucket}/{object}`, which enforce publicHostMatcher when
+// publicHost is configured).
 type fakeGCSDouble struct {
-	mu      sync.RWMutex
-	objects map[string]fakeGCSObject
-	server  *httptest.Server
+	mu         sync.RWMutex
+	objects    map[string]fakeGCSObject
+	uploads    map[string]fakeResumableSession
+	uploadSeq  int
+	publicHost string
+	server     *httptest.Server
+}
+
+type fakeResumableSession struct {
+	bucket      string
+	name        string
+	contentType string
 }
 
 type fakeGCSObject struct {
@@ -50,6 +64,7 @@ func newFakeGCSDouble(t *testing.T) *fakeGCSDouble {
 	t.Helper()
 	f := &fakeGCSDouble{
 		objects: make(map[string]fakeGCSObject),
+		uploads: make(map[string]fakeResumableSession),
 	}
 	f.server = httptest.NewServer(http.HandlerFunc(f.serveHTTP))
 	t.Cleanup(f.server.Close)
@@ -62,47 +77,174 @@ func (f *fakeGCSDouble) key(bucket, name string) string {
 
 func (f *fakeGCSDouble) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
-	// 1. JSON upload endpoint: POST /upload/storage/v1/b/{bucket}/o?uploadType=media&name={object}
-	if r.Method == http.MethodPost && strings.HasPrefix(p, "/upload/storage/v1/b/") {
+	// 1. JSON upload endpoint:
+	//    POST /upload/storage/v1/b/{bucket}/o?uploadType=media|resumable&name={object}
+	//    PUT  /upload/storage/v1/b/{bucket}/o?uploadType=resumable&upload_id={id}
+	// Matches fsouza/fake-gcs-server:1.52.3 (registered without publicHostMatcher).
+	if strings.HasPrefix(p, "/upload/storage/v1/b/") {
 		rest := strings.TrimPrefix(p, "/upload/storage/v1/b/")
 		bucket, tail, ok := strings.Cut(rest, "/")
 		if !ok || tail != "o" {
 			http.NotFound(w, r)
 			return
 		}
-		name := r.URL.Query().Get("name")
-		if name == "" {
-			http.Error(w, "missing object name", http.StatusBadRequest)
-			return
-		}
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, "read failed", http.StatusInternalServerError)
-			return
-		}
-		ct := r.Header.Get("Content-Type")
-		if ct == "" {
-			ct = gcs.DefaultContentType
-		}
-		now := time.Now().UTC()
-		f.mu.Lock()
-		if r.URL.Query().Get("ifGenerationMatch") == "0" {
-			if _, exists := f.objects[f.key(bucket, name)]; exists {
+		if r.Method == http.MethodPost {
+			uploadType := r.URL.Query().Get("uploadType")
+			if uploadType == "resumable" {
+				var meta struct {
+					Name        string `json:"name"`
+					ContentType string `json:"contentType"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&meta)
+				name := r.URL.Query().Get("name")
+				if name == "" {
+					name = meta.Name
+				}
+				if name == "" {
+					http.Error(w, "missing object name", http.StatusBadRequest)
+					return
+				}
+				ct := meta.ContentType
+				if ct == "" {
+					ct = r.Header.Get("X-Upload-Content-Type")
+				}
+				if ct == "" {
+					ct = gcs.DefaultContentType
+				}
+				f.mu.Lock()
+				if r.URL.Query().Get("ifGenerationMatch") == "0" {
+					if _, exists := f.objects[f.key(bucket, name)]; exists {
+						f.mu.Unlock()
+						http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+						return
+					}
+				}
+				f.uploadSeq++
+				uid := fmt.Sprintf("resumable-%08d", f.uploadSeq)
+				f.uploads[uid] = fakeResumableSession{
+					bucket:      bucket,
+					name:        name,
+					contentType: ct,
+				}
 				f.mu.Unlock()
-				http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+				base := f.server.URL
+				if f.publicHost != "" {
+					base = "http://" + f.publicHost
+				}
+				loc := fmt.Sprintf("%s/upload/storage/v1/b/%s/o?uploadType=resumable&name=%s&upload_id=%s",
+					base, url.PathEscape(bucket), url.PathEscape(name), uid)
+				w.Header().Set("Location", loc)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{}`))
 				return
 			}
+
+			name := r.URL.Query().Get("name")
+			if name == "" {
+				http.Error(w, "missing object name", http.StatusBadRequest)
+				return
+			}
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, "read failed", http.StatusInternalServerError)
+				return
+			}
+			ct := r.Header.Get("Content-Type")
+			if ct == "" {
+				ct = gcs.DefaultContentType
+			}
+			now := time.Now().UTC()
+			f.mu.Lock()
+			if r.URL.Query().Get("ifGenerationMatch") == "0" {
+				if _, exists := f.objects[f.key(bucket, name)]; exists {
+					f.mu.Unlock()
+					http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+					return
+				}
+			}
+			obj := fakeGCSObject{
+				bucket:      bucket,
+				name:        name,
+				contentType: ct,
+				data:        body,
+				createdAt:   now,
+			}
+			f.objects[f.key(bucket, name)] = obj
+			f.mu.Unlock()
+			f.writeMeta(w, obj)
+			return
 		}
-		obj := fakeGCSObject{
-			bucket:      bucket,
-			name:        name,
-			contentType: ct,
-			data:        body,
-			createdAt:   now,
+		if r.Method == http.MethodPut {
+			if r.URL.Query().Get("X-Goog-Signature") == "" {
+				http.Error(w, "missing signature", http.StatusForbidden)
+				return
+			}
+			uid := r.URL.Query().Get("upload_id")
+			f.mu.RLock()
+			sess, ok := f.uploads[uid]
+			f.mu.RUnlock()
+			if !ok || sess.bucket != bucket {
+				http.Error(w, "upload session not found", http.StatusPreconditionFailed)
+				return
+			}
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, "read failed", http.StatusInternalServerError)
+				return
+			}
+			if rng := strings.TrimSpace(r.Header.Get("X-Goog-Content-Length-Range")); rng != "" {
+				minStr, maxStr, hasRange := strings.Cut(rng, ",")
+				if !hasRange {
+					http.Error(w, "invalid content-length-range", http.StatusBadRequest)
+					return
+				}
+				minLen, err1 := strconv.ParseInt(strings.TrimSpace(minStr), 10, 64)
+				maxLen, err2 := strconv.ParseInt(strings.TrimSpace(maxStr), 10, 64)
+				if err1 != nil || err2 != nil || minLen < 0 || maxLen < minLen {
+					http.Error(w, "invalid content-length-range", http.StatusBadRequest)
+					return
+				}
+				if int64(len(body)) < minLen {
+					http.Error(w, "upload smaller than signed range", http.StatusBadRequest)
+					return
+				}
+				if int64(len(body)) > maxLen {
+					http.Error(w, "upload exceeds signed range", http.StatusRequestEntityTooLarge)
+					return
+				}
+			}
+			ct := r.Header.Get("Content-Type")
+			if ct == "" {
+				ct = sess.contentType
+			}
+			f.mu.Lock()
+			if _, stillActive := f.uploads[uid]; !stillActive {
+				f.mu.Unlock()
+				http.Error(w, "upload session already consumed", http.StatusPreconditionFailed)
+				return
+			}
+			if strings.TrimSpace(r.Header.Get("X-Goog-If-Generation-Match")) == "0" {
+				if _, exists := f.objects[f.key(bucket, sess.name)]; exists {
+					f.mu.Unlock()
+					http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+					return
+				}
+			}
+			delete(f.uploads, uid)
+			obj := fakeGCSObject{
+				bucket:      bucket,
+				name:        sess.name,
+				contentType: ct,
+				data:        body,
+				createdAt:   time.Now().UTC(),
+			}
+			f.objects[f.key(bucket, sess.name)] = obj
+			f.mu.Unlock()
+			f.writeMeta(w, obj)
+			return
 		}
-		f.objects[f.key(bucket, name)] = obj
-		f.mu.Unlock()
-		f.writeMeta(w, obj)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
@@ -237,6 +379,12 @@ func (f *fakeGCSDouble) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 3. XML signed-URL endpoint: PUT/GET /{bucket}/{object...}
+	// Mirrors fsouza/fake-gcs-server publicHostMatcher: XML path-style routes
+	// 404 when publicHost is set and r.Host does not match it.
+	if f.publicHost != "" && r.Host != f.publicHost {
+		http.NotFound(w, r)
+		return
+	}
 	trimmed := strings.TrimPrefix(p, "/")
 	bucket, name, ok := strings.Cut(trimmed, "/")
 	if !ok || bucket == "" || name == "" {
@@ -387,8 +535,12 @@ func TestGCSStore_SignedPutAndGetRoundTrip(t *testing.T) {
 	if !putSigned.ExpiresAt.Equal(now.Add(10 * time.Minute)) {
 		t.Fatalf("ExpiresAt = %v, want %v", putSigned.ExpiresAt, now.Add(10*time.Minute))
 	}
-	if !strings.Contains(putSigned.URL, "/blobs/accounts/"+acct+"/blobs/"+digest) {
-		t.Fatalf("signed PUT URL %q does not contain tenant-isolated object key", putSigned.URL)
+	parsedPut, err := url.Parse(putSigned.URL)
+	if err != nil {
+		t.Fatalf("url.Parse signed PUT URL: %v", err)
+	}
+	if parsedPut.Path != "/upload/storage/v1/b/blobs/o" || parsedPut.Query().Get("name") != ports.BlobObjectKey(acct, digest) {
+		t.Fatalf("signed PUT URL %q does not target tenant-isolated object key %q", putSigned.URL, ports.BlobObjectKey(acct, digest))
 	}
 
 	// Execute real HTTP PUT directly against the signed URL.
@@ -786,9 +938,23 @@ func TestGCSStore_EmulatorPublicEndpointFallback(t *testing.T) {
 
 	// Verify signed URLs from gcs.New with EmulatorHost=http://fake-gcs-server:4443
 	// use http://127.0.0.1:4443 unless PublicEndpoint is explicitly overridden.
+	double := newFakeGCSDouble(t)
+	double.publicHost = "fake-gcs-server:4443"
+	dialClient := &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if addr == "fake-gcs-server:4443" || addr == "127.0.0.1:4443" {
+					addr = double.server.Listener.Addr().String()
+				}
+				return (&net.Dialer{}).DialContext(ctx, network, addr)
+			},
+		},
+	}
+
 	store, err := gcs.New(gcs.Config{
 		Bucket:       "blobs",
 		EmulatorHost: "http://fake-gcs-server:4443",
+		HTTPClient:   dialClient,
 	})
 	if err != nil {
 		t.Fatalf("gcs.New: %v", err)
@@ -801,15 +967,15 @@ func TestGCSStore_EmulatorPublicEndpointFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignStagedUploadURL: %v", err)
 	}
-	if !strings.HasPrefix(signedUp.URL, "http://127.0.0.1:4443/") {
-		t.Fatalf("emulator signed upload URL = %q, want http://127.0.0.1:4443/ prefix", signedUp.URL)
+	if !strings.HasPrefix(signedUp.URL, "http://127.0.0.1:4443/upload/storage/v1/b/blobs/o?") {
+		t.Fatalf("emulator signed upload URL = %q, want http://127.0.0.1:4443/upload/storage/v1/b/blobs/o? prefix", signedUp.URL)
 	}
 	signedDown, err := store.SignedDownloadURL(ctx, digest, 5*time.Minute)
 	if err != nil {
 		t.Fatalf("SignedDownloadURL: %v", err)
 	}
-	if !strings.HasPrefix(signedDown.URL, "http://127.0.0.1:4443/") {
-		t.Fatalf("emulator signed download URL = %q, want http://127.0.0.1:4443/ prefix", signedDown.URL)
+	if !strings.HasPrefix(signedDown.URL, "http://127.0.0.1:4443/storage/v1/b/blobs/o/") {
+		t.Fatalf("emulator signed download URL = %q, want http://127.0.0.1:4443/storage/v1/b/blobs/o/ prefix", signedDown.URL)
 	}
 
 	// Explicit PublicEndpoint overrides the fallback.
@@ -817,6 +983,7 @@ func TestGCSStore_EmulatorPublicEndpointFallback(t *testing.T) {
 		Bucket:         "blobs",
 		EmulatorHost:   "http://fake-gcs-server:4443",
 		PublicEndpoint: "https://storage.hugo.localtest.me",
+		HTTPClient:     dialClient,
 	})
 	if err != nil {
 		t.Fatalf("gcs.New(custom public): %v", err)
@@ -830,6 +997,109 @@ func TestGCSStore_EmulatorPublicEndpointFallback(t *testing.T) {
 	}
 }
 
+// TestRound2Bugbot1_EmulatorSignedURLsWorkWithMismatchedPublicHost verifies Round 2 Bugbot #1:
+// Compose starts fake-gcs-server with `-public-host fake-gcs-server:4443`, so XML
+// path-style `PUT/GET /{bucket}/{object}` 404 when host clients send Host: 127.0.0.1:4443.
+// Emulator signed URLs MUST use the host-independent JSON resumable upload and
+// JSON media download routes so both PUT and GET succeed with 200 OK on 127.0.0.1:4443.
+func TestRound2Bugbot1_EmulatorSignedURLsWorkWithMismatchedPublicHost(t *testing.T) {
+	double := newFakeGCSDouble(t)
+	double.publicHost = "fake-gcs-server:4443"
+
+	dialClient := &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if addr == "fake-gcs-server:4443" || addr == "127.0.0.1:4443" {
+					addr = double.server.Listener.Addr().String()
+				}
+				return (&net.Dialer{}).DialContext(ctx, network, addr)
+			},
+		},
+	}
+
+	// Sanity-check: raw XML path-style PUT/GET with Host: 127.0.0.1:4443 MUST 404
+	// against -public-host fake-gcs-server:4443 (the exact Compose bug).
+	xmlReq, _ := http.NewRequest(http.MethodPut, "http://127.0.0.1:4443/blobs/accounts/a/blobs/deadbeef?X-Goog-Signature=sig", strings.NewReader("hi"))
+	xmlResp, err := dialClient.Do(xmlReq)
+	if err != nil {
+		t.Fatalf("xml probe: %v", err)
+	}
+	_ = xmlResp.Body.Close()
+	if xmlResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("raw XML PUT with mismatched Host status = %d, want 404", xmlResp.StatusCode)
+	}
+
+	store, err := gcs.New(gcs.Config{
+		Bucket:       "blobs",
+		EmulatorHost: "http://fake-gcs-server:4443",
+		HTTPClient:   dialClient,
+	})
+	if err != nil {
+		t.Fatalf("gcs.New: %v", err)
+	}
+
+	ctx := ports.WithAccount(context.Background(), "01J00000000000000000000010")
+	payload := []byte("host-reachable-emulator-roundtrip")
+	sum := sha256.Sum256(payload)
+	digest := hex.EncodeToString(sum[:])
+
+	signedUp, err := store.SignStagedUploadURL(ctx, "uploadr2b1000001", ports.SignedUploadRequest{
+		SHA256:      digest,
+		Size:        int64(len(payload)),
+		ContentType: "application/octet-stream",
+	})
+	if err != nil {
+		t.Fatalf("SignStagedUploadURL: %v", err)
+	}
+	if signedUp.Method != http.MethodPut {
+		t.Fatalf("upload method = %q, want PUT", signedUp.Method)
+	}
+	if !strings.HasPrefix(signedUp.URL, "http://127.0.0.1:4443/") {
+		t.Fatalf("upload URL = %q, want http://127.0.0.1:4443/ prefix", signedUp.URL)
+	}
+
+	putReq, err := http.NewRequest(signedUp.Method, signedUp.URL, bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("build PUT: %v", err)
+	}
+	for k, v := range signedUp.Headers {
+		putReq.Header.Set(k, v)
+	}
+	putResp, err := dialClient.Do(putReq)
+	if err != nil {
+		t.Fatalf("execute signed PUT against 127.0.0.1:4443: %v", err)
+	}
+	_ = putResp.Body.Close()
+	if putResp.StatusCode != http.StatusOK {
+		t.Fatalf("signed PUT against -public-host fake-gcs-server:4443 status = %d, want 200", putResp.StatusCode)
+	}
+
+	if _, err := store.PromoteStaged(ctx, "uploadr2b1000001", digest, "application/octet-stream"); err != nil {
+		t.Fatalf("PromoteStaged: %v", err)
+	}
+
+	signedDown, err := store.SignedDownloadURL(ctx, digest, 5*time.Minute)
+	if err != nil {
+		t.Fatalf("SignedDownloadURL: %v", err)
+	}
+	if !strings.HasPrefix(signedDown.URL, "http://127.0.0.1:4443/") {
+		t.Fatalf("download URL = %q, want http://127.0.0.1:4443/ prefix", signedDown.URL)
+	}
+
+	getResp, err := dialClient.Get(signedDown.URL)
+	if err != nil {
+		t.Fatalf("execute signed GET against 127.0.0.1:4443: %v", err)
+	}
+	gotBody, _ := io.ReadAll(getResp.Body)
+	_ = getResp.Body.Close()
+	if getResp.StatusCode != http.StatusOK {
+		t.Fatalf("signed GET against -public-host fake-gcs-server:4443 status = %d, want 200", getResp.StatusCode)
+	}
+	if !bytes.Equal(gotBody, payload) {
+		t.Fatalf("signed GET body = %q, want %q", gotBody, payload)
+	}
+}
+
 func TestGCSStore_WorkloadIdentityMetadataEmailAndFailClosed(t *testing.T) {
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -838,8 +1108,8 @@ func TestGCSStore_WorkloadIdentityMetadataEmailAndFailClosed(t *testing.T) {
 	const wiEmail = "hugo-cloud-wi@hugo-prod.iam.gserviceaccount.com"
 
 	var (
-		sawMetadataFlavor bool
-		sawSignBlobCall   bool
+		metaCalls       atomic.Int32
+		sawSignBlobCall atomic.Bool
 	)
 	mockGCP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -848,7 +1118,7 @@ func TestGCSStore_WorkloadIdentityMetadataEmailAndFailClosed(t *testing.T) {
 				http.Error(w, "missing Metadata-Flavor", http.StatusForbidden)
 				return
 			}
-			sawMetadataFlavor = true
+			metaCalls.Add(1)
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(wiEmail + "\n"))
 		case r.URL.Path == "/computeMetadata/v1/instance/service-accounts/default/token":
@@ -866,7 +1136,7 @@ func TestGCSStore_WorkloadIdentityMetadataEmailAndFailClosed(t *testing.T) {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
-			sawSignBlobCall = true
+			sawSignBlobCall.Store(true)
 			var body struct {
 				Payload string `json:"payload"`
 			}
@@ -892,8 +1162,9 @@ func TestGCSStore_WorkloadIdentityMetadataEmailAndFailClosed(t *testing.T) {
 	clk := fakes.NewFakeClock(now)
 	ts := gcs.NewMetadataTokenSource(mockGCP.URL+"/computeMetadata/v1/instance/service-accounts/default/token", mockGCP.Client(), clk)
 
-	// Non-emulator mode with NO SigningEmail and NO static private key MUST discover
-	// Workload Identity email from metadata server and initialize IAMSignBlobSigner.
+	// Non-emulator mode with NO SigningEmail and NO static private key MUST NOT
+	// block startup with an eager metadata HTTP call; it resolves lazily on the
+	// first signing request and caches the resolved IAMSignBlobSigner.
 	store, err := gcs.New(gcs.Config{
 		Bucket:                 "hugo-prod-blobs",
 		TokenSource:            ts,
@@ -905,8 +1176,8 @@ func TestGCSStore_WorkloadIdentityMetadataEmailAndFailClosed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("gcs.New(Workload Identity): %v", err)
 	}
-	if !sawMetadataFlavor {
-		t.Fatalf("expected metadata email lookup with Metadata-Flavor: Google")
+	if metaCalls.Load() != 0 {
+		t.Fatalf("gcs.New eagerly called metadata %d times at startup, want 0", metaCalls.Load())
 	}
 
 	ctx := ports.WithAccount(context.Background(), "01J00000000000000000000010")
@@ -914,7 +1185,10 @@ func TestGCSStore_WorkloadIdentityMetadataEmailAndFailClosed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignedDownloadURL(Workload Identity): %v", err)
 	}
-	if !sawSignBlobCall {
+	if metaCalls.Load() != 1 {
+		t.Fatalf("metadata email calls after first sign = %d, want 1", metaCalls.Load())
+	}
+	if !sawSignBlobCall.Load() {
 		t.Fatalf("expected IAM signBlob RPC to be invoked")
 	}
 	u, err := url.Parse(signed.URL)
@@ -925,20 +1199,114 @@ func TestGCSStore_WorkloadIdentityMetadataEmailAndFailClosed(t *testing.T) {
 		t.Fatalf("X-Goog-Credential = %q, want prefix %q", u.Query().Get("X-Goog-Credential"), wiEmail+"/")
 	}
 
-	// Fail closed: if metadata email endpoint fails and no static key / SigningEmail
-	// is supplied, gcs.New MUST return an error rather than leaving s.signer == nil.
-	failingMeta := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "metadata unavailable", http.StatusServiceUnavailable)
-	}))
-	t.Cleanup(failingMeta.Close)
+	// Second signing call MUST reuse the cached signer without another metadata lookup.
+	if _, err := store.SignedDownloadURL(ctx, strings.Repeat("c", 64), 5*time.Minute); err != nil {
+		t.Fatalf("second SignedDownloadURL: %v", err)
+	}
+	if metaCalls.Load() != 1 {
+		t.Fatalf("metadata email calls after cached sign = %d, want 1", metaCalls.Load())
+	}
+}
 
-	if _, err := gcs.New(gcs.Config{
-		Bucket:           "hugo-prod-blobs",
-		TokenSource:      ts,
-		MetadataEmailURL: failingMeta.URL + "/computeMetadata/v1/instance/service-accounts/default/email",
-		HTTPClient:       failingMeta.Client(),
-		Clock:            clk,
-	}); !errors.Is(err, ports.ErrUpstreamUnavailable) {
-		t.Fatalf("gcs.New(unreachable metadata) err = %v, want ErrUpstreamUnavailable", err)
+// TestRound2Bugbot3_LazyWorkloadIdentityMetadataRecovery verifies Round 2 Bugbot #3:
+// Transient metadata failures during GKE Workload Identity warmup MUST NOT fail
+// gcs.New at startup, MUST fail signing closed while unavailable, and MUST
+// automatically retry and recover once the metadata endpoint comes online.
+func TestRound2Bugbot3_LazyWorkloadIdentityMetadataRecovery(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("rsa.GenerateKey: %v", err)
+	}
+	const wiEmail = "hugo-cloud-wi@hugo-prod.iam.gserviceaccount.com"
+
+	var (
+		metaHealthy atomic.Bool
+		metaCalls   atomic.Int32
+	)
+	mockGCP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/computeMetadata/v1/instance/service-accounts/default/email":
+			metaCalls.Add(1)
+			if !metaHealthy.Load() {
+				http.Error(w, "metadata warming up", http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(wiEmail + "\n"))
+		case r.URL.Path == "/computeMetadata/v1/instance/service-accounts/default/token":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "wi-recovered-token",
+				"expires_in":   3600,
+			})
+		case strings.HasSuffix(r.URL.Path, ":signBlob"):
+			var body struct {
+				Payload string `json:"payload"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			raw, _ := base64.StdEncoding.DecodeString(body.Payload)
+			h := sha256.Sum256(raw)
+			sig, _ := rsa.SignPKCS1v15(rand.Reader, priv, crypto.SHA256, h[:])
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"signedBlob": base64.StdEncoding.EncodeToString(sig),
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(mockGCP.Close)
+
+	now := time.Date(2026, 12, 12, 17, 0, 0, 0, time.UTC)
+	clk := fakes.NewFakeClock(now)
+	ts := gcs.NewMetadataTokenSource(mockGCP.URL+"/computeMetadata/v1/instance/service-accounts/default/token", mockGCP.Client(), clk)
+
+	// 1. Metadata returns 503 at boot -> gcs.New MUST STILL SUCCEED!
+	store, err := gcs.New(gcs.Config{
+		Bucket:                 "hugo-prod-blobs",
+		TokenSource:            ts,
+		MetadataEmailURL:       mockGCP.URL + "/computeMetadata/v1/instance/service-accounts/default/email",
+		IAMCredentialsEndpoint: mockGCP.URL,
+		HTTPClient:             mockGCP.Client(),
+		Clock:                  clk,
+	})
+	if err != nil {
+		t.Fatalf("gcs.New during metadata 503 warmup failed: %v", err)
+	}
+	if metaCalls.Load() != 0 {
+		t.Fatalf("expected 0 metadata calls during gcs.New, got %d", metaCalls.Load())
+	}
+
+	ctx := ports.WithAccount(context.Background(), "01J00000000000000000000010")
+	digest := strings.Repeat("d", 64)
+
+	// 2. While metadata is still returning 503, signing fails closed.
+	if _, err := store.SignedDownloadURL(ctx, digest, 5*time.Minute); !errors.Is(err, ports.ErrUpstreamUnavailable) {
+		t.Fatalf("SignedDownloadURL while metadata 503 err = %v, want ErrUpstreamUnavailable", err)
+	}
+	if metaCalls.Load() != 1 {
+		t.Fatalf("metadata calls after failed sign = %d, want 1", metaCalls.Load())
+	}
+
+	// 3. Metadata recovers -> next signing call retries, succeeds, and caches signer.
+	metaHealthy.Store(true)
+	signed, err := store.SignedDownloadURL(ctx, digest, 5*time.Minute)
+	if err != nil {
+		t.Fatalf("SignedDownloadURL after metadata recovery failed: %v", err)
+	}
+	u, _ := url.Parse(signed.URL)
+	if !strings.HasPrefix(u.Query().Get("X-Goog-Credential"), wiEmail+"/") {
+		t.Fatalf("X-Goog-Credential = %q, want prefix %q", u.Query().Get("X-Goog-Credential"), wiEmail+"/")
+	}
+	if metaCalls.Load() != 2 {
+		t.Fatalf("metadata calls after recovery = %d, want 2", metaCalls.Load())
+	}
+
+	// 4. Subsequent signing call uses cached signer (no extra metadata hit).
+	if _, err := store.SignedDownloadURL(ctx, strings.Repeat("e", 64), 5*time.Minute); err != nil {
+		t.Fatalf("SignedDownloadURL cached call failed: %v", err)
+	}
+	if metaCalls.Load() != 2 {
+		t.Fatalf("metadata calls after cached call = %d, want 2", metaCalls.Load())
 	}
 }

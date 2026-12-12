@@ -272,15 +272,14 @@ func New(cfg Config) (*Store, error) {
 				return nil, fmt.Errorf("%w: invalid RSA private key", ports.ErrInvalidInput)
 			}
 			signer = NewRSASigner(signingEmail, key)
-		case !emulatorMode && tokenSource != nil:
-			if signingEmail == "" {
-				resolved, metaErr := resolveMetadataServiceAccountEmail(context.Background(), metadataEmailURL, client)
-				if metaErr != nil {
-					return nil, fmt.Errorf("%w: GCS URL signer unavailable; set GCS_SIGNING_EMAIL or run under Workload Identity", ports.ErrUpstreamUnavailable)
-				}
-				signingEmail = resolved
-			}
+		case !emulatorMode && signingEmail != "" && tokenSource != nil:
 			signer = NewIAMSignBlobSigner(signingEmail, iamEndpoint, tokenSource, client)
+		case !emulatorMode && tokenSource != nil:
+			// Resolve the Workload Identity service-account email lazily on first
+			// signing call (with retry on transient metadata errors) so brief GKE
+			// metadata warmup hiccups never prevent hugo-cloud-api from mounting
+			// blob routes at startup.
+			signer = newLazyWorkloadIdentitySigner(metadataEmailURL, iamEndpoint, tokenSource, client)
 		case emulatorMode:
 			hmacKey := cfg.EmulatorHMACKey
 			if len(hmacKey) == 0 {
@@ -922,7 +921,11 @@ func (s *Store) SignedUploadURL(ctx context.Context, req ports.SignedUploadReque
 		return ports.SignedURL{Exists: true}, nil
 	}
 
-	return s.SignUploadURL(ctx, req)
+	signed, err := s.SignUploadURL(ctx, req)
+	if errors.Is(err, ports.ErrConflict) {
+		return ports.SignedURL{Exists: true}, nil
+	}
+	return signed, err
 }
 
 // SignUploadURL issues a short-lived V4 signed PUT URL for
@@ -969,7 +972,26 @@ func (s *Store) signUploadForKey(ctx context.Context, objectKey string, req port
 		"X-Goog-If-Generation-Match":  "0",
 	}
 
-	signedURL, expiresAt, err := s.signV4URL(ctx, http.MethodPut, objectKey, signedHeaders, ttl)
+	var (
+		signedURL string
+		expiresAt time.Time
+		err       error
+	)
+	if s.emulatorMode {
+		// Compose fake-gcs-server runs with `-public-host fake-gcs-server:4443`,
+		// so XML path-style `PUT /{bucket}/{object}` 404s when host clients connect
+		// to `127.0.0.1:4443`. Initiating a JSON resumable upload session yields a
+		// host-independent `PUT /upload/storage/v1/b/{bucket}/o?uploadType=resumable&upload_id=...`
+		// route that works on any Host header (`127.0.0.1:4443`, `localhost:4443`,
+		// `fake-gcs-server:4443`, or a custom STORAGE_PUBLIC_URL).
+		resPath, resQuery, initErr := s.initEmulatorResumableUpload(ctx, objectKey, ct, req.Size)
+		if initErr != nil {
+			return ports.SignedURL{}, initErr
+		}
+		signedURL, expiresAt, err = s.signV4URLWithPathAndQuery(ctx, http.MethodPut, resPath, resQuery, signedHeaders, ttl)
+	} else {
+		signedURL, expiresAt, err = s.signV4URL(ctx, http.MethodPut, objectKey, signedHeaders, ttl)
+	}
 	if err != nil {
 		return ports.SignedURL{}, err
 	}
@@ -981,6 +1003,65 @@ func (s *Store) signUploadForKey(ctx context.Context, objectKey string, req port
 		Headers:   signedHeaders,
 		ExpiresAt: expiresAt,
 	}, nil
+}
+
+func (s *Store) initEmulatorResumableUpload(ctx context.Context, objectKey, contentType string, size int64) (string, [][2]string, error) {
+	initURL := fmt.Sprintf(
+		"%s/upload/storage/v1/b/%s/o?uploadType=resumable&name=%s&ifGenerationMatch=0",
+		s.endpoint,
+		url.PathEscape(s.bucket),
+		url.QueryEscape(objectKey),
+	)
+	metaBody, _ := json.Marshal(map[string]string{
+		"name":        objectKey,
+		"contentType": contentType,
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, initURL, bytes.NewReader(metaBody))
+	if err != nil {
+		return "", nil, fmt.Errorf("gcs: build emulator resumable upload request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Upload-Content-Type", contentType)
+	if size > 0 {
+		req.Header.Set("X-Upload-Content-Length", strconv.FormatInt(size, 10))
+	}
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return "", nil, fmt.Errorf("%w: gcs emulator resumable init transport failure", ports.ErrUpstreamUnavailable)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", nil, mapGCSHTTPStatus("resumable_init", resp.StatusCode)
+	}
+
+	rawLoc := strings.TrimSpace(resp.Header.Get("Location"))
+	if rawLoc == "" {
+		return "", nil, fmt.Errorf("%w: gcs emulator resumable init missing Location header", ports.ErrUpstreamUnavailable)
+	}
+	locURL, err := url.Parse(rawLoc)
+	if err != nil || locURL.Path == "" {
+		return "", nil, fmt.Errorf("%w: gcs emulator resumable init returned malformed Location", ports.ErrUpstreamUnavailable)
+	}
+
+	resPath := locURL.EscapedPath()
+	if resPath == "" {
+		resPath = fmt.Sprintf("/upload/storage/v1/b/%s/o", rfc3986Escape(s.bucket))
+	}
+
+	qMap := locURL.Query()
+	extraQuery := make([][2]string, 0, len(qMap))
+	for k, vals := range qMap {
+		if strings.HasPrefix(k, "X-Goog-") {
+			continue
+		}
+		for _, v := range vals {
+			extraQuery = append(extraQuery, [2]string{k, v})
+		}
+	}
+	return resPath, extraQuery, nil
 }
 
 func contentLengthRangeHeader(declaredSize, maxUploadBytes int64) string {
@@ -1018,7 +1099,19 @@ func (s *Store) SignedDownloadURL(ctx context.Context, digest string, ttl time.D
 	}
 
 	key := ports.BlobObjectKey(acct, digest)
-	signedURL, expiresAt, err := s.signV4URL(ctx, http.MethodGet, key, nil, ttl)
+	var (
+		signedURL string
+		expiresAt time.Time
+	)
+	if s.emulatorMode {
+		// Use the host-independent JSON media download route on fake-gcs-server
+		// so signed GET / 302 redirects succeed on `127.0.0.1:4443` even when
+		// Compose starts fake-gcs-server with `-public-host fake-gcs-server:4443`.
+		mediaPath := fmt.Sprintf("/storage/v1/b/%s/o/%s", rfc3986Escape(s.bucket), rfc3986Escape(key))
+		signedURL, expiresAt, err = s.signV4URLWithPathAndQuery(ctx, http.MethodGet, mediaPath, [][2]string{{"alt", "media"}}, nil, ttl)
+	} else {
+		signedURL, expiresAt, err = s.signV4URL(ctx, http.MethodGet, key, nil, ttl)
+	}
 	if err != nil {
 		return ports.SignedURL{}, err
 	}
@@ -1038,8 +1131,27 @@ func (s *Store) signV4URL(
 	extraHeaders map[string]string,
 	ttl time.Duration,
 ) (string, time.Time, error) {
-	if s.signer == nil {
+	return s.signV4URLWithPathAndQuery(ctx, method, encodeGCSPath(s.bucket, objectKey), nil, extraHeaders, ttl)
+}
+
+func (s *Store) signV4URLWithPathAndQuery(
+	ctx context.Context,
+	method string,
+	resourcePath string,
+	extraQuery [][2]string,
+	extraHeaders map[string]string,
+	ttl time.Duration,
+) (string, time.Time, error) {
+	signer := s.signer
+	if signer == nil {
 		return "", time.Time{}, fmt.Errorf("%w: GCS URL signer not configured", ports.ErrUpstreamUnavailable)
+	}
+	if resolvable, ok := signer.(resolvableSigner); ok {
+		resolved, resolveErr := resolvable.Resolve(ctx)
+		if resolveErr != nil {
+			return "", time.Time{}, resolveErr
+		}
+		signer = resolved
 	}
 
 	baseURL, err := url.Parse(s.publicEndpoint)
@@ -1061,11 +1173,9 @@ func (s *Store) signV4URL(
 	datestamp := now.Format("20060102")
 	timestamp := now.Format("20060102T150405Z")
 	credentialScope := datestamp + "/" + goog4ScopePath
-	credential := s.signer.AccessID() + "/" + credentialScope
+	credential := signer.AccessID() + "/" + credentialScope
 
-	// Build canonical resource path: /<bucket>/<escaped-object-segments>.
-	resourcePath := encodeGCSPath(s.bucket, objectKey)
-	if basePath := strings.TrimRight(baseURL.Path, "/"); basePath != "" {
+	if basePath := strings.TrimRight(baseURL.Path, "/"); basePath != "" && !strings.HasPrefix(resourcePath, basePath+"/") {
 		resourcePath = basePath + resourcePath
 	}
 
@@ -1095,16 +1205,21 @@ func (s *Store) signV4URL(
 	}
 	signedHeaders := strings.Join(hdrNames, ";")
 
-	algo := s.signer.Algorithm()
-	queryParams := [][2]string{
-		{"X-Goog-Algorithm", algo},
-		{"X-Goog-Credential", credential},
-		{"X-Goog-Date", timestamp},
-		{"X-Goog-Expires", strconv.FormatInt(expSecs, 10)},
-		{"X-Goog-SignedHeaders", signedHeaders},
-	}
+	algo := signer.Algorithm()
+	queryParams := make([][2]string, 0, len(extraQuery)+5)
+	queryParams = append(queryParams, extraQuery...)
+	queryParams = append(queryParams,
+		[2]string{"X-Goog-Algorithm", algo},
+		[2]string{"X-Goog-Credential", credential},
+		[2]string{"X-Goog-Date", timestamp},
+		[2]string{"X-Goog-Expires", strconv.FormatInt(expSecs, 10)},
+		[2]string{"X-Goog-SignedHeaders", signedHeaders},
+	)
 	sort.Slice(queryParams, func(i, j int) bool {
-		return queryParams[i][0] < queryParams[j][0]
+		if queryParams[i][0] != queryParams[j][0] {
+			return queryParams[i][0] < queryParams[j][0]
+		}
+		return queryParams[i][1] < queryParams[j][1]
 	})
 
 	canonQuery := encodeCanonicalQuery(queryParams)
@@ -1125,7 +1240,7 @@ func (s *Store) signV4URL(
 		hex.EncodeToString(reqDigest[:]),
 	}, "\n")
 
-	sigBytes, err := s.signer.SignBytes(ctx, []byte(stringToSign))
+	sigBytes, err := signer.SignBytes(ctx, []byte(stringToSign))
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("%w: gcs sign url failed", ports.ErrUpstreamUnavailable)
 	}
@@ -1692,6 +1807,83 @@ func DefaultEmulatorPublicEndpoint(emulatorHost string) string {
 		u.Host = "127.0.0.1"
 	}
 	return strings.TrimRight(u.String(), "/")
+}
+
+type resolvableSigner interface {
+	URLSigner
+	Resolve(ctx context.Context) (URLSigner, error)
+}
+
+// lazyWorkloadIdentitySigner defers GKE/GCE Workload Identity service-account
+// email discovery until the first signing request, caching the resolved
+// IAMSignBlobSigner on success and retrying cleanly after transient failures.
+type lazyWorkloadIdentitySigner struct {
+	emailURL    string
+	iamEndpoint string
+	tokens      TokenSource
+	client      *http.Client
+
+	mu       sync.Mutex
+	resolved URLSigner
+}
+
+func newLazyWorkloadIdentitySigner(emailURL, iamEndpoint string, tokens TokenSource, client *http.Client) *lazyWorkloadIdentitySigner {
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	return &lazyWorkloadIdentitySigner{
+		emailURL:    emailURL,
+		iamEndpoint: iamEndpoint,
+		tokens:      tokens,
+		client:      client,
+	}
+}
+
+func (s *lazyWorkloadIdentitySigner) AccessID() string {
+	s.mu.Lock()
+	resolved := s.resolved
+	s.mu.Unlock()
+	if resolved != nil {
+		return resolved.AccessID()
+	}
+	return ""
+}
+
+func (s *lazyWorkloadIdentitySigner) Algorithm() string {
+	return "GOOG4-RSA-SHA256"
+}
+
+func (s *lazyWorkloadIdentitySigner) SignBytes(ctx context.Context, payload []byte) ([]byte, error) {
+	resolved, err := s.Resolve(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return resolved.SignBytes(ctx, payload)
+}
+
+func (s *lazyWorkloadIdentitySigner) Resolve(ctx context.Context) (URLSigner, error) {
+	s.mu.Lock()
+	if s.resolved != nil {
+		resolved := s.resolved
+		s.mu.Unlock()
+		return resolved, nil
+	}
+	s.mu.Unlock()
+
+	email, err := resolveMetadataServiceAccountEmail(ctx, s.emailURL, s.client)
+	if err != nil {
+		return nil, fmt.Errorf("%w: GCS URL signer unavailable; set GCS_SIGNING_EMAIL or run under Workload Identity", ports.ErrUpstreamUnavailable)
+	}
+	var resolved URLSigner = NewIAMSignBlobSigner(email, s.iamEndpoint, s.tokens, s.client)
+
+	s.mu.Lock()
+	if s.resolved == nil {
+		s.resolved = resolved
+	} else {
+		resolved = s.resolved
+	}
+	s.mu.Unlock()
+	return resolved, nil
 }
 
 func resolveMetadataServiceAccountEmail(ctx context.Context, emailURL string, client *http.Client) (string, error) {

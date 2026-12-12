@@ -7,8 +7,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -89,11 +92,24 @@ func (b *syncBuffer) Reset() {
 	b.buf.Reset()
 }
 
-// testGCSDouble emulates fake-gcs-server for signed PUT/GET and JSON API calls.
+// testGCSDouble emulates fsouza/fake-gcs-server:1.52.3 for JSON API calls
+// (including resumable uploads and media downloads, which bypass
+// publicHostMatcher) and XML signed-URL endpoints (`PUT/GET /{bucket}/{object}`,
+// which enforce publicHostMatcher when publicHost is set).
 type testGCSDouble struct {
-	mu      sync.RWMutex
-	objects map[string]testGCSObject
-	server  *httptest.Server
+	mu             sync.RWMutex
+	objects        map[string]testGCSObject
+	uploads        map[string]testResumableSession
+	uploadSeq      int
+	publicHost     string
+	failListStaged atomic.Bool
+	server         *httptest.Server
+}
+
+type testResumableSession struct {
+	bucket      string
+	name        string
+	contentType string
 }
 
 type testGCSObject struct {
@@ -106,7 +122,10 @@ type testGCSObject struct {
 
 func newTestGCSDouble(t *testing.T) *testGCSDouble {
 	t.Helper()
-	g := &testGCSDouble{objects: make(map[string]testGCSObject)}
+	g := &testGCSDouble{
+		objects: make(map[string]testGCSObject),
+		uploads: make(map[string]testResumableSession),
+	}
 	g.server = httptest.NewServer(http.HandlerFunc(g.serveHTTP))
 	t.Cleanup(g.server.Close)
 	return g
@@ -121,31 +140,150 @@ func (g *testGCSDouble) has(bucket, name string) bool {
 
 func (g *testGCSDouble) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
-	if r.Method == http.MethodPost && strings.HasPrefix(p, "/upload/storage/v1/b/") {
+	if strings.HasPrefix(p, "/upload/storage/v1/b/") {
 		rest := strings.TrimPrefix(p, "/upload/storage/v1/b/")
 		bucket, tail, ok := strings.Cut(rest, "/")
 		if !ok || tail != "o" {
 			http.NotFound(w, r)
 			return
 		}
-		name := r.URL.Query().Get("name")
-		body, _ := io.ReadAll(r.Body)
-		ct := r.Header.Get("Content-Type")
-		if ct == "" {
-			ct = gcs.DefaultContentType
-		}
-		obj := testGCSObject{bucket: bucket, name: name, contentType: ct, data: body, createdAt: time.Now().UTC()}
-		g.mu.Lock()
-		if r.URL.Query().Get("ifGenerationMatch") == "0" {
-			if _, exists := g.objects[bucket+"/"+name]; exists {
+		if r.Method == http.MethodPost {
+			if r.URL.Query().Get("uploadType") == "resumable" {
+				var meta struct {
+					Name        string `json:"name"`
+					ContentType string `json:"contentType"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&meta)
+				name := r.URL.Query().Get("name")
+				if name == "" {
+					name = meta.Name
+				}
+				if name == "" {
+					http.Error(w, "missing name", http.StatusBadRequest)
+					return
+				}
+				ct := meta.ContentType
+				if ct == "" {
+					ct = r.Header.Get("X-Upload-Content-Type")
+				}
+				if ct == "" {
+					ct = gcs.DefaultContentType
+				}
+				g.mu.Lock()
+				if r.URL.Query().Get("ifGenerationMatch") == "0" {
+					if _, exists := g.objects[bucket+"/"+name]; exists {
+						g.mu.Unlock()
+						http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+						return
+					}
+				}
+				g.uploadSeq++
+				uid := fmt.Sprintf("resumable-%08d", g.uploadSeq)
+				g.uploads[uid] = testResumableSession{
+					bucket:      bucket,
+					name:        name,
+					contentType: ct,
+				}
 				g.mu.Unlock()
-				http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+				base := g.server.URL
+				if g.publicHost != "" {
+					base = "http://" + g.publicHost
+				}
+				loc := fmt.Sprintf("%s/upload/storage/v1/b/%s/o?uploadType=resumable&name=%s&upload_id=%s",
+					base, url.PathEscape(bucket), url.PathEscape(name), uid)
+				w.Header().Set("Location", loc)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{}`))
 				return
 			}
+
+			name := r.URL.Query().Get("name")
+			body, _ := io.ReadAll(r.Body)
+			ct := r.Header.Get("Content-Type")
+			if ct == "" {
+				ct = gcs.DefaultContentType
+			}
+			obj := testGCSObject{bucket: bucket, name: name, contentType: ct, data: body, createdAt: time.Now().UTC()}
+			g.mu.Lock()
+			if r.URL.Query().Get("ifGenerationMatch") == "0" {
+				if _, exists := g.objects[bucket+"/"+name]; exists {
+					g.mu.Unlock()
+					http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+					return
+				}
+			}
+			g.objects[bucket+"/"+name] = obj
+			g.mu.Unlock()
+			g.writeMeta(w, obj)
+			return
 		}
-		g.objects[bucket+"/"+name] = obj
-		g.mu.Unlock()
-		g.writeMeta(w, obj)
+		if r.Method == http.MethodPut {
+			if r.URL.Query().Get("X-Goog-Signature") == "" {
+				http.Error(w, "missing signature", http.StatusForbidden)
+				return
+			}
+			uid := r.URL.Query().Get("upload_id")
+			g.mu.RLock()
+			sess, ok := g.uploads[uid]
+			g.mu.RUnlock()
+			if !ok || sess.bucket != bucket {
+				http.Error(w, "upload session not found", http.StatusPreconditionFailed)
+				return
+			}
+			body, _ := io.ReadAll(r.Body)
+			if rng := strings.TrimSpace(r.Header.Get("X-Goog-Content-Length-Range")); rng != "" {
+				minStr, maxStr, hasRange := strings.Cut(rng, ",")
+				if !hasRange {
+					http.Error(w, "invalid range", http.StatusBadRequest)
+					return
+				}
+				minLen, err1 := strconv.ParseInt(strings.TrimSpace(minStr), 10, 64)
+				maxLen, err2 := strconv.ParseInt(strings.TrimSpace(maxStr), 10, 64)
+				if err1 != nil || err2 != nil || minLen < 0 || maxLen < minLen {
+					http.Error(w, "invalid range", http.StatusBadRequest)
+					return
+				}
+				if int64(len(body)) < minLen {
+					http.Error(w, "upload smaller than signed range", http.StatusBadRequest)
+					return
+				}
+				if int64(len(body)) > maxLen {
+					http.Error(w, "upload exceeds signed range", http.StatusRequestEntityTooLarge)
+					return
+				}
+			}
+			ct := r.Header.Get("Content-Type")
+			if ct == "" {
+				ct = sess.contentType
+			}
+			g.mu.Lock()
+			if _, stillActive := g.uploads[uid]; !stillActive {
+				g.mu.Unlock()
+				http.Error(w, "upload session already consumed", http.StatusPreconditionFailed)
+				return
+			}
+			if strings.TrimSpace(r.Header.Get("X-Goog-If-Generation-Match")) == "0" {
+				if _, exists := g.objects[bucket+"/"+sess.name]; exists {
+					g.mu.Unlock()
+					http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+					return
+				}
+			}
+			delete(g.uploads, uid)
+			obj := testGCSObject{
+				bucket:      bucket,
+				name:        sess.name,
+				contentType: ct,
+				data:        body,
+				createdAt:   time.Now().UTC(),
+			}
+			g.objects[bucket+"/"+sess.name] = obj
+			g.mu.Unlock()
+			g.writeMeta(w, obj)
+			return
+		}
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
@@ -153,6 +291,10 @@ func (g *testGCSDouble) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		rest := strings.TrimPrefix(p, "/storage/v1/b/")
 
 		if r.Method == http.MethodGet && strings.HasSuffix(rest, "/o") {
+			if g.failListStaged.Load() {
+				http.Error(w, "gcs list temporarily unavailable", http.StatusServiceUnavailable)
+				return
+			}
 			bucket := strings.TrimSuffix(rest, "/o")
 			prefix := r.URL.Query().Get("prefix")
 			g.mu.RLock()
@@ -273,6 +415,11 @@ func (g *testGCSDouble) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// XML signed URL endpoints: PUT/GET /{bucket}/{object}
+	// Mirrors fsouza/fake-gcs-server publicHostMatcher.
+	if g.publicHost != "" && r.Host != g.publicHost {
+		http.NotFound(w, r)
+		return
+	}
 	trimmed := strings.TrimPrefix(p, "/")
 	bucket, name, ok := strings.Cut(trimmed, "/")
 	if !ok || bucket == "" || name == "" {
@@ -877,8 +1024,19 @@ func TestAC2_CrossTenantGetBlobReturns404(t *testing.T) {
 	if gb.Exists {
 		t.Fatalf("globex initiate leaked acme blob existence (Exists=true)")
 	}
-	if gb.UploadUrl == nil || !strings.Contains(*gb.UploadUrl, "/accounts/"+globexAccountID+"/staging/"+digest+"/") {
-		t.Fatalf("globex upload URL not scoped to globex tenant staging prefix: %v", gb.UploadUrl)
+	if gb.UploadUrl == nil {
+		t.Fatalf("globex upload URL missing")
+	}
+	gbParsed, err := url.Parse(*gb.UploadUrl)
+	if err != nil {
+		t.Fatalf("parse globex upload URL: %v", err)
+	}
+	gbTarget := gbParsed.Path
+	if nameParam := gbParsed.Query().Get("name"); nameParam != "" {
+		gbTarget = "/" + nameParam
+	}
+	if !strings.Contains(gbTarget, "/accounts/"+globexAccountID+"/staging/"+digest+"/") {
+		t.Fatalf("globex upload URL not scoped to globex tenant staging prefix: url=%q target=%q", *gb.UploadUrl, gbTarget)
 	}
 
 	// Malformed sha on getBlob -> 404 without leaking internals.
@@ -1761,8 +1919,19 @@ func TestBugbot1_PostFinalizeOverwriteAndConcurrentPurgeIsolation(t *testing.T) 
 	}
 	var blobA gen.Blob
 	_ = json.Unmarshal(initA.Body.Bytes(), &blobA)
-	if blobA.UploadUrl == nil || !strings.Contains(*blobA.UploadUrl, "/staging/"+digest+"/") {
-		t.Fatalf("client A upload_url=%v does not target isolated staging key", blobA.UploadUrl)
+	if blobA.UploadUrl == nil {
+		t.Fatalf("client A upload_url missing")
+	}
+	parsedA, err := url.Parse(*blobA.UploadUrl)
+	if err != nil {
+		t.Fatalf("parse client A upload_url: %v", err)
+	}
+	targetA := parsedA.Path
+	if nameParam := parsedA.Query().Get("name"); nameParam != "" {
+		targetA = "/" + nameParam
+	}
+	if !strings.Contains(targetA, "/staging/"+digest+"/") {
+		t.Fatalf("client A upload_url=%q target=%q does not target isolated staging key", *blobA.UploadUrl, targetA)
 	}
 
 	// Client B initiates upload -> receives distinct staged upload URL #2.
@@ -1892,6 +2061,21 @@ func TestBugbot2_EmulatorHostPublicURLFallback(t *testing.T) {
 	_, _ = enfSeed.AddGroupingPolicy(ctx, enforcer.SubjectForUser(acmeOwnerID), "role:owner", enforcer.DomainForAccount(acmeAccountID))
 	_ = enfSeed.Close(ctx)
 
+	gcsDouble := newTestGCSDouble(t)
+	gcsDouble.publicHost = "fake-gcs-server:4443"
+	origTransport := http.DefaultTransport
+	if baseTr, ok := origTransport.(*http.Transport); ok {
+		cloned := baseTr.Clone()
+		cloned.DialContext = func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			if addr == "fake-gcs-server:4443" || addr == "127.0.0.1:4443" {
+				addr = gcsDouble.server.Listener.Addr().String()
+			}
+			return (&net.Dialer{}).DialContext(dialCtx, network, addr)
+		}
+		http.DefaultTransport = cloned
+		t.Cleanup(func() { http.DefaultTransport = origTransport })
+	}
+
 	t.Setenv("HUGO_ENV", "local")
 	t.Setenv("SESSION_SIGNING_KEY", testSigningKeyHex)
 	t.Setenv("STORAGE_EMULATOR_HOST", "http://fake-gcs-server:4443")
@@ -1918,8 +2102,9 @@ func TestBugbot2_EmulatorHostPublicURLFallback(t *testing.T) {
 
 	tok := mintToken(t, "owner@acme.test", "acme")
 	payload := []byte("docker-fallback-check")
+	digest := sha256Hex(payload)
 	rec := doJSON(t, cloudApp.Router, http.MethodPost, "/api/v1/blobs/uploads", tok, gen.CreateBlobUploadJSONRequestBody{
-		"sha256":       sha256Hex(payload),
+		"sha256":       digest,
 		"size":         int64(len(payload)),
 		"content_type": "text/plain",
 	}, nil)
@@ -1928,8 +2113,53 @@ func TestBugbot2_EmulatorHostPublicURLFallback(t *testing.T) {
 	}
 	var out gen.Blob
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
-	if out.UploadUrl == nil || !strings.HasPrefix(*out.UploadUrl, "http://127.0.0.1:4443/") {
-		t.Fatalf("upload_url = %v, want host-reachable http://127.0.0.1:4443/ prefix", out.UploadUrl)
+	if out.UploadUrl == nil || !strings.HasPrefix(*out.UploadUrl, "http://127.0.0.1:4443/upload/storage/v1/b/blobs/o?") {
+		t.Fatalf("upload_url = %v, want host-reachable resumable URL http://127.0.0.1:4443/upload/storage/v1/b/blobs/o?...", out.UploadUrl)
+	}
+
+	// Execute real PUT against 127.0.0.1:4443 while emulator enforces -public-host fake-gcs-server:4443.
+	putReq, _ := http.NewRequest(http.MethodPut, *out.UploadUrl, bytes.NewReader(payload))
+	if out.UploadHeaders != nil {
+		for k, v := range *out.UploadHeaders {
+			putReq.Header.Set(k, v)
+		}
+	}
+	putResp, err := http.DefaultClient.Do(putReq)
+	if err != nil {
+		t.Fatalf("PUT to host-reachable emulator upload_url: %v", err)
+	}
+	_ = putResp.Body.Close()
+	if putResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT status=%d, want 200 (must not 404 against -public-host fake-gcs-server:4443)", putResp.StatusCode)
+	}
+
+	finRec := doJSON(t, cloudApp.Router, http.MethodPost, "/api/v1/blobs/uploads", tok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256":       digest,
+		"size":         int64(len(payload)),
+		"content_type": "text/plain",
+		"finalize":     true,
+	}, nil)
+	if finRec.Code != http.StatusOK {
+		t.Fatalf("finalize status=%d body=%s", finRec.Code, finRec.Body.String())
+	}
+
+	// GET /api/v1/blobs/{sha} 302 Location MUST work with Host: 127.0.0.1:4443 too.
+	getRec := doJSON(t, cloudApp.Router, http.MethodGet, "/api/v1/blobs/"+digest, tok, nil, nil)
+	if getRec.Code != http.StatusFound {
+		t.Fatalf("GET redirect status=%d body=%s", getRec.Code, getRec.Body.String())
+	}
+	loc := getRec.Header().Get("Location")
+	if !strings.HasPrefix(loc, "http://127.0.0.1:4443/storage/v1/b/blobs/o/") {
+		t.Fatalf("302 Location = %q, want host-reachable JSON media URL http://127.0.0.1:4443/storage/v1/b/blobs/o/...", loc)
+	}
+	dlResp, err := http.DefaultClient.Get(loc)
+	if err != nil {
+		t.Fatalf("GET download Location: %v", err)
+	}
+	dlBody, _ := io.ReadAll(dlResp.Body)
+	_ = dlResp.Body.Close()
+	if dlResp.StatusCode != http.StatusOK || !bytes.Equal(dlBody, payload) {
+		t.Fatalf("download Location returned (%d, %q), want (200, %q)", dlResp.StatusCode, dlBody, payload)
 	}
 }
 
@@ -2295,5 +2525,383 @@ func TestBugbot6_TierMetadataPreservationAndDeviceIsolation(t *testing.T) {
 	})
 	if !rowsDev2Final.Items[0].LastAccessedAt.Equal(dedupeTime) {
 		t.Fatalf("dev2 was unexpectedly mutated by dev1 GET: got %v, want %v", rowsDev2Final.Items[0].LastAccessedAt, dedupeTime)
+	}
+}
+
+type foreignTxSpy struct {
+	calls atomic.Int32
+}
+
+func (s *foreignTxSpy) InTx(ctx context.Context, fn func(context.Context) error) error {
+	s.calls.Add(1)
+	return fn(ctx)
+}
+
+// TestRound2Bugbot2_WireAppPairsTierStoreWithMatchingProdcapTx verifies Round 2 Bugbot #2:
+// When a different store (such as *mcpskills.Store in cmd/hugo-cloud/wire.go) sets a.Tx
+// before prodcap registers StorageObjectTierRepo, blobs.WireApp MUST NOT bind TierTx to
+// the mismatched a.Tx; it must pair StorageObjectTierRepo with its matching *prodcap.Store
+// so List and Put execute inside one real SQL transaction (with Postgres RLS app.account_id).
+func TestRound2Bugbot2_WireAppPairsTierStoreWithMatchingProdcapTx(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "round2_bugbot2_tiertx.db")
+	fixedNow := time.Now().UTC().Truncate(time.Second)
+	clk := fakes.NewFakeClock(fixedNow)
+
+	core, err := corestore.Open(ctx, corestore.Config{Dialect: corestore.DialectSQLite, DSN: dbPath})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = core.Close() })
+	if err := core.Migrate(ctx); err != nil {
+		t.Fatalf("core.Migrate: %v", err)
+	}
+	sqlDB, _ := core.DB().DB()
+	if err := devices.MigrateSQLiteCloudTables(ctx, sqlDB); err != nil {
+		t.Fatalf("MigrateSQLiteCloudTables: %v", err)
+	}
+	if err := prodcap.MigrateSQLite(ctx, sqlDB); err != nil {
+		t.Fatalf("prodcap.MigrateSQLite: %v", err)
+	}
+	if err := core.Accounts().Put(ctx, corestore.Account{ID: acmeAccountID, Name: "Acme", Slug: "acme", PlanID: "pro", CreatedAt: fixedNow}); err != nil {
+		t.Fatalf("seed account: %v", err)
+	}
+	ownerName := "Owner Acme"
+	if err := core.Users().Put(ctx, corestore.User{ID: acmeOwnerID, Email: "owner@acme.test", DisplayName: &ownerName, AuthType: "sso", Status: "active", CreatedAt: fixedNow}); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	if _, err := authzload.NewLoader(core, nil).LoadDefault(ctx); err != nil {
+		t.Fatalf("LoadDefault: %v", err)
+	}
+	enfSeed, err := enforcer.New(enforcer.Config{DB: core.DB()})
+	if err != nil {
+		t.Fatalf("enforcer.New: %v", err)
+	}
+	_, _ = enfSeed.AddGroupingPolicy(ctx, enforcer.SubjectForUser(acmeOwnerID), "role:owner", enforcer.DomainForAccount(acmeAccountID))
+	_ = enfSeed.Close(ctx)
+
+	gcsDouble := newTestGCSDouble(t)
+	foreignTx := &foreignTxSpy{}
+	registeredProd, err := prodcap.NewFromGORM(core.DB(), prodcap.DialectSQLite, prodcap.WithClock(clk))
+	if err != nil {
+		t.Fatalf("prodcap.NewFromGORM: %v", err)
+	}
+
+	t.Setenv("HUGO_ENV", "local")
+	t.Setenv("SESSION_SIGNING_KEY", testSigningKeyHex)
+	t.Setenv("STORAGE_EMULATOR_HOST", gcsDouble.server.URL)
+	t.Setenv("STORAGE_PUBLIC_URL", "")
+	t.Setenv("BLOBS_BUCKET", "blobs")
+
+	cloudApp, err := app.New(ctx, app.Config{
+		Role:        app.RoleAPI,
+		Env:         "local",
+		BlobsBucket: "blobs",
+	},
+		app.WithClock(clk),
+		app.WithRegistrations(
+			func(a *app.App) {
+				a.Repos.Register("core.store", core)
+				// Simulate mcpskills.WireCloud setting a.Tx BEFORE prodcap registers its repo.
+				a.Tx = foreignTx
+				a.Repos.Register(prodcap.RepoNameStorageObjectTiers, registeredProd.StorageObjectTiers())
+			},
+			enforcer.WireApp,
+			blobs.WireApp,
+		),
+	)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = cloudApp.Close(context.Background()) })
+
+	tok := mintToken(t, "owner@acme.test", "acme")
+	payload := []byte("paired-prodcap-tx-payload")
+	digest := sha256Hex(payload)
+	const devID = "01J00000000000000000000091"
+
+	initRec := doJSON(t, cloudApp.Router, http.MethodPost, "/api/v1/blobs/uploads", tok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256":       digest,
+		"size":         int64(len(payload)),
+		"content_type": "text/plain",
+		"device_id":    devID,
+	}, nil)
+	if initRec.Code != http.StatusOK {
+		t.Fatalf("initiate status=%d body=%s", initRec.Code, initRec.Body.String())
+	}
+	var initOut gen.Blob
+	_ = json.Unmarshal(initRec.Body.Bytes(), &initOut)
+	putReq, _ := http.NewRequest(http.MethodPut, *initOut.UploadUrl, bytes.NewReader(payload))
+	for k, v := range *initOut.UploadHeaders {
+		putReq.Header.Set(k, v)
+	}
+	putResp, err := http.DefaultClient.Do(putReq)
+	if err != nil {
+		t.Fatalf("PUT signed upload: %v", err)
+	}
+	_ = putResp.Body.Close()
+	if putResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT status=%d, want 200", putResp.StatusCode)
+	}
+
+	finRec := doJSON(t, cloudApp.Router, http.MethodPost, "/api/v1/blobs/uploads", tok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256":       digest,
+		"size":         int64(len(payload)),
+		"content_type": "text/plain",
+		"device_id":    devID,
+		"storage_tier": "host",
+		"category":     "recordings",
+		"pinned":       true,
+		"finalize":     true,
+	}, nil)
+	if finRec.Code != http.StatusOK {
+		t.Fatalf("finalize status=%d body=%s", finRec.Code, finRec.Body.String())
+	}
+
+	// Mismatched a.Tx (mcpskills stand-in) MUST NEVER be invoked for tier mutations.
+	if got := foreignTx.calls.Load(); got != 0 {
+		t.Fatalf("mismatched foreign a.Tx was called %d times, want 0", got)
+	}
+
+	// Verify the storage_object_tiers row was persisted via the paired *prodcap.Store tx.
+	acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+	rows, err := registeredProd.StorageObjectTiers().List(acmeCtx, ports.ListOpts{
+		Filter: map[string]string{"device_id": devID, "blob_sha": digest},
+	})
+	if err != nil {
+		t.Fatalf("List storage_object_tiers: %v", err)
+	}
+	if len(rows.Items) != 1 || rows.Items[0].Tier != "host" || rows.Items[0].Category != "recordings" || !rows.Items[0].Pinned || !rows.Items[0].CloudSynced {
+		t.Fatalf("persisted storage_object_tiers = %+v, want 1 row (host, recordings, pinned=true, cloud_synced=true)", rows.Items)
+	}
+}
+
+// TestRound2Bugbot3_WireAppReadinessCheckAndLazyWorkloadIdentity verifies Round 2 Bugbot #3:
+//  1. Hard configuration errors in blobs.WireApp MUST register a failing /readyz check so
+//     the API never advertises Ready while /api/v1/blobs/* returns 501 Unimplemented.
+//  2. Non-emulator Workload Identity startup (no static key / SigningEmail) MUST mount
+//     blob routes and pass /readyz without blocking on eager metadata HTTP calls.
+func TestRound2Bugbot3_WireAppReadinessCheckAndLazyWorkloadIdentity(t *testing.T) {
+	setupCore := func(t *testing.T) *corestore.Store {
+		t.Helper()
+		ctx := context.Background()
+		fixedNow := time.Now().UTC().Truncate(time.Second)
+		core, err := corestore.Open(ctx, corestore.Config{Dialect: corestore.DialectSQLite, DSN: filepath.Join(t.TempDir(), "r2b3.db")})
+		if err != nil {
+			t.Fatalf("corestore.Open: %v", err)
+		}
+		t.Cleanup(func() { _ = core.Close() })
+		if err := core.Migrate(ctx); err != nil {
+			t.Fatalf("core.Migrate: %v", err)
+		}
+		sqlDB, _ := core.DB().DB()
+		if err := devices.MigrateSQLiteCloudTables(ctx, sqlDB); err != nil {
+			t.Fatalf("MigrateSQLiteCloudTables: %v", err)
+		}
+		if err := core.Accounts().Put(ctx, corestore.Account{ID: acmeAccountID, Name: "Acme", Slug: "acme", PlanID: "pro", CreatedAt: fixedNow}); err != nil {
+			t.Fatalf("seed account: %v", err)
+		}
+		ownerName := "Owner Acme"
+		if err := core.Users().Put(ctx, corestore.User{ID: acmeOwnerID, Email: "owner@acme.test", DisplayName: &ownerName, AuthType: "sso", Status: "active", CreatedAt: fixedNow}); err != nil {
+			t.Fatalf("seed user: %v", err)
+		}
+		if _, err := authzload.NewLoader(core, nil).LoadDefault(ctx); err != nil {
+			t.Fatalf("LoadDefault: %v", err)
+		}
+		enfSeed, err := enforcer.New(enforcer.Config{DB: core.DB()})
+		if err != nil {
+			t.Fatalf("enforcer.New: %v", err)
+		}
+		_, _ = enfSeed.AddGroupingPolicy(ctx, enforcer.SubjectForUser(acmeOwnerID), "role:owner", enforcer.DomainForAccount(acmeAccountID))
+		_ = enfSeed.Close(ctx)
+		return core
+	}
+
+	t.Run("hard_config_error_marks_readyz_not_ready", func(t *testing.T) {
+		core := setupCore(t)
+		t.Setenv("HUGO_ENV", "local")
+		t.Setenv("SESSION_SIGNING_KEY", testSigningKeyHex)
+		t.Setenv("STORAGE_EMULATOR_HOST", "")
+		t.Setenv("GCS_SIGNING_EMAIL", "")
+		t.Setenv("GCS_SIGNING_PRIVATE_KEY", "")
+		t.Setenv("GCS_SERVICE_ACCOUNT_JSON", "")
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+
+		cloudApp, err := app.New(context.Background(), app.Config{
+			Role:        app.RoleAPI,
+			Env:         "local",
+			BlobsBucket: "INVALID!!BUCKET",
+		}, app.WithRegistrations(
+			func(a *app.App) { a.Repos.Register("core.store", core) },
+			enforcer.WireApp,
+			blobs.WireApp,
+		))
+		if err != nil {
+			t.Fatalf("app.New: %v", err)
+		}
+		t.Cleanup(func() { _ = cloudApp.Close(context.Background()) })
+
+		rec := httptest.NewRecorder()
+		cloudApp.Router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("GET /readyz with invalid blobs config status = %d, want 503 (body=%s)", rec.Code, rec.Body.String())
+		}
+		var body struct {
+			Status string            `json:"status"`
+			Checks map[string]string `json:"checks"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode /readyz: %v", err)
+		}
+		if body.Status != "not_ready" || body.Checks["blobs"] != "failed" {
+			t.Fatalf("GET /readyz body = %+v, want status=not_ready and checks[blobs]=failed", body)
+		}
+	})
+
+	t.Run("workload_identity_startup_mounts_routes_and_readyz_ok", func(t *testing.T) {
+		core := setupCore(t)
+		t.Setenv("HUGO_ENV", "local")
+		t.Setenv("SESSION_SIGNING_KEY", testSigningKeyHex)
+		t.Setenv("STORAGE_EMULATOR_HOST", "")
+		t.Setenv("STORAGE_PUBLIC_URL", "")
+		t.Setenv("GCS_SIGNING_EMAIL", "")
+		t.Setenv("GCS_SIGNING_PRIVATE_KEY", "")
+		t.Setenv("GCS_SERVICE_ACCOUNT_JSON", "")
+		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+
+		cloudApp, err := app.New(context.Background(), app.Config{
+			Role:        app.RoleAPI,
+			Env:         "local",
+			BlobsBucket: "hugo-prod-blobs",
+		}, app.WithRegistrations(
+			func(a *app.App) { a.Repos.Register("core.store", core) },
+			enforcer.WireApp,
+			blobs.WireApp,
+		))
+		if err != nil {
+			t.Fatalf("app.New: %v", err)
+		}
+		t.Cleanup(func() { _ = cloudApp.Close(context.Background()) })
+
+		readyRec := httptest.NewRecorder()
+		cloudApp.Router.ServeHTTP(readyRec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		if readyRec.Code != http.StatusOK {
+			t.Fatalf("GET /readyz in Workload Identity mode = %d, want 200 (body=%s)", readyRec.Code, readyRec.Body.String())
+		}
+
+		// Blob routes MUST be mounted (not 501 Unimplemented); missing blob returns 404.
+		tok := mintToken(t, "owner@acme.test", "acme")
+		getRec := doJSON(t, cloudApp.Router, http.MethodGet, "/api/v1/blobs/"+strings.Repeat("f", 64), tok, nil, nil)
+		if getRec.Code != http.StatusNotFound {
+			t.Fatalf("GET /api/v1/blobs/{missing} status = %d, want 404 (not 501 Unimplemented); body=%s", getRec.Code, getRec.Body.String())
+		}
+	})
+}
+
+// TestRound2Bugbot4_ListStagedErrorReturns503NotFalse404 verifies Round 2 Bugbot #4:
+// When a finalize request hits a replica whose in-memory stagingTracker does not hold
+// the upload_id and ListStagedUploadIDs fails transiently, handleFinalizeStaged MUST
+// return 503 Service Unavailable rather than swallowing the error into a false 404.
+func TestRound2Bugbot4_ListStagedErrorReturns503NotFalse404(t *testing.T) {
+	fx := setupBlobsFixture(t)
+	ownerTok := mintToken(t, "owner@acme.test", "acme")
+
+	payload := []byte("cross-replica-finalize-transient-list-error")
+	digest := sha256Hex(payload)
+	size := int64(len(payload))
+
+	// 1. Replica A initiates the upload and client completes the staged PUT.
+	initRec := doJSON(t, fx.router, http.MethodPost, "/api/v1/blobs/uploads", ownerTok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256":       digest,
+		"size":         size,
+		"content_type": "text/plain",
+	}, nil)
+	if initRec.Code != http.StatusOK {
+		t.Fatalf("replica A initiate status=%d body=%s", initRec.Code, initRec.Body.String())
+	}
+	var initOut gen.Blob
+	_ = json.Unmarshal(initRec.Body.Bytes(), &initOut)
+	putReq, _ := http.NewRequest(http.MethodPut, *initOut.UploadUrl, bytes.NewReader(payload))
+	for k, v := range *initOut.UploadHeaders {
+		putReq.Header.Set(k, v)
+	}
+	putResp, err := http.DefaultClient.Do(putReq)
+	if err != nil {
+		t.Fatalf("PUT staged object: %v", err)
+	}
+	_ = putResp.Body.Close()
+	if putResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT staged object status=%d, want 200", putResp.StatusCode)
+	}
+
+	// 2. Construct Replica B with an EMPTY in-memory stagingTracker sharing the
+	// same GCS store, metadata repo, and authz enforcer.
+	replicaBHandler, err := blobs.NewHandler(blobs.Config{
+		Blobs:  fx.gcsStore,
+		Meta:   fx.devStore.Blobs,
+		Tiers:  fx.prodStore.StorageObjectTiers(),
+		TierTx: fx.prodStore,
+		Meter:  fx.usageMeter,
+		Clock:  fx.clock,
+		Logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("blobs.NewHandler(replica B): %v", err)
+	}
+	replicaBMW, err := enforcer.NewMiddleware(enforcer.MiddlewareConfig{
+		Enforcer:      fx.enforcer,
+		Authenticator: fx.authn,
+		Auditor:       enforcer.NewMemoryAuditRecorder(),
+		Logger:        slog.New(slog.NewJSONHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("enforcer.NewMiddleware(replica B): %v", err)
+	}
+	replicaBRouter := chi.NewRouter()
+	replicaBRouter.Use(replicaBMW.Handler)
+	gen.HandlerFromMux(blobs.WrapServer(gen.Unimplemented{}, replicaBHandler), replicaBRouter)
+
+	// 3. Inject transient GCS listing failure -> Replica B MUST return 503 (NOT 404).
+	fx.gcsDouble.failListStaged.Store(true)
+	fin503 := doJSON(t, replicaBRouter, http.MethodPost, "/api/v1/blobs/uploads", ownerTok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256":       digest,
+		"size":         size,
+		"content_type": "text/plain",
+		"finalize":     true,
+	}, nil)
+	if fin503.Code != http.StatusServiceUnavailable {
+		t.Fatalf("finalize with failing ListStagedUploadIDs status=%d, want 503 (not false 404); body=%s", fin503.Code, fin503.Body.String())
+	}
+	var prob httpx.Problem
+	if err := json.Unmarshal(fin503.Body.Bytes(), &prob); err != nil {
+		t.Fatalf("decode 503 Problem: %v", err)
+	}
+	if prob.Code != httpx.CodeUnavailable {
+		t.Fatalf("503 Problem code = %q, want %q", prob.Code, httpx.CodeUnavailable)
+	}
+
+	// 4. Once GCS listing recovers, the exact same finalize request on Replica B succeeds (200 OK).
+	fx.gcsDouble.failListStaged.Store(false)
+	finOK := doJSON(t, replicaBRouter, http.MethodPost, "/api/v1/blobs/uploads", ownerTok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256":       digest,
+		"size":         size,
+		"content_type": "text/plain",
+		"finalize":     true,
+	}, nil)
+	if finOK.Code != http.StatusOK {
+		t.Fatalf("finalize after ListStagedUploadIDs recovery status=%d body=%s", finOK.Code, finOK.Body.String())
+	}
+
+	// 5. Verify genuine missing upload (ListStagedUploadIDs succeeds with empty list)
+	// STILL returns 404 Not Found.
+	missingSHA := sha256Hex([]byte("never-uploaded-anywhere"))
+	fin404 := doJSON(t, replicaBRouter, http.MethodPost, "/api/v1/blobs/uploads", ownerTok, gen.CreateBlobUploadJSONRequestBody{
+		"sha256":       missingSHA,
+		"size":         23,
+		"content_type": "text/plain",
+		"finalize":     true,
+	}, nil)
+	if fin404.Code != http.StatusNotFound {
+		t.Fatalf("finalize genuinely missing object status=%d, want 404; body=%s", fin404.Code, fin404.Body.String())
 	}
 }

@@ -771,8 +771,13 @@ func (h *Handler) handleFinalizeStaged(
 	staged stagedBlobStore,
 	now time.Time,
 ) {
-	candidates := h.collectStagedCandidates(ctx, acct, in, staged)
+	candidates, listErr := h.collectStagedCandidates(ctx, acct, in, staged)
 	if len(candidates) == 0 {
+		if listErr != nil {
+			h.logOutcome(ctx, slog.LevelError, acct, in.botID, in.runID, "finalize_list_staged_failed")
+			writeFinalizeListError(w, r, ctx, listErr)
+			return
+		}
 		h.logOutcome(ctx, slog.LevelWarn, acct, in.botID, in.runID, "finalize_object_missing")
 		httpx.ErrorContext(w, ctx, http.StatusNotFound, httpx.CodeNotFound, errors.New("uploaded blob object not found in storage"))
 		return
@@ -878,15 +883,26 @@ func (h *Handler) handleFinalizeStaged(
 			Field:   "/size",
 			Message: "declared size does not match uploaded object size",
 		})
+	case listErr != nil:
+		h.logOutcome(ctx, slog.LevelError, acct, in.botID, in.runID, "finalize_list_staged_failed")
+		writeFinalizeListError(w, r, ctx, listErr)
 	default:
 		h.logOutcome(ctx, slog.LevelWarn, acct, in.botID, in.runID, "finalize_object_missing")
 		httpx.ErrorContext(w, ctx, http.StatusNotFound, httpx.CodeNotFound, errors.New("uploaded blob object not found in storage"))
 	}
 }
 
-func (h *Handler) collectStagedCandidates(ctx context.Context, acct string, in validatedUpload, staged stagedBlobStore) []string {
+func writeFinalizeListError(w http.ResponseWriter, r *http.Request, ctx context.Context, err error) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		httpx.FromError(w, r, err)
+		return
+	}
+	httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("staged blob lookup temporarily unavailable"))
+}
+
+func (h *Handler) collectStagedCandidates(ctx context.Context, acct string, in validatedUpload, staged stagedBlobStore) ([]string, error) {
 	if in.uploadID != "" {
-		return []string{in.uploadID}
+		return []string{in.uploadID}, nil
 	}
 	seen := make(map[string]struct{})
 	out := make([]string, 0, 4)
@@ -896,7 +912,8 @@ func (h *Handler) collectStagedCandidates(ctx context.Context, acct string, in v
 			out = append(out, uid)
 		}
 	}
-	if remoteIDs, err := staged.ListStagedUploadIDs(ctx, in.sha256); err == nil {
+	remoteIDs, listErr := staged.ListStagedUploadIDs(ctx, in.sha256)
+	if listErr == nil {
 		for _, uid := range remoteIDs {
 			if _, dup := seen[uid]; !dup {
 				seen[uid] = struct{}{}
@@ -904,7 +921,7 @@ func (h *Handler) collectStagedCandidates(ctx context.Context, acct string, in v
 			}
 		}
 	}
-	return out
+	return out, listErr
 }
 
 func (h *Handler) writeIdempotentFinalized(
@@ -1606,14 +1623,17 @@ func WireApp(a *app.App) {
 
 	devDialect := devices.DialectPostgres
 	bilDialect := storebilling.DialectPostgres
+	prodDialect := prodcap.DialectPostgres
 	if core.Dialect() == corestore.DialectSQLite {
 		devDialect = devices.DialectSQLite
 		bilDialect = storebilling.DialectSQLite
+		prodDialect = prodcap.DialectSQLite
 	}
 
 	devStore, err := devices.NewStore(core.DB(), devDialect, devices.WithLogger(a.Logger), devices.WithClock(a.Clock))
 	if err != nil {
 		logWireFailure(a.Logger, "wire_devices_store_failed")
+		markBlobsNotReady(a, err)
 		return
 	}
 	a.Repos.Register("devices.store", devStore)
@@ -1624,17 +1644,18 @@ func WireApp(a *app.App) {
 		gcsStore, gcsErr := buildGCSStoreFromApp(a)
 		if gcsErr != nil {
 			logWireFailure(a.Logger, "wire_gcs_store_failed")
+			markBlobsNotReady(a, gcsErr)
 			return
 		}
 		blobStore = gcsStore
 		a.Blobs = gcsStore
 	}
 
-	var tierStore StorageObjectTierStore
-	if rawTiers, ok := a.Repos.Lookup(prodcap.RepoNameStorageObjectTiers); ok {
-		if ts, ok := rawTiers.(StorageObjectTierStore); ok {
-			tierStore = ts
-		}
+	tierStore, tierTx, tierErr := resolveTierStoreAndTx(a, core, prodDialect)
+	if tierErr != nil {
+		logWireFailure(a.Logger, "wire_prodcap_store_failed")
+		markBlobsNotReady(a, tierErr)
+		return
 	}
 
 	var usageMeter ports.UsageMeter
@@ -1665,7 +1686,7 @@ func WireApp(a *app.App) {
 		Blobs:           blobStore,
 		Meta:            devStore.Blobs,
 		Tiers:           tierStore,
-		TierTx:          a.Tx,
+		TierTx:          tierTx,
 		Meter:           usageMeter,
 		IdempotencyRepo: a.Repos.Idempotency,
 		Clock:           a.Clock,
@@ -1673,6 +1694,7 @@ func WireApp(a *app.App) {
 	})
 	if err != nil {
 		logWireFailure(a.Logger, "wire_handler_failed")
+		markBlobsNotReady(a, err)
 		return
 	}
 
@@ -1683,6 +1705,57 @@ func WireApp(a *app.App) {
 		a.APIMiddlewares = append(a.APIMiddlewares, srv.resolveMiddleware)
 	}
 	a.Server = srv
+}
+
+// resolveTierStoreAndTx pairs StorageObjectTierStore with the exact ports.Tx
+// whose InTx context key matches the repo. In hugo-cloud's startup sequence,
+// mcpskills.WireCloud populates a.Tx before prodcap.WireCloud runs, so a.Tx
+// typically points to *mcpskills.Store rather than the *prodcap.Store that owns
+// StorageObjectTierRepo. When a matching *prodcap.Store is not already
+// registered, this constructs a paired *prodcap.Store over core.DB() so List
+// and Put always execute inside one SQL transaction with PostgreSQL RLS
+// app.account_id set.
+func resolveTierStoreAndTx(a *app.App, core *corestore.Store, dialect prodcap.Dialect) (StorageObjectTierStore, ports.Tx, error) {
+	if rawStore, ok := a.Repos.Lookup("prodcap.store"); ok {
+		if ps, ok := rawStore.(*prodcap.Store); ok && ps != nil {
+			return ps.StorageObjectTiers(), ps, nil
+		}
+	}
+
+	if rawTiers, ok := a.Repos.Lookup(prodcap.RepoNameStorageObjectTiers); ok {
+		if repo, ok := rawTiers.(*prodcap.StorageObjectTierRepo); ok && repo != nil {
+			if ps, ok := a.Tx.(*prodcap.Store); ok && ps != nil && ps.StorageObjectTiers() == repo {
+				return repo, ps, nil
+			}
+			ps, err := prodcap.NewFromGORM(core.DB(), dialect, prodcap.WithLogger(a.Logger), prodcap.WithClock(a.Clock))
+			if err != nil {
+				return nil, nil, err
+			}
+			return ps.StorageObjectTiers(), ps, nil
+		}
+		if ts, ok := rawTiers.(StorageObjectTierStore); ok && ts != nil {
+			return ts, a.Tx, nil
+		}
+	}
+
+	if core != nil && core.DB() != nil && core.DB().Migrator().HasTable(&prodcap.StorageObjectTier{}) {
+		ps, err := prodcap.NewFromGORM(core.DB(), dialect, prodcap.WithLogger(a.Logger), prodcap.WithClock(a.Clock))
+		if err != nil {
+			return nil, nil, err
+		}
+		return ps.StorageObjectTiers(), ps, nil
+	}
+
+	return nil, nil, nil
+}
+
+func markBlobsNotReady(a *app.App, err error) {
+	if a == nil || err == nil {
+		return
+	}
+	a.AddReadinessCheck("blobs", func(context.Context) error {
+		return err
+	})
 }
 
 func buildGCSStoreFromApp(a *app.App) (*gcs.Store, error) {
