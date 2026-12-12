@@ -26,6 +26,7 @@ import (
 	runsapi "github.com/hugo-ai/hugo/internal/cloud/api/runs"
 	apisignin "github.com/hugo-ai/hugo/internal/cloud/api/signin"
 	skillsapi "github.com/hugo-ai/hugo/internal/cloud/api/skills"
+	tokenpolicyapi "github.com/hugo-ai/hugo/internal/cloud/api/tokenpolicy"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/entitlements"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
@@ -106,4 +107,5 @@ func init() {
 	register(cloudchannels.WireApp)
 	register(assignments.WireApp)
 	register(computerctl.WireApp)
+	register(tokenpolicyapi.WireApp)
 }

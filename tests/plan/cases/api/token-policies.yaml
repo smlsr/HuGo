@@ -1,0 +1,178 @@
+ticket: CAP-AUTH-TOKEN-TTL
+suite: api-token-policies
+cases:
+- id: CAP-AUTH-TOKEN-TTL-LIST-VIEWER-ALLOW
+  ticket: CAP-AUTH-TOKEN-TTL
+  ac: AC1
+  operationId: listTokenPolicies
+  method: GET
+  path: /api/v1/token-policies
+  persona: viewer@acme.test
+  account: acme
+  authz:
+    obj: token_policy
+    act: read
+  expected_status: 200
+  description: Viewer in acme lists effective token policies for all 5 classes with inherited platform bounds.
+
+- id: CAP-AUTH-TOKEN-TTL-PUT-VIEWER-DENY
+  ticket: CAP-AUTH-TOKEN-TTL
+  ac: AC1
+  operationId: putTokenPolicy
+  method: PUT
+  path: /api/v1/token-policies/companion_daemon
+  persona: viewer@acme.test
+  account: acme
+  authz:
+    obj: token_policy
+    act: admin
+  expected_status: 403
+  description: Viewer lacks token_policy:admin and is denied updating tenant token policies.
+
+- id: CAP-AUTH-TOKEN-TTL-PUT-EXCEEDS-PLATFORM-CEILING
+  ticket: CAP-AUTH-TOKEN-TTL
+  ac: AC1
+  operationId: putTokenPolicy
+  method: PUT
+  path: /api/v1/token-policies/companion_daemon
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: token_policy
+    act: admin
+  expected_status: 422
+  description: Tenant admin attempting to exceed platform max_lifetime ceiling receives 422 validation_failed.
+
+- id: CAP-AUTH-TOKEN-TTL-PUT-OWNER-ALLOW
+  ticket: CAP-AUTH-TOKEN-TTL
+  ac: AC1
+  operationId: putTokenPolicy
+  method: PUT
+  path: /api/v1/token-policies/companion_daemon
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: token_policy
+    act: admin
+  expected_status: 200
+  description: Owner updates companion_daemon token policy within platform bounds; issued sessions reflect updated TTLs.
+
+- id: CAP-AUTH-TOKEN-TTL-PLATFORM-LIST-TENANT-DENY
+  ticket: CAP-AUTH-TOKEN-TTL
+  ac: AC2
+  operationId: listPlatformTokenPolicies
+  method: GET
+  path: /api/v1/platform/token-policies
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: platform
+    act: read
+  expected_status: 403
+  description: Tenant owner without platform:read is denied reading platform token bounds.
+
+- id: CAP-AUTH-TOKEN-TTL-PLATFORM-LIST-OPERATOR-ALLOW
+  ticket: CAP-AUTH-TOKEN-TTL
+  ac: AC2
+  operationId: listPlatformTokenPolicies
+  method: GET
+  path: /api/v1/platform/token-policies
+  persona: operator@hugo.test
+  account: platform
+  authz:
+    obj: platform
+    act: read
+  expected_status: 200
+  description: Platform operator lists platform-wide token defaults and hard min/max bounds.
+
+- id: CAP-AUTH-TOKEN-TTL-PLATFORM-PUT-OPERATOR-ALLOW
+  ticket: CAP-AUTH-TOKEN-TTL
+  ac: AC2
+  operationId: putPlatformTokenPolicy
+  method: PUT
+  path: /api/v1/platform/token-policies/subagent_worker
+  persona: operator@hugo.test
+  account: platform
+  authz:
+    obj: platform
+    act: admin
+  expected_status: 200
+  description: Platform operator tightens subagent_worker hard bounds with immutable audit trail.
+
+- id: CAP-AUTH-TOKEN-TTL-REAUTH-CREATE-PUBLIC-PROOF
+  ticket: CAP-AUTH-TOKEN-TTL
+  ac: AC3
+  operationId: createReauthRequest
+  method: POST
+  path: /api/v1/auth/reauth/requests
+  persona: companion:atlas
+  account: acme
+  public: true
+  expected_status: 201
+  description: Expired companion_daemon submits signed proof and parked_run_id; returns single-use poll_secret and notifies owner human endpoints.
+
+- id: CAP-AUTH-TOKEN-TTL-REAUTH-LIST-OWNER
+  ticket: CAP-AUTH-TOKEN-TTL
+  ac: AC3
+  operationId: listReauthRequests
+  method: GET
+  path: /api/v1/auth/reauth/requests
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: self
+    act: read
+  expected_status: 200
+  description: Owner lists pending re-auth requests in active tenant without challenge_hash exposure.
+
+- id: CAP-AUTH-TOKEN-TTL-REAUTH-APPROVE-CROSS-TENANT-404
+  ticket: CAP-AUTH-TOKEN-TTL
+  ac: AC3
+  operationId: approveReauthRequest
+  method: POST
+  path: /api/v1/auth/reauth/requests/{requestId}/approve
+  persona: owner@globex.test
+  account: globex
+  authz:
+    obj: self
+    act: write
+  expected_status: 404
+  description: Cross-tenant caller attempting to approve another tenant's re-auth request receives 404 not_found.
+
+- id: CAP-AUTH-TOKEN-TTL-REAUTH-APPROVE-OWNER
+  ticket: CAP-AUTH-TOKEN-TTL
+  ac: AC3
+  operationId: approveReauthRequest
+  method: POST
+  path: /api/v1/auth/reauth/requests/{requestId}/approve
+  persona: owner@acme.test
+  account: acme
+  authz:
+    obj: self
+    act: write
+  expected_status: 200
+  description: Owner approves pending companion re-auth request.
+
+- id: CAP-AUTH-TOKEN-TTL-REAUTH-POLL-ATOMIC-CONSUME
+  ticket: CAP-AUTH-TOKEN-TTL
+  ac: AC3
+  operationId: pollReauthRequest
+  method: POST
+  path: /api/v1/auth/reauth/requests/{requestId}/poll
+  persona: companion:atlas
+  account: acme
+  public: true
+  expected_status: 200
+  description: Companion polls approved request with valid poll_secret, atomically consuming it once for a fresh class-scoped Session.
+
+- id: CAP-AUTH-TOKEN-TTL-REAUTH-POLL-REPLAY-401
+  ticket: CAP-AUTH-TOKEN-TTL
+  ac: AC3
+  operationId: pollReauthRequest
+  method: POST
+  path: /api/v1/auth/reauth/requests/{requestId}/poll
+  persona: companion:atlas
+  account: acme
+  public: true
+  expected_status: 401
+  description: Re-polling an already-consumed re-auth request or sending an invalid poll_secret returns uniform 401 invalid_credentials.

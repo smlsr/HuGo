@@ -69,6 +69,7 @@ import {
   type ShellTheme,
 } from './routes';
 import { VersionFooter, fetchFleetHealthFromApi } from './VersionFooter';
+import { PortalTokenPoliciesPage } from '../routes/portal-token-policies';
 
 export {
   SHELL_NAV_ITEMS,
@@ -689,7 +690,29 @@ export function createAppRouter({
       path: def.path,
       component: () => {
         const Custom = screens?.[def.id];
-        return Custom ? <Custom /> : <ShellScreenView definition={def} />;
+        if (Custom) {
+          return <Custom />;
+        }
+        if (def.id === 'S45') {
+          return (
+            <PermissionGate
+              require={def.requiredPermissions}
+              fallback={
+                <section data-testid={def.testId}>
+                  <div data-testid="shell-forbidden">
+                    <ScreenState
+                      state="error"
+                      errorMessage="You do not have permission to view token policies."
+                    />
+                  </div>
+                </section>
+              }
+            >
+              <PortalTokenPoliciesPage />
+            </PermissionGate>
+          );
+        }
+        return <ShellScreenView definition={def} />;
       },
     }),
   );

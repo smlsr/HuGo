@@ -30,7 +30,8 @@ export type ScreenId =
   | 'S27'
   | 'S28'
   | 'S29'
-  | 'S30';
+  | 'S30'
+  | 'S45';
 
 export type ShellTheme = 'dark' | 'light' | 'high-contrast';
 
@@ -208,6 +209,15 @@ export const SHELL_NAV_ITEMS: readonly ShellNavItem[] = [
     testId: 'nav-portal-policies',
     section: 'portal',
     requiredPermissions: [{ obj: 'policy', act: 'read' }],
+  },
+  {
+    id: 'portal-token-policies',
+    screenId: 'S45',
+    label: 'Token Policies',
+    to: '/portal/token-policies',
+    testId: 'nav-portal-token-policies',
+    section: 'portal',
+    requiredPermissions: [{ obj: 'token_policy', act: 'read' }],
   },
   {
     id: 'portal-publisher',
@@ -473,5 +483,13 @@ export const WEB_SCREEN_ROUTES: readonly ScreenRouteDefinition[] = [
     description: 'Approve a device or extension by entering its code or scanning a QR.',
     testId: 'screen-link',
     requiredPermissions: [{ obj: 'device', act: 'write' }],
+  },
+  {
+    id: 'S45',
+    path: '/portal/token-policies',
+    title: 'Token & Expiry Policies',
+    description: 'Configure per-class token lifetimes within platform bounds.',
+    testId: 'screen-portal-token-policies',
+    requiredPermissions: [{ obj: 'token_policy', act: 'read' }],
   },
 ] as const;
