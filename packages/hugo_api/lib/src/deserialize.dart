@@ -66,6 +66,17 @@ import 'package:hugo_api/src/model/policy_test_action.dart';
 import 'package:hugo_api/src/model/policy_test_input.dart';
 import 'package:hugo_api/src/model/policy_test_result.dart';
 import 'package:hugo_api/src/model/problem.dart';
+import 'package:hugo_api/src/model/public_changelog_entry.dart';
+import 'package:hugo_api/src/model/public_client_download.dart';
+import 'package:hugo_api/src/model/public_client_release.dart';
+import 'package:hugo_api/src/model/public_clients_catalog.dart';
+import 'package:hugo_api/src/model/public_cloud_status.dart';
+import 'package:hugo_api/src/model/public_connected_agents_summary.dart';
+import 'package:hugo_api/src/model/public_corpus_info.dart';
+import 'package:hugo_api/src/model/public_platform_links.dart';
+import 'package:hugo_api/src/model/public_platform_status.dart';
+import 'package:hugo_api/src/model/public_probed_summary.dart';
+import 'package:hugo_api/src/model/public_service_status.dart';
 import 'package:hugo_api/src/model/push_token.dart';
 import 'package:hugo_api/src/model/put_credential_grants_request.dart';
 import 'package:hugo_api/src/model/put_entitlement_overrides_request.dart';
@@ -275,6 +286,40 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PolicyTestResult.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Problem':
           return Problem.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PublicChangelogEntry':
+          return PublicChangelogEntry.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PublicClientChannel':
+          
+          
+        case 'PublicClientDownload':
+          return PublicClientDownload.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PublicClientRelease':
+          return PublicClientRelease.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PublicClientsCatalog':
+          return PublicClientsCatalog.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PublicCloudOverallStatus':
+          
+          
+        case 'PublicCloudStatus':
+          return PublicCloudStatus.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PublicConnectedAgentsSummary':
+          return PublicConnectedAgentsSummary.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PublicCorpusInfo':
+          return PublicCorpusInfo.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PublicPlatformLinks':
+          return PublicPlatformLinks.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PublicPlatformStatus':
+          return PublicPlatformStatus.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PublicProbedSummary':
+          return PublicProbedSummary.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PublicServiceHealthStatus':
+          
+          
+        case 'PublicServiceParity':
+          
+          
+        case 'PublicServiceStatus':
+          return PublicServiceStatus.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PushToken':
           return PushToken.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PutCredentialGrantsRequest':

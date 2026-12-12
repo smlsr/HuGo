@@ -14,6 +14,10 @@ Precedence: flag > environment > `config/<env>.env` > default. Secrets come only
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://hugo-otel-collector:4317` | all | no |
 | `health.public_detail` | `true` (dev, qa, staging, uat), `false` (prod) | cloud | no |
 | `fleet.endpoints` | internal service names (JSON service → base URL) | cloud | no |
+| `HUGO_PUBLIC_PORTAL_URL` | `https://hugoai.smldev.net` (CR-016) | cloud | no |
+| `HUGO_PUBLIC_DOWNLOADS_BASE_URL` | `https://downloads.hugoai.smldev.net` (CR-016) | cloud | no |
+| `HUGO_PUBLIC_CORS_ORIGINS` | `https://hugo.smldev.net` (non-prod also allows `https://*.pages.dev`; CR-016) | cloud | no |
+| `HUGO_RELEASES_MANIFEST_PATH` | embedded `config/releases/manifest.yaml` when unset (CR-016) | cloud | no |
 | `BUILD_NUMBER`, `COMMIT_HASH`, `RELEASE_SHA`, `BUILD_DATE` | build env only (VERSIONING.md) | build | no |
 | `inference.bifrost_url` | `http://hugo-bifrost:8080` | cloud | no |
 | `inference.vk_header` | `x-bf-vk` (verified on `maximhq/bifrost:v2.9.0`, `D-021`) | cloud | no |

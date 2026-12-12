@@ -515,9 +515,30 @@ check_otlp() {
   rm -f "$hdr" "$body"
 }
 
+check_portal_public_status() {
+  local hdr body ver commit
+  hdr="$(mktemp)"
+  body="$(mktemp)"
+  run_probe "$hdr" "$body" "${APP_URL}/api/v1/public/platform-status"
+  ver="$(extract_header "$hdr" "X-Hugo-Version")"
+  commit="$(extract_header "$hdr" "X-Hugo-Commit")"
+
+  if is_tls_curl_exit "$PROBE_RC"; then
+    failures=$((failures + 1))
+    emit_check "portal-public-status" "false" "PROVISIONING" "certificate provisioning: TLS handshake not yet ready on ${APP_URL}/api/v1/public/platform-status (curl exit ${PROBE_RC})" "$RETRY_HINT"
+  elif [ "$PROBE_CODE" = "200" ] && grep -q '"schemaVersion"' "$body" && version_valid "$ver" && [ -n "$commit" ]; then
+    emit_check "portal-public-status" "true" "$PROBE_CODE" "GET ${APP_URL}/api/v1/public/platform-status ok (X-Hugo-Version: ${ver}, X-Hugo-Commit: ${commit})" ""
+  else
+    failures=$((failures + 1))
+    emit_check "portal-public-status" "false" "$PROBE_CODE" "GET ${APP_URL}/api/v1/public/platform-status expected 200 JSON with schemaVersion and stamped X-Hugo-Version/X-Hugo-Commit (got HTTP ${PROBE_CODE}, ver='${ver}', commit='${commit}')" "Verify HTTPRoute hugo-portal-api-route (/api/ on portal host) and hugo-cloud-api deployment"
+  fi
+  rm -f "$hdr" "$body"
+}
+
 check_web_root
 check_web_health_page
 check_web_healthz
+check_portal_public_status
 check_api_healthz
 check_api_planned
 check_scim

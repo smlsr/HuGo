@@ -600,6 +600,13 @@ func (m *Middleware) Handler(next http.Handler) http.Handler {
 			httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
 			return
 		}
+		if !allowed && op.Obj == "platform" && principal.Domain() != PlatformDomain {
+			allowed, err = m.enforcer.Enforce(r.Context(), principal.Subject, PlatformDomain, op.Obj, op.Act)
+			if err != nil {
+				httpx.ErrorContext(w, r.Context(), http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
+				return
+			}
+		}
 		if !allowed {
 			m.recordRefusalAudit(r.Context(), principal, op, "forbidden", http.StatusForbidden)
 			httpx.ErrorContext(w, r.Context(), http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))

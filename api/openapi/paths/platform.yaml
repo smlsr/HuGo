@@ -164,3 +164,116 @@
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
       '503':
         $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/openapi.json:
+  get:
+    operationId: getPrivateOpenAPIJSON
+    tags:
+    - platform
+    summary: Get full private and external OpenAPI 3.1 specification (JSON)
+    description: |
+      Returns the complete bundled OpenAPI 3.1 JSON document covering 100% of
+      private, internal, daemon, platform-admin, and external operations,
+      schemas, headers, and `x-authz` / `x-status` extensions. Requires
+      Casbin `platform:read` authorization.
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-016
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform
+      act: read
+    responses:
+      '200':
+        description: Full bundled private and external OpenAPI 3.1 JSON document
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            description: Private non-cacheable directive (`private, no-store`).
+            schema:
+              type: string
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+            example:
+              openapi: 3.1.0
+              info:
+                title: HUGO Private & External API
+                version: v1
+              paths: {}
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/openapi.yaml:
+  get:
+    operationId: getPrivateOpenAPIYAML
+    tags:
+    - platform
+    summary: Get full private and external OpenAPI 3.1 specification (YAML)
+    description: |
+      Returns the complete bundled OpenAPI 3.1 YAML document covering 100% of
+      private, internal, daemon, platform-admin, and external operations,
+      schemas, headers, and `x-authz` / `x-status` extensions. Requires
+      Casbin `platform:read` authorization.
+    x-audience: internal
+    x-status: implemented
+    x-ticket: CR-016
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform
+      act: read
+    responses:
+      '200':
+        description: Full bundled private and external OpenAPI 3.1 YAML document
+        headers:
+          X-Hugo-Version:
+            $ref: '../hugo.v1.yaml#/components/headers/Version'
+          X-Hugo-Commit:
+            description: 9-character lowercase commit short hash (or dev) of the responding API instance.
+            schema:
+              type: string
+          Cache-Control:
+            description: Private non-cacheable directive (`private, no-store`).
+            schema:
+              type: string
+        content:
+          application/yaml:
+            schema:
+              type: string
+            example: |
+              openapi: 3.1.0
+              info:
+                title: HUGO Private & External API
+                version: v1
+              paths: {}
+      '400':
+        $ref: '../hugo.v1.yaml#/components/responses/BadRequest'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '429':
+        $ref: '../hugo.v1.yaml#/components/responses/RateLimited'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+      '503':
+        $ref: '../hugo.v1.yaml#/components/responses/Unavailable'

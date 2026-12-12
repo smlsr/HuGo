@@ -2669,6 +2669,133 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/public/platform-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get public platform status, client releases, and changelog
+         * @description Returns sanitized public platform health, build metadata, probed fleet
+         *     service status, aggregate connected-agent counts, client download
+         *     catalog (`macos`, `windows`, `linux`, `ios`, `android`, `extension`,
+         *     `cli`), and release changelog for the public marketing and status site.
+         *
+         *     - Always returns HTTP `200 OK` even when one or more downstream
+         *       services are degraded or down (`cloud.status` becomes `degraded` or
+         *       `outage`).
+         *     - `cloud.probedSummary` counts probed services only (never heartbeat
+         *       agents, per `D-V6`). `cloud.connectedAgentsSummary` reports aggregate
+         *       online counts only and falls back safely to zeros when unavailable.
+         *     - Never exposes tenant IDs, user emails, device hostnames, internal IPs,
+         *       Kubernetes pod names, DSNs, or secrets.
+         *     - Supports `GET`, `HEAD`, and CORS preflight `OPTIONS` with `Vary: Origin`
+         *       and configurable allowed origins (`HUGO_PUBLIC_CORS_ORIGINS`,
+         *       defaulting to `https://hugo.smldev.net`).
+         */
+        get: operations["getPublicPlatformStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/openapi.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get bundled external OpenAPI 3.1 specification (JSON)
+         * @description Returns the standalone bundled OpenAPI 3.1 JSON document covering all
+         *     public and external customer REST & SCIM endpoints, excluding internal
+         *     platform-admin and daemon plumbing operations. Supports `GET`, `HEAD`,
+         *     and CORS preflight `OPTIONS`.
+         */
+        get: operations["getPublicOpenAPIJSON"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/openapi.yaml": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get bundled external OpenAPI 3.1 specification (YAML)
+         * @description Returns the standalone bundled OpenAPI 3.1 YAML document covering all
+         *     public and external customer REST & SCIM endpoints, excluding internal
+         *     platform-admin and daemon plumbing operations. Supports `GET`, `HEAD`,
+         *     and CORS preflight `OPTIONS`.
+         */
+        get: operations["getPublicOpenAPIYAML"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/openapi.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get full private and external OpenAPI 3.1 specification (JSON)
+         * @description Returns the complete bundled OpenAPI 3.1 JSON document covering 100% of
+         *     private, internal, daemon, platform-admin, and external operations,
+         *     schemas, headers, and `x-authz` / `x-status` extensions. Requires
+         *     Casbin `platform:read` authorization.
+         */
+        get: operations["getPrivateOpenAPIJSON"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/openapi.yaml": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get full private and external OpenAPI 3.1 specification (YAML)
+         * @description Returns the complete bundled OpenAPI 3.1 YAML document covering 100% of
+         *     private, internal, daemon, platform-admin, and external operations,
+         *     schemas, headers, and `x-authz` / `x-status` extensions. Requires
+         *     Casbin `platform:read` authorization.
+         */
+        get: operations["getPrivateOpenAPIYAML"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/fleet": {
         parameters: {
             query?: never;
@@ -4156,6 +4283,137 @@ export interface components {
         /** @description Atomically replaces the set of bot IDs authorized to resolve a vault credential during daemon-side dispatch. */
         PutCredentialGrantsRequest: {
             allowed_bot_ids: string[];
+        };
+        /**
+         * @description Aggregate public health status of the HUGO cloud fleet.
+         * @enum {string}
+         */
+        PublicCloudOverallStatus: "operational" | "degraded" | "outage";
+        /**
+         * @description Public health status of one probed cloud service.
+         * @enum {string}
+         */
+        PublicServiceHealthStatus: "operational" | "degraded" | "down";
+        /**
+         * @description Version parity of a probed service relative to the responding API gateway build.
+         * @enum {string}
+         */
+        PublicServiceParity: "synced" | "drift";
+        /**
+         * @description Distribution channel for a client release or changelog entry.
+         * @enum {string}
+         */
+        PublicClientChannel: "stable" | "testflight" | "beta" | "early_access";
+        /** @description Public portal and status entrypoints derived from configured base URLs. */
+        PublicPlatformLinks: {
+            portalUrl: string;
+            loginUrl: string;
+            signupUrl: string;
+            statusPageUrl: string;
+        };
+        /** @description Aggregate counts strictly across probed cloud services (excluding heartbeat agents per D-V6). */
+        PublicProbedSummary: {
+            total: number;
+            up: number;
+            degraded: number;
+            down: number;
+            versionMatched: number;
+        };
+        /** @description Published runtime image, plugin bundle, and database schema corpus metadata. */
+        PublicCorpusInfo: {
+            computerImageVersion: string;
+            pluginsBundleHash: string;
+            schemaVersion: string;
+            builtAt: string;
+        };
+        /** @description Sanitized public status row for one probed fleet service (no internal hostnames or messages). */
+        PublicServiceStatus: {
+            id: string;
+            displayName: string;
+            area: string;
+            role: string;
+            optional: boolean;
+            status: components["schemas"]["PublicServiceHealthStatus"];
+            version: string;
+            parity: components["schemas"]["PublicServiceParity"];
+            latencyMs: number;
+            /** Format: int64 */
+            uptimeSeconds: number;
+        };
+        /** @description Aggregate counts of recently seen connected host daemons and companions (zero PII or identifiers). */
+        PublicConnectedAgentsSummary: {
+            hostsOnline: number;
+            companionsOnline: number;
+            heartbeatWindowSeconds: number;
+        };
+        /** @description Public build identity, fleet parity summary, service breakdown, and connected-agent totals. */
+        PublicCloudStatus: {
+            status: components["schemas"]["PublicCloudOverallStatus"];
+            allUp: boolean;
+            allVersionMatch: boolean;
+            version: string;
+            baseVersion: string;
+            build: string;
+            shortHash: string;
+            builtAt: string;
+            probedSummary: components["schemas"]["PublicProbedSummary"];
+            corpus: components["schemas"]["PublicCorpusInfo"];
+            services: components["schemas"]["PublicServiceStatus"][];
+            connectedAgentsSummary: components["schemas"]["PublicConnectedAgentsSummary"];
+        };
+        /** @description One downloadable artifact entry for a client platform release. */
+        PublicClientDownload: {
+            label: string;
+            kind: string;
+            arch: string;
+            url: string;
+            sha256: string;
+            /** Format: int64 */
+            sizeBytes: number;
+        };
+        /** @description Published release metadata and download artifacts for one client platform. */
+        PublicClientRelease: {
+            platform: string;
+            channel: components["schemas"]["PublicClientChannel"];
+            version: string;
+            baseVersion: string;
+            releasedAt: string;
+            buildNumber?: string;
+            minSupportedVersion?: string;
+            forceUpdateBelow?: string;
+            requirements?: string;
+            signing?: string;
+            appcastUrl?: string;
+            installCommand?: string;
+            downloads: components["schemas"]["PublicClientDownload"][];
+        };
+        /** @description Current download metadata across all seven HUGO client platforms. */
+        PublicClientsCatalog: {
+            macos: components["schemas"]["PublicClientRelease"];
+            windows: components["schemas"]["PublicClientRelease"];
+            linux: components["schemas"]["PublicClientRelease"];
+            ios: components["schemas"]["PublicClientRelease"];
+            android: components["schemas"]["PublicClientRelease"];
+            extension: components["schemas"]["PublicClientRelease"];
+            cli: components["schemas"]["PublicClientRelease"];
+        };
+        /** @description One public release note entry surfaced on the marketing and status site. */
+        PublicChangelogEntry: {
+            version: string;
+            date: string;
+            channel: components["schemas"]["PublicClientChannel"];
+            title: string;
+            highlights: string[];
+        };
+        /** @description Public platform status, client downloads, and changelog payload served by `GET /api/v1/public/platform-status`. */
+        PublicPlatformStatus: {
+            schemaVersion: number;
+            /** Format: date-time */
+            generatedAt: string;
+            links: components["schemas"]["PublicPlatformLinks"];
+            cloud: components["schemas"]["PublicCloudStatus"];
+            clients: components["schemas"]["PublicClientsCatalog"];
+            changelog: components["schemas"]["PublicChangelogEntry"][];
         };
     };
     responses: {
@@ -11805,6 +12063,408 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+        };
+    };
+    getPublicPlatformStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK (always returned even when downstream services are degraded or down) */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Public cache directive (`public, max-age=30, stale-while-revalidate=60`). */
+                    "Cache-Control"?: string;
+                    /** @description Always includes `Origin` so caches vary by CORS origin. */
+                    Vary?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "schemaVersion": 1,
+                     *       "generatedAt": "2026-12-12T18:00:00Z",
+                     *       "links": {
+                     *         "portalUrl": "https://hugoai.smldev.net",
+                     *         "loginUrl": "https://hugoai.smldev.net/login",
+                     *         "signupUrl": "https://hugoai.smldev.net/signup",
+                     *         "statusPageUrl": "https://hugoai.smldev.net/health"
+                     *       },
+                     *       "cloud": {
+                     *         "status": "operational",
+                     *         "allUp": true,
+                     *         "allVersionMatch": true,
+                     *         "version": "0.1.0.184.9d6463c87",
+                     *         "baseVersion": "0.1.0",
+                     *         "build": "184",
+                     *         "shortHash": "9d6463c87",
+                     *         "builtAt": "2026-12-12T17:00:00Z",
+                     *         "probedSummary": {
+                     *           "total": 6,
+                     *           "up": 6,
+                     *           "degraded": 0,
+                     *           "down": 0,
+                     *           "versionMatched": 6
+                     *         },
+                     *         "corpus": {
+                     *           "computerImageVersion": "0.1.0.184.9d6463c87",
+                     *           "pluginsBundleHash": "9d6463c87",
+                     *           "schemaVersion": "0008",
+                     *           "builtAt": "2026-12-12T17:00:00Z"
+                     *         },
+                     *         "services": [
+                     *           {
+                     *             "id": "hugo-cloud-api",
+                     *             "displayName": "Cloud API",
+                     *             "area": "Platform",
+                     *             "role": "gateway",
+                     *             "optional": false,
+                     *             "status": "operational",
+                     *             "version": "0.1.0.184.9d6463c87",
+                     *             "parity": "synced",
+                     *             "latencyMs": 0,
+                     *             "uptimeSeconds": 3600
+                     *           }
+                     *         ],
+                     *         "connectedAgentsSummary": {
+                     *           "hostsOnline": 0,
+                     *           "companionsOnline": 0,
+                     *           "heartbeatWindowSeconds": 60
+                     *         }
+                     *       },
+                     *       "clients": {
+                     *         "macos": {
+                     *           "platform": "macos",
+                     *           "channel": "stable",
+                     *           "version": "0.1.0.184.9d6463c87",
+                     *           "baseVersion": "0.1.0",
+                     *           "releasedAt": "2026-12-12T17:00:00Z",
+                     *           "buildNumber": "184",
+                     *           "minSupportedVersion": "0.1.0",
+                     *           "requirements": "macOS 14.0+ (Apple Silicon & Intel)",
+                     *           "signing": "Apple Developer ID + Notarized",
+                     *           "appcastUrl": "https://downloads.hugoai.smldev.net/macos/appcast.xml",
+                     *           "downloads": [
+                     *             {
+                     *               "label": "macOS Universal (DMG)",
+                     *               "kind": "dmg",
+                     *               "arch": "universal",
+                     *               "url": "https://downloads.hugoai.smldev.net/releases/0.1.0/HuGo-0.1.0-universal.dmg",
+                     *               "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                     *               "sizeBytes": 94371840
+                     *             }
+                     *           ]
+                     *         },
+                     *         "windows": {
+                     *           "platform": "windows",
+                     *           "channel": "stable",
+                     *           "version": "0.1.0.184.9d6463c87",
+                     *           "baseVersion": "0.1.0",
+                     *           "releasedAt": "2026-12-12T17:00:00Z",
+                     *           "buildNumber": "184",
+                     *           "minSupportedVersion": "0.1.0",
+                     *           "requirements": "Windows 11 / 10 (64-bit)",
+                     *           "signing": "Authenticode EV",
+                     *           "downloads": [
+                     *             {
+                     *               "label": "Windows x64 (MSIX)",
+                     *               "kind": "msix",
+                     *               "arch": "x64",
+                     *               "url": "https://downloads.hugoai.smldev.net/releases/0.1.0/HuGo-0.1.0-x64.msix",
+                     *               "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                     *               "sizeBytes": 88080384
+                     *             }
+                     *           ]
+                     *         },
+                     *         "linux": {
+                     *           "platform": "linux",
+                     *           "channel": "stable",
+                     *           "version": "0.1.0.184.9d6463c87",
+                     *           "baseVersion": "0.1.0",
+                     *           "releasedAt": "2026-12-12T17:00:00Z",
+                     *           "buildNumber": "184",
+                     *           "minSupportedVersion": "0.1.0",
+                     *           "requirements": "Linux x86_64 or arm64 (glibc 2.31+)",
+                     *           "downloads": [
+                     *             {
+                     *               "label": "Linux x64 (AppImage)",
+                     *               "kind": "appimage",
+                     *               "arch": "x64",
+                     *               "url": "https://downloads.hugoai.smldev.net/releases/0.1.0/HuGo-0.1.0-x86_64.AppImage",
+                     *               "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                     *               "sizeBytes": 91226112
+                     *             }
+                     *           ]
+                     *         },
+                     *         "ios": {
+                     *           "platform": "ios",
+                     *           "channel": "testflight",
+                     *           "version": "0.1.0.184.9d6463c87",
+                     *           "baseVersion": "0.1.0",
+                     *           "releasedAt": "2026-12-12T17:00:00Z",
+                     *           "buildNumber": "184",
+                     *           "minSupportedVersion": "0.1.0",
+                     *           "requirements": "iOS 17.0+",
+                     *           "downloads": [
+                     *             {
+                     *               "label": "iOS TestFlight",
+                     *               "kind": "testflight",
+                     *               "arch": "arm64",
+                     *               "url": "https://downloads.hugoai.smldev.net/ios/testflight",
+                     *               "sha256": "",
+                     *               "sizeBytes": 0
+                     *             }
+                     *           ]
+                     *         },
+                     *         "android": {
+                     *           "platform": "android",
+                     *           "channel": "beta",
+                     *           "version": "0.1.0.184.9d6463c87",
+                     *           "baseVersion": "0.1.0",
+                     *           "releasedAt": "2026-12-12T17:00:00Z",
+                     *           "buildNumber": "184",
+                     *           "minSupportedVersion": "0.1.0",
+                     *           "requirements": "Android 13+ (API 33+)",
+                     *           "downloads": [
+                     *             {
+                     *               "label": "Android arm64 (APK)",
+                     *               "kind": "apk",
+                     *               "arch": "arm64",
+                     *               "url": "https://downloads.hugoai.smldev.net/releases/0.1.0/HuGo-0.1.0-arm64.apk",
+                     *               "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                     *               "sizeBytes": 62914560
+                     *             }
+                     *           ]
+                     *         },
+                     *         "extension": {
+                     *           "platform": "extension",
+                     *           "channel": "early_access",
+                     *           "version": "0.1.0.184.9d6463c87",
+                     *           "baseVersion": "0.1.0",
+                     *           "releasedAt": "2026-12-12T17:00:00Z",
+                     *           "minSupportedVersion": "0.1.0",
+                     *           "requirements": "Chrome / Chromium / Edge 124+",
+                     *           "downloads": [
+                     *             {
+                     *               "label": "Browser Companion Extension (ZIP)",
+                     *               "kind": "zip",
+                     *               "arch": "any",
+                     *               "url": "https://downloads.hugoai.smldev.net/releases/0.1.0/HuGo-Extension-0.1.0.zip",
+                     *               "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                     *               "sizeBytes": 4194304
+                     *             }
+                     *           ]
+                     *         },
+                     *         "cli": {
+                     *           "platform": "cli",
+                     *           "channel": "stable",
+                     *           "version": "0.1.0.184.9d6463c87",
+                     *           "baseVersion": "0.1.0",
+                     *           "releasedAt": "2026-12-12T17:00:00Z",
+                     *           "minSupportedVersion": "0.1.0",
+                     *           "requirements": "macOS / Linux / Windows",
+                     *           "installCommand": "curl -fsSL https://downloads.hugoai.smldev.net/install.sh | sh",
+                     *           "downloads": [
+                     *             {
+                     *               "label": "CLI macOS arm64 (tar.gz)",
+                     *               "kind": "tarball",
+                     *               "arch": "arm64",
+                     *               "url": "https://downloads.hugoai.smldev.net/releases/0.1.0/hugo-cli-0.1.0-darwin-arm64.tar.gz",
+                     *               "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                     *               "sizeBytes": 18874368
+                     *             }
+                     *           ]
+                     *         }
+                     *       },
+                     *       "changelog": [
+                     *         {
+                     *           "version": "0.1.0",
+                     *           "date": "2026-12-12",
+                     *           "channel": "stable",
+                     *           "title": "Initial Public Platform Release",
+                     *           "highlights": [
+                     *             "Public platform status, client releases, and bundled OpenAPI 3.1 contracts"
+                     *           ]
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PublicPlatformStatus"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getPublicOpenAPIJSON: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Bundled external OpenAPI 3.1 JSON document */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Public cache directive (`public, max-age=60`). */
+                    "Cache-Control"?: string;
+                    /** @description Always includes `Origin` so caches vary by CORS origin. */
+                    Vary?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "openapi": "3.1.0",
+                     *       "info": {
+                     *         "title": "HUGO External API",
+                     *         "version": "v1"
+                     *       },
+                     *       "paths": {}
+                     *     }
+                     */
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getPublicOpenAPIYAML: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Bundled external OpenAPI 3.1 YAML document */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Public cache directive (`public, max-age=60`). */
+                    "Cache-Control"?: string;
+                    /** @description Always includes `Origin` so caches vary by CORS origin. */
+                    Vary?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example openapi: 3.1.0
+                     *     info:
+                     *       title: HUGO External API
+                     *       version: v1
+                     *     paths: {}
+                     */
+                    "application/yaml": string;
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getPrivateOpenAPIJSON: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Full bundled private and external OpenAPI 3.1 JSON document */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Private non-cacheable directive (`private, no-store`). */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "openapi": "3.1.0",
+                     *       "info": {
+                     *         "title": "HUGO Private & External API",
+                     *         "version": "v1"
+                     *       },
+                     *       "paths": {}
+                     *     }
+                     */
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    getPrivateOpenAPIYAML: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Full bundled private and external OpenAPI 3.1 YAML document */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
+                    /** @description Private non-cacheable directive (`private, no-store`). */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example openapi: 3.1.0
+                     *     info:
+                     *       title: HUGO Private & External API
+                     *       version: v1
+                     *     paths: {}
+                     */
+                    "application/yaml": string;
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
         };
     };
     getFleetDetail: {
