@@ -101,13 +101,16 @@ def compute_timeout(entries: list[dict[str, Any]]) -> int:
     infra_entries = [e for e in entries if e["kind"] == "infra"]
     if infra_entries:
         if all(int(e["total_shards"]) >= 2 for e in infra_entries):
-            return 15
-        return 20
+            return 18
+        return 25
+
+    if len(non_spec) >= 4:
+        return 30
 
     if "contract" in kinds or len(non_spec) >= 2:
-        return 15
+        return 25
 
-    return 9
+    return 18
 
 
 def finalize_lane(family: str, entries: list[dict[str, Any]]) -> dict[str, Any]:
@@ -191,28 +194,44 @@ def plan_lanes(
         elif fam == "go" and len(entries) >= 2:
             mid = (len(entries) + 1) // 2
             raw_lanes = [
-                ("go", entries[:mid]),
-                ("go", entries[mid:]),
+                ("go (1/2)", entries[:mid]),
+                ("go (2/2)", entries[mid:]),
             ]
     elif len(raw_lanes) < max_lanes:
-        # Multi-family PR with spare slots: split infra into 2 shards when present (keeping total <= max_lanes).
+        # Multi-family PR with spare slots:
+        # 1. Split large Go lanes (>=3 segments) across 2 Go lanes while staying <= max_lanes.
+        # 2. Split infra into 2 shards when spare slots remain.
+        spare = max_lanes - len(raw_lanes)
         expanded: list[tuple[str, list[dict[str, Any]]]] = []
         for fam, entries in raw_lanes:
-            if (
-                fam == "infra"
-                and len(entries) == 1
-                and entries[0]["segment"] == "infra"
-                and len(raw_lanes) < max_lanes
-            ):
-                expanded.append(
-                    ("infra", [{"segment": "infra", "kind": "infra", "shard": 1, "total_shards": 2}])
-                )
-                expanded.append(
-                    ("infra", [{"segment": "infra", "kind": "infra", "shard": 2, "total_shards": 2}])
-                )
+            if fam == "go" and len(entries) >= 3 and spare > 0:
+                mid = (len(entries) + 1) // 2
+                expanded.append(("go (1/2)", entries[:mid]))
+                expanded.append(("go (2/2)", entries[mid:]))
+                spare -= 1
             else:
                 expanded.append((fam, entries))
         raw_lanes = expanded
+
+        if spare > 0:
+            expanded = []
+            for fam, entries in raw_lanes:
+                if (
+                    fam == "infra"
+                    and len(entries) == 1
+                    and entries[0]["segment"] == "infra"
+                    and spare > 0
+                ):
+                    expanded.append(
+                        ("infra", [{"segment": "infra", "kind": "infra", "shard": 1, "total_shards": 2}])
+                    )
+                    expanded.append(
+                        ("infra", [{"segment": "infra", "kind": "infra", "shard": 2, "total_shards": 2}])
+                    )
+                    spare -= 1
+                else:
+                    expanded.append((fam, entries))
+            raw_lanes = expanded
 
     while len(raw_lanes) > max_lanes:
         _, tail_entries = raw_lanes.pop()
@@ -223,7 +242,10 @@ def plan_lanes(
         spec_entry = {"segment": "spec", "kind": "spec", "shard": 1, "total_shards": 1}
         target_idx = 0
         for pref in ("go", "clients", "contract", "infra"):
-            found = next((i for i, (f, _) in enumerate(raw_lanes) if f == pref), None)
+            found = next(
+                (i for i, (f, _) in enumerate(raw_lanes) if f == pref or f.startswith(pref + " ")),
+                None,
+            )
             if found is not None:
                 target_idx = found
                 break
