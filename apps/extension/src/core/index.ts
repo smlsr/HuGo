@@ -1,4 +1,14 @@
 export {
+  registerBackgroundRuntime,
+  syncActionBadge,
+  type BackgroundChromeApi,
+  type BackgroundEventTarget,
+  type BackgroundRuntimeHandle,
+  type BadgeActionApi,
+  type StorageChangeMap,
+  type StorageChangedListener,
+} from './background.ts';
+export {
   EXTENSION_BUILD_INFO,
   resolveExtensionBuildInfo,
   type ExtensionBuildInfo,
@@ -48,20 +58,35 @@ export {
   type PairingKeyPair,
   type PairingPollOutcome,
 } from './pair.ts';
+export {
+  ChromeOriginPermissionManager,
+  MemoryOriginPermissionManager,
+  OriginPermissionDeniedError,
+  createDefaultOriginPermissionManager,
+  toOriginPermissionPattern,
+  type OriginPermissionManager,
+} from './permissions.ts';
 export { ExtensionPopup, type ExtensionPopupProps } from './popup.tsx';
 export {
   ChromeLocalStorage,
+  ChromeSessionStorage,
   DEFAULT_CLOUD_BASE_URL,
   InMemoryExtensionStorage,
   STORAGE_KEYS,
   clearPairedDevice,
+  clearPendingPairing,
   createDefaultExtensionStorage,
+  createDefaultSessionStorage,
   isPairedRecordExpired,
+  isTimestampExpired,
   normalizeCloudBaseUrl,
   readCloudBaseUrl,
   readPairedDevice,
+  readPendingPairing,
   writeCloudBaseUrl,
   writePairedDevice,
+  writePendingPairing,
   type ExtensionStorage,
   type PairedDeviceRecord,
+  type PendingPairingRecord,
 } from './storage.ts';

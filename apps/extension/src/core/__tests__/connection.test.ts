@@ -3,6 +3,7 @@ import {
   ExtensionConnection,
   InMemoryExtensionStorage,
   MemoryExtensionLogger,
+  MemoryOriginPermissionManager,
   NATIVE_HOST_NAME,
   UnavailableNativeMessagingTransport,
   writePairedDevice,
@@ -223,5 +224,44 @@ describe('EXT-SHELL connection selection and fallback', () => {
     const result = await conn.listBots();
     expect(result.kind).toBe('offline');
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('returns permissionRequired error without calling fetch when cloud origin host permission is missing', async () => {
+    const storage = new InMemoryExtensionStorage();
+    const logger = new MemoryExtensionLogger();
+    const permissions = new MemoryOriginPermissionManager({
+      initiallyGranted: [],
+      allowRequests: false,
+    });
+
+    await writePairedDevice(storage, {
+      device_id: 'dev_no_perm',
+      account_id: 'acc_acme',
+      credential: 'valid_token',
+      token_type: 'Bearer',
+      expires_at: '2099-01-01T00:00:00Z',
+      cloud_base_url: 'https://hugo.localtest.me',
+      linked_at: '2026-12-12T00:00:00Z',
+    });
+
+    const fetchSpy = vi.fn<typeof fetch>();
+    const conn = new ExtensionConnection({
+      storage,
+      nativeTransport: new UnavailableNativeMessagingTransport(),
+      permissions,
+      fetchFn: fetchSpy,
+      logger,
+    });
+
+    const result = await conn.listBots();
+    expect(result.kind).toBe('error');
+    if (result.kind !== 'error') {
+      throw new Error('expected error result');
+    }
+    expect(result.permissionRequired).toBe(true);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(logger.entries.some((e) => e.outcome === 'permission_denied')).toBe(
+      true,
+    );
   });
 });

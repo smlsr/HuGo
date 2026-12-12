@@ -10,6 +10,10 @@ import {
   type ExtensionLogger,
 } from './logging.ts';
 import {
+  createDefaultOriginPermissionManager,
+  type OriginPermissionManager,
+} from './permissions.ts';
+import {
   clearPairedDevice,
   readCloudBaseUrl,
   readPairedDevice,
@@ -93,6 +97,7 @@ export type ListBotsResult =
       readonly kind: 'error';
       readonly connection: ConnectionState;
       readonly status?: number;
+      readonly permissionRequired?: boolean;
       readonly message: string;
       readonly bots: readonly [];
     };
@@ -100,6 +105,7 @@ export type ListBotsResult =
 export interface ExtensionConnectionOptions {
   readonly storage: ExtensionStorage;
   readonly nativeTransport?: NativeMessagingTransport;
+  readonly permissions?: OriginPermissionManager;
   readonly fetchFn?: typeof fetch;
   readonly logger?: ExtensionLogger;
   readonly buildInfo?: ExtensionBuildInfo;
@@ -159,6 +165,7 @@ function nextRequestId(): string {
 export class ExtensionConnection {
   private readonly storage: ExtensionStorage;
   private readonly nativeTransport: NativeMessagingTransport;
+  private readonly permissions: OriginPermissionManager;
   private readonly fetchFn?: typeof fetch;
   private readonly logger: ExtensionLogger;
   private readonly buildInfo: ExtensionBuildInfo;
@@ -169,6 +176,8 @@ export class ExtensionConnection {
     this.storage = options.storage;
     this.nativeTransport =
       options.nativeTransport ?? new ChromeNativeMessagingTransport();
+    this.permissions =
+      options.permissions ?? createDefaultOriginPermissionManager();
     this.fetchFn = options.fetchFn;
     this.logger = options.logger ?? new ConsoleExtensionLogger();
     this.buildInfo = options.buildInfo ?? EXTENSION_BUILD_INFO;
@@ -376,6 +385,31 @@ export class ExtensionConnection {
         kind: 'offline',
         connection,
         message: 'You appear to be offline. Reconnect to reach HuGo Cloud.',
+        bots: [],
+      };
+    }
+
+    const hasPerm = await this.permissions.hasOriginPermission(
+      connection.cloudBaseUrl,
+    );
+    if (!hasPerm) {
+      this.logger.emit(
+        createShellLogEvent(
+          {
+            action: 'list_bots',
+            outcome: 'permission_denied',
+            account_id: connection.device.account_id,
+            transport: 'cloud',
+            error_code: 'host_permission_required',
+          },
+          this.buildInfo,
+        ),
+      );
+      return {
+        kind: 'error',
+        connection,
+        permissionRequired: true,
+        message: `Host permission for ${connection.cloudBaseUrl} is required. Grant access or unpair.`,
         bots: [],
       };
     }

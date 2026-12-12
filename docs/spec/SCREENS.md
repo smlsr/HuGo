@@ -603,8 +603,10 @@ Ribbon gradient stops for `packages/tokens/tokens.json` (`UIF-TOKENS`): head `#0
 | --- | --- |
 | `roster-row` | selects the bot and shows active transport status (`ext-selected-bot`) |
 | `ext-refresh` | re-probes native messaging / cloud fallback and reloads bots |
-| `ext-pair-start` | starts one-time code pairing via `startDeviceLink` and displays `ext-pair-code` |
-| `ext-pair-open-link` | opens `<cloudBaseUrl>/link?code=<user_code>` in a browser tab |
-| `ext-pair-poll` | signs `hugo-device-link-v1:<device_code>`, polls `pollDeviceLink`, persists device credential, and lists bots |
-| `ext-unpair` | clears the paired cloud credential and returns to `ext-pairing-flow` with zero bot rows |
+| `ext-pair-start` | requests origin host permission for `ext-cloud-url`, starts one-time code pairing via `startDeviceLink`, persists session in `chrome.storage.session`, and displays `ext-pair-code` |
+| `ext-pair-open-link` | opens `<cloudBaseUrl>/link?code=<user_code>` in a browser tab (session survives popup close) |
+| `ext-pair-poll` | signs `hugo-device-link-v1:<device_code>`, polls `pollDeviceLink`, persists device credential, wipes session key material, and lists bots |
+| `ext-pair-cancel` | cancels the active pending pairing session and wipes session key material |
+| `ext-grant-permission` | requests revoked host permission for the paired cloud origin and reloads bots |
+| `ext-unpair` | clears the paired cloud credential (available in `ready`, `empty`, `offline`, and `error` cloud states) and returns to `ext-pairing-flow` with zero bot rows |
 | `ui-version` | opens `/health` |

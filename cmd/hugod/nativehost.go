@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -50,6 +51,9 @@ var (
 
 	// ErrInvalidExtensionID is returned when a Chrome extension ID is not 32 lowercase [a-p] characters.
 	ErrInvalidExtensionID = errors.New("nativehost: extension id must be 32 lowercase characters in a-p")
+
+	// ErrNonLoopbackTarget is returned when the HTTP fallback listen address is not strictly loopback.
+	ErrNonLoopbackTarget = errors.New("nativehost: HTTP fallback target must be a loopback address")
 )
 
 // NativeHostManifest matches Chrome/Edge/Brave Native Messaging host manifest JSON.
@@ -63,16 +67,17 @@ type NativeHostManifest struct {
 
 // NativeHostInstallOptions configures writing the native messaging host manifest and launcher wrapper.
 type NativeHostInstallOptions struct {
-	GOOS         string
-	HomeDir      string
-	LocalAppData string
-	Browser      string
-	ExtensionIDs []string
-	BinaryPath   string
-	ManifestDir  string
-	WrapperDir   string
-	SocketPath   string
-	DataDir      string
+	GOOS           string
+	HomeDir        string
+	LocalAppData   string
+	Browser        string
+	ExtensionIDs   []string
+	BinaryPath     string
+	ManifestDir    string
+	WrapperDir     string
+	SocketPath     string
+	DataDir        string
+	RegistryWriter func(keyPath, manifestPath string) error
 }
 
 // NativeHostInstallResult reports installed manifest and wrapper paths.
@@ -80,6 +85,7 @@ type NativeHostInstallResult struct {
 	HostName      string   `json:"host_name"`
 	WrapperPath   string   `json:"wrapper_path"`
 	ManifestPaths []string `json:"manifest_paths"`
+	RegistryKeys  []string `json:"registry_keys,omitempty"`
 	Origins       []string `json:"allowed_origins"`
 }
 
@@ -209,6 +215,68 @@ func selectBrowserPaths(all map[string]string, browser string) ([]string, error)
 	return []string{p}, nil
 }
 
+// NativeHostWindowsRegistryKeys returns the per-user HKCU Windows Registry keys
+// required for Chromium-based browsers to discover the native messaging host manifest.
+func NativeHostWindowsRegistryKeys(browser string) ([]string, error) {
+	b := strings.ToLower(strings.TrimSpace(browser))
+	if b == "" {
+		b = "all"
+	}
+	all := map[string]string{
+		"chrome":   `HKCU\Software\Google\Chrome\NativeMessagingHosts\` + NativeHostName,
+		"chromium": `HKCU\Software\Chromium\NativeMessagingHosts\` + NativeHostName,
+		"edge":     `HKCU\Software\Microsoft\Edge\NativeMessagingHosts\` + NativeHostName,
+		"brave":    `HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\` + NativeHostName,
+	}
+	return selectBrowserPaths(all, b)
+}
+
+func writeWindowsNativeHostRegistryKey(keyPath, manifestPath string) error {
+	if runtime.GOOS != "windows" {
+		return errors.New("nativehost: windows registry registration requires running on Windows")
+	}
+	cmd := exec.Command("reg.exe", "add", keyPath, "/ve", "/t", "REG_SZ", "/d", manifestPath, "/f")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("nativehost: reg.exe add %s failed: %w (%s)", keyPath, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func deleteWindowsNativeHostRegistryKey(keyPath string) error {
+	if runtime.GOOS != "windows" {
+		return errors.New("nativehost: windows registry removal requires running on Windows")
+	}
+	cmd := exec.Command("reg.exe", "delete", keyPath, "/f")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("nativehost: reg.exe delete %s failed: %w (%s)", keyPath, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// UninstallNativeHostRegistry removes HKCU NativeMessagingHosts registry keys on Windows.
+func UninstallNativeHostRegistry(goos, browser string, deleter func(keyPath string) error) ([]string, error) {
+	targetOS := strings.TrimSpace(goos)
+	if targetOS == "" {
+		targetOS = runtime.GOOS
+	}
+	if targetOS != "windows" {
+		return nil, nil
+	}
+	regKeys, err := NativeHostWindowsRegistryKeys(browser)
+	if err != nil {
+		return nil, err
+	}
+	if deleter == nil {
+		deleter = deleteWindowsNativeHostRegistryKey
+	}
+	for _, key := range regKeys {
+		if delErr := deleter(key); delErr != nil {
+			return nil, delErr
+		}
+	}
+	return regKeys, nil
+}
+
 // InstallNativeHostManifest writes the native messaging launcher wrapper and browser manifest JSON atomically.
 func InstallNativeHostManifest(opts NativeHostInstallOptions) (NativeHostInstallResult, error) {
 	goos := strings.TrimSpace(opts.GOOS)
@@ -317,10 +385,30 @@ func InstallNativeHostManifest(opts NativeHostInstallOptions) (NativeHostInstall
 		}
 	}
 
+	var registryKeys []string
+	if goos == "windows" {
+		regKeys, regErr := NativeHostWindowsRegistryKeys(opts.Browser)
+		if regErr != nil {
+			return NativeHostInstallResult{}, regErr
+		}
+		writer := opts.RegistryWriter
+		if writer == nil {
+			writer = writeWindowsNativeHostRegistryKey
+		}
+		targetManifest := manifestPaths[0]
+		for _, keyPath := range regKeys {
+			if wErr := writer(keyPath, targetManifest); wErr != nil {
+				return NativeHostInstallResult{}, wErr
+			}
+		}
+		registryKeys = regKeys
+	}
+
 	return NativeHostInstallResult{
 		HostName:      NativeHostName,
 		WrapperPath:   wrapperPath,
 		ManifestPaths: manifestPaths,
+		RegistryKeys:  registryKeys,
 		Origins:       origins,
 	}, nil
 }
@@ -449,7 +537,16 @@ func ServeNativeHost(ctx context.Context, stdin io.Reader, stdout io.Writer, cfg
 		logger = telemetry.NewLogger(serviceName, telemetry.WithLogOutput(io.Discard), telemetry.WithDisableOTelLogBridge())
 	}
 
-	client, baseURL := resolveNativeBridgeTransport(cfg)
+	client, baseURL, err := resolveNativeBridgeTransport(cfg)
+	if err != nil {
+		logger.WarnContext(ctx, "ext.ext_shell",
+			slog.String("account_id", ""),
+			slog.String("bot_id", ""),
+			slog.String("run_id", ""),
+			slog.String("outcome", "invalid_listen_addr"),
+		)
+		return err
+	}
 	tokenLoader := cfg.TokenLoader
 	if tokenLoader == nil {
 		staticTok := strings.TrimSpace(cfg.InstallToken)
@@ -525,24 +622,27 @@ func ServeNativeHost(ctx context.Context, stdin io.Reader, stdout io.Writer, cfg
 	}
 }
 
-func resolveNativeBridgeTransport(cfg NativeBridgeConfig) (*http.Client, string) {
+func resolveNativeBridgeTransport(cfg NativeBridgeConfig) (*http.Client, string, error) {
 	if cfg.Client != nil {
 		base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 		if base == "" {
 			base = "http://hugod.local"
 		}
-		return cfg.Client, base
+		return cfg.Client, base, nil
 	}
 	dataDir := resolveProbeDataDir(cfg.DataDir)
 	socketPath := resolveProbeSocket(cfg.SocketPath, dataDir)
 	if socketPath != "" && !strings.EqualFold(socketPath, "none") {
-		return newIPCClient(socketPath, nativeHostHTTPTimeout), "http://hugod.local"
+		return newIPCClient(socketPath, nativeHostHTTPTimeout), "http://hugod.local", nil
 	}
 	listenAddr := strings.TrimSpace(cfg.ListenAddr)
 	if listenAddr == "" {
 		listenAddr = envOrDefault("HUGOD_LISTEN_ADDR", app.DefaultListenAddr)
 	}
-	return &http.Client{Timeout: nativeHostHTTPTimeout}, "http://" + listenAddr
+	if err := app.ValidateLoopbackAddr(listenAddr); err != nil {
+		return nil, "", fmt.Errorf("%w: %v", ErrNonLoopbackTarget, err)
+	}
+	return &http.Client{Timeout: nativeHostHTTPTimeout}, "http://" + listenAddr, nil
 }
 
 func handleNativeRequest(

@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -274,5 +276,133 @@ func TestEXTSHELL_NativeHostFramingLimitsAndG024NoEcho(t *testing.T) {
 		if strings.Contains(out.String(), sentinel) || strings.Contains(errBuf.String(), sentinel) {
 			t.Fatalf("run(%v) echoed sentinel in output: stdout=%q stderr=%q", args, out.String(), errBuf.String())
 		}
+	}
+}
+
+func TestEXTSHELL_WindowsRegistryRegistrationAndUninstall(t *testing.T) {
+	extID := "abcdefghijklmnopabcdefghijklmnop"
+	tmpDir := t.TempDir()
+	written := make(map[string]string)
+
+	res, err := InstallNativeHostManifest(NativeHostInstallOptions{
+		GOOS:         "windows",
+		LocalAppData: tmpDir,
+		Browser:      "all",
+		ExtensionIDs: []string{extID},
+		BinaryPath:   filepath.Join(tmpDir, "hugod.exe"),
+		WrapperDir:   filepath.Join(tmpDir, "wrappers"),
+		RegistryWriter: func(keyPath, manifestPath string) error {
+			written[keyPath] = manifestPath
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("InstallNativeHostManifest(windows): %v", err)
+	}
+	if !strings.HasSuffix(res.WrapperPath, "hugod-native-host.cmd") {
+		t.Fatalf("wrapper path = %q, want .cmd", res.WrapperPath)
+	}
+	if len(res.ManifestPaths) != 1 {
+		t.Fatalf("manifest paths = %v, want 1", res.ManifestPaths)
+	}
+	wantKeys := []string{
+		`HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\` + NativeHostName,
+		`HKCU\Software\Google\Chrome\NativeMessagingHosts\` + NativeHostName,
+		`HKCU\Software\Chromium\NativeMessagingHosts\` + NativeHostName,
+		`HKCU\Software\Microsoft\Edge\NativeMessagingHosts\` + NativeHostName,
+	}
+	if len(res.RegistryKeys) != len(wantKeys) {
+		t.Fatalf("registry keys = %v, want %v", res.RegistryKeys, wantKeys)
+	}
+	for i, k := range wantKeys {
+		if res.RegistryKeys[i] != k {
+			t.Fatalf("registry key[%d] = %q, want %q", i, res.RegistryKeys[i], k)
+		}
+		if written[k] != res.ManifestPaths[0] {
+			t.Fatalf("registry value for %q = %q, want %q", k, written[k], res.ManifestPaths[0])
+		}
+	}
+
+	// Verify single-browser registry key selection and error propagation.
+	edgeKeys, err := NativeHostWindowsRegistryKeys("edge")
+	if err != nil || len(edgeKeys) != 1 || edgeKeys[0] != `HKCU\Software\Microsoft\Edge\NativeMessagingHosts\`+NativeHostName {
+		t.Fatalf("NativeHostWindowsRegistryKeys(edge) = %v, %v", edgeKeys, err)
+	}
+	if _, err := NativeHostWindowsRegistryKeys("safari"); err == nil {
+		t.Fatal("expected error for unsupported browser")
+	}
+
+	// Verify registry cleanup helper removes every registered key.
+	var deleted []string
+	removed, err := UninstallNativeHostRegistry("windows", "all", func(keyPath string) error {
+		deleted = append(deleted, keyPath)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("UninstallNativeHostRegistry: %v", err)
+	}
+	if len(removed) != len(wantKeys) || len(deleted) != len(wantKeys) {
+		t.Fatalf("removed=%v deleted=%v, want %v", removed, deleted, wantKeys)
+	}
+}
+
+func TestEXTSHELL_NativeHostRefusesNonLoopbackHTTPFallback(t *testing.T) {
+	badTargets := []string{
+		"0.0.0.0:7717",
+		"10.0.0.5:7717",
+		"192.168.1.20:7717",
+		"example.com:7717",
+		"not-a-host-port",
+	}
+	for _, target := range badTargets {
+		tokenLoaded := false
+		var stdin bytes.Buffer
+		stdin.Write(encodeFrameForTest(t, NativeRequest{
+			ID:     "req-1",
+			Type:   "api",
+			Method: http.MethodGet,
+			Path:   "/api/v1/bots",
+		}))
+		var stdout bytes.Buffer
+		err := ServeNativeHost(context.Background(), &stdin, &stdout, NativeBridgeConfig{
+			SocketPath: "none",
+			ListenAddr: target,
+			TokenLoader: func(context.Context) (string, error) {
+				tokenLoaded = true
+				return "hugo_local_secret", nil
+			},
+		})
+		if !errors.Is(err, ErrNonLoopbackTarget) {
+			t.Fatalf("ServeNativeHost(listen=%q) err = %v, want ErrNonLoopbackTarget", target, err)
+		}
+		if tokenLoaded {
+			t.Fatalf("ServeNativeHost(listen=%q) loaded install token despite non-loopback target", target)
+		}
+	}
+
+	// Valid loopback HTTP fallback (127.0.0.1:<port>) must be allowed.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	var stdin bytes.Buffer
+	stdin.Write(encodeFrameForTest(t, NativeRequest{ID: "req-loopback", Type: "ping"}))
+	var stdout bytes.Buffer
+	err := ServeNativeHost(context.Background(), &stdin, &stdout, NativeBridgeConfig{
+		SocketPath: "none",
+		ListenAddr: strings.TrimPrefix(srv.URL, "http://"),
+	})
+	if err != nil {
+		t.Fatalf("ServeNativeHost loopback HTTP fallback failed: %v", err)
+	}
+	resp := decodeResponseForTest(t, &stdout)
+	if !resp.OK || resp.Status != http.StatusOK {
+		t.Fatalf("loopback ping response = %+v, want ok=true status=200", resp)
 	}
 }

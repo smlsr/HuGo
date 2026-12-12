@@ -9,6 +9,7 @@ import {
   type ActivePairingSession,
   type ExtensionPairingClient,
 } from './pair.ts';
+import { type OriginPermissionManager } from './permissions.ts';
 import { DEFAULT_CLOUD_BASE_URL } from './storage.ts';
 
 type PopupViewState =
@@ -34,12 +35,14 @@ type PopupViewState =
   | {
       readonly kind: 'error';
       readonly connection?: ConnectionState;
+      readonly permissionRequired?: boolean;
       readonly message: string;
     };
 
 export interface ExtensionPopupProps {
   readonly connection: ExtensionConnection;
   readonly pairing: ExtensionPairingClient;
+  readonly permissions?: OriginPermissionManager;
   readonly buildInfo?: ExtensionBuildInfo;
   readonly onOpenUrl?: (url: string) => void;
   readonly autoPoll?: boolean;
@@ -80,6 +83,24 @@ function getConnectionStatusBadge(view: PopupViewState): {
   }
 }
 
+function hasCloudPairing(view: PopupViewState): boolean {
+  switch (view.kind) {
+    case 'ready':
+    case 'empty':
+    case 'offline':
+      return view.connection.mode === 'cloud';
+    case 'error':
+      return view.connection?.mode === 'cloud';
+    case 'loading':
+    case 'unpaired':
+      return false;
+    default: {
+      const exhaustive: never = view;
+      return Boolean(exhaustive);
+    }
+  }
+}
+
 function getCloudOrigin(view: PopupViewState, inputUrl: string): string {
   switch (view.kind) {
     case 'ready':
@@ -93,8 +114,12 @@ function getCloudOrigin(view: PopupViewState, inputUrl: string): string {
       return view.connection.mode === 'native'
         ? inputUrl || DEFAULT_CLOUD_BASE_URL
         : view.connection.cloudBaseUrl;
-    case 'loading':
     case 'error':
+      if (view.connection && view.connection.mode !== 'native') {
+        return view.connection.cloudBaseUrl;
+      }
+      return inputUrl || DEFAULT_CLOUD_BASE_URL;
+    case 'loading':
       return inputUrl || DEFAULT_CLOUD_BASE_URL;
     default: {
       const exhaustive: never = view;
@@ -106,10 +131,12 @@ function getCloudOrigin(view: PopupViewState, inputUrl: string): string {
 export function ExtensionPopup({
   connection,
   pairing,
+  permissions,
   buildInfo = EXTENSION_BUILD_INFO,
   onOpenUrl = defaultOpenUrl,
   autoPoll = true,
 }: ExtensionPopupProps) {
+  const resolvedPermissions = permissions ?? pairing.getPermissions();
   const [view, setView] = useState<PopupViewState>({ kind: 'loading' });
   const [selectedBot, setSelectedBot] = useState<Bot | null>(null);
   const [cloudUrlInput, setCloudUrlInput] = useState<string>(DEFAULT_CLOUD_BASE_URL);
@@ -119,6 +146,49 @@ export function ExtensionPopup({
   const [pairingStatusText, setPairingStatusText] = useState<string>('');
   const [pairingBusy, setPairingBusy] = useState<boolean>(false);
 
+  const applyPollOutcome = useCallback(
+    async (
+      session: ActivePairingSession,
+      onLinked: () => Promise<void>,
+    ): Promise<void> => {
+      setPairingBusy(true);
+      try {
+        const outcome = await pairing.pollPairing(session);
+        switch (outcome.kind) {
+          case 'pending':
+            setPairingStatusText('Waiting for approval on /link...');
+            break;
+          case 'linked':
+            setPairingSession(null);
+            setPairingStatusText('Paired with HuGo Cloud.');
+            await onLinked();
+            break;
+          case 'expired':
+            setPairingSession(null);
+            setPairingStatusText(outcome.message);
+            break;
+          case 'refused':
+            setPairingSession(null);
+            setPairingStatusText(outcome.message);
+            break;
+          case 'offline':
+            setPairingStatusText(outcome.message);
+            break;
+          case 'error':
+            setPairingStatusText(outcome.message);
+            break;
+          default: {
+            const exhaustive: never = outcome;
+            setPairingStatusText(`Unexpected poll result: ${String(exhaustive)}`);
+          }
+        }
+      } finally {
+        setPairingBusy(false);
+      }
+    },
+    [pairing],
+  );
+
   const loadBots = useCallback(async () => {
     setView({ kind: 'loading' });
     setSelectedBot(null);
@@ -126,6 +196,7 @@ export function ExtensionPopup({
       const result = await connection.listBots();
       switch (result.kind) {
         case 'ok':
+          setPairingSession(null);
           if (result.bots.length === 0) {
             setView({ kind: 'empty', connection: result.connection });
           } else {
@@ -136,10 +207,20 @@ export function ExtensionPopup({
             });
           }
           break;
-        case 'unpaired':
+        case 'unpaired': {
           setCloudUrlInput(result.connection.cloudBaseUrl);
           setView({ kind: 'unpaired', connection: result.connection });
+          const resumed = await pairing.resumePairing();
+          if (resumed) {
+            setCloudUrlInput(resumed.cloudBaseUrl);
+            setPairingSession(resumed);
+            setPairingStatusText(
+              'Resumed active pairing session. Checking approval status...',
+            );
+            await applyPollOutcome(resumed, loadBots);
+          }
           break;
+        }
         case 'offline':
           setView({
             kind: 'offline',
@@ -151,6 +232,7 @@ export function ExtensionPopup({
           setView({
             kind: 'error',
             connection: result.connection,
+            permissionRequired: result.permissionRequired,
             message: result.message,
           });
           break;
@@ -169,7 +251,7 @@ export function ExtensionPopup({
           err instanceof Error ? err.message : 'Unable to reach HuGo bots.',
       });
     }
-  }, [connection]);
+  }, [applyPollOutcome, connection, pairing]);
 
   useEffect(() => {
     void loadBots();
@@ -177,11 +259,12 @@ export function ExtensionPopup({
 
   const handleStartPairing = useCallback(async () => {
     setPairingBusy(true);
-    setPairingStatusText('Requesting one-time pairing code...');
+    setPairingStatusText('Requesting host access and one-time pairing code...');
     try {
       const session = await pairing.startPairing({
         cloudBaseUrl: cloudUrlInput,
       });
+      setCloudUrlInput(session.cloudBaseUrl);
       setPairingSession(session);
       setPairingStatusText(
         'Enter this code on /link in HuGo to approve this extension.',
@@ -199,41 +282,14 @@ export function ExtensionPopup({
     if (!pairingSession) {
       return;
     }
-    setPairingBusy(true);
-    try {
-      const outcome = await pairing.pollPairing(pairingSession);
-      switch (outcome.kind) {
-        case 'pending':
-          setPairingStatusText('Waiting for approval on /link...');
-          break;
-        case 'linked':
-          setPairingSession(null);
-          setPairingStatusText('Paired with HuGo Cloud.');
-          await loadBots();
-          break;
-        case 'expired':
-          setPairingSession(null);
-          setPairingStatusText(outcome.message);
-          break;
-        case 'refused':
-          setPairingSession(null);
-          setPairingStatusText(outcome.message);
-          break;
-        case 'offline':
-          setPairingStatusText(outcome.message);
-          break;
-        case 'error':
-          setPairingStatusText(outcome.message);
-          break;
-        default: {
-          const exhaustive: never = outcome;
-          setPairingStatusText(`Unexpected poll result: ${String(exhaustive)}`);
-        }
-      }
-    } finally {
-      setPairingBusy(false);
-    }
-  }, [loadBots, pairing, pairingSession]);
+    await applyPollOutcome(pairingSession, loadBots);
+  }, [applyPollOutcome, loadBots, pairingSession]);
+
+  const handleCancelPairing = useCallback(async () => {
+    await pairing.cancelPairing();
+    setPairingSession(null);
+    setPairingStatusText('Pairing cancelled.');
+  }, [pairing]);
 
   useEffect(() => {
     if (!autoPoll || !pairingSession) {
@@ -258,8 +314,17 @@ export function ExtensionPopup({
     await loadBots();
   }, [loadBots, pairing]);
 
+  const handleGrantHostPermission = useCallback(async () => {
+    const origin = getCloudOrigin(view, cloudUrlInput);
+    const granted = await resolvedPermissions.requestOriginPermission(origin);
+    if (granted) {
+      await loadBots();
+    }
+  }, [cloudUrlInput, loadBots, resolvedPermissions, view]);
+
   const badge = getConnectionStatusBadge(view);
   const healthUrl = `${getCloudOrigin(view, cloudUrlInput).replace(/\/$/, '')}/health`;
+  const showUnpair = hasCloudPairing(view);
 
   return (
     <div className="hugo-ext-root" data-theme="dark">
@@ -285,19 +350,18 @@ export function ExtensionPopup({
           >
             Refresh
           </button>
-          {(view.kind === 'ready' || view.kind === 'empty') &&
-            view.connection.mode === 'cloud' && (
-              <button
-                type="button"
-                className="hugo-ext-btn hugo-ext-btn--ghost"
-                data-testid="ext-unpair"
-                onClick={() => {
-                  void handleUnpair();
-                }}
-              >
-                Unpair
-              </button>
-            )}
+          {showUnpair && (
+            <button
+              type="button"
+              className="hugo-ext-btn hugo-ext-btn--ghost"
+              data-testid="ext-unpair"
+              onClick={() => {
+                void handleUnpair();
+              }}
+            >
+              Unpair
+            </button>
+          )}
         </div>
       </header>
 
@@ -422,6 +486,17 @@ export function ExtensionPopup({
                   >
                     {pairingBusy ? 'Checking...' : 'Check status'}
                   </button>
+                  <button
+                    type="button"
+                    className="hugo-ext-btn hugo-ext-btn--ghost"
+                    data-testid="ext-pair-cancel"
+                    disabled={pairingBusy}
+                    onClick={() => {
+                      void handleCancelPairing();
+                    }}
+                  >
+                    Cancel
+                  </button>
                 </div>
               </div>
             )}
@@ -445,6 +520,18 @@ export function ExtensionPopup({
           <section className="hugo-ext-state" data-testid="ext-state-error">
             <p className="hugo-ext-state-title">Connection error</p>
             <p className="hugo-ext-state-body">{view.message}</p>
+            {view.permissionRequired && (
+              <button
+                type="button"
+                className="hugo-ext-btn hugo-ext-btn--primary"
+                data-testid="ext-grant-permission"
+                onClick={() => {
+                  void handleGrantHostPermission();
+                }}
+              >
+                Grant host access
+              </button>
+            )}
           </section>
         )}
       </main>

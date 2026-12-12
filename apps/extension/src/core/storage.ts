@@ -1,8 +1,11 @@
+import type { components } from '@hugo/api-client-ts';
+
 export const DEFAULT_CLOUD_BASE_URL = 'https://hugo.localtest.me';
 
 export const STORAGE_KEYS = {
   pairedDevice: 'hugo.ext.paired_device.v1',
   cloudBaseUrl: 'hugo.ext.cloud_base_url.v1',
+  pendingPairing: 'hugo.ext.pending_pairing.v1',
 } as const;
 
 export interface PairedDeviceRecord {
@@ -14,6 +17,15 @@ export interface PairedDeviceRecord {
   readonly expires_at: string;
   readonly cloud_base_url: string;
   readonly linked_at: string;
+}
+
+export interface PendingPairingRecord {
+  readonly cloud_base_url: string;
+  readonly device_name: string;
+  readonly start: components['schemas']['DeviceLinkStartResponse'];
+  readonly verification_url: string;
+  readonly public_key_base64: string;
+  readonly private_key_pkcs8_base64: string;
 }
 
 export interface ExtensionStorage {
@@ -62,11 +74,62 @@ export class ChromeLocalStorage implements ExtensionStorage {
   }
 }
 
+export class ChromeSessionStorage implements ExtensionStorage {
+  private readonly fallback: ExtensionStorage;
+
+  constructor(fallback: ExtensionStorage = new ChromeLocalStorage()) {
+    this.fallback = fallback;
+  }
+
+  private getArea(): chrome.storage.StorageArea | undefined {
+    if (typeof chrome !== 'undefined' && chrome.storage?.session) {
+      return chrome.storage.session;
+    }
+    return undefined;
+  }
+
+  async get<T>(key: string): Promise<T | undefined> {
+    const area = this.getArea();
+    if (!area) {
+      return this.fallback.get<T>(key);
+    }
+    const result = await area.get(key);
+    return result[key] as T | undefined;
+  }
+
+  async set<T>(key: string, value: T): Promise<void> {
+    const area = this.getArea();
+    if (!area) {
+      await this.fallback.set(key, value);
+      return;
+    }
+    await area.set({ [key]: value });
+  }
+
+  async remove(key: string): Promise<void> {
+    const area = this.getArea();
+    if (!area) {
+      await this.fallback.remove(key);
+      return;
+    }
+    await area.remove(key);
+  }
+}
+
 export function createDefaultExtensionStorage(): ExtensionStorage {
   if (typeof chrome !== 'undefined' && chrome.storage?.local) {
     return new ChromeLocalStorage();
   }
   return new InMemoryExtensionStorage();
+}
+
+export function createDefaultSessionStorage(
+  fallback?: ExtensionStorage,
+): ExtensionStorage {
+  if (typeof chrome !== 'undefined' && chrome.storage?.session) {
+    return new ChromeSessionStorage(fallback ?? createDefaultExtensionStorage());
+  }
+  return fallback ?? new InMemoryExtensionStorage();
 }
 
 export function normalizeCloudBaseUrl(raw?: string): string {
@@ -86,18 +149,25 @@ export function normalizeCloudBaseUrl(raw?: string): string {
   return parsed.origin;
 }
 
-export function isPairedRecordExpired(
-  record: PairedDeviceRecord,
+export function isTimestampExpired(
+  expiresAt: string,
   nowMs: number = Date.now(),
 ): boolean {
-  if (!record.expires_at) {
+  if (!expiresAt) {
     return false;
   }
-  const expMs = Date.parse(record.expires_at);
+  const expMs = Date.parse(expiresAt);
   if (Number.isNaN(expMs)) {
     return false;
   }
   return expMs <= nowMs;
+}
+
+export function isPairedRecordExpired(
+  record: PairedDeviceRecord,
+  nowMs: number = Date.now(),
+): boolean {
+  return isTimestampExpired(record.expires_at, nowMs);
 }
 
 export async function readPairedDevice(
@@ -124,6 +194,42 @@ export async function writePairedDevice(
 
 export async function clearPairedDevice(storage: ExtensionStorage): Promise<void> {
   await storage.remove(STORAGE_KEYS.pairedDevice);
+}
+
+export async function readPendingPairing(
+  sessionStorage: ExtensionStorage,
+  nowMs: number = Date.now(),
+): Promise<PendingPairingRecord | undefined> {
+  const record = await sessionStorage.get<PendingPairingRecord>(
+    STORAGE_KEYS.pendingPairing,
+  );
+  if (
+    !record ||
+    !record.start?.device_code ||
+    !record.start?.user_code ||
+    !record.public_key_base64 ||
+    !record.private_key_pkcs8_base64
+  ) {
+    return undefined;
+  }
+  if (isTimestampExpired(record.start.expires_at, nowMs)) {
+    await sessionStorage.remove(STORAGE_KEYS.pendingPairing);
+    return undefined;
+  }
+  return record;
+}
+
+export async function writePendingPairing(
+  sessionStorage: ExtensionStorage,
+  record: PendingPairingRecord,
+): Promise<void> {
+  await sessionStorage.set(STORAGE_KEYS.pendingPairing, record);
+}
+
+export async function clearPendingPairing(
+  sessionStorage: ExtensionStorage,
+): Promise<void> {
+  await sessionStorage.remove(STORAGE_KEYS.pendingPairing);
 }
 
 export async function readCloudBaseUrl(storage: ExtensionStorage): Promise<string> {

@@ -6,10 +6,19 @@ import {
   type ExtensionLogger,
 } from './logging.ts';
 import {
+  OriginPermissionDeniedError,
+  createDefaultOriginPermissionManager,
+  type OriginPermissionManager,
+} from './permissions.ts';
+import {
   clearPairedDevice,
+  clearPendingPairing,
+  isTimestampExpired,
   normalizeCloudBaseUrl,
+  readPendingPairing,
   writeCloudBaseUrl,
   writePairedDevice,
+  writePendingPairing,
   type ExtensionStorage,
   type PairedDeviceRecord,
 } from './storage.ts';
@@ -24,10 +33,15 @@ export const DEFAULT_EXTENSION_DEVICE_NAME = 'HuGo Browser Extension';
 export interface PairingKeyPair {
   readonly publicKeyBase64: string;
   signProof(deviceCode: string): Promise<string>;
+  exportPrivateKey(): Promise<string>;
 }
 
 export interface PairingCrypto {
   generateKeyPair(): Promise<PairingKeyPair>;
+  importKeyPair(
+    publicKeyBase64: string,
+    privateKeyBase64: string,
+  ): Promise<PairingKeyPair>;
   randomIdempotencyKey(): string;
 }
 
@@ -49,6 +63,8 @@ export type PairingPollOutcome =
 
 export interface PairingClientOptions {
   readonly storage: ExtensionStorage;
+  readonly sessionStorage?: ExtensionStorage;
+  readonly permissions?: OriginPermissionManager;
   readonly fetchFn?: typeof fetch;
   readonly crypto?: PairingCrypto;
   readonly logger?: ExtensionLogger;
@@ -62,6 +78,16 @@ function bytesToBase64(bytes: Uint8Array): string {
     binary += String.fromCharCode(bytes[i] ?? 0);
   }
   return btoa(binary);
+}
+
+function base64ToBytes(encoded: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(encoded);
+  const buffer = new ArrayBuffer(binary.length);
+  const bytes = new Uint8Array(buffer);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
 }
 
 export function buildLinkVerificationUrl(
@@ -84,6 +110,29 @@ export function buildLinkVerificationUrl(
   }
 }
 
+function wrapWebCryptoKeyPair(
+  subtle: SubtleCrypto,
+  publicKeyBase64: string,
+  privateKey: CryptoKey,
+): PairingKeyPair {
+  return {
+    publicKeyBase64,
+    async signProof(deviceCode: string): Promise<string> {
+      const payload = new TextEncoder().encode(
+        `${DEVICE_LINK_PROOF_PREFIX}${deviceCode}`,
+      );
+      const signature = new Uint8Array(
+        await subtle.sign('Ed25519', privateKey, payload),
+      );
+      return bytesToBase64(signature);
+    },
+    async exportPrivateKey(): Promise<string> {
+      const pkcs8 = new Uint8Array(await subtle.exportKey('pkcs8', privateKey));
+      return bytesToBase64(pkcs8);
+    },
+  };
+}
+
 export function createWebCryptoPairingCrypto(): PairingCrypto {
   return {
     async generateKeyPair(): Promise<PairingKeyPair> {
@@ -97,18 +146,21 @@ export function createWebCryptoPairingCrypto(): PairingCrypto {
       ])) as CryptoKeyPair;
       const rawPublic = new Uint8Array(await subtle.exportKey('raw', pair.publicKey));
       const publicKeyBase64 = bytesToBase64(rawPublic);
-      return {
-        publicKeyBase64,
-        async signProof(deviceCode: string): Promise<string> {
-          const payload = new TextEncoder().encode(
-            `${DEVICE_LINK_PROOF_PREFIX}${deviceCode}`,
-          );
-          const signature = new Uint8Array(
-            await subtle.sign('Ed25519', pair.privateKey, payload),
-          );
-          return bytesToBase64(signature);
-        },
-      };
+      return wrapWebCryptoKeyPair(subtle, publicKeyBase64, pair.privateKey);
+    },
+    async importKeyPair(
+      publicKeyBase64: string,
+      privateKeyBase64: string,
+    ): Promise<PairingKeyPair> {
+      const subtle = globalThis.crypto?.subtle;
+      if (!subtle) {
+        throw new Error('Web Crypto API is unavailable for Ed25519 device pairing');
+      }
+      const pkcs8 = base64ToBytes(privateKeyBase64);
+      const privateKey = await subtle.importKey('pkcs8', pkcs8, 'Ed25519', true, [
+        'sign',
+      ]);
+      return wrapWebCryptoKeyPair(subtle, publicKeyBase64, privateKey);
     },
     randomIdempotencyKey(): string {
       if (typeof globalThis.crypto?.randomUUID === 'function') {
@@ -121,6 +173,8 @@ export function createWebCryptoPairingCrypto(): PairingCrypto {
 
 export class ExtensionPairingClient {
   private readonly storage: ExtensionStorage;
+  private readonly sessionStorage: ExtensionStorage;
+  private readonly permissions: OriginPermissionManager;
   private readonly fetchFn?: typeof fetch;
   private readonly crypto: PairingCrypto;
   private readonly logger: ExtensionLogger;
@@ -129,6 +183,9 @@ export class ExtensionPairingClient {
 
   constructor(options: PairingClientOptions) {
     this.storage = options.storage;
+    this.sessionStorage = options.sessionStorage ?? options.storage;
+    this.permissions =
+      options.permissions ?? createDefaultOriginPermissionManager();
     this.fetchFn = options.fetchFn;
     this.crypto = options.crypto ?? createWebCryptoPairingCrypto();
     this.logger = options.logger ?? new ConsoleExtensionLogger();
@@ -136,13 +193,35 @@ export class ExtensionPairingClient {
     this.now = options.now ?? (() => Date.now());
   }
 
+  getPermissions(): OriginPermissionManager {
+    return this.permissions;
+  }
+
   async startPairing(params: {
     readonly cloudBaseUrl: string;
     readonly deviceName?: string;
     readonly signal?: AbortSignal;
   }): Promise<ActivePairingSession> {
-    const cloudBaseUrl = await writeCloudBaseUrl(this.storage, params.cloudBaseUrl);
-    const deviceName = (params.deviceName ?? '').trim() || DEFAULT_EXTENSION_DEVICE_NAME;
+    const normalizedUrl = normalizeCloudBaseUrl(params.cloudBaseUrl);
+    const granted = await this.permissions.requestOriginPermission(normalizedUrl);
+    if (!granted) {
+      this.logger.emit(
+        createShellLogEvent(
+          {
+            action: 'pair_start',
+            outcome: 'permission_denied',
+            transport: 'cloud',
+            error_code: 'host_permission_denied',
+          },
+          this.buildInfo,
+        ),
+      );
+      throw new OriginPermissionDeniedError(normalizedUrl);
+    }
+
+    const cloudBaseUrl = await writeCloudBaseUrl(this.storage, normalizedUrl);
+    const deviceName =
+      (params.deviceName ?? '').trim() || DEFAULT_EXTENSION_DEVICE_NAME;
     const keyPair = await this.crypto.generateKeyPair();
 
     const api = createApiClient({
@@ -186,6 +265,16 @@ export class ExtensionPairingClient {
     }
 
     const verificationUrl = buildLinkVerificationUrl(cloudBaseUrl, data);
+    const privateKeyPkcs8Base64 = await keyPair.exportPrivateKey();
+    await writePendingPairing(this.sessionStorage, {
+      cloud_base_url: cloudBaseUrl,
+      device_name: deviceName,
+      start: data,
+      verification_url: verificationUrl,
+      public_key_base64: keyPair.publicKeyBase64,
+      private_key_pkcs8_base64: privateKeyPkcs8Base64,
+    });
+
     this.logger.emit(
       createShellLogEvent(
         {
@@ -207,10 +296,83 @@ export class ExtensionPairingClient {
     };
   }
 
+  async resumePairing(): Promise<ActivePairingSession | undefined> {
+    const record = await readPendingPairing(this.sessionStorage, this.now());
+    if (!record) {
+      return undefined;
+    }
+    try {
+      const keyPair = await this.crypto.importKeyPair(
+        record.public_key_base64,
+        record.private_key_pkcs8_base64,
+      );
+      this.logger.emit(
+        createShellLogEvent(
+          {
+            action: 'pair_resume',
+            outcome: 'pair_resumed',
+            transport: 'cloud',
+          },
+          this.buildInfo,
+        ),
+      );
+      return {
+        cloudBaseUrl: record.cloud_base_url,
+        deviceName: record.device_name,
+        start: record.start,
+        verificationUrl: record.verification_url,
+        keyPair,
+      };
+    } catch {
+      await clearPendingPairing(this.sessionStorage);
+      return undefined;
+    }
+  }
+
   async pollPairing(
     session: ActivePairingSession,
     signal?: AbortSignal,
   ): Promise<PairingPollOutcome> {
+    if (isTimestampExpired(session.start.expires_at, this.now())) {
+      await clearPendingPairing(this.sessionStorage);
+      this.logger.emit(
+        createShellLogEvent(
+          {
+            action: 'pair_poll',
+            outcome: 'pair_expired',
+            transport: 'cloud',
+            error_code: 'link_expired',
+          },
+          this.buildInfo,
+        ),
+      );
+      return {
+        kind: 'expired',
+        message: 'Pairing code expired. Request a new code to continue.',
+      };
+    }
+
+    const hasPerm = await this.permissions.hasOriginPermission(
+      session.cloudBaseUrl,
+    );
+    if (!hasPerm) {
+      this.logger.emit(
+        createShellLogEvent(
+          {
+            action: 'pair_poll',
+            outcome: 'permission_denied',
+            transport: 'cloud',
+            error_code: 'host_permission_required',
+          },
+          this.buildInfo,
+        ),
+      );
+      return {
+        kind: 'error',
+        message: `Host permission for ${session.cloudBaseUrl} is required to complete pairing.`,
+      };
+    }
+
     const signature = await session.keyPair.signProof(session.start.device_code);
     const api = createApiClient({
       baseUrl: session.cloudBaseUrl,
@@ -260,6 +422,7 @@ export class ExtensionPairingClient {
     }
 
     if (response.status === 410) {
+      await clearPendingPairing(this.sessionStorage);
       this.logger.emit(
         createShellLogEvent(
           {
@@ -279,6 +442,7 @@ export class ExtensionPairingClient {
     }
 
     if (response.status === 401) {
+      await clearPendingPairing(this.sessionStorage);
       this.logger.emit(
         createShellLogEvent(
           {
@@ -353,7 +517,8 @@ export class ExtensionPairingClient {
           return {
             kind: 'error',
             status: response.status,
-            message: 'Pairing succeeded but the server returned an incomplete device record.',
+            message:
+              'Pairing succeeded but the server returned an incomplete device record.',
           };
         }
         const record: PairedDeviceRecord = {
@@ -367,6 +532,7 @@ export class ExtensionPairingClient {
           linked_at: new Date(this.now()).toISOString(),
         };
         await writePairedDevice(this.storage, record);
+        await clearPendingPairing(this.sessionStorage);
         this.logger.emit(
           createShellLogEvent(
             {
@@ -391,8 +557,23 @@ export class ExtensionPairingClient {
     }
   }
 
+  async cancelPairing(): Promise<void> {
+    await clearPendingPairing(this.sessionStorage);
+    this.logger.emit(
+      createShellLogEvent(
+        {
+          action: 'pair_cancel',
+          outcome: 'pair_cleared',
+          transport: 'unpaired',
+        },
+        this.buildInfo,
+      ),
+    );
+  }
+
   async unpair(): Promise<void> {
     await clearPairedDevice(this.storage);
+    await clearPendingPairing(this.sessionStorage);
     this.logger.emit(
       createShellLogEvent(
         {
