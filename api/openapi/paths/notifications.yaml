@@ -18,7 +18,7 @@
         `companion` device directly is rejected with deterministic HTTP
         `422 companion_target_unsupported` because no human is present on companions.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-NOTIFY-UNIVERSAL
     security:
     - session: []
@@ -119,7 +119,7 @@
       in their active tenant account, including delivery summaries per human
       endpoint kind.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-NOTIFY-UNIVERSAL
     security:
     - session: []
@@ -187,7 +187,7 @@
       `endpoint_kind` (`ios`, `macos`, `windows`, `android`, `web`, `companion`)
       and `eligible_for_notifications` (`false` for `companion` endpoints).
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-NOTIFY-UNIVERSAL
     security:
     - session: []
@@ -250,7 +250,7 @@
       Addressing a notification belonging to another tenant account returns
       `404 not_found`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-NOTIFY-UNIVERSAL
     security:
     - session: []
@@ -326,7 +326,7 @@
       Idempotently marks a notification as read for the authenticated caller.
       Addressing a notification belonging to another tenant returns `404 not_found`.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-NOTIFY-UNIVERSAL
     security:
     - session: []

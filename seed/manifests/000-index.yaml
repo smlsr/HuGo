@@ -23,3 +23,6 @@ manifests:
   - file: 255-xai-models.yaml
     owner: CAP-ENG-GROK
     description: Curated xAI Grok model pricing catalog in price_list (D-050).
+  - file: 283-notification-endpoints.yaml
+    owner: CAP-NOTIFY-UNIVERSAL
+    description: Seeded human endpoints (macos, ios, windows, android, web) and excluded headless companion (Atlas box) for acme/owner@acme.test (CR-017, F33).

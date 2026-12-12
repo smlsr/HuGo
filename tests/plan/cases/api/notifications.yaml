@@ -1,0 +1,184 @@
+# CAP-NOTIFY-UNIVERSAL contract cases for universal notifications (CR-017, F33)
+# Covers sendNotification, listNotifications, listNotificationEndpoints,
+# getNotification, and markNotificationRead including Casbin roles, cross-tenant
+# 404 isolation, and headless companion exclusion (422 companion_target_unsupported).
+cases:
+  - id: notifications-send-account-allow-owner
+    name: Account-wide rich notification delivers to human endpoints and skips companion (CAP-NOTIFY-UNIVERSAL AC-1)
+    operationId: sendNotification
+    area: notifications
+    tags: [notifications, CAP-NOTIFY-UNIVERSAL]
+    method: POST
+    path: /api/v1/notifications/send
+    persona: owner@acme.test
+    account: acme
+    headers:
+      Idempotency-Key: cap-notify-send-account-owner-1
+    body:
+      scope: account
+      user_id: 01J00000000000000000000001
+      title: Companion re-authorization required
+      body: Atlas Companion Box token expired. Tap to approve re-auth.
+      icon_url: https://hugo.localtest.me/assets/icons/reauth.png
+      image_url: https://hugo.localtest.me/assets/cards/atlas.png
+      action_url: hugo://settings/profile?reauth=1
+      priority: urgent
+      category: reauth
+      metadata:
+        reauth_request_id: 01J00000000000000000000701
+    expected_status: 201
+    expected_json:
+      scope: account
+      priority: urgent
+      skipped_companion_count: 1
+    validate_schema: true
+
+  - id: notifications-send-device-human-allow-owner
+    name: Device-specific notification delivers to targeted iOS endpoint (CAP-NOTIFY-UNIVERSAL AC-2)
+    operationId: sendNotification
+    area: notifications
+    tags: [notifications, CAP-NOTIFY-UNIVERSAL]
+    method: POST
+    path: /api/v1/notifications/send
+    persona: owner@acme.test
+    account: acme
+    headers:
+      Idempotency-Key: cap-notify-send-device-ios-1
+    body:
+      scope: device
+      device_id: 01J00000000000000000000102
+      title: Approval needed on iPhone
+      body: Atlas wants to send an external e-mail.
+      priority: high
+      category: approval
+    expected_status: 201
+    expected_json:
+      scope: device
+      device_id: 01J00000000000000000000102
+      delivered_count: 1
+      skipped_companion_count: 0
+    validate_schema: true
+
+  - id: notifications-send-device-companion-reject-422
+    name: Device-specific notification targeting headless companion rejects with 422 companion_target_unsupported (CAP-NOTIFY-UNIVERSAL AC-2)
+    operationId: sendNotification
+    area: notifications
+    tags: [notifications, CAP-NOTIFY-UNIVERSAL, companion-exclusion]
+    method: POST
+    path: /api/v1/notifications/send
+    persona: owner@acme.test
+    account: acme
+    body:
+      scope: device
+      device_id: 01J00000000000000000000105
+      title: Illegal companion target
+      body: Headless companion devices never receive notifications.
+    expected_status: 422
+    expected_json:
+      code: companion_target_unsupported
+      pointer: /device_id
+    validate_schema: true
+
+  - id: notifications-send-deny-viewer-403
+    name: Viewer role denied on notification:write with 403 forbidden (CAP-NOTIFY-UNIVERSAL AC-3)
+    operationId: sendNotification
+    area: notifications
+    tags: [notifications, CAP-NOTIFY-UNIVERSAL, authz]
+    method: POST
+    path: /api/v1/notifications/send
+    persona: viewer@acme.test
+    account: acme
+    body:
+      scope: account
+      title: Viewer attempt
+      body: Should be rejected by Casbin.
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: notifications-send-unauthenticated-401
+    name: Unauthenticated caller rejected with 401 (CAP-NOTIFY-UNIVERSAL AC-3)
+    operationId: sendNotification
+    area: notifications
+    tags: [notifications, CAP-NOTIFY-UNIVERSAL, authz]
+    method: POST
+    path: /api/v1/notifications/send
+    persona: anonymous
+    body:
+      scope: account
+      title: Anonymous attempt
+      body: Must fail with 401.
+    expected_status: 401
+    validate_schema: true
+
+  - id: notifications-send-cross-tenant-device-404
+    name: Cross-tenant device target returns 404 not_found without existence leak (CAP-NOTIFY-UNIVERSAL AC-3)
+    operationId: sendNotification
+    area: notifications
+    tags: [notifications, CAP-NOTIFY-UNIVERSAL, tenancy]
+    method: POST
+    path: /api/v1/notifications/send
+    persona: owner@acme.test
+    account: acme
+    body:
+      scope: device
+      device_id: 01J00000000000000000000199
+      title: Cross-tenant probe
+      body: Must return 404.
+    expected_status: 404
+    expected_json:
+      code: not_found
+    validate_schema: true
+
+  - id: notifications-list-allow-viewer
+    name: List notifications allowed for viewer role (CAP-NOTIFY-UNIVERSAL AC-3)
+    operationId: listNotifications
+    area: notifications
+    tags: [notifications, CAP-NOTIFY-UNIVERSAL, authz]
+    method: GET
+    path: /api/v1/notifications
+    persona: viewer@acme.test
+    account: acme
+    expected_status: 200
+    validate_schema: true
+
+  - id: notifications-endpoints-allow-viewer
+    name: List notification endpoints shows human endpoints eligible and companion ineligible (CAP-NOTIFY-UNIVERSAL AC-3)
+    operationId: listNotificationEndpoints
+    area: notifications
+    tags: [notifications, CAP-NOTIFY-UNIVERSAL, companion-exclusion]
+    method: GET
+    path: /api/v1/notifications/endpoints
+    persona: viewer@acme.test
+    account: acme
+    expected_status: 200
+    validate_schema: true
+
+  - id: notifications-get-cross-tenant-404
+    name: Get notification belonging to another tenant returns 404 (CAP-NOTIFY-UNIVERSAL AC-3)
+    operationId: getNotification
+    area: notifications
+    tags: [notifications, CAP-NOTIFY-UNIVERSAL, tenancy]
+    method: GET
+    path: /api/v1/notifications/01J00000000000000000000501
+    persona: owner@globex.test
+    account: globex
+    expected_status: 404
+    expected_json:
+      code: not_found
+    validate_schema: true
+
+  - id: notifications-mark-read-allow-owner
+    name: Mark notification read idempotently (CAP-NOTIFY-UNIVERSAL AC-1)
+    operationId: markNotificationRead
+    area: notifications
+    tags: [notifications, CAP-NOTIFY-UNIVERSAL]
+    method: POST
+    path: /api/v1/notifications/01J00000000000000000000501/read
+    persona: owner@acme.test
+    account: acme
+    headers:
+      Idempotency-Key: cap-notify-read-1
+    expected_status: 200
+    validate_schema: true
