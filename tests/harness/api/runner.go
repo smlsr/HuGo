@@ -243,6 +243,7 @@ var (
 		"conversationId": "conv-seed-1",
 		"deviceId":       "dev-seed-1",
 		"endpointId":     "endpoint-seed-1",
+		"fireId":         "fire-seed-1",
 		"id":             "seed-1",
 		"keyId":          "key-seed-1",
 		"name":           "notes.md",

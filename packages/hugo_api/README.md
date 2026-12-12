@@ -196,6 +196,7 @@ Class | Method | HTTP request | Description
 [*RoutinesApi*](doc/RoutinesApi.md) | [**createRoutine**](doc/RoutinesApi.md#createroutine) | **POST** /api/v1/bots/{botId}/routines | Create routine
 [*RoutinesApi*](doc/RoutinesApi.md) | [**deleteRoutine**](doc/RoutinesApi.md#deleteroutine) | **DELETE** /api/v1/routines/{routineId} | Delete routine
 [*RoutinesApi*](doc/RoutinesApi.md) | [**getRoutine**](doc/RoutinesApi.md#getroutine) | **GET** /api/v1/routines/{routineId} | Get routine
+[*RoutinesApi*](doc/RoutinesApi.md) | [**listRoutineRunSteps**](doc/RoutinesApi.md#listroutinerunsteps) | **GET** /api/v1/routines/{routineId}/runs/{fireId}/steps | List routine run steps
 [*RoutinesApi*](doc/RoutinesApi.md) | [**listRoutineRuns**](doc/RoutinesApi.md#listroutineruns) | **GET** /api/v1/routines/{routineId}/runs | List routine runs
 [*RoutinesApi*](doc/RoutinesApi.md) | [**listRoutines**](doc/RoutinesApi.md#listroutines) | **GET** /api/v1/bots/{botId}/routines | List routines
 [*RoutinesApi*](doc/RoutinesApi.md) | [**runRoutineNow**](doc/RoutinesApi.md#runroutinenow) | **POST** /api/v1/routines/{routineId}/run | Run routine now
@@ -281,6 +282,10 @@ Class | Method | HTTP request | Description
  - [PushToken](doc/PushToken.md)
  - [RegistryPlugin](doc/RegistryPlugin.md)
  - [Routine](doc/Routine.md)
+ - [RoutineRunStepsPage](doc/RoutineRunStepsPage.md)
+ - [RoutineStep](doc/RoutineStep.md)
+ - [RoutineStepRun](doc/RoutineStepRun.md)
+ - [RoutineTrigger](doc/RoutineTrigger.md)
  - [Run](doc/Run.md)
  - [SearchRegistry200Response](doc/SearchRegistry200Response.md)
  - [SignInRequest](doc/SignInRequest.md)

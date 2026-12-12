@@ -587,6 +587,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "registry",
 		Act:         "read",
 	},
+	"listRoutineRunSteps": {
+		OperationID: "listRoutineRunSteps",
+		Method:      "GET",
+		Path:        "/api/v1/routines/{routineId}/runs/{fireId}/steps",
+		Obj:         "routine",
+		Act:         "read",
+	},
 	"listRoutineRuns": {
 		OperationID: "listRoutineRuns",
 		Method:      "GET",
@@ -1296,6 +1303,7 @@ var operationAuthzByRoute = map[routeAuthzKey]OperationAuthz{
 	{method: "PATCH", path: "/api/v1/routines/{routineId}"}:                             OperationAuthzTable["updateRoutine"],
 	{method: "POST", path: "/api/v1/routines/{routineId}/run"}:                          OperationAuthzTable["runRoutineNow"],
 	{method: "GET", path: "/api/v1/routines/{routineId}/runs"}:                          OperationAuthzTable["listRoutineRuns"],
+	{method: "GET", path: "/api/v1/routines/{routineId}/runs/{fireId}/steps"}:           OperationAuthzTable["listRoutineRunSteps"],
 	{method: "GET", path: "/api/v1/routines/{routineId}/webhook"}:                       OperationAuthzTable["getRoutineWebhook"],
 	{method: "POST", path: "/api/v1/routines/{routineId}/webhook:rotate"}:               OperationAuthzTable["rotateRoutineWebhook"],
 	{method: "GET", path: "/api/v1/runs/{runId}"}:                                       OperationAuthzTable["getRun"],

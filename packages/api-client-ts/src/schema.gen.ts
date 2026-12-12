@@ -776,10 +776,28 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List routines */
+        /**
+         * List routines
+         * @description Returns cursor-paginated routines configured for `botId` in the caller's
+         *     tenant account (`workflow_mode`, optional `briefing_template`, `triggers`,
+         *     and `steps` included). Cross-tenant or unknown `botId` returns `404 not_found`.
+         */
         get: operations["listRoutines"];
         put?: never;
-        /** Create routine */
+        /**
+         * Create routine
+         * @description Creates a routine on `botId` in the cloud store and enqueues a
+         *     `routine.create` sync command for the bot's lease holder (queued when the
+         *     bot is offline per DOMAIN-FLOWS F4).
+         *
+         *     Accepted JSON fields: `name` (required), `instruction` (required for
+         *     `single` mode; optional for `dag` mode), `model`, `enabled` (default
+         *     `true`), `remember_items` (default `false`), `retry` (`none`|`safe`,
+         *     default `none`), `workflow_mode` (`single`|`dag`, default `single`),
+         *     `briefing_template`, `triggers[]`, and `steps[]` (DAG validated for
+         *     acyclicity; cyclic graphs return `422 validation_failed` with JSON
+         *     `pointer`). Enforces the 50-routines-per-bot cap.
+         */
         post: operations["createRoutine"];
         delete?: never;
         options?: never;
@@ -794,15 +812,34 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get routine */
+        /**
+         * Get routine
+         * @description Returns one routine by `routineId` in the caller's tenant account,
+         *     including `workflow_mode`, `briefing_template`, `triggers`, and `steps`.
+         *     Cross-tenant or unknown `routineId` returns `404 not_found`.
+         */
         get: operations["getRoutine"];
         put?: never;
         post?: never;
-        /** Delete routine */
+        /**
+         * Delete routine
+         * @description Deletes a routine and its child triggers, runs, steps, and step runs from
+         *     the cloud store and enqueues a `routine.delete` sync command for the
+         *     bot's lease holder. Cross-tenant or unknown `routineId` returns `404 not_found`.
+         */
         delete: operations["deleteRoutine"];
         options?: never;
         head?: never;
-        /** Update routine */
+        /**
+         * Update routine
+         * @description Updates a routine in the cloud store (supporting optimistic concurrency
+         *     via `base_version` / `version`, returning `409 conflict` on mismatch) and
+         *     enqueues a `routine.update` sync command for the bot's lease holder.
+         *     Supports updating `name`, `instruction`, `model`, `enabled`,
+         *     `remember_items`, `retry`, `workflow_mode`, `briefing_template`,
+         *     `triggers`, and DAG `steps` (validated for acyclicity; cycles return
+         *     `422 validation_failed` with JSON `pointer`).
+         */
         patch: operations["updateRoutine"];
         trace?: never;
     };
@@ -815,7 +852,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Run routine now */
+        /**
+         * Run routine now
+         * @description Claims a deterministic manual `fire_id` for `routineId` and dispatches
+         *     execution to the bot's lease holder via `ports.Forwarder` / `ports.Commands`
+         *     (`routine.fire`). When the bot is offline, either queues the fire and
+         *     returns `202` (`queued: true`, `status: pending`) or returns
+         *     `503 bot_offline` when immediate live forwarding is required without a
+         *     command queue.
+         */
         post: operations["runRoutineNow"];
         delete?: never;
         options?: never;
@@ -830,8 +875,36 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List routine runs */
+        /**
+         * List routine runs
+         * @description Returns cursor-paginated run history (`routine_runs`) for `routineId` in
+         *     the caller's tenant account. Cross-tenant or unknown `routineId` returns
+         *     `404 not_found`.
+         */
         get: operations["listRoutineRuns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/routines/{routineId}/runs/{fireId}/steps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List routine run steps
+         * @description Returns cursor-paginated per-step execution statuses (`routine_step_runs`)
+         *     and the consolidated briefing link for one routine run fire (`fireId`) in
+         *     the caller's tenant account (CR-009, D-055). Cross-tenant or unknown
+         *     `routineId` or `fireId` returns `404 not_found`.
+         */
+        get: operations["listRoutineRunSteps"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2517,7 +2590,7 @@ export interface components {
             /** Format: int64 */
             version?: number;
         };
-        /** @description Projection of table `routines` (secret and tenant columns never returned). */
+        /** @description Projection of table `routines` with additive CR-009 workflow/DAG fields, triggers, steps, sync metadata, and optional run-fire summary fields (secret and tenant columns never returned). */
         Routine: {
             id?: string;
             bot_id?: string;
@@ -2529,6 +2602,112 @@ export interface components {
             retry?: string;
             /** Format: int64 */
             version?: number;
+            /**
+             * @description Execution mode ('single' prompt by default, or multi-step 'dag' workflow; CR-009 D-055).
+             * @enum {string}
+             */
+            workflow_mode?: "single" | "dag";
+            /** @description Optional consolidated briefing template used when workflow_mode is 'dag'. */
+            briefing_template?: string;
+            /** @description Triggers configured on this routine. */
+            triggers?: components["schemas"]["RoutineTrigger"][];
+            /** @description Ordered DAG step definitions when workflow_mode is 'dag'. */
+            steps?: components["schemas"]["RoutineStep"][];
+            /** @description True when the mutation or fire was durably queued as a cloud-to-bot command because the bot is offline. */
+            queued?: boolean;
+            /**
+             * Format: int64
+             * @description Monotonic per-device cloud-to-bot command sequence number assigned when enqueued.
+             */
+            command_seq?: number;
+            /** @description Deterministic routine fire identifier (populated on manual fire and run-history items). */
+            fire_id?: string;
+            /** @description Parent routine ULID (populated on manual fire and run-history items). */
+            routine_id?: string;
+            /** @description Trigger ULID associated with a routine fire. */
+            trigger_id?: string;
+            /**
+             * Format: date-time
+             * @description Scheduled UTC execution timestamp for a routine fire.
+             */
+            scheduled_at?: string;
+            /** @description Lifecycle status of a routine run fire (`pending`, `dispatched`, `fired`, `queued`, `running`, `done`, `failed`, `cancelled`, `skipped`, `skipped_late`, `no_changes`, `coalesced`). */
+            status?: string;
+            /** @description Underlying agent run ULID when started. */
+            run_id?: string;
+            /** @description Target or executing device ULID. */
+            device_id?: string;
+            /**
+             * Format: date-time
+             * @description UTC timestamp when the routine run record was created.
+             */
+            created_at?: string;
+            /** @description Consolidated briefing link for a DAG routine run, when produced. */
+            briefing_url?: string;
+        };
+        /** @description Projection of table `routine_triggers` (tenant column never returned). */
+        RoutineTrigger: {
+            id?: string;
+            routine_id?: string;
+            /** @enum {string} */
+            kind?: "schedule" | "once" | "webhook" | "email" | "app_event" | "watch" | "page" | "manual";
+            spec?: {
+                [key: string]: unknown;
+            };
+        };
+        /** @description Projection of table `routine_steps` for CR-009 DAG workflows (tenant column never returned). */
+        RoutineStep: {
+            id?: string;
+            routine_id?: string;
+            step_key?: string;
+            title?: string;
+            step_order?: number;
+            depends_on?: string[];
+            condition_cel?: string;
+            tool_or_prompt?: {
+                [key: string]: unknown;
+            };
+            timeout_sec?: number;
+            retry_policy?: {
+                [key: string]: unknown;
+            };
+            /** @enum {string} */
+            on_failure?: "continue" | "abort" | "fallback";
+            /** Format: date-time */
+            created_at?: string;
+        };
+        /** @description Projection of table `routine_step_runs` for one DAG step execution (tenant column never returned). */
+        RoutineStepRun: {
+            id: string;
+            fire_id: string;
+            routine_id: string;
+            step_id: string;
+            step_key?: string;
+            title?: string;
+            step_order?: number;
+            /** @enum {string} */
+            status: "pending" | "running" | "waiting_approval" | "done" | "failed" | "skipped";
+            attempt: number;
+            output_blob_sha?: string;
+            output_summary?: string;
+            error_code?: string;
+            /** Format: date-time */
+            started_at?: string;
+            /** Format: date-time */
+            finished_at?: string;
+        };
+        /** @description Per-step execution statuses and consolidated briefing link for one routine run fire (CR-009 D-055). */
+        RoutineRunStepsPage: {
+            fire_id: string;
+            routine_id: string;
+            /** @enum {string} */
+            workflow_mode: "single" | "dag";
+            status?: string;
+            /** @description Consolidated briefing link for this DAG routine run, when produced. */
+            briefing_url?: string;
+            briefing_template?: string;
+            items: components["schemas"]["RoutineStepRun"][];
+            next_cursor?: string;
         };
         /** @description Projection of table `skills` (secret and tenant columns never returned). */
         Skill: {
@@ -5099,6 +5278,7 @@ export interface operations {
             };
             header?: never;
             path: {
+                /** @description Target bot ULID. */
                 botId: string;
             };
             cookie?: never;
@@ -5110,12 +5290,39 @@ export interface operations {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description RFC 8288 pagination link (`rel="next"`) when more items follow. */
+                    Link?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000101",
+                     *           "bot_id": "01J00000000000000000000020",
+                     *           "name": "Morning brief",
+                     *           "instruction": "Summarize calendar, inbox, and overnight alerts.",
+                     *           "enabled": true,
+                     *           "remember_items": true,
+                     *           "retry": "safe",
+                     *           "version": 1,
+                     *           "workflow_mode": "single",
+                     *           "triggers": [
+                     *             {
+                     *               "id": "01J00000000000000000000201",
+                     *               "routine_id": "01J00000000000000000000101",
+                     *               "kind": "schedule",
+                     *               "spec": {
+                     *                 "preset": "weekdays",
+                     *                 "hour": 8,
+                     *                 "minute": 0,
+                     *                 "tz": "America/New_York"
+                     *               }
+                     *             }
+                     *           ]
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
@@ -5142,13 +5349,13 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Target bot ULID. */
                 botId: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -5163,7 +5370,45 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "bot_id": "01J00000000000000000000020",
+                     *       "name": "Morning brief",
+                     *       "instruction": "Summarize calendar, inbox, and overnight alerts.",
+                     *       "enabled": true,
+                     *       "remember_items": true,
+                     *       "retry": "safe",
+                     *       "version": 1,
+                     *       "workflow_mode": "single",
+                     *       "queued": false
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Routine"];
+                };
+            };
+            /** @description Accepted (stored in cloud; sync command queued while bot is offline) */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "bot_id": "01J00000000000000000000020",
+                     *       "name": "Morning brief",
+                     *       "instruction": "Summarize calendar, inbox, and overnight alerts.",
+                     *       "enabled": true,
+                     *       "remember_items": true,
+                     *       "retry": "safe",
+                     *       "version": 1,
+                     *       "workflow_mode": "single",
+                     *       "queued": true
+                     *     }
+                     */
                     "application/json": components["schemas"]["Routine"];
                 };
             };
@@ -5183,6 +5428,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description Routine ULID. */
                 routineId: string;
             };
             cookie?: never;
@@ -5197,7 +5443,19 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "bot_id": "01J00000000000000000000020",
+                     *       "name": "Morning brief",
+                     *       "instruction": "Summarize calendar, inbox, and overnight alerts.",
+                     *       "enabled": true,
+                     *       "remember_items": true,
+                     *       "retry": "safe",
+                     *       "version": 1,
+                     *       "workflow_mode": "single"
+                     *     }
+                     */
                     "application/json": components["schemas"]["Routine"];
                 };
             };
@@ -5219,6 +5477,7 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Routine ULID. */
                 routineId: string;
             };
             cookie?: never;
@@ -5250,13 +5509,20 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Routine ULID. */
                 routineId: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "name": "Morning brief (updated)",
+                 *       "enabled": false,
+                 *       "base_version": 1
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -5271,7 +5537,45 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "bot_id": "01J00000000000000000000020",
+                     *       "name": "Morning brief (updated)",
+                     *       "instruction": "Summarize calendar, inbox, and overnight alerts.",
+                     *       "enabled": false,
+                     *       "remember_items": true,
+                     *       "retry": "safe",
+                     *       "version": 2,
+                     *       "workflow_mode": "single",
+                     *       "queued": false
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Routine"];
+                };
+            };
+            /** @description Accepted (stored in cloud; sync command queued while bot is offline) */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "bot_id": "01J00000000000000000000020",
+                     *       "name": "Morning brief (updated)",
+                     *       "instruction": "Summarize calendar, inbox, and overnight alerts.",
+                     *       "enabled": false,
+                     *       "remember_items": true,
+                     *       "retry": "safe",
+                     *       "version": 2,
+                     *       "workflow_mode": "single",
+                     *       "queued": true
+                     *     }
+                     */
                     "application/json": components["schemas"]["Routine"];
                 };
             };
@@ -5293,20 +5597,28 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Routine ULID. */
                 routineId: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
+                /**
+                 * @example {
+                 *       "event_id": "manual-2026-12-12T08:00:00Z",
+                 *       "payload": {
+                 *         "reason": "operator_test"
+                 *       }
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
             };
         };
         responses: {
-            /** @description OK */
+            /** @description OK (dispatched) */
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
@@ -5314,7 +5626,49 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "bot_id": "01J00000000000000000000020",
+                     *       "name": "Morning brief",
+                     *       "version": 1,
+                     *       "workflow_mode": "single",
+                     *       "fire_id": "3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b",
+                     *       "routine_id": "01J00000000000000000000101",
+                     *       "trigger_id": "01J00000000000000000000201",
+                     *       "scheduled_at": "2026-12-12T08:00:00Z",
+                     *       "status": "dispatched",
+                     *       "created_at": "2026-12-12T08:00:00Z",
+                     *       "queued": false
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Routine"];
+                };
+            };
+            /** @description Accepted (fire claimed and queued while bot is offline) */
+            202: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "01J00000000000000000000101",
+                     *       "bot_id": "01J00000000000000000000020",
+                     *       "name": "Morning brief",
+                     *       "version": 1,
+                     *       "workflow_mode": "single",
+                     *       "fire_id": "3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b",
+                     *       "routine_id": "01J00000000000000000000101",
+                     *       "trigger_id": "01J00000000000000000000201",
+                     *       "scheduled_at": "2026-12-12T08:00:00Z",
+                     *       "status": "pending",
+                     *       "created_at": "2026-12-12T08:00:00Z",
+                     *       "queued": true
+                     *     }
+                     */
                     "application/json": components["schemas"]["Routine"];
                 };
             };
@@ -5337,6 +5691,7 @@ export interface operations {
             };
             header?: never;
             path: {
+                /** @description Routine ULID. */
                 routineId: string;
             };
             cookie?: never;
@@ -5348,18 +5703,100 @@ export interface operations {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description RFC 8288 pagination link (`rel="next"`) when more items follow. */
+                    Link?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     /**
                      * @example {
-                     *       "items": []
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000101",
+                     *           "bot_id": "01J00000000000000000000020",
+                     *           "name": "Morning brief",
+                     *           "workflow_mode": "single",
+                     *           "fire_id": "3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b",
+                     *           "routine_id": "01J00000000000000000000101",
+                     *           "trigger_id": "01J00000000000000000000201",
+                     *           "scheduled_at": "2026-12-12T08:00:00Z",
+                     *           "status": "done",
+                     *           "created_at": "2026-12-12T08:00:00Z"
+                     *         }
+                     *       ]
                      *     }
                      */
                     "application/json": {
                         items: components["schemas"]["Routine"][];
                         next_cursor?: string;
                     };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["Validation"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    listRoutineRunSteps: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                /** @description Routine ULID. */
+                routineId: string;
+                /** @description Routine fire identifier. */
+                fireId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "X-Hugo-Version": components["headers"]["Version"];
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description RFC 8288 pagination link (`rel="next"`) when more items follow. */
+                    Link?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "fire_id": "3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b",
+                     *       "routine_id": "01J00000000000000000000101",
+                     *       "workflow_mode": "dag",
+                     *       "status": "done",
+                     *       "briefing_url": "/api/v1/blobs/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                     *       "briefing_template": "morning-executive-v1",
+                     *       "items": [
+                     *         {
+                     *           "id": "01J00000000000000000000301",
+                     *           "fire_id": "3f7e1c2b9a4d8e0f1a2b3c4d5e6f7a8b",
+                     *           "routine_id": "01J00000000000000000000101",
+                     *           "step_id": "01J00000000000000000000401",
+                     *           "step_key": "calendar",
+                     *           "title": "Check calendar",
+                     *           "step_order": 1,
+                     *           "status": "done",
+                     *           "attempt": 1,
+                     *           "output_summary": "3 meetings scheduled today.",
+                     *           "started_at": "2026-12-12T08:00:01Z",
+                     *           "finished_at": "2026-12-12T08:00:04Z"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["RoutineRunStepsPage"];
                 };
             };
             400: components["responses"]["BadRequest"];

@@ -138,6 +138,8 @@ paths:
     $ref: paths/routines.yaml#/~1api~1v1~1routines~1{routineId}~1run
   /api/v1/routines/{routineId}/runs:
     $ref: paths/routines.yaml#/~1api~1v1~1routines~1{routineId}~1runs
+  /api/v1/routines/{routineId}/runs/{fireId}/steps:
+    $ref: paths/routines.yaml#/~1api~1v1~1routines~1{routineId}~1runs~1{fireId}~1steps
   /api/v1/routines/{routineId}/webhook:
     $ref: paths/hooks.yaml#/~1api~1v1~1routines~1{routineId}~1webhook
   /api/v1/routines/{routineId}/webhook:rotate:
@@ -925,7 +927,7 @@ components:
           format: int64
     Routine:
       type: object
-      description: Projection of table `routines` (secret and tenant columns never returned).
+      description: Projection of table `routines` with additive CR-009 workflow/DAG fields, triggers, steps, sync metadata, and optional run-fire summary fields (secret and tenant columns never returned).
       properties:
         id:
           type: string
@@ -947,6 +949,213 @@ components:
         version:
           type: integer
           format: int64
+        workflow_mode:
+          type: string
+          enum:
+          - single
+          - dag
+          description: Execution mode ('single' prompt by default, or multi-step 'dag' workflow; CR-009 D-055).
+        briefing_template:
+          type: string
+          description: Optional consolidated briefing template used when workflow_mode is 'dag'.
+        triggers:
+          type: array
+          description: Triggers configured on this routine.
+          items:
+            $ref: '#/components/schemas/RoutineTrigger'
+        steps:
+          type: array
+          description: Ordered DAG step definitions when workflow_mode is 'dag'.
+          items:
+            $ref: '#/components/schemas/RoutineStep'
+        queued:
+          type: boolean
+          description: True when the mutation or fire was durably queued as a cloud-to-bot command because the bot is offline.
+        command_seq:
+          type: integer
+          format: int64
+          description: Monotonic per-device cloud-to-bot command sequence number assigned when enqueued.
+        fire_id:
+          type: string
+          description: Deterministic routine fire identifier (populated on manual fire and run-history items).
+        routine_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Parent routine ULID (populated on manual fire and run-history items).
+        trigger_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Trigger ULID associated with a routine fire.
+        scheduled_at:
+          type: string
+          format: date-time
+          description: Scheduled UTC execution timestamp for a routine fire.
+        status:
+          type: string
+          description: Lifecycle status of a routine run fire (`pending`, `dispatched`, `fired`, `queued`, `running`, `done`, `failed`, `cancelled`, `skipped`, `skipped_late`, `no_changes`, `coalesced`).
+        run_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Underlying agent run ULID when started.
+        device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Target or executing device ULID.
+        created_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when the routine run record was created.
+        briefing_url:
+          type: string
+          description: Consolidated briefing link for a DAG routine run, when produced.
+    RoutineTrigger:
+      type: object
+      description: Projection of table `routine_triggers` (tenant column never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        routine_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        kind:
+          type: string
+          enum:
+          - schedule
+          - once
+          - webhook
+          - email
+          - app_event
+          - watch
+          - page
+          - manual
+        spec:
+          type: object
+          additionalProperties: true
+    RoutineStep:
+      type: object
+      description: Projection of table `routine_steps` for CR-009 DAG workflows (tenant column never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        routine_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        step_key:
+          type: string
+        title:
+          type: string
+        step_order:
+          type: integer
+        depends_on:
+          type: array
+          items:
+            type: string
+        condition_cel:
+          type: string
+        tool_or_prompt:
+          type: object
+          additionalProperties: true
+        timeout_sec:
+          type: integer
+          minimum: 1
+        retry_policy:
+          type: object
+          additionalProperties: true
+        on_failure:
+          type: string
+          enum:
+          - continue
+          - abort
+          - fallback
+        created_at:
+          type: string
+          format: date-time
+    RoutineStepRun:
+      type: object
+      description: Projection of table `routine_step_runs` for one DAG step execution (tenant column never returned).
+      required:
+      - id
+      - fire_id
+      - routine_id
+      - step_id
+      - status
+      - attempt
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        fire_id:
+          type: string
+        routine_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        step_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        step_key:
+          type: string
+        title:
+          type: string
+        step_order:
+          type: integer
+        status:
+          type: string
+          enum:
+          - pending
+          - running
+          - waiting_approval
+          - done
+          - failed
+          - skipped
+        attempt:
+          type: integer
+          minimum: 1
+        output_blob_sha:
+          type: string
+        output_summary:
+          type: string
+        error_code:
+          type: string
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+    RoutineRunStepsPage:
+      type: object
+      description: Per-step execution statuses and consolidated briefing link for one routine run fire (CR-009 D-055).
+      required:
+      - fire_id
+      - routine_id
+      - workflow_mode
+      - items
+      properties:
+        fire_id:
+          type: string
+        routine_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        workflow_mode:
+          type: string
+          enum:
+          - single
+          - dag
+        status:
+          type: string
+        briefing_url:
+          type: string
+          description: Consolidated briefing link for this DAG routine run, when produced.
+        briefing_template:
+          type: string
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RoutineStepRun'
+        next_cursor:
+          type: string
     Skill:
       type: object
       description: Projection of table `skills` (secret and tenant columns never returned).

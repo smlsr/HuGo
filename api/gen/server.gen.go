@@ -23,6 +23,129 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for RoutineWorkflowMode.
+const (
+	RoutineWorkflowModeDag    RoutineWorkflowMode = "dag"
+	RoutineWorkflowModeSingle RoutineWorkflowMode = "single"
+)
+
+// Valid indicates whether the value is a known member of the RoutineWorkflowMode enum.
+func (e RoutineWorkflowMode) Valid() bool {
+	switch e {
+	case RoutineWorkflowModeDag:
+		return true
+	case RoutineWorkflowModeSingle:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RoutineRunStepsPageWorkflowMode.
+const (
+	RoutineRunStepsPageWorkflowModeDag    RoutineRunStepsPageWorkflowMode = "dag"
+	RoutineRunStepsPageWorkflowModeSingle RoutineRunStepsPageWorkflowMode = "single"
+)
+
+// Valid indicates whether the value is a known member of the RoutineRunStepsPageWorkflowMode enum.
+func (e RoutineRunStepsPageWorkflowMode) Valid() bool {
+	switch e {
+	case RoutineRunStepsPageWorkflowModeDag:
+		return true
+	case RoutineRunStepsPageWorkflowModeSingle:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RoutineStepOnFailure.
+const (
+	Abort    RoutineStepOnFailure = "abort"
+	Continue RoutineStepOnFailure = "continue"
+	Fallback RoutineStepOnFailure = "fallback"
+)
+
+// Valid indicates whether the value is a known member of the RoutineStepOnFailure enum.
+func (e RoutineStepOnFailure) Valid() bool {
+	switch e {
+	case Abort:
+		return true
+	case Continue:
+		return true
+	case Fallback:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RoutineStepRunStatus.
+const (
+	Done            RoutineStepRunStatus = "done"
+	Failed          RoutineStepRunStatus = "failed"
+	Pending         RoutineStepRunStatus = "pending"
+	Running         RoutineStepRunStatus = "running"
+	Skipped         RoutineStepRunStatus = "skipped"
+	WaitingApproval RoutineStepRunStatus = "waiting_approval"
+)
+
+// Valid indicates whether the value is a known member of the RoutineStepRunStatus enum.
+func (e RoutineStepRunStatus) Valid() bool {
+	switch e {
+	case Done:
+		return true
+	case Failed:
+		return true
+	case Pending:
+		return true
+	case Running:
+		return true
+	case Skipped:
+		return true
+	case WaitingApproval:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RoutineTriggerKind.
+const (
+	AppEvent RoutineTriggerKind = "app_event"
+	Email    RoutineTriggerKind = "email"
+	Manual   RoutineTriggerKind = "manual"
+	Once     RoutineTriggerKind = "once"
+	Page     RoutineTriggerKind = "page"
+	Schedule RoutineTriggerKind = "schedule"
+	Watch    RoutineTriggerKind = "watch"
+	Webhook  RoutineTriggerKind = "webhook"
+)
+
+// Valid indicates whether the value is a known member of the RoutineTriggerKind enum.
+func (e RoutineTriggerKind) Valid() bool {
+	switch e {
+	case AppEvent:
+		return true
+	case Email:
+		return true
+	case Manual:
+		return true
+	case Once:
+		return true
+	case Page:
+		return true
+	case Schedule:
+		return true
+	case Watch:
+		return true
+	case Webhook:
+		return true
+	default:
+		return false
+	}
+}
+
 // Account Projection of table `accounts` (secret and tenant columns never returned).
 type Account struct {
 	CreatedAt *time.Time `json:"created_at,omitempty"`
@@ -362,18 +485,134 @@ type RegistryPlugin struct {
 	PublisherId *string `json:"publisher_id,omitempty"`
 }
 
-// Routine Projection of table `routines` (secret and tenant columns never returned).
+// Routine Projection of table `routines` with additive CR-009 workflow/DAG fields, triggers, steps, sync metadata, and optional run-fire summary fields (secret and tenant columns never returned).
 type Routine struct {
-	BotId         *string `json:"bot_id,omitempty"`
-	Enabled       *bool   `json:"enabled,omitempty"`
-	Id            *string `json:"id,omitempty"`
-	Instruction   *string `json:"instruction,omitempty"`
-	Model         any     `json:"model,omitempty"`
-	Name          *string `json:"name,omitempty"`
+	BotId *string `json:"bot_id,omitempty"`
+
+	// BriefingTemplate Optional consolidated briefing template used when workflow_mode is 'dag'.
+	BriefingTemplate *string `json:"briefing_template,omitempty"`
+
+	// BriefingUrl Consolidated briefing link for a DAG routine run, when produced.
+	BriefingUrl *string `json:"briefing_url,omitempty"`
+
+	// CommandSeq Monotonic per-device cloud-to-bot command sequence number assigned when enqueued.
+	CommandSeq *int64 `json:"command_seq,omitempty"`
+
+	// CreatedAt UTC timestamp when the routine run record was created.
+	CreatedAt *time.Time `json:"created_at,omitempty"`
+
+	// DeviceId Target or executing device ULID.
+	DeviceId *string `json:"device_id,omitempty"`
+	Enabled  *bool   `json:"enabled,omitempty"`
+
+	// FireId Deterministic routine fire identifier (populated on manual fire and run-history items).
+	FireId      *string `json:"fire_id,omitempty"`
+	Id          *string `json:"id,omitempty"`
+	Instruction *string `json:"instruction,omitempty"`
+	Model       any     `json:"model,omitempty"`
+	Name        *string `json:"name,omitempty"`
+
+	// Queued True when the mutation or fire was durably queued as a cloud-to-bot command because the bot is offline.
+	Queued        *bool   `json:"queued,omitempty"`
 	RememberItems *bool   `json:"remember_items,omitempty"`
 	Retry         *string `json:"retry,omitempty"`
-	Version       *int64  `json:"version,omitempty"`
+
+	// RoutineId Parent routine ULID (populated on manual fire and run-history items).
+	RoutineId *string `json:"routine_id,omitempty"`
+
+	// RunId Underlying agent run ULID when started.
+	RunId *string `json:"run_id,omitempty"`
+
+	// ScheduledAt Scheduled UTC execution timestamp for a routine fire.
+	ScheduledAt *time.Time `json:"scheduled_at,omitempty"`
+
+	// Status Lifecycle status of a routine run fire (`pending`, `dispatched`, `fired`, `queued`, `running`, `done`, `failed`, `cancelled`, `skipped`, `skipped_late`, `no_changes`, `coalesced`).
+	Status *string `json:"status,omitempty"`
+
+	// Steps Ordered DAG step definitions when workflow_mode is 'dag'.
+	Steps *[]RoutineStep `json:"steps,omitempty"`
+
+	// TriggerId Trigger ULID associated with a routine fire.
+	TriggerId *string `json:"trigger_id,omitempty"`
+
+	// Triggers Triggers configured on this routine.
+	Triggers *[]RoutineTrigger `json:"triggers,omitempty"`
+	Version  *int64            `json:"version,omitempty"`
+
+	// WorkflowMode Execution mode ('single' prompt by default, or multi-step 'dag' workflow; CR-009 D-055).
+	WorkflowMode *RoutineWorkflowMode `json:"workflow_mode,omitempty"`
 }
+
+// RoutineWorkflowMode Execution mode ('single' prompt by default, or multi-step 'dag' workflow; CR-009 D-055).
+type RoutineWorkflowMode string
+
+// RoutineRunStepsPage Per-step execution statuses and consolidated briefing link for one routine run fire (CR-009 D-055).
+type RoutineRunStepsPage struct {
+	BriefingTemplate *string `json:"briefing_template,omitempty"`
+
+	// BriefingUrl Consolidated briefing link for this DAG routine run, when produced.
+	BriefingUrl  *string                         `json:"briefing_url,omitempty"`
+	FireId       string                          `json:"fire_id"`
+	Items        []RoutineStepRun                `json:"items"`
+	NextCursor   *string                         `json:"next_cursor,omitempty"`
+	RoutineId    string                          `json:"routine_id"`
+	Status       *string                         `json:"status,omitempty"`
+	WorkflowMode RoutineRunStepsPageWorkflowMode `json:"workflow_mode"`
+}
+
+// RoutineRunStepsPageWorkflowMode defines model for RoutineRunStepsPage.WorkflowMode.
+type RoutineRunStepsPageWorkflowMode string
+
+// RoutineStep Projection of table `routine_steps` for CR-009 DAG workflows (tenant column never returned).
+type RoutineStep struct {
+	ConditionCel *string               `json:"condition_cel,omitempty"`
+	CreatedAt    *time.Time            `json:"created_at,omitempty"`
+	DependsOn    *[]string             `json:"depends_on,omitempty"`
+	Id           *string               `json:"id,omitempty"`
+	OnFailure    *RoutineStepOnFailure `json:"on_failure,omitempty"`
+	RetryPolicy  *map[string]any       `json:"retry_policy,omitempty"`
+	RoutineId    *string               `json:"routine_id,omitempty"`
+	StepKey      *string               `json:"step_key,omitempty"`
+	StepOrder    *int                  `json:"step_order,omitempty"`
+	TimeoutSec   *int                  `json:"timeout_sec,omitempty"`
+	Title        *string               `json:"title,omitempty"`
+	ToolOrPrompt *map[string]any       `json:"tool_or_prompt,omitempty"`
+}
+
+// RoutineStepOnFailure defines model for RoutineStep.OnFailure.
+type RoutineStepOnFailure string
+
+// RoutineStepRun Projection of table `routine_step_runs` for one DAG step execution (tenant column never returned).
+type RoutineStepRun struct {
+	Attempt       int                  `json:"attempt"`
+	ErrorCode     *string              `json:"error_code,omitempty"`
+	FinishedAt    *time.Time           `json:"finished_at,omitempty"`
+	FireId        string               `json:"fire_id"`
+	Id            string               `json:"id"`
+	OutputBlobSha *string              `json:"output_blob_sha,omitempty"`
+	OutputSummary *string              `json:"output_summary,omitempty"`
+	RoutineId     string               `json:"routine_id"`
+	StartedAt     *time.Time           `json:"started_at,omitempty"`
+	Status        RoutineStepRunStatus `json:"status"`
+	StepId        string               `json:"step_id"`
+	StepKey       *string              `json:"step_key,omitempty"`
+	StepOrder     *int                 `json:"step_order,omitempty"`
+	Title         *string              `json:"title,omitempty"`
+}
+
+// RoutineStepRunStatus defines model for RoutineStepRun.Status.
+type RoutineStepRunStatus string
+
+// RoutineTrigger Projection of table `routine_triggers` (tenant column never returned).
+type RoutineTrigger struct {
+	Id        *string             `json:"id,omitempty"`
+	Kind      *RoutineTriggerKind `json:"kind,omitempty"`
+	RoutineId *string             `json:"routine_id,omitempty"`
+	Spec      *map[string]any     `json:"spec,omitempty"`
+}
+
+// RoutineTriggerKind defines model for RoutineTrigger.Kind.
+type RoutineTriggerKind string
 
 // Run Projection of table `runs` (secret and tenant columns never returned).
 type Run struct {
@@ -1230,6 +1469,12 @@ type RunRoutineNowParams struct {
 
 // ListRoutineRunsParams defines parameters for ListRoutineRuns.
 type ListRoutineRunsParams struct {
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// ListRoutineRunStepsParams defines parameters for ListRoutineRunSteps.
+type ListRoutineRunStepsParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
 	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
 }
@@ -2188,10 +2433,26 @@ type ClientInterface interface {
 
 	// ListRoutines List routines
 	//
+	// Returns cursor-paginated routines configured for `botId` in the caller's
+	// tenant account (`workflow_mode`, optional `briefing_template`, `triggers`,
+	// and `steps` included). Cross-tenant or unknown `botId` returns `404 not_found`.
+	//
 	// Corresponds with GET /api/v1/bots/{botId}/routines (the `ListRoutines` operationId).
 	ListRoutines(ctx context.Context, botId string, params *ListRoutinesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CreateRoutineWithBody Create routine
+	//
+	// Creates a routine on `botId` in the cloud store and enqueues a
+	// `routine.create` sync command for the bot's lease holder (queued when the
+	// bot is offline per DOMAIN-FLOWS F4).
+	//
+	// Accepted JSON fields: `name` (required), `instruction` (required for
+	// `single` mode; optional for `dag` mode), `model`, `enabled` (default
+	// `true`), `remember_items` (default `false`), `retry` (`none`|`safe`,
+	// default `none`), `workflow_mode` (`single`|`dag`, default `single`),
+	// `briefing_template`, `triggers[]`, and `steps[]` (DAG validated for
+	// acyclicity; cyclic graphs return `422 validation_failed` with JSON
+	// `pointer`). Enforces the 50-routines-per-bot cap.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2199,6 +2460,18 @@ type ClientInterface interface {
 	CreateRoutineWithBody(ctx context.Context, botId string, params *CreateRoutineParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CreateRoutine Create routine
+	//
+	// Creates a routine on `botId` in the cloud store and enqueues a
+	// `routine.create` sync command for the bot's lease holder (queued when the
+	// bot is offline per DOMAIN-FLOWS F4).
+	//
+	// Accepted JSON fields: `name` (required), `instruction` (required for
+	// `single` mode; optional for `dag` mode), `model`, `enabled` (default
+	// `true`), `remember_items` (default `false`), `retry` (`none`|`safe`,
+	// default `none`), `workflow_mode` (`single`|`dag`, default `single`),
+	// `briefing_template`, `triggers[]`, and `steps[]` (DAG validated for
+	// acyclicity; cyclic graphs return `422 validation_failed` with JSON
+	// `pointer`). Enforces the 50-routines-per-bot cap.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -3013,15 +3286,31 @@ type ClientInterface interface {
 
 	// DeleteRoutine Delete routine
 	//
+	// Deletes a routine and its child triggers, runs, steps, and step runs from
+	// the cloud store and enqueues a `routine.delete` sync command for the
+	// bot's lease holder. Cross-tenant or unknown `routineId` returns `404 not_found`.
+	//
 	// Corresponds with DELETE /api/v1/routines/{routineId} (the `DeleteRoutine` operationId).
 	DeleteRoutine(ctx context.Context, routineId string, params *DeleteRoutineParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetRoutine Get routine
 	//
+	// Returns one routine by `routineId` in the caller's tenant account,
+	// including `workflow_mode`, `briefing_template`, `triggers`, and `steps`.
+	// Cross-tenant or unknown `routineId` returns `404 not_found`.
+	//
 	// Corresponds with GET /api/v1/routines/{routineId} (the `GetRoutine` operationId).
 	GetRoutine(ctx context.Context, routineId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UpdateRoutineWithBody Update routine
+	//
+	// Updates a routine in the cloud store (supporting optimistic concurrency
+	// via `base_version` / `version`, returning `409 conflict` on mismatch) and
+	// enqueues a `routine.update` sync command for the bot's lease holder.
+	// Supports updating `name`, `instruction`, `model`, `enabled`,
+	// `remember_items`, `retry`, `workflow_mode`, `briefing_template`,
+	// `triggers`, and DAG `steps` (validated for acyclicity; cycles return
+	// `422 validation_failed` with JSON `pointer`).
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -3030,12 +3319,27 @@ type ClientInterface interface {
 
 	// UpdateRoutine Update routine
 	//
+	// Updates a routine in the cloud store (supporting optimistic concurrency
+	// via `base_version` / `version`, returning `409 conflict` on mismatch) and
+	// enqueues a `routine.update` sync command for the bot's lease holder.
+	// Supports updating `name`, `instruction`, `model`, `enabled`,
+	// `remember_items`, `retry`, `workflow_mode`, `briefing_template`,
+	// `triggers`, and DAG `steps` (validated for acyclicity; cycles return
+	// `422 validation_failed` with JSON `pointer`).
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with PATCH /api/v1/routines/{routineId} (the `UpdateRoutine` operationId).
 	UpdateRoutine(ctx context.Context, routineId string, params *UpdateRoutineParams, body UpdateRoutineJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// RunRoutineNowWithBody Run routine now
+	//
+	// Claims a deterministic manual `fire_id` for `routineId` and dispatches
+	// execution to the bot's lease holder via `ports.Forwarder` / `ports.Commands`
+	// (`routine.fire`). When the bot is offline, either queues the fire and
+	// returns `202` (`queued: true`, `status: pending`) or returns
+	// `503 bot_offline` when immediate live forwarding is required without a
+	// command queue.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -3044,6 +3348,13 @@ type ClientInterface interface {
 
 	// RunRoutineNow Run routine now
 	//
+	// Claims a deterministic manual `fire_id` for `routineId` and dispatches
+	// execution to the bot's lease holder via `ports.Forwarder` / `ports.Commands`
+	// (`routine.fire`). When the bot is offline, either queues the fire and
+	// returns `202` (`queued: true`, `status: pending`) or returns
+	// `503 bot_offline` when immediate live forwarding is required without a
+	// command queue.
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /api/v1/routines/{routineId}/run (the `RunRoutineNow` operationId).
@@ -3051,8 +3362,22 @@ type ClientInterface interface {
 
 	// ListRoutineRuns List routine runs
 	//
+	// Returns cursor-paginated run history (`routine_runs`) for `routineId` in
+	// the caller's tenant account. Cross-tenant or unknown `routineId` returns
+	// `404 not_found`.
+	//
 	// Corresponds with GET /api/v1/routines/{routineId}/runs (the `ListRoutineRuns` operationId).
 	ListRoutineRuns(ctx context.Context, routineId string, params *ListRoutineRunsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListRoutineRunSteps List routine run steps
+	//
+	// Returns cursor-paginated per-step execution statuses (`routine_step_runs`)
+	// and the consolidated briefing link for one routine run fire (`fireId`) in
+	// the caller's tenant account (CR-009, D-055). Cross-tenant or unknown
+	// `routineId` or `fireId` returns `404 not_found`.
+	//
+	// Corresponds with GET /api/v1/routines/{routineId}/runs/{fireId}/steps (the `ListRoutineRunSteps` operationId).
+	ListRoutineRunSteps(ctx context.Context, routineId string, fireId string, params *ListRoutineRunStepsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetRoutineWebhook Get routine webhook
 	//
@@ -4532,6 +4857,10 @@ func (c *Client) SetBotPlacement(ctx context.Context, botId string, params *SetB
 
 // ListRoutines List routines
 //
+// Returns cursor-paginated routines configured for `botId` in the caller's
+// tenant account (`workflow_mode`, optional `briefing_template`, `triggers`,
+// and `steps` included). Cross-tenant or unknown `botId` returns `404 not_found`.
+//
 // Corresponds with GET /api/v1/bots/{botId}/routines (the `ListRoutines` operationId).
 func (c *Client) ListRoutines(ctx context.Context, botId string, params *ListRoutinesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListRoutinesRequest(c.Server, botId, params)
@@ -4546,6 +4875,18 @@ func (c *Client) ListRoutines(ctx context.Context, botId string, params *ListRou
 }
 
 // CreateRoutineWithBody Create routine
+//
+// Creates a routine on `botId` in the cloud store and enqueues a
+// `routine.create` sync command for the bot's lease holder (queued when the
+// bot is offline per DOMAIN-FLOWS F4).
+//
+// Accepted JSON fields: `name` (required), `instruction` (required for
+// `single` mode; optional for `dag` mode), `model`, `enabled` (default
+// `true`), `remember_items` (default `false`), `retry` (`none`|`safe`,
+// default `none`), `workflow_mode` (`single`|`dag`, default `single`),
+// `briefing_template`, `triggers[]`, and `steps[]` (DAG validated for
+// acyclicity; cyclic graphs return `422 validation_failed` with JSON
+// `pointer`). Enforces the 50-routines-per-bot cap.
 //
 // Takes any type of body and a specified content type.
 //
@@ -4563,6 +4904,18 @@ func (c *Client) CreateRoutineWithBody(ctx context.Context, botId string, params
 }
 
 // CreateRoutine Create routine
+//
+// Creates a routine on `botId` in the cloud store and enqueues a
+// `routine.create` sync command for the bot's lease holder (queued when the
+// bot is offline per DOMAIN-FLOWS F4).
+//
+// Accepted JSON fields: `name` (required), `instruction` (required for
+// `single` mode; optional for `dag` mode), `model`, `enabled` (default
+// `true`), `remember_items` (default `false`), `retry` (`none`|`safe`,
+// default `none`), `workflow_mode` (`single`|`dag`, default `single`),
+// `briefing_template`, `triggers[]`, and `steps[]` (DAG validated for
+// acyclicity; cyclic graphs return `422 validation_failed` with JSON
+// `pointer`). Enforces the 50-routines-per-bot cap.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -6587,6 +6940,10 @@ func (c *Client) AddPublisherKey(ctx context.Context, publisherId string, params
 
 // DeleteRoutine Delete routine
 //
+// Deletes a routine and its child triggers, runs, steps, and step runs from
+// the cloud store and enqueues a `routine.delete` sync command for the
+// bot's lease holder. Cross-tenant or unknown `routineId` returns `404 not_found`.
+//
 // Corresponds with DELETE /api/v1/routines/{routineId} (the `DeleteRoutine` operationId).
 func (c *Client) DeleteRoutine(ctx context.Context, routineId string, params *DeleteRoutineParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewDeleteRoutineRequest(c.Server, routineId, params)
@@ -6602,6 +6959,10 @@ func (c *Client) DeleteRoutine(ctx context.Context, routineId string, params *De
 
 // GetRoutine Get routine
 //
+// Returns one routine by `routineId` in the caller's tenant account,
+// including `workflow_mode`, `briefing_template`, `triggers`, and `steps`.
+// Cross-tenant or unknown `routineId` returns `404 not_found`.
+//
 // Corresponds with GET /api/v1/routines/{routineId} (the `GetRoutine` operationId).
 func (c *Client) GetRoutine(ctx context.Context, routineId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetRoutineRequest(c.Server, routineId)
@@ -6616,6 +6977,14 @@ func (c *Client) GetRoutine(ctx context.Context, routineId string, reqEditors ..
 }
 
 // UpdateRoutineWithBody Update routine
+//
+// Updates a routine in the cloud store (supporting optimistic concurrency
+// via `base_version` / `version`, returning `409 conflict` on mismatch) and
+// enqueues a `routine.update` sync command for the bot's lease holder.
+// Supports updating `name`, `instruction`, `model`, `enabled`,
+// `remember_items`, `retry`, `workflow_mode`, `briefing_template`,
+// `triggers`, and DAG `steps` (validated for acyclicity; cycles return
+// `422 validation_failed` with JSON `pointer`).
 //
 // Takes any type of body and a specified content type.
 //
@@ -6634,6 +7003,14 @@ func (c *Client) UpdateRoutineWithBody(ctx context.Context, routineId string, pa
 
 // UpdateRoutine Update routine
 //
+// Updates a routine in the cloud store (supporting optimistic concurrency
+// via `base_version` / `version`, returning `409 conflict` on mismatch) and
+// enqueues a `routine.update` sync command for the bot's lease holder.
+// Supports updating `name`, `instruction`, `model`, `enabled`,
+// `remember_items`, `retry`, `workflow_mode`, `briefing_template`,
+// `triggers`, and DAG `steps` (validated for acyclicity; cycles return
+// `422 validation_failed` with JSON `pointer`).
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with PATCH /api/v1/routines/{routineId} (the `UpdateRoutine` operationId).
@@ -6650,6 +7027,13 @@ func (c *Client) UpdateRoutine(ctx context.Context, routineId string, params *Up
 }
 
 // RunRoutineNowWithBody Run routine now
+//
+// Claims a deterministic manual `fire_id` for `routineId` and dispatches
+// execution to the bot's lease holder via `ports.Forwarder` / `ports.Commands`
+// (`routine.fire`). When the bot is offline, either queues the fire and
+// returns `202` (`queued: true`, `status: pending`) or returns
+// `503 bot_offline` when immediate live forwarding is required without a
+// command queue.
 //
 // Takes any type of body and a specified content type.
 //
@@ -6668,6 +7052,13 @@ func (c *Client) RunRoutineNowWithBody(ctx context.Context, routineId string, pa
 
 // RunRoutineNow Run routine now
 //
+// Claims a deterministic manual `fire_id` for `routineId` and dispatches
+// execution to the bot's lease holder via `ports.Forwarder` / `ports.Commands`
+// (`routine.fire`). When the bot is offline, either queues the fire and
+// returns `202` (`queued: true`, `status: pending`) or returns
+// `503 bot_offline` when immediate live forwarding is required without a
+// command queue.
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /api/v1/routines/{routineId}/run (the `RunRoutineNow` operationId).
@@ -6685,9 +7076,33 @@ func (c *Client) RunRoutineNow(ctx context.Context, routineId string, params *Ru
 
 // ListRoutineRuns List routine runs
 //
+// Returns cursor-paginated run history (`routine_runs`) for `routineId` in
+// the caller's tenant account. Cross-tenant or unknown `routineId` returns
+// `404 not_found`.
+//
 // Corresponds with GET /api/v1/routines/{routineId}/runs (the `ListRoutineRuns` operationId).
 func (c *Client) ListRoutineRuns(ctx context.Context, routineId string, params *ListRoutineRunsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListRoutineRunsRequest(c.Server, routineId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListRoutineRunSteps List routine run steps
+//
+// Returns cursor-paginated per-step execution statuses (`routine_step_runs`)
+// and the consolidated briefing link for one routine run fire (`fireId`) in
+// the caller's tenant account (CR-009, D-055). Cross-tenant or unknown
+// `routineId` or `fireId` returns `404 not_found`.
+//
+// Corresponds with GET /api/v1/routines/{routineId}/runs/{fireId}/steps (the `ListRoutineRunSteps` operationId).
+func (c *Client) ListRoutineRunSteps(ctx context.Context, routineId string, fireId string, params *ListRoutineRunStepsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListRoutineRunStepsRequest(c.Server, routineId, fireId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -14743,6 +15158,86 @@ func NewListRoutineRunsRequest(server string, routineId string, params *ListRout
 	return req, nil
 }
 
+// NewListRoutineRunStepsRequest constructs an http.Request for the ListRoutineRunSteps method
+func NewListRoutineRunStepsRequest(server string, routineId string, fireId string, params *ListRoutineRunStepsParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "routineId", routineId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "fireId", fireId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/routines/" + pathParam0 + "/runs/" + pathParam1 + "/steps"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewGetRoutineWebhookRequest constructs an http.Request for the GetRoutineWebhook method
 func NewGetRoutineWebhookRequest(server string, routineId string) (*http.Request, error) {
 	var err error
@@ -16933,6 +17428,10 @@ type ClientWithResponsesInterface interface {
 
 	// ListRoutinesWithResponse List routines
 	//
+	// Returns cursor-paginated routines configured for `botId` in the caller's
+	// tenant account (`workflow_mode`, optional `briefing_template`, `triggers`,
+	// and `steps` included). Cross-tenant or unknown `botId` returns `404 not_found`.
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/bots/{botId}/routines (the `ListRoutines` operationId).
@@ -16940,12 +17439,36 @@ type ClientWithResponsesInterface interface {
 
 	// CreateRoutineWithBodyWithResponse Create routine
 	//
+	// Creates a routine on `botId` in the cloud store and enqueues a
+	// `routine.create` sync command for the bot's lease holder (queued when the
+	// bot is offline per DOMAIN-FLOWS F4).
+	//
+	// Accepted JSON fields: `name` (required), `instruction` (required for
+	// `single` mode; optional for `dag` mode), `model`, `enabled` (default
+	// `true`), `remember_items` (default `false`), `retry` (`none`|`safe`,
+	// default `none`), `workflow_mode` (`single`|`dag`, default `single`),
+	// `briefing_template`, `triggers[]`, and `steps[]` (DAG validated for
+	// acyclicity; cyclic graphs return `422 validation_failed` with JSON
+	// `pointer`). Enforces the 50-routines-per-bot cap.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/bots/{botId}/routines (the `CreateRoutine` operationId).
 	CreateRoutineWithBodyWithResponse(ctx context.Context, botId string, params *CreateRoutineParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateRoutineResponse, error)
 
 	// CreateRoutineWithResponse Create routine
+	//
+	// Creates a routine on `botId` in the cloud store and enqueues a
+	// `routine.create` sync command for the bot's lease holder (queued when the
+	// bot is offline per DOMAIN-FLOWS F4).
+	//
+	// Accepted JSON fields: `name` (required), `instruction` (required for
+	// `single` mode; optional for `dag` mode), `model`, `enabled` (default
+	// `true`), `remember_items` (default `false`), `retry` (`none`|`safe`,
+	// default `none`), `workflow_mode` (`single`|`dag`, default `single`),
+	// `briefing_template`, `triggers[]`, and `steps[]` (DAG validated for
+	// acyclicity; cyclic graphs return `422 validation_failed` with JSON
+	// `pointer`). Enforces the 50-routines-per-bot cap.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -17832,12 +18355,20 @@ type ClientWithResponsesInterface interface {
 
 	// DeleteRoutineWithResponse Delete routine
 	//
+	// Deletes a routine and its child triggers, runs, steps, and step runs from
+	// the cloud store and enqueues a `routine.delete` sync command for the
+	// bot's lease holder. Cross-tenant or unknown `routineId` returns `404 not_found`.
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with DELETE /api/v1/routines/{routineId} (the `DeleteRoutine` operationId).
 	DeleteRoutineWithResponse(ctx context.Context, routineId string, params *DeleteRoutineParams, reqEditors ...RequestEditorFn) (*DeleteRoutineResponse, error)
 
 	// GetRoutineWithResponse Get routine
+	//
+	// Returns one routine by `routineId` in the caller's tenant account,
+	// including `workflow_mode`, `briefing_template`, `triggers`, and `steps`.
+	// Cross-tenant or unknown `routineId` returns `404 not_found`.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -17846,12 +18377,28 @@ type ClientWithResponsesInterface interface {
 
 	// UpdateRoutineWithBodyWithResponse Update routine
 	//
+	// Updates a routine in the cloud store (supporting optimistic concurrency
+	// via `base_version` / `version`, returning `409 conflict` on mismatch) and
+	// enqueues a `routine.update` sync command for the bot's lease holder.
+	// Supports updating `name`, `instruction`, `model`, `enabled`,
+	// `remember_items`, `retry`, `workflow_mode`, `briefing_template`,
+	// `triggers`, and DAG `steps` (validated for acyclicity; cycles return
+	// `422 validation_failed` with JSON `pointer`).
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PATCH /api/v1/routines/{routineId} (the `UpdateRoutine` operationId).
 	UpdateRoutineWithBodyWithResponse(ctx context.Context, routineId string, params *UpdateRoutineParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateRoutineResponse, error)
 
 	// UpdateRoutineWithResponse Update routine
+	//
+	// Updates a routine in the cloud store (supporting optimistic concurrency
+	// via `base_version` / `version`, returning `409 conflict` on mismatch) and
+	// enqueues a `routine.update` sync command for the bot's lease holder.
+	// Supports updating `name`, `instruction`, `model`, `enabled`,
+	// `remember_items`, `retry`, `workflow_mode`, `briefing_template`,
+	// `triggers`, and DAG `steps` (validated for acyclicity; cycles return
+	// `422 validation_failed` with JSON `pointer`).
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -17860,12 +18407,26 @@ type ClientWithResponsesInterface interface {
 
 	// RunRoutineNowWithBodyWithResponse Run routine now
 	//
+	// Claims a deterministic manual `fire_id` for `routineId` and dispatches
+	// execution to the bot's lease holder via `ports.Forwarder` / `ports.Commands`
+	// (`routine.fire`). When the bot is offline, either queues the fire and
+	// returns `202` (`queued: true`, `status: pending`) or returns
+	// `503 bot_offline` when immediate live forwarding is required without a
+	// command queue.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/routines/{routineId}/run (the `RunRoutineNow` operationId).
 	RunRoutineNowWithBodyWithResponse(ctx context.Context, routineId string, params *RunRoutineNowParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RunRoutineNowResponse, error)
 
 	// RunRoutineNowWithResponse Run routine now
+	//
+	// Claims a deterministic manual `fire_id` for `routineId` and dispatches
+	// execution to the bot's lease holder via `ports.Forwarder` / `ports.Commands`
+	// (`routine.fire`). When the bot is offline, either queues the fire and
+	// returns `202` (`queued: true`, `status: pending`) or returns
+	// `503 bot_offline` when immediate live forwarding is required without a
+	// command queue.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -17874,10 +18435,26 @@ type ClientWithResponsesInterface interface {
 
 	// ListRoutineRunsWithResponse List routine runs
 	//
+	// Returns cursor-paginated run history (`routine_runs`) for `routineId` in
+	// the caller's tenant account. Cross-tenant or unknown `routineId` returns
+	// `404 not_found`.
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/routines/{routineId}/runs (the `ListRoutineRuns` operationId).
 	ListRoutineRunsWithResponse(ctx context.Context, routineId string, params *ListRoutineRunsParams, reqEditors ...RequestEditorFn) (*ListRoutineRunsResponse, error)
+
+	// ListRoutineRunStepsWithResponse List routine run steps
+	//
+	// Returns cursor-paginated per-step execution statuses (`routine_step_runs`)
+	// and the consolidated briefing link for one routine run fire (`fireId`) in
+	// the caller's tenant account (CR-009, D-055). Cross-tenant or unknown
+	// `routineId` or `fireId` returns `404 not_found`.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/routines/{routineId}/runs/{fireId}/steps (the `ListRoutineRunSteps` operationId).
+	ListRoutineRunStepsWithResponse(ctx context.Context, routineId string, fireId string, params *ListRoutineRunStepsParams, reqEditors ...RequestEditorFn) (*ListRoutineRunStepsResponse, error)
 
 	// GetRoutineWebhookWithResponse Get routine webhook
 	//
@@ -23560,6 +24137,7 @@ func (r SetBotPlacementResponse) ContentType() string {
 
 // ListRoutinesResponse200Headers the declared response headers of an HTTP 200 response for ListRoutines
 type ListRoutinesResponse200Headers struct {
+	Link                *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -23682,11 +24260,19 @@ type CreateRoutineResponse200Headers struct {
 	XRateLimitRemaining *int
 }
 
+// CreateRoutineResponse202Headers the declared response headers of an HTTP 202 response for CreateRoutine
+type CreateRoutineResponse202Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
 type CreateRoutineResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *Routine
+	// JSON202 the response for an HTTP 202 `application/json` response
+	JSON202 *Routine
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -23707,11 +24293,18 @@ type CreateRoutineResponse struct {
 	ApplicationproblemJSON503 *Unavailable
 	// Headers200 the parsed response headers for an HTTP 200 response
 	Headers200 *CreateRoutineResponse200Headers
+	// Headers202 the parsed response headers for an HTTP 202 response
+	Headers202 *CreateRoutineResponse202Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r CreateRoutineResponse) GetJSON200() *Routine {
 	return r.JSON200
+}
+
+// GetJSON202 returns the response for an HTTP 202 `application/json` response
+func (r CreateRoutineResponse) GetJSON202() *Routine {
+	return r.JSON202
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
@@ -32702,11 +33295,19 @@ type UpdateRoutineResponse200Headers struct {
 	XRateLimitRemaining *int
 }
 
+// UpdateRoutineResponse202Headers the declared response headers of an HTTP 202 response for UpdateRoutine
+type UpdateRoutineResponse202Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
 type UpdateRoutineResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *Routine
+	// JSON202 the response for an HTTP 202 `application/json` response
+	JSON202 *Routine
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -32727,11 +33328,18 @@ type UpdateRoutineResponse struct {
 	ApplicationproblemJSON503 *Unavailable
 	// Headers200 the parsed response headers for an HTTP 200 response
 	Headers200 *UpdateRoutineResponse200Headers
+	// Headers202 the parsed response headers for an HTTP 202 response
+	Headers202 *UpdateRoutineResponse202Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r UpdateRoutineResponse) GetJSON200() *Routine {
 	return r.JSON200
+}
+
+// GetJSON202 returns the response for an HTTP 202 `application/json` response
+func (r UpdateRoutineResponse) GetJSON202() *Routine {
+	return r.JSON202
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
@@ -32814,11 +33422,19 @@ type RunRoutineNowResponse200Headers struct {
 	XRateLimitRemaining *int
 }
 
+// RunRoutineNowResponse202Headers the declared response headers of an HTTP 202 response for RunRoutineNow
+type RunRoutineNowResponse202Headers struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
 type RunRoutineNowResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *Routine
+	// JSON202 the response for an HTTP 202 `application/json` response
+	JSON202 *Routine
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -32839,11 +33455,18 @@ type RunRoutineNowResponse struct {
 	ApplicationproblemJSON503 *Unavailable
 	// Headers200 the parsed response headers for an HTTP 200 response
 	Headers200 *RunRoutineNowResponse200Headers
+	// Headers202 the parsed response headers for an HTTP 202 response
+	Headers202 *RunRoutineNowResponse202Headers
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r RunRoutineNowResponse) GetJSON200() *Routine {
 	return r.JSON200
+}
+
+// GetJSON202 returns the response for an HTTP 202 `application/json` response
+func (r RunRoutineNowResponse) GetJSON202() *Routine {
+	return r.JSON202
 }
 
 // GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
@@ -32922,6 +33545,7 @@ func (r RunRoutineNowResponse) ContentType() string {
 
 // ListRoutineRunsResponse200Headers the declared response headers of an HTTP 200 response for ListRoutineRuns
 type ListRoutineRunsResponse200Headers struct {
+	Link                *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -33032,6 +33656,119 @@ func (r ListRoutineRunsResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r ListRoutineRunsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ListRoutineRunStepsResponse200Headers the declared response headers of an HTTP 200 response for ListRoutineRunSteps
+type ListRoutineRunStepsResponse200Headers struct {
+	Link                *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ListRoutineRunStepsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *RoutineRunStepsPage
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Validation
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *RateLimited
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *ListRoutineRunStepsResponse200Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListRoutineRunStepsResponse) GetJSON200() *RoutineRunStepsPage {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r ListRoutineRunStepsResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListRoutineRunStepsResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListRoutineRunStepsResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r ListRoutineRunStepsResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r ListRoutineRunStepsResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r ListRoutineRunStepsResponse) GetApplicationproblemJSON422() *Validation {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r ListRoutineRunStepsResponse) GetApplicationproblemJSON429() *RateLimited {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ListRoutineRunStepsResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r ListRoutineRunStepsResponse) GetApplicationproblemJSON503() *Unavailable {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ListRoutineRunStepsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListRoutineRunStepsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListRoutineRunStepsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListRoutineRunStepsResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -37399,6 +38136,10 @@ func (c *ClientWithResponses) SetBotPlacementWithResponse(ctx context.Context, b
 
 // ListRoutinesWithResponse List routines
 //
+// Returns cursor-paginated routines configured for `botId` in the caller's
+// tenant account (`workflow_mode`, optional `briefing_template`, `triggers`,
+// and `steps` included). Cross-tenant or unknown `botId` returns `404 not_found`.
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/bots/{botId}/routines (the `ListRoutines` operationId).
@@ -37412,6 +38153,18 @@ func (c *ClientWithResponses) ListRoutinesWithResponse(ctx context.Context, botI
 
 // CreateRoutineWithBodyWithResponse Create routine
 //
+// Creates a routine on `botId` in the cloud store and enqueues a
+// `routine.create` sync command for the bot's lease holder (queued when the
+// bot is offline per DOMAIN-FLOWS F4).
+//
+// Accepted JSON fields: `name` (required), `instruction` (required for
+// `single` mode; optional for `dag` mode), `model`, `enabled` (default
+// `true`), `remember_items` (default `false`), `retry` (`none`|`safe`,
+// default `none`), `workflow_mode` (`single`|`dag`, default `single`),
+// `briefing_template`, `triggers[]`, and `steps[]` (DAG validated for
+// acyclicity; cyclic graphs return `422 validation_failed` with JSON
+// `pointer`). Enforces the 50-routines-per-bot cap.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/bots/{botId}/routines (the `CreateRoutine` operationId).
@@ -37424,6 +38177,18 @@ func (c *ClientWithResponses) CreateRoutineWithBodyWithResponse(ctx context.Cont
 }
 
 // CreateRoutineWithResponse Create routine
+//
+// Creates a routine on `botId` in the cloud store and enqueues a
+// `routine.create` sync command for the bot's lease holder (queued when the
+// bot is offline per DOMAIN-FLOWS F4).
+//
+// Accepted JSON fields: `name` (required), `instruction` (required for
+// `single` mode; optional for `dag` mode), `model`, `enabled` (default
+// `true`), `remember_items` (default `false`), `retry` (`none`|`safe`,
+// default `none`), `workflow_mode` (`single`|`dag`, default `single`),
+// `briefing_template`, `triggers[]`, and `steps[]` (DAG validated for
+// acyclicity; cyclic graphs return `422 validation_failed` with JSON
+// `pointer`). Enforces the 50-routines-per-bot cap.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -39036,6 +39801,10 @@ func (c *ClientWithResponses) AddPublisherKeyWithResponse(ctx context.Context, p
 
 // DeleteRoutineWithResponse Delete routine
 //
+// Deletes a routine and its child triggers, runs, steps, and step runs from
+// the cloud store and enqueues a `routine.delete` sync command for the
+// bot's lease holder. Cross-tenant or unknown `routineId` returns `404 not_found`.
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with DELETE /api/v1/routines/{routineId} (the `DeleteRoutine` operationId).
@@ -39048,6 +39817,10 @@ func (c *ClientWithResponses) DeleteRoutineWithResponse(ctx context.Context, rou
 }
 
 // GetRoutineWithResponse Get routine
+//
+// Returns one routine by `routineId` in the caller's tenant account,
+// including `workflow_mode`, `briefing_template`, `triggers`, and `steps`.
+// Cross-tenant or unknown `routineId` returns `404 not_found`.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -39062,6 +39835,14 @@ func (c *ClientWithResponses) GetRoutineWithResponse(ctx context.Context, routin
 
 // UpdateRoutineWithBodyWithResponse Update routine
 //
+// Updates a routine in the cloud store (supporting optimistic concurrency
+// via `base_version` / `version`, returning `409 conflict` on mismatch) and
+// enqueues a `routine.update` sync command for the bot's lease holder.
+// Supports updating `name`, `instruction`, `model`, `enabled`,
+// `remember_items`, `retry`, `workflow_mode`, `briefing_template`,
+// `triggers`, and DAG `steps` (validated for acyclicity; cycles return
+// `422 validation_failed` with JSON `pointer`).
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with PATCH /api/v1/routines/{routineId} (the `UpdateRoutine` operationId).
@@ -39074,6 +39855,14 @@ func (c *ClientWithResponses) UpdateRoutineWithBodyWithResponse(ctx context.Cont
 }
 
 // UpdateRoutineWithResponse Update routine
+//
+// Updates a routine in the cloud store (supporting optimistic concurrency
+// via `base_version` / `version`, returning `409 conflict` on mismatch) and
+// enqueues a `routine.update` sync command for the bot's lease holder.
+// Supports updating `name`, `instruction`, `model`, `enabled`,
+// `remember_items`, `retry`, `workflow_mode`, `briefing_template`,
+// `triggers`, and DAG `steps` (validated for acyclicity; cycles return
+// `422 validation_failed` with JSON `pointer`).
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -39088,6 +39877,13 @@ func (c *ClientWithResponses) UpdateRoutineWithResponse(ctx context.Context, rou
 
 // RunRoutineNowWithBodyWithResponse Run routine now
 //
+// Claims a deterministic manual `fire_id` for `routineId` and dispatches
+// execution to the bot's lease holder via `ports.Forwarder` / `ports.Commands`
+// (`routine.fire`). When the bot is offline, either queues the fire and
+// returns `202` (`queued: true`, `status: pending`) or returns
+// `503 bot_offline` when immediate live forwarding is required without a
+// command queue.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/routines/{routineId}/run (the `RunRoutineNow` operationId).
@@ -39100,6 +39896,13 @@ func (c *ClientWithResponses) RunRoutineNowWithBodyWithResponse(ctx context.Cont
 }
 
 // RunRoutineNowWithResponse Run routine now
+//
+// Claims a deterministic manual `fire_id` for `routineId` and dispatches
+// execution to the bot's lease holder via `ports.Forwarder` / `ports.Commands`
+// (`routine.fire`). When the bot is offline, either queues the fire and
+// returns `202` (`queued: true`, `status: pending`) or returns
+// `503 bot_offline` when immediate live forwarding is required without a
+// command queue.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -39114,6 +39917,10 @@ func (c *ClientWithResponses) RunRoutineNowWithResponse(ctx context.Context, rou
 
 // ListRoutineRunsWithResponse List routine runs
 //
+// Returns cursor-paginated run history (`routine_runs`) for `routineId` in
+// the caller's tenant account. Cross-tenant or unknown `routineId` returns
+// `404 not_found`.
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/routines/{routineId}/runs (the `ListRoutineRuns` operationId).
@@ -39123,6 +39930,24 @@ func (c *ClientWithResponses) ListRoutineRunsWithResponse(ctx context.Context, r
 		return nil, err
 	}
 	return ParseListRoutineRunsResponse(rsp)
+}
+
+// ListRoutineRunStepsWithResponse List routine run steps
+//
+// Returns cursor-paginated per-step execution statuses (`routine_step_runs`)
+// and the consolidated briefing link for one routine run fire (`fireId`) in
+// the caller's tenant account (CR-009, D-055). Cross-tenant or unknown
+// `routineId` or `fireId` returns `404 not_found`.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/routines/{routineId}/runs/{fireId}/steps (the `ListRoutineRunSteps` operationId).
+func (c *ClientWithResponses) ListRoutineRunStepsWithResponse(ctx context.Context, routineId string, fireId string, params *ListRoutineRunStepsParams, reqEditors ...RequestEditorFn) (*ListRoutineRunStepsResponse, error) {
+	rsp, err := c.ListRoutineRunSteps(ctx, routineId, fireId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListRoutineRunStepsResponse(rsp)
 }
 
 // GetRoutineWebhookWithResponse Get routine webhook
@@ -44976,6 +45801,13 @@ func ParseListRoutinesResponse(rsp *http.Response) (*ListRoutinesResponse, error
 	switch {
 	case rsp.StatusCode == 200:
 		var headers ListRoutinesResponse200Headers
+		if values := rsp.Header.Values("Link"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Link", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.Link = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -45016,6 +45848,13 @@ func ParseCreateRoutineResponse(rsp *http.Response) (*CreateRoutineResponse, err
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 202:
+		var dest Routine
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON202 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
 		var dest BadRequest
@@ -45100,6 +45939,23 @@ func ParseCreateRoutineResponse(rsp *http.Response) (*CreateRoutineResponse, err
 			headers.XRateLimitRemaining = &value
 		}
 		response.Headers200 = &headers
+	case rsp.StatusCode == 202:
+		var headers CreateRoutineResponse202Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers202 = &headers
 	}
 
 	return response, nil
@@ -53758,6 +54614,13 @@ func ParseUpdateRoutineResponse(rsp *http.Response) (*UpdateRoutineResponse, err
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 202:
+		var dest Routine
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON202 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
 		var dest BadRequest
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -53841,6 +54704,23 @@ func ParseUpdateRoutineResponse(rsp *http.Response) (*UpdateRoutineResponse, err
 			headers.XRateLimitRemaining = &value
 		}
 		response.Headers200 = &headers
+	case rsp.StatusCode == 202:
+		var headers UpdateRoutineResponse202Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers202 = &headers
 	}
 
 	return response, nil
@@ -53866,6 +54746,13 @@ func ParseRunRoutineNowResponse(rsp *http.Response) (*RunRoutineNowResponse, err
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 202:
+		var dest Routine
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON202 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
 		var dest BadRequest
@@ -53950,6 +54837,23 @@ func ParseRunRoutineNowResponse(rsp *http.Response) (*RunRoutineNowResponse, err
 			headers.XRateLimitRemaining = &value
 		}
 		response.Headers200 = &headers
+	case rsp.StatusCode == 202:
+		var headers RunRoutineNowResponse202Headers
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers202 = &headers
 	}
 
 	return response, nil
@@ -54047,6 +54951,129 @@ func ParseListRoutineRunsResponse(rsp *http.Response) (*ListRoutineRunsResponse,
 	switch {
 	case rsp.StatusCode == 200:
 		var headers ListRoutineRunsResponse200Headers
+		if values := rsp.Header.Values("Link"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Link", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.Link = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoVersion = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		response.Headers200 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseListRoutineRunStepsResponse parses an HTTP response from a ListRoutineRunStepsWithResponse call
+func ParseListRoutineRunStepsResponse(rsp *http.Response) (*ListRoutineRunStepsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListRoutineRunStepsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest RoutineRunStepsPage
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Validation
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers ListRoutineRunStepsResponse200Headers
+		if values := rsp.Header.Values("Link"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Link", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.Link = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -57753,6 +58780,9 @@ type ServerInterface interface {
 	// ListRoutineRuns List routine runs
 	// (GET /api/v1/routines/{routineId}/runs)
 	ListRoutineRuns(w http.ResponseWriter, r *http.Request, routineId string, params ListRoutineRunsParams)
+	// ListRoutineRunSteps List routine run steps
+	// (GET /api/v1/routines/{routineId}/runs/{fireId}/steps)
+	ListRoutineRunSteps(w http.ResponseWriter, r *http.Request, routineId string, fireId string, params ListRoutineRunStepsParams)
 	// GetRoutineWebhook Get routine webhook
 	// (GET /api/v1/routines/{routineId}/webhook)
 	GetRoutineWebhook(w http.ResponseWriter, r *http.Request, routineId string)
@@ -58646,6 +59676,12 @@ func (_ Unimplemented) RunRoutineNow(w http.ResponseWriter, r *http.Request, rou
 // ListRoutineRuns List routine runs
 // (GET /api/v1/routines/{routineId}/runs)
 func (_ Unimplemented) ListRoutineRuns(w http.ResponseWriter, r *http.Request, routineId string, params ListRoutineRunsParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListRoutineRunSteps List routine run steps
+// (GET /api/v1/routines/{routineId}/runs/{fireId}/steps)
+func (_ Unimplemented) ListRoutineRunSteps(w http.ResponseWriter, r *http.Request, routineId string, fireId string, params ListRoutineRunStepsParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -64430,6 +65466,70 @@ func (siw *ServerInterfaceWrapper) ListRoutineRuns(w http.ResponseWriter, r *htt
 	handler.ServeHTTP(w, r)
 }
 
+// ListRoutineRunSteps operation middleware
+func (siw *ServerInterfaceWrapper) ListRoutineRunSteps(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "routineId" -------------
+	var routineId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "routineId", chi.URLParam(r, "routineId"), &routineId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "routineId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "fireId" -------------
+	var fireId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "fireId", chi.URLParam(r, "fireId"), &fireId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "fireId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListRoutineRunStepsParams
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListRoutineRunSteps(w, r, routineId, fireId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetRoutineWebhook operation middleware
 func (siw *ServerInterfaceWrapper) GetRoutineWebhook(w http.ResponseWriter, r *http.Request) {
 
@@ -66020,6 +67120,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/v1/routines/{routineId}/runs", wrapper.ListRoutineRuns)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/routines/{routineId}/runs/{fireId}/steps", wrapper.ListRoutineRunSteps)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/v1/routines/{routineId}/webhook", wrapper.GetRoutineWebhook)
@@ -75452,6 +76555,7 @@ type ListRoutinesResponseObject interface {
 }
 
 type ListRoutines200ResponseHeaders struct {
+	Link                *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -75471,6 +76575,15 @@ func (response ListRoutines200JSONResponse) VisitListRoutinesResponse(w http.Res
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.Link != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Link", *response.Headers.Link, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Link: %w", err)
+			}
+			w.Header().Set("Link", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -75684,6 +76797,46 @@ func (response CreateRoutine200JSONResponse) VisitCreateRoutineResponse(w http.R
 		}
 	}
 	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateRoutine202ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type CreateRoutine202JSONResponse struct {
+	Body    Routine
+	Headers CreateRoutine202ResponseHeaders
+}
+
+func (response CreateRoutine202JSONResponse) VisitCreateRoutineResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(202)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -91150,6 +92303,46 @@ func (response UpdateRoutine200JSONResponse) VisitUpdateRoutineResponse(w http.R
 	return err
 }
 
+type UpdateRoutine202ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type UpdateRoutine202JSONResponse struct {
+	Body    Routine
+	Headers UpdateRoutine202ResponseHeaders
+}
+
+func (response UpdateRoutine202JSONResponse) VisitUpdateRoutineResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type UpdateRoutine400ApplicationProblemPlusJSONResponse struct {
 	BadRequestApplicationProblemPlusJSONResponse
 }
@@ -91344,6 +92537,46 @@ func (response RunRoutineNow200JSONResponse) VisitRunRoutineNowResponse(w http.R
 	return err
 }
 
+type RunRoutineNow202ResponseHeaders struct {
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type RunRoutineNow202JSONResponse struct {
+	Body    Routine
+	Headers RunRoutineNow202ResponseHeaders
+}
+
+func (response RunRoutineNow202JSONResponse) VisitRunRoutineNowResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type RunRoutineNow400ApplicationProblemPlusJSONResponse struct {
 	BadRequestApplicationProblemPlusJSONResponse
 }
@@ -91498,6 +92731,7 @@ type ListRoutineRunsResponseObject interface {
 }
 
 type ListRoutineRuns200ResponseHeaders struct {
+	Link                *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -91517,6 +92751,15 @@ func (response ListRoutineRuns200JSONResponse) VisitListRoutineRunsResponse(w ht
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.Link != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Link", *response.Headers.Link, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Link: %w", err)
+			}
+			w.Header().Set("Link", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -91673,6 +92916,210 @@ type ListRoutineRuns503ApplicationProblemPlusJSONResponse struct {
 }
 
 func (response ListRoutineRuns503ApplicationProblemPlusJSONResponse) VisitListRoutineRunsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListRoutineRunStepsRequestObject struct {
+	RoutineId string `json:"routineId"`
+	FireId    string `json:"fireId"`
+	Params    ListRoutineRunStepsParams
+}
+
+type ListRoutineRunStepsResponseObject interface {
+	VisitListRoutineRunStepsResponse(w http.ResponseWriter) error
+}
+
+type ListRoutineRunSteps200ResponseHeaders struct {
+	Link                *string
+	XHugoVersion        *string
+	XRateLimitRemaining *int
+}
+
+type ListRoutineRunSteps200JSONResponse struct {
+	Body    RoutineRunStepsPage
+	Headers ListRoutineRunSteps200ResponseHeaders
+}
+
+func (response ListRoutineRunSteps200JSONResponse) VisitListRoutineRunStepsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.Link != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Link", *response.Headers.Link, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Link: %w", err)
+			}
+			w.Header().Set("Link", v)
+		}
+	}
+	if response.Headers.XHugoVersion != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Version: %w", err)
+			}
+			w.Header().Set("X-Hugo-Version", v)
+		}
+	}
+	if response.Headers.XRateLimitRemaining != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-RateLimit-Remaining", *response.Headers.XRateLimitRemaining, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-RateLimit-Remaining: %w", err)
+			}
+			w.Header().Set("X-RateLimit-Remaining", v)
+		}
+	}
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListRoutineRunSteps400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response ListRoutineRunSteps400ApplicationProblemPlusJSONResponse) VisitListRoutineRunStepsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListRoutineRunSteps401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ListRoutineRunSteps401ApplicationProblemPlusJSONResponse) VisitListRoutineRunStepsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListRoutineRunSteps403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ListRoutineRunSteps403ApplicationProblemPlusJSONResponse) VisitListRoutineRunStepsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListRoutineRunSteps404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response ListRoutineRunSteps404ApplicationProblemPlusJSONResponse) VisitListRoutineRunStepsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListRoutineRunSteps409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response ListRoutineRunSteps409ApplicationProblemPlusJSONResponse) VisitListRoutineRunStepsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListRoutineRunSteps422ApplicationProblemPlusJSONResponse struct {
+	ValidationApplicationProblemPlusJSONResponse
+}
+
+func (response ListRoutineRunSteps422ApplicationProblemPlusJSONResponse) VisitListRoutineRunStepsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ValidationApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListRoutineRunSteps429ApplicationProblemPlusJSONResponse struct {
+	RateLimitedApplicationProblemPlusJSONResponse
+}
+
+func (response ListRoutineRunSteps429ApplicationProblemPlusJSONResponse) VisitListRoutineRunStepsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.RateLimitedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListRoutineRunSteps500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response ListRoutineRunSteps500ApplicationProblemPlusJSONResponse) VisitListRoutineRunStepsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListRoutineRunSteps503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response ListRoutineRunSteps503ApplicationProblemPlusJSONResponse) VisitListRoutineRunStepsResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.UnavailableApplicationProblemPlusJSONResponse); err != nil {
@@ -97932,6 +99379,9 @@ type StrictServerInterface interface {
 	// ListRoutineRuns List routine runs
 	// (GET /api/v1/routines/{routineId}/runs)
 	ListRoutineRuns(ctx context.Context, request ListRoutineRunsRequestObject) (ListRoutineRunsResponseObject, error)
+	// ListRoutineRunSteps List routine run steps
+	// (GET /api/v1/routines/{routineId}/runs/{fireId}/steps)
+	ListRoutineRunSteps(ctx context.Context, request ListRoutineRunStepsRequestObject) (ListRoutineRunStepsResponseObject, error)
 	// GetRoutineWebhook Get routine webhook
 	// (GET /api/v1/routines/{routineId}/webhook)
 	GetRoutineWebhook(ctx context.Context, request GetRoutineWebhookRequestObject) (GetRoutineWebhookResponseObject, error)
@@ -102050,6 +103500,34 @@ func (sh *strictHandler) ListRoutineRuns(w http.ResponseWriter, r *http.Request,
 	}
 }
 
+// ListRoutineRunSteps operation middleware
+func (sh *strictHandler) ListRoutineRunSteps(w http.ResponseWriter, r *http.Request, routineId string, fireId string, params ListRoutineRunStepsParams) {
+	var request ListRoutineRunStepsRequestObject
+
+	request.RoutineId = routineId
+	request.FireId = fireId
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListRoutineRunSteps(ctx, request.(ListRoutineRunStepsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListRoutineRunSteps")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListRoutineRunStepsResponseObject); ok {
+		if err := validResponse.VisitListRoutineRunStepsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // GetRoutineWebhook operation middleware
 func (sh *strictHandler) GetRoutineWebhook(w http.ResponseWriter, r *http.Request, routineId string) {
 	var request GetRoutineWebhookRequestObject
@@ -102984,220 +104462,280 @@ func (sh *strictHandler) ScimPatchUser(w http.ResponseWriter, r *http.Request, i
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"77/f/78AAAD//w==",
+	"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",
+	"iEKVDQGHRbmKQyz7jBdkya59vPt29/8HAAD//w==",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

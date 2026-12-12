@@ -45,6 +45,10 @@ import 'package:hugo_api/src/model/problem.dart';
 import 'package:hugo_api/src/model/push_token.dart';
 import 'package:hugo_api/src/model/registry_plugin.dart';
 import 'package:hugo_api/src/model/routine.dart';
+import 'package:hugo_api/src/model/routine_run_steps_page.dart';
+import 'package:hugo_api/src/model/routine_step.dart';
+import 'package:hugo_api/src/model/routine_step_run.dart';
+import 'package:hugo_api/src/model/routine_trigger.dart';
 import 'package:hugo_api/src/model/run.dart';
 import 'package:hugo_api/src/model/search_registry200_response.dart';
 import 'package:hugo_api/src/model/sign_in_request.dart';
@@ -176,6 +180,14 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return RegistryPlugin.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Routine':
           return Routine.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'RoutineRunStepsPage':
+          return RoutineRunStepsPage.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'RoutineStep':
+          return RoutineStep.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'RoutineStepRun':
+          return RoutineStepRun.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'RoutineTrigger':
+          return RoutineTrigger.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Run':
           return Run.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'SearchRegistry200Response':
