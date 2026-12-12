@@ -1126,6 +1126,118 @@ func TestAC3_ConcurrencyBackfillIdempotencyAndContracts(t *testing.T) {
 		})
 	})
 
+	t.Run("backfill_repairs_whitespace_padded_casbin_rows_for_revoke", func(t *testing.T) {
+		forEachBackend(t, func(t *testing.T, env *syncTestEnv) {
+			ctx := context.Background()
+			acme := seedAccount(t, env.core, "ws-"+strings.ToLower(corestore.NewULID()[:8]), "Whitespace Corp")
+			u := seedUser(t, env.core, "ws-"+strings.ToLower(corestore.NewULID()[:8])+"@acme.test", "fake", "sub-ws-"+corestore.NewULID()[:8])
+
+			seedGrants := []corestore.Grant{
+				{
+					ID:        corestore.NewULID(),
+					AccountID: acme.ID,
+					UserID:    u.ID,
+					Role:      "owner",
+					ScopeType: grants.ScopeTypeAccount,
+					ScopeID:   acme.ID,
+					GrantedBy: grants.GrantedByManual,
+					CreatedAt: env.clock.Now(),
+				},
+				{
+					ID:        corestore.NewULID(),
+					AccountID: acme.ID,
+					UserID:    u.ID,
+					Role:      "admin",
+					ScopeType: grants.ScopeTypeAccount,
+					ScopeID:   acme.ID,
+					GrantedBy: grants.GrantedByManual,
+					CreatedAt: env.clock.Now(),
+				},
+				{
+					ID:        corestore.NewULID(),
+					AccountID: acme.ID,
+					UserID:    u.ID,
+					Role:      "member",
+					ScopeType: grants.ScopeTypeAccount,
+					ScopeID:   acme.ID,
+					GrantedBy: grants.GrantedByManual,
+					CreatedAt: env.clock.Now(),
+				},
+			}
+			for i := range seedGrants {
+				if err := env.core.DB().Create(&seedGrants[i]).Error; err != nil {
+					t.Fatalf("insert seed grant[%d]: %v", i, err)
+				}
+			}
+
+			strPtr := func(s string) *string { return &s }
+			malformed := []corestore.CasbinRule{
+				// Leading/trailing whitespace in V0.
+				{PType: "g", V0: strPtr(" user:" + u.ID + " "), V1: strPtr("role:owner"), V2: strPtr("acct:" + acme.ID)},
+				// Whitespace-only text in V3.
+				{PType: "g", V0: strPtr("user:" + u.ID), V1: strPtr("role:admin"), V2: strPtr("acct:" + acme.ID), V3: strPtr("   ")},
+				// Whitespace-padded PType, V1, and V2.
+				{PType: " g ", V0: strPtr("user:" + u.ID), V1: strPtr(" role:member "), V2: strPtr("acct:" + acme.ID + "\t")},
+			}
+			for i := range malformed {
+				if err := env.core.DB().Create(&malformed[i]).Error; err != nil {
+					t.Fatalf("insert malformed casbin_rule[%d]: %v", i, err)
+				}
+			}
+
+			rep, err := env.syncer.Backfill(ctx)
+			if err != nil {
+				t.Fatalf("Backfill: %v", err)
+			}
+			if rep.Deleted != 3 || rep.Inserted != 3 || rep.Unchanged != 0 || rep.Changed != 6 {
+				t.Fatalf("Backfill report = %+v, want Deleted=3 Inserted=3 Unchanged=0 Changed=6", rep)
+			}
+
+			// Verify every persisted g row is strictly untrimmed and canonical.
+			var rawRows []corestore.CasbinRule
+			if err := env.core.DB().Table((corestore.CasbinRule{}).TableName()).
+				Where("TRIM(ptype) = ?", "g").
+				Find(&rawRows).Error; err != nil {
+				t.Fatalf("query raw g rows: %v", err)
+			}
+			if len(rawRows) != 3 {
+				t.Fatalf("raw g rows after Backfill = %d, want 3", len(rawRows))
+			}
+			for _, r := range rawRows {
+				if r.PType != "g" || r.V0 == nil || r.V1 == nil || r.V2 == nil ||
+					strings.TrimSpace(*r.V0) != *r.V0 || strings.TrimSpace(*r.V1) != *r.V1 || strings.TrimSpace(*r.V2) != *r.V2 ||
+					(r.V3 != nil && *r.V3 != "") || (r.V4 != nil && *r.V4 != "") || (r.V5 != nil && *r.V5 != "") {
+					t.Fatalf("non-canonical g row survived Backfill: %+v", r)
+				}
+			}
+
+			// Subsequent Syncer.Revoke must cleanly delete every repaired g row.
+			for i := range seedGrants {
+				res, err := env.syncer.Revoke(ctx, corestore.Grant{
+					ID:        seedGrants[i].ID,
+					AccountID: acme.ID,
+				})
+				if err != nil {
+					t.Fatalf("Revoke[%d]: %v", i, err)
+				}
+				if res.GrantDeleted != 1 || res.RuleDeleted != 1 {
+					t.Fatalf("Revoke[%d] result = %+v, want GrantDeleted=1 RuleDeleted=1", i, res)
+				}
+			}
+
+			var remaining int64
+			if err := env.core.DB().Table((corestore.CasbinRule{}).TableName()).
+				Where("TRIM(ptype) = ?", "g").
+				Count(&remaining).Error; err != nil {
+				t.Fatalf("count remaining g rows: %v", err)
+			}
+			if remaining != 0 {
+				t.Fatalf("remaining g rows after revoking repaired grants = %d, want 0", remaining)
+			}
+			waitForEnforce(t, env.enforcerA, "user:"+u.ID, "acct:"+acme.ID, "bot", "read", false)
+		})
+	})
+
 	t.Run("post_commit_notify_uses_non_canceled_bounded_context", func(t *testing.T) {
 		var (
 			reloadCtxErr      error

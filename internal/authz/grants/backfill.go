@@ -221,7 +221,7 @@ func backfillInTx(ctx context.Context, tx *gorm.DB, syncer *Syncer) (BackfillRep
 	var existingRows []corestore.CasbinRule
 	if err := tx.WithContext(ctx).
 		Table((corestore.CasbinRule{}).TableName()).
-		Where("ptype = ?", casbinGroupingPType).
+		Where("TRIM(ptype) = ?", casbinGroupingPType).
 		Order("id ASC").
 		Find(&existingRows).Error; err != nil {
 		syncer.logEvent(ctx, slog.LevelError, "", "backfill_failed")
@@ -313,26 +313,29 @@ func backfillInTx(ctx context.Context, tx *gorm.DB, syncer *Syncer) (BackfillRep
 }
 
 func casbinRowToGroupingRule(row corestore.CasbinRule) (Rule, bool) {
-	if strings.TrimSpace(row.PType) != casbinGroupingPType {
+	if row.PType != casbinGroupingPType {
 		return Rule{}, false
 	}
-	v0 := trimStringPtr(row.V0)
-	v1 := trimStringPtr(row.V1)
-	v2 := trimStringPtr(row.V2)
+	v0 := rawStringPtr(row.V0)
+	v1 := rawStringPtr(row.V1)
+	v2 := rawStringPtr(row.V2)
 	if v0 == "" || v1 == "" || v2 == "" {
 		return Rule{}, false
 	}
-	if trimStringPtr(row.V3) != "" || trimStringPtr(row.V4) != "" || trimStringPtr(row.V5) != "" {
+	if strings.TrimSpace(v0) != v0 || strings.TrimSpace(v1) != v1 || strings.TrimSpace(v2) != v2 {
+		return Rule{}, false
+	}
+	if rawStringPtr(row.V3) != "" || rawStringPtr(row.V4) != "" || rawStringPtr(row.V5) != "" {
 		return Rule{}, false
 	}
 	return Rule{Subject: v0, Role: v1, Domain: v2}, true
 }
 
-func trimStringPtr(p *string) string {
+func rawStringPtr(p *string) string {
 	if p == nil {
 		return ""
 	}
-	return strings.TrimSpace(*p)
+	return *p
 }
 
 func compareRules(a, b Rule) int {

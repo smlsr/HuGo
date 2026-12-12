@@ -854,7 +854,7 @@ func deleteCasbinRuleIDsTx(ctx context.Context, tx *gorm.DB, ids []int64) (int64
 		}
 		del := tx.WithContext(ctx).
 			Table(table).
-			Where("ptype = ? AND id IN ?", casbinGroupingPType, ids[start:end]).
+			Where("TRIM(ptype) = ? AND id IN ?", casbinGroupingPType, ids[start:end]).
 			Delete(&corestore.CasbinRule{})
 		if del.Error != nil {
 			return total, fmt.Errorf("authz/grants: delete casbin_rule rows: %w", del.Error)
