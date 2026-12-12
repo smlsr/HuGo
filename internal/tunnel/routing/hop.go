@@ -326,6 +326,13 @@ func (f *hubLocalForwarder) Forward(w http.ResponseWriter, r *http.Request, devi
 		outReq = cloned
 	}
 
+	var (
+		dialMu   sync.Mutex
+		dialed   bool
+		dialErr  error
+		proxyErr error
+	)
+
 	proxy := &httputil.ReverseProxy{
 		Director: func(out *http.Request) {
 			out.URL.Scheme = "http"
@@ -333,19 +340,74 @@ func (f *hubLocalForwarder) Forward(w http.ResponseWriter, r *http.Request, devi
 		},
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return sess.OpenStream(ctx)
+				conn, openErr := sess.OpenStream(ctx)
+				dialMu.Lock()
+				if openErr != nil {
+					dialErr = openErr
+				} else {
+					dialed = true
+					dialErr = nil
+				}
+				dialMu.Unlock()
+				return conn, openErr
 			},
 			ForceAttemptHTTP2:  false,
 			DisableKeepAlives:  true,
 			DisableCompression: true,
 		},
 		FlushInterval: -1,
-		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, _ error) {
-			httpx.ErrorContext(rw, req.Context(), http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
+		ErrorHandler: func(_ http.ResponseWriter, _ *http.Request, err error) {
+			proxyErr = err
 		},
 	}
 	proxy.ServeHTTP(w, outReq)
+
+	if proxyErr != nil {
+		dialMu.Lock()
+		wasDialed := dialed
+		openErr := dialErr
+		dialMu.Unlock()
+		return classifyLocalProxyError(r.Context(), wasDialed, openErr, proxyErr)
+	}
 	return nil
+}
+
+func classifyLocalProxyError(ctx context.Context, dialed bool, dialErr, proxyErr error) error {
+	if proxyErr == nil {
+		return nil
+	}
+	if httpx.IsBodyTooLarge(proxyErr) {
+		return proxyErr
+	}
+	if errors.Is(proxyErr, hub.ErrStreamLimitExceeded) || errors.Is(dialErr, hub.ErrStreamLimitExceeded) {
+		return fmt.Errorf("%w: %w", httpx.Problem{
+			Type:   httpx.DefaultProblemType,
+			Title:  http.StatusText(http.StatusTooManyRequests),
+			Status: http.StatusTooManyRequests,
+			Code:   httpx.CodeRateLimited,
+			Detail: "device concurrent stream limit exceeded",
+		}, hub.ErrStreamLimitExceeded)
+	}
+	if errors.Is(proxyErr, hub.ErrSessionClosed) || errors.Is(dialErr, hub.ErrSessionClosed) {
+		return ports.ErrBotOffline
+	}
+	if errors.Is(proxyErr, context.Canceled) || errors.Is(proxyErr, context.DeadlineExceeded) {
+		return proxyErr
+	}
+	if errors.Is(dialErr, context.Canceled) || errors.Is(dialErr, context.DeadlineExceeded) {
+		return dialErr
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if !dialed {
+		// Pre-commit dial (sess.OpenStream) failed because the tunnel session died
+		// before any request bytes were dispatched.
+		return ports.ErrBotOffline
+	}
+	// Request was sent over an open stream and upstream failed before committing
+	// response headers -> 502 Bad Gateway (never misclassify as bot_offline).
+	return fmt.Errorf("%w: %w", ports.ErrUpstreamUnavailable, proxyErr)
 }
 
 type ctxKeyHopCount struct{}
@@ -552,6 +614,9 @@ func (h *Hopper) hopToReplica(w http.ResponseWriter, r *http.Request, route Rout
 
 	resp, err := h.client.Do(outReq)
 	if err != nil {
+		if httpx.IsBodyTooLarge(err) {
+			return err
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -594,13 +659,20 @@ func (h *Hopper) hopToReplica(w http.ResponseWriter, r *http.Request, route Rout
 }
 
 func (h *Hopper) handleUpgradeHop(ctx context.Context, w http.ResponseWriter, resp *http.Response, reqUpgrade, accountID string) error {
+	if reqUpgrade == "" {
+		_ = resp.Body.Close()
+		h.logEvent(ctx, slog.LevelWarn, accountID, "hop_upgrade_rejected", "unsolicited_upgrade")
+		return ports.ErrUpstreamUnavailable
+	}
 	respUpgrade := upgradeType(resp.Header)
-	if respUpgrade == "" || (reqUpgrade != "" && !strings.EqualFold(reqUpgrade, respUpgrade)) {
+	if respUpgrade == "" || !strings.EqualFold(reqUpgrade, respUpgrade) {
+		_ = resp.Body.Close()
 		h.logEvent(ctx, slog.LevelWarn, accountID, "hop_upgrade_rejected", "upgrade_protocol_mismatch")
 		return ports.ErrUpstreamUnavailable
 	}
 	backConn, ok := resp.Body.(io.ReadWriteCloser)
 	if !ok {
+		_ = resp.Body.Close()
 		h.logEvent(ctx, slog.LevelWarn, accountID, "hop_upgrade_rejected", "non_writable_upgrade_body")
 		return ports.ErrUpstreamUnavailable
 	}

@@ -10,10 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
 	"strconv"
 	"strings"
 	"sync"
@@ -104,54 +102,6 @@ func newTestDevice(t *testing.T, lookup *memoryDeviceLookup, accountID, deviceID
 		CreatedAt: time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC),
 	})
 	return td
-}
-
-// hubLocalForwarder forwards an HTTP request over a local hub.Hub yamux
-// session with FlushInterval -1 (streaming preserved), returning
-// ports.ErrBotOffline without writing to w when the session is not on this hub.
-type hubLocalForwarder struct {
-	hub *tunnelhub.Hub
-}
-
-func (f *hubLocalForwarder) Forward(w http.ResponseWriter, r *http.Request, deviceID string) error {
-	var (
-		sess *tunnelhub.Session
-		err  error
-	)
-	if acct, ok := ports.AccountFromContext(r.Context()); ok && strings.TrimSpace(acct) != "" {
-		sess, err = f.hub.Sessions().GetForAccount(acct, deviceID)
-		if err != nil {
-			return ports.ErrBotOffline
-		}
-	} else {
-		var found bool
-		sess, found = f.hub.Sessions().Get(deviceID)
-		if !found {
-			return ports.ErrBotOffline
-		}
-	}
-	if sess.IsClosed() {
-		return ports.ErrBotOffline
-	}
-
-	proxy := &httputil.ReverseProxy{
-		Director: func(out *http.Request) {
-			out.URL.Scheme = "http"
-			out.URL.Host = "hugod.tunnel"
-		},
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return sess.OpenStream(ctx)
-			},
-			DisableCompression: true,
-		},
-		FlushInterval: -1,
-		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, _ error) {
-			httpx.ErrorContext(rw, req.Context(), http.StatusServiceUnavailable, httpx.CodeBotOffline, ports.ErrBotOffline)
-		},
-	}
-	proxy.ServeHTTP(w, r)
-	return nil
 }
 
 type replicaNode struct {
@@ -254,7 +204,7 @@ func newReplicaNode(
 
 	hopper, err = routing.NewHopper(routing.HopConfig{
 		Registry:              reg,
-		LocalForwarder:        &hubLocalForwarder{hub: h},
+		LocalForwarder:        routing.NewHubLocalForwarder(h),
 		SharedSecret:          sharedSecret,
 		DialTimeout:           500 * time.Millisecond,
 		ResponseHeaderTimeout: 2 * time.Second,
@@ -1871,5 +1821,443 @@ func TestBugbot_9_TraceContextPropagatesWithoutGlobalPropagator(t *testing.T) {
 	extracted := (propagation.TraceContext{}).Extract(context.Background(), propagation.HeaderCarrier{"Traceparent": []string{gotTraceparent}})
 	if got := trace.SpanContextFromContext(extracted).TraceID().String(); got != wantTraceID {
 		t.Fatalf("extracted TraceID = %q, want %q", got, wantTraceID)
+	}
+}
+
+// --- Round 2 Bugbot Regression Tests (Findings 1-2) ---
+
+// Round 2 Finding 1: hubLocalForwarder propagates typed errors without prematurely writing 503.
+func TestBugbotR2_1_HubLocalForwarderErrorPropagation(t *testing.T) {
+	t.Run("pre_commit_dial_failure_returns_err_bot_offline_without_writing_and_sets_hop_header", func(t *testing.T) {
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 20, 0, 0, 0, time.UTC))
+		store := routing.NewMemoryStore(clk)
+		lookup := newMemoryDeviceLookup()
+		verifier := authdevices.NewVerifier(lookup, nil)
+		secret := []byte("tun-routing-r2-dial-secret-32byte")
+
+		hubA := newReplicaNode(t, "hub-a", store, verifier, clk, secret, time.Hour)
+		hubB := newReplicaNode(t, "hub-b", store, verifier, clk, secret, time.Hour)
+
+		td := newTestDevice(t, lookup, "acc_acme", "dev_r2_dial", []string{"bot_atlas"})
+		btA := connectBotToReplica(t, hubA, td, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "from-a")
+		}))
+
+		// Shut down yamux first (before closing WS) so OpenStream fails pre-commit
+		// inside ReverseProxy.DialContext rather than prematurely writing 503.
+		_ = btA.ymx.Close()
+		defer btA.close()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+			req = req.WithContext(ports.WithAccount(req.Context(), "acc_acme"))
+			err := routing.NewHubLocalForwarder(hubA.hub).Forward(rec, req, td.id)
+			if errors.Is(err, ports.ErrBotOffline) {
+				if rec.Flushed || rec.Body.Len() != 0 {
+					t.Fatalf("hubLocalForwarder wrote partial response on ErrBotOffline: flushed=%v body=%q", rec.Flushed, rec.Body.String())
+				}
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("expected ErrBotOffline after closing yamux session, got err=%v status=%d", err, rec.Code)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+
+		// Reconnect the device to hubB while hubA still checks local first:
+		// hubA's Hopper.Forward must fall back cleanly to Redis and hop to hubB (200 OK).
+		connectBotToReplica(t, hubB, td, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "from-b-after-fallback")
+		}))
+
+		recFallback := httptest.NewRecorder()
+		reqFallback := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+		reqFallback = reqFallback.WithContext(ports.WithAccount(reqFallback.Context(), "acc_acme"))
+		if err := hubA.hopper.Forward(recFallback, reqFallback, td.id); err != nil {
+			t.Fatalf("hubA.hopper.Forward fallback to hubB failed: %v", err)
+		}
+		if recFallback.Code != http.StatusOK || recFallback.Body.String() != "from-b-after-fallback" {
+			t.Fatalf("fallback response = %d %q, want 200 from-b-after-fallback", recFallback.Code, recFallback.Body.String())
+		}
+
+		// Verify Hopper.ServeHTTP sets X-Hugo-Hop-Result: bot_offline when local forward returns ErrBotOffline.
+		staleReg, _ := routing.NewRegistry(routing.RegistryConfig{
+			Store:       store,
+			ReplicaID:   "hub-stale",
+			ReplicaAddr: hubA.server.URL,
+			Clock:       clk,
+		})
+		_ = staleReg.Register(context.Background(), tunnelhub.SessionInfo{
+			ID:        "ts_missing",
+			DeviceID:  "dev_r2_missing_on_a",
+			AccountID: "acc_acme",
+		})
+		recHop := httptest.NewRecorder()
+		reqHop := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+		reqHop = reqHop.WithContext(ports.WithAccount(reqHop.Context(), "acc_acme"))
+		err := hubB.hopper.Forward(recHop, reqHop, "dev_r2_missing_on_a")
+		if !errors.Is(err, ports.ErrBotOffline) {
+			t.Fatalf("hop to hubA missing session err = %v, want ErrBotOffline", err)
+		}
+		if recHop.Flushed || recHop.Body.Len() != 0 {
+			t.Fatalf("caller ResponseWriter must stay untouched when peer sets HeaderHopResult: bot_offline")
+		}
+	})
+
+	t.Run("stream_limit_exceeded_returns_429_not_bot_offline", func(t *testing.T) {
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 20, 5, 0, 0, time.UTC))
+		store := routing.NewMemoryStore(clk)
+		lookup := newMemoryDeviceLookup()
+		verifier := authdevices.NewVerifier(lookup, nil)
+		secret := []byte("tun-routing-r2-limit-secret-32by!")
+
+		logger := telemetry.NewLogger("hugo-cloud-hub", telemetry.WithLogOutput(io.Discard), telemetry.WithDisableOTelLogBridge())
+		hLimited := tunnelhub.New(tunnelhub.Config{
+			Verifier:          verifier,
+			Clock:             clk,
+			Logger:            logger,
+			ReplicaID:         "hub-limited",
+			ServerName:        "hub.hugo.test",
+			HandshakeTimeout:  5 * time.Second,
+			KeepAliveInterval: 5 * time.Second,
+			MaxStreams:        1,
+			CloseGrace:        200 * time.Millisecond,
+		})
+		var hopperA *routing.Hopper
+		mux := http.NewServeMux()
+		mux.Handle("/api/v1/tunnel", hLimited)
+		mux.HandleFunc(routing.InternalHopPath, func(w http.ResponseWriter, r *http.Request) {
+			hopperA.ServeHTTP(w, r)
+		})
+		srvA := httptest.NewServer(mux)
+		t.Cleanup(func() {
+			_ = hLimited.Close()
+			srvA.Close()
+		})
+
+		regA, err := routing.NewRegistry(routing.RegistryConfig{
+			Store:       store,
+			ReplicaID:   "hub-limited",
+			ReplicaAddr: srvA.URL,
+			Clock:       clk,
+			Logger:      logger,
+		})
+		if err != nil {
+			t.Fatalf("NewRegistry(A): %v", err)
+		}
+		regA.AttachHub(hLimited)
+		hopperA, err = routing.NewHopper(routing.HopConfig{
+			Registry:       regA,
+			LocalForwarder: routing.NewHubLocalForwarder(hLimited),
+			SharedSecret:   secret,
+			Clock:          clk,
+			Logger:         logger,
+		})
+		if err != nil {
+			t.Fatalf("NewHopper(A): %v", err)
+		}
+
+		hubB := newReplicaNode(t, "hub-b", store, verifier, clk, secret, time.Hour)
+		td := newTestDevice(t, lookup, "acc_acme", "dev_r2_cap", []string{"bot_atlas"})
+		nodeA := &replicaNode{id: "hub-limited", hub: hLimited, registry: regA, hopper: hopperA, server: srvA}
+		connectBotToReplica(t, nodeA, td, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+
+		// Occupy the single allowed yamux stream so the next OpenStream hits ErrStreamLimitExceeded.
+		sess, ok := hLimited.Sessions().Get(td.id)
+		if !ok {
+			t.Fatalf("expected live session on hub-limited")
+		}
+		heldStream, err := sess.OpenStream(context.Background())
+		if err != nil {
+			t.Fatalf("occupy first stream: %v", err)
+		}
+		t.Cleanup(func() { _ = heldStream.Close() })
+
+		// Direct local forwarder check: typed error wrapping ErrStreamLimitExceeded, NOT ErrBotOffline, no body written.
+		localRec := httptest.NewRecorder()
+		localReq := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+		localReq = localReq.WithContext(ports.WithAccount(localReq.Context(), "acc_acme"))
+		localErr := routing.NewHubLocalForwarder(hLimited).Forward(localRec, localReq, td.id)
+		if !errors.Is(localErr, tunnelhub.ErrStreamLimitExceeded) {
+			t.Fatalf("localErr = %v, want ErrStreamLimitExceeded", localErr)
+		}
+		if errors.Is(localErr, ports.ErrBotOffline) {
+			t.Fatalf("stream limit error must NOT match ErrBotOffline: %v", localErr)
+		}
+		if localRec.Flushed || localRec.Body.Len() != 0 {
+			t.Fatalf("local forwarder wrote to ResponseWriter on ErrStreamLimitExceeded: body=%q", localRec.Body.String())
+		}
+
+		// Through cross-replica hop (hubB -> hubA): returns 429 Too Many Requests, NOT 503 bot_offline.
+		hopRec := httptest.NewRecorder()
+		hopReq := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+		hopReq = hopReq.WithContext(ports.WithAccount(hopReq.Context(), "acc_acme"))
+		hubB.hopper.ForwardHTTP(hopRec, hopReq, td.id)
+		if hopRec.Code != http.StatusTooManyRequests {
+			t.Fatalf("hopped stream-limit status = %d (body=%s), want 429", hopRec.Code, hopRec.Body.String())
+		}
+		if hopRec.Header().Get(routing.HeaderHopResult) != "" {
+			t.Fatalf("unexpected HeaderHopResult = %q on 429", hopRec.Header().Get(routing.HeaderHopResult))
+		}
+	})
+
+	t.Run("max_bytes_error_returns_413_not_bot_offline", func(t *testing.T) {
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 20, 10, 0, 0, time.UTC))
+		store := routing.NewMemoryStore(clk)
+		lookup := newMemoryDeviceLookup()
+		verifier := authdevices.NewVerifier(lookup, nil)
+		secret := []byte("tun-routing-r2-maxbytes-secret32!")
+
+		hubA := newReplicaNode(t, "hub-a", store, verifier, clk, secret, time.Hour)
+		td := newTestDevice(t, lookup, "acc_acme", "dev_r2_maxb", []string{"bot_atlas"})
+		connectBotToReplica(t, hubA, td, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.WriteHeader(http.StatusOK)
+		}))
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/bots/bot_atlas/runs", strings.NewReader(strings.Repeat("x", 128)))
+		req.ContentLength = -1 // chunked so Transport reads through MaxBytesReader
+		req.Body = http.MaxBytesReader(rec, req.Body, 16)
+		req = req.WithContext(ports.WithAccount(req.Context(), "acc_acme"))
+
+		err := routing.NewHubLocalForwarder(hubA.hub).Forward(rec, req, td.id)
+		if !httpx.IsBodyTooLarge(err) {
+			t.Fatalf("Forward over-limit body err = %v, want *http.MaxBytesError", err)
+		}
+		if errors.Is(err, ports.ErrBotOffline) {
+			t.Fatalf("MaxBytesError must NOT match ErrBotOffline: %v", err)
+		}
+		if rec.Flushed || rec.Body.Len() != 0 {
+			t.Fatalf("local forwarder wrote to ResponseWriter on MaxBytesError: body=%q", rec.Body.String())
+		}
+
+		// Via Hopper.ForwardHTTP -> 413 Payload Too Large.
+		recHTTP := httptest.NewRecorder()
+		reqHTTP := httptest.NewRequest(http.MethodPost, "/api/v1/bots/bot_atlas/runs", strings.NewReader(strings.Repeat("y", 128)))
+		reqHTTP.ContentLength = -1
+		reqHTTP.Body = http.MaxBytesReader(recHTTP, reqHTTP.Body, 16)
+		reqHTTP = reqHTTP.WithContext(ports.WithAccount(reqHTTP.Context(), "acc_acme"))
+		hubA.hopper.ForwardHTTP(recHTTP, reqHTTP, td.id)
+		if recHTTP.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("ForwardHTTP MaxBytesError status = %d (body=%s), want 413", recHTTP.Code, recHTTP.Body.String())
+		}
+	})
+
+	t.Run("context_canceled_and_deadline_exceeded_propagated_not_bot_offline", func(t *testing.T) {
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 20, 15, 0, 0, time.UTC))
+		store := routing.NewMemoryStore(clk)
+		lookup := newMemoryDeviceLookup()
+		verifier := authdevices.NewVerifier(lookup, nil)
+		secret := []byte("tun-routing-r2-ctx-secret-32byte!")
+
+		hubA := newReplicaNode(t, "hub-a", store, verifier, clk, secret, time.Hour)
+		td := newTestDevice(t, lookup, "acc_acme", "dev_r2_ctx", []string{"bot_atlas"})
+		connectBotToReplica(t, hubA, td, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+		}))
+
+		// DeadlineExceeded -> returns DeadlineExceeded (504 in ForwardHTTP), never ErrBotOffline.
+		dlCtx, cancelDL := context.WithTimeout(ports.WithAccount(context.Background(), "acc_acme"), 40*time.Millisecond)
+		defer cancelDL()
+		recDL := httptest.NewRecorder()
+		reqDL := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil).WithContext(dlCtx)
+		errDL := routing.NewHubLocalForwarder(hubA.hub).Forward(recDL, reqDL, td.id)
+		if !errors.Is(errDL, context.DeadlineExceeded) || errors.Is(errDL, ports.ErrBotOffline) {
+			t.Fatalf("DeadlineExceeded err = %v, want context.DeadlineExceeded (not ErrBotOffline)", errDL)
+		}
+		if recDL.Flushed || recDL.Body.Len() != 0 {
+			t.Fatalf("local forwarder wrote to ResponseWriter on DeadlineExceeded")
+		}
+
+		// Canceled -> returns context.Canceled, never ErrBotOffline.
+		cancelCtx, cancel := context.WithCancel(ports.WithAccount(context.Background(), "acc_acme"))
+		cancel()
+		recC := httptest.NewRecorder()
+		reqC := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil).WithContext(cancelCtx)
+		errC := routing.NewHubLocalForwarder(hubA.hub).Forward(recC, reqC, td.id)
+		if !errors.Is(errC, context.Canceled) || errors.Is(errC, ports.ErrBotOffline) {
+			t.Fatalf("Canceled err = %v, want context.Canceled (not ErrBotOffline)", errC)
+		}
+		if recC.Flushed || recC.Body.Len() != 0 {
+			t.Fatalf("local forwarder wrote to ResponseWriter on context.Canceled")
+		}
+	})
+
+	t.Run("post_send_upstream_reset_returns_502_not_bot_offline", func(t *testing.T) {
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 20, 20, 0, 0, time.UTC))
+		store := routing.NewMemoryStore(clk)
+		lookup := newMemoryDeviceLookup()
+		verifier := authdevices.NewVerifier(lookup, nil)
+		secret := []byte("tun-routing-r2-502-secret-32byte!")
+
+		hubA := newReplicaNode(t, "hub-a", store, verifier, clk, secret, time.Hour)
+		hubB := newReplicaNode(t, "hub-b", store, verifier, clk, secret, time.Hour)
+
+		td := newTestDevice(t, lookup, "acc_acme", "dev_r2_reset", []string{"bot_atlas"})
+		// Bot accepts request over yamux, hijacks, and abruptly drops the stream before writing headers.
+		connectBotToReplica(t, hubA, td, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+				_ = conn.Close()
+			}
+		}))
+
+		// Direct local forwarder -> ErrUpstreamUnavailable (not ErrBotOffline), no writes to rec.
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/bots/bot_atlas/runs", strings.NewReader(`{}`))
+		req = req.WithContext(ports.WithAccount(req.Context(), "acc_acme"))
+		err := routing.NewHubLocalForwarder(hubA.hub).Forward(rec, req, td.id)
+		if !errors.Is(err, ports.ErrUpstreamUnavailable) {
+			t.Fatalf("post-send upstream reset err = %v, want ErrUpstreamUnavailable", err)
+		}
+		if errors.Is(err, ports.ErrBotOffline) {
+			t.Fatalf("post-send upstream reset must NOT match ErrBotOffline: %v", err)
+		}
+		if rec.Flushed || rec.Body.Len() != 0 {
+			t.Fatalf("local forwarder wrote partial response on post-send reset: body=%q", rec.Body.String())
+		}
+
+		// Cross-replica hop (hubB -> hubA) -> 502 Bad Gateway, NOT 503 bot_offline.
+		hopRec := httptest.NewRecorder()
+		hopReq := httptest.NewRequest(http.MethodPost, "/api/v1/bots/bot_atlas/runs", strings.NewReader(`{}`))
+		hopReq = hopReq.WithContext(ports.WithAccount(hopReq.Context(), "acc_acme"))
+		hubB.hopper.ForwardHTTP(hopRec, hopReq, td.id)
+		if hopRec.Code != http.StatusBadGateway {
+			t.Fatalf("hopped post-send reset status = %d (body=%s), want 502", hopRec.Code, hopRec.Body.String())
+		}
+	})
+}
+
+// Round 2 Finding 2: Unsolicited or invalid 101 Switching Protocols responses are rejected with 502 Bad Gateway.
+func TestBugbotR2_2_Unsolicited101UpgradeRejectedWith502(t *testing.T) {
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 20, 30, 0, 0, time.UTC))
+	store := routing.NewMemoryStore(clk)
+	secret := []byte("tun-routing-r2-101-secret-32byte!")
+
+	// Fake misbehaving peer that unconditionally replies 101 Switching Protocols
+	// even when the caller did not send a valid Upgrade request.
+	peerClosed := make(chan struct{}, 8)
+	roguePeer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, brw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		defer func() {
+			_ = conn.Close()
+			peerClosed <- struct{}{}
+		}()
+		_, _ = io.WriteString(brw,
+			"HTTP/1.1 101 Switching Protocols\r\n"+
+				"Connection: Upgrade\r\n"+
+				"Upgrade: websocket\r\n"+
+				"Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n")
+		_ = brw.Flush()
+		// Wait until the Hopper closes resp.Body (EOF on conn read).
+		_, _ = io.Copy(io.Discard, conn)
+	}))
+	defer roguePeer.Close()
+
+	regTarget, err := routing.NewRegistry(routing.RegistryConfig{
+		Store:       store,
+		ReplicaID:   "hub:rogue",
+		ReplicaAddr: roguePeer.URL,
+		Clock:       clk,
+	})
+	if err != nil {
+		t.Fatalf("NewRegistry(target): %v", err)
+	}
+	if err := regTarget.Register(context.Background(), tunnelhub.SessionInfo{
+		ID:        "ts_rogue",
+		DeviceID:  "dev_rogue_101",
+		AccountID: "acc_acme",
+	}); err != nil {
+		t.Fatalf("Register(target): %v", err)
+	}
+
+	regOrigin, err := routing.NewRegistry(routing.RegistryConfig{
+		Store:       store,
+		ReplicaID:   "api:origin",
+		ReplicaAddr: "http://127.0.0.1:9",
+		Clock:       clk,
+	})
+	if err != nil {
+		t.Fatalf("NewRegistry(origin): %v", err)
+	}
+	hopper, err := routing.NewHopper(routing.HopConfig{
+		Registry:     regOrigin,
+		SharedSecret: secret,
+		Clock:        clk,
+	})
+	if err != nil {
+		t.Fatalf("NewHopper: %v", err)
+	}
+
+	frontSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(ports.WithAccount(r.Context(), "acc_acme"))
+		hopper.ForwardHTTP(w, r, "dev_rogue_101")
+	}))
+	defer frontSrv.Close()
+
+	cases := []struct {
+		name    string
+		headers map[string]string
+	}{
+		{
+			name:    "plain_http_request_without_upgrade",
+			headers: nil,
+		},
+		{
+			name:    "upgrade_header_without_connection_upgrade",
+			headers: map[string]string{"Upgrade": "websocket"},
+		},
+		{
+			name:    "mismatched_upgrade_protocol",
+			headers: map[string]string{"Connection": "Upgrade", "Upgrade": "h2c"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reqCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, frontSrv.URL+"/api/v1/bots", nil)
+			if err != nil {
+				t.Fatalf("NewRequest: %v", err)
+			}
+			for k, v := range tc.headers {
+				req.Header.Set(k, v)
+			}
+
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("Do: %v", err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+
+			if resp.StatusCode != http.StatusBadGateway {
+				body, _ := io.ReadAll(resp.Body)
+				t.Fatalf("status = %d (body=%s), want 502 Bad Gateway", resp.StatusCode, string(body))
+			}
+			var prob httpx.Problem
+			if err := json.NewDecoder(resp.Body).Decode(&prob); err != nil {
+				t.Fatalf("decode problem: %v", err)
+			}
+			if prob.Code != httpx.CodeUpstreamUnavailable || prob.Status != http.StatusBadGateway {
+				t.Fatalf("problem = %+v, want 502 %q", prob, httpx.CodeUpstreamUnavailable)
+			}
+
+			// Confirm the rogue peer's hijacked 101 connection was closed promptly.
+			select {
+			case <-peerClosed:
+			case <-time.After(2 * time.Second):
+				t.Fatalf("timed out waiting for rogue 101 peer connection to be closed")
+			}
+		})
 	}
 }
