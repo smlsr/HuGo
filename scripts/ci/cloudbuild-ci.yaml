@@ -1,0 +1,38 @@
+# Google Cloud Build pipeline for HUGO CI fast-path segments (CR-015, docs/spec/CICD.md).
+# Submitted by scripts/ci/cloudbuild-run.sh from `.github/workflows/fast.yml` using `GCP_SA`.
+#
+# Executes all planned lanes in parallel across 32 vCPUs on local SSD `/workspace`, restoring
+# and saving warm GCS-backed toolchain/module/build caches and uploading per-segment JUnit XML,
+# logs, and Markdown/JSON summaries to `${_ARTIFACTS_URI}` on both success and failure.
+timeout: "2700s"
+
+options:
+  machineType: "E2_HIGHCPU_32"
+  diskSizeGb: 200
+  logging: "GCS_ONLY"
+
+substitutions:
+  _CI_BUCKET: ""
+  _RUN_KEY: ""
+  _PLAN_URI: ""
+  _ARTIFACTS_URI: ""
+  _CACHE_PREFIX: ""
+  _VERSION: ""
+  _SAVE_CACHE: "true"
+
+steps:
+  - id: "run-ci-lanes"
+    name: "gcr.io/google.com/cloudsdktool/google-cloud-cli:slim"
+    entrypoint: "bash"
+    args:
+      - "scripts/ci/cloudbuild-worker.sh"
+    env:
+      - "CI=true"
+      - "HUGO_CLOUDBUILD=1"
+      - "CLOUDBUILD_CI_BUCKET=${_CI_BUCKET}"
+      - "CLOUDBUILD_RUN_KEY=${_RUN_KEY}"
+      - "CLOUDBUILD_PLAN_URI=${_PLAN_URI}"
+      - "CLOUDBUILD_ARTIFACTS_URI=${_ARTIFACTS_URI}"
+      - "CLOUDBUILD_CACHE_PREFIX=${_CACHE_PREFIX}"
+      - "CLOUDBUILD_VERSION=${_VERSION}"
+      - "CLOUDBUILD_SAVE_CACHE=${_SAVE_CACHE}"

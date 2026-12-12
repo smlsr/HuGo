@@ -1,0 +1,1402 @@
+#!/usr/bin/env bash
+# Acceptance tests for CR-015 (Google Cloud Build CI offload for fast.yml in hugo-517401):
+#   - AC1: cloudbuild-ci.yaml validation + cloudbuild-run.sh turnkey bootstrap (APIs, bucket,
+#          lifecycle, SA selection), clean source archive (includes .git/HUGO, excludes junk),
+#          async submit, log stream, artifact download, idempotent re-run, and fail-closed exit.
+#   - AC2: Cancellation handling (--cancel-from-state on active vs terminal builds, SIGTERM trap),
+#          stderr secret redaction, and fast.yml ci_backend routing + Draft-PR zero-burn contract.
+#   - AC3: cloudbuild-worker.sh parallel lane execution, isolated CI_BASE/BASE_REF, clean workspace,
+#          ANSI-sanitized JUnit XML & summary upload on both pass and fail-closed runs.
+#   - AC4: deploy/terraform/modules/cloudbuild passes terraform fmt, validate, terraform test, and tflint.
+set -euo pipefail
+
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+for _p in CLOUDBUILD_ HUGO_CLOUDBUILD_; do
+  for _v in $(compgen -v "$_p" || true); do
+    unset "$_v" || true
+  done
+done
+unset HUGO_CLOUDBUILD HUGO_CI_BASE_REF CI_BASE BASE_REF PR_BODY GITHUB_STEP_SUMMARY \
+  GOOGLE_APPLICATION_CREDENTIALS CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE || true
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+RUN_SH="${ROOT}/scripts/ci/cloudbuild-run.sh"
+WORKER_SH="${ROOT}/scripts/ci/cloudbuild-worker.sh"
+ADOPT_SH="${ROOT}/scripts/cloud/adopt-cloudbuild.sh"
+CB_YAML="${ROOT}/scripts/ci/cloudbuild-ci.yaml"
+FAST_YML="${ROOT}/.github/workflows/fast.yml"
+CB_TF_DIR="${ROOT}/deploy/terraform/modules/cloudbuild"
+
+TMPDIR_BASE="$(mktemp -d)"
+trap 'rm -rf "$TMPDIR_BASE"' EXIT
+
+export TF_PLUGIN_CACHE_DIR="${TMPDIR_BASE}/plugin-cache"
+mkdir -p "$TF_PLUGIN_CACHE_DIR"
+
+PASS=0
+FAIL=0
+
+fail() {
+  printf 'FAIL %s: %s\n' "${CURRENT_TEST:-unknown}" "$*" >&2
+  exit 1
+}
+
+assert_eq() {
+  local got="$1" want="$2" label="${3:-value}"
+  if [ "$got" != "$want" ]; then
+    fail "expected ${label}='${want}', got '${got}'"
+  fi
+}
+
+assert_contains() {
+  local haystack="$1" needle="$2" label="${3:-output}"
+  if ! grep -Fq -- "$needle" <<< "$haystack"; then
+    fail "expected ${label} to contain: ${needle}"
+  fi
+}
+
+assert_not_contains() {
+  local haystack="$1" needle="$2" label="${3:-output}"
+  if grep -Fq -- "$needle" <<< "$haystack"; then
+    fail "expected ${label} NOT to contain: ${needle}"
+  fi
+}
+
+# Build a stateful fake gcloud binary in $1 backed by state dir $2.
+make_fake_gcloud() {
+  local bin_dir="$1" state_dir="$2"
+  mkdir -p "$bin_dir" "$state_dir/gcs" "$state_dir/builds"
+  : > "${state_dir}/calls.log"
+
+  cat > "${bin_dir}/gcloud" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+STATE="${FAKE_GCLOUD_STATE:?}"
+printf '%s\n' "$*" >> "${STATE}/calls.log"
+
+uri_to_path() {
+  local uri="$1"
+  local stripped="${uri#gs://}"
+  printf '%s/gcs/%s' "$STATE" "$stripped"
+}
+
+cmd1="${1:-}"
+cmd2="${2:-}"
+
+case "${cmd1}:${cmd2}" in
+  config:get-value)
+    echo "${FAKE_GCLOUD_PROJECT:-hugo-517401}"
+    exit 0
+    ;;
+  auth:list)
+    echo "${FAKE_GCLOUD_ACTIVE_SA:-deployer@hugo-517401.iam.gserviceaccount.com}"
+    exit 0
+    ;;
+  auth:print-access-token)
+    echo "${FAKE_GCLOUD_ACCESS_TOKEN:-}"
+    exit 0
+    ;;
+  projects:describe)
+    echo "${FAKE_GCLOUD_PROJECT_NUMBER:-123456789012}"
+    exit 0
+    ;;
+  services:list)
+    if [ -f "${STATE}/enabled_apis" ]; then
+      cat "${STATE}/enabled_apis"
+    fi
+    exit 0
+    ;;
+  services:enable)
+    shift 2
+    for arg in "$@"; do
+      case "$arg" in
+        --*) ;;
+        *) printf '%s\n' "$arg" >> "${STATE}/enabled_apis" ;;
+      esac
+    done
+    exit 0
+    ;;
+  iam:service-accounts)
+    sub="${3:-}"
+    sa="${4:-}"
+    if [ "$sub" = "describe" ]; then
+      if [ -f "${STATE}/dedicated_sa_exists" ] && [ "$sa" = "$(cat "${STATE}/dedicated_sa_exists")" ]; then
+        echo "$sa"
+        exit 0
+      fi
+      echo "ERROR: NOT_FOUND: service account ${sa} does not exist" >&2
+      exit 1
+    elif [ "$sub" = "add-iam-policy-binding" ]; then
+      if [ "${FAKE_GCLOUD_ACTAS_BIND_FAIL:-0}" = "1" ]; then
+        echo "ERROR: PERMISSION_DENIED: cannot modify IAM policy for ${sa}" >&2
+        exit 1
+      fi
+      exit 0
+    fi
+    ;;
+  storage:buckets)
+    sub="${3:-}"
+    bucket_uri="${4:-}"
+    bdir="$(uri_to_path "${bucket_uri%/}")"
+    case "$sub" in
+      describe)
+        if [ -d "$bdir" ]; then
+          echo "${bucket_uri#gs://}"
+          exit 0
+        fi
+        echo "ERROR: HTTPError 404: ${bucket_uri} not found" >&2
+        exit 1
+        ;;
+      create)
+        mkdir -p "$bdir"
+        exit 0
+        ;;
+      update|add-iam-policy-binding)
+        [ -d "$bdir" ] || { echo "bucket not found" >&2; exit 1; }
+        exit 0
+        ;;
+    esac
+    ;;
+  storage:ls)
+    shift 2
+    uri=""
+    for a in "$@"; do
+      case "$a" in
+        --*) ;;
+        *) uri="$a" ;;
+      esac
+    done
+    p="$(uri_to_path "$uri")"
+    if [ -e "$p" ]; then
+      echo "$uri"
+      exit 0
+    fi
+    exit 1
+    ;;
+  storage:rm)
+    shift 2
+    for a in "$@"; do
+      case "$a" in
+        --*|-q|-r) ;;
+        gs://*)
+          p="$(uri_to_path "$a")"
+          rm -f "$p"
+          ;;
+      esac
+    done
+    exit 0
+    ;;
+  storage:cp)
+    shift 2
+    no_clobber=0
+    args=()
+    for a in "$@"; do
+      case "$a" in
+        --quiet|-q) ;;
+        --no-clobber|-n) no_clobber=1 ;;
+        *) args+=("$a") ;;
+      esac
+    done
+    nargs="${#args[@]}"
+    dst="${args[$((nargs - 1))]}"
+    srcs=("${args[@]:0:$((nargs - 1))}")
+    if [[ "$dst" == gs://* ]]; then
+      if [[ "$dst" == */ ]]; then
+        dp="$(uri_to_path "${dst%/}")"
+        mkdir -p "$dp"
+        for src in "${srcs[@]}"; do
+          target="${dp}/$(basename "$src")"
+          if [ "$no_clobber" -eq 1 ] && [ -e "$target" ]; then
+            continue
+          fi
+          cp "$src" "$target"
+        done
+      else
+        dp="$(uri_to_path "$dst")"
+        mkdir -p "$(dirname "$dp")"
+        if [ "$no_clobber" -eq 1 ] && [ -e "$dp" ]; then
+          exit 0
+        fi
+        cp "${srcs[0]}" "$dp"
+        # Snapshot uploaded staging archives before EXIT cleanup deletes them so tests can inspect contents.
+        if [[ "$dst" == */staging/*-source.tar.gz ]]; then
+          cp "${srcs[0]}" "${STATE}/captured-source.tar.gz"
+        elif [[ "$dst" == */staging/*-plan.json ]]; then
+          cp "${srcs[0]}" "${STATE}/captured-plan.json"
+        fi
+      fi
+    else
+      for src in "${srcs[@]}"; do
+        if [[ "$src" == *'*'* ]]; then
+          src_dir="$(uri_to_path "$(dirname "$src")")"
+          pat="$(basename "$src")"
+          found=0
+          mkdir -p "$dst"
+          for f in "$src_dir"/$pat; do
+            if [ -f "$f" ]; then
+              cp "$f" "$dst/"
+              found=1
+            fi
+          done
+          [ "$found" -eq 1 ] || exit 1
+        else
+          sp="$(uri_to_path "$src")"
+          [ -f "$sp" ] || exit 1
+          if [ -d "$dst" ]; then
+            cp "$sp" "$dst/"
+          else
+            mkdir -p "$(dirname "$dst")"
+            cp "$sp" "$dst"
+          fi
+        fi
+      done
+    fi
+    exit 0
+    ;;
+  builds:submit)
+    if [ -n "${FAKE_GCLOUD_SUBMIT_FAIL_STDERR:-}" ]; then
+      printf '%s\n' "$FAKE_GCLOUD_SUBMIT_FAIL_STDERR" >&2
+      exit 1
+    fi
+    bid="${FAKE_GCLOUD_BUILD_ID:-cb-build-001}"
+    final_status="${FAKE_GCLOUD_BUILD_STATUS:-SUCCESS}"
+    printf '%s\n' "$final_status" > "${STATE}/builds/${bid}.status"
+    # Parse _ARTIFACTS_URI from --substitutions so we can seed mock artifacts in GCS.
+    art_uri=""
+    for a in "$@"; do
+      case "$a" in
+        --substitutions=*)
+          subs="${a#--substitutions=}"
+          IFS=',' read -r -a pairs <<< "$subs"
+          for pair in "${pairs[@]}"; do
+            if [[ "$pair" == _ARTIFACTS_URI=* ]]; then
+              art_uri="${pair#_ARTIFACTS_URI=}"
+            fi
+          done
+          ;;
+      esac
+    done
+    if [ -n "$art_uri" ] && [ "${FAKE_GCLOUD_SEED_ARTIFACTS:-1}" = "1" ]; then
+      adir="$(uri_to_path "$art_uri")"
+      mkdir -p "${adir}/junit"
+      printf '### Cloud Build Summary\n- Mock status: %s\n' "$final_status" > "${adir}/summary.md"
+      printf '{"status":"%s"}\n' "$final_status" > "${adir}/summary.json"
+      cat > "${adir}/junit/infra-shard-1.xml" <<'XMLEOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites tests="1" failures="0" errors="0" time="1">
+  <testsuite name="infra-shard-1" tests="1" failures="0" errors="0" time="1">
+    <testcase classname="infra" name="unit" time="1"/>
+  </testsuite>
+</testsuites>
+XMLEOF
+    fi
+    echo "$bid"
+    exit 0
+    ;;
+  builds:log)
+    bid="${3:-}"
+    if [ -n "${FAKE_GCLOUD_STREAM_SLEEP:-}" ]; then
+      printf '[mock-cloudbuild] streaming %s...\n' "$bid"
+      sleep "$FAKE_GCLOUD_STREAM_SLEEP"
+    else
+      printf '[mock-cloudbuild] build %s completed log stream\n' "$bid"
+    fi
+    exit 0
+    ;;
+  builds:describe)
+    bid="${3:-}"
+    if [ -f "${STATE}/builds/${bid}.status" ]; then
+      cat "${STATE}/builds/${bid}.status"
+      exit 0
+    fi
+    echo "UNKNOWN"
+    exit 0
+    ;;
+  builds:cancel)
+    bid="${3:-}"
+    printf '%s\n' "$bid" >> "${STATE}/cancelled.log"
+    printf 'CANCELLED\n' > "${STATE}/builds/${bid}.status"
+    exit 0
+    ;;
+esac
+
+echo "ERROR: unhandled fake gcloud command: $*" >&2
+exit 99
+EOF
+  chmod +x "${bin_dir}/gcloud"
+}
+
+run_test() {
+  local name="$1" rc=0
+  CURRENT_TEST="$name"
+  set +e
+  ( set -euo pipefail; "$name" )
+  rc=$?
+  set -e
+  if [ "$rc" -eq 0 ]; then
+    printf 'PASS %s\n' "$name"
+    PASS=$((PASS + 1))
+  else
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+# AC1: Validate cloudbuild-ci.yaml and test turnkey bootstrap, source packaging, async submit,
+# artifact download, idempotent repeat run, and fail-closed exit on FAILURE/TIMEOUT.
+test_AC1_cloudbuild_config_bootstrap_submit_artifacts_and_fail_closed() {
+  local work="${TMPDIR_BASE}/ac1"
+  local fake_bin="${work}/bin" state="${work}/state"
+  mkdir -p "$work"
+  make_fake_gcloud "$fake_bin" "$state"
+
+  # 1. Config schema validation passes on scripts/ci/cloudbuild-ci.yaml (with and without PyYAML, as on ubuntu-slim).
+  local val_out
+  val_out="$(bash "$RUN_SH" --validate-config "$CB_YAML")"
+  assert_contains "$val_out" "machineType=E2_HIGHCPU_32" "validate-config output"
+  assert_contains "$val_out" "timeout=2700s" "validate-config output"
+
+  local no_yaml_dir="${work}/no-yaml"
+  mkdir -p "$no_yaml_dir"
+  cat > "${no_yaml_dir}/yaml.py" <<'PYEOF'
+raise ModuleNotFoundError("No module named 'yaml'")
+PYEOF
+  local val_noyaml
+  val_noyaml="$(PYTHONPATH="${no_yaml_dir}${PYTHONPATH:+:${PYTHONPATH}}" bash "$RUN_SH" --validate-config "$CB_YAML")"
+  assert_contains "$val_noyaml" "machineType=E2_HIGHCPU_32" "validate-config without PyYAML"
+
+  local bad_yaml="${work}/bad-cloudbuild.yaml"
+  printf 'logsBucket: "gs://bad"\n' > "$bad_yaml"
+  cat "$CB_YAML" >> "$bad_yaml"
+  local bad_rc=0
+  set +e
+  PYTHONPATH="${no_yaml_dir}${PYTHONPATH:+:${PYTHONPATH}}" bash "$RUN_SH" --validate-config "$bad_yaml" >/dev/null 2>&1
+  bad_rc=$?
+  set -e
+  if [ "$bad_rc" -eq 0 ]; then
+    fail "validate-config without PyYAML must reject logsBucket"
+  fi
+
+  # 2. First run on fresh project hugo-517401 (no APIs, no bucket, no dedicated SA yet).
+  local state_file="${work}/cb-state.env"
+  local art_dir="${work}/artifacts1"
+  local summary_file="${work}/gh-summary.md"
+  local matrix_json='[{"lane":"infra","lane_slug":"infra","segments_json":"[{\"segment\":\"infra\",\"kind\":\"infra\",\"shard\":1,\"total_shards\":1}]","segments_csv":",infra,","kinds_csv":",infra,","timeout_minutes":25}]'
+
+  GCLOUD_BIN="${fake_bin}/gcloud" \
+  FAKE_GCLOUD_STATE="$state" \
+  FAKE_GCLOUD_BUILD_ID="cb-fresh-001" \
+  FAKE_GCLOUD_BUILD_STATUS="SUCCESS" \
+  CLOUDBUILD_POLL_INTERVAL="0.05" \
+  GITHUB_STEP_SUMMARY="$summary_file" \
+  HUGO_CLOUDBUILD_PROJECT="hugo-517401" \
+  HUGO_CLOUDBUILD_REGION="us-central1" \
+  SEGMENTS_JSON='["infra","spec"]' \
+  MATRIX_JSON="$matrix_json" \
+  CHANGED_GO_DIRS='[]' \
+  BASE_REF="origin/main" \
+  CALLER_EVENT_NAME="pull_request" \
+  PR_BODY="API-Breaking: test breaking justification" \
+  VERSION="0.1.0.99.abcdef123" \
+  BASE_VERSION="0.1.0" \
+  BUILD_NUMBER="99" \
+  COMMIT_HASH="abcdef1234567890" \
+  BUILD_DATE="2026-12-12T20:00:00Z" \
+    bash "$RUN_SH" --state-file "$state_file" --artifacts-dir "$art_dir" --run-key "ac1-fresh" >/dev/null
+
+  local calls
+  calls="$(cat "${state}/calls.log")"
+  assert_contains "$calls" "services enable cloudbuild.googleapis.com storage.googleapis.com --project=hugo-517401" "bootstrap API enable"
+  assert_contains "$calls" "storage buckets create gs://hugo-517401-hugo-ci-cache --project=hugo-517401 --location=us-central1 --uniform-bucket-level-access --public-access-prevention" "bootstrap bucket create"
+  assert_contains "$calls" "storage buckets update gs://hugo-517401-hugo-ci-cache --lifecycle-file=" "bootstrap bucket lifecycle"
+  assert_contains "$calls" "--role=roles/storage.objectAdmin" "bootstrap bucket objectAdmin grant"
+  assert_contains "$calls" "--role=roles/storage.legacyBucketReader" "bootstrap bucket legacyBucketReader grant"
+  assert_contains "$calls" "--service-account=projects/hugo-517401/serviceAccounts/deployer@hugo-517401.iam.gserviceaccount.com" "fallback active SA"
+  assert_contains "$calls" "--gcs-log-dir=gs://hugo-517401-hugo-ci-cache/logs/ac1-fresh" "regional GCS log dir"
+  assert_contains "$calls" "--async" "async submit"
+  assert_contains "$calls" "storage rm --quiet gs://hugo-517401-hugo-ci-cache/staging/ac1-fresh-source.tar.gz" "EXIT cleanup deletes staged source tarball"
+  [ ! -e "${state}/gcs/hugo-517401-hugo-ci-cache/staging/ac1-fresh-source.tar.gz" ] || fail "staged source tarball should be removed on EXIT"
+
+  # Inspect staged source tarball: includes .git/ and HUGO/, excludes node_modules/dist/.local/test-results.
+  local staged_tar="${state}/captured-source.tar.gz"
+  [ -f "$staged_tar" ] || fail "missing captured staged source tarball at ${staged_tar}"
+  local tar_listing
+  tar_listing="$(tar -tzf "$staged_tar")"
+  assert_contains "$tar_listing" "./.git/HEAD" "tarball includes .git"
+  assert_contains "$tar_listing" "./scripts/ci/cloudbuild-worker.sh" "tarball includes cloudbuild-worker.sh"
+  assert_contains "$tar_listing" "./HUGO/" "tarball includes HUGO/"
+  assert_not_contains "$tar_listing" "./node_modules/" "tarball excludes node_modules"
+  assert_not_contains "$tar_listing" "./.local/" "tarball excludes .local"
+  assert_not_contains "$tar_listing" "./dist/" "tarball excludes dist"
+
+  # Inspect staged plan.json (including PR_BODY propagation).
+  local staged_plan="${state}/captured-plan.json"
+  python3 - "$staged_plan" <<'PYEOF'
+import json, sys
+plan = json.load(open(sys.argv[1], encoding="utf-8"))
+assert plan["project_id"] == "hugo-517401"
+assert plan["region"] == "us-central1"
+assert plan["ci_bucket"] == "hugo-517401-hugo-ci-cache"
+assert plan["version"] == "0.1.0.99.abcdef123"
+assert plan["run_key"] == "ac1-fresh"
+assert plan["pr_body"] == "API-Breaking: test breaking justification"
+assert len(plan["matrix"]) == 1 and plan["matrix"][0]["lane"] == "infra"
+PYEOF
+
+  # Verify state file + downloaded artifacts + GitHub step summary.
+  assert_contains "$(cat "$state_file")" "BUILD_ID=cb-fresh-001" "state file BUILD_ID"
+  assert_eq "$(stat -c '%a' "$state_file")" "600" "state file permissions"
+  [ -f "${art_dir}/infra-shard-1.xml" ] || fail "expected downloaded JUnit XML"
+  [ -f "${art_dir}/cloudbuild-summary.md" ] || fail "expected downloaded summary.md"
+  assert_contains "$(cat "$summary_file")" "cb-fresh-001" "GITHUB_STEP_SUMMARY"
+
+  # 3. Repeat run after Terraform provisions dedicated hugo-ci-cloudbuild@ SA: zero redundant
+  #    API enables or bucket creations, and dedicated worker SA is selected automatically.
+  printf 'hugo-ci-cloudbuild@hugo-517401.iam.gserviceaccount.com\n' > "${state}/dedicated_sa_exists"
+  : > "${state}/calls.log"
+  GCLOUD_BIN="${fake_bin}/gcloud" \
+  FAKE_GCLOUD_STATE="$state" \
+  FAKE_GCLOUD_BUILD_ID="cb-warm-002" \
+  FAKE_GCLOUD_BUILD_STATUS="SUCCESS" \
+  CLOUDBUILD_POLL_INTERVAL="0.05" \
+  HUGO_CLOUDBUILD_PROJECT="hugo-517401" \
+  SEGMENTS_JSON='["infra"]' \
+  MATRIX_JSON="$matrix_json" \
+  VERSION="0.1.0.100.123456789" \
+    bash "$RUN_SH" --state-file "$state_file" --artifacts-dir "${work}/artifacts2" --run-key "ac1-warm" >/dev/null
+
+  local warm_calls
+  warm_calls="$(cat "${state}/calls.log")"
+  assert_not_contains "$warm_calls" "services enable" "idempotent repeat skips services enable"
+  assert_not_contains "$warm_calls" "storage buckets create" "idempotent repeat skips bucket create"
+  assert_contains "$warm_calls" "--service-account=projects/hugo-517401/serviceAccounts/hugo-ci-cloudbuild@hugo-517401.iam.gserviceaccount.com" "dedicated worker SA preferred"
+
+  # 4. Fail-closed on FAILURE and TIMEOUT while still downloading artifacts.
+  local fail_status rc
+  for fail_status in FAILURE TIMEOUT; do
+    local fail_art="${work}/artifacts-${fail_status}"
+    set +e
+    GCLOUD_BIN="${fake_bin}/gcloud" \
+    FAKE_GCLOUD_STATE="$state" \
+    FAKE_GCLOUD_BUILD_ID="cb-fail-${fail_status}" \
+    FAKE_GCLOUD_BUILD_STATUS="$fail_status" \
+    CLOUDBUILD_POLL_INTERVAL="0.05" \
+    HUGO_CLOUDBUILD_PROJECT="hugo-517401" \
+    SEGMENTS_JSON='["infra"]' \
+    MATRIX_JSON="$matrix_json" \
+    VERSION="0.1.0.101.deadbeef0" \
+      bash "$RUN_SH" --state-file "$state_file" --artifacts-dir "$fail_art" --run-key "ac1-${fail_status}" >/dev/null 2>&1
+    rc=$?
+    set -e
+    if [ "$rc" -eq 0 ]; then
+      fail "expected non-zero exit for Cloud Build status=${fail_status}"
+    fi
+    [ -f "${fail_art}/infra-shard-1.xml" ] || fail "expected JUnit XML downloaded even on ${fail_status}"
+  done
+}
+
+# AC2: Cancellation (--cancel-from-state + SIGTERM trap), stderr secret redaction, and fast.yml routing.
+test_AC2_cancellation_workflow_routing_and_secret_redaction() {
+  local work="${TMPDIR_BASE}/ac2"
+  local fake_bin="${work}/bin" state="${work}/state"
+  mkdir -p "$work"
+  make_fake_gcloud "$fake_bin" "$state"
+
+  # 1. --cancel-from-state cancels WORKING build and no-ops on terminal SUCCESS build.
+  local st_active="${work}/active.env"
+  cat > "$st_active" <<'EOF'
+BUILD_ID=cb-working-123
+PROJECT_ID=hugo-517401
+REGION=us-central1
+EOF
+  printf 'WORKING\n' > "${state}/builds/cb-working-123.status"
+  GCLOUD_BIN="${fake_bin}/gcloud" FAKE_GCLOUD_STATE="$state" \
+    bash "$RUN_SH" --cancel-from-state "$st_active" >/dev/null
+  assert_contains "$(cat "${state}/cancelled.log")" "cb-working-123" "active build cancelled"
+
+  : > "${state}/cancelled.log"
+  local st_done="${work}/done.env"
+  cat > "$st_done" <<'EOF'
+BUILD_ID=cb-done-456
+PROJECT_ID=hugo-517401
+REGION=us-central1
+EOF
+  printf 'SUCCESS\n' > "${state}/builds/cb-done-456.status"
+  GCLOUD_BIN="${fake_bin}/gcloud" FAKE_GCLOUD_STATE="$state" \
+    bash "$RUN_SH" --cancel-from-state "$st_done" >/dev/null
+  assert_eq "$(wc -l < "${state}/cancelled.log" | tr -d '[:space:]')" "0" "terminal build not cancelled"
+
+  # 2. SIGTERM while streaming logs immediately cancels the submitted Cloud Build.
+  : > "${state}/cancelled.log"
+  local sig_state="${work}/sig.env"
+  local matrix_json='[{"lane":"infra","lane_slug":"infra","segments_json":"[{\"segment\":\"infra\",\"kind\":\"infra\",\"shard\":1,\"total_shards\":1}]","segments_csv":",infra,","kinds_csv":",infra,","timeout_minutes":25}]'
+  printf 'cloudbuild.googleapis.com\nstorage.googleapis.com\n' > "${state}/enabled_apis"
+  mkdir -p "${state}/gcs/hugo-517401-hugo-ci-cache"
+
+  GCLOUD_BIN="${fake_bin}/gcloud" \
+  FAKE_GCLOUD_STATE="$state" \
+  FAKE_GCLOUD_BUILD_ID="cb-sigterm-789" \
+  FAKE_GCLOUD_BUILD_STATUS="WORKING" \
+  FAKE_GCLOUD_STREAM_SLEEP="30" \
+  CLOUDBUILD_POLL_INTERVAL="0.05" \
+  HUGO_CLOUDBUILD_PROJECT="hugo-517401" \
+  SEGMENTS_JSON='["infra"]' \
+  MATRIX_JSON="$matrix_json" \
+  VERSION="0.1.0.102.cafebabe1" \
+    bash "$RUN_SH" --state-file "$sig_state" --artifacts-dir "${work}/sig-art" --run-key "ac2-sig" >/dev/null 2>&1 &
+  local run_pid=$!
+
+  local waited=0
+  while [ ! -f "$sig_state" ] && [ "$waited" -lt 100 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  [ -f "$sig_state" ] || fail "state file not written before SIGTERM"
+  sleep 0.2
+  kill -TERM "$run_pid" 2>/dev/null || true
+  local sig_rc=0
+  wait "$run_pid" || sig_rc=$?
+  [ "$sig_rc" -ne 0 ] || fail "expected non-zero exit on SIGTERM"
+  assert_contains "$(cat "${state}/cancelled.log")" "cb-sigterm-789" "SIGTERM trap cancelled Cloud Build"
+
+  # 3. Secret redaction: private keys, Bearer tokens, and caller emails never appear on stderr.
+  local leak_err="" leak_rc=0
+  set +e
+  leak_err="$(
+    GCLOUD_BIN="${fake_bin}/gcloud" \
+    FAKE_GCLOUD_STATE="$state" \
+    FAKE_GCLOUD_SUBMIT_FAIL_STDERR=$'ERROR: auth failed for deployer@hugo-517401.iam.gserviceaccount.com\nAuthorization: Bearer ya29.super-secret-oauth-token-12345\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\n-----END PRIVATE KEY-----' \
+    HUGO_CLOUDBUILD_PROJECT="hugo-517401" \
+    SEGMENTS_JSON='["infra"]' \
+    MATRIX_JSON="$matrix_json" \
+    VERSION="0.1.0.103.feedface2" \
+      bash "$RUN_SH" --state-file "${work}/leak.env" --artifacts-dir "${work}/leak-art" --run-key "ac2-leak" 2>&1 >/dev/null
+  )"
+  leak_rc=$?
+  set -e
+  [ "$leak_rc" -ne 0 ] || fail "expected failure when submit fails"
+  assert_not_contains "$leak_err" "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj" "private key body redacted"
+  assert_not_contains "$leak_err" "ya29.super-secret-oauth-token-12345" "bearer token redacted"
+  assert_not_contains "$leak_err" "deployer@hugo-517401.iam.gserviceaccount.com" "caller email redacted"
+
+  # 4. Verify fast.yml ci_backend routing logic and workflow step wiring.
+  python3 - "$FAST_YML" "$work" <<'PYEOF'
+import os, re, subprocess, sys, textwrap, yaml
+
+fast_path, work_dir = sys.argv[1], sys.argv[2]
+wf = yaml.safe_load(open(fast_path, encoding="utf-8"))
+
+# Check workflow-level and job-level env/if context validity across fast.yml and cache-warm.yml:
+# GitHub Actions rejects `secrets.*` and `runner.*` inside workflow-level env or job-level env/if.
+disallowed_re = re.compile(r"\b(?:secrets|runner)\.")
+for k, v in (wf.get("env") or {}).items():
+    assert not disallowed_re.search(str(v)), f"fast.yml workflow env.{k} uses disallowed secrets/runner context: {v}"
+for jid, job in (wf.get("jobs") or {}).items():
+    assert not disallowed_re.search(str(job.get("if", ""))), f"fast.yml jobs.{jid}.if uses disallowed secrets/runner context: {job.get('if')}"
+    for k, v in (job.get("env") or {}).items():
+        assert not disallowed_re.search(str(v)), f"fast.yml jobs.{jid}.env.{k} uses disallowed secrets/runner context: {v}"
+
+cache_warm_path = os.path.join(os.path.dirname(fast_path), "cache-warm.yml")
+cw = yaml.safe_load(open(cache_warm_path, encoding="utf-8"))
+cw_if = str((cw.get("jobs") or {}).get("warm-go-cache", {}).get("if", ""))
+assert "vars.HUGO_CI_BACKEND == 'github'" in cw_if, f"cache-warm.yml warm-go-cache must be gated behind vars.HUGO_CI_BACKEND == 'github': {cw_if!r}"
+
+# Check cloud-build job wiring.
+cb_job = wf["jobs"]["cloud-build"]
+assert cb_job["runs-on"] == "ubuntu-slim"
+uses_list = [str(s.get("uses", "")) for s in cb_job["steps"]]
+assert any(u.startswith("google-github-actions/auth@") for u in uses_list), f"missing GCP auth action: {uses_list}"
+assert any(u.startswith("google-github-actions/setup-gcloud@") for u in uses_list), f"missing setup-gcloud action: {uses_list}"
+checkout_step = next(s for s in cb_job["steps"] if str(s.get("uses", "")).startswith("actions/checkout@"))
+assert (checkout_step.get("with") or {}).get("persist-credentials") is False, "cloud-build checkout must set persist-credentials: false"
+auth_step = next(s for s in cb_job["steps"] if str(s.get("uses", "")).startswith("google-github-actions/auth@"))
+assert "secrets.GCP_SA" in str((auth_step.get("with") or {}).get("credentials_json", "")), "auth step must use secrets.GCP_SA"
+run_step = next(s for s in cb_job["steps"] if "scripts/ci/cloudbuild-run.sh" in str(s.get("run", "")) and "--cancel-from-state" not in str(s.get("run", "")))
+assert "PR_BODY" in (run_step.get("env") or {}), "cloud-build Run step must pass PR_BODY env for breaking OpenAPI checks"
+assert "RUNNER_TEMP" in str(run_step.get("run", "")), "cloud-build Run step must compute state file from RUNNER_TEMP inside run:"
+cancel_steps = [s for s in cb_job["steps"] if str(s.get("if", "")).strip() == "cancelled()"]
+assert cancel_steps and "--cancel-from-state" in str(cancel_steps[0].get("run", "")), "missing if: cancelled() cancel step"
+assert "RUNNER_TEMP" in str(cancel_steps[0].get("run", "")), "cloud-build Cancel step must compute state file from RUNNER_TEMP inside run:"
+
+# Regression guard: jobs.plan MUST NEVER reference secrets.* anywhere (multi-line JSON secrets
+# such as GCP_SA register '{' and '}' in GitHub Actions' job masker and cause GHA to drop
+# plan.outputs.matrix with "Skip output 'matrix' since it may contain secret").
+plan_serialized = yaml.safe_dump(wf["jobs"]["plan"])
+assert "secrets." not in plan_serialized, f"jobs.plan must never reference secrets.*: {plan_serialized}"
+
+# Verify cloud-build fails fast with clear message when secrets.GCP_SA is absent.
+verify_sa_idx = next(i for i, s in enumerate(cb_job["steps"]) if s.get("name") == "Verify GCP_SA secret is configured")
+auth_idx = next(i for i, s in enumerate(cb_job["steps"]) if str(s.get("uses", "")).startswith("google-github-actions/auth@"))
+assert verify_sa_idx < auth_idx, "Verify GCP_SA step must run before google-github-actions/auth"
+assert "secrets.GCP_SA" in str((cb_job["steps"][verify_sa_idx].get("env") or {}).get("HAS_GCP_SA", "")), "Verify GCP_SA step must check secrets.GCP_SA"
+
+# Extract plan step python script and verify ci_backend resolution across all 4 matrix cases.
+plan_steps = wf["jobs"]["plan"]["steps"]
+plan_step = next(s for s in plan_steps if s.get("name") == "Resolve base ref, affected segments, shard matrix, and HUGO_SKIP_CI")
+m = re.search(r"<<'PYEOF'\n(.*?)\n\s*PYEOF", plan_step["run"], re.DOTALL)
+assert m, "could not extract python block from fast.yml plan step"
+py_path = os.path.join(work_dir, "plan_routing.py")
+open(py_path, "w", encoding="utf-8").write(textwrap.dedent(m.group(1)))
+
+cases = [
+    ("nonfork-default", {"IS_FORK": "false", "VAR_CI_BACKEND": "", "INPUT_CI_BACKEND": "auto"}, "cloudbuild"),
+    ("nonfork-var-github-optout", {"IS_FORK": "false", "VAR_CI_BACKEND": "github", "INPUT_CI_BACKEND": "auto"}, "github"),
+    ("nonfork-dispatch-github", {"IS_FORK": "false", "VAR_CI_BACKEND": "", "INPUT_CI_BACKEND": "github"}, "github"),
+    ("fork-pr-fallback", {"IS_FORK": "true", "VAR_CI_BACKEND": "", "INPUT_CI_BACKEND": "auto"}, "github"),
+]
+for label, env_patch, want in cases:
+    out_file = os.path.join(work_dir, f"out-{label}.txt")
+    env = dict(os.environ)
+    env.update({"HUGO_SKIP_CI": "", "INPUT_HUGO_SKIP_CI": "", "PR_BODY": "", "PR_LABELS_JSON": "[]", "WORKFLOW_ALL": "true"})
+    env.update(env_patch)
+    subprocess.run(
+        [sys.executable, py_path, "HEAD", '["infra","spec"]', out_file],
+        env=env,
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    kv = dict(line.rstrip("\n").split("=", 1) for line in open(out_file, encoding="utf-8") if "=" in line)
+    assert kv.get("ci_backend") == want, f"case {label}: expected ci_backend={want!r}, got {kv.get('ci_backend')!r}"
+PYEOF
+
+  # 5. Defense-in-depth: cloudbuild-run.sh derives matrix via scripts/ci/plan.py when MATRIX_JSON is empty.
+  HUGO_CLOUDBUILD_PROJECT="hugo-517401" \
+  SEGMENTS_JSON='["go-core","spec"]' \
+  MATRIX_JSON="" \
+  VERSION="0.1.0.104.abcdef998" \
+    bash "$RUN_SH" --dry-run --run-key "ac2-derived-dry" >/dev/null
+
+  GCLOUD_BIN="${fake_bin}/gcloud" \
+  FAKE_GCLOUD_STATE="$state" \
+  FAKE_GCLOUD_BUILD_ID="cb-derived-matrix-001" \
+  FAKE_GCLOUD_BUILD_STATUS="SUCCESS" \
+  CLOUDBUILD_POLL_INTERVAL="0.05" \
+  HUGO_CLOUDBUILD_PROJECT="hugo-517401" \
+  SEGMENTS_JSON='["infra","spec"]' \
+  MATRIX_JSON="" \
+  VERSION="0.1.0.104.abcdef999" \
+    bash "$RUN_SH" --state-file "${work}/derived.env" --artifacts-dir "${work}/derived-art" --run-key "ac2-derived" >/dev/null
+  python3 - "${state}/captured-plan.json" <<'PYEOF'
+import json, sys
+plan = json.load(open(sys.argv[1], encoding="utf-8"))
+assert len(plan["matrix"]) == 1 and plan["matrix"][0]["lane"] == "infra", f"expected derived infra lane, got {plan['matrix']}"
+PYEOF
+}
+
+# AC3: cloudbuild-worker.sh runs lanes in parallel, isolates CI_BASE/BASE_REF to spec/openapi,
+# keeps /workspace git-clean, writes ANSI-sanitized JUnit XML + summary, uploads artifacts, and fails closed.
+test_AC3_cloudbuild_worker_parallel_lanes_junit_and_fail_closed() {
+  local work="${TMPDIR_BASE}/ac3"
+  local fake_bin="${work}/bin" state="${work}/state" repo="${work}/repo"
+  mkdir -p "$repo/scripts/ci"
+  make_fake_gcloud "$fake_bin" "$state"
+
+  # Build minimal hermetic git repo with two synthetic segments to prove parallel execution + CI_BASE isolation.
+  cp "$WORKER_SH" "$repo/scripts/ci/cloudbuild-worker.sh"
+  chmod +x "$repo/scripts/ci/cloudbuild-worker.sh"
+
+  cat > "$repo/scripts/ci/segments.yaml" <<'EOF'
+version: 1
+budget_seconds: 600
+all_triggers:
+  - "Makefile"
+segments:
+  infra:
+    kind: infra
+    description: "synthetic infra lane"
+    paths: ["infra/**"]
+    commands:
+      lint: "bash scripts/ci/fake-seg.sh infra lint"
+      unit: "bash scripts/ci/fake-seg.sh infra unit"
+      contract: "bash scripts/ci/fake-seg.sh infra contract"
+  openapi:
+    kind: contract
+    description: "synthetic openapi lane"
+    paths: ["api/**"]
+    commands:
+      lint: "bash scripts/ci/fake-seg.sh openapi lint"
+      unit: "bash scripts/ci/fake-seg.sh openapi unit"
+      contract: "bash scripts/ci/fake-seg.sh openapi contract"
+EOF
+
+  cat > "$repo/scripts/ci/fake-seg.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+seg="$1"
+phase="$2"
+if [ "$seg" = "infra" ]; then
+  if [ -n "${CI_BASE:-}" ] || [ -n "${BASE_REF:-}" ]; then
+    echo "LEAKED CI_BASE/BASE_REF into infra!" >&2
+    exit 1
+  fi
+elif [ "$seg" = "openapi" ]; then
+  if [ "${CI_BASE:-}" != "origin/main" ] || [ "${BASE_REF:-}" != "origin/main" ]; then
+    echo "MISSING CI_BASE/BASE_REF in openapi!" >&2
+    exit 1
+  fi
+fi
+if [ "${FAKE_FAIL_SEG:-}" = "$seg" ] && [ "$phase" = "unit" ]; then
+  printf '\033[31mboom\033[0m: \000control-byte\007 synthetic failure in %s\n' "$seg"
+  exit 1
+fi
+if [ "$phase" = "unit" ]; then
+  # Record overlap timestamps so we verify parallel execution.
+  printf 'start %s %s\n' "$seg" "$(date +%s)" >> "${FAKE_PARALLEL_LOG:?}"
+  sleep 1
+  printf 'end %s %s\n' "$seg" "$(date +%s)" >> "${FAKE_PARALLEL_LOG:?}"
+fi
+echo "[fake-seg] ${seg}:${phase} OK"
+EOF
+  chmod +x "$repo/scripts/ci/fake-seg.sh"
+
+  git -C "$repo" init -q -b main
+  git -C "$repo" config user.email "test@acme.test"
+  git -C "$repo" config user.name "Test"
+  git -C "$repo" add -A
+  git -C "$repo" commit -q -m "init synthetic repo"
+
+  local plan_pass="${work}/plan-pass.json"
+  cat > "$plan_pass" <<'EOF'
+{
+  "version": "0.1.0.42.123456789",
+  "base_version": "0.1.0",
+  "build_number": "42",
+  "commit_hash": "123456789abcdef",
+  "build_date": "2026-12-12T20:00:00Z",
+  "base_ref": "origin/main",
+  "caller_event_name": "pull_request",
+  "project_id": "hugo-517401",
+  "region": "us-central1",
+  "run_key": "ac3-pass",
+  "artifacts_uri": "gs://hugo-517401-hugo-ci-cache/artifacts/ac3-pass",
+  "changed_go_dirs": [],
+  "segments": ["infra", "openapi"],
+  "matrix": [
+    {
+      "lane": "infra",
+      "lane_slug": "infra",
+      "segments_json": "[{\"segment\":\"infra\",\"kind\":\"infra\",\"shard\":1,\"total_shards\":1}]",
+      "segments_csv": ",infra,",
+      "kinds_csv": ",infra,",
+      "timeout_minutes": 15
+    },
+    {
+      "lane": "openapi",
+      "lane_slug": "openapi",
+      "segments_json": "[{\"segment\":\"openapi\",\"kind\":\"contract\",\"shard\":1,\"total_shards\":1}]",
+      "segments_csv": ",openapi,",
+      "kinds_csv": ",contract,",
+      "timeout_minutes": 15
+    }
+  ]
+}
+EOF
+
+  local out_pass="${work}/out-pass"
+  local plog="${work}/parallel.log"
+  : > "$plog"
+  (
+    cd "$repo"
+    GCLOUD_BIN="${fake_bin}/gcloud" \
+    FAKE_GCLOUD_STATE="$state" \
+    FAKE_PARALLEL_LOG="$plog" \
+    CLOUDBUILD_SKIP_TOOL_SETUP=1 \
+      bash scripts/ci/cloudbuild-worker.sh --plan-file "$plan_pass" --out-dir "$out_pass" >/dev/null
+  )
+
+  # Repo working tree stays 100% clean (all outputs written outside /workspace).
+  assert_eq "$(git -C "$repo" status --porcelain)" "" "repo working tree clean after worker"
+
+  # Verify parallel execution: both segments started before the second ended.
+  python3 - "$plog" "$state/gcs/hugo-517401-hugo-ci-cache/artifacts/ac3-pass" <<'PYEOF'
+import json, os, sys, xml.etree.ElementTree as ET
+
+plog, art_dir = sys.argv[1], sys.argv[2]
+lines = [l.strip().split() for l in open(plog, encoding="utf-8") if l.strip()]
+starts = {seg: int(ts) for act, seg, ts in lines if act == "start"}
+ends = {seg: int(ts) for act, seg, ts in lines if act == "end"}
+assert set(starts) == {"infra", "openapi"}, f"expected both lanes to run: {starts}"
+assert max(starts.values()) <= min(ends.values()), f"expected parallel overlap, got starts={starts} ends={ends}"
+
+# Verify uploaded summary.json, summary.md, and valid JUnit XMLs.
+summary = json.load(open(os.path.join(art_dir, "summary.json"), encoding="utf-8"))
+assert summary["status"] == "PASS" and summary["overall_rc"] == 0
+assert sorted(s["segment"] for s in summary["segments"]) == ["infra", "openapi"]
+assert os.path.isfile(os.path.join(art_dir, "summary.md"))
+for xml_name in ("infra-shard-1.xml", "openapi-shard-1.xml"):
+    root = ET.parse(os.path.join(art_dir, "junit", xml_name)).getroot()
+    assert int(root.get("failures", "1")) == 0, f"expected 0 failures in {xml_name}"
+PYEOF
+
+  # Fail-closed test: failing segment causes non-zero exit AND uploads sanitized JUnit XML + summary.
+  local plan_fail="${work}/plan-fail.json"
+  sed 's/ac3-pass/ac3-fail/g' "$plan_pass" > "$plan_fail"
+  local out_fail="${work}/out-fail"
+  local fail_rc=0
+  set +e
+  (
+    cd "$repo"
+    GCLOUD_BIN="${fake_bin}/gcloud" \
+    FAKE_GCLOUD_STATE="$state" \
+    FAKE_PARALLEL_LOG="$plog" \
+    FAKE_FAIL_SEG="openapi" \
+    CLOUDBUILD_SKIP_TOOL_SETUP=1 \
+      bash scripts/ci/cloudbuild-worker.sh --plan-file "$plan_fail" --out-dir "$out_fail" >/dev/null 2>&1
+  )
+  fail_rc=$?
+  set -e
+  if [ "$fail_rc" -eq 0 ]; then
+    fail "expected cloudbuild-worker.sh to fail closed when openapi segment fails"
+  fi
+
+  python3 - "$state/gcs/hugo-517401-hugo-ci-cache/artifacts/ac3-fail" <<'PYEOF'
+import json, os, sys, xml.etree.ElementTree as ET
+
+art_dir = sys.argv[1]
+summary = json.load(open(os.path.join(art_dir, "summary.json"), encoding="utf-8"))
+assert summary["status"] == "FAIL" and summary["overall_rc"] != 0
+openapi_xml = os.path.join(art_dir, "junit", "openapi-shard-1.xml")
+root = ET.parse(openapi_xml).getroot()
+assert int(root.get("failures", "0")) >= 1, "expected recorded failure in openapi JUnit XML"
+fail_texts = [el.text or "" for el in root.findall(".//failure")]
+assert any("boom: control-byte synthetic failure in openapi" in t for t in fail_texts), f"ANSI/control bytes not sanitized: {fail_texts}"
+PYEOF
+
+  # Verify warm GCS cache save/restore preserves archive extension (.tar.zst or .tar.gz) and restores files.
+  local cache_src="${work}/cache-src" cache_dst="${work}/cache-dst" cache_tmp="${work}/cache-tmp"
+  mkdir -p "$cache_src" "$cache_dst" "$cache_tmp"
+  printf 'warm-cache-payload\n' > "${cache_src}/sentinel.txt"
+  local cache_out
+  cache_out="$(
+    GCLOUD_BIN="${fake_bin}/gcloud" \
+    FAKE_GCLOUD_STATE="$state" \
+    WORK_TMP="$cache_tmp" \
+    CACHE_PREFIX="gs://hugo-517401-hugo-ci-cache/caches" \
+    bash -c '
+      set -euo pipefail
+      eval "$(awk "/^archive_ext\(\)/,/^GO_SUM_HASH=/" "'"$WORKER_SH"'" | sed "\$d")"
+      ext="$(archive_ext)"
+      save_gcs_cache "roundtrip" "'"$cache_src"'" "roundtrip-v1.${ext}"
+      restore_gcs_cache "roundtrip" "'"$cache_dst"'" "roundtrip-v1.${ext}"
+    '
+  )"
+  assert_contains "$cache_out" "HIT roundtrip" "GCS cache round-trip HIT"
+  assert_eq "$(cat "${cache_dst}/sentinel.txt")" "warm-cache-payload" "restored GCS cache payload"
+}
+
+# AC4: deploy/terraform/modules/cloudbuild passes terraform fmt, init -backend=false,
+# validate, terraform test, and tflint --recursive from a clean checkout.
+test_AC4_terraform_cloudbuild_module_fmt_validate_test_and_tflint() {
+  local work="${TMPDIR_BASE}/ac4"
+  mkdir -p "${work}/deploy/terraform/modules"
+  cp -R "$CB_TF_DIR" "${work}/deploy/terraform/modules/cloudbuild"
+  cp "${ROOT}/.tflint.hcl" "${work}/.tflint.hcl"
+  rm -rf "${work}/deploy/terraform/modules/cloudbuild/.terraform" \
+         "${work}/deploy/terraform/modules/cloudbuild/.terraform.lock.hcl"
+
+  terraform fmt -check -recursive "${work}/deploy/terraform/modules/cloudbuild"
+  terraform -chdir="${work}/deploy/terraform/modules/cloudbuild" init -input=false -backend=false >/dev/null
+  terraform -chdir="${work}/deploy/terraform/modules/cloudbuild" validate >/dev/null
+  terraform -chdir="${work}/deploy/terraform/modules/cloudbuild" test >/dev/null
+  (cd "$work" && tflint --recursive)
+}
+
+# AC1 (R1 security & IAM): Staging tarball scrubs gha-creds-*.json and credentialed .git/config
+# without mutating live repo, cross-project SA uses its own project in --service-account, and
+# missing actAs cleanly falls back to the default Cloud Build SA with objectAdmin + legacyBucketReader.
+test_AC1_credential_scrubbing_actas_fallback_and_cross_project_sa() {
+  local work="${TMPDIR_BASE}/ac1-sec"
+  local fake_bin="${work}/bin" state="${work}/state" repo="${work}/repo"
+  mkdir -p "${repo}/scripts/ci"
+  make_fake_gcloud "$fake_bin" "$state"
+  cp "$RUN_SH" "${repo}/scripts/ci/cloudbuild-run.sh"
+  cp "$CB_YAML" "${repo}/scripts/ci/cloudbuild-ci.yaml"
+  chmod +x "${repo}/scripts/ci/cloudbuild-run.sh"
+
+  git -C "$repo" init -q -b main
+  git -C "$repo" config user.email "test@acme.test"
+  git -C "$repo" config user.name "Test"
+  git -C "$repo" remote add origin "https://x-access-token:ghs_supersecret123@github.com/smlsr/HuGo.git"
+  git -C "$repo" config "http.https://github.com/.extraheader" "AUTHORIZATION: basic Z2hzX3Rva2Vu"
+  git -C "$repo" config "credential.helper" "store"
+  git -C "$repo" config "url.https://x-access-token:ghs_urltok@github.com/.insteadOf" "https://github.com/"
+  git -C "$repo" add -A
+  git -C "$repo" commit -q -m "seed synthetic repo"
+
+  # Plant credential artifacts that google-github-actions/auth@v2 or local tooling might write in workspace.
+  printf '{"private_key":"SECRET-GHA-KEY"}\n' > "${repo}/gha-creds-deadbeef1234.json"
+  printf '{"private_key":"SECRET-GCP-KEY"}\n' > "${repo}/my-gcp-creds.json"
+  printf 'SUPER_SECRET=1\n' > "${repo}/.env"
+
+  local matrix_json='[{"lane":"infra","lane_slug":"infra","segments_json":"[{\"segment\":\"infra\",\"kind\":\"infra\",\"shard\":1,\"total_shards\":1}]","segments_csv":",infra,","kinds_csv":",infra,","timeout_minutes":15}]'
+
+  # 1. Cross-project active SA with verified actAs uses SA's own project and scrubs staged tarball cleanly.
+  GCLOUD_BIN="${fake_bin}/gcloud" \
+  FAKE_GCLOUD_STATE="$state" \
+  FAKE_GCLOUD_ACTIVE_SA="ci-bot@shared-ci-999.iam.gserviceaccount.com" \
+  FAKE_GCLOUD_BUILD_ID="cb-sec-001" \
+  FAKE_GCLOUD_BUILD_STATUS="SUCCESS" \
+  CLOUDBUILD_TEST_ACT_AS_CMD="exit 0" \
+  CLOUDBUILD_POLL_INTERVAL="0.05" \
+  GOOGLE_APPLICATION_CREDENTIALS="${repo}/gha-creds-deadbeef1234.json" \
+  HUGO_CLOUDBUILD_PROJECT="hugo-517401" \
+  SEGMENTS_JSON='["infra"]' \
+  MATRIX_JSON="$matrix_json" \
+  VERSION="0.1.0.200.abcdef123" \
+    bash "${repo}/scripts/ci/cloudbuild-run.sh" --state-file "${work}/sec1.env" --artifacts-dir "${work}/art1" --run-key "sec-xproj" >/dev/null
+
+  local calls1
+  calls1="$(cat "${state}/calls.log")"
+  assert_contains "$calls1" "--service-account=projects/shared-ci-999/serviceAccounts/ci-bot@shared-ci-999.iam.gserviceaccount.com" "cross-project SA preserves its own project"
+  assert_not_contains "$calls1" "--service-account=projects/hugo-517401/serviceAccounts/ci-bot@shared-ci-999.iam.gserviceaccount.com" "never hardcodes build project for cross-project SA"
+
+  # Inspect extracted tarball: zero creds, clean git status, scrubbed .git/config, untouched live .git/config.
+  local extracted="${work}/extracted"
+  mkdir -p "$extracted"
+  tar -xzf "${state}/captured-source.tar.gz" -C "$extracted"
+  [ ! -e "${extracted}/gha-creds-deadbeef1234.json" ] || fail "gha-creds-*.json leaked into staged tarball"
+  [ ! -e "${extracted}/my-gcp-creds.json" ] || fail "*creds*.json leaked into staged tarball"
+  [ ! -e "${extracted}/.env" ] || fail ".env leaked into staged tarball"
+  local staged_git_cfg
+  staged_git_cfg="$(cat "${extracted}/.git/config")"
+  assert_not_contains "$staged_git_cfg" "extraheader" "extraheader scrubbed from staged .git/config"
+  assert_not_contains "$staged_git_cfg" "AUTHORIZATION" "AUTHORIZATION scrubbed from staged .git/config"
+  assert_not_contains "$staged_git_cfg" "ghs_supersecret123" "URL userinfo scrubbed from staged .git/config"
+  assert_not_contains "$staged_git_cfg" "ghs_urltok" "credentialed insteadOf scrubbed from staged .git/config"
+  assert_not_contains "$staged_git_cfg" "credential" "credential.* scrubbed from staged .git/config"
+  assert_eq "$(git -C "$extracted" status --porcelain)" "" "extracted workspace is 100% git-clean"
+  assert_contains "$(cat "${repo}/.git/config")" "AUTHORIZATION: basic Z2hzX3Rva2Vu" "live repo .git/config left unmutated"
+
+  # 2. Active SA lacking actAs cleanly falls back to default Cloud Build SA (omitting --service-account
+  #    and granting <projectNumber>@cloudbuild.gserviceaccount.com objectAdmin + legacyBucketReader).
+  : > "${state}/calls.log"
+  GCLOUD_BIN="${fake_bin}/gcloud" \
+  FAKE_GCLOUD_STATE="$state" \
+  FAKE_GCLOUD_ACTIVE_SA="restricted@hugo-517401.iam.gserviceaccount.com" \
+  FAKE_GCLOUD_ACTAS_BIND_FAIL="1" \
+  FAKE_GCLOUD_PROJECT_NUMBER="987654321098" \
+  FAKE_GCLOUD_BUILD_ID="cb-sec-002" \
+  FAKE_GCLOUD_BUILD_STATUS="SUCCESS" \
+  CLOUDBUILD_TEST_ACT_AS_CMD="exit 1" \
+  CLOUDBUILD_POLL_INTERVAL="0.05" \
+  HUGO_CLOUDBUILD_PROJECT="hugo-517401" \
+  SEGMENTS_JSON='["infra"]' \
+  MATRIX_JSON="$matrix_json" \
+  VERSION="0.1.0.201.abcdef123" \
+    bash "${repo}/scripts/ci/cloudbuild-run.sh" --state-file "${work}/sec2.env" --artifacts-dir "${work}/art2" --run-key "sec-fallback" >/dev/null
+
+  local calls2
+  calls2="$(cat "${state}/calls.log")"
+  assert_not_contains "$calls2" "--service-account=" "missing actAs omits --service-account to use default Cloud Build SA"
+  assert_contains "$calls2" "serviceAccount:987654321098@cloudbuild.gserviceaccount.com --role=roles/storage.objectAdmin" "default Cloud Build SA granted objectAdmin"
+  assert_contains "$calls2" "serviceAccount:987654321098@cloudbuild.gserviceaccount.com --role=roles/storage.legacyBucketReader" "default Cloud Build SA granted legacyBucketReader"
+}
+
+# AC3 (R1 worker hardening): errexit preserved inside run_one_segment, PR_BODY propagation,
+# relative --out-dir/--cache-dir canonicalization, CLOUDBUILD_* env scrub, atomic cache extract,
+# PR cache non-clobber/isolation, and JUnit XML 1.0 numeric char ref sanitization on empty phases TSV.
+test_AC3_errexit_pr_body_relative_paths_corrupt_cache_pr_noclobber_and_junit() {
+  local work="${TMPDIR_BASE}/ac3-r1"
+  local fake_bin="${work}/bin" state="${work}/state" repo="${work}/repo"
+  mkdir -p "${repo}/scripts/ci"
+  make_fake_gcloud "$fake_bin" "$state"
+  cp "$WORKER_SH" "${repo}/scripts/ci/cloudbuild-worker.sh"
+  chmod +x "${repo}/scripts/ci/cloudbuild-worker.sh"
+
+  # 1. Verify errexit inside run_one_segment: inject an unhandled failure in scripts/ci/shard.sh
+  #    (called directly inside run_one_segment for go segments) and prove worker exits non-zero.
+  cat > "${repo}/scripts/ci/segments.yaml" <<'EOF'
+version: 1
+budget_seconds: 600
+all_triggers:
+  - "Makefile"
+segments:
+  go-core:
+    kind: go
+    description: "synthetic go segment"
+    paths: ["pkg/**"]
+    commands:
+      lint: "true"
+      unit: "true"
+      contract: "true"
+  openapi:
+    kind: contract
+    description: "synthetic openapi segment"
+    paths: ["api/**"]
+    commands:
+      lint: "bash scripts/ci/check-pr-body.sh"
+      unit: "true"
+      contract: "true"
+EOF
+
+  cat > "${repo}/scripts/ci/shard.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "synthetic unhandled shard failure" >&2
+exit 42
+EOF
+  chmod +x "${repo}/scripts/ci/shard.sh"
+
+  cat > "${repo}/scripts/ci/check-pr-body.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${PR_BODY:-}" != "API-Breaking: CR-015 R1 propagation check" ]; then
+  echo "PR_BODY mismatch: got '${PR_BODY:-}'" >&2
+  exit 1
+fi
+EOF
+  chmod +x "${repo}/scripts/ci/check-pr-body.sh"
+
+  git -C "$repo" init -q -b main
+  git -C "$repo" config user.email "test@acme.test"
+  git -C "$repo" config user.name "Test"
+  git -C "$repo" add -A
+  git -C "$repo" commit -q -m "seed worker r1 repo"
+
+  local plan_errexit="${work}/plan-errexit.json"
+  cat > "$plan_errexit" <<'EOF'
+{
+  "version": "0.1.0.50.123456789",
+  "base_ref": "origin/main",
+  "caller_event_name": "pull_request",
+  "project_id": "hugo-517401",
+  "region": "us-central1",
+  "run_key": "r1-errexit",
+  "artifacts_uri": "gs://hugo-517401-hugo-ci-cache/artifacts/r1-errexit",
+  "changed_go_dirs": [],
+  "segments": ["go-core"],
+  "matrix": [
+    {
+      "lane": "go-core-1",
+      "lane_slug": "go-core-1",
+      "segments_json": "[{\"segment\":\"go-core\",\"kind\":\"go\",\"shard\":1,\"total_shards\":1}]",
+      "segments_csv": ",go-core,",
+      "kinds_csv": ",go,",
+      "timeout_minutes": 10
+    }
+  ]
+}
+EOF
+
+  local er_rc=0
+  set +e
+  (
+    cd "$repo"
+    GCLOUD_BIN="${fake_bin}/gcloud" \
+    FAKE_GCLOUD_STATE="$state" \
+    CLOUDBUILD_SKIP_TOOL_SETUP=1 \
+      bash scripts/ci/cloudbuild-worker.sh --plan-file "$plan_errexit" --out-dir "${work}/out-errexit" >/dev/null 2>&1
+  )
+  er_rc=$?
+  set -e
+  if [ "$er_rc" -eq 0 ]; then
+    fail "errexit was disabled inside run_one_segment: unhandled shard.sh failure exited 0!"
+  fi
+
+  # 2. Relative --out-dir and --cache-dir canonicalization + PR_BODY propagation into openapi.
+  local plan_rel="${work}/plan-rel.json"
+  cat > "$plan_rel" <<'EOF'
+{
+  "version": "0.1.0.51.123456789",
+  "base_ref": "origin/main",
+  "caller_event_name": "pull_request",
+  "pr_body": "API-Breaking: CR-015 R1 propagation check",
+  "project_id": "hugo-517401",
+  "region": "us-central1",
+  "run_key": "r1-rel",
+  "artifacts_uri": "gs://hugo-517401-hugo-ci-cache/artifacts/r1-rel",
+  "changed_go_dirs": [],
+  "segments": ["openapi"],
+  "matrix": [
+    {
+      "lane": "openapi",
+      "lane_slug": "openapi",
+      "segments_json": "[{\"segment\":\"openapi\",\"kind\":\"contract\",\"shard\":1,\"total_shards\":1}]",
+      "segments_csv": ",openapi,",
+      "kinds_csv": ",contract,",
+      "timeout_minutes": 10
+    }
+  ]
+}
+EOF
+
+  (
+    cd "$repo"
+    GCLOUD_BIN="${fake_bin}/gcloud" \
+    FAKE_GCLOUD_STATE="$state" \
+    CLOUDBUILD_SKIP_TOOL_SETUP=1 \
+      bash scripts/ci/cloudbuild-worker.sh --plan-file "$plan_rel" --out-dir "../rel-out" --cache-dir "../rel-cache" >/dev/null
+  )
+  [ -f "${work}/rel-out/summary.json" ] || fail "relative --out-dir did not resolve cleanly"
+  assert_eq "$(git -C "$repo" status --porcelain)" "" "repo clean with relative --out-dir/--cache-dir"
+
+  # 3. Verify inherited CLOUDBUILD_ARTIFACTS_URI env scrubbing guard at script startup.
+  local leaked_check
+  leaked_check="$(
+    CLOUDBUILD_ARTIFACTS_URI="gs://outer-leak/artifacts" \
+    HUGO_CLOUDBUILD_BUCKET="outer-leak-bucket" \
+      bash -c '
+        for _p in CLOUDBUILD_ HUGO_CLOUDBUILD_; do
+          for _v in $(compgen -v "$_p" || true); do unset "$_v" || true; done
+        done
+        printf "%s|%s" "${CLOUDBUILD_ARTIFACTS_URI:-UNSET}" "${HUGO_CLOUDBUILD_BUCKET:-UNSET}"
+      '
+  )"
+  assert_eq "$leaked_check" "UNSET|UNSET" "CLOUDBUILD_* and HUGO_CLOUDBUILD_* scrubbed cleanly"
+
+  # 4. Corrupt archive in restore_gcs_cache must NOT clobber or partially pollute existing $dst.
+  local corrupt_dst="${work}/corrupt-dst" corrupt_tmp="${work}/corrupt-tmp"
+  mkdir -p "$corrupt_dst" "$corrupt_tmp" "${state}/gcs/hugo-517401-hugo-ci-cache/caches"
+  printf 'preexisting-good-state\n' > "${corrupt_dst}/keep.txt"
+  printf 'NOT-A-VALID-TARBALL-TRUNCATED' > "${state}/gcs/hugo-517401-hugo-ci-cache/caches/corrupt-v1.tar.gz"
+  local corrupt_rc=0
+  set +e
+  GCLOUD_BIN="${fake_bin}/gcloud" \
+  FAKE_GCLOUD_STATE="$state" \
+  WORK_TMP="$corrupt_tmp" \
+  CACHE_PREFIX="gs://hugo-517401-hugo-ci-cache/caches" \
+    bash -c '
+      set -euo pipefail
+      eval "$(awk "/^archive_ext\(\)/,/^GO_SUM_HASH=/" "'"$WORKER_SH"'" | sed "\$d")"
+      restore_gcs_cache "corrupt" "'"$corrupt_dst"'" "corrupt-v1.tar.gz"
+    ' >/dev/null 2>&1
+  corrupt_rc=$?
+  set -e
+  [ "$corrupt_rc" -ne 0 ] || fail "expected restore_gcs_cache to fail on corrupt archive"
+  assert_eq "$(cat "${corrupt_dst}/keep.txt")" "preexisting-good-state" "failed extract preserves existing dst untouched"
+  assert_eq "$(find "$(dirname "$corrupt_dst")" -maxdepth 1 -name 'corrupt-dst.extract-*' | wc -l | tr -d '[:space:]')" "0" "no leftover extract staging dir"
+
+  # 5. PR cache isolation: pull_request uses --no-clobber on lock-hash caches and NEVER writes *-latest or go-build;
+  #    merge_group writes *-latest and go-build.
+  local pr_cache_root="${work}/pr-caches"
+  local gcs_caches="${state}/gcs/hugo-517401-hugo-ci-cache/caches"
+  mkdir -p "${pr_cache_root}/gomod" "${pr_cache_root}/gobuild" "${pr_cache_root}/pnpm" "${pr_cache_root}/tf" "${pr_cache_root}/tmp" "$gcs_caches"
+  printf 'new-pr-gomod\n' > "${pr_cache_root}/gomod/mod.txt"
+  printf 'new-pr-gobuild\n' > "${pr_cache_root}/gobuild/obj.txt"
+  printf 'new-pr-pnpm\n' > "${pr_cache_root}/pnpm/pkg.txt"
+  printf 'new-pr-tf\n' > "${pr_cache_root}/tf/provider.txt"
+
+  local ext
+  ext="$(command -v zstd >/dev/null 2>&1 && printf 'tar.zst' || printf 'tar.gz')"
+  printf 'EXISTING-IMMUTABLE-GOMOD\n' > "${gcs_caches}/go-mod-v1-aabbccdd11223344.${ext}"
+
+  GCLOUD_BIN="${fake_bin}/gcloud" \
+  FAKE_GCLOUD_STATE="$state" \
+  WORK_TMP="${pr_cache_root}/tmp" \
+  CACHE_PREFIX="gs://hugo-517401-hugo-ci-cache/caches" \
+  CACHE_DIR="$pr_cache_root" \
+  GOMODCACHE="${pr_cache_root}/gomod" \
+  GOCACHE="${pr_cache_root}/gobuild" \
+  PNPM_STORE_DIR="${pr_cache_root}/pnpm" \
+  TF_PLUGIN_CACHE_DIR="${pr_cache_root}/tf" \
+  PUB_CACHE="${pr_cache_root}/pub" \
+  GO_SUM_HASH="aabbccdd11223344" \
+  PNPM_LOCK_HASH="9988776655443322" \
+  PUBSPEC_HASH="none" \
+  NEED_GO=1 NEED_PNPM=1 NEED_INFRA=1 NEED_FLUTTER=0 \
+  TOOLS_GO_FRESH=0 TOOLS_NODE_FRESH=0 TOOLS_INFRA_FRESH=0 TOOLS_OPENAPI_FRESH=0 TOOLS_FLUTTER_FRESH=0 \
+  OVERALL_RC=0 SAVE_CACHE=true CI_EVENT_NAME="pull_request" \
+    bash -c '
+      set -euo pipefail
+      eval "$(awk "/^archive_ext\(\)/,/^GO_SUM_HASH=/" "'"$WORKER_SH"'" | sed "\$d")"
+      eval "$(awk "/^persist_caches\(\)/,/^if \[ \"\\\$SKIP_TOOL_SETUP\"/" "'"$WORKER_SH"'" | sed "\$d")"
+      persist_caches
+    ' >/dev/null
+
+  assert_eq "$(cat "${gcs_caches}/go-mod-v1-aabbccdd11223344.${ext}")" "EXISTING-IMMUTABLE-GOMOD" "PR run must NOT overwrite existing lock-hash cache"
+  [ -f "${gcs_caches}/pnpm-store-v1-9988776655443322.${ext}" ] || fail "PR run should seed missing lock-hash cache"
+  [ ! -e "${gcs_caches}/go-mod-v1-latest.${ext}" ] || fail "PR run must NOT write go-mod-v1-latest"
+  [ ! -e "${gcs_caches}/go-build-v1-latest.${ext}" ] || fail "PR run must NOT write go-build-v1-latest"
+  [ ! -e "${gcs_caches}/pnpm-store-v1-latest.${ext}" ] || fail "PR run must NOT write pnpm-store-v1-latest"
+  [ ! -e "${gcs_caches}/tf-plugins-v1-latest.${ext}" ] || fail "PR run must NOT write tf-plugins-v1-latest"
+
+  # Trusted merge_group run DOES refresh *-latest and go-build caches.
+  GCLOUD_BIN="${fake_bin}/gcloud" \
+  FAKE_GCLOUD_STATE="$state" \
+  WORK_TMP="${pr_cache_root}/tmp" \
+  CACHE_PREFIX="gs://hugo-517401-hugo-ci-cache/caches" \
+  CACHE_DIR="$pr_cache_root" \
+  GOMODCACHE="${pr_cache_root}/gomod" \
+  GOCACHE="${pr_cache_root}/gobuild" \
+  PNPM_STORE_DIR="${pr_cache_root}/pnpm" \
+  TF_PLUGIN_CACHE_DIR="${pr_cache_root}/tf" \
+  PUB_CACHE="${pr_cache_root}/pub" \
+  GO_SUM_HASH="aabbccdd11223344" \
+  PNPM_LOCK_HASH="9988776655443322" \
+  PUBSPEC_HASH="none" \
+  NEED_GO=1 NEED_PNPM=1 NEED_INFRA=1 NEED_FLUTTER=0 \
+  TOOLS_GO_FRESH=0 TOOLS_NODE_FRESH=0 TOOLS_INFRA_FRESH=0 TOOLS_OPENAPI_FRESH=0 TOOLS_FLUTTER_FRESH=0 \
+  OVERALL_RC=0 SAVE_CACHE=true CI_EVENT_NAME="merge_group" \
+    bash -c '
+      set -euo pipefail
+      eval "$(awk "/^archive_ext\(\)/,/^GO_SUM_HASH=/" "'"$WORKER_SH"'" | sed "\$d")"
+      eval "$(awk "/^persist_caches\(\)/,/^if \[ \"\\\$SKIP_TOOL_SETUP\"/" "'"$WORKER_SH"'" | sed "\$d")"
+      persist_caches
+    ' >/dev/null
+
+  [ -f "${gcs_caches}/go-mod-v1-latest.${ext}" ] || fail "merge_group should write go-mod-v1-latest"
+  [ -f "${gcs_caches}/go-build-v1-latest.${ext}" ] || fail "merge_group should write go-build-v1-latest"
+  [ -f "${gcs_caches}/tf-plugins-v1-latest.${ext}" ] || fail "merge_group should write tf-plugins-v1-latest"
+
+  # 6. JUnit XML sanitization on EMPTY phases_tsv with illegal XML 1.0 numeric character references (&#27;, &#x1b;, &#0;).
+  local junit_xml="${work}/empty-phases.xml"
+  local empty_tsv="${work}/empty.tsv"
+  : > "$empty_tsv"
+  cat > "$junit_xml" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites tests="1" failures="1" errors="0" time="1">
+  <testsuite name="web-shard-2" tests="1" failures="1" errors="0" time="1">
+    <testcase classname="web" name="renders" time="1">
+      <failure message="boom">&#27;[31mred failure&#x1b;[0m &#0;nullref &#x07;bell</failure>
+    </testcase>
+  </testsuite>
+</testsuites>
+EOF
+
+  bash -c '
+    set -euo pipefail
+    eval "$(awk "/^merge_phase_junit\(\)/,/^run_one_segment\(\)/" "'"$WORKER_SH"'" | sed "\$d")"
+    merge_phase_junit "web" "2" "'"$junit_xml"'" "'"$empty_tsv"'"
+  '
+
+  python3 - "$junit_xml" <<'PYEOF'
+import sys, xml.etree.ElementTree as ET
+raw = open(sys.argv[1], encoding="utf-8").read()
+assert "&#27;" not in raw and "&#x1b;" not in raw and "&#0;" not in raw and "&#x07;" not in raw, f"illegal char refs survived: {raw}"
+root = ET.parse(sys.argv[1]).getroot()
+failures = [el.text or "" for el in root.findall(".//failure")]
+assert any("red failure" in t for t in failures), f"existing testcase failure dropped instead of sanitized: {failures}"
+PYEOF
+}
+
+# AC4 (R1 Terraform adoption): scripts/cloud/adopt-cloudbuild.sh idempotently adopts pre-existing
+# bootstrapped GCS CI bucket and worker SA before terraform plan/apply without 409 Conflict.
+test_AC4_terraform_adopt_cloudbuild_idempotency() {
+  local work="${TMPDIR_BASE}/ac4-adopt"
+  local fake_bin="${work}/bin" state="${work}/state" tf_dir="${work}/env-dev" no_cb_dir="${work}/env-nocb"
+  mkdir -p "$fake_bin" "$state" "$tf_dir" "$no_cb_dir"
+  make_fake_gcloud "$fake_bin" "$state"
+
+  cat > "${tf_dir}/main.tf" <<'EOF'
+module "cloudbuild" {
+  source = "../../modules/cloudbuild"
+}
+EOF
+  cat > "${no_cb_dir}/main.tf" <<'EOF'
+resource "null_resource" "none" {}
+EOF
+
+  # Fake stateful terraform supporting `state list` and `import`.
+  : > "${state}/tf_state"
+  : > "${state}/tf_calls.log"
+  cat > "${fake_bin}/terraform" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+STATE="${FAKE_GCLOUD_STATE:?}"
+printf '%s\n' "$*" >> "${STATE}/tf_calls.log"
+# Strip leading -chdir=...
+if [[ "${1:-}" == -chdir=* ]]; then shift; fi
+case "${1:-}:${2:-}" in
+  state:list)
+    cat "${STATE}/tf_state"
+    exit 0
+    ;;
+  import:*)
+    shift
+    addr=""
+    for a in "$@"; do
+      case "$a" in
+        -*) ;;
+        *)
+          if [ -z "$addr" ]; then addr="$a"; fi
+          ;;
+      esac
+    done
+    printf '%s\n' "$addr" >> "${STATE}/tf_state"
+    exit 0
+    ;;
+esac
+exit 0
+EOF
+  chmod +x "${fake_bin}/terraform"
+
+  # Pre-create bucket and worker SA in fake GCP.
+  mkdir -p "${state}/gcs/hugo-517401-hugo-ci-cache"
+  printf 'hugo-ci-cloudbuild@hugo-517401.iam.gserviceaccount.com\n' > "${state}/dedicated_sa_exists"
+
+  # 1. First run adopts both bucket and worker SA into Terraform state.
+  PATH="${fake_bin}:$PATH" FAKE_GCLOUD_STATE="$state" \
+    bash "$ADOPT_SH" --dir "$tf_dir" --project "hugo-517401" >/dev/null
+  local tf_calls1
+  tf_calls1="$(cat "${state}/tf_calls.log")"
+  assert_contains "$tf_calls1" "import -input=false module.cloudbuild.google_storage_bucket.ci_cache[0] hugo-517401-hugo-ci-cache" "adopts pre-existing CI cache bucket"
+  assert_contains "$tf_calls1" "import -input=false module.cloudbuild.google_service_account.worker[0] projects/hugo-517401/serviceAccounts/hugo-ci-cloudbuild@hugo-517401.iam.gserviceaccount.com" "adopts pre-existing worker SA"
+
+  # 2. Second run is an idempotent 0-import no-op because both resources are already in state.
+  : > "${state}/tf_calls.log"
+  PATH="${fake_bin}:$PATH" FAKE_GCLOUD_STATE="$state" \
+    bash "$ADOPT_SH" --dir "$tf_dir" --project "hugo-517401" >/dev/null
+  assert_not_contains "$(cat "${state}/tf_calls.log")" "import" "second adopt run is idempotent no-op"
+
+  # 3. Env dir without module "cloudbuild" skips immediately with zero gcloud/terraform calls.
+  : > "${state}/tf_calls.log"
+  : > "${state}/calls.log"
+  PATH="${fake_bin}:$PATH" FAKE_GCLOUD_STATE="$state" \
+    bash "$ADOPT_SH" --dir "$no_cb_dir" --project "hugo-517401" >/dev/null
+  assert_eq "$(wc -l < "${state}/tf_calls.log" | tr -d '[:space:]')" "0" "non-cloudbuild env makes zero terraform calls"
+  assert_eq "$(wc -l < "${state}/calls.log" | tr -d '[:space:]')" "0" "non-cloudbuild env makes zero gcloud calls"
+
+  # 4. Auto-loaded tfvars files (terraform.tfvars, terraform.tfvars.json, *.auto.tfvars, *.auto.tfvars.json)
+  #    suppress import when cloudbuild_create_bucket/cloudbuild_create_worker_sa is false, while comments are ignored
+  #    and later lexical *.auto.tfvars[.json] overrides earlier files.
+  local tfvars_dir="${work}/env-tfvars"
+  mkdir -p "$tfvars_dir"
+  cp "${tf_dir}/main.tf" "${tfvars_dir}/main.tf"
+  : > "${state}/tf_state"
+  : > "${state}/tf_calls.log"
+  : > "${state}/calls.log"
+
+  cat > "${tfvars_dir}/terraform.tfvars" <<'EOF'
+# commented-out line should be ignored: cloudbuild_create_worker_sa = true
+cloudbuild_create_bucket = false
+EOF
+  cat > "${tfvars_dir}/10-override.auto.tfvars.json" <<'EOF'
+{
+  "cloudbuild_create_worker_sa": false
+}
+EOF
+
+  PATH="${fake_bin}:$PATH" FAKE_GCLOUD_STATE="$state" \
+    bash "$ADOPT_SH" --dir "$tfvars_dir" --project "hugo-517401" >/dev/null
+  assert_eq "$(wc -l < "${state}/tf_calls.log" | tr -d '[:space:]')" "0" "tfvars false skips terraform import for both bucket and SA"
+  assert_eq "$(wc -l < "${state}/calls.log" | tr -d '[:space:]')" "0" "tfvars false skips gcloud checks for both bucket and SA"
+
+  # Later lexical *.auto.tfvars re-enabling worker_sa causes ONLY worker_sa to be imported.
+  cat > "${tfvars_dir}/20-enable-sa.auto.tfvars" <<'EOF'
+cloudbuild_create_worker_sa = true // inline comment
+EOF
+  PATH="${fake_bin}:$PATH" FAKE_GCLOUD_STATE="$state" \
+    bash "$ADOPT_SH" --dir "$tfvars_dir" --project "hugo-517401" >/dev/null
+  local tf_calls_partial
+  tf_calls_partial="$(cat "${state}/tf_calls.log")"
+  assert_not_contains "$tf_calls_partial" "ci_cache[0]" "bucket remains skipped via terraform.tfvars false"
+  assert_contains "$tf_calls_partial" "import -input=false module.cloudbuild.google_service_account.worker[0]" "lexical *.auto.tfvars override enables SA adoption"
+
+  # 5. Verify make/cloud/deploy.mk wires adopt-cloudbuild.sh into cloud-up no_impersonate=1 path.
+  local deploy_mk
+  deploy_mk="$(cat "${ROOT}/make/cloud/deploy.mk")"
+  assert_contains "$deploy_mk" "scripts/cloud/adopt-cloudbuild.sh" "make/cloud/deploy.mk invokes adopt-cloudbuild.sh in cloud-up"
+}
+
+run_test test_AC1_cloudbuild_config_bootstrap_submit_artifacts_and_fail_closed
+run_test test_AC1_credential_scrubbing_actas_fallback_and_cross_project_sa
+run_test test_AC2_cancellation_workflow_routing_and_secret_redaction
+run_test test_AC3_cloudbuild_worker_parallel_lanes_junit_and_fail_closed
+run_test test_AC3_errexit_pr_body_relative_paths_corrupt_cache_pr_noclobber_and_junit
+run_test test_AC4_terraform_cloudbuild_module_fmt_validate_test_and_tflint
+run_test test_AC4_terraform_adopt_cloudbuild_idempotency
+
+if [ "$FAIL" -ne 0 ]; then
+  printf 'FAILED (%d passed, %d failed)\n' "$PASS" "$FAIL" >&2
+  exit 1
+fi
+printf 'ALL PASSED (%d tests)\n' "$PASS"

@@ -171,18 +171,30 @@ assert pr_types == ["opened", "synchronize", "reopened", "ready_for_review"], (
     f"fast.yml pull_request.types must include ready_for_review: got {pr_types!r}"
 )
 jobs = fast["jobs"]
-assert set(jobs.keys()) == {"plan", "segment", "fast-required"}, f"unexpected fast.yml jobs: {set(jobs.keys())}"
+assert set(jobs.keys()) == {"plan", "cloud-build", "segment", "fast-required"}, f"unexpected fast.yml jobs: {set(jobs.keys())}"
 assert jobs["plan"]["runs-on"] == "ubuntu-slim"
+assert jobs["cloud-build"]["runs-on"] == "ubuntu-slim"
+assert "plan" in jobs["cloud-build"]["needs"]
 assert "plan" in jobs["segment"]["needs"]
 assert jobs["segment"]["uses"] == "./.github/workflows/_segment.yml"
 assert jobs["fast-required"]["name"] == "fast-required"
 assert jobs["fast-required"]["runs-on"] == "ubuntu-slim"
-assert set(jobs["fast-required"]["needs"]) == {"plan", "segment"}
+assert set(jobs["fast-required"]["needs"]) == {"plan", "cloud-build", "segment"}
 
 # Verify push to main is gated behind vars.HUGO_MAIN_CI_ENABLED == 'true' (0 runners on default push),
-# and draft PRs skip plan/segment (0 segment VMs) while running fast-required on ubuntu-slim with
-# exit 1 (failure, never skipped) so branch protection never treats an unverified draft as passing.
-def _eval_fast_if(expr, *, event_name="pull_request", main_ci="", draft=False, plan_res="success", has_segs="true"):
+# draft PRs skip plan/cloud-build/segment (0 Cloud Build jobs, 0 segment VMs) while running
+# fast-required on ubuntu-slim with exit 1 (failure, never skipped), and ready PRs route to
+# cloud-build when ci_backend == 'cloudbuild' and _segment.yml only when ci_backend == 'github'.
+def _eval_fast_if(
+    expr,
+    *,
+    event_name="pull_request",
+    main_ci="",
+    draft=False,
+    plan_res="success",
+    has_segs="true",
+    ci_backend="cloudbuild",
+):
     s = str(expr).strip()
     if s.startswith("${{") and s.endswith("}}"):
         s = s[3:-2].strip()
@@ -192,6 +204,7 @@ def _eval_fast_if(expr, *, event_name="pull_request", main_ci="", draft=False, p
     s = s.replace("vars.HUGO_MAIN_CI_ENABLED", repr(main_ci))
     s = s.replace("needs.plan.result", repr(plan_res))
     s = s.replace("needs.plan.outputs.has_segments", repr(has_segs))
+    s = s.replace("needs.plan.outputs.ci_backend", repr(ci_backend))
     s = re.sub(r"!\s*\(", " not (", s)
     s = re.sub(r"\btrue\b", "True", s)
     s = re.sub(r"\bfalse\b", "False", s)
@@ -199,6 +212,7 @@ def _eval_fast_if(expr, *, event_name="pull_request", main_ci="", draft=False, p
     return bool(eval(s, {"__builtins__": {}}, {}))
 
 plan_if = jobs["plan"].get("if", "")
+cb_if = jobs["cloud-build"].get("if", "")
 req_if = jobs["fast-required"].get("if", "")
 seg_if = jobs["segment"].get("if", "")
 assert "vars.HUGO_MAIN_CI_ENABLED == 'true'" in plan_if, f"plan job must gate push behind HUGO_MAIN_CI_ENABLED: {plan_if!r}"
@@ -206,13 +220,19 @@ assert "always()" in req_if and "vars.HUGO_MAIN_CI_ENABLED == 'true'" in req_if,
 for ev in ("pull_request", "merge_group", "workflow_dispatch"):
     assert _eval_fast_if(plan_if, event_name=ev) is True
     assert _eval_fast_if(req_if, event_name=ev) is True
+    assert _eval_fast_if(cb_if, event_name=ev, ci_backend="cloudbuild") is True
+    assert _eval_fast_if(seg_if, event_name=ev, ci_backend="cloudbuild") is False, "segment must NOT run when ci_backend=cloudbuild"
+    assert _eval_fast_if(cb_if, event_name=ev, ci_backend="github") is False, "cloud-build must NOT run when ci_backend=github"
+    assert _eval_fast_if(seg_if, event_name=ev, ci_backend="github") is True
 assert _eval_fast_if(plan_if, event_name="push", main_ci="") is False, "push to main must skip plan when HUGO_MAIN_CI_ENABLED unset"
 assert _eval_fast_if(req_if, event_name="push", main_ci="") is False, "push to main must skip fast-required when HUGO_MAIN_CI_ENABLED unset"
+assert _eval_fast_if(cb_if, event_name="push", main_ci="", plan_res="skipped") is False, "cloud-build must skip when plan is skipped"
 assert _eval_fast_if(seg_if, event_name="push", main_ci="", plan_res="skipped") is False, "segment must skip when plan is skipped"
 assert _eval_fast_if(plan_if, event_name="push", main_ci="true") is True
 assert _eval_fast_if(req_if, event_name="push", main_ci="true") is True
 assert _eval_fast_if(plan_if, event_name="pull_request", draft=True) is False, "draft PR must skip plan"
-assert _eval_fast_if(seg_if, event_name="pull_request", draft=True, plan_res="skipped") is False, "draft PR must skip segment"
+assert _eval_fast_if(cb_if, event_name="pull_request", draft=True, plan_res="skipped") is False, "draft PR must skip cloud-build (0 Cloud Build jobs)"
+assert _eval_fast_if(seg_if, event_name="pull_request", draft=True, plan_res="skipped") is False, "draft PR must skip segment (0 segment VMs)"
 assert _eval_fast_if(req_if, event_name="pull_request", draft=True) is True, "draft PR must run fast-required on ubuntu-slim and fail closed (not skipped)"
 assert _eval_fast_if(req_if, event_name="pull_request", draft=False) is True, "ready PR must run fast-required"
 req_step_run = "\n".join(str(s.get("run", "")) for s in jobs["fast-required"]["steps"])
@@ -223,7 +243,10 @@ assert "exit 1" in req_step_run, "fast-required step must exit 1 on draft PRs"
 
 for jname, jdef in jobs.items():
     if "timeout-minutes" in jdef:
-        assert int(jdef["timeout-minutes"]) < 10, f"fast.yml job {jname} timeout >= 10m"
+        if jname == "cloud-build":
+            assert 45 <= int(jdef["timeout-minutes"]) <= 60, f"cloud-build timeout out of expected 45..60m range: {jdef['timeout-minutes']}"
+        else:
+            assert int(jdef["timeout-minutes"]) < 10, f"fast.yml job {jname} timeout >= 10m"
 
 seg_wf = yaml.safe_load(open(seg_path, encoding="utf-8"))
 seg_inputs = (((seg_wf.get("on") or seg_wf.get(True)) or {}).get("workflow_call") or {}).get("inputs") or {}
