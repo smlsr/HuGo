@@ -207,6 +207,17 @@ func TestBugbotR4_01_TestMcpServerProbeOAuthAndStdioDialers(t *testing.T) {
 		if err := st.secrets.Put(context.Background(), tokKey, string(rawTok)); err != nil {
 			t.Fatalf("seed expired OAuth token: %v", err)
 		}
+		// Persist connected gateway metadata matching McpOAuthCallback so
+		// TestMcpServer recognizes this server as OAuth-connected.
+		if err := st.mcpStore.MCPGatewayConnections().Put(ports.WithAccount(context.Background(), acmeAccountID), mcpskills.MCPGatewayConnection{
+			ID:              srvID,
+			AccountID:       acmeAccountID,
+			ServerID:        srvID,
+			TokenCiphertext: []byte(`{"oauth_connected":true}`),
+			Status:          "connected",
+		}); err != nil {
+			t.Fatalf("seed gateway connection metadata: %v", err)
+		}
 
 		// Real handler with ProbeDialer == nil (uses built-in OAuth-aware probe dialer).
 		h := apimcp.NewHandler(apimcp.Config{

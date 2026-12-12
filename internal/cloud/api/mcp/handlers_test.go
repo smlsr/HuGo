@@ -598,6 +598,7 @@ CREATE INDEX IF NOT EXISTS idx_bot_leases_account ON bot_leases (account_id);
 		Forwarder:             forwarder,
 		RegistryManager:       regMgr,
 		ProbeDialer:           probeDialer,
+		OAuthTokens:           tokMgr,
 		OAuthFlows:            flowMgr,
 		Secrets:               secrets,
 		Audit:                 audit,

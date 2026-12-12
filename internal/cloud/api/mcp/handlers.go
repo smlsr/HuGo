@@ -231,29 +231,36 @@ func NewHandler(cfg Config) *Handler {
 
 	scopedSecrets := wrapTenantSecrets(cfg.Secrets, !cfg.LocalMode)
 	oauthTokens := cfg.OAuthTokens
-	var oauthHTTP *http.Client
-	if oauthTokens == nil && scopedSecrets != nil {
-		oauthHTTP = NewSSRFSafeHTTPClient(nil, cfg.AllowPrivateEndpoints)
-		oauthTokens = mcpoauth.NewTokenManager(scopedSecrets,
-			mcpoauth.WithTokenClock(clk),
-			mcpoauth.WithTokenLogger(logger),
-			mcpoauth.WithTokenHTTPClient(oauthHTTP),
-			mcpoauth.WithTokenAllowPrivateEndpoints(cfg.AllowPrivateEndpoints),
-		)
-	}
 	oauthFlows := cfg.OAuthFlows
-	if oauthFlows == nil && oauthTokens != nil {
-		if oauthHTTP == nil {
-			oauthHTTP = NewSSRFSafeHTTPClient(nil, cfg.AllowPrivateEndpoints)
+	if oauthTokens == nil && oauthFlows != nil {
+		if provider, ok := any(oauthFlows).(oauthTokenManagerProvider); ok {
+			oauthTokens = provider.TokenManager()
 		}
-		oauthFlows = mcpoauth.NewFlowManager(oauthTokens,
-			mcpoauth.WithFlowClock(clk),
-			mcpoauth.WithFlowLogger(logger),
-			mcpoauth.WithFlowHTTPClient(oauthHTTP),
-			mcpoauth.WithAllowPrivateEndpoints(cfg.AllowPrivateEndpoints),
-			mcpoauth.WithCloudCallbackURL(cbURL),
-			mcpoauth.WithFlowSecrets(scopedSecrets),
-		)
+	}
+	var oauthHTTP *http.Client
+	if oauthFlows == nil {
+		if oauthTokens == nil && scopedSecrets != nil {
+			oauthHTTP = NewSSRFSafeHTTPClient(nil, cfg.AllowPrivateEndpoints)
+			oauthTokens = mcpoauth.NewTokenManager(scopedSecrets,
+				mcpoauth.WithTokenClock(clk),
+				mcpoauth.WithTokenLogger(logger),
+				mcpoauth.WithTokenHTTPClient(oauthHTTP),
+				mcpoauth.WithTokenAllowPrivateEndpoints(cfg.AllowPrivateEndpoints),
+			)
+		}
+		if oauthTokens != nil {
+			if oauthHTTP == nil {
+				oauthHTTP = NewSSRFSafeHTTPClient(nil, cfg.AllowPrivateEndpoints)
+			}
+			oauthFlows = mcpoauth.NewFlowManager(oauthTokens,
+				mcpoauth.WithFlowClock(clk),
+				mcpoauth.WithFlowLogger(logger),
+				mcpoauth.WithFlowHTTPClient(oauthHTTP),
+				mcpoauth.WithAllowPrivateEndpoints(cfg.AllowPrivateEndpoints),
+				mcpoauth.WithCloudCallbackURL(cbURL),
+				mcpoauth.WithFlowSecrets(scopedSecrets),
+			)
+		}
 	}
 	var probeDialers map[registry.Transport]registry.Dialer
 	if len(cfg.ProbeDialers) > 0 {
@@ -1317,9 +1324,11 @@ func (h *Handler) TestMcpServer(w http.ResponseWriter, r *http.Request, serverId
 			(h.localMode && cfg.Transport == registry.TransportStdio)
 		if canProbe {
 			probeCtx := ports.WithAccount(r.Context(), acct)
+			var probeTimeout time.Duration
 			if testReq.TimeoutMS != nil {
+				probeTimeout = time.Duration(*testReq.TimeoutMS) * time.Millisecond
 				var cancel context.CancelFunc
-				probeCtx, cancel = context.WithTimeout(probeCtx, time.Duration(*testReq.TimeoutMS)*time.Millisecond)
+				probeCtx, cancel = context.WithTimeout(probeCtx, probeTimeout)
 				defer cancel()
 			}
 			// Preserve validated tenant Env/Headers (translated to ports.SecretRef
@@ -1337,6 +1346,11 @@ func (h *Handler) TestMcpServer(w http.ResponseWriter, r *http.Request, serverId
 			} else {
 				probeCfg.AccountID = acct
 				probeCfg.Enabled = true
+				if probeTimeout > 0 {
+					// Propagates custom timeout_ms to mcpstdio CallTimeout (cfg.Timeout)
+					// and mcphttp connect/RPC timeout (otherwise capped at 30s).
+					probeCfg.Timeout = probeTimeout
+				}
 				probeOpts := []registry.ManagerOption{
 					registry.WithClock(h.clock),
 					registry.WithLogger(h.logger),
@@ -1350,16 +1364,26 @@ func (h *Handler) TestMcpServer(w http.ResponseWriter, r *http.Request, serverId
 				if h.probeDialer != nil {
 					probeOpts = append(probeOpts, registry.WithDialer(h.probeDialer))
 				} else {
-					probeHTTP := NewSSRFSafeHTTPClient(nil, h.allowPrivateEndpoints)
+					var baseProbeHTTP *http.Client
+					if probeTimeout > 0 {
+						baseProbeHTTP = &http.Client{Timeout: probeTimeout}
+					}
+					probeHTTP := NewSSRFSafeHTTPClient(baseProbeHTTP, h.allowPrivateEndpoints)
 					httpOpts := []mcphttp.Option{
 						mcphttp.WithHTTPClient(probeHTTP),
 						mcphttp.WithSecrets(roSecrets),
 						mcphttp.WithLogger(h.logger),
 					}
+					if probeTimeout > 0 {
+						httpOpts = append(httpOpts, mcphttp.WithTimeout(probeTimeout))
+					}
 					var httpDialer registry.Dialer
-					if h.oauthTokens != nil {
+					switch {
+					case meta.oauthConnected && h.oauthTokens != nil:
 						httpDialer = h.oauthTokens.NewDialer(httpOpts...)
-					} else {
+					case meta.oauthConnected && roSecrets != nil:
+						httpDialer = oauthReadOnlyBearerDialer(roSecrets, h.clock, httpOpts...)
+					default:
 						httpDialer = mcphttp.NewDialer(httpOpts...)
 					}
 					probeOpts = append(probeOpts,
@@ -1367,10 +1391,8 @@ func (h *Handler) TestMcpServer(w http.ResponseWriter, r *http.Request, serverId
 						registry.WithTransportDialer(registry.TransportSSE, httpDialer),
 					)
 					if h.localMode {
-						stdioDialer := mcpstdio.NewDialer(
-							mcpstdio.WithLogger(h.logger),
-							mcpstdio.WithClock(h.clock),
-						)
+						effectiveStdioTimeout := resolveStdioProbeTimeout(probeCfg.Timeout, probeTimeout)
+						stdioDialer := mcpstdio.NewDialer(buildStdioProbeDialerOptions(h.logger, h.clock, effectiveStdioTimeout)...)
 						probeOpts = append(probeOpts, registry.WithTransportDialer(registry.TransportStdio, stdioDialer))
 					}
 				}
@@ -3193,4 +3215,81 @@ func paginateByKey[T any](sorted []T, keyOf func(T) string, page httpx.PageParam
 		rem = []T{}
 	}
 	return rem, next, nil
+}
+
+type oauthTokenManagerProvider interface {
+	TokenManager() *mcpoauth.TokenManager
+}
+
+func resolveStdioProbeTimeout(cfgTimeout, reqTimeout time.Duration) time.Duration {
+	if reqTimeout > 0 {
+		return reqTimeout
+	}
+	if cfgTimeout > 0 {
+		return cfgTimeout
+	}
+	return 0
+}
+
+func buildStdioProbeDialerOptions(logger *slog.Logger, clk ports.Clock, timeout time.Duration) []mcpstdio.DialerOption {
+	opts := []mcpstdio.DialerOption{
+		mcpstdio.WithLogger(logger),
+		mcpstdio.WithClock(clk),
+	}
+	if timeout > 0 {
+		opts = append(opts, mcpstdio.WithInitTimeout(timeout))
+	}
+	return opts
+}
+
+func hasAuthorizationHeaderMap(headers map[string]string) bool {
+	for k, v := range headers {
+		if strings.EqualFold(strings.TrimSpace(k), "authorization") && strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// oauthReadOnlyBearerDialer injects a stored, usable OAuth access token in
+// read-only mode when a caller supplied a custom Config.OAuthFlows without a
+// paired Config.OAuthTokens, avoiding a second disconnected TokenManager that
+// could race on refresh-token rotation.
+func oauthReadOnlyBearerDialer(secrets ports.Secrets, clk ports.Clock, httpOpts ...mcphttp.Option) registry.Dialer {
+	baseOpts := append([]mcphttp.Option(nil), httpOpts...)
+	return func(ctx context.Context, cfg registry.ServerConfig, _ map[string]string, headers map[string]string) (ports.MCPSession, error) {
+		merged := cloneStringMap(headers)
+		if !hasAuthorizationHeaderMap(merged) && secrets != nil {
+			acct := strings.TrimSpace(cfg.AccountID)
+			if acct == "" {
+				if ctxAcct, ok := ports.AccountFromContext(ctx); ok {
+					acct = ctxAcct
+				}
+			}
+			if ref, err := mcpoauth.TokenSecretRef(acct, cfg.ID); err == nil {
+				raw, gErr := secrets.Get(ctx, ref)
+				if gErr == nil {
+					var tok mcpoauth.StoredToken
+					now := time.Now().UTC()
+					if clk != nil {
+						now = clk.Now().UTC()
+					}
+					if json.Unmarshal([]byte(raw), &tok) == nil && tok.Usable(now, 0) {
+						if merged == nil {
+							merged = make(map[string]string, 1)
+						}
+						tokType := strings.TrimSpace(tok.TokenType)
+						if tokType == "" || strings.EqualFold(tokType, "bearer") {
+							tokType = "Bearer"
+						}
+						merged["Authorization"] = tokType + " " + tok.AccessToken
+					}
+				} else if !errors.Is(gErr, ports.ErrNotFound) {
+					return nil, gErr
+				}
+			}
+		}
+		opts := append(append([]mcphttp.Option(nil), baseOpts...), mcphttp.WithHeaders(merged))
+		return mcphttp.Connect(ctx, cfg, opts...)
+	}
 }
