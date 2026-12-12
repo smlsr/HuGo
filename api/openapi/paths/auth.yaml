@@ -598,7 +598,7 @@
       `POST http://127.0.0.1:<port>/auth/callback` (or mobile deep link / manual
       one-time code fallback). Raw tokens never appear in URLs or browser history.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-AUTH-WEB-LOOPBACK
     security: []
     x-public-reason: native app starts PKCE web-login loopback handoff before any session exists
@@ -668,7 +668,7 @@
       posts `{exchange_code, state_key, handoff_id}` to `callback_url`
       (`http://127.0.0.1:<port>/auth/callback`) or displays the manual fallback code.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-AUTH-WEB-LOOPBACK
     security:
     - session: []
@@ -752,7 +752,7 @@
       tenant and platform `TokenPolicy`. Any refusal returns the single uniform
       `401 invalid_credentials` response.
     x-audience: external
-    x-status: planned
+    x-status: implemented
     x-ticket: CAP-AUTH-WEB-LOOPBACK
     security: []
     x-public-reason: app exchanges single-use handoff code with PKCE code_verifier and state_key

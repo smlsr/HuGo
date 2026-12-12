@@ -245,11 +245,12 @@ Expand-only cloud Postgres 17 migration (`db/migrations/0017_usage_metering_tags
 
 Each `CR-017` backend implementation ticket owns its own isolated, expand-only PostgreSQL 17 migration (with RLS enabled on every tenant table and SQLite test parity) so parallel implementation VMs never collide on migration numbers:
 
-### 0018_auth_web_loopback (`CAP-AUTH-WEB-LOOPBACK`)
+### 0018_auth_web_loopback (`CAP-AUTH-WEB-LOOPBACK`, implemented in `db/migrations/0018_auth_web_loopback.sql`)
 
 | Table | Scope | Columns (type, flags) |
 | --- | --- | --- |
-| `auth_handoffs` | global | `id` ulid pk, `client_kind` text nn (`desktop\|cli\|ios\|android\|extension`), `callback_mode` text nn (`loopback_post\|deep_link\|manual_code`), `loopback_port` int, `code_challenge` text nn, `code_challenge_method` text nn default `'S256'`, `state_hash` text nn, `handoff_key_hash` text nn, `exchange_code_hash` text uq, `manual_code_hash` text uq, `account_id` ulid fk=accounts, `user_id` ulid fk=users, `status` text nn (`pending\|completed\|consumed\|expired`), `expires_at` ts nn/ix, `completed_at` ts, `consumed_at` ts, `created_at` ts nn |
+| `app_auth_handoffs` | global | `id` char(26) ulid pk, `client_kind` text nn (`desktop\|mobile_ios\|mobile_android\|cli\|extension`), `callback_mode` text nn (`loopback_post\|deep_link\|manual_code`), `callback_url` text, `loopback_port` int (1..65535), `code_challenge` text nn, `code_challenge_method` text nn default `'S256'`, `state_key_hash` text nn, `token_class` text nn default `'interactive_app'`, `device_name` text, `endpoint_kind` text, `app_version` text, `exchange_code_hash` text uq, `manual_code_hash` text uq, `account_id` char(26) fk=accounts, `user_id` char(26) fk=users, `status` text nn (`pending\|completed\|consumed\|expired`), `expires_at` ts nn/ix, `completed_at` ts, `consumed_at` ts, `created_at` ts nn |
+- `internal/store/loopback.ApplySQLiteSchema` provides pure-Go SQLite parity with atomic single-use `ConsumeAtomic` transitions and `slog.LogValuer` secret redaction.
 
 ### 0019_token_policies_and_reauth (`CAP-AUTH-TOKEN-TTL`)
 

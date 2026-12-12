@@ -69,6 +69,7 @@ import {
   type ShellTheme,
 } from './routes';
 import { VersionFooter, fetchFleetHealthFromApi } from './VersionFooter';
+import { AuthAppCompletePage } from '../routes/auth-app-complete';
 
 export {
   SHELL_NAV_ITEMS,
@@ -647,9 +648,27 @@ export function createAppRouter({
   const loginRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/login',
-    validateSearch: (search: Record<string, unknown>): { redirect?: string } => {
+    validateSearch: (search: Record<string, unknown>): { redirect?: string; handoff?: string } => {
+      const handoff =
+        typeof search.handoff === 'string' && search.handoff.trim() !== ''
+          ? search.handoff.trim()
+          : undefined;
       const safe = sanitizeRedirectPath(search.redirect);
-      return safe ? { redirect: safe } : {};
+      return {
+        ...(safe ? { redirect: safe } : {}),
+        ...(handoff ? { handoff } : {}),
+      };
+    },
+    beforeLoad: async ({ context, search }) => {
+      if (search.handoff) {
+        const state = await context.auth.ensureLoaded();
+        if (state.status === 'authenticated') {
+          throw redirect({
+            to: '/auth/app-complete',
+            search: { handoff: search.handoff },
+          });
+        }
+      }
     },
     component: () => {
       const Custom = screens?.S01;
@@ -723,10 +742,34 @@ export function createAppRouter({
     },
   });
 
+  const authAppCompleteRoute = createRoute({
+    getParentRoute: () => protectedLayoutRoute,
+    path: '/auth/app-complete',
+    validateSearch: (search: Record<string, unknown>): { handoff?: string; account_id?: string } => ({
+      ...(typeof search.handoff === 'string' && search.handoff.trim() !== ''
+        ? { handoff: search.handoff.trim() }
+        : {}),
+      ...(typeof search.account_id === 'string' && search.account_id.trim() !== ''
+        ? { account_id: search.account_id.trim() }
+        : {}),
+    }),
+    component: function AuthAppCompleteRouteComponent() {
+      const navigate = useNavigate();
+      const search = authAppCompleteRoute.useSearch();
+      return (
+        <AuthAppCompletePage
+          handoffId={search.handoff}
+          accountId={search.account_id}
+          onReturnWeb={() => void navigate({ to: '/' })}
+        />
+      );
+    },
+  });
+
   const routeTree = rootRoute.addChildren([
     loginRoute,
     healthRoute,
-    protectedLayoutRoute.addChildren([...protectedRoutes, adminHealthRoute]),
+    protectedLayoutRoute.addChildren([...protectedRoutes, adminHealthRoute, authAppCompleteRoute]),
   ]);
 
   return createRouter({
