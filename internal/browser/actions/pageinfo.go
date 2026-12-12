@@ -157,27 +157,22 @@ func BuildPageInfo(
 		}
 	}
 
-	if trimmedBtn := strings.TrimSpace(buttonHint); trimmedBtn != "" {
-		if verifiedButtonLabel == "" && len(info.FieldNames) == 0 {
-			info.ButtonLabel = trimmedBtn
-		} else if !strings.EqualFold(trimmedBtn, verifiedButtonLabel) {
-			info.callerButtonHint = trimmedBtn
-		}
-	}
-
 	for _, extra := range extraFieldNames {
 		addField(extra)
 	}
 
-	// Only attach page-level field names when neither a button label nor a
-	// targeted field was identified (e.g. generic form submission without an
-	// explicit button label), so clicking an unrelated button like "Export CSV"
-	// on a page that also renders a password field does not falsely classify the
-	// export button as credential_change.
-	if !fieldTargeted && info.ButtonLabel == "" && len(info.FieldNames) == 0 {
+	// Evaluate and attach page-level field names BEFORE considering any
+	// untrusted caller buttonHint, and NEVER let model-supplied buttonHint
+	// populate info.ButtonLabel, enter PolicyRequest.Metadata, or suppress
+	// pageFieldNames (preventing credential_change -> change downgrades).
+	if !fieldTargeted && verifiedButtonLabel == "" && len(info.FieldNames) == 0 {
 		for _, fn := range pageFieldNames {
 			addField(fn)
 		}
+	}
+
+	if trimmedBtn := strings.TrimSpace(buttonHint); trimmedBtn != "" && !strings.EqualFold(trimmedBtn, verifiedButtonLabel) {
+		info.callerButtonHint = trimmedBtn
 	}
 
 	// Re-check sensitivity against resolved field names when typing/selecting so

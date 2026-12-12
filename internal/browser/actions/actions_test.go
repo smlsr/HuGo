@@ -2427,11 +2427,12 @@ func TestBugbotRound1Fixes(t *testing.T) {
 			t.Fatalf("Wait(blocked currentURL) = %v, want ErrSiteBlocked", err)
 		}
 
-		// 6c. Post-navigation redirect to blocked metadata URL in Navigate MUST abort, clear state, and audit!
+		// 6c. Post-navigation redirect to blocked metadata URL in Navigate MUST close session, clear state, and audit!
 		sess.mu.Lock()
 		sess.navOverrideURL = "http://169.254.169.254/latest/meta-data/iam/"
 		sess.navHistory = nil
 		sess.mu.Unlock()
+		beforeClose := sess.closeCount.Load()
 		beforeAudit := len(auditRec.Entries())
 		if _, err := actSvc.Navigate(ctx, tgt, actions.NavigateRequest{URL: "https://redirector.acme.test/hop"}); !errors.Is(err, actions.ErrSiteBlocked) {
 			t.Fatalf("Navigate(redirect to metadata) = %v, want ErrSiteBlocked", err)
@@ -2440,18 +2441,22 @@ func TestBugbotRound1Fixes(t *testing.T) {
 		gotHistory := slices.Clone(sess.navHistory)
 		sess.navOverrideURL = ""
 		sess.mu.Unlock()
-		if len(gotHistory) < 2 || gotHistory[len(gotHistory)-1] != "about:blank" {
-			t.Fatalf("expected abort navigation to about:blank after blocked redirect, history=%v", gotHistory)
+		if sess.closeCount.Load() != beforeClose+1 {
+			t.Fatalf("expected sess.Close() on blocked redirect, closeCount=%d want %d", sess.closeCount.Load(), beforeClose+1)
+		}
+		if slices.Contains(gotHistory, "about:blank") {
+			t.Fatalf("must not attempt about:blank navigation on BrowserSession (blocked by IsSensitiveBrowserURL), history=%v", gotHistory)
 		}
 		if entries := auditRec.Entries(); len(entries) <= beforeAudit || entries[len(entries)-1].Outcome != "blocked" {
 			t.Fatalf("expected blocked audit entry for post-navigation redirect, entries=%+v", entries)
 		}
 
-		// 6d. Post-capture redirect to blocked URL in CaptureSnapshot MUST abort, clear state, and audit!
+		// 6d. Post-capture redirect to blocked URL in CaptureSnapshot MUST close session, clear state, and audit!
 		sess.mu.Lock()
 		sess.currentURL = "http://instance-data.ec2.internal/latest/meta-data/"
 		sess.navHistory = nil
 		sess.mu.Unlock()
+		beforeSnapClose := sess.closeCount.Load()
 		snapTgt := tgt
 		snapTgt.CurrentURL = "https://safe.acme.test/page"
 		if _, err := actSvc.CaptureSnapshot(ctx, snapTgt, snapshot.Options{}); !errors.Is(err, actions.ErrSiteBlocked) {
@@ -2460,8 +2465,11 @@ func TestBugbotRound1Fixes(t *testing.T) {
 		sess.mu.Lock()
 		gotSnapHist := slices.Clone(sess.navHistory)
 		sess.mu.Unlock()
-		if len(gotSnapHist) == 0 || gotSnapHist[len(gotSnapHist)-1] != "about:blank" {
-			t.Fatalf("expected CaptureSnapshot abort navigation to about:blank, history=%v", gotSnapHist)
+		if sess.closeCount.Load() != beforeSnapClose+1 {
+			t.Fatalf("expected CaptureSnapshot to call sess.Close(), closeCount=%d want %d", sess.closeCount.Load(), beforeSnapClose+1)
+		}
+		if slices.Contains(gotSnapHist, "about:blank") {
+			t.Fatalf("CaptureSnapshot must not attempt about:blank navigation on BrowserSession, history=%v", gotSnapHist)
 		}
 	})
 
@@ -2872,6 +2880,453 @@ func TestBugbotRound1Fixes(t *testing.T) {
 			if !res.OK {
 				t.Fatalf("iteration %d: Wait result not OK: %+v", i, res)
 			}
+		}
+	})
+}
+
+// --- Round-2 incremental Bugbot regression tests (all 5 defects) ---
+
+func TestBugbotRound2Fixes(t *testing.T) {
+	t.Run("1_AbortBlockedNavigationClosesCallerSuppliedSessionAndClearsState", func(t *testing.T) {
+		ctx := ports.WithAccount(context.Background(), testAcctAcme)
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 17, 30, 0, 0, time.UTC))
+
+		// Caller-supplied Target.BrowserSession (NOT opened via Service.router/backends).
+		callerSess := newCRMFixtureSession("caller-supplied-sess-1", ports.BrowserBackendPlaywrightMCP, "e3")
+		actSvc := actions.NewService(actions.Config{
+			Snapshots: snapshot.NewService(snapshot.Config{Clock: clk}),
+			Policy:    polengine.New(),
+			Audit:     actions.NewMemoryAuditRecorder(),
+			Clock:     clk,
+		})
+		tgt := actions.Target{
+			AccountID:      testAcctAcme,
+			BotID:          testBotAtlas,
+			RunID:          "run-caller-abort",
+			Origin:         "person",
+			Mode:           ports.PolicyModeFull,
+			BrowserID:      "bot-caller-alias",
+			BrowserSession: callerSess,
+		}
+
+		// Prime valid snapshot refs and cached state first.
+		snap, err := actSvc.CaptureSnapshot(ctx, tgt, snapshot.Options{})
+		if err != nil {
+			t.Fatalf("initial CaptureSnapshot: %v", err)
+		}
+		if len(snap.Nodes) == 0 {
+			t.Fatalf("expected initial snapshot nodes")
+		}
+
+		// Simulate redirect to cloud metadata on Navigate.
+		callerSess.mu.Lock()
+		callerSess.navOverrideURL = "http://169.254.169.254/latest/meta-data/"
+		callerSess.navHistory = nil
+		callerSess.mu.Unlock()
+		if _, err := actSvc.Navigate(ctx, tgt, actions.NavigateRequest{URL: "https://ok.acme.test/hop"}); !errors.Is(err, actions.ErrSiteBlocked) {
+			t.Fatalf("Navigate(blocked redirect) = %v, want ErrSiteBlocked", err)
+		}
+		if callerSess.closeCount.Load() != 1 {
+			t.Fatalf("caller-supplied session closeCount = %d, want 1", callerSess.closeCount.Load())
+		}
+		callerSess.mu.Lock()
+		hist := slices.Clone(callerSess.navHistory)
+		callerSess.mu.Unlock()
+		if slices.Contains(hist, "about:blank") {
+			t.Fatalf("must not attempt Navigate(about:blank), history=%v", hist)
+		}
+		if actSvc.Snapshots().Refs(callerSess.ID()).LiveCount() != 0 || actSvc.Snapshots().Refs("bot-caller-alias").LiveCount() != 0 {
+			t.Fatalf("expected all snapshot refs purged for both session and logical alias IDs")
+		}
+	})
+
+	t.Run("2_AliasBindingIsStrictlyOneToOneNoCrossSessionRefOrStateLeak", func(t *testing.T) {
+		ctx := ports.WithAccount(context.Background(), testAcctAcme)
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 17, 30, 0, 0, time.UTC))
+
+		sess1 := newCRMFixtureSession("concrete-sess-1", ports.BrowserBackendPlaywrightMCP, "e3")
+		sess1.currentURL = "https://crm-one.acme.test/leads"
+		sess2 := newCRMFixtureSession("concrete-sess-2", ports.BrowserBackendBrowserbaseMCP, "e9")
+		sess2.currentURL = "https://crm-two.acme.test/dashboard"
+
+		router := &recordingRouter{
+			resolve: func(_ context.Context, _ ports.RouteRequest) (ports.RouteDecision, error) {
+				return ports.RouteDecision{
+					BackendKind: ports.BrowserBackendPlaywrightMCP,
+					Tier:        ports.BrowserTierStateless,
+					Mode:        ports.BrowserRoutingModeAuto,
+				}, nil
+			},
+		}
+		actSvc := actions.NewService(actions.Config{
+			Snapshots: snapshot.NewService(snapshot.Config{Clock: clk}),
+			Policy:    polengine.New(),
+			Audit:     actions.NewMemoryAuditRecorder(),
+			Router:    router,
+			Clock:     clk,
+		})
+
+		// First bind logical "bot-failover" -> sess1 and capture a snapshot.
+		tgt1 := actions.Target{
+			AccountID:      testAcctAcme,
+			BotID:          testBotAtlas,
+			RunID:          "run-1to1",
+			Origin:         "person",
+			Mode:           ports.PolicyModeFull,
+			BrowserID:      "bot-failover",
+			BrowserSession: sess1,
+		}
+		snap1, err := actSvc.CaptureSnapshot(ctx, tgt1, snapshot.Options{})
+		if err != nil {
+			t.Fatalf("CaptureSnapshot(sess1): %v", err)
+		}
+		exp1, ok := snap1.FindByRoleAndName("button", "Export CSV")
+		if !ok {
+			t.Fatalf("missing Export CSV in snap1")
+		}
+
+		// Now switch the SAME logical BrowserID "bot-failover" to a replacement concrete session sess2!
+		tgt2 := tgt1
+		tgt2.BrowserSession = sess2
+		// Clicking sess1's ref on sess2 MUST fail with StaleRefError (zero cross-session ref leakage!).
+		if _, err := actSvc.Click(ctx, tgt2, actions.ClickRequest{Ref: exp1.Ref}); !snapshot.IsStaleRef(err) {
+			t.Fatalf("Click(sess2 with sess1 ref %q) = %v, want StaleRefError", exp1.Ref, err)
+		}
+		if sess2.clickCount.Load() != 0 {
+			t.Fatalf("sess2 clicked stale ref from sess1! clickCount=%d", sess2.clickCount.Load())
+		}
+
+		// After binding sess2, navigating/capturing on sess2 MUST NOT leak sess1's URL or overwrite sess1's refs.
+		router.mu.Lock()
+		router.reqs = nil
+		router.mu.Unlock()
+		if _, err := actSvc.CaptureSnapshot(ctx, tgt2, snapshot.Options{}); err != nil {
+			t.Fatalf("CaptureSnapshot(sess2): %v", err)
+		}
+		router.mu.Lock()
+		reqs := slices.Clone(router.reqs)
+		router.mu.Unlock()
+		if len(reqs) == 0 || reqs[0].URL == "https://crm-one.acme.test/leads" {
+			t.Fatalf("superseded sess1 URL leaked into sess2 router request: %+v", reqs)
+		}
+	})
+
+	t.Run("3_UntrustedButtonLabelNeverSuppressesPageFieldNamesOrEntersMetadata", func(t *testing.T) {
+		ctx := ports.WithAccount(context.Background(), testAcctAcme)
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 17, 30, 0, 0, time.UTC))
+
+		// 3a. Direct PageInfo check: untrusted buttonHint MUST NOT populate ButtonLabel, MUST NOT
+		// enter PolicyRequest.Metadata, and MUST NOT suppress pageFieldNames (CredentialChange).
+		piNoRef := actions.BuildPageInfo(
+			"https://crm.acme.test/account",
+			nil,
+			"Next", // untrusted model-supplied hint
+			[]string{"Current Password", "New Password"},
+			false,
+		)
+		if piNoRef.ButtonLabel != "" {
+			t.Fatalf("untrusted buttonHint populated ButtonLabel = %q, want empty", piNoRef.ButtonLabel)
+		}
+		if _, hasMetaBtn := piNoRef.Metadata()["button_label"]; hasMetaBtn {
+			t.Fatalf("untrusted buttonHint leaked into Metadata: %+v", piNoRef.Metadata())
+		}
+		pressCall := ports.ToolCall{Name: actions.ToolBrowserPress, Arguments: json.RawMessage(`{"key":"Enter"}`)}
+		pressAnn := &ports.ToolAnnotations{ReadOnlyHint: false}
+		if gotKind := piNoRef.Classify(pressCall, pressAnn); gotKind != ports.ActionKindCredentialChange {
+			t.Fatalf("Classify(Enter with untrusted Next hint on password page) = %q, want %q", gotKind, ports.ActionKindCredentialChange)
+		}
+
+		// 3b. Unlabeled icon button ref (target.Name == "") with untrusted hint still preserves pageFieldNames.
+		unlabeledBtn := &snapshot.RefTarget{Ref: "e1", Role: "button", Name: ""}
+		piUnlabeled := actions.BuildPageInfo(
+			"https://crm.acme.test/account",
+			unlabeledBtn,
+			"Refresh",
+			[]string{"Password"},
+			false,
+		)
+		if piUnlabeled.ButtonLabel != "" {
+			t.Fatalf("unlabeled button got untrusted ButtonLabel = %q, want empty", piUnlabeled.ButtonLabel)
+		}
+		clickCall := ports.ToolCall{Name: actions.ToolBrowserClick, Arguments: json.RawMessage(`{"ref":"e1"}`)}
+		if gotKind := piUnlabeled.Classify(clickCall, pressAnn); gotKind != ports.ActionKindCredentialChange {
+			t.Fatalf("Classify(unlabeled button on password page) = %q, want %q", gotKind, ports.ActionKindCredentialChange)
+		}
+
+		// 3c. Untrusted stricter hint ("Pay $99") STILL monotonically escalates Classify without polluting ButtonLabel.
+		piEscalate := actions.BuildPageInfo("https://shop.acme.test/step", nil, "Pay $99", nil, false)
+		if piEscalate.ButtonLabel != "" {
+			t.Fatalf("ButtonLabel = %q, want empty for untrusted hint", piEscalate.ButtonLabel)
+		}
+		if gotKind := piEscalate.Classify(clickCall, pressAnn); gotKind != ports.ActionKindPay {
+			t.Fatalf("Classify(stricter untrusted Pay hint) = %q, want %q", gotKind, ports.ActionKindPay)
+		}
+
+		// 3d. End-to-end Press(key="Enter", button_label="Next") on a password page in PolicyModeFull
+		// MUST classify as ActionKindCredentialChange, omit "Next" from Metadata, and Ask/Deny!
+		sess := newCRMFixtureSession("sess-press-pw", ports.BrowserBackendPlaywrightMCP, "e3")
+		sess.currentURL = "https://crm.acme.test/settings"
+		sess.nodes = []ports.BrowserNode{
+			{Ref: "e1", Role: "textbox", Name: "New Password", Sensitive: true},
+		}
+		polSpy := &spyPolicy{inner: polengine.New()}
+		actSvc := actions.NewService(actions.Config{
+			Snapshots: snapshot.NewService(snapshot.Config{Clock: clk}),
+			Policy:    polSpy,
+			Approvals: denyAllApprovals{},
+			Audit:     actions.NewMemoryAuditRecorder(),
+			Clock:     clk,
+		})
+		tgt := actions.Target{
+			AccountID:      testAcctAcme,
+			BotID:          testBotAtlas,
+			RunID:          "run-press-pw",
+			Origin:         "person",
+			Mode:           ports.PolicyModeFull,
+			BrowserID:      sess.ID(),
+			BrowserSession: sess,
+		}
+		if _, err := actSvc.CaptureSnapshot(ctx, tgt, snapshot.Options{}); err != nil {
+			t.Fatalf("CaptureSnapshot: %v", err)
+		}
+		if _, err := actSvc.Press(ctx, tgt, actions.PressRequest{Key: "Enter", ButtonLabel: "Next"}); !errors.Is(err, actions.ErrPolicyDenied) {
+			t.Fatalf("Press(Enter with button_label=Next on password page) = %v, want ErrPolicyDenied", err)
+		}
+		if sess.pressCount.Load() != 0 {
+			t.Fatalf("Press dispatched despite CredentialChange page! pressCount=%d", sess.pressCount.Load())
+		}
+		reqs := polSpy.Requests()
+		if len(reqs) == 0 || reqs[0].Kind != ports.ActionKindCredentialChange {
+			t.Fatalf("expected ActionKindCredentialChange, got %+v", reqs)
+		}
+		if gotBtn := reqs[0].Metadata["button_label"]; gotBtn != "" {
+			t.Fatalf("untrusted button_label leaked into PolicyRequest.Metadata: %q", gotBtn)
+		}
+	})
+
+	t.Run("4_CDPWaitVerifiesBackendNodeIDAndLiveDOMAttachment", func(t *testing.T) {
+		ctx := ports.WithAccount(context.Background(), testAcctAcme)
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 17, 30, 0, 0, time.UTC))
+
+		actSvc := actions.NewService(actions.Config{
+			Snapshots: snapshot.NewService(snapshot.Config{Clock: clk}),
+			Policy:    polengine.New(),
+			Audit:     actions.NewMemoryAuditRecorder(),
+			Clock:     clk,
+		})
+
+		// 4a. BackendNodeID <= 0 MUST return StaleRefError immediately (never return nil).
+		cdpZero := &fakeCDPRunner{id: "cdp-wait-zero"}
+		zb := actSvc.Snapshots().Refs("cdp-wait-zero").BeginSnapshot()
+		zRef := zb.Assign(snapshot.RefTarget{Role: "button", Name: "Export", BackendNodeID: 0})
+		zb.Commit()
+		zTgt := actions.Target{
+			AccountID:  testAcctAcme,
+			BotID:      testBotAtlas,
+			RunID:      "run-cdp-wait-zero",
+			Origin:     "person",
+			Mode:       ports.PolicyModeFull,
+			BrowserID:  "cdp-wait-zero",
+			CDPSession: cdpZero,
+			CurrentURL: "https://crm.acme.test/app",
+		}
+		if _, err := actSvc.Wait(ctx, zTgt, actions.WaitRequest{Ref: zRef}); !snapshot.IsStaleRef(err) {
+			t.Fatalf("cdpWait(BackendNodeID==0) = %v, want StaleRefError", err)
+		}
+
+		// 4b. Detached-node CDP error on dom.ResolveNode MUST return StaleRefError immediately.
+		cdpDet := &fakeCDPRunner{
+			id: "cdp-wait-det",
+			runFn: func(context.Context, ...chromedp.Action[chromedp.Void]) error {
+				return errors.New("Could not find node with given id (-32000)")
+			},
+		}
+		db := actSvc.Snapshots().Refs("cdp-wait-det").BeginSnapshot()
+		dRef := db.Assign(snapshot.RefTarget{Role: "button", Name: "Export", BackendNodeID: 77})
+		db.Commit()
+		dTgt := zTgt
+		dTgt.BrowserID = "cdp-wait-det"
+		dTgt.CDPSession = cdpDet
+		if _, err := actSvc.Wait(ctx, dTgt, actions.WaitRequest{Ref: dRef}); !snapshot.IsStaleRef(err) {
+			t.Fatalf("cdpWait(detached node error) = %v, want StaleRefError", err)
+		}
+
+		// 4c. Real headless Chromium DOM removal check (when Chrome is installed):
+		// capture snapshot -> detach button via el.remove() WITHOUT re-snapshotting ->
+		// Wait(Ref: btn.Ref) MUST verify live DOM attachment and return StaleRefError!
+		if chromeBin, binErr := chrome.ResolveChromeBinary(""); binErr == nil {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/html")
+				_, _ = io.WriteString(w, `<!doctype html><html><body><button id="gone">Remove Me</button></body></html>`)
+			}))
+			t.Cleanup(srv.Close)
+
+			cCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+
+			chromeMgr, err := chrome.NewManager(chrome.Config{
+				HomeDir:    t.TempDir(),
+				ComputerID: "comp-wait-dom-detach",
+				ChromeBin:  chromeBin,
+			})
+			if err != nil {
+				t.Fatalf("chrome.NewManager: %v", err)
+			}
+			t.Cleanup(func() { _ = chromeMgr.Close() })
+
+			sessMgr, err := session.NewManager(session.Config{
+				BoxDialer: session.BoxDialerFromBrowser(chromeMgr),
+			})
+			if err != nil {
+				t.Fatalf("session.NewManager: %v", err)
+			}
+			t.Cleanup(func() { _ = sessMgr.Close() })
+
+			cdpSess, err := sessMgr.Open(cCtx, session.OpenRequest{
+				AccountID:  testAcctAcme,
+				BotID:      "bot_wait_dom_detach",
+				RunID:      "run-wait-dom-detach",
+				ComputerID: "comp-wait-dom-detach",
+				Headless:   true,
+			})
+			if err != nil {
+				t.Fatalf("session.Manager.Open: %v", err)
+			}
+			t.Cleanup(func() { _ = cdpSess.Close() })
+			liveTgt := actions.Target{
+				AccountID:  testAcctAcme,
+				BotID:      "bot_wait_dom_detach",
+				RunID:      "run-wait-dom-detach",
+				Origin:     "person",
+				Mode:       ports.PolicyModeFull,
+				BrowserID:  cdpSess.ID(),
+				CDPSession: cdpSess,
+			}
+			if _, err := actSvc.Navigate(cCtx, liveTgt, actions.NavigateRequest{URL: srv.URL}); err != nil {
+				t.Fatalf("real CDP Navigate: %v", err)
+			}
+			snap, err := actSvc.CaptureSnapshot(cCtx, liveTgt, snapshot.Options{})
+			if err != nil {
+				t.Fatalf("real CDP CaptureSnapshot: %v", err)
+			}
+			btn, ok := snap.FindByRoleAndName("button", "Remove Me")
+			if !ok {
+				t.Fatalf("real CDP snapshot missing Remove Me button")
+			}
+
+			// While attached, Wait(Ref: btn.Ref) MUST succeed!
+			if _, err := actSvc.Wait(cCtx, liveTgt, actions.WaitRequest{Ref: btn.Ref, Timeout: 2 * time.Second}); err != nil {
+				t.Fatalf("real CDP Wait(attached ref) = %v, want nil", err)
+			}
+
+			// Detach node directly from live DOM without re-snapshotting -> Wait MUST return StaleRefError!
+			removed, err := session.RunAction(cCtx, cdpSess, chromedp.Evaluate[bool](`(() => { const el = document.getElementById('gone'); if (!el) return false; el.remove(); return true; })()`))
+			if err != nil || !removed {
+				t.Fatalf("detach button in DOM: removed=%v err=%v", removed, err)
+			}
+			if _, err := actSvc.Wait(cCtx, liveTgt, actions.WaitRequest{Ref: btn.Ref, Timeout: 2 * time.Second}); !snapshot.IsStaleRef(err) {
+				t.Fatalf("real CDP Wait(detached DOM ref) = %v, want StaleRefError", err)
+			}
+		}
+	})
+
+	t.Run("5_PolicyDecisionMetricExactCountUnderTaintGuardUninstrumentedAndFakePolicy", func(t *testing.T) {
+		ctx := ports.WithAccount(context.Background(), testAcctAcme)
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 17, 30, 0, 0, time.UTC))
+
+		collectPolicyCount := func(t *testing.T, reader *sdkmetric.ManualReader) int64 {
+			t.Helper()
+			var rm metricdata.ResourceMetrics
+			if err := reader.Collect(ctx, &rm); err != nil {
+				t.Fatalf("Collect: %v", err)
+			}
+			var total int64
+			for _, sm := range rm.ScopeMetrics {
+				for _, m := range sm.Metrics {
+					if m.Name != telemetry.MetricPolicyDecisions {
+						continue
+					}
+					sum, ok := m.Data.(metricdata.Sum[int64])
+					if !ok {
+						t.Fatalf("unexpected metric data type %T", m.Data)
+					}
+					for _, dp := range sum.DataPoints {
+						total += dp.Value
+						if _, hasStep := dp.Attributes.Value("step"); !hasStep {
+							t.Fatalf("hugo.policy.decisions missing 'step' attribute: %+v", dp.Attributes)
+						}
+					}
+				}
+			}
+			return total
+		}
+
+		cases := []struct {
+			name        string
+			buildPolicy func(p *telemetry.Providers) ports.Policy
+		}{
+			{
+				name: "TaintGuardWrappingInstrumentedEngine",
+				buildPolicy: func(p *telemetry.Providers) ports.Policy {
+					eng := polengine.New(polengine.WithTelemetry(p))
+					return taint.NewGuard(eng, taint.New())
+				},
+			},
+			{
+				name: "UninstrumentedEngine",
+				buildPolicy: func(_ *telemetry.Providers) ports.Policy {
+					return polengine.New()
+				},
+			},
+			{
+				name: "TaintGuardWrappingUninstrumentedEngine",
+				buildPolicy: func(_ *telemetry.Providers) ports.Policy {
+					return taint.NewGuard(polengine.New(), taint.New())
+				},
+			},
+			{
+				name: "FakeAllowAllPolicy",
+				buildPolicy: func(_ *telemetry.Providers) ports.Policy {
+					return ports.AllowAllPolicy{}
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				reader := sdkmetric.NewManualReader()
+				mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+				defer func() { _ = mp.Shutdown(context.Background()) }()
+				inst, err := telemetry.NewInstruments(mp.Meter(telemetry.InstrumentationName))
+				if err != nil {
+					t.Fatalf("telemetry.NewInstruments: %v", err)
+				}
+				providers := &telemetry.Providers{MeterProvider: mp, Instruments: inst}
+
+				sess := newCRMFixtureSession("sess-met-"+tc.name, ports.BrowserBackendPlaywrightMCP, "e3")
+				svc := actions.NewService(actions.Config{
+					Snapshots: snapshot.NewService(snapshot.Config{Clock: clk}),
+					Policy:    tc.buildPolicy(providers),
+					Audit:     actions.NewMemoryAuditRecorder(),
+					Telemetry: providers,
+					Clock:     clk,
+				})
+				tgt := actions.Target{
+					AccountID:      testAcctAcme,
+					BotID:          testBotAtlas,
+					RunID:          "run-met-" + tc.name,
+					Origin:         "person",
+					Mode:           ports.PolicyModeFull,
+					BrowserID:      sess.ID(),
+					BrowserSession: sess,
+				}
+				if _, err := svc.Navigate(ctx, tgt, actions.NavigateRequest{URL: "https://hugo.localtest.me/fake/sites/crm"}); err != nil {
+					t.Fatalf("Navigate: %v", err)
+				}
+				if got := collectPolicyCount(t, reader); got != 1 {
+					t.Fatalf("%s: hugo.policy.decisions count = %d, want exact 1", tc.name, got)
+				}
+			})
 		}
 	})
 }

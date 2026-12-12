@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"net/url"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -419,6 +420,7 @@ type Service struct {
 	snapshots          *snapshot.Service
 	policy             ports.Policy
 	policyEmitsMetrics bool
+	policyIsTaintGuard bool
 	approvals          ports.Approvals
 	audit              AuditRecorder
 	router             ports.BrowserRouter
@@ -435,13 +437,12 @@ type Service struct {
 	actionTimeout      time.Duration
 	maxWaitDuration    time.Duration
 
-	mu                 sync.RWMutex
-	states             map[string]*browserState
-	sessions           map[string]ports.BrowserSession
-	targetToSessionIDs map[string]map[string]struct{}
-	sessionToTargetID  map[string]string
-	activeSessionID    map[string]string
-	deleteGen          map[string]uint64
+	mu                sync.RWMutex
+	states            map[string]*browserState
+	sessions          map[string]ports.BrowserSession
+	sessionToTargetID map[string]string
+	activeSessionID   map[string]string
+	deleteGen         map[string]uint64
 }
 
 // NewService constructs a browser action Service.
@@ -507,12 +508,13 @@ func NewService(cfg Config) *Service {
 		}
 	}
 
-	_, policyEmitsMetrics := cfg.Policy.(*policyengine.Engine)
+	policyEmitsMetrics, policyIsTaintGuard := detectPolicyDecisionMetrics(cfg.Policy)
 
 	return &Service{
 		snapshots:          snaps,
 		policy:             cfg.Policy,
 		policyEmitsMetrics: policyEmitsMetrics,
+		policyIsTaintGuard: policyIsTaintGuard,
 		approvals:          cfg.Approvals,
 		audit:              cfg.Audit,
 		router:             cfg.Router,
@@ -530,7 +532,6 @@ func NewService(cfg Config) *Service {
 		maxWaitDuration:    maxWait,
 		states:             make(map[string]*browserState),
 		sessions:           make(map[string]ports.BrowserSession),
-		targetToSessionIDs: make(map[string]map[string]struct{}),
 		sessionToTargetID:  make(map[string]string),
 		activeSessionID:    make(map[string]string),
 		deleteGen:          make(map[string]uint64),
@@ -663,7 +664,6 @@ func (s *Service) DeleteBrowser(browserID string) {
 		delete(s.states, rel)
 		delete(s.activeSessionID, rel)
 		delete(s.sessionToTargetID, rel)
-		delete(s.targetToSessionIDs, rel)
 	}
 
 	var toClose []ports.BrowserSession
@@ -2458,7 +2458,8 @@ func (s *Service) authorizeAndAudit(
 	if decision.Kind == "" {
 		decision.Kind = kind
 	}
-	if !s.policyEmitsMetrics {
+	taintShortCircuit := s.policyIsTaintGuard && decision.Step == taint.StepTaint && strings.HasPrefix(decision.RuleID, "hard_block:")
+	if !s.policyEmitsMetrics || taintShortCircuit {
 		s.recordPolicyMetric(ctx, decision.Kind, decision.Outcome, decision.Step)
 	}
 
@@ -3034,20 +3035,33 @@ func (s *Service) bindBrowserAliasLocked(targetID, concreteID string) {
 	if tid == cid {
 		return
 	}
-	if s.targetToSessionIDs[tid] == nil {
-		s.targetToSessionIDs[tid] = make(map[string]struct{})
-	}
-	s.targetToSessionIDs[tid][cid] = struct{}{}
-	s.sessionToTargetID[cid] = tid
-	s.activeSessionID[tid] = cid
 
-	// Propagate existing cached state in either direction so both keys see the
-	// same active URL, field names, and native ref mappings immediately.
+	// Enforce strict 1-to-1 binding between targetID and its single active
+	// concrete sessionID so superseded/failover sessions never leak refs or
+	// cached PageInfo across different browser sessions.
+	prevCID, hadPrev := s.activeSessionID[tid]
+	if hadPrev && prevCID != "" && prevCID != cid {
+		if s.sessionToTargetID[prevCID] == tid {
+			delete(s.sessionToTargetID, prevCID)
+		}
+		delete(s.states, tid)
+	}
+	if prevTID, ok := s.sessionToTargetID[cid]; ok && prevTID != "" && prevTID != tid {
+		if s.activeSessionID[prevTID] == cid {
+			delete(s.activeSessionID, prevTID)
+		}
+	}
+
+	s.activeSessionID[tid] = cid
+	s.sessionToTargetID[cid] = tid
+
+	// Propagate existing cached state between the bound pair without carrying
+	// over state from any superseded concrete session.
 	tState := s.states[tid]
 	cState := s.states[cid]
 	if cState != nil && tState == nil {
 		s.states[tid] = cloneBrowserState(cState)
-	} else if tState != nil && cState == nil {
+	} else if tState != nil && cState == nil && !hadPrev {
 		s.states[cid] = cloneBrowserState(tState)
 	}
 }
@@ -3075,29 +3089,13 @@ func cloneBrowserState(src *browserState) *browserState {
 
 func (s *Service) relatedBrowserIDsLocked(id string) []string {
 	norm := normalizeBrowserID(id)
-	seen := map[string]struct{}{norm: {}}
 	out := []string{norm}
-	add := func(k string) {
-		if k == "" {
-			return
-		}
-		if _, ok := seen[k]; ok {
-			return
-		}
-		seen[k] = struct{}{}
-		out = append(out, k)
+	if tid, ok := s.sessionToTargetID[norm]; ok && tid != "" && tid != norm && s.activeSessionID[tid] == norm {
+		out = append(out, tid)
+		return out
 	}
-
-	root := norm
-	if tid, ok := s.sessionToTargetID[norm]; ok && tid != "" {
-		root = tid
-		add(tid)
-	}
-	if active, ok := s.activeSessionID[root]; ok && active != "" {
-		add(active)
-	}
-	for cid := range s.targetToSessionIDs[root] {
-		add(cid)
+	if cid, ok := s.activeSessionID[norm]; ok && cid != "" && cid != norm {
+		out = append(out, cid)
 	}
 	return out
 }
@@ -3136,38 +3134,55 @@ func (s *Service) clearCachedPageState(browserID string) {
 }
 
 func (s *Service) abortBlockedNavigation(sess ports.BrowserSession, cdpRunner snapshot.CDPRunner) {
-	abortCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
 	if sess != nil {
-		// If this Service owns the session in s.sessions, evict and close it
-		// so the bot cannot stay parked on a blocked sensitive/metadata origin.
-		owned := false
+		// Always close the session (whether router-opened or caller-supplied)
+		// and purge cached state + refs so no session ever remains open on a
+		// blocked sensitive/metadata redirect (ports.IsSensitiveBrowserURL
+		// rejects about: URLs, so navigating to about:blank would fail).
 		sessID := normalizeBrowserID(sess.ID())
 		s.mu.Lock()
+		ids := s.relatedBrowserIDsLocked(sessID)
 		for k, cached := range s.sessions {
 			if cached == sess {
 				delete(s.sessions, k)
-				owned = true
 			}
 		}
-		if owned && sessID != "" {
-			for tid, active := range s.activeSessionID {
-				if active == sessID {
-					delete(s.activeSessionID, tid)
-				}
+		for _, rel := range ids {
+			s.deleteGen[rel]++
+			delete(s.states, rel)
+			if s.activeSessionID[rel] == sessID || rel == sessID {
+				delete(s.activeSessionID, rel)
 			}
+			delete(s.sessionToTargetID, rel)
 		}
 		s.mu.Unlock()
-		if owned {
-			_ = sess.Close()
-			return
+
+		_ = sess.Close()
+		for _, rel := range ids {
+			s.snapshots.DeleteBrowser(rel)
 		}
-		_, _ = sess.Navigate(abortCtx, "about:blank", ports.BrowserNavigateOpts{Timeout: 2 * time.Second})
 		return
 	}
 	if cdpRunner != nil {
+		cdpID := normalizeBrowserID(cdpRunner.ID())
+		s.mu.Lock()
+		ids := s.relatedBrowserIDsLocked(cdpID)
+		for _, rel := range ids {
+			s.deleteGen[rel]++
+			delete(s.states, rel)
+			if s.activeSessionID[rel] == cdpID || rel == cdpID {
+				delete(s.activeSessionID, rel)
+			}
+			delete(s.sessionToTargetID, rel)
+		}
+		s.mu.Unlock()
+
+		abortCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
 		_ = cdpRunner.RunContext(abortCtx, chromedp.Navigate("about:blank"))
+		for _, rel := range ids {
+			s.snapshots.DeleteBrowser(rel)
+		}
 	}
 }
 
@@ -3402,6 +3417,76 @@ func (s *Service) recordToolMetric(ctx context.Context, outcome string) {
 		attribute.String("tool_class", string(loop.ToolClassBuiltin)),
 		attribute.String("outcome", outcome),
 	)
+}
+
+type decisionMetricsReporter interface {
+	DecisionMetricsInstrumented() bool
+}
+
+var (
+	policyEnginePtrType = reflect.TypeOf((*policyengine.Engine)(nil))
+	taintGuardPtrType   = reflect.TypeOf((*taint.Guard)(nil))
+)
+
+// detectPolicyDecisionMetrics reports whether p (or an inner policy wrapped by
+// *taint.Guard or a decorator) has a live hugo.policy.decisions counter wired,
+// and whether *taint.Guard sits in the chain (so taint-guard short-circuits
+// that bypass inner.Decide still emit one decision metric).
+func detectPolicyDecisionMetrics(p ports.Policy) (emitsMetrics bool, isTaintGuard bool) {
+	if p == nil {
+		return false, false
+	}
+	visited := make(map[uintptr]struct{})
+	var walk func(v reflect.Value, depth int) (bool, bool)
+	walk = func(v reflect.Value, depth int) (bool, bool) {
+		if !v.IsValid() || depth > 8 {
+			return false, false
+		}
+		for v.Kind() == reflect.Interface {
+			if v.IsNil() {
+				return false, false
+			}
+			v = v.Elem()
+		}
+
+		guardHere := v.Type() == taintGuardPtrType
+		if v.Type() == policyEnginePtrType {
+			if v.IsNil() {
+				return false, false
+			}
+			dc := v.Elem().FieldByName("decisionsCounter")
+			return dc.IsValid() && !dc.IsZero(), false
+		}
+		if v.CanInterface() {
+			if rep, ok := v.Interface().(decisionMetricsReporter); ok {
+				return rep.DecisionMetricsInstrumented(), guardHere
+			}
+		}
+
+		if v.Kind() == reflect.Pointer {
+			if v.IsNil() {
+				return false, guardHere
+			}
+			ptr := v.Pointer()
+			if _, seen := visited[ptr]; seen {
+				return false, guardHere
+			}
+			visited[ptr] = struct{}{}
+			v = v.Elem()
+		}
+		if v.Kind() != reflect.Struct {
+			return false, guardHere
+		}
+		for _, fieldName := range []string{"inner", "Inner", "policy", "Policy", "delegate", "Delegate", "wrapped", "Wrapped"} {
+			if f := v.FieldByName(fieldName); f.IsValid() {
+				if e, g := walk(f, depth+1); e || g {
+					return e, guardHere || g
+				}
+			}
+		}
+		return false, guardHere
+	}
+	return walk(reflect.ValueOf(p), 0)
 }
 
 func (s *Service) recordPolicyMetric(ctx context.Context, kind ports.ActionKind, outcome ports.PolicyOutcome, step string) {
@@ -4050,12 +4135,23 @@ func (s *Service) cdpWait(ctx context.Context, browserID string, runner snapshot
 }
 
 func (s *Service) checkCDPWaitCondition(ctx context.Context, browserID string, runner snapshot.CDPRunner, wantText, wantRef, wantSelector string) (bool, error) {
+	var refTarget *snapshot.RefTarget
 	if wantRef != "" {
-		if _, err := s.resolveLiveRef(browserID, wantRef); err != nil {
+		rt, err := s.resolveLiveRef(browserID, wantRef)
+		if err != nil {
 			return false, err
 		}
+		if rt.BackendNodeID <= 0 {
+			return false, &snapshot.StaleRefError{
+				Code:    snapshot.StaleRefCode,
+				Ref:     rt.Ref,
+				Reason:  "missing_backend_node_id",
+				Message: fmt.Sprintf("%s: element [%s] has no live CDP node id; call browser_snapshot to refresh element refs", snapshot.StaleRefCode, rt.Ref),
+			}
+		}
+		refTarget = &rt
 	}
-	if wantText == "" && wantSelector == "" {
+	if refTarget == nil && wantText == "" && wantSelector == "" {
 		return true, nil
 	}
 
@@ -4063,6 +4159,60 @@ func (s *Service) checkCDPWaitCondition(ctx context.Context, browserID string, r
 	err := runner.RunContext(ctx, chromedp.Func(func(tCtx context.Context, _ *chromedp.Target) error {
 		retByVal := true
 		silent := true
+		if refTarget != nil {
+			_, _ = chromedp.Call(tCtx, dom.Enable, dom.EnableParams{})
+			resolved, rErr := chromedp.Call(tCtx, dom.ResolveNode, dom.ResolveNodeParams{
+				BackendNodeID: refTarget.BackendNodeID,
+			})
+			if rErr != nil {
+				if isCDPNodeMissingError(rErr) {
+					return &snapshot.StaleRefError{
+						Code:    snapshot.StaleRefCode,
+						Ref:     refTarget.Ref,
+						Reason:  "node_gone",
+						Message: fmt.Sprintf("%s: element [%s] is no longer present in the DOM; call browser_snapshot to refresh element refs", snapshot.StaleRefCode, refTarget.Ref),
+					}
+				}
+				return rErr
+			}
+			if resolved.Object == nil || resolved.Object.ObjectID == "" {
+				return &snapshot.StaleRefError{
+					Code:    snapshot.StaleRefCode,
+					Ref:     refTarget.Ref,
+					Reason:  "node_gone",
+					Message: fmt.Sprintf("%s: element [%s] is no longer present in the DOM; call browser_snapshot to refresh element refs", snapshot.StaleRefCode, refTarget.Ref),
+				}
+			}
+			connRes, cErr := chromedp.Call(tCtx, runtime.CallFunctionOn, runtime.CallFunctionOnParams{
+				ObjectID:            resolved.Object.ObjectID,
+				FunctionDeclaration: `function() { return Boolean(this && (this.isConnected === true || (this.isConnected === undefined && (typeof document === "undefined" || !document.contains || document.contains(this))))); }`,
+				ReturnByValue:       &retByVal,
+				Silent:              &silent,
+			})
+			if cErr != nil {
+				if isCDPNodeMissingError(cErr) {
+					return &snapshot.StaleRefError{
+						Code:    snapshot.StaleRefCode,
+						Ref:     refTarget.Ref,
+						Reason:  "node_gone",
+						Message: fmt.Sprintf("%s: element [%s] is no longer present in the DOM; call browser_snapshot to refresh element refs", snapshot.StaleRefCode, refTarget.Ref),
+					}
+				}
+				return cErr
+			}
+			var connected bool
+			if connRes.Result != nil && len(connRes.Result.Value) > 0 {
+				_ = json.Unmarshal(connRes.Result.Value, &connected)
+			}
+			if !connected {
+				return &snapshot.StaleRefError{
+					Code:    snapshot.StaleRefCode,
+					Ref:     refTarget.Ref,
+					Reason:  "node_detached",
+					Message: fmt.Sprintf("%s: element [%s] is no longer attached to the DOM; call browser_snapshot to refresh element refs", snapshot.StaleRefCode, refTarget.Ref),
+				}
+			}
+		}
 		if wantSelector != "" {
 			selJSON, _ := json.Marshal(wantSelector)
 			res, evalErr := chromedp.Call(tCtx, runtime.Evaluate, runtime.EvaluateParams{
@@ -4102,6 +4252,14 @@ func (s *Service) checkCDPWaitCondition(ctx context.Context, browserID string, r
 		matched = true
 		return nil
 	}))
+	if err != nil && refTarget != nil && !snapshot.IsStaleRef(err) && isCDPNodeMissingError(err) {
+		return false, &snapshot.StaleRefError{
+			Code:    snapshot.StaleRefCode,
+			Ref:     refTarget.Ref,
+			Reason:  "node_gone",
+			Message: fmt.Sprintf("%s: element [%s] is no longer present in the DOM; call browser_snapshot to refresh element refs", snapshot.StaleRefCode, refTarget.Ref),
+		}
+	}
 	return matched, err
 }
 
