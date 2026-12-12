@@ -920,7 +920,7 @@ func (h *LocalHandler) StopTeachSession(ctx context.Context, req gen.StopTeachSe
 	h.svc.saveMeta(acct, sessionID, meta)
 
 	resp := recordingToSession(rec, &meta, compiled, "", false)
-	if !hasExternalOrInlineEvents {
+	if !hasExternalOrInlineEvents && botapp.TransportFromContext(ctx) == botapp.TransportTunnel {
 		resp.EventsRef = nil
 	}
 	h.svc.recordHTTPIdempotency(acct, callerID, http.MethodPost, canonicalPath, idemKey, payloadHash, http.StatusOK, resp)

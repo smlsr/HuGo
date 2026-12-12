@@ -190,6 +190,7 @@ type TeachEvent struct {
 // compiled drafts survive across cloud replicas.
 type teachArtifact struct {
 	Version            int             `json:"version"`
+	CloudManaged       bool            `json:"cloud_managed,omitempty"`
 	MaxDurationSeconds int             `json:"max_duration_seconds,omitempty"`
 	TargetMode         string          `json:"target_mode,omitempty"`
 	StartURL           string          `json:"start_url,omitempty"`
@@ -863,6 +864,10 @@ func (h *Handler) StopTeachSession(ctx context.Context, req gen.StopTeachSession
 			session.EventsRef = &ref
 		}
 	}
+	if (session.EventsRef == nil || strings.TrimSpace(*session.EventsRef) == "") && rec.EventsRef != nil && strings.TrimSpace(*rec.EventsRef) != "" {
+		ref := strings.TrimSpace(*rec.EventsRef)
+		session.EventsRef = &ref
+	}
 
 	if err := h.recordings.Put(ctx, rec); err != nil {
 		h.logOp(ctx, accountID, rec.BotID, "store_error")
@@ -1145,7 +1150,7 @@ func (h *Handler) SaveTeachDraft(ctx context.Context, req gen.SaveTeachDraftRequ
 		meta.deviceID = deviceID
 	}
 	meta.updatedAt = now
-	if blobs != nil && (len(meta.events) > 0 || isCloudTeachArtifactRef(ctx, blobs, rec.EventsRef)) {
+	if blobs != nil && isCloudTeachArtifactRef(ctx, blobs, rec.EventsRef) {
 		if ref, artErr := storeTeachArtifact(ctx, blobs, teachArtifact{
 			Version:            1,
 			MaxDurationSeconds: meta.maxDurationSeconds,
@@ -1718,6 +1723,7 @@ func storeTeachArtifact(ctx context.Context, blobs ports.Blobs, art teachArtifac
 	if art.Version == 0 {
 		art.Version = 1
 	}
+	art.CloudManaged = true
 	art.StartURL = scrubTeachURL(art.StartURL)
 	if art.Draft != nil {
 		cp := cloneTeachDraft(art.Draft)
@@ -1764,14 +1770,15 @@ func loadTeachArtifact(ctx context.Context, blobs ports.Blobs, ref string) (*tea
 }
 
 // isCloudTeachArtifactRef reports whether ref is nil/empty or points to a
-// cloud-managed teachArtifact blob in blobs (as opposed to an external caller-
-// or bot-supplied events_ref that must be preserved untouched).
+// cloud-managed teachArtifact blob in blobs (explicitly tagged cloud_managed:
+// true, as opposed to an external caller- or bot-supplied events_ref that must
+// be preserved untouched).
 func isCloudTeachArtifactRef(ctx context.Context, blobs ports.Blobs, ref *string) bool {
 	if ref == nil || strings.TrimSpace(*ref) == "" {
 		return true
 	}
-	_, ok := loadTeachArtifact(ctx, blobs, *ref)
-	return ok
+	art, ok := loadTeachArtifact(ctx, blobs, *ref)
+	return ok && art.CloudManaged
 }
 
 func computeSkillBundleDigest(skillMD, replayYAML string) (string, []byte) {

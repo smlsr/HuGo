@@ -2820,3 +2820,214 @@ func TestBugbotRound3_FreshReplicaArtifactSyncWithoutInlineEvents(t *testing.T) 
 		t.Fatalf("cold2 lost max_duration_seconds: got %v, want 180", cold2OK.Body.MaxDurationSeconds)
 	}
 }
+
+// TestBugbotRound4Findings covers the 2 Round 4 Bugbot findings.
+func TestBugbotRound4Findings(t *testing.T) {
+	t.Run("r4_finding1_external_json_blob_in_ports_blobs_not_clobbered_on_save", func(t *testing.T) {
+		env := setupTeachTestEnv(t, nil)
+		ctx := context.Background()
+		acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+		ownerTok := mintToken(t, "owner@acme.test", "acme")
+		ownerCtx := enforcer.WithPrincipal(acmeCtx, enforcer.Principal{
+			Subject:   enforcer.SubjectForUser(acmeOwnerID),
+			AccountID: acmeAccountID,
+		})
+
+		// Put a genuine external JSON events blob (with version=1 and events,
+		// but WITHOUT cloud_managed=true) directly into ports.Blobs!
+		extPayload := []byte(`{"version":1,"events":[{"kind":"click","target":"Approve Wire"}]}`)
+		info, err := env.blobs.Put(acmeCtx, bytes.NewReader(extPayload), "application/json")
+		if err != nil {
+			t.Fatalf("blobs.Put external json: %v", err)
+		}
+		extRef := "sha256:" + info.SHA256
+
+		startRec := env.doJSON(t, http.MethodPost, "/api/v1/bots/"+acmeBotAtlasID+"/teach/sessions", ownerTok, map[string]any{
+			"goal": "Preserve external JSON blob in ports.Blobs",
+		}, nil)
+		if startRec.Code != http.StatusOK {
+			t.Fatalf("start status=%d body=%s", startRec.Code, startRec.Body.String())
+		}
+		var started gen.TeachSession
+		_ = json.Unmarshal(startRec.Body.Bytes(), &started)
+		sessionID := *started.Id
+
+		// Stop passing the external events_ref (no inline events).
+		stopRec := env.doJSON(t, http.MethodPost, "/api/v1/teach/sessions/"+sessionID+"/stop", ownerTok, map[string]any{
+			"reason":     "completed",
+			"events_ref": extRef,
+		}, nil)
+		if stopRec.Code != http.StatusOK {
+			t.Fatalf("stop status=%d body=%s", stopRec.Code, stopRec.Body.String())
+		}
+		var stopped gen.TeachSession
+		_ = json.Unmarshal(stopRec.Body.Bytes(), &stopped)
+		if stopped.EventsRef == nil || *stopped.EventsRef != extRef {
+			t.Fatalf("stop response EventsRef = %v, want %q", stopped.EventsRef, extRef)
+		}
+
+		// Save on a brand-new cold replica (empty in-memory meta) so
+		// loadSessionState reads extRef from env.blobs. Must NOT clobber extRef!
+		coldReplica, err := teach.NewHandler(teach.Config{
+			Recordings:     env.mcpStore.TeachRecordings(),
+			Skills:         env.mcpStore.Skills(),
+			SkillRevisions: env.mcpStore.SkillRevisions(),
+			Bots:           env.botsStore.Bots(),
+			Computers:      env.compStore.Computers(),
+			BotLeases:      env.devStore.BotLeases,
+			Devices:        env.devStore.Devices,
+			Blobs:          env.blobs,
+			Commands:       env.commands,
+			Forwarder:      env.forwarder,
+			Bus:            env.bus,
+			Tx:             env.mcpStore,
+			Enforcer:       env.enforcer,
+			Auditor:        env.auditor,
+			Clock:          env.clock,
+		})
+		if err != nil {
+			t.Fatalf("NewHandler coldReplica: %v", err)
+		}
+		saveBody := gen.SaveTeachDraftJSONRequestBody{
+			"name":        "external-blob-preserved-skill",
+			"description": "Must keep external events_ref",
+		}
+		saveResp, err := coldReplica.SaveTeachDraft(ownerCtx, gen.SaveTeachDraftRequestObject{SessionId: sessionID, Body: &saveBody})
+		if err != nil {
+			t.Fatalf("coldReplica SaveTeachDraft err: %v", err)
+		}
+		save202, ok := saveResp.(gen.SaveTeachDraft202JSONResponse)
+		if !ok {
+			t.Fatalf("coldReplica SaveTeachDraft returned %T, want 202", saveResp)
+		}
+		if save202.Body.EventsRef == nil || *save202.Body.EventsRef != extRef {
+			t.Fatalf("save response EventsRef = %v, want preserved %q", save202.Body.EventsRef, extRef)
+		}
+		recAfter, err := env.mcpStore.TeachRecordings().Get(acmeCtx, sessionID)
+		if err != nil || recAfter.EventsRef == nil || *recAfter.EventsRef != extRef {
+			t.Fatalf("persisted rec.EventsRef clobbered: got %v, want %q (err=%v)", recAfter.EventsRef, extRef, err)
+		}
+	})
+
+	t.Run("r4_finding2_stop_response_includes_persisted_events_ref_locally_and_on_cloud", func(t *testing.T) {
+		env := setupTeachTestEnv(t, nil)
+		ctx := context.Background()
+		acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+
+		// Subcase A: Direct local hugod HTTP on loopback (non-tunnel) returns
+		// persisted EventsRef on StopTeachSession (even with no inline events).
+		localHandler, err := teach.NewLocalHandler(env.localSvc)
+		if err != nil {
+			t.Fatalf("NewLocalHandler: %v", err)
+		}
+		localRouter := chi.NewRouter()
+		localRouter.Use(botapi.WithLoopbackTransport)
+		gen.HandlerFromMux(teach.WrapLocalServer(gen.Unimplemented{}, localHandler), localRouter)
+
+		doLocal := func(method, path string, body any) *httptest.ResponseRecorder {
+			b, _ := json.Marshal(body)
+			req := httptest.NewRequest(method, path, bytes.NewReader(b))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			localRouter.ServeHTTP(rec, req)
+			return rec
+		}
+
+		lStart := doLocal(http.MethodPost, "/api/v1/bots/"+acmeBotAtlasID+"/teach/sessions", map[string]any{"goal": "Local stop EventsRef check"})
+		if lStart.Code != http.StatusOK {
+			t.Fatalf("local start status=%d body=%s", lStart.Code, lStart.Body.String())
+		}
+		var lStarted gen.TeachSession
+		_ = json.Unmarshal(lStart.Body.Bytes(), &lStarted)
+
+		lStop := doLocal(http.MethodPost, "/api/v1/teach/sessions/"+*lStarted.Id+"/stop", map[string]any{"reason": "completed"})
+		if lStop.Code != http.StatusOK {
+			t.Fatalf("local stop status=%d body=%s", lStop.Code, lStop.Body.String())
+		}
+		var lStopped gen.TeachSession
+		_ = json.Unmarshal(lStop.Body.Bytes(), &lStopped)
+		lRow, err := env.localStore.TeachRecordings().Get(acmeCtx, *lStarted.Id)
+		if err != nil || lRow.EventsRef == nil || *lRow.EventsRef == "" {
+			t.Fatalf("expected persisted local rec.EventsRef, got %+v err=%v", lRow, err)
+		}
+		if lStopped.EventsRef == nil || *lStopped.EventsRef != *lRow.EventsRef {
+			t.Fatalf("local stop response EventsRef = %v, want persisted %q", lStopped.EventsRef, *lRow.EventsRef)
+		}
+
+		// Subcase B: Cloud Handler.StopTeachSession with blobs==nil and an already
+		// persisted rec.EventsRef copies rec.EventsRef onto the returned/cached response
+		// when hugod returns EventsRef==nil.
+		persistedRef := "sha256:preexisting-cloud-events-ref-42"
+		sessionID := mcpskills.NewULID()
+		now := env.clock.Now().UTC()
+		_ = env.mcpStore.TeachRecordings().Put(acmeCtx, mcpskills.TeachRecording{
+			ID: sessionID, AccountID: acmeAccountID, BotID: acmeBotAtlasID, Goal: "Cloud stop ref sync", Status: teach.StatusRecording, EventsRef: &persistedRef, StartedAt: now,
+		})
+		nilRefFwd := funcForwarder{
+			fn: func(w http.ResponseWriter, _ *http.Request, _ string) error {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"id":     sessionID,
+					"bot_id": acmeBotAtlasID,
+					"status": teach.StatusDrafted,
+					"goal":   "Cloud stop ref sync",
+				})
+				return nil
+			},
+		}
+		cloudNoBlobs, err := teach.NewHandler(teach.Config{
+			Recordings:     env.mcpStore.TeachRecordings(),
+			Skills:         env.mcpStore.Skills(),
+			SkillRevisions: env.mcpStore.SkillRevisions(),
+			Bots:           env.botsStore.Bots(),
+			Computers:      env.compStore.Computers(),
+			BotLeases:      env.devStore.BotLeases,
+			Devices:        env.devStore.Devices,
+			Blobs:          nil,
+			Commands:       env.commands,
+			Forwarder:      nilRefFwd,
+			Tx:             env.mcpStore,
+			Enforcer:       env.enforcer,
+			Auditor:        env.auditor,
+			Clock:          env.clock,
+		})
+		if err != nil {
+			t.Fatalf("NewHandler cloudNoBlobs: %v", err)
+		}
+		ownerCtx := enforcer.WithPrincipal(acmeCtx, enforcer.Principal{
+			Subject:   enforcer.SubjectForUser(acmeOwnerID),
+			AccountID: acmeAccountID,
+		})
+		idem := "r4-stop-ref-sync"
+		stopBody := gen.StopTeachSessionJSONRequestBody{"reason": "completed"}
+		resp1, err := cloudNoBlobs.StopTeachSession(ownerCtx, gen.StopTeachSessionRequestObject{
+			SessionId: sessionID,
+			Params:    gen.StopTeachSessionParams{IdempotencyKey: &idem},
+			Body:      &stopBody,
+		})
+		if err != nil {
+			t.Fatalf("cloudNoBlobs StopTeachSession err: %v", err)
+		}
+		ok1, ok := resp1.(gen.StopTeachSession200JSONResponse)
+		if !ok {
+			t.Fatalf("cloudNoBlobs StopTeachSession returned %T, want 200", resp1)
+		}
+		if ok1.Body.EventsRef == nil || *ok1.Body.EventsRef != persistedRef {
+			t.Fatalf("cloud stop response EventsRef = %v, want persisted %q", ok1.Body.EventsRef, persistedRef)
+		}
+		// Idempotent replay must also return persistedRef!
+		resp2, err := cloudNoBlobs.StopTeachSession(ownerCtx, gen.StopTeachSessionRequestObject{
+			SessionId: sessionID,
+			Params:    gen.StopTeachSessionParams{IdempotencyKey: &idem},
+			Body:      &stopBody,
+		})
+		if err != nil {
+			t.Fatalf("cloudNoBlobs StopTeachSession replay err: %v", err)
+		}
+		ok2, ok := resp2.(gen.StopTeachSession200JSONResponse)
+		if !ok || ok2.Body.EventsRef == nil || *ok2.Body.EventsRef != persistedRef {
+			t.Fatalf("cloud stop idempotent replay EventsRef = %v, want %q", ok2.Body.EventsRef, persistedRef)
+		}
+	})
+}
