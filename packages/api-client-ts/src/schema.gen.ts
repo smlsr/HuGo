@@ -168,10 +168,33 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List oidc providers */
+        /**
+         * List oidc providers
+         * @description Lists OIDC identity providers configured for the authenticated caller's
+         *     active tenant account (`acct:<account_id>`), ordered deterministically by
+         *     ULID with cursor pagination (`cursor`, `limit`).
+         *
+         *     - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+         *     - Responses project onto `OidcProvider` and never include `secret_ref`,
+         *       client secrets, or `account_id`.
+         */
         get: operations["listOidcProviders"];
         put?: never;
-        /** Create oidc provider */
+        /**
+         * Create oidc provider
+         * @description Creates an OIDC identity provider for the authenticated caller's active
+         *     tenant account.
+         *
+         *     - Normalizes and validates fields via `ssokit/provider` (`Normalize` and
+         *       `Validate`), returning `422 validation_failed` with a JSON `pointer` on
+         *       invalid fields.
+         *     - Accepts only write-only `secret_ref` references (`env:`, `gsm:`, or
+         *       `keychain:` scheme) or empty for public PKCE clients; raw client secrets
+         *       are rejected with `422` and never echoed or logged.
+         *     - Enforces at most one enabled provider per `idp` slug per tenant (`409
+         *       conflict` on duplicate enabled `idp`).
+         *     - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+         */
         post: operations["createOidcProvider"];
         delete?: never;
         options?: never;
@@ -192,7 +215,19 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Update oidc provider */
+        /**
+         * Update oidc provider
+         * @description Partially updates an existing OIDC identity provider belonging to the
+         *     authenticated caller's active tenant account.
+         *
+         *     - Addressing a missing provider or a provider belonging to another tenant
+         *       returns `404 not_found` without leaking existence and writes an
+         *       email-free refusal audit row.
+         *     - Normalizes and validates merged fields via `ssokit/provider` (`422`
+         *       with JSON pointer on failure) and never returns or logs `secret_ref` or
+         *       client secrets.
+         *     - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+         */
         patch: operations["updateOidcProvider"];
         trace?: never;
     };
@@ -205,7 +240,21 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Test oidc provider */
+        /**
+         * Test oidc provider
+         * @description Probes the stored OIDC provider's issuer discovery document
+         *     (`/.well-known/openid-configuration`) and JWKS endpoint (`jwks_uri`) using
+         *     `ssokit/oidc.ProbeIssuer`, strictly bounded to a 5-second timeout.
+         *
+         *     - Returns `200 OK` with `OidcProviderTestResult` (`reachable: true`,
+         *       `discovery_reachable: true`, `jwks_reachable: true`) when both discovery
+         *       and JWKS succeed within the timeout.
+         *     - Returns `503 upstream_unavailable` (`application/problem+json`) when the
+         *       issuer times out, is unreachable, or serves invalid discovery/JWKS.
+         *     - Addressing a missing or cross-tenant provider returns `404 not_found`
+         *       with an email-free refusal audit row.
+         *     - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+         */
         post: operations["testOidcProvider"];
         delete?: never;
         options?: never;
@@ -2351,12 +2400,91 @@ export interface components {
         };
         /** @description Projection of table `oidc_providers` (secret and tenant columns never returned). */
         OidcProvider: {
+            /** @description Canonical OIDC provider ULID. */
             id?: string;
+            /** @description Short lowercase provider slug (`^[a-z][a-z0-9-]{0,31}$`, e.g. `okta`, `entra`, `fake`). */
             idp?: string;
+            /** @description OIDC issuer URL. */
             issuer?: string;
+            /** @description OIDC relying-party client identifier. */
             client_id?: string;
             redirect_uris?: unknown;
+            /** @description Whether this provider is enabled for sign-in (at most one enabled provider per `idp` per account). */
             enabled?: boolean;
+        };
+        /** @description Paginated list of OIDC identity providers for the authenticated caller's tenant (`secret_ref` and tenant columns never returned). */
+        OidcProviderList: {
+            items: components["schemas"]["OidcProvider"][];
+            /** @description Opaque cursor token for fetching the next page; omitted on the final page. */
+            next_cursor?: string;
+        };
+        /** @description Request payload to create a tenant-scoped OIDC identity provider. `secret_ref` is write-only (`env:`, `gsm:`, or `keychain:` only) and is never returned or logged; raw client secrets are rejected with 422. */
+        OidcProviderCreateRequest: {
+            /** @description Short lowercase provider slug (`^[a-z][a-z0-9-]{0,31}$`). */
+            idp?: string;
+            /** @description Absolute http(s) OIDC issuer URL. */
+            issuer?: string;
+            /** @description OIDC relying-party client identifier. */
+            client_id?: string;
+            /** @description Allowed OAuth/OIDC callback redirect URIs. */
+            redirect_uris?: string[];
+            /** @description Optional secret reference (`env:`, `gsm:`, or `keychain:` scheme only; empty for public PKCE clients). Never returned or logged. */
+            secret_ref?: string;
+            /** @description Whether the provider is enabled for sign-in (at most one enabled record per `idp` per account). */
+            enabled?: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Partial update payload for an existing tenant-scoped OIDC identity provider. Omitted fields retain their stored values; `secret_ref` is write-only and never returned. */
+        OidcProviderUpdateRequest: {
+            /** @description Short lowercase provider slug (`^[a-z][a-z0-9-]{0,31}$`). */
+            idp?: string;
+            /** @description Absolute http(s) OIDC issuer URL. */
+            issuer?: string;
+            /** @description OIDC relying-party client identifier. */
+            client_id?: string;
+            /** @description Allowed OAuth/OIDC callback redirect URIs. */
+            redirect_uris?: string[];
+            /** @description Optional secret reference (`env:`, `gsm:`, or `keychain:`; empty string clears the reference for public PKCE). Never returned or logged. */
+            secret_ref?: string;
+            /** @description Whether the provider is enabled for sign-in. */
+            enabled?: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Optional probe options payload for `POST /api/v1/oidc-providers/{providerId}:test` (may be empty `{}`). */
+        OidcProviderTestRequest: {
+            [key: string]: unknown;
+        };
+        /** @description OIDC issuer discovery and JWKS reachability probe result (`secret_ref` and tenant columns never returned). */
+        OidcProviderTestResult: {
+            /** @description Canonical OIDC provider ULID. */
+            id?: string;
+            /** @description Short lowercase provider slug. */
+            idp?: string;
+            /** @description Probed OIDC issuer URL. */
+            issuer?: string;
+            /** @description Configured OIDC relying-party client identifier. */
+            client_id?: string;
+            redirect_uris?: unknown;
+            /** @description Whether this provider is currently enabled for sign-in. */
+            enabled?: boolean;
+            /** @description True when both OIDC discovery and JWKS endpoints answered cleanly within the 5s probe timeout. */
+            reachable?: boolean;
+            /** @description True when `/.well-known/openid-configuration` returned a valid discovery document matching the issuer. */
+            discovery_reachable?: boolean;
+            /** @description True when the discovered `jwks_uri` returned a valid JSON Web Key Set. */
+            jwks_reachable?: boolean;
+            /**
+             * Format: date-time
+             * @description UTC RFC 3339 timestamp when the issuer probe completed.
+             */
+            checked_at?: string;
+            /**
+             * Format: int64
+             * @description End-to-end issuer discovery and JWKS probe duration in milliseconds.
+             */
+            latency_ms?: number;
         };
         /** @description ScimResource: fields are completed by the owning ticket before code (rule 18). */
         ScimResource: {
@@ -3192,19 +3320,17 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache provider configuration. */
+                    "Cache-Control"?: string;
+                    /** @description Optional RFC 8288 pagination link (`<...>; rel="next"`) when more pages exist. */
+                    Link?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "items": []
-                     *     }
-                     */
-                    "application/json": {
-                        items: components["schemas"]["OidcProvider"][];
-                        next_cursor?: string;
-                    };
+                    "application/json": components["schemas"]["OidcProviderList"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -3229,10 +3355,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["OidcProviderCreateRequest"];
             };
         };
         responses: {
@@ -3240,11 +3363,14 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache provider configuration. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["OidcProvider"];
                 };
             };
@@ -3266,16 +3392,14 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @example 01J00000000000000000000050 */
                 providerId: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["OidcProviderUpdateRequest"];
             };
         };
         responses: {
@@ -3283,11 +3407,14 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache provider configuration. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["OidcProvider"];
                 };
             };
@@ -3309,16 +3436,14 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @example 01J00000000000000000000050 */
                 providerId: string;
             };
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["OidcProviderTestRequest"];
             };
         };
         responses: {
@@ -3326,12 +3451,15 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache probe results. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["OidcProvider"];
+                    "application/json": components["schemas"]["OidcProviderTestResult"];
                 };
             };
             400: components["responses"]["BadRequest"];

@@ -632,15 +632,127 @@ components:
         id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical OIDC provider ULID.
         idp:
           type: string
+          description: Short lowercase provider slug (`^[a-z][a-z0-9-]{0,31}$`, e.g. `okta`, `entra`, `fake`).
         issuer:
           type: string
+          description: OIDC issuer URL.
         client_id:
           type: string
+          description: OIDC relying-party client identifier.
         redirect_uris: {}
         enabled:
           type: boolean
+          description: Whether this provider is enabled for sign-in (at most one enabled provider per `idp` per account).
+    OidcProviderList:
+      type: object
+      description: Paginated list of OIDC identity providers for the authenticated caller's tenant (`secret_ref` and tenant columns never returned).
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OidcProvider'
+        next_cursor:
+          type: string
+          description: Opaque cursor token for fetching the next page; omitted on the final page.
+    OidcProviderCreateRequest:
+      type: object
+      description: Request payload to create a tenant-scoped OIDC identity provider. `secret_ref` is write-only (`env:`, `gsm:`, or `keychain:` only) and is never returned or logged; raw client secrets are rejected with 422.
+      additionalProperties: true
+      properties:
+        idp:
+          type: string
+          description: Short lowercase provider slug (`^[a-z][a-z0-9-]{0,31}$`).
+        issuer:
+          type: string
+          description: Absolute http(s) OIDC issuer URL.
+        client_id:
+          type: string
+          description: OIDC relying-party client identifier.
+        redirect_uris:
+          type: array
+          description: Allowed OAuth/OIDC callback redirect URIs.
+          items:
+            type: string
+        secret_ref:
+          type: string
+          writeOnly: true
+          description: Optional secret reference (`env:`, `gsm:`, or `keychain:` scheme only; empty for public PKCE clients). Never returned or logged.
+        enabled:
+          type: boolean
+          description: Whether the provider is enabled for sign-in (at most one enabled record per `idp` per account).
+    OidcProviderUpdateRequest:
+      type: object
+      description: Partial update payload for an existing tenant-scoped OIDC identity provider. Omitted fields retain their stored values; `secret_ref` is write-only and never returned.
+      additionalProperties: true
+      properties:
+        idp:
+          type: string
+          description: Short lowercase provider slug (`^[a-z][a-z0-9-]{0,31}$`).
+        issuer:
+          type: string
+          description: Absolute http(s) OIDC issuer URL.
+        client_id:
+          type: string
+          description: OIDC relying-party client identifier.
+        redirect_uris:
+          type: array
+          description: Allowed OAuth/OIDC callback redirect URIs.
+          items:
+            type: string
+        secret_ref:
+          type: string
+          writeOnly: true
+          description: Optional secret reference (`env:`, `gsm:`, or `keychain:`; empty string clears the reference for public PKCE). Never returned or logged.
+        enabled:
+          type: boolean
+          description: Whether the provider is enabled for sign-in.
+    OidcProviderTestRequest:
+      type: object
+      description: Optional probe options payload for `POST /api/v1/oidc-providers/{providerId}:test` (may be empty `{}`).
+      additionalProperties: true
+    OidcProviderTestResult:
+      type: object
+      description: OIDC issuer discovery and JWKS reachability probe result (`secret_ref` and tenant columns never returned).
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical OIDC provider ULID.
+        idp:
+          type: string
+          description: Short lowercase provider slug.
+        issuer:
+          type: string
+          description: Probed OIDC issuer URL.
+        client_id:
+          type: string
+          description: Configured OIDC relying-party client identifier.
+        redirect_uris: {}
+        enabled:
+          type: boolean
+          description: Whether this provider is currently enabled for sign-in.
+        reachable:
+          type: boolean
+          description: True when both OIDC discovery and JWKS endpoints answered cleanly within the 5s probe timeout.
+        discovery_reachable:
+          type: boolean
+          description: True when `/.well-known/openid-configuration` returned a valid discovery document matching the issuer.
+        jwks_reachable:
+          type: boolean
+          description: True when the discovered `jwks_uri` returned a valid JSON Web Key Set.
+        checked_at:
+          type: string
+          format: date-time
+          description: UTC RFC 3339 timestamp when the issuer probe completed.
+        latency_ms:
+          type: integer
+          format: int64
+          description: End-to-end issuer discovery and JWKS probe duration in milliseconds.
     ScimResource:
       type: object
       description: 'ScimResource: fields are completed by the owning ticket before code (rule 18).'

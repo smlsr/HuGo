@@ -8,6 +8,7 @@ import (
 	"compress/flate"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -287,12 +288,110 @@ type MyPermissions struct {
 
 // OidcProvider Projection of table `oidc_providers` (secret and tenant columns never returned).
 type OidcProvider struct {
-	ClientId     *string `json:"client_id,omitempty"`
-	Enabled      *bool   `json:"enabled,omitempty"`
-	Id           *string `json:"id,omitempty"`
-	Idp          *string `json:"idp,omitempty"`
+	// ClientId OIDC relying-party client identifier.
+	ClientId *string `json:"client_id,omitempty"`
+
+	// Enabled Whether this provider is enabled for sign-in (at most one enabled provider per `idp` per account).
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// Id Canonical OIDC provider ULID.
+	Id *string `json:"id,omitempty"`
+
+	// Idp Short lowercase provider slug (`^[a-z][a-z0-9-]{0,31}$`, e.g. `okta`, `entra`, `fake`).
+	Idp *string `json:"idp,omitempty"`
+
+	// Issuer OIDC issuer URL.
 	Issuer       *string `json:"issuer,omitempty"`
 	RedirectUris any     `json:"redirect_uris,omitempty"`
+}
+
+// OidcProviderCreateRequest Request payload to create a tenant-scoped OIDC identity provider. `secret_ref` is write-only (`env:`, `gsm:`, or `keychain:` only) and is never returned or logged; raw client secrets are rejected with 422.
+type OidcProviderCreateRequest struct {
+	// ClientId OIDC relying-party client identifier.
+	ClientId *string `json:"client_id,omitempty"`
+
+	// Enabled Whether the provider is enabled for sign-in (at most one enabled record per `idp` per account).
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// Idp Short lowercase provider slug (`^[a-z][a-z0-9-]{0,31}$`).
+	Idp *string `json:"idp,omitempty"`
+
+	// Issuer Absolute http(s) OIDC issuer URL.
+	Issuer *string `json:"issuer,omitempty"`
+
+	// RedirectUris Allowed OAuth/OIDC callback redirect URIs.
+	RedirectUris *[]string `json:"redirect_uris,omitempty"`
+
+	// SecretRef Optional secret reference (`env:`, `gsm:`, or `keychain:` scheme only; empty for public PKCE clients). Never returned or logged.
+	SecretRef            *string        `json:"secret_ref,omitempty"`
+	AdditionalProperties map[string]any `json:"-"`
+}
+
+// OidcProviderList Paginated list of OIDC identity providers for the authenticated caller's tenant (`secret_ref` and tenant columns never returned).
+type OidcProviderList struct {
+	Items []OidcProvider `json:"items"`
+
+	// NextCursor Opaque cursor token for fetching the next page; omitted on the final page.
+	NextCursor *string `json:"next_cursor,omitempty"`
+}
+
+// OidcProviderTestRequest Optional probe options payload for `POST /api/v1/oidc-providers/{providerId}:test` (may be empty `{}`).
+type OidcProviderTestRequest map[string]any
+
+// OidcProviderTestResult OIDC issuer discovery and JWKS reachability probe result (`secret_ref` and tenant columns never returned).
+type OidcProviderTestResult struct {
+	// CheckedAt UTC RFC 3339 timestamp when the issuer probe completed.
+	CheckedAt *time.Time `json:"checked_at,omitempty"`
+
+	// ClientId Configured OIDC relying-party client identifier.
+	ClientId *string `json:"client_id,omitempty"`
+
+	// DiscoveryReachable True when `/.well-known/openid-configuration` returned a valid discovery document matching the issuer.
+	DiscoveryReachable *bool `json:"discovery_reachable,omitempty"`
+
+	// Enabled Whether this provider is currently enabled for sign-in.
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// Id Canonical OIDC provider ULID.
+	Id *string `json:"id,omitempty"`
+
+	// Idp Short lowercase provider slug.
+	Idp *string `json:"idp,omitempty"`
+
+	// Issuer Probed OIDC issuer URL.
+	Issuer *string `json:"issuer,omitempty"`
+
+	// JwksReachable True when the discovered `jwks_uri` returned a valid JSON Web Key Set.
+	JwksReachable *bool `json:"jwks_reachable,omitempty"`
+
+	// LatencyMs End-to-end issuer discovery and JWKS probe duration in milliseconds.
+	LatencyMs *int64 `json:"latency_ms,omitempty"`
+
+	// Reachable True when both OIDC discovery and JWKS endpoints answered cleanly within the 5s probe timeout.
+	Reachable    *bool `json:"reachable,omitempty"`
+	RedirectUris any   `json:"redirect_uris,omitempty"`
+}
+
+// OidcProviderUpdateRequest Partial update payload for an existing tenant-scoped OIDC identity provider. Omitted fields retain their stored values; `secret_ref` is write-only and never returned.
+type OidcProviderUpdateRequest struct {
+	// ClientId OIDC relying-party client identifier.
+	ClientId *string `json:"client_id,omitempty"`
+
+	// Enabled Whether the provider is enabled for sign-in.
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// Idp Short lowercase provider slug (`^[a-z][a-z0-9-]{0,31}$`).
+	Idp *string `json:"idp,omitempty"`
+
+	// Issuer Absolute http(s) OIDC issuer URL.
+	Issuer *string `json:"issuer,omitempty"`
+
+	// RedirectUris Allowed OAuth/OIDC callback redirect URIs.
+	RedirectUris *[]string `json:"redirect_uris,omitempty"`
+
+	// SecretRef Optional secret reference (`env:`, `gsm:`, or `keychain:`; empty string clears the reference for public PKCE). Never returned or logged.
+	SecretRef            *string        `json:"secret_ref,omitempty"`
+	AdditionalProperties map[string]any `json:"-"`
 }
 
 // PermissionPair One Casbin `(obj, act)` capability pair permitted for the authenticated caller.
@@ -1077,24 +1176,15 @@ type ListOidcProvidersParams struct {
 	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
-// CreateOidcProviderJSONBody defines body for CreateOidcProvider for application/json ContentType.
-type CreateOidcProviderJSONBody map[string]any
-
 // CreateOidcProviderParams defines parameters for CreateOidcProvider.
 type CreateOidcProviderParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
 
-// UpdateOidcProviderJSONBody defines body for UpdateOidcProvider for application/json ContentType.
-type UpdateOidcProviderJSONBody map[string]any
-
 // UpdateOidcProviderParams defines parameters for UpdateOidcProvider.
 type UpdateOidcProviderParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
-
-// TestOidcProviderJSONBody defines body for TestOidcProvider for application/json ContentType.
-type TestOidcProviderJSONBody map[string]any
 
 // TestOidcProviderParams defines parameters for TestOidcProvider.
 type TestOidcProviderParams struct {
@@ -1567,13 +1657,13 @@ type PutMcpToolPolicyJSONRequestBody PutMcpToolPolicyJSONBody
 type PutSharedMemoryJSONRequestBody PutSharedMemoryJSONBody
 
 // CreateOidcProviderJSONRequestBody defines body for CreateOidcProvider for application/json ContentType.
-type CreateOidcProviderJSONRequestBody CreateOidcProviderJSONBody
+type CreateOidcProviderJSONRequestBody = OidcProviderCreateRequest
 
 // UpdateOidcProviderJSONRequestBody defines body for UpdateOidcProvider for application/json ContentType.
-type UpdateOidcProviderJSONRequestBody UpdateOidcProviderJSONBody
+type UpdateOidcProviderJSONRequestBody = OidcProviderUpdateRequest
 
 // TestOidcProviderJSONRequestBody defines body for TestOidcProvider for application/json ContentType.
-type TestOidcProviderJSONRequestBody TestOidcProviderJSONBody
+type TestOidcProviderJSONRequestBody = OidcProviderTestRequest
 
 // InstallPluginJSONRequestBody defines body for InstallPlugin for application/json ContentType.
 type InstallPluginJSONRequestBody InstallPluginJSONBody
@@ -1655,6 +1745,292 @@ type ScimCreateUserJSONRequestBody ScimCreateUserJSONBody
 
 // ScimPatchUserJSONRequestBody defines body for ScimPatchUser for application/json ContentType.
 type ScimPatchUserJSONRequestBody ScimPatchUserJSONBody
+
+// Getter for additional properties for OidcProviderCreateRequest. Returns the specified
+// element and whether it was found
+func (a OidcProviderCreateRequest) Get(fieldName string) (value any, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for OidcProviderCreateRequest
+func (a *OidcProviderCreateRequest) Set(fieldName string, value any) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]any)
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for OidcProviderCreateRequest to handle AdditionalProperties
+func (a *OidcProviderCreateRequest) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := runtime.JSONUnmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["client_id"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.ClientId)
+		if err != nil {
+			return fmt.Errorf("error reading 'client_id': %w", err)
+		}
+		delete(object, "client_id")
+	}
+
+	if raw, found := object["enabled"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Enabled)
+		if err != nil {
+			return fmt.Errorf("error reading 'enabled': %w", err)
+		}
+		delete(object, "enabled")
+	}
+
+	if raw, found := object["idp"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Idp)
+		if err != nil {
+			return fmt.Errorf("error reading 'idp': %w", err)
+		}
+		delete(object, "idp")
+	}
+
+	if raw, found := object["issuer"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Issuer)
+		if err != nil {
+			return fmt.Errorf("error reading 'issuer': %w", err)
+		}
+		delete(object, "issuer")
+	}
+
+	if raw, found := object["redirect_uris"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.RedirectUris)
+		if err != nil {
+			return fmt.Errorf("error reading 'redirect_uris': %w", err)
+		}
+		delete(object, "redirect_uris")
+	}
+
+	if raw, found := object["secret_ref"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.SecretRef)
+		if err != nil {
+			return fmt.Errorf("error reading 'secret_ref': %w", err)
+		}
+		delete(object, "secret_ref")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]any)
+		for fieldName, fieldBuf := range object {
+			var fieldVal any
+			err := runtime.JSONUnmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for OidcProviderCreateRequest to handle AdditionalProperties
+func (a OidcProviderCreateRequest) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	if a.ClientId != nil {
+		object["client_id"], err = runtime.JSONMarshal(a.ClientId)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'client_id': %w", err)
+		}
+	}
+
+	if a.Enabled != nil {
+		object["enabled"], err = runtime.JSONMarshal(a.Enabled)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'enabled': %w", err)
+		}
+	}
+
+	if a.Idp != nil {
+		object["idp"], err = runtime.JSONMarshal(a.Idp)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'idp': %w", err)
+		}
+	}
+
+	if a.Issuer != nil {
+		object["issuer"], err = runtime.JSONMarshal(a.Issuer)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'issuer': %w", err)
+		}
+	}
+
+	if a.RedirectUris != nil {
+		object["redirect_uris"], err = runtime.JSONMarshal(a.RedirectUris)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'redirect_uris': %w", err)
+		}
+	}
+
+	if a.SecretRef != nil {
+		object["secret_ref"], err = runtime.JSONMarshal(a.SecretRef)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'secret_ref': %w", err)
+		}
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = runtime.JSONMarshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return runtime.JSONMarshal(object)
+}
+
+// Getter for additional properties for OidcProviderUpdateRequest. Returns the specified
+// element and whether it was found
+func (a OidcProviderUpdateRequest) Get(fieldName string) (value any, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for OidcProviderUpdateRequest
+func (a *OidcProviderUpdateRequest) Set(fieldName string, value any) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]any)
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for OidcProviderUpdateRequest to handle AdditionalProperties
+func (a *OidcProviderUpdateRequest) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := runtime.JSONUnmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["client_id"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.ClientId)
+		if err != nil {
+			return fmt.Errorf("error reading 'client_id': %w", err)
+		}
+		delete(object, "client_id")
+	}
+
+	if raw, found := object["enabled"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Enabled)
+		if err != nil {
+			return fmt.Errorf("error reading 'enabled': %w", err)
+		}
+		delete(object, "enabled")
+	}
+
+	if raw, found := object["idp"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Idp)
+		if err != nil {
+			return fmt.Errorf("error reading 'idp': %w", err)
+		}
+		delete(object, "idp")
+	}
+
+	if raw, found := object["issuer"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Issuer)
+		if err != nil {
+			return fmt.Errorf("error reading 'issuer': %w", err)
+		}
+		delete(object, "issuer")
+	}
+
+	if raw, found := object["redirect_uris"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.RedirectUris)
+		if err != nil {
+			return fmt.Errorf("error reading 'redirect_uris': %w", err)
+		}
+		delete(object, "redirect_uris")
+	}
+
+	if raw, found := object["secret_ref"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.SecretRef)
+		if err != nil {
+			return fmt.Errorf("error reading 'secret_ref': %w", err)
+		}
+		delete(object, "secret_ref")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]any)
+		for fieldName, fieldBuf := range object {
+			var fieldVal any
+			err := runtime.JSONUnmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for OidcProviderUpdateRequest to handle AdditionalProperties
+func (a OidcProviderUpdateRequest) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	if a.ClientId != nil {
+		object["client_id"], err = runtime.JSONMarshal(a.ClientId)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'client_id': %w", err)
+		}
+	}
+
+	if a.Enabled != nil {
+		object["enabled"], err = runtime.JSONMarshal(a.Enabled)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'enabled': %w", err)
+		}
+	}
+
+	if a.Idp != nil {
+		object["idp"], err = runtime.JSONMarshal(a.Idp)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'idp': %w", err)
+		}
+	}
+
+	if a.Issuer != nil {
+		object["issuer"], err = runtime.JSONMarshal(a.Issuer)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'issuer': %w", err)
+		}
+	}
+
+	if a.RedirectUris != nil {
+		object["redirect_uris"], err = runtime.JSONMarshal(a.RedirectUris)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'redirect_uris': %w", err)
+		}
+	}
+
+	if a.SecretRef != nil {
+		object["secret_ref"], err = runtime.JSONMarshal(a.SecretRef)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'secret_ref': %w", err)
+		}
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = runtime.JSONMarshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return runtime.JSONMarshal(object)
+}
 
 // RequestEditorFn is the function signature for the RequestEditor callback function
 type RequestEditorFn func(ctx context.Context, req *http.Request) error
@@ -2795,10 +3171,31 @@ type ClientInterface interface {
 
 	// ListOidcProviders List oidc providers
 	//
+	// Lists OIDC identity providers configured for the authenticated caller's
+	// active tenant account (`acct:<account_id>`), ordered deterministically by
+	// ULID with cursor pagination (`cursor`, `limit`).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+	// - Responses project onto `OidcProvider` and never include `secret_ref`,
+	//   client secrets, or `account_id`.
+	//
 	// Corresponds with GET /api/v1/oidc-providers (the `ListOidcProviders` operationId).
 	ListOidcProviders(ctx context.Context, params *ListOidcProvidersParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CreateOidcProviderWithBody Create oidc provider
+	//
+	// Creates an OIDC identity provider for the authenticated caller's active
+	// tenant account.
+	//
+	// - Normalizes and validates fields via `ssokit/provider` (`Normalize` and
+	//   `Validate`), returning `422 validation_failed` with a JSON `pointer` on
+	//   invalid fields.
+	// - Accepts only write-only `secret_ref` references (`env:`, `gsm:`, or
+	//   `keychain:` scheme) or empty for public PKCE clients; raw client secrets
+	//   are rejected with `422` and never echoed or logged.
+	// - Enforces at most one enabled provider per `idp` slug per tenant (`409
+	//   conflict` on duplicate enabled `idp`).
+	// - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2807,12 +3204,36 @@ type ClientInterface interface {
 
 	// CreateOidcProvider Create oidc provider
 	//
+	// Creates an OIDC identity provider for the authenticated caller's active
+	// tenant account.
+	//
+	// - Normalizes and validates fields via `ssokit/provider` (`Normalize` and
+	//   `Validate`), returning `422 validation_failed` with a JSON `pointer` on
+	//   invalid fields.
+	// - Accepts only write-only `secret_ref` references (`env:`, `gsm:`, or
+	//   `keychain:` scheme) or empty for public PKCE clients; raw client secrets
+	//   are rejected with `422` and never echoed or logged.
+	// - Enforces at most one enabled provider per `idp` slug per tenant (`409
+	//   conflict` on duplicate enabled `idp`).
+	// - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /api/v1/oidc-providers (the `CreateOidcProvider` operationId).
 	CreateOidcProvider(ctx context.Context, params *CreateOidcProviderParams, body CreateOidcProviderJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UpdateOidcProviderWithBody Update oidc provider
+	//
+	// Partially updates an existing OIDC identity provider belonging to the
+	// authenticated caller's active tenant account.
+	//
+	// - Addressing a missing provider or a provider belonging to another tenant
+	//   returns `404 not_found` without leaking existence and writes an
+	//   email-free refusal audit row.
+	// - Normalizes and validates merged fields via `ssokit/provider` (`422`
+	//   with JSON pointer on failure) and never returns or logs `secret_ref` or
+	//   client secrets.
+	// - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2821,6 +3242,17 @@ type ClientInterface interface {
 
 	// UpdateOidcProvider Update oidc provider
 	//
+	// Partially updates an existing OIDC identity provider belonging to the
+	// authenticated caller's active tenant account.
+	//
+	// - Addressing a missing provider or a provider belonging to another tenant
+	//   returns `404 not_found` without leaking existence and writes an
+	//   email-free refusal audit row.
+	// - Normalizes and validates merged fields via `ssokit/provider` (`422`
+	//   with JSON pointer on failure) and never returns or logs `secret_ref` or
+	//   client secrets.
+	// - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with PATCH /api/v1/oidc-providers/{providerId} (the `UpdateOidcProvider` operationId).
@@ -2828,12 +3260,38 @@ type ClientInterface interface {
 
 	// TestOidcProviderWithBody Test oidc provider
 	//
+	// Probes the stored OIDC provider's issuer discovery document
+	// (`/.well-known/openid-configuration`) and JWKS endpoint (`jwks_uri`) using
+	// `ssokit/oidc.ProbeIssuer`, strictly bounded to a 5-second timeout.
+	//
+	// - Returns `200 OK` with `OidcProviderTestResult` (`reachable: true`,
+	//   `discovery_reachable: true`, `jwks_reachable: true`) when both discovery
+	//   and JWKS succeed within the timeout.
+	// - Returns `503 upstream_unavailable` (`application/problem+json`) when the
+	//   issuer times out, is unreachable, or serves invalid discovery/JWKS.
+	// - Addressing a missing or cross-tenant provider returns `404 not_found`
+	//   with an email-free refusal audit row.
+	// - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /api/v1/oidc-providers/{providerId}:test (the `TestOidcProvider` operationId).
 	TestOidcProviderWithBody(ctx context.Context, providerId string, params *TestOidcProviderParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// TestOidcProvider Test oidc provider
+	//
+	// Probes the stored OIDC provider's issuer discovery document
+	// (`/.well-known/openid-configuration`) and JWKS endpoint (`jwks_uri`) using
+	// `ssokit/oidc.ProbeIssuer`, strictly bounded to a 5-second timeout.
+	//
+	// - Returns `200 OK` with `OidcProviderTestResult` (`reachable: true`,
+	//   `discovery_reachable: true`, `jwks_reachable: true`) when both discovery
+	//   and JWKS succeed within the timeout.
+	// - Returns `503 upstream_unavailable` (`application/problem+json`) when the
+	//   issuer times out, is unreachable, or serves invalid discovery/JWKS.
+	// - Addressing a missing or cross-tenant provider returns `404 not_found`
+	//   with an email-free refusal audit row.
+	// - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -6029,6 +6487,14 @@ func (c *Client) PutSharedMemory(ctx context.Context, params *PutSharedMemoryPar
 
 // ListOidcProviders List oidc providers
 //
+// Lists OIDC identity providers configured for the authenticated caller's
+// active tenant account (`acct:<account_id>`), ordered deterministically by
+// ULID with cursor pagination (`cursor`, `limit`).
+//
+//   - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+//   - Responses project onto `OidcProvider` and never include `secret_ref`,
+//     client secrets, or `account_id`.
+//
 // Corresponds with GET /api/v1/oidc-providers (the `ListOidcProviders` operationId).
 func (c *Client) ListOidcProviders(ctx context.Context, params *ListOidcProvidersParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListOidcProvidersRequest(c.Server, params)
@@ -6043,6 +6509,19 @@ func (c *Client) ListOidcProviders(ctx context.Context, params *ListOidcProvider
 }
 
 // CreateOidcProviderWithBody Create oidc provider
+//
+// Creates an OIDC identity provider for the authenticated caller's active
+// tenant account.
+//
+//   - Normalizes and validates fields via `ssokit/provider` (`Normalize` and
+//     `Validate`), returning `422 validation_failed` with a JSON `pointer` on
+//     invalid fields.
+//   - Accepts only write-only `secret_ref` references (`env:`, `gsm:`, or
+//     `keychain:` scheme) or empty for public PKCE clients; raw client secrets
+//     are rejected with `422` and never echoed or logged.
+//   - Enforces at most one enabled provider per `idp` slug per tenant (`409
+//     conflict` on duplicate enabled `idp`).
+//   - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
 //
 // Takes any type of body and a specified content type.
 //
@@ -6061,6 +6540,19 @@ func (c *Client) CreateOidcProviderWithBody(ctx context.Context, params *CreateO
 
 // CreateOidcProvider Create oidc provider
 //
+// Creates an OIDC identity provider for the authenticated caller's active
+// tenant account.
+//
+//   - Normalizes and validates fields via `ssokit/provider` (`Normalize` and
+//     `Validate`), returning `422 validation_failed` with a JSON `pointer` on
+//     invalid fields.
+//   - Accepts only write-only `secret_ref` references (`env:`, `gsm:`, or
+//     `keychain:` scheme) or empty for public PKCE clients; raw client secrets
+//     are rejected with `422` and never echoed or logged.
+//   - Enforces at most one enabled provider per `idp` slug per tenant (`409
+//     conflict` on duplicate enabled `idp`).
+//   - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /api/v1/oidc-providers (the `CreateOidcProvider` operationId).
@@ -6077,6 +6569,17 @@ func (c *Client) CreateOidcProvider(ctx context.Context, params *CreateOidcProvi
 }
 
 // UpdateOidcProviderWithBody Update oidc provider
+//
+// Partially updates an existing OIDC identity provider belonging to the
+// authenticated caller's active tenant account.
+//
+//   - Addressing a missing provider or a provider belonging to another tenant
+//     returns `404 not_found` without leaking existence and writes an
+//     email-free refusal audit row.
+//   - Normalizes and validates merged fields via `ssokit/provider` (`422`
+//     with JSON pointer on failure) and never returns or logs `secret_ref` or
+//     client secrets.
+//   - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
 //
 // Takes any type of body and a specified content type.
 //
@@ -6095,6 +6598,17 @@ func (c *Client) UpdateOidcProviderWithBody(ctx context.Context, providerId stri
 
 // UpdateOidcProvider Update oidc provider
 //
+// Partially updates an existing OIDC identity provider belonging to the
+// authenticated caller's active tenant account.
+//
+//   - Addressing a missing provider or a provider belonging to another tenant
+//     returns `404 not_found` without leaking existence and writes an
+//     email-free refusal audit row.
+//   - Normalizes and validates merged fields via `ssokit/provider` (`422`
+//     with JSON pointer on failure) and never returns or logs `secret_ref` or
+//     client secrets.
+//   - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with PATCH /api/v1/oidc-providers/{providerId} (the `UpdateOidcProvider` operationId).
@@ -6112,6 +6626,19 @@ func (c *Client) UpdateOidcProvider(ctx context.Context, providerId string, para
 
 // TestOidcProviderWithBody Test oidc provider
 //
+// Probes the stored OIDC provider's issuer discovery document
+// (`/.well-known/openid-configuration`) and JWKS endpoint (`jwks_uri`) using
+// `ssokit/oidc.ProbeIssuer`, strictly bounded to a 5-second timeout.
+//
+//   - Returns `200 OK` with `OidcProviderTestResult` (`reachable: true`,
+//     `discovery_reachable: true`, `jwks_reachable: true`) when both discovery
+//     and JWKS succeed within the timeout.
+//   - Returns `503 upstream_unavailable` (`application/problem+json`) when the
+//     issuer times out, is unreachable, or serves invalid discovery/JWKS.
+//   - Addressing a missing or cross-tenant provider returns `404 not_found`
+//     with an email-free refusal audit row.
+//   - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /api/v1/oidc-providers/{providerId}:test (the `TestOidcProvider` operationId).
@@ -6128,6 +6655,19 @@ func (c *Client) TestOidcProviderWithBody(ctx context.Context, providerId string
 }
 
 // TestOidcProvider Test oidc provider
+//
+// Probes the stored OIDC provider's issuer discovery document
+// (`/.well-known/openid-configuration`) and JWKS endpoint (`jwks_uri`) using
+// `ssokit/oidc.ProbeIssuer`, strictly bounded to a 5-second timeout.
+//
+//   - Returns `200 OK` with `OidcProviderTestResult` (`reachable: true`,
+//     `discovery_reachable: true`, `jwks_reachable: true`) when both discovery
+//     and JWKS succeed within the timeout.
+//   - Returns `503 upstream_unavailable` (`application/problem+json`) when the
+//     issuer times out, is unreachable, or serves invalid discovery/JWKS.
+//   - Addressing a missing or cross-tenant provider returns `404 not_found`
+//     with an email-free refusal audit row.
+//   - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
 //
 // Takes a body of the `application/json` content type.
 //
@@ -17594,12 +18134,33 @@ type ClientWithResponsesInterface interface {
 
 	// ListOidcProvidersWithResponse List oidc providers
 	//
+	// Lists OIDC identity providers configured for the authenticated caller's
+	// active tenant account (`acct:<account_id>`), ordered deterministically by
+	// ULID with cursor pagination (`cursor`, `limit`).
+	//
+	// - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+	// - Responses project onto `OidcProvider` and never include `secret_ref`,
+	//   client secrets, or `account_id`.
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/oidc-providers (the `ListOidcProviders` operationId).
 	ListOidcProvidersWithResponse(ctx context.Context, params *ListOidcProvidersParams, reqEditors ...RequestEditorFn) (*ListOidcProvidersResponse, error)
 
 	// CreateOidcProviderWithBodyWithResponse Create oidc provider
+	//
+	// Creates an OIDC identity provider for the authenticated caller's active
+	// tenant account.
+	//
+	// - Normalizes and validates fields via `ssokit/provider` (`Normalize` and
+	//   `Validate`), returning `422 validation_failed` with a JSON `pointer` on
+	//   invalid fields.
+	// - Accepts only write-only `secret_ref` references (`env:`, `gsm:`, or
+	//   `keychain:` scheme) or empty for public PKCE clients; raw client secrets
+	//   are rejected with `422` and never echoed or logged.
+	// - Enforces at most one enabled provider per `idp` slug per tenant (`409
+	//   conflict` on duplicate enabled `idp`).
+	// - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -17608,12 +18169,36 @@ type ClientWithResponsesInterface interface {
 
 	// CreateOidcProviderWithResponse Create oidc provider
 	//
+	// Creates an OIDC identity provider for the authenticated caller's active
+	// tenant account.
+	//
+	// - Normalizes and validates fields via `ssokit/provider` (`Normalize` and
+	//   `Validate`), returning `422 validation_failed` with a JSON `pointer` on
+	//   invalid fields.
+	// - Accepts only write-only `secret_ref` references (`env:`, `gsm:`, or
+	//   `keychain:` scheme) or empty for public PKCE clients; raw client secrets
+	//   are rejected with `422` and never echoed or logged.
+	// - Enforces at most one enabled provider per `idp` slug per tenant (`409
+	//   conflict` on duplicate enabled `idp`).
+	// - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/oidc-providers (the `CreateOidcProvider` operationId).
 	CreateOidcProviderWithResponse(ctx context.Context, params *CreateOidcProviderParams, body CreateOidcProviderJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateOidcProviderResponse, error)
 
 	// UpdateOidcProviderWithBodyWithResponse Update oidc provider
+	//
+	// Partially updates an existing OIDC identity provider belonging to the
+	// authenticated caller's active tenant account.
+	//
+	// - Addressing a missing provider or a provider belonging to another tenant
+	//   returns `404 not_found` without leaking existence and writes an
+	//   email-free refusal audit row.
+	// - Normalizes and validates merged fields via `ssokit/provider` (`422`
+	//   with JSON pointer on failure) and never returns or logs `secret_ref` or
+	//   client secrets.
+	// - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -17622,6 +18207,17 @@ type ClientWithResponsesInterface interface {
 
 	// UpdateOidcProviderWithResponse Update oidc provider
 	//
+	// Partially updates an existing OIDC identity provider belonging to the
+	// authenticated caller's active tenant account.
+	//
+	// - Addressing a missing provider or a provider belonging to another tenant
+	//   returns `404 not_found` without leaking existence and writes an
+	//   email-free refusal audit row.
+	// - Normalizes and validates merged fields via `ssokit/provider` (`422`
+	//   with JSON pointer on failure) and never returns or logs `secret_ref` or
+	//   client secrets.
+	// - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PATCH /api/v1/oidc-providers/{providerId} (the `UpdateOidcProvider` operationId).
@@ -17629,12 +18225,38 @@ type ClientWithResponsesInterface interface {
 
 	// TestOidcProviderWithBodyWithResponse Test oidc provider
 	//
+	// Probes the stored OIDC provider's issuer discovery document
+	// (`/.well-known/openid-configuration`) and JWKS endpoint (`jwks_uri`) using
+	// `ssokit/oidc.ProbeIssuer`, strictly bounded to a 5-second timeout.
+	//
+	// - Returns `200 OK` with `OidcProviderTestResult` (`reachable: true`,
+	//   `discovery_reachable: true`, `jwks_reachable: true`) when both discovery
+	//   and JWKS succeed within the timeout.
+	// - Returns `503 upstream_unavailable` (`application/problem+json`) when the
+	//   issuer times out, is unreachable, or serves invalid discovery/JWKS.
+	// - Addressing a missing or cross-tenant provider returns `404 not_found`
+	//   with an email-free refusal audit row.
+	// - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/oidc-providers/{providerId}:test (the `TestOidcProvider` operationId).
 	TestOidcProviderWithBodyWithResponse(ctx context.Context, providerId string, params *TestOidcProviderParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*TestOidcProviderResponse, error)
 
 	// TestOidcProviderWithResponse Test oidc provider
+	//
+	// Probes the stored OIDC provider's issuer discovery document
+	// (`/.well-known/openid-configuration`) and JWKS endpoint (`jwks_uri`) using
+	// `ssokit/oidc.ProbeIssuer`, strictly bounded to a 5-second timeout.
+	//
+	// - Returns `200 OK` with `OidcProviderTestResult` (`reachable: true`,
+	//   `discovery_reachable: true`, `jwks_reachable: true`) when both discovery
+	//   and JWKS succeed within the timeout.
+	// - Returns `503 upstream_unavailable` (`application/problem+json`) when the
+	//   issuer times out, is unreachable, or serves invalid discovery/JWKS.
+	// - Addressing a missing or cross-tenant provider returns `404 not_found`
+	//   with an email-free refusal audit row.
+	// - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -30025,6 +30647,9 @@ func (r PutSharedMemoryResponse) ContentType() string {
 
 // ListOidcProvidersResponse200Headers the declared response headers of an HTTP 200 response for ListOidcProviders
 type ListOidcProvidersResponse200Headers struct {
+	CacheControl        *string
+	Link                *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -30033,10 +30658,7 @@ type ListOidcProvidersResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *struct {
-		Items      []OidcProvider `json:"items"`
-		NextCursor *string        `json:"next_cursor,omitempty"`
-	}
+	JSON200 *OidcProviderList
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -30060,10 +30682,7 @@ type ListOidcProvidersResponse struct {
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r ListOidcProvidersResponse) GetJSON200() *struct {
-	Items      []OidcProvider `json:"items"`
-	NextCursor *string        `json:"next_cursor,omitempty"`
-} {
+func (r ListOidcProvidersResponse) GetJSON200() *OidcProviderList {
 	return r.JSON200
 }
 
@@ -30143,6 +30762,8 @@ func (r ListOidcProvidersResponse) ContentType() string {
 
 // CreateOidcProviderResponse200Headers the declared response headers of an HTTP 200 response for CreateOidcProvider
 type CreateOidcProviderResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -30255,6 +30876,8 @@ func (r CreateOidcProviderResponse) ContentType() string {
 
 // UpdateOidcProviderResponse200Headers the declared response headers of an HTTP 200 response for UpdateOidcProvider
 type UpdateOidcProviderResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -30367,6 +30990,8 @@ func (r UpdateOidcProviderResponse) ContentType() string {
 
 // TestOidcProviderResponse200Headers the declared response headers of an HTTP 200 response for TestOidcProvider
 type TestOidcProviderResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -30375,7 +31000,7 @@ type TestOidcProviderResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *OidcProvider
+	JSON200 *OidcProviderTestResult
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -30399,7 +31024,7 @@ type TestOidcProviderResponse struct {
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r TestOidcProviderResponse) GetJSON200() *OidcProvider {
+func (r TestOidcProviderResponse) GetJSON200() *OidcProviderTestResult {
 	return r.JSON200
 }
 
@@ -38594,6 +39219,14 @@ func (c *ClientWithResponses) PutSharedMemoryWithResponse(ctx context.Context, p
 
 // ListOidcProvidersWithResponse List oidc providers
 //
+// Lists OIDC identity providers configured for the authenticated caller's
+// active tenant account (`acct:<account_id>`), ordered deterministically by
+// ULID with cursor pagination (`cursor`, `limit`).
+//
+//   - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+//   - Responses project onto `OidcProvider` and never include `secret_ref`,
+//     client secrets, or `account_id`.
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/oidc-providers (the `ListOidcProviders` operationId).
@@ -38606,6 +39239,19 @@ func (c *ClientWithResponses) ListOidcProvidersWithResponse(ctx context.Context,
 }
 
 // CreateOidcProviderWithBodyWithResponse Create oidc provider
+//
+// Creates an OIDC identity provider for the authenticated caller's active
+// tenant account.
+//
+//   - Normalizes and validates fields via `ssokit/provider` (`Normalize` and
+//     `Validate`), returning `422 validation_failed` with a JSON `pointer` on
+//     invalid fields.
+//   - Accepts only write-only `secret_ref` references (`env:`, `gsm:`, or
+//     `keychain:` scheme) or empty for public PKCE clients; raw client secrets
+//     are rejected with `422` and never echoed or logged.
+//   - Enforces at most one enabled provider per `idp` slug per tenant (`409
+//     conflict` on duplicate enabled `idp`).
+//   - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -38620,6 +39266,19 @@ func (c *ClientWithResponses) CreateOidcProviderWithBodyWithResponse(ctx context
 
 // CreateOidcProviderWithResponse Create oidc provider
 //
+// Creates an OIDC identity provider for the authenticated caller's active
+// tenant account.
+//
+//   - Normalizes and validates fields via `ssokit/provider` (`Normalize` and
+//     `Validate`), returning `422 validation_failed` with a JSON `pointer` on
+//     invalid fields.
+//   - Accepts only write-only `secret_ref` references (`env:`, `gsm:`, or
+//     `keychain:` scheme) or empty for public PKCE clients; raw client secrets
+//     are rejected with `422` and never echoed or logged.
+//   - Enforces at most one enabled provider per `idp` slug per tenant (`409
+//     conflict` on duplicate enabled `idp`).
+//   - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/oidc-providers (the `CreateOidcProvider` operationId).
@@ -38632,6 +39291,17 @@ func (c *ClientWithResponses) CreateOidcProviderWithResponse(ctx context.Context
 }
 
 // UpdateOidcProviderWithBodyWithResponse Update oidc provider
+//
+// Partially updates an existing OIDC identity provider belonging to the
+// authenticated caller's active tenant account.
+//
+//   - Addressing a missing provider or a provider belonging to another tenant
+//     returns `404 not_found` without leaking existence and writes an
+//     email-free refusal audit row.
+//   - Normalizes and validates merged fields via `ssokit/provider` (`422`
+//     with JSON pointer on failure) and never returns or logs `secret_ref` or
+//     client secrets.
+//   - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -38646,6 +39316,17 @@ func (c *ClientWithResponses) UpdateOidcProviderWithBodyWithResponse(ctx context
 
 // UpdateOidcProviderWithResponse Update oidc provider
 //
+// Partially updates an existing OIDC identity provider belonging to the
+// authenticated caller's active tenant account.
+//
+//   - Addressing a missing provider or a provider belonging to another tenant
+//     returns `404 not_found` without leaking existence and writes an
+//     email-free refusal audit row.
+//   - Normalizes and validates merged fields via `ssokit/provider` (`422`
+//     with JSON pointer on failure) and never returns or logs `secret_ref` or
+//     client secrets.
+//   - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with PATCH /api/v1/oidc-providers/{providerId} (the `UpdateOidcProvider` operationId).
@@ -38659,6 +39340,19 @@ func (c *ClientWithResponses) UpdateOidcProviderWithResponse(ctx context.Context
 
 // TestOidcProviderWithBodyWithResponse Test oidc provider
 //
+// Probes the stored OIDC provider's issuer discovery document
+// (`/.well-known/openid-configuration`) and JWKS endpoint (`jwks_uri`) using
+// `ssokit/oidc.ProbeIssuer`, strictly bounded to a 5-second timeout.
+//
+//   - Returns `200 OK` with `OidcProviderTestResult` (`reachable: true`,
+//     `discovery_reachable: true`, `jwks_reachable: true`) when both discovery
+//     and JWKS succeed within the timeout.
+//   - Returns `503 upstream_unavailable` (`application/problem+json`) when the
+//     issuer times out, is unreachable, or serves invalid discovery/JWKS.
+//   - Addressing a missing or cross-tenant provider returns `404 not_found`
+//     with an email-free refusal audit row.
+//   - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/oidc-providers/{providerId}:test (the `TestOidcProvider` operationId).
@@ -38671,6 +39365,19 @@ func (c *ClientWithResponses) TestOidcProviderWithBodyWithResponse(ctx context.C
 }
 
 // TestOidcProviderWithResponse Test oidc provider
+//
+// Probes the stored OIDC provider's issuer discovery document
+// (`/.well-known/openid-configuration`) and JWKS endpoint (`jwks_uri`) using
+// `ssokit/oidc.ProbeIssuer`, strictly bounded to a 5-second timeout.
+//
+//   - Returns `200 OK` with `OidcProviderTestResult` (`reachable: true`,
+//     `discovery_reachable: true`, `jwks_reachable: true`) when both discovery
+//     and JWKS succeed within the timeout.
+//   - Returns `503 upstream_unavailable` (`application/problem+json`) when the
+//     issuer times out, is unreachable, or serves invalid discovery/JWKS.
+//   - Addressing a missing or cross-tenant provider returns `404 not_found`
+//     with an email-free refusal audit row.
+//   - Enforced by Casbin (`x-authz: {obj: oidc_provider, act: admin}`).
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -51193,10 +51900,7 @@ func ParseListOidcProvidersResponse(rsp *http.Response) (*ListOidcProvidersRespo
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest struct {
-			Items      []OidcProvider `json:"items"`
-			NextCursor *string        `json:"next_cursor,omitempty"`
-		}
+		var dest OidcProviderList
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -51270,6 +51974,27 @@ func ParseListOidcProvidersResponse(rsp *http.Response) (*ListOidcProvidersRespo
 	switch {
 	case rsp.StatusCode == 200:
 		var headers ListOidcProvidersResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("Link"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Link", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.Link = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -51379,6 +52104,20 @@ func ParseCreateOidcProviderResponse(rsp *http.Response) (*CreateOidcProviderRes
 	switch {
 	case rsp.StatusCode == 200:
 		var headers CreateOidcProviderResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -51488,6 +52227,20 @@ func ParseUpdateOidcProviderResponse(rsp *http.Response) (*UpdateOidcProviderRes
 	switch {
 	case rsp.StatusCode == 200:
 		var headers UpdateOidcProviderResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -51523,7 +52276,7 @@ func ParseTestOidcProviderResponse(rsp *http.Response) (*TestOidcProviderRespons
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest OidcProvider
+		var dest OidcProviderTestResult
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -51597,6 +52350,20 @@ func ParseTestOidcProviderResponse(rsp *http.Response) (*TestOidcProviderRespons
 	switch {
 	case rsp.StatusCode == 200:
 		var headers TestOidcProviderResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -86561,15 +87328,15 @@ type ListOidcProvidersResponseObject interface {
 }
 
 type ListOidcProviders200ResponseHeaders struct {
+	CacheControl        *string
+	Link                *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
 
 type ListOidcProviders200JSONResponse struct {
-	Body struct {
-		Items      []OidcProvider `json:"items"`
-		NextCursor *string        `json:"next_cursor,omitempty"`
-	}
+	Body    OidcProviderList
 	Headers ListOidcProviders200ResponseHeaders
 }
 
@@ -86580,6 +87347,33 @@ func (response ListOidcProviders200JSONResponse) VisitListOidcProvidersResponse(
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.Link != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Link", *response.Headers.Link, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Link: %w", err)
+			}
+			w.Header().Set("Link", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -86757,6 +87551,8 @@ type CreateOidcProviderResponseObject interface {
 }
 
 type CreateOidcProvider200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -86773,6 +87569,24 @@ func (response CreateOidcProvider200JSONResponse) VisitCreateOidcProviderRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -86951,6 +87765,8 @@ type UpdateOidcProviderResponseObject interface {
 }
 
 type UpdateOidcProvider200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -86967,6 +87783,24 @@ func (response UpdateOidcProvider200JSONResponse) VisitUpdateOidcProviderRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -87145,12 +87979,14 @@ type TestOidcProviderResponseObject interface {
 }
 
 type TestOidcProvider200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
 
 type TestOidcProvider200JSONResponse struct {
-	Body    OidcProvider
+	Body    OidcProviderTestResult
 	Headers TestOidcProvider200ResponseHeaders
 }
 
@@ -87161,6 +87997,24 @@ func (response TestOidcProvider200JSONResponse) VisitTestOidcProviderResponse(w 
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -101341,10 +102195,13 @@ func (sh *strictHandler) TestOidcProvider(w http.ResponseWriter, r *http.Request
 
 	var body TestOidcProviderJSONRequestBody
 	if err := runtime.BindJSONBody(r, &body); err != nil {
-		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
-		return
+		if !errors.Is(err, io.EOF) {
+			sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+			return
+		}
+	} else {
+		request.Body = &body
 	}
-	request.Body = &body
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		return sh.ssi.TestOidcProvider(ctx, request.(TestOidcProviderRequestObject))
@@ -102984,220 +103841,258 @@ func (sh *strictHandler) ScimPatchUser(w http.ResponseWriter, r *http.Request, i
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"7L19c+K4tu//VlT8TtXp/h0ISfphz2Tq1r3pNN3Nnk5CkWT6zNnTNwh7Adoxkrcsk2an8t5vSbKNDbZx",
-	"gHRIWPPHNLFl2Xr4frS09HRXc8TYFxy4CmpHd7URUBek+dmlCrowpowzPtQXAmcEY6p/qakPtaMa4wqG",
-	"IGv39/XaHyADJri+60LgSOYr82ftXcOnUpGJvU/EgKgRkH7IPJeoEVUkADkB11yV8K8QAlWrL74rUFJ/",
-	"xr1+l08lHYOKvvMklIGQ+hfT7/tXCHJaq9c4HevnHHu3LMZ6re3C2BcKuDP9HaZJVDYzZnGlgjV0uHSk",
-	"Y/rjK/ChGtWODg5/qee85CsbM1X0mZ65mY7QhQENPVU7erdf17GzcTiuHR3u678Yt38d1BeL4r5ekxD4",
-	"ggdgsucDdbtRth7p0uYKuPlJfd9jDtXF1PSl6Hsw/q9/BrYI4Qcd+x7YJ1z7ggn1mHudKiJFVRjUjvbr",
-	"NcWUDqzflSrD6NNoX4TqqO9RflO7T6fwPyQMake1/685q4JNezdoduwH2fRkK1T6Jff12ongA48566XO",
-	"iSPJTdbJ7O4jpSl5w3299knIPnNd4GulaJDEkpukT6nbj5Sm2Su0wrgCyam3Zh2MIslNUvwKAlIaxT9S",
-	"uubec1+vnQn1SYTcXStxXKjrgYklN3VnQpH49iMlbPaK+7qhvyEWrJes7vFl6/pr+7R92fqYnzL9JuJF",
-	"r3q0xGXecl+vXXEaqpGQ7N9rJjAGoyPBBa4Y9YL8dGbe+GjpzLzFpnNCmUf78UevmMy+UNdiMPAYhwL2",
-	"C0WiAERIEvqBkkDHJEx9wOO1CRVero0UXVJURXbKynkxSaK5HlDmQYFkZ28jSbBHSv/iq+6TaI0VcOw4",
-	"IrRpzT7ZkeKf4KjYNNM5RXrUhg565FUAjgRFKHeJAk65Io7wwjEPCIcJSCJBhZKD+3qvVq/5UvggFbOW",
-	"hyOBKnCvqXntQMix/lVzqYKGYuNUdYitpHqNGTH6VGnG1o5q//cf+41fjxtf/v776VmncflH43++3x2+",
-	"v/+PvGetKXW3eMP3KL+2MS/cC7xwmG8URldEX+ePDnrss8g6rJKFPru+gekzy0KPBuo6DB74xsKMlzAR",
-	"Nw+MLHCEbxJfUAa+FBNrR1QqBRt8zWKgPLgFmZtEe+uBaUwe6k9XL6tV6oYLijKdeWvWkxvG8+Ukw1hp",
-	"q0UcYzRPqeF4TOU0954Swrt2qOet8fLc6ha6TLUmUJ2c+oFr0E+sW+ecuJ1arD6OEgW18QF1Qbfo6xTV",
-	"iAaj3I/QN659CZPcu49S7USoHFEEodCDIvqvW10VlUNQFduPD9Sj3DEfSV2X6eKlXidV6EqGsNjbNQ8d",
-	"kQEDzw0IlUC0beCBApf0p8ZvIm4540OimHMDivRhIEwoF8grnXpy8IupYItf5Il+xYrd90R/3cbM2lvX",
-	"9jPuNkO0YEQP373PBwb7N2QiYly9f1ur57mvFrNGVJV8X6wt9aiVuh4b+zJP1xOqaL7kdWUIFci16vFq",
-	"bYmpgz/NNmE8UDI0uZ/fQIxhLOT0OgPNvhAeUOOC0JnrBbbtKzMVHRhHvF+4O5k5OVeqVCcjyjlUNV4c",
-	"G3rNyvWoWe4Bda/XbUiKzUcRqsj3vPmiiGRTtSyi4Osq3bul06Cwiq4mwwlzYK0CWLvHoG2VCWymz6BR",
-	"yNwCazu+eW26ybk9jmGR1SSFB6XtRK4xChUb97g+nQiupPAe1sjPPfw4jf2J4Fo0ifujUq2fPbJmzV8X",
-	"EhEMf3or9yjmqk+lNoTWsjytk6lS3fxoEFGxzC1PnpnfojCnDZ4CAP50Do1US1WhrFrclOw4HpCtDpH0",
-	"k49DkE8egOqCL6RJ/nzT5l35+c0a9bxoePiUKmeUH6hPA/ijMKvqNTNiXHznYz6qNTjAuQH3ON+iG4rC",
-	"Lmy+jakTAO4FSKOSvMFwa2kWdTc5SJMKpmAcLPP4mgyP3tUVt7VZhaFS0unMdVyWcYF9vuxesNEvGgmp",
-	"vhRlYHDDPC/4EHLXKy3uQFGpCoutxE2khKJeefmE/rL7WssX4CyzPBf1LOFfIZPg1o7+EX/krASimpGu",
-	"k7Po6pGCFuUyn6ZMAharZKpUZzXue5GcU2W5IOnHkuRDRVdCdzMZ47RIhxAEdJj/DWPhhl6hBTqUdPxw",
-	"MZVX/FUr9Kq1MblXCN35+ppU0zgHkmyKyqA+q9Ozapt5S149a/MBSOAOnOoe+MMateyzj9OsnTr+Z6rg",
-	"lk4f9m2z5x7tu7Q6K/dRx45/bSZTrd1LlcPIT+KI8ZgWiA+4fq2b35qPgHpqtHEHcLFhFvK5bnVKW3Ts",
-	"e1k/QupLzXhT/nMilAVSV0LEriQlKQ9ik2hRvNJ7FPfFaY45fxyqEXDFHG16E4d6HkjCzKQENTUVwfbT",
-	"4/oQjfIS45f9oZIaoett73PrkjSpz5qTg+YYennjE+bpqBMz15+lXHDmUK/gjVdf2x/3cgfGokjjUdm5",
-	"BOZGpsOSV7A33CM96oyh97ooalU1Sv19hHqMBsS0rlq+f/92aQbGVY84HmXj3Je4LPA9Or2O62n2Zee+",
-	"BQsZhWPKGxKoa5QbPUX0U/nRijFlPC+fgz7j8dfbUOSV+cqjv8L9/TfOrJTM39AjQpLe/1+QRzC2o4NV",
-	"KhY0dGBCXVdCEOjokopsoyns4hXVlTAAabP+lZAkCE1ljyrwgIEktyPgJOQSAuFNInIVIuLhWR+V+EBI",
-	"cgt94nhMm765Lwkg0PLNrfxRlYqCpL//VS9gbu913SbElxAAV/nxh/3C0o4z5lVPZ1hUzvrnrJDzcyYK",
-	"U6kI9nLHR9PWAtPmQByl/eJ6UvIpOETKSyrx91yajYWcfmJeVSdF5OofMA+e2i81m0SU4+YpaAKjsdGl",
-	"5NfGn/tAR0puazHtgBwzUyGDxSxuDQZgK21UxXqvRP+fdQ3v1z3iUJ/2mafbEJ8yGRDqeeIWXCMUbd/Q",
-	"3HaH63tMzrUAthLUy9qapj/71p/V7vwswPplxXAhdAeBeCxQuqrbdzfi3M6UiS0ImFAvpClLMxhRCS4B",
-	"PhDSAak/oVKvflY7OpTJ3E795oE03/swAMmAIyqVbLbl8eOcuU4nNW5QgSCCuc51PJywrrfTtBRFcwxK",
-	"7eT1hm38fAM7CMKC8RMJLpPgqOtQssI5VnO1YbEt5ZVAQUypKbWEFLkzXwrrmp0VQyYg+7HNp9vyXp30",
-	"biVToH9Qd8y4/hEGRU2h6P+z8BU2I4i2MrT9r629IIhf1hdKxxyAN9D/pgdIqlRy/V4zfye3Gnc8WnVk",
-	"xvfouiMykPU0J5Wxaqcrt+p44ZDxNg8U9bzKSdHPBNfMPgXu2rNMAtsgG3t8GC18yR3bNq/b0LBl2PdY",
-	"MCrQXcCGnKpQwrW4yQfBw0YJOsJjzrQbVjaYfPPAtQzXNpiGknJtkQh+fcO4e+1Q+Qhsk0CDonHckvlc",
-	"xZ15DZ61e+L1mrbcrx3wqpZTNGV7wbXqFA0RJDM0c6qYMAtgqvkPU99cNFRofBdOYV4WTNOaI5q5G78j",
-	"5R80CcyFXBiMLsUNVCZdGIyulX7gmY1J+h5V+i35fqFgrRlbeXWtC0MWKDm1DK6YuzJ66Dqi8HpZnHlh",
-	"niMfprdCulFzow3douk9yzm76dwzc42q4tTOTHrqvufjWZazeV9FgyfgLZlJJ2EM474up7gHsviNElTB",
-	"hO51/aPdsLICQv70LoTEiFyzPrgP5NsAognJFZq+db5MSBYxqWgujLQFtvKqAfngicMlI27RqGFuzbpw",
-	"2LgLs7GB6uNF6ScfZ8TowvocH/hZ9qFH+iI25G2eWoBeQZHaWL5mPF5q/uTqfKL51Y9kPgdMwcOGoHNV",
-	"cMMqd/DslI+tcNMWzhtdZrmUdCQfrRUum4XG5jqLKU4XDlvmleMlUGeUwkaF4lT6kWsJjpAu48OntoHM",
-	"UqvCch0K6m18FNpU6HWXuW2ywQqU8P21Rwm+QX8kxE2Lu6anWbE63NqnriF67Jn10iJLfqO9CTNA6ISS",
-	"qemFM4JxvMonf/nwKByK6+DmOhmlOO60yc1sexlDFKASUntajJTyrb+DjT/Ye/EGPaXBZ0K3QT7F+fv3",
-	"b5fL33dvugYDkTN0wfjQAxJ5THXlkKEaGb+vLvAp+XL1+Zx8ubzsmNTNbAaiU99wPBG6prroP127JZAd",
-	"0aBjILp+2Dnoe+QzcP2HtkxoAB7j8BsBlykT2mMTbZX4UxJyFyShPmsKH7j+d682W5lvvua4007NYzqq",
-	"TQ6MpWqD145qb/YO9vZrdhTPFGA8RBWvjm/eRb/a7r3xjNmVgMnXtt3aUe0zqHjtfXbjon9EGwGZQcJk",
-	"H6AkxlrazWLNtuIdjL7P7flzuL9fssHB4sYGlbcgiJOSswXB+e+1enr7qP9ufNFFm5o/mBdx9EAzDnZf",
-	"r/13I9l7pJHZf6rs+exmVebz3tpMyHsqyaxmanck88jB8kfmd9h4u/9m+UOZzXDe7r9d/kSyqYx54Nfl",
-	"D6T3EHp7eLj8gdRuGOaRCu9I7wpzX6+9q5LFydY/5oE3lTJ4tmlHiqVGMwnC/vH9vj6D6j++axEkS8S1",
-	"7GKeat3ToVZcrC4ziPijQUOX2f5vDX4kOwvp62r072QgStvSWo1myCiOQaflRyNukc0GE9zs7/GjYbtI",
-	"taPacafdOD45Ob86u7yIZgPYaZhZQFyZEf7HZ0Q9P9tnr2vO7YJmqWK08UG409WBUtYVnW857+eTdI9o",
-	"Q7Qh2lJos8DYFN3MYPn6eLuvl5pHTesLDgrNpK8sUKdRmKdkYLSZZIWQdjvHtU2veIKOLvPUl8+t4Y5d",
-	"6JVm8xzPCnF+Gg+HH+raSTbMXDLDz7zsey6kEZAIyG0FpGYJGScw2ZzxZ+NcyfYTQQ702nzCFFjsoeWH",
-	"lh+CDcFWBjbLiwhtmzX8VkVbRbuveRcGICM/md04aBGHXRiLyU/BYU5c9vt+BlczSHu76Ev9aPdVqqHa",
-	"d1vtVg5bpfYlTiwr3a4wMwFfqnzRLEKzCEG5hQ4xCzUiLX62zDbSEeZbSKllGA0xASmZa4Xthzldxk6o",
-	"Uvv8nCfhsff4VJjMbNiErERWbjUrO6EiKeIQkSJIjMzMwrDVsZmsf6gIztbZZfvya+u0lQ/PgQd24KBo",
-	"moXZzuijXT7zs8RvVuyh6FH0Wz8ZwsiHuLE8Yq0nIp3XeeqspXKn+ENl3vl6fPnpvHuaI3GzqLV0iLBj",
-	"QiwYOzswqGdJgyN6CLBdHdHzI+1vL7qad/qfyMtd1H0zQq7SXbNxYV8NzTWk3c710XxLibVYt153LB92",
-	"PmvcwLTcSLPnpO2mmRadEYeGGqJrZw016jNyYwGQeOF9Zq6sMTPVnqdYiV5Xl18ax532760/SyZfnZiF",
-	"ZpFeH4qqHR8ZjCCHNEIabTONrMRjHm0HjnKMqebdDUyXzo2aiJtCWuX0Hk2UOJ0Jxbg905l0Dd5iMUYn",
-	"BS/p2sShdrNzEx2+jN0bZNgOd29mDJgxLL62+srilLgqzTPqdLrnfxx/LcBY8y7+uWx3gvi9laYQJXFu",
-	"6f4ESSYiShAlW79BwUx6zwQkTcqDW7vZTL5X5djc/xlMwbEuRCGi8CWg0DJjczSMGLVhHoYuU02721x5",
-	"F1EHbNlwO9lJTNKP3UQE2g53E7UOCMQgSJCmL69h3JnHq5Ls6mP7Mo9iP+LzCnMp1jK3nxXHqltFKToh",
-	"RhAj24wRq8NtBYkaNZ2REAE04k2jCjuFJyZc4RZ32I0rAVa8NzPSKk0rZM9q7MkOjxtZ5m0kF6pROVnM",
-	"KSxOI95mvpY92C0+jZANObjEHIve8NgEXGKJIeNzBOwhkaSvdVxx7O7r+ef2WePky/n5Rau7iCRPROdM",
-	"5JPoq7mNBEICIYG2gECxHFcHD/xwRpQPISCUE+bag8LMvuM0PoF5c2QRoSpFi76PbEG2YF/s5bl0YnVX",
-	"R9Vc78scT5t0vwLwBpXnKy0hk4SBhGBUjKauDXCR8BARhYhC8+fJzZ9IlylDZcM9sIgMxFpFK/S2Li6P",
-	"u5eNkw+L0AkC0XSo5/Wpc1PoSb4IxEkcBvWKen3mer0IBHFm9Xl1sbbdDomP4ieKyiGo38iCggNzqFIj",
-	"DIBoqcJmRGuOHitT7IUJgHJFub4AuQZRZV5dqyaGwLSc5+2PJzPdRoegUj6NG3ACP1hgBmlW12mfeR7j",
-	"w2afejQ6m7do5u6HKMjPkmr8PpQqdta3fm5tPxFHLP1IWasPmcYRVOi2t88+tbqNk27rY3tuM7tY384I",
-	"nJtSh6JdvXgSh8NeO7IKWfVS1yg7M5mvw6vsusiNAovxiWAOlE9+bceBdnHma8IcnPaKKNvVaa9sRoDt",
-	"NLzCgA6hFGJXJgQSDAmGBNtBgoWR/LcTX7fQHwlxUzbY6wCbwAcb/lsUHHuP2HtEp/RWjPkaeZJIz+Q2",
-	"EeiDeFNp+Dd+hy/FhLkgzYxcqkJZZSipBEWe6AfN0PcEdYNl/qsPnuhfmaDIoIcxyBN9BBBaTM/CfaWR",
-	"QMJY5gnJNCjWmCTXNxJYjqqLP89OGh++nn/I49RdMKKlG+AYoVXZqCIY0e3c9QZRgah4JqNyVmurAyLb",
-	"sVqTD2LJVg4fxI7u4fBB4OYNiKkd9gH1RWattflzdUyJ+YXWTEt3DFzlLbb+cH65dNtyLVDsTj3IRhLI",
-	"HmTPM+lNCbUOfOY6UavQZ85KarJxvGNMPpXa5j5SCamEVHpxVLLi3kIq3fWFWnJugj19IBdMOR4eEx8e",
-	"moDS2xbp2XqwrvTmZgWu1h0pdJ8+mra+YyuMrTCiIO0+XY8DG/FKUOWMFkFw5bt0C9tZ7EggwhBh24Iw",
-	"C4nt7Ug0HcEnIAOT/eVDQyeZkE/FvJcw1pTOSRx0QjLu7qCTM8eUmJDZ6ysbfM6c0Koi8+T87I9W9+L4",
-	"sn1+tnRgKqNmNAWfwhTMAhXJh+R7Dutfs9xYH31ZK3FD7CuyG2cHKuSz0e7kjr1j7B0jCZGE5cc9PLmP",
-	"rwhyQ0nLzr6yQwGfbSAcEEBeIC9+yoAAGcaSe9pxgTCHCZ3w0ZmApg+iDFH2zFHWCTeFskccHGA8UDJ0",
-	"krGBEuK100GRe8g95B5yr4R7LMuLbaTfGMZCTkvHRE9NkE/MAxwRXWdEdJaPOB6KYNzd8VCLHDKIgBJT",
-	"MSLRyh3c6PmKR5+etk7Pu38u42JTf2QhHLtA3ZSon7lzLI0n5AhyZJs5opWX5siTY6TAUfZNG26Pjgjs",
-	"MyLZkGwvg2yGGJtDW7bn+CgmUshdUTxF4oq7wurvxBzoighEBCICEYFlywm4K2ICOjE0tpSBvkcd43kr",
-	"HDm4MPMnOkk45B8OGyD4EHw54LuIZn74KVhs45iBFKFifMmRMd04EA4ZrD5kEGUijhcgEXd3vEDOSBLT",
-	"MLm0sptPzpRVxQ7snl9dts9aS9dJxYJFK+8prLwEl8g15NozWB0lE1qsBbasqbcy2YrMPQXUGTWjlJUc",
-	"DGEOGL/UgePDv5GCT0HBTBEgChGF293p1dQghjHxeespHprra8DQPl8RhZet45MvGQ46Ix3UW7JnSBxo",
-	"F7eUjxKPPVTE1w7v8DEjQLLCPb60+r4eM2VVgdfJl+Ozs9bX5Tt5RNHihs4P2nwjLgzkEfLoWZw7H6t8",
-	"LSDN7baxKpFyLKrmXfQr2ui5aO15Ia5yupJJjNs5wRYZggx5NivQNwSQjVk0ZdvTPj4j0OWEaEO0vZyt",
-	"ap+VedQcw7gfqadocXokwNMoJJIQSYgkRBIuWaMeIYCME2w8DxwGAR1C2UgkcDchogmMREQiIhGRiOXT",
-	"b7mbQmLMjW1Dohj7oYoEU3KOQRxqJwclo9TjqCSibJfPHZgxYLbxdnxtjfMGZuKqRLHz087VZatb4YyB",
-	"KGIcmnzYuQBxeSCVkErP4kyAROfrYWn+LICVuZRnXjXv4p+VjqIthldeRzOJGQ+lRXlu2aG0G5Nn9nja",
-	"tcyGwtkBP0F137Ehx4YcSbEwQWBTmNhg56J0ksD2NtDYVUHCIeG2cp7A8+uqNO2+qlWcw9W3dH40Hr4k",
-	"b/OJ4EoKXAqDzESns1zY3jm+4SjvQeR0IlWty87GyWX3a2V+NlNAKdz7Oc3RF9UDTUiGyEHkbP0+0Bnk",
-	"bB9xyraG/lkEwY4pgg/B9+K2id5y8i23tXwpHAiCiv3VThIa+6zYZ0WOIkc33Gf1U4B5vixt3vnMvW/e",
-	"MM8rniL/O/O8Oa4+MlVzIvMZmrFoxiJ+dxa/mkIL+H2O8JUQKCpVoy/FbQCymLtdGzBW6ocoPPb9EZoI",
-	"TYRmNaenQciMm/0EIs+Om4EjAXhh7//cBx7r88IG/YnjLAdWMlkWXNwy5YwYH5KOFEo4wgvIq2/QvxA6",
-	"H17/Rgb66wJCJRAXBoyDSxgnOhtoMOWO/gETXS32Jgd7Uzr2cOLtjgta1/KZmoO4nj8/MXsAfsmqbH0b",
-	"p+HhNDw0dZCMFZdka2Q8y1l4CuSY6c+oYtpcxoHRuEEJv2jjRs1q+rMzb27pDRRbN9/oDa4xQOMGjRsk",
-	"Y9U5HPRm61cY8AnIwOS/geHsz2XbNqeCVqRhOu5tnR6bShTiBfHyDBZpZmQ4I0xK1+ss1kzrofrpsifn",
-	"Z3+0uhfHl+3zs4cAJ7PzX+FssdM40CNjZ1cmimXLGGeJIUp3c5bYeMaV7eRovWQ31Adtg/qYTNz1zila",
-	"kIi9Z7Uhas5GqCtTb76Pumnz0YUJc5aYhx+jMLu4L6pNO5pxyLPdNePcRP8xz+IrK9tvbiKrpa62q8sv",
-	"jY+tP9onrcZJt/Uxj15Nj/GbJvV9KSYl4w3HNoCV9FfGb3Db1AeZYjELEVoIrW2GVqTziFvEs0pfh11Z",
-	"K+wx4OWLsqVHHeF5iC3E1uawhRBaDULZA4GE561DGT/se8xpSKCmdtd0IQFXus6DS/pTokYJxRzhAqHc",
-	"JS338N27g1+JL4UYEMZNoL7W8SZ5ZObLl0xM1beRSEgkJNJWEcnocpNIiqIa0YBwQRwJrgYU9cgU1G9E",
-	"UqVfYxJPfJCk3dkUhe7sjyWTJiIlVfHRx/Ft50QJRAL2rZ7LFAk3Ft22uoNm7GhKmIiyOahdc/+xMYKD",
-	"fEg/pN9LWEesabEZAGbP+tgQAbVxpuw4YFBmN7XS4X6WyjMvRa2j1rfe0oGsTGK5Zy6vbPSkYqk657x1",
-	"dtm+/No6bZ1dZofx7Qqy0pVzLR3kQkmg4xoubENJPdXCNlMnSBBXxERTkzXVNHmIjv5YUNAIqBfFHkko",
-	"K4cuqFDygPRD5rmEGTeImhqP7MS2PMSnOkPIQEjjkz3utMmQKrilJlid3I6A/8V71PP+l7aue+SVkMT8",
-	"edB7XdcZI6fEEXzAhqEElww8AEUCkNo02PuL/8Ub5BtTIxEqMoulTmwhuQFhvBFtCEVumRqZr+iNdBvq",
-	"eCJ0G9RnPRKAN/iLEyLFrdEr6X3S7+mCL6TqEeAT8IQPJgb9Jl+KvqaADyDjjwn24m/JfIgOqongeUTC",
-	"kAUKZslQVA5BBTp9TiglcOVN7VdS/TWH7/b3yTggPsiGDUoUG4MIVZ0EjA89GHhsONKdTzdMrJG6yX9K",
-	"3pFAR8J4YwxjoXOROiPYI92oO5O8XY2oIgPK9Afq9JKerSxHxBW3vKej0xH1oiI9IiGXQJ2RrvY98mog",
-	"pKPzYvYUDCV1we3VTUZc+UdkQL0AenUTDfW8yCw5pcoZxTdf/0aEb3tlOV8mJBnRCRAudByp+gDc9QXj",
-	"yiBXjJlS4JqC+AJUqj5QRehQq4i86smQc5Bu7zWhvg9URgMFTBJxy0kAjn69zT0J+j3ww/FCVxeXFGPS",
-	"U0JR7yIqbZ260E/9pZ/rjXWSwE0u61he9T42/njfe23rxwg46Vlh7VnH4rULijKvR1hAelFOERaxiIxE",
-	"oLhtVLhLQEohdaTxNGKTbgkudZT+TiEJ5YJPxyIMiEM9D6Stl5qHjdgrqQR5v0+ivrSpX2TMeKjA/HQ8",
-	"pmnU7pBXvbeHv5Lu8WXr+mv7tH3Z+mgSZGporwtKThvHAwXSpE1TZ96kNir6YhK76EjIssRmTIoBRv9G",
-	"PUsokJWPziVpuGSkPgg9LwoeochW8j1bElGN0fUryfrU02lcaUbED9fqM1vf+g2MV+RfIcjpzC1CPY3o",
-	"BQ9IXwgPKF/Xk2qeMCk7tsPkKTOtdUnmGP6/YySRVxpFMbOIvW2zjXpsyMF9XavXJtQLjYfICDhO5Jx0",
-	"48t9GkDSIant7x3s7dfqNdMo1I5qB7+8jf/6SJXOgMP9w/eNg8PGwcHlwd+O9veP9vf/p1avOSNwbsA9",
-	"VnNBfpkFGYraUW0oDvYO3+8dHOqeEQ1GtaPar+77t+/fOL/8rU8P3//y69vDX+Dd4eEv8OubX+Htu1+c",
-	"t28P3rz/5fB9rV6bU2jt6H29Nhau/i6PTXQHNsKEqaM3jOs0GITUTMBQl3nt43Hr9PxM12kphpKOa0e1",
-	"EyMbbRJHmVs7qul2xm24MGkc6OsjIdWXuS/W1+O2WdzorM/m5N7BL2/30qEnCyVgDApTy1KlsL//y8Kn",
-	"zJq82S2rxQ0V4QbKJ8rxSHW1es2jxgN4GtSO9lMlcNxpZ7K/41E1EHK8JNHFRSBVTt3729H+uyht2VIK",
-	"fd0UX4BTO6q9ebO/v1rB1bcw52+FvDELiVMZ/yaV8ZdXZ2etrw/K+1HYf7Z5X5Irb1O5cnHypfXx6mur",
-	"+6CM0arVEcjHpMNmE/rtvPv7A1OZRPnUSTQi4UPGfzQP9g7/tvduCW8O0+lufaiE+8Yt9LenNEGnFrKp",
-	"ep9K1efjy9a34z8zKTtuLyaqzwZSBOqxG7FNESJjqZsUz0z16M8HIkR3i42x9THq3TzA4rI9OhKPIyV2",
-	"a6oflWNyGXM0x+aKrlepBBUsqgVz6KDYHPpe3Z54slZ8bXGVYFD3xzdFwvhLdRc7861zlWKx6JcIJYo2",
-	"rqULWjjMauGgSsXXXZ+LuK6nq33Ho4yTnMpPXmW6TdETO9azWCIltNifocX+iK3UwYIyV2ilKg88phyc",
-	"+eOO5BX1AhF5Q8CNvD4LTj7jwSWCAxGSjIXxRmXbuWg4RNxyHcSVbKCskyE1rHlCnRE04r3TFxzNx94t",
-	"nQakx0UjUEJCjwSC+FL8YBAQDhOQ1rtJAkU9iPw9kZOtVjoJJR5QPRHjMctxcf/acEZUUkeBJJ64BenQ",
-	"wGy3NGaKmJpAtGKMy8qFyWsiBsZzFPmfGR8aJxLjgaLcgYpfg3Nbn3JkqcD/5kvR92D8XzlrbB2L+bSn",
-	"tKYVpSjzake12ZRQAj8cABfc37Sw5JTQga5ZB0EKDm8Pf63XzDCo7m0LQU4pn5Iow82Qa7Tqti9CddT3",
-	"KL+pVZZ9xyYiT/Ldxa8kr6r4iZdpuazCp7zIi+JrcwVDkISH4z5ILa0AHDOqowS5pUyRPgwscpScMj7M",
-	"lRezsaDaF9W+6rDoygr59LXVury+Ojv+47j99fjD11ZaJmlsW8+/JGFqiHUmkXf7b2YSiZpMcpUJ+kgi",
-	"+WSHEhY+jrwyrbkZrQol1AnjjheaGkGJoyuDZ4cZ4IdvGsdIVcRk5Q+1joZeRKW+L5vC/xlUplFPjZFH",
-	"Fx40gd9WI+LTIZBxGCii+2XEE8OhLqNQkVd/tLqN/cO3r2vV9pNon31qmKqdHT4X4iZo3sVDlNG0/aI5",
-	"tw6wCXyDvn6q0qzbWbw473aDM/KiImhFuYuT8nBF0qZXJEViJ7eJ2hOaaWRsYIGkD7KRTI34cnp8QgI2",
-	"5FSFEoitRxXWJHUvzxrfWh++nJ//nuEa431dvg1dB72lSGvb0C0TGNdEIooQRVuIokjTBCKZbhpIOlpt",
-	"Nk+YC3IGo7UoNACpv6fpjKgyueCB3UysEEknEqiCkxE1Jyfa4MikBzGpHWf7qXABjznE+dVbPr/aSp5o",
-	"RhAnLfqYcAlHHjTPOgxme9/MYqgw1bp99qnVbXS65//9ZwHOYNwHV3e7l4KsFYdEhiHDkGEvnWGQkvvW",
-	"0musJVW+d2pWfru5h+o8gnAvVSTbru6lmsCDjGMgbC3eMhwps826UUA0zdA0Q4C9dNNMztS+ZegaO34z",
-	"nppXiKxTx/+cTN9DXFXHVSrjEFWIqq1G1anjk9kk3RhTY8ePL67KqbHjX8dxVCDV6UmnEa87mSeV0K9p",
-	"OtTz+tS5KexFnjr++XGoRidxwJ+o9wuQEzwXFsfiNj8WpwVqBECcWb1O6fRhw3BGIESCyyQ48V4Tv5GF",
-	"0Tm7k0QjDMzsaVVlSO64026cnnQW1OtTGZTsK9jRt08dv0MDhf0iBA/aGS/SzjAyJ2PHJ34k9MoMKz1i",
-	"QpsZQaSB1RllY1hy9msstt30TadYg25pRNjOntTq+CRIMLAqwzIbsq2IsHqpp3kmVzSp0KRCHr1cL/OM",
-	"SNtpVDXv7I9opYsLHihYxNZHc70EWzmLXeKIf8ZSlwx83i4uqLLf7+LWrTuuSlsPtkiV9cK9zX+C2L5j",
-	"u43tNhJiYd3qRvCwoV6E3chkng9Xvku3uT3GHgmSDcm2XWSzzHhOPZJobLnKIZ7x8DKSEEmIJEQSlpLQ",
-	"Hi86jsfut5+DCoISAF5CoNAURAAiABGA1QCoifGsDEElhLd0AsClCfSE/MOZBDiTAOH4YmYSqIgnT+kB",
-	"rIjG5p3+577pC485dtVImDedM4w52bEBHxOWOVHpj0SbE21OxOoOzjENZ1QlfoyfrbE7YemRmWoEc1Px",
-	"7Wl9/xlkz9GkjmITIAo45YpQxxEhV3/xaNdY8qoXhH1zFGEA8pqZMxft/81GXvqHywLfo9NrTU1zJKON",
-	"wwT+iyd/Bl44jG4r85jQaovPNYyKRT/0Ojp1s8UHQjqzHb6CEZXgkhMa9BknYO9K8qoXZfcRuRP9fx6Z",
-	"AyHqOl1HRLdp973X9phKYt9ov+Dor3B//40z+1bzN/TMWYZWofM5FxAZ7WXWe7t/QBif6Pp/7Ugw+Um9",
-	"oPdbHFS/kbqu1KniQ0K5UCOQUS7/ZxDnczrGt4QLdT3Qku1FJ7pwE03oMmUODjVnCerodG5E53XqTP+N",
-	"TFjA+h6QfqhIyH2Q0amDqa9JvekNGcQ06RWcq3gKtbWPDhS3HOSxY+vqTFnHmazV90lX9IViTkDMI5kz",
-	"PJLyqR3V9g/+vp/338F+rV5LVzPdCdDvNVfVsifT9Ve3Q/obzHfpe6bKmPgcdVQaTbRZpU32/9Hv3zOO",
-	"sHqt9OP3zcF9Se23p9JfB8y93j84fPP23fu//fIr7TsuDOK/dfiwb5fIyaPSeCPRlr/+AWc6nEKVlnuV",
-	"sxbMcaRjcBmV80cu2EqcUAvPW0ArBq2YB0wPySyQgdX7hLpdnTNYCvcrP766/NJonX067560unOmS9O0",
-	"T+b7g0pmTCCkbio83dMVA9LTzbxp4O97xKE+7TNPWzM+ZdKcgy1uo5OK1Qj+ym3KZwczZ82fyEJ4VWoi",
-	"vK7/xUG3UOntRwM6htg06V1MuQNuZL/Inj1m2pdCgaMCgw8pQmUO9NbmRnTSHwkDIGrEAuLTqSeoOUZ5",
-	"xFxz8I3LAnMKQLp1v2qbzxc8+M0mlUQeUkItYiMbKYjON05aecK4Cz5w15xovDdvbC01qIqMhmknVbJr",
-	"2w8TBre5BkRUwgtFr4vc2BP2ydXsiAe0+Jl6/I9czUTvNU7WvNu+L8XEQCH3fl8UPhqpMb+HYW9+r2Yo",
-	"vH2QBZAp459vDMSNjq3HQ0m5CtAiQIsALYIHWART4mdAvU3WwVjIadN29QtH0D6DujAhTk3wn7c5h3nd",
-	"J+YBOjBR6Nsv9MhjNo5VMtO5ubD66JB9vqrzsnV63v3TTA8vGOWZEzOuMUUkIZJe5pjKBpE0N6iyEpNS",
-	"podgrtOIDxApn71zzlynk4TcxR080jmAU2+QZ7s79UZjg/gpGMRE0zcexDPqjhlPeKYfv/ZTEluKNd2p",
-	"6nTP/2h/bHUbx532sm09MhpGq+shVlcWf8gp5NQz2NwjQ6rtAlWhGda8i3/Gh9uWrTAuJ1rODL9Z5DjP",
-	"D/GIeNzllcbPHo9Hy9fdISARkAhIBOQK6++eBx59Lxwyvux0uEBRzwO3EwXeRQeeTXuUFejBQ7Lt8ulw",
-	"EQ+InwAhplt8ZeWhUhtB1WGJzterz+2zizykNaPPLDbwIjFbZaND70EG2RwOkVvIrW3mVlRRI2Ctyaus",
-	"QbY5YN3pPmTpPr1XnJUzK6dHav7BPXpRitviPYrr8BaJsXib3rm+z+Mo7ju22thqIypyp2TOdza2s69h",
-	"m+5maDzjxT0O6znfwsYb+y1IQCTg1g61bWe3RXjMiXyphb5juxFRN/RgR93GSfrRZ4wM212fsd0RiMgI",
-	"BAnHYoasbsPZrYaqcuz8a/uk3booW1yzDrJ23LhKwQ6phFTa9rU1m4TSnHW1IpVyzKsKu4MjsZBYSKyd",
-	"mFW03cgKg1FTiRuwE4rygdWFIQsUyE4YjC51WETWw5CV5BsSC4m11cSKpU40GIiKxJ4wKwxGa6xfztk/",
-	"pZhWVxdfikjVvDP/Vjoht4RZudthm3hx8B0VuWUH5G6dHqUhhZwunY98AVQ6o24UfCddynHiO4kHH93K",
-	"iLLdO+XNkIDIGQpikCWXVnYqJzFU4Fnn6+dGt/W5fXHZ/XNhecU811Jz/IpmHM3J+3lPOJpnFUIFobLt",
-	"M45izS6Oum8/WJoTK4jyQflYlX/EgZ9oKhJaY2iNIThfziB/Qs7JDCzPkJ3Nu+jXfVPCRNxAmTNb35/j",
-	"6aPhNCeaSfJKnCOKRiuydzfd7BpCC/RdF77Z4cFHoG/Y91gwKoZrxwbA9bnIMGTYi5+OZbS+oT53dmTi",
-	"0dAVKadgz1CPsnEnDoj4Qnwhvl7ujqFa7MRPqf05mF66JmdOxs07oSyVJtQ+ah+1X3RC1KbE/9hOr5n2",
-	"75Lfbfe+eQPTEnPm2HUTFOhsqLQZ5ix6dFAhIZGQO0rIY9ed4ZHcwHRb7SMRKsYhaN5FvypNCu3asJWI",
-	"mMSLk0JRnls2KVQm9TjRZqSHdXwvUaQVJ4Z2z68u22et0i2ZHl9vP296VJw72IIjIrZ+XtRm+JDt3qyO",
-	"h9KDTba2Td6dPgqiDdH2jLZY2i7rZ0mnpClDXjIpKeSR+s7ELSIQEYgIRASWTiAKecw/wg0yngkDl0xz",
-	"t2G7YcUZ7o9FwRcxzX1Wiji/HRG5o/PbI0bKMDu1/em6wcsYeQv9kRA3pesNbehvUcgX4FWLktLiri8Y",
-	"R7ggXJ6Pd43cJjqM8aL//Dls6V6eNb61Pnw5P/+9MlqOpFCle553zf2fRhnslCIcEY4vqXNq+LFRPq7c",
-	"QS0EZMg1HMN4F6lCWyustjjQxLSlQ5YhTjhCZjwHgyrMLCMJ1zkoRseVxQPTuhkDV7n9s6u5oxLSfGg6",
-	"lDtQcizlibn/eKhACwkJh4R77gtODCTWhdycIbRJysFEp7p4Hz8lgY67IW/ZcE+Fup/um0cMIYZe0CZ8",
-	"RsYaQwRiIW+HyRWwIW8w3ogMl/KRwgs25G3ejYPu4q6imSzAYT7k2e4O82l0EMaJnPEgZpq+xfjqVNPP",
-	"X1c/du+i/fmsfVbKteZd9Kt619JKvZrJFceNPcwNmnZzrEUoIhSfQV8zwuJ6NJzbM/5xcThgvHSDqU/m",
-	"PuIQcYg4RBxWxaGlxjPEoaI30BATkCWnCdIbOJ+ARCYiE5GJyMTKZxPSGyAaLVuKxRvmeUtcgDbITrr+",
-	"dNLR5Yfo2mGXX6z+BFr2wuqOvlhTlYj1e/vrV7uoPd9tJ4EqsDLFfUQfZEbZYkAGIYO22sNmBG4ptB6E",
-	"5iynVSi0YDc12dgXsuQM+ra5j3xCPiGfXiSfrMC3lk935t9Km/UVQCrHrxXFiRv1oQy3bKO+7ZBh8QZ9",
-	"j6ux79g2Y9uMUMisddkAETbivQhzT3FSW9noYh8DOYYc26YToJ5BB6MpYcKWH7BsJNdNgj4d+XB4Coen",
-	"EIsvY3iKyBRQntTSKwWk8Lw+dW7KNoSxIdAqRKsQ8Yf4W7L7i4XFMzANFQQlY2SXEGA/GImHxEPiLZlK",
-	"CcEWdoQVUGfUjJKgqWd/ae65kg5U2a5Xl/rZjyZUJfbFUW/nsIBJzUVUlkgTpMnWjw4Y7RI3EmCMFHN1",
-	"9Y6jfbwiUC5bxydfqvIkoJOS7UQv6AR+ClDQnEIOIgdfzEY1dAIbA2HWtHpEEirhl5BQCT8jQmQhshBZ",
-	"iCxcvmmX8CMWBgk6toWGIed2B5vc3uS5D/zSBpnT9oGtnlndXdwy5YwYH5KOFEo4wgvIq2/QvxD6I17/",
-	"RgYaYAGhEogLA8bBJYwT/S00mHJH/7D7mu1NDvamdOz93DmYKIXVpJCp7rrOEBVXmqSe2wvzFZ3xVEU3",
-	"Z5Y7DQnUNA01XTzAlW4wwCX9KVEjIC338N27g1+JCxPmAHFG1POAD4EwHjAXTJikypER5W4wojdQW66Q",
-	"y6uzxperD1YfgcPGzclh87MUoV+yr6bDxl9ZoKJgP8236rBxFwIRSgfPu8MG8MkaQIeNPwCVIHNaPYeN",
-	"iccCRYaxNhLvqsPGD2ryqDs2S9wj36p+vEqLd3X5pXFx0j5tfO6eX3VKFnzqb7VrwoyOcVEVwghh9OJg",
-	"5NhVn8NI4k9Oo0Uzo3nHyhdV6XTYVSkFoMpxQTBcU4Xy2wL52Tq9PfLT2lHOKF9kHX1r2zSGFgVaFIi0",
-	"LUKaAch2GhRXQaSNUreFDYWyRlmjrOe8FmEkjSdT9dVFq1vJZ6FFjC4LJBGS6KW6LEKr8KdG0YJ98QB/",
-	"RT6k0F2B0ttud8WWSK9ebMd/BvVY4vqO7TG2xwiFGRSGoLaHCMvcl1vW5GLnAmGGMNs67+W29C3M58tJ",
-	"jKmsZDzhUI8Eijo3tXotlF7tqDZSyg+Oms1ROBR7JoCCQO2NwfAmSs9dzDj91WZfluhvwVwn/Xf04cnf",
-	"OprZX9RxRMhVkLnmsxuYZi7ZOWmZS32RfcoRXKfRVKbMDXN8ayZ6X4oJ9TIXo0Nf0/GNdO5mQ0kRKsaz",
-	"3xGtaExdiWeOpj5t7Iemnci56CgvE509ZCKdYY4/9+eQKrg1W8ckV30vHLK5dMOQBUpOs5k/FtkrfU/0",
-	"M48xPgBpqmc6FPM8Q7VUjnHFlD3HNpu9octU5tOExxyWzbSREDeZC34YZLJsBNTL1ivfo2ogZKYuRXMf",
-	"77/f/78AAAD//w==",
+	"7L39c9q6tvj9r2h47sxNnwshSV9OdzrfeZ40pS27eWFIsnvPPe0Nwl6ADkbykWRSTib/+3f0YmODDQ6Q",
+	"hiTaP+wSW5Ytaa2PlpaWpNuKx0Yho0ClqBzeVgaAfeD6ZxtLaMMIE0poX10Q3gBGWP2SkxAqhxVCJfSB",
+	"V+7uqpW/gAvCqLrrg/A4CaX+s/K2FmIu0djcR6yH5ABQNyKBj+QASySAj8HXVzn8KwIhK9X5dwnJ1Wfc",
+	"qXeFmOMRSPudxxEXjKtfRL3vXxHwSaVaoXiknvPM3UU5VitNH0Yhk0C9yTeYJFmZypjmlUpWU+nSmY7w",
+	"rxOgfTmoHO4fvK/mvOSEjIgs+sxA30xn6EMPR4GsHL7dq6rcySgaVQ4P9tRfhJq/9qvzTXFXrXAQIaMC",
+	"dPV8xH7bVuuham0qgeqfOAwD4mHVTPWQs24Ao//6pzBNCL/wKAzAPOGbF4xxQPzrVBNJLCNROdyrViSR",
+	"KrF6V6oN7afhLovkYTfAdFi5S5fwPzj0KoeV/6c+FcG6uSvqLfNBpjxZgUq/5K5aOWa0FxBvvdJ5cSa5",
+	"xTqe3n2gMiVvuKtWPjPeJb4PdK0S9ZJccov0OXX7gco0fYXSMCqBUxysKYM2k9wixa9AwLnW+Acq18x7",
+	"7qqVMyY/s4j6axWOMnnd07nklu6MSRTffqCCTV9xV9X018SC9YrVPrpsXJ80T5uXjU/5JVNvQoF91YMV",
+	"LvOWu2rliuJIDhgn/16zgDEYPQ4+UElwIPLLmXnjg5Uz8xZTzjEmAe7GH71iMbtMXrNeLyAUCtjPJLIJ",
+	"EOMoCoXkgEcoSn3Aw/UJJV6ujBTVUlhaO2Xluhgn2Vz3MAmgQGWnb0NJsgcq//yr7pJstRVw5HksMmXN",
+	"Ptni7J/gydg0UzWFOtikFh20I8DjIBGmPpJAMZXIY0E0ogJRGANHHGTEKfivdivVSshZCFwSY3l4HLAE",
+	"/xrr1/YYH6lfFR9LqEkySolDbCVVK0QrY4ilYmzlsPK//9ir/XFU+/rnt9OzVu3yr9r//Lw9eHf3H3nP",
+	"GlPqdv5GGGB6bXKeuyeCqJ9vFNorrKvqRyU9Com1DstUYUiuhzB5YlUYYCGvI3HPNxZWPIcxG94zM+Gx",
+	"UBe+oA1CzsbGjijVCib5ms2AqbgBnltEc+ueZUwe6k5Wb6tVZMMHiYmqvDXlZEhovjrxKNa01TKOMZqn",
+	"qdFohPkk955kLLj2cBCs8fJccYt8IhtjKE9O9cA1qCfWlTkv7qfmxceTrEAa7yELqkdfp6kGWAxyP0Ld",
+	"uA45jHPvPojYsUh6rAhCUQBF9F9XXCXmfZAl+4+POMDU0x+JfZ+o5sVBK9XokkcwP9rVDx2iHoHAFwhz",
+	"QMo2CECCj7oT7TdhN5TQPpLEG4JEXegxncoHtKNKj/bfawGb/6KAdUsKdjdg3XU7M2NvXZvPuN0M0cQA",
+	"H7x9lw8M8m/IZESofPemUs1zX81XDSur8l22tqrbXup6pO3LPL0eY4nzVV4JQySBryXHq/UlWgZ/m21C",
+	"qJA80rWf30GMYMT45DoDzS5jAWDtglCVGwjT9y0yFT0YWd7P3R1PnZwrCdXxAFMKZY0Xz6ReU7getMoD",
+	"wP71uh1JsfnIIml9z5tvCqs2ZdvCJl9X04MbPBGFIrqaGo6JB2s1wNojBmWrjGEzYwaFQuIXWNvxzWs9",
+	"TM4dcfSLrCbOAljYT+Qao1Cyc4/l6ZhRyVlwv05+5uGH6eyPGVVKk7g/Skn99JE1JX9dSFgY/vZe7kHM",
+	"1RBzZQitZXkaJ1Mp2fykEVGyzQ1PnpjforCmNZ4EAH08h0aqpyrRVg2qW3YUT8iWh0j6yYchyOcAQLYh",
+	"ZFwXf7ZrC67C/G4NB4GdHj7F0hvkJ+piAX8VVlW1omeMi+98yke1Agd4Q/CP8i26PiscwubbmKoA4F8A",
+	"11qSNxluLM2i4SYFrktBJIzEMo+vrnD7rja7qUwFBnOOJ1PX8aKKE+b5RffERr9owLj8WlSBYkiCQHyM",
+	"qB8sbG4hMZeFzbbATSSZxMHi9onCZfeVLl+At8zynNdnDv+KCAe/cviP+COnLWAlIy2T0+yqVoPm1WW2",
+	"TJkCzItkqlWnEvezSJ1TbTmn0g+lkvdVugV018EYp0V6CELgfv43jJgfBYUWaJ/j0f2VabHgryrQq0pj",
+	"cq8QurPymohpXANJNdk2qE5leiq2mbfkyVmT9oAD9eBUjcDv16lln32Ybu3UC79gCTd4cr9vmz73YN+l",
+	"tLP0GHXkhdc6mGrtUSrvWz+Jx0YjXKB8QNVr/fzefAA4kIONO4CLDbOIzgyrU7qFR2GQ9SOkvlTPN+U/",
+	"xyJeoOqSsdiVJDmmIjaJ5pWXBw/ivjjNMeePIjkAKomnTG/k4SAAjogOSpATLQhmnB7Lg53lRdov+0sm",
+	"EqHktvOlcYnqOCT18X59BJ28+Qn9tB3EzIxnMWWUeDgoeOPVSfPTbu7EmM00npWdKWBuZiot2oHd/i7q",
+	"YG8EnVdFWcuyWarvQzggWCDduyr1/fP7pZ4Ylx3kBZiMcl/iExEGeHIdy2n2ZeehAQsaRCNMaxywrzXX",
+	"PoXUU/nZshEmNK+eRZfQ+OtNKrSjv/LwR7S399qbtpL+GzqIcdT5fwvqCEZmdrCMYEFNJUbY9zkIobJL",
+	"BNlkUzjEK5KVSAA3Vb/DOBKRFnYrwD0CHN0MgKKIchAsGFtyFSLi/lVvW7zHOLqBLvICokzf3JcIEEp9",
+	"c4XfipRNkv7+nY4gfudV1RQk5CCAyvz8o25ha8cVs9NRFWbbWf2cNnJ+zdg0pZpgN3d+NG0tEGUOxFma",
+	"L64mLZ+Cg9W8RIh/5tJsxPjkMwnKOimsq79HAnhsv9Q0iCjHzVPQBdq50aXkV8aff09HSm5vMWkBHxEt",
+	"kGK+ihu9HhihtSLW2WHdf1YVvF91kIdD3CWB6kNCTLhAOAjYDfhaUZR9g3P7HaruET7TAxghqC7qa+rh",
+	"9Ft/V7/zuwAbLmqGC6YGCCggQipRN++uxbWdaRPTEDDGQYRTlqYYYA4+Atpj3AOuPqHUqH4qHS1MeO6g",
+	"fvNAmh19aIBkwGFbJVttefw4J77XSs0blCAII753HU8nrOvt1D1FrkSeNz8dIw7BhNC+Xggxsf1Kql/I",
+	"74qn1nU2x+8DkANQmkcEiguAiED2Ca2WgvRpTYkqlmjElDxRSBIkD4XAUYf4YUf/slWfbqqUmbxY3XQx",
+	"k3xjNVt1NirM0Q01tkZKE7iHBUzfZay/zv/+A9f+/VP9b6/2R+3n7V719f7df3SqyNiFbChxp4o6QCXX",
+	"P3p4WNRNEiGiPDHSZTQ30VX7JPdZDj7h4MnriJPCGLa0tB5rR3lqgUb54ad9CIV4EjDsI8mQcbsjbCW4",
+	"psc2vmmdZCAQV90u6hiZv+bQ6ygJuuFEQo3RYIJ2OkDHh6qm+mKk/lVUG8LEG2BCDztIJXqllYXMKohK",
+	"GrB+H/wPiOObWN7Nu8wQmYOqC/DRDZED9ObgYGt0ClZTKQ4e4/49FWpzYn4/QT7qChZEEtBAynBHvEKr",
+	"SPZsnraXOldjhbrOUBkCXewNUfwoumo3RaZPmh9Xz3Y7iYAuMOktuTlYV9FS4dXdHmgZ/oBgFMqJbuEw",
+	"6gbEQ61vx43Y+H+1i84KhHu+lqoVrUDnNJgYjV2q/SdE5EUZ4T6hOG0K5CuwWGiB/aeI+7GdjJ6vFEMS",
+	"N1gpayLTG+c0KoVf8tpLVu3Ntir+VwTI3EaSDYHqYvbAjsNVeVUOKMR9+IDYiEhVaKbtTdQjSiLUrRIj",
+	"GF2YZfbEJQi5Ep8T+Qw56wJi+k+R4FoVqtM6v5iavsokqSWNW7+Nfzb9u0MJQnbQzghPUBeszHZu7zr5",
+	"nsP57xd6KeGiLs0nwmNj4MZT9Of3bxeIA/YGie2vS8F1ThsQKTsFYgc2M2tYLo9R+/Mxev369R9IjXKE",
+	"xKPQjJpVI9svNl+UuFszLoiFM7IL+pZjRnukH/G411ylm0lq8tpWYN6w9pJHYErUqe/eQBDUhpTd0DoL",
+	"gRK/5tnv0KEXnSl+MNKLT1Kt5TMvGqmvSjxV0yrK73nub1p6EedAZTDJ6xGfnr14r96ypaTML9VH/vNm",
+	"KMq1uWqiuAnV2E4/GXGS09J/Xpyfoe/QRd9ggi5A5le3nQm7HuUN76lfk6wG2lgr0nWjTL6VODV8H5Eg",
+	"IAI8Rv2se6/YW1Gq7F0mB6Y6cz4DqB8yQpWdaNdIIE+VMZhoW9F4FdBbYb9XaTiLCurk3sb4lXa2rAT7",
+	"FuaS4AAZf00G8pgi+EWE1KpZyi4/t32anVTiIHHiThGSqUpRI38QHxaZ8KpOsxh+Ola2M5m3y2SOzWTz",
+	"Wq2SXNgtG+IsZkzoBzCdZ9xU88WjpTyYSLuTjIYtMKBzl+QUOsHMch00Bt6NJ6M4YF/VqC6a+oH9EaHq",
+	"RySKnA+s+8/CV5iKUCaYnphEXoCFiF/WZVLlLCDoqX/TkZtlvG/qvXphUa493Apw2ZDRMMDrhopCNgQu",
+	"MSbKzgbnik4Q9QltUiFxEJQuinpGXBPzFPhrL38RZqZA24h928fkBt3r120onlqppBgUBFQr3mIZcbhm",
+	"w/z58fuFL7ZYQLxJOyo9kxPqB655tPZMTp9jKsG/ZvR6SKh/7WFeEJywznwPByyKAswXLDQrjjJQ4Fk7",
+	"RKBaUabVtQdB2Xaya8nnYr68otjFZOlojogxvTNHucCm1DcXxTDroAqvsC4L1o/NEE3fjd+RClzSBcyF",
+	"XCQGl2wIpUkXicG1dlA8sWDpMMBSvSU/YEWstZQsT9ba0CdC8olhcMna5faha0vh9ao488K8CEOY3DDu",
+	"2+4mMNb6ffqcFGc3XXt6EVRZnJolU489Kb4wNGxDC9KKojohWLLEj8MIRl3VTjM2dWboKAtWmq8buNWO",
+	"SmtARB8/tiExIteUB/+efOuBXSldoutb58sYJ5ZJRYt0uGmwlbcz4Pde0bwgFNiGM+dK1oVHRm2YBi2W",
+	"d16kn3yYUNYLEwx1z88yDz3QF5E+bdKUr6eERipj+ZrQeA+8R9fOR1r4/UDmsyAS7hcbn6sFQ1J6gGfW",
+	"omxF/FjhgtZllsuCgeSD9cKLlseRmcFiitOF8dR57XgJ2BuksFGiOaV65NpMxRPaf2wbSO8BU9iufYaD",
+	"jYfHa4Fed/+dTXZYQrIwXDt88Tt0B4wNG3ZuoKQ43JinrpMphac1SrOW/EZHE8Y9HHEiJxc6BsJuP5K/",
+	"r9kg6rNrMbxOwiePWk00nO57q4kCmENqs82BlKHxd5DRR3Mv3jl4YfKpopskn+P6/fP75fL33emhQY/l",
+	"zA4Q2g8AWY+pEg4eyYH2+4Keefp69eUcfb28bOnSTW0GpEpf8wIW+Vpc1J++2avYhFriESAlH2Zx/C76",
+	"AlT9oSwTLCAgFD4g8InUqQMyVlZJOEER9YEjHBI906v+3a1MtwzUX3PUaqYWWB1WxvvaUjXJK4eV17v7",
+	"u3tmunSgGzAOIIi37avf2l9N/057xswWRcnXNv3KYeULyHhTwOyOyv+wOxTr6OVkg+Ikx0razWLMtuKt",
+	"lX/ObEZ8sLe3YOfF+R0XS++NGBclZ2/E82+Vanpf6/+ufVVNm1rYmJexfaAeJ7urVv67lmyKWstsjL3o",
+	"+ewu2vrz3phKyHsqqax6attm/cj+8kdmt/58s/d6+UOZXXrf7L1Z/kSy261+4I/lD6Q3N35zcLD8gdQ2",
+	"nfqREu9Ib1d7V628LVPFyZ7E+oHXpSp4uptoiqVaZxKE/ePnXXUK1X/8VEqQ7F2n1C7mqdJ73FcaF2uX",
+	"jkb6VcORT8z4twK/ki2P1XU5+HcyEaVsaaWNesoozkGV5Vct7pH1zpdUbzz6q2aGSJXDylGrWTs6Pj6/",
+	"Oru8sMsUzPrQLCDMbPjDM6KaX+3T19Vntmc3VNG68ZH5k9WBsmgoOttz3s0W6c6hzaHNoS2FNgOMTdFN",
+	"T5avj7e76kLzqG58waLQTDohQp7aNI/JQHvKRYmU5pyJtU2vOOREtXnqy9cJDD6aNuKSmODVAncdIB0g",
+	"txmQiiVolMBkc8afyXMl24+JHOg16ZhIMNhzlp+z/BzYHNgWgc3wwqJts4bfqmgraffVbyOhV9gY12EA",
+	"Zg4qi8M2jNj4t+AwJy/zfb+DqxmkvZn3pX4yGz5XnLa/bG036rBV2r7EiWVUt810JOBzVV9nFjmzyIFy",
+	"Cx1iBmqIG/xsmW2kMsy3kFLLMGpsDJwT3yh2GOUMGVuRTG1AfJ6kd6PHx8JkZidpx0rHyq1mZSuSKEUc",
+	"xFIEiZGZWRi2OjaT9Q8lwdk4u2xenjROG/nw7AVgJg6Kwiz0PsufzPKZ36X8esWeU3qn9FsfDKHVB/mx",
+	"esS6nijprJ6nDoFe7BS/r5q3To4uP5+3T3NUXC9qXThF2NIp5oydFzCpZ0jjZvQcwF7qjF5odX970VW/",
+	"Vf9YL3fR8E0rcpnhmsnLjdWcueZo9+LGaKGhxFqsW284lg+7kNSGMFlspJkD3F+mmWYPr3eGmkPXizXU",
+	"cEjQ0AAg8cKHRF9ZIzI1JNdDo1lL6XV1+bV21Gp+a/x9QfCV2RLa6ut9UfXCZwYt5ByNHI22mUbHdp92",
+	"w6PtwFGOMVW/HcJkaWzUmA0LaZUzetRZunAmp4zbE86kJHiLlTHkbIyDZUObONXLHNyY0rvhjWPYSx7e",
+	"TBkwZVh8bfWVxSnlKhVn1Gq1z/86OinAWP02/rlsd4L4vaVCiJI8t3R/gqQSHUocSrZ+g4Kp6j0RkNTN",
+	"cQHakMj1qhzp+7+DKW6uy6HQofA5oNAwY3M0tIzaMA8jn8i62W1u8RBRJWyYdC9ykJiU3w0THdBe8DBR",
+	"6QGCGAQJ0tTlNYw7/XhZkl19al7mUexXyHhxLHVD335SHCtvFaXo5DDiMLLNGDF6uK0gkYO6N2BMQC3e",
+	"NKpwUHis0xVuceeGcQuAFe/N7GiVppVjz2rsyU6Pa7XM20gukoPFZDEH0NXibeYr2YPd7JkBgvQp+EgM",
+	"GJe1gIzBR4YYPD5HwJ4z2VV6XHLu7uT8S/Osdvz1/Pyi0Z5HUsDsORP5JDrRtx2BHIEcgbaAQLE6rg4e",
+	"+OUNMO2DQJgi4l9PTzLHKDazNkYWFsmFaFH3HVscW9xY7Pm5dGLtLo+qmdGXPp42GX4JCHql45WWkIlD",
+	"j4MYFKOpbRJcJDx0iHKIcubPo5s/Vi9ThsqGR2CWDMhYRSuMti4uj9qXteOP89ARgtXjc9QLPckXgh3H",
+	"aZy+On194vp6IRjypvK8urI2/Rbi4BMOnkQS8z7ID2hOg4U+VKkWCUBKVWEzSquPHluksRc6gVNXp67P",
+	"QF2FFebVdVXnIHTPed78dDzVW3sIKqaTuANH8IsIPUmzup52SRAQ2q93cYDt2bxFkbsfbZLfparx+5yq",
+	"usH61sfWdhPliFXfatbqU6ZxBiWG7c2zz4127bjd+NSc2cwu1m9vAN5woUPRrF48jtO5UbtjlWPVc12j",
+	"7E3VfB1eZddFbhRYhI4Z8WBx8GszTvQSI18T5riwV4eylxr2SqYE2E7DKxK4DwshdqVTOII5gjmCvUCC",
+	"RVb9txNfN9AdMDZcNNnrARnDR5P+u03uRo9u9Oic0lsx56vVE1l9RjeJgt6LN6Wmf+N3hJyNiQ9cR+Ri",
+	"GfEyU0kLUBSwrqhHYcCwL5b5rz4GrHulkzoG3Y9BAes6ADmL6Um4rxQSUBSreUIyBYo1guS6WgWWo+ri",
+	"72fHtY8n5x/zOHUrBnjhBjha0cpsVCEGeDt3vXGocKh4IrNyRtdWB0R2YLUmH9iSrRw+she6h8NH5jZv",
+	"cJh6wT6gLsustdZ/ro4pNrvQmijVHQGVeYutP55fLt22XCmoG07dy0Zijj2OPU9kNMXkOvCZGUStQp8Z",
+	"K6lORvGOMflUaur7jkqOSo5Kz45KRrm3kEq3XSaXnJtgTh/IBVOOh0fn5w5NcKq3Lapn5GBd1ZuJClxt",
+	"OFLoPn0w3frpemHXCzsUpN2n63FgI14JLL3BPAiuQh9vYT/rBhIOYQ5h24IwA4ntHUjUPUbHwIWu/sVT",
+	"Q8eZlI/FvOcw15SuSTfp5Mj4ciedvBmmxITMXl/Z4PNmFK0sMo/Pz/5qtC+OLpvnZ0snpjLa7EzBxzAF",
+	"s0B15HPkewrrX7PcWB99WStxQ+wrshunByrks9Hs5O5Gx2507EjoSLj4uIdH9/EVQa7P8aKzr8xUwBeT",
+	"yE0IOF44XvyWCQHUj1XucecFohwmtKIHZ4IzfRzKHMqeOMpa0aZQ9oCTA4QKySMvmRtYQLxmOqnjnuOe",
+	"457j3gLukSwvtpF+IxgxPlk4J3qqk3wmAbgZ0XVmRKf16OZDHRhf7nyoQQ7qWaDEVLQkWnmAa58vefTp",
+	"aeP0vP33ZVysq48shGMbsJ9S6ifuHEvjyXHEcWSbOaI0L82RR8dIgaPsuzLcHhwRbszoyObI9jzIpomx",
+	"ObRlR44PYiJF1GfFIRJX1GdG/471ga4OgQ6BDoEOgYuWE1CfxQT0YmhsKQPDAHva81Y4c3Ch4ydaSTrH",
+	"Pzdt4MDnwJcDvgsb+RGmYLGNcwacRZLQJUfGtONEbspg9SkDW4luvsAR8eXOF/ApSWIaJpdWdvPxqWaV",
+	"sQPb51eXzbPG0nVSscI6K+8xrLwEl45rjmtPYHUUT2ixFtiypt7KZCsy9yRgb1C3JVtwMIQ+YPxSJY4P",
+	"/3YUfAwKZprAodChcLsHvYoaSDMmPm89xUN9fQ0YmudLovCycXT8NcNBb6CSBkv2DIkTvcQt5W3h3QjV",
+	"4esF7/AxJUCywj2+tPq+HlPNKgOv469HZ2eNk+U7edhs3YbO99p8I24MxyPHoydx7nys5WsBaWa3jVWJ",
+	"lGNR1W/tL7vRc9Ha80Jc5Qwlkxy3M8DWMcQx5MmsQN8QQDZm0SzanvbhGeFcTg5tDm3PZ6vaJ2Ue1Ucw",
+	"6lrtKVqcbhXw1KZ0JHQkdCR0JFyyRt0iAI0SbDwNHAqB+7BoJhKonxBRJ3ZEdER0RHREXBx+S/0UEmNu",
+	"bBsS2SiMpFWYBecYxKle5KSkLb2blXQoe8nnDkwZMN14O762xnkDU+UqRbHz09bVZaNd4owBm7Gbmrzf",
+	"uQBxezgqOSo9iTMBEj1fD0uzZwGszKU886p+G/8sdRRtMbzyBppJzu5QWqeeW3Yo7cbUM3s87VpmQ2F0",
+	"wG/Qup+uI3cduSPFXIDApjCxwcHFwiCB7e2g3VDFEc4RbivjBJ7eUKVu9lUt4xwuv6Xzg/HwOXmbjxmV",
+	"nLmlMI6ZzunM57Z3jm94MrgXOT2rVeuys3Z82T4pzc96CiiFez+nOfqsRqAJyRxyHHK2fh/oDHK2jziL",
+	"tob+XQRxA1MHPge+Z7dN9JaTb7mtFXLmgRAlx6utJLUbs7oxq+Oo4+iGx6xhCjBPl6X125D4d/UhCYLi",
+	"EPlvJAhmuPrAVM3JLCTOjHVmrMPvi8WvotAcfp8ifDkIibmsdTm7EcCLuds2CWNN/WjTu7G/g6aDpoNm",
+	"OaenRsiUm90EIk+Om8LjALRw9H8eAo3188Ik/Y3zLPtGZbIsuLgh0hsQ2kctziTzWCDQznfoXjBVD68+",
+	"oJ76OoEwB+RDj1DwEaFIVQMWE+qpHzBWYrE73t+d4FHgAm9fuEIrKZ9qs4jl/OkpcwAQLliVrW67MDwX",
+	"hudMHUfGkkuyFTKeZBSeBD4i6jPKmDaXcWJn3DgVftbGjZxK+pMzb27wEIqtm+946NYYOOPGGTeOjGVj",
+	"OPBw61cY0DFwoetfw3D657Jtm1NJS9Iwnfe2hsemCuXw4vDyBBZpZtRwSpiUXq+zWDOtD+VPlz0+P/ur",
+	"0b44umyen90HOJmd/wqjxU7jRA+MnZcSKJZtYxcl5lD6MqPERlOubCdHqwt2Q73XNqgPycSXPjh1FqTD",
+	"3pPaEDVnI9SVqTc7Rt20+ejDmHhLzMNPNs1L3BfVlN2ZcY5nL9eM8xP9j3kWX1nZfvMTtVrqaru6/Fr7",
+	"1PiredyoHbcbn/LoVQ8IHdZxGHI2XjDfcGQSGJU+IXTotk29lykWs9BBy0Frm6Fl9dxyCwVG09dhV9YK",
+	"ewh4hWzR0qMWCwKHLYetzWHLQWg1CGUPBGJBsA5lwqgbEK/GAWvprqhGAiqVzIOPuhMkBwnFPOYDwtRH",
+	"Df/g7dv9P1DIGeshQnWirtLjTfJIx8svCExVtx2RHJEckbaKSFovN4kkm9UAC0QZ8jj4ClA4QBOQHxDH",
+	"Ur1GFx6FwFGztSkK3ZofS4ImrCaV8dHH+W1noIRDghtbPZUQCT9Wum11B03ZUecwZotiUNv6/kNjxE3y",
+	"Ofo5+j2HdcSKFpsBYPasjw0RUBln0swDikV2UyOd7ndpeealTtedrm+9pQNZNYnVPXN5ZaMnlUvZmPPG",
+	"2WXz8qRx2ji7zE7jmxVkC1fONVSSC8kBjypuYZtTqcda2KZlAolYEBOdGq+pTeP76NFfcxo0ABzY3K0K",
+	"ZdWhDTLiVKBuRAIfEe0GkRPtkR2bngeFWFUI6jGufbJHrSbqYwk3WCeropsB0B+0g4Pg/yjruoN2GEf6",
+	"z/3Oq6qqGD5BHqM90o84+KgXAEgkgCvTYPcH/UFr6DuRAxZJNM2likwj+QIRWrMbQqEbIgf6KzoD1Yd6",
+	"AYv8Gg5JBwkIej8oQpzdaH1Fnc/qPW0IGZcdBHQMAQtB56DeFHLWVRQIAXj8MWI3/pbMh6ikighBgDj0",
+	"iZAwLYbEvA9SqPJ5EedAZTAxX4nV1xy83dtDI4FC4DWTFEkyAhbJKhKE9gPoBaQ/UINPP0qskaquf4ze",
+	"IqEyIbQ2ghFTtYi9Aeyith3OJG+XAyxRDxP1gaq8qGOE5RD57IZ2VHYqo45t0kMUUQ7YGyix76CdHuOe",
+	"qovpU9Dn2Ae/U9UVcRUeoh4OBHSqOhscBNYsOcXSG8Q3X31ALDSjspwvYxwN8BgQZSqPlDwA9UNGqNTI",
+	"ZSMiJfi6Ib4C5rILWCLcV1qEdjo8ohS433mFcBgC5naigHDEbigS4KnXm9rjoN4Dv7wg8lVzcTZCHckk",
+	"Di5sa6vSRWHqL/VcZ6SKBH5yWeWy0/lU++td55WRjwFQ1DGKtWsci9c+SEyCDiICdWxNIWJZhAZMSGo6",
+	"Feoj4JxxlWkcRqzLzcHHnlTfyTjClNHJiEUCeTgIgBu5VDysxV5JydC7PWTH0lq+0IjQSIL+6QVE0ajZ",
+	"QjudNwd/oPbRZeP6pHnavGx80gXSEtppg+ST2lFPAtdlU9SZNam1Fn3VhZ13JGRZYiomxQCt/1p7llAg",
+	"qz6qlrjmklb1XhQENrlFkRHyXdMSVmKUfCVVn3o6jSvFiPjhSnVq6xu/gfaK/CsCPpm6RXCgED3nAeky",
+	"FgCm63pS9RO6ZEdmmjxlpjUu0QzD/78YSWhHoShmFjK3TbXhgPQp+K8q1coYB5H2EGkFjgs5o7rx5S4W",
+	"kAxIKnu7+7t7lWpFdwqVw8r++zfxX5+wVBVwsHfwrrZ/UNvfv9z/2+He3uHe3v9UqhVvAN4Q/CM5k+T9",
+	"NEmfVQ4rfba/e/Bud/9AjYywGFQOK3/47968e+29/1sXH7x7/8ebg/fw9uDgPfzx+g948/a99+bN/ut3",
+	"7w/eVaqVGQ2tHL6rVkbMV98VkLEawFpMaBkdEqrKoBFS0Qkj1eaVT0eN0/MzJdOc9TkeVQ4rx1ptlEls",
+	"K7dyWFH9jF/zYVzbV9cHjMuvM1+srsd9Mxuqqs/W5O7++ze76dTjuRbQBoWWslQr7O29n/uUaZc3vWV0",
+	"cUNNuIH2sTVuta5SrQRYewBPReVwL9UCR61mpvpbAZY9xkdLCl3cBFzmyN7fDvfe2rJlWykKVVd8AV7l",
+	"sPL69d7eag1X3cKav2F8qBcSpyr+dariL6/Ozhon96r7QdR9snW/oFbepGrl4vhr49PVSaN9r4pRWqsy",
+	"4A9Jh80W9Pt5+9s9S5lk+dhF1EpC+4T+qu/vHvxt9+0S3hyky934WAr3tRvobk9rgiotZEv1LlWqL0eX",
+	"je9Hf8+U7Kg5X6gu6XEm5EN3YpsiRMZS1yWemur2z3siRA2LtbH1yY5u7mFxmREdiueRErs1NY7KMbm0",
+	"OZpjc9nrZYSghEU1Zw7tF5tDP8vbE4/Wi6+tXAswqMbjmyJh/KVqiJ351hmhmG/6JYpis42ldE4XDrK6",
+	"sF9G8NXQ5yKW9bTYtwJMKMoRfrSTGTbZJ17YyGKJKjmL/Qla7A/YS+3PaeYKvVTpiceUgzN/3hHt4EAw",
+	"6w0B33p95px82oOLGAXEOBox7Y3K9nN2OoTdUJXE56QnjZMhNa15jL0B1OK90+cczUfBDZ4I1KGsJiTj",
+	"0EGCoZCzXwQEojAGbrybSEgcgPX3WCdbZWEQSjyhesxGI5Lj4v6j5g0wx54EjgJ2A9zDQm+3NCISaUlA",
+	"SmO0y8qH8SvEetpzZP3PhPa1E4lQITH1oOTXuNjWx5xZKvC/hZx1Axj9V84aW89gPu0prSiNkpgElcPK",
+	"NCQUwS8PwAf/g1IsPkG4pyRrX6Tg8Obgj2pFT4Oq0TZj6BTTCbIVrqdc7arbLovkYTfAdFgprfYtU4g8",
+	"lW/PfyXaKeMnXqbLiwQ+5UWeV74mldAHjmg06gJXqiXA07M6kqEbTCTqQs8gR/IJof1c9SImF6ft89q+",
+	"6rToyhry+aTRuLy+Ojv666h5cvTxpJFWkzS2jeefoyg1xTpVkbd7r6cqYrtMdJVJ+kBK8tlMJcx9HNrR",
+	"vbmerYo4VBGhXhBpicDIU8IQmGkG+BXqztFqFdJV+Uuuo0PPQqjvFoXwfwGZ6dRTc+T2wr0C+I0YoRD3",
+	"AY0iIZEal6GA9fuqjSKJdv5qtGt7B29eVcrtJ9E8+1zTop2dPmdsKOq38RSlDdsvirn1gIzhO3TVU6Wi",
+	"bqf5urjbDUbk2SZo2Np1QXluRdKmVyRZZUc3ibYnNFPI2MACyRB4LQmN+Hp6dIwE6VMsIw7IyFGJNUnt",
+	"y7Pa98bHr+fn3zJcI7Sr2remZDBYirSmSd3Qid2aSIcih6ItRJHVaQRWTTcNJJWtMpvHxAc+hdFaFOoB",
+	"V99T9wZY6loIwGwmVoikYw5YwvEA65MTTXLHpHsxqRlX+ynzwR1z6OKrtzy+2qg8UoxAXlrpY8IlHLlX",
+	"nHUkpnvfTHMoEWrdPPvcaNda7fP//nsBzmDUBV8Nu5eCrBGndAxzDHMMe+4Mg5S6by29RkqlFu+dmlW/",
+	"l7mH6iyC3F6qjmwvdS/VBB5oFANha/GW4cgi26xtEzrTzJlmDmDP3TTjU23fMnSNvLAeh+YVIuvUC78k",
+	"4XsOV+Vxlao4hyqHqq1G1akXommQboypkRfGF1fl1MgLr+M8SpDq9LhVi9edzJKKqdfUPRwEXewNC0eR",
+	"p154fhTJwXGc8Dfq+wXwsTsX1s3FbX4uTimoVgDkTeU6paf3m4bTCoI4+ISDF+818QHNzc6ZnSRqkdDR",
+	"07LMlNxRq1k7PW7NaW+IuViwr2BL3T71whYW0o2LHHicnfEs7Qyt5mjkhSi0il6aYQuPmFBmhrA6sDqj",
+	"TA5Lzn6Nle1l+qZTrHFuaYewF3tSqxcikWBgVYZlNmRbEWHVhZ7mqbo6k8qZVI5Hz9fLPCXSdhpV9Vvz",
+	"w6508SEACfPY+qSvL8BWzmKXOOPfsdQlA5838wuqzPf7buvWF66VRg62SCurhXub/wZl++n6bddvO0LM",
+	"rVvdCB42NIowG5nM8uEq9PE298duROLI5si2XWQzzHhKIxI7t1zmEM94etmR0JHQkdCRcCEJzfGio3ju",
+	"fvs5KEEsAOAlCOlMQQdAB0AHwHIAVMR4UoagZCxYGgBwqRM9Iv9cJIGLJHBwfDaRBNLy5DE9gCXRWL9V",
+	"/9zVQxYQz6waifLCOaOYky2T8CFhmZOV+khnczqb02H1BcaYRlOqojDGz9bYnbD0yEw5gJlQfHNa33+K",
+	"7Dma2JNkDEgCxVQi7HksovIHtbvGop2OiLr6KEIB/JroMxfN//VGXuqHT0QY4Mm1oqY+ktHkoRP/oMmf",
+	"Ioj69rbUjzGlbfG5hrZZ1EOv7KmbDdpj3Jvu8CUGmIOPjrHoEorA3OVop2Or+xDdsu4/D/WBEFVVrkOk",
+	"+rS7zitzTCUybzRfcPgj2tt77U2/Vf8NHX2WodHQ2ZoTiNu9zDpv9vYRoWMl/9ceB12fOBCdD3FS9Ubs",
+	"+1yVivYRpkwOgNta/k8R13M6xzeIMnndUyrbsSe6UJ1N5BOpDw7VZwmq7FRt2PM6VaV/QGMiSDcA1I0k",
+	"imgI3J46mPqa1Jteo15Mk07BuYqnUFn76EB2Q4EfeUZWp5p1lKladR+1WZdJ4gmkH8mc4ZG0T+Wwsrf/",
+	"517ef/t7lWolLWZqEKDeq6/KZU+m5Vf1Q+ob9Hepe1pkdH6ePFyYjd2s0hT7/1fv39WOsGpl4cfv6YP7",
+	"Euk3p9JfC+Jf7+0fvH7z9t3f3v+Bu54PvfhvlT7qmiVy/HBhvlZpF7/+Hmc6nEKZnnuVsxb0caQj8Anm",
+	"s0cuGCFOqOXOW3BWjLNi7hEeklkgA6uPCVW/OmOwFO5XfnR1+bXWOPt83j5utGdMl7run/T3i1JmjGBc",
+	"dRWBGumyHuqobl538Hcd5OEQd0mgrJkQE67PwWY39qRiOYAfuV359GDmrPljLYSdhSbCq+oPCqqHSm8/",
+	"KvAIYtOkczGhHvjWfuEdc8x0yJkETwqND84iqQ/0VuaGPekPRQKQHBCBQjwJGNbHKA+Irw++8YnQpwCk",
+	"e/erpv58RsUHU1RkPaQIG8RaG0nY842TXh4R6kMI1NcnGu/OGltLDaoio2HSSrXs2vbDmMBNrgFhW3iu",
+	"6VWTa3vCPLmaHXGPHj8jx//I1Rn7Xu1kzbsdhpyNNRRy73dZ4aNWG/NHGObmz3KGwpt7WQCZNv79xkDc",
+	"6Rg57nNMpXAWgbMInEVwD4tggsIMqLfJOhgxPqmboX7hDNoXkBc6xalO/vs259Cv+0wCcA5Mp+jbr+jW",
+	"YzaKtWSq5/rC6rND5vmyzsvG6Xn77zo8vGCWZ0aZ3RpThySHpOc5p7JBJM1MqqzEpJTpwYjv1eIDRIod",
+	"EydESIHOm5+Op/MoyVPIY7RH+hGfOiAKJmF+0NyJl6WuB8S4Dyp7X9FvRCgRKusgmKDu5Ae9Oml+MpMH",
+	"Ju4FhbhPqBks7XTMtU4VdfQpnLkzLdaHMTeroqrnOi6o9QZgf0Tonc6mhuL9aIWqDsVFxKhkqHNOfK9l",
+	"n+voyR4znjPnFwLqCPA4yGsOvU71B0XxsZ/mslAlzswp5TkfVKOk37Pt26oII8UjaKXlLR3xpoVCS1ly",
+	"po32f6m2ZVFSO2kfRxxddVsxNWicHfq864B5OKiZy5VqBajS4ySgYaFT5O2ensEIK4eVHh4qfSNCRMBV",
+	"1lKG4rBeV6/Y1a+QIOTuCOoqZV09pCrJ7A92HXFiDvwpfMoqollFIdh0l76fdz/v4aJIC4ISjEfwUiRt",
+	"FvNAS8Eyz8AJocP5d5+HxgpB7c/H6P3B+/dpnQ4IHaKdjsHF7u6u4cQHxCH4Pz90ANyPSueVOUJbn50d",
+	"4j4IBL+IkM5t4kwXZ7rcI8pOdYHTvj5lvKgb9zJddMeZmC6ZrvVePpRW+/yv5qdGu3bUaqZ38clqqtnc",
+	"QyBMC+yWJbaKnST5QbO2ijUezhgf4YD8W7/AR2MjBSBQj0DgCzQmGHWEYEMi62FiB+x0kue0UaA6/o6V",
+	"IG3ncD0BpCjReXNwEGdLGL3uYRJAEiOB/rw4P0MdfX6hyphRE+2hH7DfoO2TI8+DUArEaDBB2nas6Z9p",
+	"+wNxsDtiC7TTATo+VMZSX4zUv4zrjxzCxBtgQg87SPMKXulTl0ehnOh6NNtkota344Y1ZcQHxPHNjF2j",
+	"Qzv0yeLKVgLfFEeVNW0kgTdg5lhnc3hweq5GICzRiCnBpIBsnz5t0xA46hA/7CARRH39p22/nc6bvT+0",
+	"pWVVXNUa8iNjrkyz0k+/2t2QhThntBmxTPfWjzb21zaAp7/nMx5CU5k7tznn49iKUeYNavqtaWVHJszH",
+	"Nu5UjNL22b2tsse1uTQorWLow6DHh5+PvjWum59a18cnzcbZ5fVF47itj6ReyTaLj7Gw3eWGnSipJvUT",
+	"+cppVH/GyraDFz1gogxN68ASCfxXazXq1pvaqzXmkzGynVXrrFpn1Wa6tYxdu31mbaGPrn4b/7T7wSXb",
+	"z2R1uoW5JNpFFoV+bAnrIbBS1wKTuAsBo30dbcuKA4kS4xjl2sZHqRBgpCdcaX/6CsYRLnhhNmDYxO+a",
+	"gKi8SGEWSRQAHqqHdbn0WVfKitR2rrCRxDpCtdbjoHDViwQOpsHFuwtN+RHwPvjLLHplu6r3aEtWm+XW",
+	"KlfmpbLaIw6vUsZtXCRj3YqsJW6s7azN/GCmqNlsZLEpmkzOLOm/59cRTaV0S1cT6d5Zsn4/gEZsr6Qt",
+	"pU82+CweQKZYkRhCiaHTw4GAFa0I0w4PahIaBBSYhOb9v8sk1DXlbEJnEzqb0NmEW7bv1rOwCQ9nd6KZ",
+	"sQs564INMVdwmeH+fwpkWIt8IjymQ6h95kXqE3/QnU599waCoDak7IbWWQiU+LUMdjrG2Pnz+7cLBNTX",
+	"xhDa6fzzZigUjjuvjNvoB42NKVWUXf1VTf3iThUpLngymKCuEmnQMeEYva0J8Bj1kSQjYFFsbsZB852D",
+	"vT10/s26SDMzsJcgZBtEFEhlsXHA3kCJyyFSvauZf+0kxb2eu4/M189etzNMXSYH08rSHs64/CLyPLBe",
+	"ThN8n/r21Je/3XuNolBIDnh0HU3lWX1tumsPOesGMPov1cXHr7cx8LbRVPYCsUhWEREoosk36xllHSgv",
+	"Ej9x8tF19bW7hbY748jjTIiaNfeT/qbAPE/MYTXiWGZ+P4Rlq9r7Zdu12jMfP5eaYuek3wc+r+KJyCoR",
+	"SztwV7SCjMYlFu36FmwiyE1rCaaL1Y5vGpYVFUvZJlEgM2brALwh+NdYIfdg7+Bdbf+gtn9wuX9wuLd3",
+	"uLf3P5XqUtM2hxyxPPxOR2iWUfErA6wl6nokKof7b6qVuQSPaStPufw4VnMiEm41hTOWnbF8n53Jno6p",
+	"HAZRn9DFO5M1leIFAfgtm/glHlBmym6rwm0t5uj2coOeSMwDFCZAiAkXX1l5IYnJoGzQduvk6kvz7CIP",
+	"aXX7mcXbzlplNprtFpnca5HJDA4dtxy3tplbVlAtsNbkVdYo2xywbikewcJTzK4oWcysHJeM/sedYOZU",
+	"cVtmE2IZ3iJlLD7EbGbs8zAa99P12q7XdqjIXbA+O9jYzrGG6brrJpKkeMRhZlK3sPN24xZHQEfArQ29",
+	"2M5hCwuIZ32phb5js017OwrghbqNk/I7n7Fj2Mv1GZv90hG3IEg4FjNkdRvObMRelmPnJ83jZuNi0dZD",
+	"6yDrhRtXKdg5KjkqbfvOQ5uE0ox1tSKVcsyrEmcnOmI5YjlivYjIou1GViQGdcmGYAKK8oHVhj4REngr",
+	"EoNLldYh637ISurNEcsRa6uJFas6UmBA0ip7wqxIDNbY3TFnd+liWl1dfC0iVf1W/2vXixfNvJvZ6wXM",
+	"yj0sUOfrJt+dRm6LRho52D595JoUfLI0HvkCMPcGbZv8RbqU48K3Eg++cys7lL04lBkSID5FQQyy5NLK",
+	"TuUkhxI8a518qbUbX5oXl+2/zy2vmOVaKsavKOJoRr2fdsDRLKscVBxUtj3iKNbZ+Vn37QdLfWwUYvGk",
+	"fKyVf8WJHykUyVljzhpz4Hw+k/wJOcdTsDxBdtZv7a+7OocxG8IiZ7a6P8PTB8NpTjbj5JUuRtQZrY69",
+	"L9PNriA0R9914ZudHnwA+kbdgIhBMVxbJoFbn+sY5hj27MOxtK5vaMydnZl4MHRZzcmn13GAyagVJ3T4",
+	"cvhy+Hq+2+YrZUdhStufgumlJHkEiyYjTidpgjndd7rvdL/o/PxNKf9DO72mun+b/G76d/UhTBaYM0e+",
+	"n6BAVUMZH1cqe+egcoR0hHyhhDzy/Ske0RAm22ofsUgSCqJ+a3+VCgptm7SliJjk64JCnXpuWVAoT+Q4",
+	"0U2rD+v4XmymJQND2+dXl82zxsItmR5e335feFRcO64Hd4jY+riozfAhO7xZHQ/JyX55WyxtbZ/8csYo",
+	"Dm0ObU9oi6Xtsn6WDErqPKILgpIiarXvjN04BDoEOgQ6BC4MIIpozD9ENTKeCAOXhLmbtO2oZIT7Q1Hw",
+	"WYS5T1vRxbc7RL7Q+HbLSB5lQ9sfbxi8jJE30B0wNly43tCk/m5TPgOvmi1Kw56v6uDi4PJkvGvoJtHD",
+	"GC/qz9/DlvblWe174+PX8/NvpdFyyJlcuOd5W9//bZRxg1IHRwfH5zQ41fzYKB9XHqAWAjKiCo5RvItU",
+	"oa0VlVscqHPa0inLyAUcOWY8BYMqyiwjidY5KEblVfa4XTU+u5o5KiHNh7qHqQcLjqU81vcfDhXOQnKE",
+	"c4R76gtONCTWhdyMIbRJysFYlbp4Hz/JAY/aEW2YdI+Fut/um3cYchh6RpvwaTVWGEIQK/J2mFyC9GmN",
+	"0Jo1XBbPFF6QPm3Sdpz0Je4qmqkCN83nePZyp/kUOhChiE95EDNN3SJ0daqp56/LH7t30fxy1jxbyLX6",
+	"rf1VfmhpVL2cyRXn7UaYGzTtZljroOig+ATGmhaL69FwZs/4h8Vhj9CFG0x91vcdDh0OHQ4dDsvi0FDj",
+	"CeJQ4iHU2Bj4gtME8RDOx8AdEx0THRMdE0ufTYiHgBRathSLQxIES1yAJsmLdP2pojuXn0PXC3b5xdqf",
+	"QMtcWN3RF+tUKWJ9a56cmEXt+W47DliCUVO3j+i9zCjTDI5BjkFb7WHTCm4otB6EZiynVSg0ZzfVyShk",
+	"fMEZ9E193/HJ8cnx6VnyySj41vLpVv9barO+Akjl+LVsnm6jPqeGW7ZR33aoYfEGfQ+rYz9d3+z6ZgeF",
+	"zFqXDRBhI96LKPcUJ7mVna4bYziOOY5t0wlQT2CAUecwJssPWNYq106SPh753PSUm55yWHwe01OIp4Dy",
+	"qJbeQkCyIOhib7hoQxiTwlmFzip0+HP4W7L7i4HFEzANJYgFc2SXINw42BHPEc8Rb0koJYgtHAhLwN6g",
+	"bougqGd+Ke75HPfkol2vLtWzn3SqUuyLs97OaQFdmgvblo4mjiZbPzugdRf5VgFjpOirqw8czeMlgXLZ",
+	"ODr+WpYnAo8XbCd6gcfwW4DizCnHQcfBZ7NRDR7DxkCYNa0ekISShQtIKFmYUULHQsdCx0LHwuWbdrHQ",
+	"slAk6NgWGkaUmh1sckeT5yHQS5NkRrf3jXhm9e7ihkhvQGgftTiTzGOBQDvfoXvB1Ee8+oB6CmACYQ7I",
+	"hx6h4CNCkfoWLCbUUz/Mvma74/3dCR4FvzcG06nCaqqQEXclM0jGQpPIubkwK+iEpgRdn1nu1Thg3TVU",
+	"VPMAlarDAB91J0gOADX8g7dv9/9APoyJB8gb4CAA2gdEqCA+6DSJyKEBpr4Y4CFUlmvI5dVZ7evVR6Mf",
+	"wiOj+vig/oWzKFywr6ZHRidESJvst/lWPTJqg2AR99x5d64DfLQO0COjj4A58JxezyMjFBAhUT/WjcS7",
+	"6pHRvbo87I/0EnfrW1WPl+nxri6/1i6Om6e1L+3zq9aCBZ/qW82aMK3HblGVg5GD0bODkWdWffatij86",
+	"jebNjPotWbyoSpXDrEopAFWOC4K4NVVO/bZA/YxMb4/6Kd2R3iBfyVrq1rbpmLMonEXhkLZFSNMA2U6D",
+	"4kpY3VjotjCpnFo7tXZqPeO1iKxqPJpWX1002qV8FkqJncvCkciR6Lm6LCKj4Y+Nojn74h7+inxIOXeF",
+	"U73tdldsiepVi+34LyAfSrl+uv7Y9ccOClMo9EFuDxGWuS+3rMt1gwsHMwezrfNebsvYQn8+H8eYyqpM",
+	"wDwcICGxN6xUKxEPKoeVgZShOKzXB1Gf7eoEEoTcHYHmjS3Pbcw49dV6Xxb7NyO+l/7bfnjyt8pm+hf2",
+	"PBZRKTLXQjKESeaSiUnLXOqy7FMeo6qMWpgyN/TxrZnsQ87GOMhctIe+pvMbqNrNpuIskoRmv8OuaExd",
+	"iSNHU582CiPdT+Rc9GSQyc4cMpGuMC+c+bOPJdzorWOSq2EQ9clMuaFPhOSTbOWPWPZKN2DdzGOE9oBr",
+	"8UynIkGgqZaqMSqJNOfYZqs38onMfBoLiEeylTZgbJi5EEYiU2UDwEFWrsIAyx7jGVmysY93P+/+bwAA",
+	"AP//",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

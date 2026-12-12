@@ -7,7 +7,7 @@ import 'package:hugo_api/src/model/oidc_provider.dart';
 import 'package:copy_with_extension/copy_with_extension.dart';
 import 'package:json_annotation/json_annotation.dart';
 
-part 'list_oidc_providers200_response.g.dart';
+part 'oidc_provider_list.g.dart';
 
 
 @CopyWith()
@@ -17,9 +17,9 @@ part 'list_oidc_providers200_response.g.dart';
   disallowUnrecognizedKeys: false,
   explicitToJson: true,
 )
-class ListOidcProviders200Response {
-  /// Returns a new [ListOidcProviders200Response] instance.
-  ListOidcProviders200Response({
+class OidcProviderList {
+  /// Returns a new [OidcProviderList] instance.
+  OidcProviderList({
 
     required  this.items,
 
@@ -38,6 +38,7 @@ class ListOidcProviders200Response {
 
 
 
+      /// Opaque cursor token for fetching the next page; omitted on the final page.
   @JsonKey(
     
     name: r'next_cursor',
@@ -53,7 +54,7 @@ class ListOidcProviders200Response {
 
 
     @override
-    bool operator ==(Object other) => identical(this, other) || other is ListOidcProviders200Response &&
+    bool operator ==(Object other) => identical(this, other) || other is OidcProviderList &&
       other.items == items &&
       other.nextCursor == nextCursor;
 
@@ -62,9 +63,9 @@ class ListOidcProviders200Response {
         items.hashCode +
         nextCursor.hashCode;
 
-  factory ListOidcProviders200Response.fromJson(Map<String, dynamic> json) => _$ListOidcProviders200ResponseFromJson(json);
+  factory OidcProviderList.fromJson(Map<String, dynamic> json) => _$OidcProviderListFromJson(json);
 
-  Map<String, dynamic> toJson() => _$ListOidcProviders200ResponseToJson(this);
+  Map<String, dynamic> toJson() => _$OidcProviderListToJson(this);
 
   @override
   String toString() {

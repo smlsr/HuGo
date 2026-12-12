@@ -25,7 +25,6 @@ import 'package:hugo_api/src/model/list_installed_plugins200_response.dart';
 import 'package:hugo_api/src/model/list_mcp_servers200_response.dart';
 import 'package:hugo_api/src/model/list_members200_response.dart';
 import 'package:hugo_api/src/model/list_memory_files200_response.dart';
-import 'package:hugo_api/src/model/list_oidc_providers200_response.dart';
 import 'package:hugo_api/src/model/list_plans200_response.dart';
 import 'package:hugo_api/src/model/list_policy_rules200_response.dart';
 import 'package:hugo_api/src/model/list_routines200_response.dart';
@@ -37,6 +36,10 @@ import 'package:hugo_api/src/model/me.dart';
 import 'package:hugo_api/src/model/memory_file.dart';
 import 'package:hugo_api/src/model/my_permissions.dart';
 import 'package:hugo_api/src/model/oidc_provider.dart';
+import 'package:hugo_api/src/model/oidc_provider_create_request.dart';
+import 'package:hugo_api/src/model/oidc_provider_list.dart';
+import 'package:hugo_api/src/model/oidc_provider_test_result.dart';
+import 'package:hugo_api/src/model/oidc_provider_update_request.dart';
 import 'package:hugo_api/src/model/permission_pair.dart';
 import 'package:hugo_api/src/model/plan.dart';
 import 'package:hugo_api/src/model/plugin_install.dart';
@@ -136,8 +139,6 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return ListMembers200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListMemoryFiles200Response':
           return ListMemoryFiles200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
-        case 'ListOidcProviders200Response':
-          return ListOidcProviders200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListPlans200Response':
           return ListPlans200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListPolicyRules200Response':
@@ -160,6 +161,14 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return MyPermissions.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'OidcProvider':
           return OidcProvider.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'OidcProviderCreateRequest':
+          return OidcProviderCreateRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'OidcProviderList':
+          return OidcProviderList.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'OidcProviderTestResult':
+          return OidcProviderTestResult.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'OidcProviderUpdateRequest':
+          return OidcProviderUpdateRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PermissionPair':
           return PermissionPair.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Plan':

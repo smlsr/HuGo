@@ -1,0 +1,168 @@
+# Contract cases for AUTH-PROVIDER-API (OIDC provider admin API with issuer probe).
+# Covers listOidcProviders, createOidcProvider, updateOidcProvider, and testOidcProvider
+# authz allow/deny, cross-tenant 404 isolation, and 422 validation + raw-secret rejection.
+cases:
+  - id: AUTH-PROVIDER-API-AC4-list-owner
+    name: listOidcProviders allows seeded owner@acme.test
+    operationId: listOidcProviders
+    area: oidc
+    tags: [oidc, AUTH-PROVIDER-API, AC4]
+    method: GET
+    path: /api/v1/oidc-providers
+    persona: owner@acme.test
+    account: acme
+    expected_status: 200
+
+  - id: AUTH-PROVIDER-API-AC4-list-admin
+    name: listOidcProviders allows seeded admin@acme.test
+    operationId: listOidcProviders
+    area: oidc
+    tags: [oidc, AUTH-PROVIDER-API, AC4]
+    method: GET
+    path: /api/v1/oidc-providers
+    persona: admin@acme.test
+    account: acme
+    expected_status: 200
+
+  - id: AUTH-PROVIDER-API-AC5-list-member-deny
+    name: listOidcProviders denies seeded member@acme.test with 403 forbidden
+    operationId: listOidcProviders
+    area: oidc
+    tags: [oidc, AUTH-PROVIDER-API, AC5]
+    method: GET
+    path: /api/v1/oidc-providers
+    persona: member@acme.test
+    account: acme
+    expected_status: 403
+    expected_json:
+      code: forbidden
+      status: 403
+
+  - id: AUTH-PROVIDER-API-AC5-list-unauthenticated
+    name: listOidcProviders rejects anonymous callers with 401 invalid_credentials
+    operationId: listOidcProviders
+    area: oidc
+    tags: [oidc, AUTH-PROVIDER-API, AC5]
+    method: GET
+    path: /api/v1/oidc-providers
+    persona: anonymous
+    expected_status: 401
+    expected_json:
+      code: invalid_credentials
+      status: 401
+
+  - id: AUTH-PROVIDER-API-AC5-create-member-deny
+    name: createOidcProvider denies seeded member@acme.test with 403 forbidden
+    operationId: createOidcProvider
+    area: oidc
+    tags: [oidc, AUTH-PROVIDER-API, AC5]
+    method: POST
+    path: /api/v1/oidc-providers
+    persona: member@acme.test
+    account: acme
+    body:
+      idp: fake
+      issuer: https://idp.localtest.me
+      client_id: hugo-member-denied
+      redirect_uris:
+        - https://hugo.localtest.me/auth/callback
+      enabled: false
+    expected_status: 403
+    expected_json:
+      code: forbidden
+      status: 403
+
+  - id: AUTH-PROVIDER-API-AC2-create-validation-422
+    name: createOidcProvider rejects invalid issuer and slug with 422 validation_failed
+    operationId: createOidcProvider
+    area: oidc
+    tags: [oidc, AUTH-PROVIDER-API, AC2]
+    method: POST
+    path: /api/v1/oidc-providers
+    persona: owner@acme.test
+    account: acme
+    body:
+      idp: INVALID_IDP
+      issuer: ftp://invalid.localtest.me
+      client_id: hugo-bad
+      redirect_uris:
+        - https://hugo.localtest.me/auth/callback
+      enabled: false
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      status: 422
+
+  - id: AUTH-PROVIDER-API-AC2-create-raw-secret-422
+    name: createOidcProvider rejects raw client_secret payloads with 422 validation_failed
+    operationId: createOidcProvider
+    area: oidc
+    tags: [oidc, AUTH-PROVIDER-API, AC2]
+    method: POST
+    path: /api/v1/oidc-providers
+    persona: owner@acme.test
+    account: acme
+    body:
+      idp: fake
+      issuer: https://idp.localtest.me
+      client_id: hugo-secret-check
+      redirect_uris:
+        - https://hugo.localtest.me/auth/callback
+      client_secret: raw-secret-must-be-rejected
+      enabled: false
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      status: 422
+
+  - id: AUTH-PROVIDER-API-AC5-update-cross-tenant-404
+    name: updateOidcProvider returns 404 not_found for cross-tenant owner@globex.test
+    operationId: updateOidcProvider
+    area: oidc
+    tags: [oidc, AUTH-PROVIDER-API, AC5]
+    method: PATCH
+    path: /api/v1/oidc-providers/{providerId}
+    path_params:
+      providerId: 01J00000000000000000000099
+    persona: owner@globex.test
+    account: globex
+    body:
+      enabled: false
+    expected_status: 404
+    expected_json:
+      code: not_found
+      status: 404
+
+  - id: AUTH-PROVIDER-API-AC5-test-cross-tenant-404
+    name: testOidcProvider returns 404 not_found for cross-tenant owner@globex.test
+    operationId: testOidcProvider
+    area: oidc
+    tags: [oidc, AUTH-PROVIDER-API, AC5]
+    method: POST
+    path: /api/v1/oidc-providers/{providerId}:test
+    path_params:
+      providerId: 01J00000000000000000000099
+    persona: owner@globex.test
+    account: globex
+    body: {}
+    expected_status: 404
+    expected_json:
+      code: not_found
+      status: 404
+
+  - id: AUTH-PROVIDER-API-AC5-test-member-deny
+    name: testOidcProvider denies seeded member@acme.test with 403 forbidden
+    operationId: testOidcProvider
+    area: oidc
+    tags: [oidc, AUTH-PROVIDER-API, AC5]
+    method: POST
+    path: /api/v1/oidc-providers/{providerId}:test
+    path_params:
+      providerId: 01J00000000000000000000099
+    persona: member@acme.test
+    account: acme
+    body: {}
+    expected_status: 403
+    expected_json:
+      code: forbidden
+      status: 403

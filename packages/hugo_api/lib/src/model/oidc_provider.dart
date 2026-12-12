@@ -33,6 +33,7 @@ class OidcProvider {
      this.enabled,
   });
 
+      /// Canonical OIDC provider ULID.
   @JsonKey(
     
     name: r'id',
@@ -45,6 +46,7 @@ class OidcProvider {
 
 
 
+      /// Short lowercase provider slug (`^[a-z][a-z0-9-]{0,31}$`, e.g. `okta`, `entra`, `fake`).
   @JsonKey(
     
     name: r'idp',
@@ -57,6 +59,7 @@ class OidcProvider {
 
 
 
+      /// OIDC issuer URL.
   @JsonKey(
     
     name: r'issuer',
@@ -69,6 +72,7 @@ class OidcProvider {
 
 
 
+      /// OIDC relying-party client identifier.
   @JsonKey(
     
     name: r'client_id',
@@ -93,6 +97,7 @@ class OidcProvider {
 
 
 
+      /// Whether this provider is enabled for sign-in (at most one enabled provider per `idp` per account).
   @JsonKey(
     
     name: r'enabled',
