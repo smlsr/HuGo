@@ -622,15 +622,13 @@ for line in open(sys.argv[1], encoding="utf-8"):
 segs = json.loads(kv["segments"])
 matrix = json.loads(kv["matrix"])
 assert len(segs) == 10, f"expected all 10 segments, got {len(segs)}: {segs}"
-counts = {}
-for entry in matrix:
-    counts[entry["segment"]] = counts.get(entry["segment"], 0) + 1
-for go_seg in ("go-core", "go-cloud", "go-bot", "go-box"):
-    assert counts[go_seg] == 8, f"expected 8 shards for {go_seg}, got {counts.get(go_seg)}"
-assert counts["web"] == 4, f"expected 4 shards for web, got {counts.get('web')}"
-assert counts["infra"] == 4, f"expected 4 shards for infra, got {counts.get('infra')}"
-for single_seg in ("extension", "flutter", "openapi", "spec"):
-    assert counts[single_seg] == 1, f"expected 1 shard for {single_seg}, got {counts.get(single_seg)}"
+assert 1 <= len(matrix) <= 4, f"slow-full.yml must cap at <=4 combined runner lanes, got {len(matrix)}: {matrix}"
+covered = []
+for lane in matrix:
+    assert lane["lane_slug"] and "/" not in lane["lane_slug"]
+    for entry in json.loads(lane["segments_json"]):
+        covered.append(entry["segment"])
+assert sorted(covered) == sorted(segs), f"slow-full lanes must cover all 10 segments exactly once: got {sorted(covered)}"
 PYEOF
 
   # 3. Validate and dry-run (`-n`) all three slow-* workflows with `act` when available on PATH.

@@ -1,25 +1,65 @@
-# Reusable workflow for executing one HUGO CI segment (or shard) from scripts/ci/segments.yaml.
-# Restores caches, runs lint / unit (sharded for Go 8x, web 4x, infra 4x) / contract, and uploads JUnit XML.
+# Reusable workflow for executing one HUGO CI runner lane (one or more cleanly separated segments
+# from scripts/ci/segments.yaml). Restores only the toolchains needed by the lane's assigned
+# segments, executes each segment inside its own `::group::` block and isolated env/subshell,
+# shares warm language caches (e.g. GOCACHE) across segments in the lane, and uploads JUnit XML.
 name: _segment
 
 on:
   workflow_call:
     inputs:
+      lane:
+        description: "Human-readable lane name (e.g. go-services, go-core+openapi, infra (1/2))"
+        required: false
+        default: ""
+        type: string
+      lane_slug:
+        description: "Artifact-safe lowercase slug for this lane"
+        required: false
+        default: ""
+        type: string
+      segments_json:
+        description: "JSON array of {segment, kind, shard, total_shards} entries assigned to this lane"
+        required: false
+        default: ""
+        type: string
+      segments_csv:
+        description: "Comma-wrapped unique segment names in this lane (e.g. ,go-cloud,go-bot,)"
+        required: false
+        default: ""
+        type: string
+      kinds_csv:
+        description: "Comma-wrapped unique segment kinds in this lane (e.g. ,go,node,)"
+        required: false
+        default: ""
+        type: string
+      timeout_minutes:
+        description: "Job timeout in minutes for this lane"
+        required: false
+        default: 15
+        type: number
+      changed_go_dirs:
+        description: "JSON array of changed Go package directories vs base_ref (for scoped -race on pull_request)"
+        required: false
+        default: "[]"
+        type: string
+      # Single-segment fallback inputs (backward compatible when segments_json is omitted).
       segment:
-        description: "Segment name from scripts/ci/segments.yaml"
-        required: true
+        description: "Single segment name from scripts/ci/segments.yaml"
+        required: false
+        default: ""
         type: string
       kind:
-        description: "Segment kind (go, node, flutter, contract, infra, spec)"
-        required: true
+        description: "Single segment kind (go, node, flutter, contract, infra, spec)"
+        required: false
+        default: ""
         type: string
       shard:
-        description: "1-indexed shard number"
+        description: "1-indexed shard number (single-segment fallback)"
         required: false
         default: 1
         type: number
       total_shards:
-        description: "Total shard count for this segment"
+        description: "Total shard count (single-segment fallback)"
         required: false
         default: 1
         type: number
@@ -28,7 +68,7 @@ on:
         required: true
         type: string
       version:
-        description: "5-part version computed once in fast.yml version job"
+        description: "5-part version computed once in caller plan/version job"
         required: true
         type: string
       base_version:
@@ -48,7 +88,7 @@ on:
         required: true
         type: string
       pr_body:
-        description: "Pull request body (for Spec-Impact trailer checks on spec segment)"
+        description: "Pull request body (for Spec-Impact trailer checks when lane includes spec)"
         required: false
         default: ""
         type: string
@@ -59,9 +99,9 @@ permissions:
 
 jobs:
   run:
-    name: ${{ inputs.segment }}${{ inputs.total_shards > 1 && format(' ({0}/{1})', inputs.shard, inputs.total_shards) || '' }}
+    name: ${{ inputs.lane != '' && inputs.lane || format('{0}{1}', inputs.segment, inputs.total_shards > 1 && format(' ({0}/{1})', inputs.shard, inputs.total_shards) || '') }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.kind == 'infra' && 15 || 9 }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
     env:
       VERSION: ${{ inputs.version }}
       BASE_VERSION: ${{ inputs.base_version }}
@@ -69,19 +109,22 @@ jobs:
       COMMIT_HASH: ${{ inputs.commit_hash }}
       BUILD_DATE: ${{ inputs.build_date }}
       HUGO_CI_BASE_REF: ${{ inputs.base_ref }}
+      LANE_NAME: ${{ inputs.lane }}
+      SEGMENTS_JSON: ${{ inputs.segments_json }}
       SEGMENT: ${{ inputs.segment }}
       SEGMENT_KIND: ${{ inputs.kind }}
       SHARD_INDEX: ${{ inputs.shard }}
       SHARD_TOTAL: ${{ inputs.total_shards }}
+      CHANGED_GO_DIRS: ${{ inputs.changed_go_dirs }}
       PR_BODY: ${{ inputs.pr_body }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ !(contains(inputs.kinds_csv, ',contract,') || contains(inputs.segments_csv, ',spec,') || inputs.kind == 'contract' || inputs.segment == 'spec') && 1 || 0 }}
 
       - name: Set up Go 1.26.12
-        if: inputs.kind == 'go' || inputs.kind == 'contract' || inputs.kind == 'infra'
+        if: contains(inputs.kinds_csv, ',go,') || contains(inputs.kinds_csv, ',contract,') || contains(inputs.kinds_csv, ',infra,') || inputs.kind == 'go' || inputs.kind == 'contract' || inputs.kind == 'infra'
         uses: actions/setup-go@v5
         with:
           go-version: "1.26.12"
@@ -89,33 +132,33 @@ jobs:
           cache-dependency-path: go.sum
 
       - name: Set up pnpm
-        if: inputs.kind == 'node' || inputs.kind == 'contract' || inputs.segment == 'go-core'
+        if: contains(inputs.kinds_csv, ',node,') || contains(inputs.kinds_csv, ',contract,') || inputs.kind == 'node' || inputs.kind == 'contract'
         uses: pnpm/action-setup@v4
         with:
           version: 10
 
       - name: Ensure pnpm store directory exists
-        if: inputs.kind == 'node' || inputs.kind == 'contract' || inputs.segment == 'go-core'
+        if: contains(inputs.kinds_csv, ',node,') || contains(inputs.kinds_csv, ',contract,') || inputs.kind == 'node' || inputs.kind == 'contract'
         run: |
           set -euo pipefail
           mkdir -p "$(pnpm store path --silent)"
 
       - name: Set up Node.js 22
-        if: inputs.kind == 'node' || inputs.kind == 'contract' || inputs.kind == 'infra' || inputs.segment == 'go-core'
+        if: contains(inputs.kinds_csv, ',node,') || contains(inputs.kinds_csv, ',contract,') || contains(inputs.kinds_csv, ',infra,') || inputs.kind == 'node' || inputs.kind == 'contract' || inputs.kind == 'infra'
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: ${{ inputs.kind == 'node' && 'pnpm' || '' }}
+          cache: ${{ (contains(inputs.kinds_csv, ',node,') || inputs.kind == 'node') && 'pnpm' || '' }}
 
       - name: Set up Flutter and Dart SDK
-        if: inputs.kind == 'flutter' || inputs.kind == 'contract' || inputs.segment == 'go-core'
+        if: contains(inputs.kinds_csv, ',flutter,') || contains(inputs.kinds_csv, ',contract,') || inputs.kind == 'flutter' || inputs.kind == 'contract'
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
       - name: Restore OpenAPI codegen tools cache
-        if: inputs.kind == 'contract' || inputs.segment == 'go-core'
+        if: contains(inputs.kinds_csv, ',contract,') || inputs.kind == 'contract'
         id: openapi-cache
         uses: actions/cache@v4
         with:
@@ -125,7 +168,7 @@ jobs:
           key: openapi-tools-${{ runner.os }}-v2-oapi2.9.0-oas1.43.0-red2.90.0-ts7.13.0-gen7.28.0
 
       - name: Install OpenAPI codegen tools
-        if: (inputs.kind == 'contract' || inputs.segment == 'go-core') && steps.openapi-cache.outputs.cache-hit != 'true'
+        if: (contains(inputs.kinds_csv, ',contract,') || inputs.kind == 'contract') && steps.openapi-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.local/hugo-openapi-bin" "$HOME/.local/hugo-openapi-npm"
@@ -144,26 +187,26 @@ jobs:
           chmod +x "$HOME/.local/hugo-openapi-bin/openapi-generator-cli"
 
       - name: Add OpenAPI tools to PATH
-        if: inputs.kind == 'contract' || inputs.segment == 'go-core'
+        if: contains(inputs.kinds_csv, ',contract,') || inputs.kind == 'contract'
         run: |
           printf '%s\n%s\n' "$HOME/.local/hugo-openapi-bin" "$HOME/.local/hugo-openapi-npm/node_modules/.bin" >> "$GITHUB_PATH"
 
       - name: Set up Terraform
-        if: inputs.kind == 'infra'
+        if: contains(inputs.kinds_csv, ',infra,') || inputs.kind == 'infra'
         uses: hashicorp/setup-terraform@v3
         with:
           terraform_wrapper: false
 
       - name: Set up TFLint
-        if: inputs.kind == 'infra'
+        if: contains(inputs.kinds_csv, ',infra,') || inputs.kind == 'infra'
         uses: terraform-linters/setup-tflint@v4
 
       - name: Set up Helm
-        if: inputs.kind == 'infra'
+        if: contains(inputs.kinds_csv, ',infra,') || inputs.kind == 'infra'
         uses: azure/setup-helm@v4
 
       - name: Set up kubeconform
-        if: inputs.kind == 'infra'
+        if: contains(inputs.kinds_csv, ',infra,') || inputs.kind == 'infra'
         run: |
           set -euo pipefail
           if ! command -v kubeconform >/dev/null 2>&1; then
@@ -172,14 +215,23 @@ jobs:
             echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           fi
 
-      - name: Resolve segment commands from segments.yaml
-        id: cmds
+      - name: Run segment checks and emit JUnit XML
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          MERGE_GROUP_HEAD_REF: ${{ github.event.merge_group.head_ref }}
         run: |
           set -euo pipefail
-          python3 - "$SEGMENT" "$GITHUB_OUTPUT" <<'PYEOF'
-          import os, re, sys
+          mkdir -p test-results
 
-          seg_name, out_path = sys.argv[1], sys.argv[2]
+          # Resolve all assigned segments and their lint/unit/contract commands from segments.yaml.
+          PLAN_FILE="test-results/.lane-plan.json"
+          python3 - "$PLAN_FILE" <<'PYEOF'
+          import json, os, sys
+
+          out_path = sys.argv[1]
           cfg_path = "scripts/ci/segments.yaml"
 
           def parse_yaml_fallback(path):
@@ -212,8 +264,7 @@ jobs:
                               in_cmds = False
                       elif indent == 6 and cur_seg and in_cmds and ":" in stripped:
                           k, v = stripped.split(":", 1)
-                          val = v.strip().strip('"').strip("'")
-                          segs[cur_seg]["commands"][k.strip()] = val
+                          segs[cur_seg]["commands"][k.strip()] = v.strip().strip('"').strip("'")
               return {"segments": segs}
 
           try:
@@ -222,31 +273,45 @@ jobs:
           except ModuleNotFoundError:
               cfg = parse_yaml_fallback(cfg_path)
 
-          seg = (cfg.get("segments") or {}).get(seg_name)
-          if not seg:
-              raise SystemExit(f"segment {seg_name!r} not found in {cfg_path}")
-          cmds = seg.get("commands") or {}
-          with open(out_path, "a", encoding="utf-8") as out:
+          raw_entries = os.environ.get("SEGMENTS_JSON", "").strip()
+          if raw_entries:
+              entries = json.loads(raw_entries)
+          else:
+              entries = [{
+                  "segment": os.environ["SEGMENT"],
+                  "kind": os.environ["SEGMENT_KIND"],
+                  "shard": int(os.environ.get("SHARD_INDEX", "1") or 1),
+                  "total_shards": int(os.environ.get("SHARD_TOTAL", "1") or 1),
+              }]
+
+          resolved = []
+          for entry in entries:
+              seg_name = str(entry["segment"])
+              seg_cfg = (cfg.get("segments") or {}).get(seg_name)
+              if not seg_cfg:
+                  raise SystemExit(f"segment {seg_name!r} not found in {cfg_path}")
+              cmds = seg_cfg.get("commands") or {}
+              item = {
+                  "segment": seg_name,
+                  "kind": str(entry.get("kind") or seg_cfg.get("kind", "infra")),
+                  "shard": int(entry.get("shard", 1)),
+                  "total_shards": int(entry.get("total_shards", 1)),
+              }
               for ph in ("lint", "unit", "contract"):
                   val = str(cmds.get(ph, "")).strip()
                   if not val:
                       raise SystemExit(f"segment {seg_name!r} missing commands.{ph}")
-                  out.write(f"{ph}<<__HUGO_EOF__\n{val}\n__HUGO_EOF__\n")
+                  item[ph] = val
+              resolved.append(item)
+
+          with open(out_path, "w", encoding="utf-8") as fh:
+              json.dump(resolved, fh)
           PYEOF
 
-      - name: Run segment checks and emit JUnit XML
-        env:
-          CMD_LINT: ${{ steps.cmds.outputs.lint }}
-          CMD_UNIT: ${{ steps.cmds.outputs.unit }}
-          CMD_CONTRACT: ${{ steps.cmds.outputs.contract }}
-        run: |
-          set -euo pipefail
-          mkdir -p test-results
-          JUNIT_FILE="test-results/${SEGMENT}-shard-${SHARD_INDEX}.xml"
-
           write_empty_junit() {
-            local suite="$1"
-            cat > "$JUNIT_FILE" <<XMLEOF
+            local junit_path="$1"
+            local suite="$2"
+            cat > "$junit_path" <<XMLEOF
           <?xml version="1.0" encoding="UTF-8"?>
           <testsuites tests="0" failures="0" errors="0" time="0">
             <testsuite name="${suite}" tests="0" failures="0" errors="0" time="0"/>
@@ -255,24 +320,30 @@ jobs:
           }
 
           run_phase_recorded() {
-            local phase_name="$1"
-            local cmd="$2"
-            local log_file="test-results/.${SEGMENT}-${phase_name}.log"
+            local seg="$1"
+            local phases_tsv="$2"
+            local phase_name="$3"
+            local cmd="$4"
+            local log_file="test-results/.${seg}-${phase_name}.log"
             local t0 t1 elapsed rc=0
             t0="$(date +%s)"
-            printf '=== [%s:%s] %s ===\n' "$SEGMENT" "$phase_name" "$cmd"
+            printf '=== [%s:%s] %s ===\n' "$seg" "$phase_name" "$cmd"
             # Redirect directly to a regular file (never `| tee`) so background child processes in tests
             # that inherit stdout/stderr FDs cannot hold a pipe open after the command exits.
             bash -o pipefail -c "$cmd" > "$log_file" 2>&1 || rc=$?
             cat "$log_file"
             t1="$(date +%s)"
             elapsed=$((t1 - t0))
-            printf '%s\t%s\t%s\t%s\n' "$phase_name" "$rc" "$elapsed" "$log_file" >> "test-results/.phases.tsv"
+            printf '%s\t%s\t%s\t%s\n' "$phase_name" "$rc" "$elapsed" "$log_file" >> "$phases_tsv"
             return "$rc"
           }
 
           merge_phase_junit() {
-            python3 - "$SEGMENT" "$SHARD_INDEX" "$JUNIT_FILE" "test-results/.phases.tsv" <<'PYEOF'
+            local seg="$1"
+            local shard="$2"
+            local junit_file="$3"
+            local phases_tsv="$4"
+            python3 - "$seg" "$shard" "$junit_file" "$phases_tsv" <<'PYEOF'
           import os, re, sys, xml.etree.ElementTree as ET
 
           ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
@@ -336,40 +407,87 @@ jobs:
           PYEOF
           }
 
-          # Export CI_BASE and BASE_REF only for diff-aware segments (spec, openapi), never leaking
-          # into go-core or infra unit/contract tests that create isolated single-commit temp git repos.
-          if [ "$SEGMENT" = "spec" ] || [ "$SEGMENT" = "openapi" ]; then
-            export CI_BASE="$HUGO_CI_BASE_REF"
-            export BASE_REF="$HUGO_CI_BASE_REF"
-          fi
+          run_one_segment() {
+            local SEGMENT="$1"
+            local SEGMENT_KIND="$2"
+            local SHARD_INDEX="$3"
+            local SHARD_TOTAL="$4"
+            local CMD_LINT="$5"
+            local CMD_UNIT="$6"
+            local CMD_CONTRACT="$7"
 
-          # 1. Lint phase runs on shard 1 only.
-          overall_rc=0
-          if [ "$SHARD_INDEX" -eq 1 ]; then
-            run_phase_recorded "lint" "$CMD_LINT" || overall_rc=$?
-          fi
+            export SEGMENT SEGMENT_KIND SHARD_INDEX SHARD_TOTAL
+            unset CI_BASE BASE_REF
 
-          # 2. Unit phase (sharded for Go 8x, web 4x, and infra 4x; direct for single-shard segments).
-          if [ "$overall_rc" -eq 0 ]; then
-            if [ "$SEGMENT_KIND" = "go" ] && [ "$SHARD_TOTAL" -gt 1 ]; then
-              # Extract Go directory arguments from segments.yaml commands.unit.
-              go_dirs_raw="${CMD_UNIT#*scripts/ci/go-segment.sh unit }"
-              read -r -a go_dirs <<< "$go_dirs_raw"
-              shard_pkgs_raw="$(bash scripts/ci/shard.sh go "${SHARD_INDEX}/${SHARD_TOTAL}" "${go_dirs[@]}")"
-              shard_pkgs=()
-              while IFS= read -r pkg; do
-                [ -n "$pkg" ] && shard_pkgs+=("$pkg")
-              done <<< "$shard_pkgs_raw"
+            local JUNIT_FILE="test-results/${SEGMENT}-shard-${SHARD_INDEX}.xml"
+            local PHASES_TSV="test-results/.phases-${SEGMENT}-${SHARD_INDEX}.tsv"
+            : > "$PHASES_TSV"
 
-              if [ "${#shard_pkgs[@]}" -eq 0 ]; then
-                printf '[%s:unit shard %s/%s] 0 packages assigned to this shard; skipping\n' "$SEGMENT" "$SHARD_INDEX" "$SHARD_TOTAL"
-                write_empty_junit "${SEGMENT}-shard-${SHARD_INDEX}"
-              else
-                printf '=== [%s:unit shard %s/%s] go test -json (%d packages) ===\n' "$SEGMENT" "$SHARD_INDEX" "$SHARD_TOTAL" "${#shard_pkgs[@]}"
-                go_json_log="test-results/.${SEGMENT}-shard-${SHARD_INDEX}.jsonl"
-                unit_rc=0
-                go test -json "${shard_pkgs[@]}" > "$go_json_log" || unit_rc=$?
-                python3 - "$SEGMENT" "$SHARD_INDEX" "$go_json_log" "$JUNIT_FILE" <<'PYEOF'
+            # Export CI_BASE and BASE_REF only for diff-aware segments (spec, openapi), never leaking
+            # into go-core or infra unit/contract tests that create isolated single-commit temp git repos.
+            if [ "$SEGMENT" = "spec" ] || [ "$SEGMENT" = "openapi" ]; then
+              export CI_BASE="$HUGO_CI_BASE_REF"
+              export BASE_REF="$HUGO_CI_BASE_REF"
+            fi
+
+            local overall_rc=0
+
+            # 1. Lint phase runs on shard 1 only.
+            if [ "$SHARD_INDEX" -eq 1 ]; then
+              run_phase_recorded "$SEGMENT" "$PHASES_TSV" "lint" "$CMD_LINT" || overall_rc=$?
+            fi
+
+            # 2. Unit phase (Go runs `go test -json` sharing warm GOCACHE across segments in the lane;
+            #    web runs Vitest with JUnit XML; infra honors SHARD_INDEX/SHARD_TOTAL).
+            if [ "$overall_rc" -eq 0 ]; then
+              if [ "$SEGMENT_KIND" = "go" ]; then
+                go_dirs_raw="${CMD_UNIT#*scripts/ci/go-segment.sh unit }"
+                read -r -a go_dirs <<< "$go_dirs_raw"
+                shard_pkgs_raw="$(bash scripts/ci/shard.sh go "${SHARD_INDEX}/${SHARD_TOTAL}" "${go_dirs[@]}")"
+                shard_pkgs=()
+                while IFS= read -r pkg; do
+                  [ -n "$pkg" ] && shard_pkgs+=("$pkg")
+                done <<< "$shard_pkgs_raw"
+
+                if [ "${#shard_pkgs[@]}" -eq 0 ]; then
+                  printf '[%s:unit shard %s/%s] 0 packages assigned to this shard; skipping\n' "$SEGMENT" "$SHARD_INDEX" "$SHARD_TOTAL"
+                  write_empty_junit "$JUNIT_FILE" "${SEGMENT}-shard-${SHARD_INDEX}"
+                else
+                  shard_pkgs_file="test-results/.${SEGMENT}-shard-${SHARD_INDEX}.pkgs"
+                  race_pkgs_file="test-results/.${SEGMENT}-shard-${SHARD_INDEX}.race.pkgs"
+                  std_pkgs_file="test-results/.${SEGMENT}-shard-${SHARD_INDEX}.std.pkgs"
+                  printf '%s\n' "${shard_pkgs[@]}" > "$shard_pkgs_file"
+                  python3 scripts/ci/go-race-split.py \
+                    --event-name "${GITHUB_EVENT_NAME:-pull_request}" \
+                    --changed-dirs-json "${CHANGED_GO_DIRS:-[]}" \
+                    --shard-pkgs-file "$shard_pkgs_file" \
+                    --race-out "$race_pkgs_file" \
+                    --std-out "$std_pkgs_file"
+                  race_pkgs=()
+                  while IFS= read -r pkg; do
+                    [ -n "$pkg" ] && race_pkgs+=("$pkg")
+                  done < "$race_pkgs_file"
+                  std_pkgs=()
+                  while IFS= read -r pkg; do
+                    [ -n "$pkg" ] && std_pkgs+=("$pkg")
+                  done < "$std_pkgs_file"
+
+                  printf '=== [%s:unit shard %s/%s] go test -json (%d -race, %d standard; event=%s) ===\n' \
+                    "$SEGMENT" "$SHARD_INDEX" "$SHARD_TOTAL" "${#race_pkgs[@]}" "${#std_pkgs[@]}" "${GITHUB_EVENT_NAME:-pull_request}"
+                  go_json_log="test-results/.${SEGMENT}-shard-${SHARD_INDEX}.jsonl"
+                  : > "$go_json_log"
+                  unit_rc=0
+                  if [ "${#race_pkgs[@]}" -gt 0 ]; then
+                    go test -race -json "${race_pkgs[@]}" >> "$go_json_log" || unit_rc=$?
+                  fi
+                  if [ "${#std_pkgs[@]}" -gt 0 ]; then
+                    std_rc=0
+                    go test -json "${std_pkgs[@]}" >> "$go_json_log" || std_rc=$?
+                    if [ "$unit_rc" -eq 0 ] && [ "$std_rc" -ne 0 ]; then
+                      unit_rc="$std_rc"
+                    fi
+                  fi
+                  python3 - "$SEGMENT" "$SHARD_INDEX" "$go_json_log" "$JUNIT_FILE" <<'PYEOF'
           import json, re, sys, xml.etree.ElementTree as ET
 
           ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
@@ -431,61 +549,110 @@ jobs:
                   ET.SubElement(tc, "skipped")
           ET.ElementTree(suites).write(out_xml, encoding="utf-8", xml_declaration=True)
           PYEOF
-                if [ "$unit_rc" -ne 0 ]; then
-                  overall_rc="$unit_rc"
-                fi
-              fi
-            elif [ "$SEGMENT" = "web" ] && [ "$SHARD_TOTAL" -gt 1 ]; then
-              if [ -f pnpm-workspace.yaml ] && [ ! -f node_modules/.modules.yaml ]; then
-                pnpm install --frozen-lockfile
-              fi
-              shard_files_raw="$(bash scripts/ci/shard.sh vitest "${SHARD_INDEX}/${SHARD_TOTAL}" --relative apps/web)"
-              shard_files=()
-              while IFS= read -r tf; do
-                [ -n "$tf" ] && shard_files+=("$tf")
-              done <<< "$shard_files_raw"
-
-              if [ "${#shard_files[@]}" -eq 0 ]; then
-                printf '[web:unit shard %s/%s] 0 vitest files assigned to this shard; skipping\n' "$SHARD_INDEX" "$SHARD_TOTAL"
-                write_empty_junit "${SEGMENT}-shard-${SHARD_INDEX}"
-              else
-                printf '=== [web:unit shard %s/%s] vitest (%d files) ===\n' "$SHARD_INDEX" "$SHARD_TOTAL" "${#shard_files[@]}"
-                pnpm --dir apps/web exec vitest run \
-                  --reporter=default \
-                  --reporter=junit \
-                  --outputFile="../../${JUNIT_FILE}" \
-                  "${shard_files[@]}" || overall_rc=$?
-              fi
-              if [ "$overall_rc" -eq 0 ] && [ "$SHARD_INDEX" -eq 1 ]; then
-                for shared_dir in packages/tokens packages/api-client-ts; do
-                  if [ -f "${shared_dir}/package.json" ]; then
-                    phase_slug="shared-${shared_dir//\//-}"
-                    run_phase_recorded "$phase_slug" "pnpm --dir '${shared_dir}' run --if-present test" || overall_rc=$?
-                    if [ "$overall_rc" -ne 0 ]; then
-                      break
-                    fi
+                  if [ "$unit_rc" -ne 0 ]; then
+                    overall_rc="$unit_rc"
                   fi
-                done
+                fi
+              elif [ "$SEGMENT" = "web" ] && [ "$SHARD_TOTAL" -gt 1 ]; then
+                if [ -f pnpm-workspace.yaml ] && [ ! -f node_modules/.modules.yaml ]; then
+                  pnpm install --frozen-lockfile
+                fi
+                shard_files_raw="$(bash scripts/ci/shard.sh vitest "${SHARD_INDEX}/${SHARD_TOTAL}" --relative apps/web)"
+                shard_files=()
+                while IFS= read -r tf; do
+                  [ -n "$tf" ] && shard_files+=("$tf")
+                done <<< "$shard_files_raw"
+
+                if [ "${#shard_files[@]}" -eq 0 ]; then
+                  printf '[web:unit shard %s/%s] 0 vitest files assigned to this shard; skipping\n' "$SHARD_INDEX" "$SHARD_TOTAL"
+                  write_empty_junit "$JUNIT_FILE" "${SEGMENT}-shard-${SHARD_INDEX}"
+                else
+                  printf '=== [web:unit shard %s/%s] vitest (%d files) ===\n' "$SHARD_INDEX" "$SHARD_TOTAL" "${#shard_files[@]}"
+                  pnpm --dir apps/web exec vitest run \
+                    --reporter=default \
+                    --reporter=junit \
+                    --outputFile="../../${JUNIT_FILE}" \
+                    "${shard_files[@]}" || overall_rc=$?
+                fi
+                if [ "$overall_rc" -eq 0 ] && [ "$SHARD_INDEX" -eq 1 ]; then
+                  for shared_dir in packages/tokens packages/api-client-ts; do
+                    if [ -f "${shared_dir}/package.json" ]; then
+                      phase_slug="shared-${shared_dir//\//-}"
+                      run_phase_recorded "$SEGMENT" "$PHASES_TSV" "$phase_slug" "pnpm --dir '${shared_dir}' run --if-present test" || overall_rc=$?
+                      if [ "$overall_rc" -ne 0 ]; then
+                        break
+                      fi
+                    fi
+                  done
+                fi
+              else
+                run_phase_recorded "$SEGMENT" "$PHASES_TSV" "unit" "$CMD_UNIT" || overall_rc=$?
               fi
-            else
-              run_phase_recorded "unit" "$CMD_UNIT" || overall_rc=$?
             fi
-          fi
 
-          # 3. Contract phase runs on shard 1 only.
-          if [ "$overall_rc" -eq 0 ] && [ "$SHARD_INDEX" -eq 1 ]; then
-            run_phase_recorded "contract" "$CMD_CONTRACT" || overall_rc=$?
-          fi
+            # 3. Contract phase runs on shard 1 only.
+            if [ "$overall_rc" -eq 0 ] && [ "$SHARD_INDEX" -eq 1 ]; then
+              run_phase_recorded "$SEGMENT" "$PHASES_TSV" "contract" "$CMD_CONTRACT" || overall_rc=$?
+            fi
 
-          merge_phase_junit
-          if [ ! -f "$JUNIT_FILE" ]; then
-            write_empty_junit "${SEGMENT}-shard-${SHARD_INDEX}"
-          fi
+            merge_phase_junit "$SEGMENT" "$SHARD_INDEX" "$JUNIT_FILE" "$PHASES_TSV"
+            if [ ! -f "$JUNIT_FILE" ]; then
+              write_empty_junit "$JUNIT_FILE" "${SEGMENT}-shard-${SHARD_INDEX}"
+            fi
 
-          exit "$overall_rc"
+            return "$overall_rc"
+          }
+
+          LANE_COUNT="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$PLAN_FILE")"
+          LANE_SUMMARY="test-results/.lane-summary.md"
+          {
+            echo "### Lane \`${LANE_NAME:-${SEGMENT:-single}}\`"
+            echo ""
+            echo "| Segment | Kind | Shard | Result | Duration |"
+            echo "| --- | --- | --- | --- | --- |"
+          } > "$LANE_SUMMARY"
+
+          lane_rc=0
+          for idx in $(seq 0 $((LANE_COUNT - 1))); do
+            IFS=$'\t' read -r seg seg_kind seg_shard seg_total cmd_lint cmd_unit cmd_contract < <(
+              python3 - "$PLAN_FILE" "$idx" <<'PYEOF'
+          import json, sys
+          item = json.load(open(sys.argv[1]))[int(sys.argv[2])]
+          fields = [
+              item["segment"],
+              item["kind"],
+              str(item["shard"]),
+              str(item["total_shards"]),
+              item["lint"],
+              item["unit"],
+              item["contract"],
+          ]
+          print("\t".join(f.replace("\t", " ").replace("\n", " ") for f in fields))
+          PYEOF
+            )
+            seg_t0="$(date +%s)"
+            seg_rc=0
+            echo "::group::[${seg}] (${seg_kind}, shard ${seg_shard}/${seg_total})"
+            ( run_one_segment "$seg" "$seg_kind" "$seg_shard" "$seg_total" "$cmd_lint" "$cmd_unit" "$cmd_contract" ) || seg_rc=$?
+            echo "::endgroup::"
+            seg_elapsed=$(( $(date +%s) - seg_t0 ))
+            if [ "$seg_rc" -eq 0 ]; then
+              seg_status="PASS"
+            else
+              seg_status="FAIL (exit ${seg_rc})"
+              lane_rc="$seg_rc"
+              echo "::error title=Segment ${seg} failed::Segment ${seg} (shard ${seg_shard}/${seg_total}) exited ${seg_rc} after ${seg_elapsed}s"
+            fi
+            echo "| \`${seg}\` | \`${seg_kind}\` | ${seg_shard}/${seg_total} | ${seg_status} | ${seg_elapsed}s |" >> "$LANE_SUMMARY"
+          done
+
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            cat "$LANE_SUMMARY" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$lane_rc"
 
       - name: Enforce spec-sync gate (bootstrap until CON-SPEC-SYNC)
-        if: inputs.segment == 'spec'
+        if: contains(inputs.segments_csv, ',spec,') || inputs.segment == 'spec'
         env:
           CI_BASE: ${{ inputs.base_ref }}
           GH_TOKEN: ${{ github.token }}
@@ -672,7 +839,7 @@ jobs:
         if: always() && !env.ACT
         uses: actions/upload-artifact@v4
         with:
-          name: junit-${{ inputs.segment }}-shard-${{ inputs.shard }}
-          path: test-results/${{ inputs.segment }}-shard-${{ inputs.shard }}.xml
+          name: junit-${{ inputs.lane_slug != '' && inputs.lane_slug || format('{0}-shard-{1}', inputs.segment, inputs.shard) }}
+          path: test-results/*.xml
           retention-days: 14
           if-no-files-found: warn

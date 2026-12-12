@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""Deterministic CI runner-lane planner for HUGO GitHub Actions workflows.
+
+Implements adaptive 0 / 1-2 / 4 runner scaling across toolchain-coherent families:
+  - 0 lanes: docs/spec-only PRs (handled inline inside `plan` when `--exclude-spec`)
+  - 1 lane: single lightweight segment (`extension`, `flutter`, `openapi`, or `spec`)
+  - 2 lanes: single shardable segment (`go-*`, `web`, or `infra`), or Go-only multi-segment PRs
+  - <=4 lanes: multi-family / all-10-segments PRs (`go`, `clients`, `openapi`, `infra`)
+
+Every lane stays toolchain-minimal (Go-only lanes never install Flutter, Node, pnpm, or OpenAPI CLI)
+and keeps each assigned segment cleanly separated with its own `::group::` log and JUnit XML.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from typing import Any
+
+
+def load_segment_kinds(segments_yaml_path: str) -> dict[str, str]:
+    try:
+        import yaml  # type: ignore
+
+        with open(segments_yaml_path, "r", encoding="utf-8") as fh:
+            cfg = yaml.safe_load(fh) or {}
+        return {
+            name: str((data or {}).get("kind", "infra"))
+            for name, data in (cfg.get("segments") or {}).items()
+        }
+    except ModuleNotFoundError:
+        kinds: dict[str, str] = {}
+        cur: str | None = None
+        in_segs = False
+        with open(segments_yaml_path, "r", encoding="utf-8") as fh:
+            for raw in fh:
+                line = raw.rstrip("\r\n")
+                s = line.strip()
+                if not s or s.startswith("#"):
+                    continue
+                indent = len(line) - len(line.lstrip(" "))
+                if indent == 0:
+                    in_segs = s.startswith("segments:")
+                    cur = None
+                elif in_segs and indent == 2 and s.endswith(":"):
+                    cur = s[:-1].strip()
+                elif in_segs and indent == 4 and cur and s.startswith("kind:"):
+                    kinds[cur] = s.split(":", 1)[1].strip().strip('"').strip("'")
+        return kinds
+
+
+def lane_family(seg_name: str, kind: str) -> str:
+    if kind == "go":
+        return "go"
+    if kind in ("node", "flutter"):
+        return "clients"
+    if kind == "contract":
+        return "contract"
+    if kind == "infra":
+        return "infra"
+    return "infra"
+
+
+def slugify(name: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    return s or "lane"
+
+
+def make_lane_name(family: str, entries: list[dict[str, Any]]) -> str:
+    if len(entries) == 1:
+        e = entries[0]
+        if e["total_shards"] > 1:
+            return f"{e['segment']} ({e['shard']}/{e['total_shards']})"
+        return str(e["segment"])
+
+    non_spec = [e for e in entries if e["segment"] != "spec"]
+    has_spec = any(e["segment"] == "spec" for e in entries)
+
+    if len(non_spec) == 1:
+        e = non_spec[0]
+        base = (
+            f"{e['segment']} ({e['shard']}/{e['total_shards']})"
+            if e["total_shards"] > 1
+            else str(e["segment"])
+        )
+        return f"{base}+spec" if has_spec else base
+
+    if len(non_spec) == 2:
+        base = "+".join(str(e["segment"]) for e in non_spec)
+        return f"{base}+spec" if has_spec else base
+
+    return f"{family}+spec" if has_spec else family
+
+
+def compute_timeout(entries: list[dict[str, Any]]) -> int:
+    kinds = {str(e["kind"]) for e in entries}
+    non_spec = [e for e in entries if e["segment"] != "spec"]
+
+    infra_entries = [e for e in entries if e["kind"] == "infra"]
+    if infra_entries:
+        if all(int(e["total_shards"]) >= 2 for e in infra_entries):
+            return 15
+        return 20
+
+    if "contract" in kinds or len(non_spec) >= 2:
+        return 15
+
+    return 9
+
+
+def finalize_lane(family: str, entries: list[dict[str, Any]]) -> dict[str, Any]:
+    lane_name = make_lane_name(family, entries)
+    unique_segs: list[str] = []
+    unique_kinds: list[str] = []
+    for e in entries:
+        seg = str(e["segment"])
+        kind = str(e["kind"])
+        if seg not in unique_segs:
+            unique_segs.append(seg)
+        if kind not in unique_kinds:
+            unique_kinds.append(kind)
+
+    return {
+        "lane": lane_name,
+        "lane_slug": slugify(lane_name),
+        "segments_json": json.dumps(entries, separators=(",", ":")),
+        "segments_csv": "," + ",".join(unique_segs) + ",",
+        "kinds_csv": "," + ",".join(unique_kinds) + ",",
+        "timeout_minutes": compute_timeout(entries),
+    }
+
+
+def plan_lanes(
+    segments: list[str],
+    kinds: dict[str, str],
+    *,
+    max_lanes: int = 4,
+    exclude_spec: bool = False,
+) -> list[dict[str, Any]]:
+    if max_lanes < 1:
+        raise ValueError(f"max_lanes must be >= 1, got {max_lanes}")
+
+    deduped: list[str] = []
+    for seg in segments:
+        s = str(seg).strip()
+        if s and s not in deduped:
+            deduped.append(s)
+
+    has_spec = "spec" in deduped and not exclude_spec
+    non_spec = [s for s in deduped if s != "spec"]
+
+    if not non_spec:
+        if has_spec:
+            return [
+                finalize_lane(
+                    "spec",
+                    [{"segment": "spec", "kind": "spec", "shard": 1, "total_shards": 1}],
+                )
+            ]
+        return []
+
+    family_order = ["go", "clients", "contract", "infra"]
+    grouped: dict[str, list[dict[str, Any]]] = {f: [] for f in family_order}
+    for seg in non_spec:
+        kind = kinds.get(seg, "infra")
+        fam = lane_family(seg, kind)
+        grouped[fam].append(
+            {"segment": seg, "kind": kind, "shard": 1, "total_shards": 1}
+        )
+
+    raw_lanes: list[tuple[str, list[dict[str, Any]]]] = [
+        (fam, grouped[fam]) for fam in family_order if grouped[fam]
+    ]
+
+    # Adaptive 1-2 / 4 scaling while staying strictly <= max_lanes:
+    # 1. If only ONE family is active and max_lanes >= 2:
+    #    - Single shardable segment (go-*, web, infra) -> 2 shards (keeps latency low with 2 VMs vs 4-8).
+    #    - Multiple Go segments (e.g. go.mod touching go-core/cloud/bot/box) -> 2 balanced pure-Go lanes.
+    #    - Single lightweight segment (extension, flutter, openapi) -> stays 1 lane.
+    if len(raw_lanes) == 1 and max_lanes >= 2:
+        fam, entries = raw_lanes[0]
+        if len(entries) == 1:
+            e = entries[0]
+            if e["kind"] in ("go", "infra") or e["segment"] == "web":
+                raw_lanes = [
+                    (fam, [{**e, "shard": 1, "total_shards": 2}]),
+                    (fam, [{**e, "shard": 2, "total_shards": 2}]),
+                ]
+        elif fam == "go" and len(entries) >= 2:
+            mid = (len(entries) + 1) // 2
+            raw_lanes = [
+                ("go", entries[:mid]),
+                ("go", entries[mid:]),
+            ]
+    elif len(raw_lanes) < max_lanes:
+        # Multi-family PR with spare slots: split infra into 2 shards when present (keeping total <= max_lanes).
+        expanded: list[tuple[str, list[dict[str, Any]]]] = []
+        for fam, entries in raw_lanes:
+            if (
+                fam == "infra"
+                and len(entries) == 1
+                and entries[0]["segment"] == "infra"
+                and len(raw_lanes) < max_lanes
+            ):
+                expanded.append(
+                    ("infra", [{"segment": "infra", "kind": "infra", "shard": 1, "total_shards": 2}])
+                )
+                expanded.append(
+                    ("infra", [{"segment": "infra", "kind": "infra", "shard": 2, "total_shards": 2}])
+                )
+            else:
+                expanded.append((fam, entries))
+        raw_lanes = expanded
+
+    while len(raw_lanes) > max_lanes:
+        _, tail_entries = raw_lanes.pop()
+        prev_fam, prev_entries = raw_lanes[-1]
+        raw_lanes[-1] = (prev_fam, prev_entries + tail_entries)
+
+    if has_spec:
+        spec_entry = {"segment": "spec", "kind": "spec", "shard": 1, "total_shards": 1}
+        target_idx = 0
+        for pref in ("go", "clients", "contract", "infra"):
+            found = next((i for i, (f, _) in enumerate(raw_lanes) if f == pref), None)
+            if found is not None:
+                target_idx = found
+                break
+        fam, entries = raw_lanes[target_idx]
+        raw_lanes[target_idx] = (fam, entries + [spec_entry])
+
+    lanes = [finalize_lane(fam, entries) for fam, entries in raw_lanes]
+    assert len(lanes) <= max_lanes, f"planned {len(lanes)} lanes > max_lanes={max_lanes}"
+    return lanes
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Plan <=N combined CI runner lanes.")
+    parser.add_argument(
+        "--segments-json",
+        required=True,
+        help="JSON array of affected segment names from scripts/ci/affected.sh --json",
+    )
+    parser.add_argument(
+        "--segments-file",
+        default="scripts/ci/segments.yaml",
+        help="Path to scripts/ci/segments.yaml",
+    )
+    parser.add_argument(
+        "--max-lanes",
+        type=int,
+        default=4,
+        help="Maximum parallel runner lanes to emit (default: 4)",
+    )
+    parser.add_argument(
+        "--exclude-spec",
+        action="store_true",
+        help="Exclude `spec` from planned lanes (used when plan job runs spec inline)",
+    )
+    args = parser.parse_args(argv)
+
+    segments = json.loads(args.segments_json)
+    if not isinstance(segments, list):
+        raise SystemExit("--segments-json must decode to a JSON list")
+
+    kinds = load_segment_kinds(args.segments_file)
+    lanes = plan_lanes(
+        segments,
+        kinds,
+        max_lanes=args.max_lanes,
+        exclude_spec=args.exclude_spec,
+    )
+    print(json.dumps(lanes, separators=(",", ":")))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

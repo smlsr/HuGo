@@ -189,13 +189,13 @@ case "$phase" in
     if [ -f scripts/openapi/lint.sh ]; then
       bash scripts/openapi/lint.sh
     fi
-    run_go_dirs_if_present lint scripts/openapi scripts/events
+    run_go_dirs_if_present lint scripts/openapi scripts/events api/gen tests/contract
     ;;
   unit)
     if [ -f scripts/openapi/test.sh ]; then
       bash scripts/openapi/test.sh
     fi
-    run_go_dirs_if_present unit scripts/openapi scripts/events
+    run_go_dirs_if_present unit scripts/openapi scripts/events api/gen
     if [ -f api/openapi/hugo.v1.yaml ]; then
       python3 - api/openapi/hugo.v1.yaml <<'PYEOF'
 import sys
@@ -226,6 +226,12 @@ PYEOF
         echo "[openapi-segment:contract] make/gen/openapi.mk not yet present (owned by CON-OPENAPI-SYNC)"
       fi
     fi
+    # Run the OpenAPI/Redocly contract test harness in the openapi lane (where Node/Redocly/Flutter/OpenAPI CLI
+    # are installed), scrubbing CI_BASE/BASE_REF so stageCleanCheckout's single-commit temp repo resolves cleanly.
+    (
+      unset CI_BASE BASE_REF
+      run_go_dirs_if_present contract tests/contract
+    )
     ;;
   *)
     printf 'openapi-segment.sh: unknown phase %q\n' "$phase" >&2
