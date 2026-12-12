@@ -125,6 +125,69 @@ assert set(full_on.keys()) == {"schedule", "workflow_dispatch"}, f"slow-full.yml
 crons = [item.get("cron") for item in (full_on["schedule"] or []) if isinstance(item, dict)]
 assert "0 */3 * * *" in crons, f"slow-full.yml must schedule every 3 hours ('0 */3 * * *'), got {crons}"
 full_jobs = full["jobs"]
+
+def eval_gh_expr(expr, *, event_name="schedule", cron_var="", inputs=None, needs=None, is_cancelled=False):
+    s = str(expr).strip()
+    if s.startswith("${{") and s.endswith("}}"):
+        s = s[3:-2].strip()
+    inputs = inputs or {}
+    needs = needs or {}
+    # Replace GitHub Actions tokens with Python equivalents (longest keys first).
+    s = s.replace("!cancelled()", "True" if not is_cancelled else "False")
+    s = s.replace("cancelled()", "True" if is_cancelled else "False")
+    s = s.replace("always()", "True")
+    s = s.replace("github.event_name", repr(event_name))
+    s = s.replace("vars.HUGO_ENABLE_SLOW_CRON", repr(cron_var))
+    for k, v in sorted(inputs.items(), key=lambda kv: -len(kv[0])):
+        s = s.replace(f"inputs.{k}", repr(v))
+    for jname, res in sorted(needs.items(), key=lambda kv: -len(kv[0])):
+        s = s.replace(f"needs.{jname}.result", repr(res))
+    s = re.sub(r"\btrue\b", "True", s)
+    s = re.sub(r"\bfalse\b", "False", s)
+    s = s.replace("&&", " and ").replace("||", " or ")
+    return bool(eval(s, {"__builtins__": {}}, {}))
+
+# CR-004: slow-full.yml gates scheduled ticks behind vars.HUGO_ENABLE_SLOW_CRON == 'true'
+# with zero runner jobs spawned and zero false slow-path red issues when disabled.
+full_ver_if = str(full_jobs["version"].get("if", ""))
+assert full_ver_if == "github.event_name != 'schedule' || vars.HUGO_ENABLE_SLOW_CRON == 'true'", \
+    f"slow-full.yml version job must gate schedule behind HUGO_ENABLE_SLOW_CRON: got {full_ver_if!r}"
+assert eval_gh_expr(full_ver_if, event_name="schedule", cron_var="") is False
+assert eval_gh_expr(full_ver_if, event_name="schedule", cron_var="false") is False
+assert eval_gh_expr(full_ver_if, event_name="schedule", cron_var="true") is True
+assert eval_gh_expr(full_ver_if, event_name="workflow_dispatch", cron_var="") is True
+
+for jname, extra_inputs in (
+    ("plan-all", {}),
+    ("segment", {}),
+    ("full-stack-verify", {"skip_stack": False}),
+    ("clients", {"skip_clients": False}),
+):
+    jif = str(full_jobs[jname].get("if", ""))
+    assert "needs.version.result == 'success'" in jif, \
+        f"slow-full.yml job '{jname}' must check needs.version.result == 'success', got {jif!r}"
+    skipped_needs = {"version": "skipped", "plan-all": "skipped"}
+    ok_needs = {"version": "success", "plan-all": "success"}
+    assert eval_gh_expr(jif, inputs=extra_inputs, needs=skipped_needs) is False, \
+        f"slow-full.yml job '{jname}' must skip when version is skipped"
+    assert eval_gh_expr(jif, inputs=extra_inputs, needs=ok_needs) is True, \
+        f"slow-full.yml job '{jname}' must run when version succeeds"
+assert eval_gh_expr(full_jobs["full-stack-verify"]["if"], inputs={"skip_stack": True}, needs={"version": "success"}) is False
+assert eval_gh_expr(full_jobs["clients"]["if"], inputs={"skip_clients": True}, needs={"version": "success"}) is False
+assert eval_gh_expr(full_jobs["segment"]["if"], needs={"version": "success", "plan-all": "skipped"}) is False
+
+full_conc = full.get("concurrency") or {}
+full_conc_group = str(full_conc.get("group", ""))
+full_conc_cancel = str(full_conc.get("cancel-in-progress", ""))
+assert "HUGO_ENABLE_SLOW_CRON" in full_conc_group and "github.run_id" in full_conc_group, \
+    f"slow-full.yml concurrency.group must isolate disabled schedule ticks: {full_conc_group!r}"
+assert eval_gh_expr(full_conc_cancel, event_name="schedule", cron_var="") is False, \
+    "slow-full.yml must not cancel active runs on disabled schedule tick"
+assert eval_gh_expr(full_conc_cancel, event_name="schedule", cron_var="true") is True, \
+    "slow-full.yml should cancel superseded runs on enabled schedule tick"
+assert eval_gh_expr(full_conc_cancel, event_name="workflow_dispatch", cron_var="") is True, \
+    "slow-full.yml should cancel superseded runs on workflow_dispatch"
+
 assert full_jobs["segment"]["uses"] == "./.github/workflows/_segment.yml"
 matrix_expr = str(((full_jobs["segment"].get("strategy") or {}).get("matrix") or {}).get("include", ""))
 assert "needs.plan-all.outputs.matrix != ''" in matrix_expr and "||" in matrix_expr, \
@@ -141,9 +204,15 @@ assert (report_job.get("permissions") or {}).get("issues") == "write"
 report_if = str(report_job.get("if", ""))
 assert "always()" in report_if and "!cancelled()" in report_if, \
     f"slow-full.yml report-failure must guard with always() && !cancelled(): {report_if!r}"
-for up_job in ("version", "plan-all", "segment", "full-stack-verify", "clients"):
+full_upstream = ("version", "plan-all", "segment", "full-stack-verify", "clients")
+for up_job in full_upstream:
     assert f"needs.{up_job}.result == 'failure'" in report_if and f"needs.{up_job}.result == 'cancelled'" in report_if, \
         f"slow-full.yml report-failure must catch both failure and timeout (cancelled) for {up_job}"
+assert eval_gh_expr(report_if, needs={j: "skipped" for j in full_upstream}, is_cancelled=False) is False, \
+    "slow-full.yml report-failure must NEVER run when all jobs are skipped on a gated schedule tick"
+assert eval_gh_expr(report_if, needs={**{j: "success" for j in full_upstream}, "segment": "failure"}, is_cancelled=False) is True
+assert eval_gh_expr(report_if, needs={**{j: "success" for j in full_upstream}, "segment": "cancelled"}, is_cancelled=False) is True
+assert eval_gh_expr(report_if, needs={**{j: "success" for j in full_upstream}, "segment": "cancelled"}, is_cancelled=True) is False
 report_run = "\n".join(str(s.get("run", "")) for s in report_job["steps"])
 assert "scripts/ci/report.sh" in report_run
 assert '= "cancelled"' in report_run, "slow-full.yml report-failure must select FAILING_JOB for timed-out (cancelled) jobs"
@@ -154,6 +223,38 @@ inst_on = load_on(inst)
 assert set(inst_on.keys()) == {"schedule", "workflow_dispatch"}, f"slow-install.yml unexpected triggers: {set(inst_on.keys())}"
 assert len(inst_on["schedule"] or []) >= 1, "slow-install.yml must have nightly cron schedule"
 inst_jobs = inst["jobs"]
+
+# CR-004: slow-install.yml gates nightly schedule behind vars.HUGO_ENABLE_SLOW_CRON == 'true'
+# while keeping cancel-in-progress: false so cloud-install teardown is never aborted mid-provision.
+inst_ver_if = str(inst_jobs["version"].get("if", ""))
+assert inst_ver_if == "github.event_name != 'schedule' || vars.HUGO_ENABLE_SLOW_CRON == 'true'", \
+    f"slow-install.yml version job must gate schedule behind HUGO_ENABLE_SLOW_CRON: got {inst_ver_if!r}"
+assert eval_gh_expr(inst_ver_if, event_name="schedule", cron_var="") is False
+assert eval_gh_expr(inst_ver_if, event_name="schedule", cron_var="false") is False
+assert eval_gh_expr(inst_ver_if, event_name="schedule", cron_var="true") is True
+assert eval_gh_expr(inst_ver_if, event_name="workflow_dispatch", cron_var="") is True
+
+for jname, extra_inputs in (
+    ("local-install", {}),
+    ("cloud-install", {"run_cloud": True}),
+):
+    jif = str(inst_jobs[jname].get("if", ""))
+    assert "needs.version.result == 'success'" in jif, \
+        f"slow-install.yml job '{jname}' must check needs.version.result == 'success', got {jif!r}"
+    assert eval_gh_expr(jif, inputs=extra_inputs, needs={"version": "skipped"}) is False, \
+        f"slow-install.yml job '{jname}' must skip when version is skipped"
+    assert eval_gh_expr(jif, inputs=extra_inputs, needs={"version": "success"}) is True, \
+        f"slow-install.yml job '{jname}' must run when version succeeds"
+assert eval_gh_expr(inst_jobs["cloud-install"]["if"], inputs={"run_cloud": False}, needs={"version": "success"}) is False
+assert eval_gh_expr(inst_jobs["cloud-install"]["if"], inputs={"run_cloud": ""}, needs={"version": "success"}) is True
+
+inst_conc = inst.get("concurrency") or {}
+inst_conc_group = str(inst_conc.get("group", ""))
+assert "HUGO_ENABLE_SLOW_CRON" in inst_conc_group and "github.run_id" in inst_conc_group, \
+    f"slow-install.yml concurrency.group must isolate disabled schedule ticks: {inst_conc_group!r}"
+assert inst_conc.get("cancel-in-progress") is False, \
+    f"slow-install.yml must keep cancel-in-progress: false to protect cloud-install teardown, got {inst_conc.get('cancel-in-progress')!r}"
+
 local_steps = inst_jobs["local-install"]["steps"]
 local_runs = "\n".join(str(s.get("run", "")) for s in local_steps)
 for cmd in ("make doctor", "make " + "up", "make seed", "make verify"):
@@ -174,9 +275,15 @@ inst_report = inst_jobs["report-failure"]
 inst_report_if = str(inst_report.get("if", ""))
 assert "always()" in inst_report_if and "!cancelled()" in inst_report_if, \
     f"slow-install.yml report-failure must guard with always() && !cancelled(): {inst_report_if!r}"
-for up_job in ("version", "local-install", "cloud-install"):
+inst_upstream = ("version", "local-install", "cloud-install")
+for up_job in inst_upstream:
     assert f"needs.{up_job}.result == 'failure'" in inst_report_if and f"needs.{up_job}.result == 'cancelled'" in inst_report_if, \
         f"slow-install.yml report-failure must catch both failure and timeout (cancelled) for {up_job}"
+assert eval_gh_expr(inst_report_if, needs={j: "skipped" for j in inst_upstream}, is_cancelled=False) is False, \
+    "slow-install.yml report-failure must NEVER run when all jobs are skipped on a gated schedule tick"
+assert eval_gh_expr(inst_report_if, needs={**{j: "success" for j in inst_upstream}, "cloud-install": "failure"}, is_cancelled=False) is True
+assert eval_gh_expr(inst_report_if, needs={**{j: "success" for j in inst_upstream}, "local-install": "cancelled"}, is_cancelled=False) is True
+assert eval_gh_expr(inst_report_if, needs={**{j: "success" for j in inst_upstream}, "local-install": "cancelled"}, is_cancelled=True) is False
 inst_report_run = "\n".join(str(s.get("run", "")) for s in inst_report["steps"])
 assert "scripts/ci/report.sh" in inst_report_run
 assert '= "cancelled"' in inst_report_run, "slow-install.yml report-failure must select FAILING_JOB for timed-out (cancelled) jobs"

@@ -22,7 +22,7 @@ The fast path is the merge-blocking GitHub Actions pipeline defined in `.github/
    - Also detects `HUGO_SKIP_CI=1` skip signals (workflow env/input, commit message trailer `HUGO_SKIP_CI=1` / `Local-CI: skipped` / `[skip-local-ci]`, PR body line, or `skip-local-ci` / `hugo-skip-ci` PR label).
 3. **`skip-ci-notice`** (conditional): Runs when `plan` detected `HUGO_SKIP_CI=1`. Emits a workflow `::notice` annotation, writes the notice to the run summary, and idempotently posts/updates one `<!-- hugo-skip-ci-notice -->` comment on non-fork pull requests.
 4. **`segment`** (reusable workflow `.github/workflows/_segment.yml`): Matrix job running each planned `{segment, kind, shard, total_shards}`:
-   - Restores language/tool caches (Go module & build cache, pnpm store on `node`, `contract`, and `go-core` segments—matching `Set up pnpm` 1-for-1 while leaving `setup-node` cache empty on `infra`—Flutter/Dart pub cache, OpenAPI CLI cache, Terraform/TFLint).
+   - Restores language/tool caches (Go module & build cache, pnpm store on `node`, `contract`, and `go-core` shard 1 only—matching `Set up pnpm` 1-for-1 while leaving `setup-node` cache empty on `infra`—Flutter/Dart pub cache and OpenAPI CLI cache on `contract` and `go-core` shard 1 only, Terraform/TFLint on `infra`; shards `2..8` of `go-core` only set up Go 1.26.12 to run sharded `go test`, CR-004).
    - Shard `1` executes `lint`, sharded `unit`, and `contract` from `scripts/ci/segments.yaml`; shards `2..M` execute only sharded `unit`.
    - For the `spec` segment, enforces the read-only `HUGO/**` pack rule and `spec-sync` (`scripts/specsync/check.sh` once `CON-SPEC-SYNC` lands, with a built-in bootstrap gate enforcing `docs/spec/**` or a 10+ word `Spec-Impact: none — <reason>` trailer and rejecting `Spec-Impact: none` on API paths, printing the path-to-doc map hint on failure). Put `Spec-Impact: none — <10+ word reason>` in commit trailers (or PR body when squash-merging with `squash_commit_message: PR_TITLE_AND_BODY`) so `pull_request`, `merge_group`, and `push` runs always agree; on `merge_group`/`push`, `_segment.yml` also queries associated PR bodies via `gh api` when `GH_TOKEN` is available and degrades gracefully offline.
    - Uploads a JUnit XML artifact (`junit-<segment>-shard-<N>`) from `test-results/<segment>-shard-<N>.xml` on every run (`if: always()`), merging `lint`, shared-package (`packages/tokens`, `packages/api-client-ts`), and `contract` phase results alongside sharded `unit` results on shard 1 so no phase failure is ever dropped.
@@ -61,7 +61,7 @@ bash scripts/ci/shard.sh infra 1/4 tests/infra
 - Batch size: **10** (`max_entries_to_build: 10`, `max_entries_to_merge: 10`, `grouping_strategy: ALLGREEN`).
 - Merge method: **SQUASH** (`squash_commit_message: PR_TITLE_AND_BODY`) with linear history so PR trailers (`Ticket:`, `Spec-Impact:`) survive into `main`.
 - Required status check: **`fast-required`** only, with a 10-minute check response timeout.
-- `fast.yml` subscribes to `merge_group: [checks_requested]` and never cancels in-progress `merge_group` or `main` runs.
+- `fast.yml` subscribes to `merge_group: [checks_requested]` and never cancels in-progress `merge_group` runs (`cancel-in-progress: ${{ github.event_name != 'merge_group' }}`), while allowing superseded PR and `push` to `main` runs to cancel cleanly (CR-004).
 
 ## 4. How to add a segment
 

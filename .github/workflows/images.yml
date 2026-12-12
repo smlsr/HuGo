@@ -1,7 +1,8 @@
-# Asynchronous image build pipeline: builds all HUGO images once per commit on
-# main (or on manual dispatch), pushes multi-arch manifests by digest to
-# Artifact Registry, signs every pushed digest with Cosign keyless OIDC, and
-# indexes release.json in the GCS releases bucket.
+# Asynchronous image build pipeline: builds all HUGO images on manual dispatch
+# or on push to main when vars.HUGO_BUILD_IMAGES_ON_MAIN == 'true' (CR-004),
+# pushes multi-arch manifests by digest to Artifact Registry, signs every pushed
+# digest with Cosign keyless OIDC, and indexes release.json in the GCS releases
+# bucket.
 #
 # Never a required PR check; never deploys (deploys are workflow_dispatch only
 # via deploy.yml / `make deploy ENV= REL=`).
@@ -24,12 +25,13 @@ permissions:
   id-token: write
 
 concurrency:
-  group: images-${{ github.sha }}
-  cancel-in-progress: false
+  group: images-${{ github.event_name == 'push' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   version:
     name: Compute build version
+    if: github.event_name == 'workflow_dispatch' || vars.HUGO_BUILD_IMAGES_ON_MAIN == 'true'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.buildinfo.outputs.version }}
@@ -58,6 +60,7 @@ jobs:
   images:
     name: Build, push by digest, sign, and index
     needs: version
+    if: needs.version.result == 'success'
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.version.outputs.version }}
