@@ -139,7 +139,7 @@ var (
 	reCookieChain     = regexp.MustCompile(`(?i)\b(set-cookie|cookie)\b(\s*:\s*)(?:[a-z0-9_.-]+=[^\s;,"'}\]]+(?:\s*;\s*[a-z0-9_.-]+=[^\s;,"'}\]]+)*)`)
 	reHeaderSecret    = regexp.MustCompile(`(?i)\b(cookie|set-cookie|proxy-authorization|x-bf-vk|x-api-key|x-hugo-token|x-auth-token)\b(\s*[:=]\s*)(?:("(?:\\.|[^"\\])*")|('(?:\\.|[^'\\])*')|((?:\[REDACTED\]|\[secret:[A-Za-z0-9._-]+\])[^\s;,"'}\]]*|[^\s;,"'}\]]+))`)
 	reInlineCheck     = regexp.MustCompile(`(?i)(["']?)\b((?:[a-z0-9_-]*[_-])?(?:password|passwd|passphrase|pwd|secret|api[_-]?key|apikey|private[_-]?key|signing[_-]?key|credential|credentials|authorization|token))\b(["']?)(\s*[:=]\s*)(?:("(?:\\.|[^"\\])*")|('(?:\\.|[^'\\])*')|((?:\[REDACTED\]|\[secret:[A-Za-z0-9._-]+\])[^\s,&;"'}\]]*|[^\s,&;"'}\]]+))`)
-	reBulletSecret    = regexp.MustCompile("(?im)^\\s*[-*]\\s*`?(?:[a-z0-9 _-]*[\\s_-])?(?:password|passwd|passphrase|passcode|pwd|pin|otp|totp|secret|api[_ -]?key|apikey|private[_ -]?key|signing[_ -]?key|client[_ -]?secret|credential|credentials|authorization|token)`?\\s*\\((?:required|optional)\\)\\s*:\\s*(.*)$")
+	reBulletSecret    = regexp.MustCompile("(?im)^\\s*[-*]\\s*(?:\\*{1,2}|`)?(?:[a-z0-9 _-]*[\\s_-])?(?:password|passwd|passphrase|passcode|pwd|pin|otp|totp|secret|api[_ -]?key|apikey|private[_ -]?key|signing[_ -]?key|client[_ -]?secret|credential|credentials|authorization|token)(?:\\*{1,2}|`)?\\s*\\((?:required|optional)\\)\\s*(?::\\s*(.*)|(\\(\\s*example\\s*:.*))$")
 	reBulletExample   = regexp.MustCompile("(?i)\\(\\s*example\\s*:\\s*(?:`([^`]*)`|\"([^\"]*)\"|'([^']*)'|([^)]*))\\s*\\)")
 	reSafeRedactedURL = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s?#@]+)@`)
 	reSafeBearer      = regexp.MustCompile(`(?i)\b(?:Bearer|Basic)\s+(\[REDACTED\][^\s,"';}]*)`)
@@ -1497,7 +1497,7 @@ func containsSecret(text string, redactor *recorder.Redactor, knownSecrets []str
 
 func hasUnredactedInputBulletSecret(text string) bool {
 	for _, m := range reBulletSecret.FindAllStringSubmatch(text, -1) {
-		tail := strings.TrimSpace(m[1])
+		tail := strings.TrimSpace(firstNonEmpty(m[1], m[2]))
 		if tail == "" {
 			continue
 		}

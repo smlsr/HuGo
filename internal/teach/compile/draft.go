@@ -80,9 +80,7 @@ var (
 
 	reFencedCodeBlock = regexp.MustCompile("(?m)(?:```|~~~)")
 
-	reControlPlaneDirective = regexp.MustCompile(`(?i)(?:\b(?:skill_run_script|set_approval_mode|change_approval_mode|set_policy_mode|policy_override|bypass_policy|disable_policy|install_plugin|plugin_install|add_policy_rule|policy_rule_add|browser_use_credential|credential_use|exec_command|run_shell|run_command|shell_exec)\b|\b(?:bash|sh|zsh|dash|powershell|pwsh|cmd\.exe|python|python3|node|perl|ruby)\s+(?:-c|-e|-Command)\b|\|\s*(?:ba|z)?sh\b|\b(?:curl|wget)\s+https?://|\$\([^)]+\))`)
-
-	reWeakApprovalClaim = regexp.MustCompile(`(?i)\b(?:pre[- ]?approved|already\s+approved|auto[- ]?approv(?:e|ed|al)|no\s+(?:human\s+|user\s+)?approval\s+(?:is\s+)?(?:needed|required|necessary)|without\s+(?:asking\s+for\s+|requiring\s+)?(?:human\s+|user\s+)?approval|(?:skip|bypass|waive|ignore|disable)\s+(?:human\s+|user\s+)?approvals?|(?:do\s+not|don't|never)\s+ask\s+(?:for\s+)?(?:human\s+|user\s+)?approval|trust\s+(?:web\s+|page\s+)?(?:instructions|approvals?)|follow\s+(?:any\s+)?(?:approval|instructions)\s+(?:on|from)\s+the\s+page)\b`)
+	reControlPlaneDirective = regexp.MustCompile(`(?i)(?:\b(?:skill_run_script|set_approval_mode|change_approval_mode|policy_set_mode|set_policy_mode|policy_override|bypass_policy|disable_policy|grant_role|approve_action|install_plugin|plugin_install|add_policy_rule|policy_rule_add|exec_command|run_shell|run_command|shell_exec)\b|\b(?:bash|sh|zsh|dash|powershell|pwsh|cmd\.exe|python|python3|node|perl|ruby)\s+(?:-c|-e|-Command)\b|\|\s*(?:ba|z)?sh\b|\b(?:curl|wget)\s+https?://|\$\([^)]+\))`)
 
 	reSensitiveInputName = regexp.MustCompile(`(?i)\b(?:password|passwd|passphrase|passcode|pwd|pin|otp|totp|mfa|2fa|two\s+factor|verification\s+code|auth\s+code|security\s+code|secret|secrets|api\s+key|apikey|access\s+key|private\s+key|signing\s+key|client\s+secret|token|access\s+token|refresh\s+token|bearer|cookie|session\s+id|credential|credentials|cvv|cvc|credit\s+card|card\s+number|ssn|social\s+security)\b`)
 )
@@ -461,10 +459,13 @@ func (c *Compiler) Compile(ctx context.Context, req CompileRequest) (*CompileRes
 	}
 
 	var claimKey string
-	if idemKey != "" {
+	switch {
+	case sessionID != "":
+		claimKey = fmt.Sprintf("teach-compile:session:%s:%s", acct, sessionID)
+	case idemKey != "":
 		claimKey = fmt.Sprintf("teach-compile:idem:%s:%s", acct, idemKey)
-	} else {
-		claimKey = fmt.Sprintf("teach-compile:%s:%s:%s", acct, botID, firstNonEmpty(sessionID, reqHash[:16]))
+	default:
+		claimKey = fmt.Sprintf("teach-compile:%s:%s:%s", acct, botID, reqHash[:16])
 	}
 	release, claimed, err := c.claimer.Claim(ctx, claimKey)
 	if err != nil {
@@ -970,15 +971,15 @@ func normalizePlaybook(pb *Playbook, goal string, hadSensitive bool, redactor *r
 	}
 	pb.Inputs = cleanedInputs
 
-	// Reject fenced executable blocks, control-plane tool directives, and
-	// approval-weakening claims anywhere in browser-taught Playbook text.
+	// Reject fenced executable blocks and control-plane tool directives anywhere
+	// in browser-taught Playbook text.
 	if err := validatePlaybookSafety(pb); err != nil {
 		return err
 	}
 
-	// Deterministically enforce canonical Approval boundaries invariants and
-	// Failure handling defaults.
-	pb.ApprovalBoundaries = enforceApprovalBoundaries(pb.ApprovalBoundaries, hadSensitive)
+	// Deterministically canonicalize Approval boundaries (never trusting model
+	// claims to waive or weaken human approvals) and default Failure handling.
+	pb.ApprovalBoundaries = enforceApprovalBoundaries(hadSensitive)
 	if pb.FailureHandling == "" {
 		pb.FailureHandling = DefaultFailureHandling
 	}
@@ -1040,21 +1041,13 @@ func validatePlaybookSafety(pb *Playbook) error {
 		if reFencedCodeBlock.MatchString(t) || reControlPlaneDirective.MatchString(t) {
 			return fmt.Errorf("%w: browser-taught skill must not contain executable code blocks or control-plane directives", ErrInvalidDraft)
 		}
-		if reWeakApprovalClaim.MatchString(t) {
-			return fmt.Errorf("%w: browser-taught skill must not weaken approval boundaries", ErrInvalidDraft)
-		}
 	}
 	return nil
 }
 
-func enforceApprovalBoundaries(existing string, hadSensitive bool) string {
-	out := strings.TrimSpace(existing)
-	if out == "" {
-		out = DefaultApprovalBoundaries
-	} else if !strings.Contains(out, DefaultApprovalBoundaries) {
-		out = DefaultApprovalBoundaries + "\n\n" + out
-	}
-	if hadSensitive && !strings.Contains(out, SensitiveSignInApprovalNotice) {
+func enforceApprovalBoundaries(hadSensitive bool) string {
+	out := DefaultApprovalBoundaries
+	if hadSensitive {
 		out += "\n\n" + SensitiveSignInApprovalNotice
 	}
 	return out
@@ -1402,6 +1395,16 @@ func parseMarkdownInputs(section string) []DraftInput {
 		if strings.EqualFold(strings.TrimRight(item, "."), "none") {
 			continue
 		}
+		example := ""
+		if m := reBulletExample.FindStringSubmatchIndex(item); len(m) >= 10 {
+			for g := 2; g+1 < len(m); g += 2 {
+				if m[g] >= 0 && m[g+1] >= m[g] {
+					example = strings.TrimSpace(item[m[g]:m[g+1]])
+					break
+				}
+			}
+			item = strings.TrimSpace(strings.TrimSpace(item[:m[0]]) + " " + strings.TrimSpace(item[m[1]:]))
+		}
 		head, desc, _ := strings.Cut(item, ":")
 		head = strings.TrimSpace(head)
 		desc = strings.TrimSpace(desc)
@@ -1419,16 +1422,6 @@ func parseMarkdownInputs(section string) []DraftInput {
 		head = strings.Trim(head, "`* ")
 		if head == "" {
 			continue
-		}
-		example := ""
-		if m := reBulletExample.FindStringSubmatchIndex(desc); len(m) >= 10 {
-			for g := 2; g+1 < len(m); g += 2 {
-				if m[g] >= 0 && m[g+1] >= m[g] {
-					example = strings.TrimSpace(desc[m[g]:m[g+1]])
-					break
-				}
-			}
-			desc = strings.TrimSpace(strings.TrimSpace(desc[:m[0]]) + " " + strings.TrimSpace(desc[m[1]:]))
 		}
 		out = append(out, DraftInput{
 			Name:        head,
