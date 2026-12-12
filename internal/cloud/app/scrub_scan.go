@@ -140,35 +140,65 @@ func enclosingClose(s string, from, depth, limit int) int {
 	}
 }
 
-// valueBound returns where a value starting at v, found by a match starting
-// at at, must end: the closing quote of the double-quoted string enclosing
-// at, or the end of v's line. A {...} or [...] value that balances before the
-// line end ends at its own bracket, since that string's closer cannot fall
-// inside it (msg="token={"k":"v"}"). A quote at v that would close that
-// string does close it, leaving no value (bound v), when whitespace, a
-// separator or the line end follows it (url="x?secret=" next="v"); followed
-// by anything else it opens the value, and the earlier quote was unmatched
-// (api_key="v").
+// enclosingSpan pairs the double quotes of s[lineStart:at] left to right and
+// reports whether a string opened there is still open at at, its escape
+// depth, and closeAt, the first quote in s[from:limit] that closes it (at
+// that depth or shallower), or limit.
+func enclosingSpan(s string, lineStart, at, from, limit int) (open bool, depth, closeAt int) {
+	depth, open = enclosingString(s, lineStart, at)
+	if !open {
+		return false, 0, limit
+	}
+	return true, depth, enclosingClose(s, from, depth, limit)
+}
+
+// valueBound returns where a value starting at v must end, given the
+// double-quoted string, if any, that the pairing of s[lineStart:at] leaves
+// open (enclosingSpan):
+//   - no open string: the end of v's line, so a quote at v opens the value;
+//   - the string closes past v: its closing quote. A {...} or [...] value
+//     that does not balance before it may hold that quote only when the
+//     value balances exactly where the string closes again, so the pairing
+//     after the value is unchanged (msg="token={"k":"v"}");
+//   - the string's closer is the quote at v: either it closes the string and
+//     the value is empty (url="x?secret=" next="v"), or it opens a value
+//     after an unmatched quote (err: "detail api_key="v") or nested in that
+//     string ("postgres://h?api_key="v w""). The quotes pair up in every
+//     reading, so none can be ruled out: the quote at v opens the value,
+//     which ends before the next secret key or flag (nextSecretField), so
+//     that field is scrubbed on its own in every reading.
 func valueBound(s string, at, v int) int {
 	lineEnd := len(s)
 	if i := strings.IndexByte(s[v:], '\n'); i >= 0 {
 		lineEnd = v + i
 	}
 	lineStart := strings.LastIndexByte(s[:at], '\n') + 1
-	if d, ok := enclosingString(s, lineStart, at); ok {
-		closeAt := enclosingClose(s, v, d, lineEnd)
-		if closeAt > v {
-			if end, closed := balancedClose(s, v, lineEnd); closed && end > closeAt {
-				return end
-			}
-			return closeAt
-		}
-		if tok, ok := quoteTokenAt(s, v, lineEnd); ok && closeAt == v &&
-			(tok.end == lineEnd || strings.IndexByte(scrubSpace+",;&)]}>", s[tok.end]) >= 0) {
-			return v
+	open, depth, closeAt := enclosingSpan(s, lineStart, at, v, lineEnd)
+	switch {
+	case !open:
+		return lineEnd
+	case closeAt == v:
+		return nextSecretField(s, v+1, lineEnd)
+	}
+	if _, closed := balancedClose(s, v, closeAt); !closed {
+		if end, closed := balancedClose(s, v, lineEnd); closed && enclosingClose(s, end, depth, lineEnd) == end {
+			return end
 		}
 	}
-	return lineEnd
+	return closeAt
+}
+
+// nextSecretField returns the start of the first secret key or secret flag
+// in s[from:limit], or limit.
+func nextSecretField(s string, from, limit int) int {
+	end := limit
+	if m := scrubAssignKeyRe.FindStringIndex(s[from:limit]); m != nil {
+		end = from + m[0]
+	}
+	if m := scrubFlagNameRe.FindStringIndex(s[from:end]); m != nil {
+		end = from + m[0]
+	}
+	return end
 }
 
 // balancedEnd returns the index after the {...} or [...] value at v,
@@ -276,14 +306,17 @@ func errorLabel(s, keyQuote, sep string, v int, lineStart bool) bool {
 // assignmentValue decides one scrubAssignKeyRe match, loc (submatch indices
 // into s): whether scrubAssignments redacts its value, the value's extent
 // [v, end) and replacement, and where scanning resumes. It is the one
-// definition of a secret field's value, shared with the URL scanner.
+// definition of a secret field's value, shared with the URL scanner. Text
+// from opaqueFrom up to the key is a URL token that scrubURLs replaces before
+// scrubAssignments runs, so its quotes never pair with the line's: the
+// value is bounded by the string enclosing opaqueFrom (len(s) for none).
 //
 // Nothing is redacted when the value is empty or past its enclosing string
 // (valueBound), when a spaced empty value is followed by another secret key
 // or flag ("password= api_token=x"; unspaced, "password=api_token==", the
 // text is the value), or for an errorLabel, after whose colon scanning
 // resumes so an assignment inside the text is still found.
-func assignmentValue(s string, loc []int) (v, end int, repl string, resume int, ok bool) {
+func assignmentValue(s string, loc []int, opaqueFrom int) (v, end int, repl string, resume int, ok bool) {
 	keyQuote, sep := s[loc[2]:loc[3]], s[loc[8]:loc[9]]
 	v = loc[1]
 	// An opening quote with no closing quote after the key opens the
@@ -292,7 +325,7 @@ func assignmentValue(s string, loc []int) (v, end int, repl string, resume int, 
 	if keyQuote != "" && s[loc[6]:loc[7]] == "" {
 		at = loc[4]
 	}
-	bound := valueBound(s, at, v)
+	bound := valueBound(s, min(at, opaqueFrom), v)
 	if v >= bound {
 		return v, v, "", loc[1], false
 	}
@@ -332,7 +365,7 @@ func scrubAssignments(s string) string {
 			break
 		}
 		shiftIndexes(loc, from)
-		v, end, repl, resume, ok := assignmentValue(s, loc)
+		v, end, repl, resume, ok := assignmentValue(s, loc, len(s))
 		if ok {
 			b.WriteString(s[prev:v])
 			b.WriteString(repl)
