@@ -35,6 +35,7 @@ class Device {
      this.createdAt,
   });
 
+      /// Canonical device ULID.
   @JsonKey(
     
     name: r'id',
@@ -47,6 +48,7 @@ class Device {
 
 
 
+      /// Human-readable device name.
   @JsonKey(
     
     name: r'name',
@@ -59,6 +61,7 @@ class Device {
 
 
 
+      /// Device class (`desktop`, `server`, or `companion`).
   @JsonKey(
     
     name: r'kind',
@@ -71,6 +74,7 @@ class Device {
 
 
 
+      /// Last reported 5-part device build version.
   @JsonKey(
     
     name: r'version',
@@ -83,6 +87,7 @@ class Device {
 
 
 
+      /// Last tunnel or API heartbeat timestamp (UTC RFC 3339).
   @JsonKey(
     
     name: r'last_seen_at',
@@ -95,6 +100,7 @@ class Device {
 
 
 
+      /// Revocation timestamp (UTC RFC 3339) when revoked; omitted for active devices.
   @JsonKey(
     
     name: r'revoked_at',
@@ -107,6 +113,7 @@ class Device {
 
 
 
+      /// Link completion timestamp (UTC RFC 3339).
   @JsonKey(
     
     name: r'created_at',

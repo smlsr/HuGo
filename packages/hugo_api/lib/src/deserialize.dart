@@ -8,6 +8,10 @@ import 'package:hugo_api/src/model/channel.dart';
 import 'package:hugo_api/src/model/computer.dart';
 import 'package:hugo_api/src/model/conversation.dart';
 import 'package:hugo_api/src/model/device.dart';
+import 'package:hugo_api/src/model/device_link_approve_request.dart';
+import 'package:hugo_api/src/model/device_link_approve_response.dart';
+import 'package:hugo_api/src/model/device_link_poll_response.dart';
+import 'package:hugo_api/src/model/device_link_start_response.dart';
 import 'package:hugo_api/src/model/fleet_report.dart';
 import 'package:hugo_api/src/model/fleet_service_row.dart';
 import 'package:hugo_api/src/model/health_info.dart';
@@ -102,6 +106,14 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Conversation.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Device':
           return Device.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'DeviceLinkApproveRequest':
+          return DeviceLinkApproveRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'DeviceLinkApproveResponse':
+          return DeviceLinkApproveResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'DeviceLinkPollResponse':
+          return DeviceLinkPollResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'DeviceLinkStartResponse':
+          return DeviceLinkStartResponse.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'FleetReport':
           return FleetReport.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'FleetServiceRow':

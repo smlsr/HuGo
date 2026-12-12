@@ -399,6 +399,17 @@ components:
             title: Conflict
             status: 0
             code: conflict
+    Gone:
+      description: Resource expired or permanently gone
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: about:blank
+            title: Gone
+            status: 410
+            code: link_expired
     Validation:
       description: Validation failed
       content:
@@ -769,21 +780,146 @@ components:
         id:
           type: string
           pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Canonical device ULID.
         name:
           type: string
+          description: Human-readable device name.
         kind:
           type: string
+          description: Device class (`desktop`, `server`, or `companion`).
         version:
           type: string
+          description: Last reported 5-part device build version.
         last_seen_at:
           type: string
           format: date-time
+          description: Last tunnel or API heartbeat timestamp (UTC RFC 3339).
         revoked_at:
           type: string
           format: date-time
+          description: Revocation timestamp (UTC RFC 3339) when revoked; omitted for active devices.
         created_at:
           type: string
           format: date-time
+          description: Link completion timestamp (UTC RFC 3339).
+    DeviceLinkStartResponse:
+      type: object
+      description: Pending device link handle returned by `POST /api/v1/devices/link/start`.
+      required:
+        - device_code
+        - user_code
+        - verification_url
+        - expires_at
+        - expires_in
+        - interval_seconds
+      properties:
+        device_code:
+          type: string
+          description: High-entropy secret device code held by the device for polling `/api/v1/devices/link/poll`.
+        user_code:
+          type: string
+          description: Short human-entered approval code (`XXXX-XXXX`) entered by a signed-in user at `/link`.
+        verification_url:
+          type: string
+          format: uri
+          description: Absolute verification URL (`<HUGO_BASE_URL>/link?code=<user_code>`).
+        expires_at:
+          type: string
+          format: date-time
+          description: UTC RFC 3339 expiration timestamp (10 minutes from start).
+        expires_in:
+          type: integer
+          description: Link lifetime in seconds (`600`).
+        interval_seconds:
+          type: integer
+          description: Recommended polling interval in seconds (`5`).
+    DeviceLinkApproveRequest:
+      type: object
+      additionalProperties: true
+      description: Request payload for `POST /api/v1/devices/link/approve` binding a pending user code to the caller's active account.
+      properties:
+        user_code:
+          type: string
+          description: User-entered approval code from `startDeviceLink` (case- and hyphen-insensitive; required at runtime).
+        name:
+          type: string
+          maxLength: 120
+          description: Optional friendly device name chosen by the approving user.
+        kind:
+          type: string
+          description: Optional device kind (`desktop`, `server`, or `companion`).
+        version:
+          type: string
+          maxLength: 64
+          description: Optional 5-part device build version.
+    DeviceLinkApproveResponse:
+      type: object
+      description: Confirmation returned by `POST /api/v1/devices/link/approve` when a pending link is bound to the caller's account.
+      required:
+        - status
+        - user_code
+        - account_id
+        - approved_by
+        - expires_at
+      properties:
+        status:
+          type: string
+          enum:
+            - approved
+          description: Approval status (`approved`).
+        user_code:
+          type: string
+          description: Canonical normalized user code (`XXXX-XXXX`).
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Account ULID bound to the device link.
+        approved_by:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: User ULID of the signed-in approver.
+        expires_at:
+          type: string
+          format: date-time
+          description: UTC RFC 3339 expiration timestamp of the approved link.
+    DeviceLinkPollResponse:
+      type: object
+      description: Poll result returned by `POST /api/v1/devices/link/poll` (`pending` while awaiting approval; `linked` with one-time EdDSA device credential once approved and verified).
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - pending
+            - linked
+          description: Current link status (`pending` or `linked`).
+        interval_seconds:
+          type: integer
+          description: Recommended polling interval in seconds while `status` is `pending`.
+        device_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Assigned device ULID (present when `status` is `linked`).
+        account_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          description: Account ULID to which the device credential is bound (present when `status` is `linked`).
+        account_slug:
+          type: string
+          description: Account slug (e.g. `acme`) when resolvable (present when `status` is `linked`).
+        credential:
+          type: string
+          description: Signed EdDSA device credential bearer token bound to `device_id` and `account_id` (returned once when `status` is `linked`).
+        token_type:
+          type: string
+          description: Credential token scheme (`Bearer`, present when `status` is `linked`).
+        expires_at:
+          type: string
+          format: date-time
+          description: Link expiration (when `pending`) or credential expiration (when `linked`), UTC RFC 3339.
+        device:
+          $ref: '#/components/schemas/Device'
     Bot:
       type: object
       description: Projection of table `bots` (secret and tenant columns never returned).

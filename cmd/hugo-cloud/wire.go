@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 
+	authdevices "github.com/hugo-ai/hugo/internal/auth/devices"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
@@ -56,4 +57,5 @@ func init() {
 	register(vault.WireCloud)
 	register(prodcapstore.WireCloud)
 	register(authzenforcer.WireApp)
+	register(authdevices.WireApp)
 }

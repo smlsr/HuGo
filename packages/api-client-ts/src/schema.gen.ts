@@ -309,7 +309,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List devices */
+        /**
+         * List devices
+         * @description Returns one cursor-paginated page of linked and revoked devices belonging
+         *     to the authenticated caller's active tenant account, ordered ascending by
+         *     device ULID.
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: read}`)
+         *       in domain `acct:<account_id>`.
+         *     - Emits RFC 8288 `Link: <...>; rel="next"` when `next_cursor` is non-empty.
+         */
         get: operations["listDevices"];
         put?: never;
         post?: never;
@@ -328,7 +337,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Start device link */
+        /**
+         * Start device link
+         * @description Initiates a 10-minute device-link flow by storing the device's 32-byte
+         *     Ed25519 public key and returning a high-entropy `device_code`, a human
+         *     `user_code` (`XXXX-XXXX`), and a `verification_url` (`<HUGO_BASE_URL>/link?code=<user_code>`).
+         *
+         *     - Public endpoint (`security: []`) rate-limited per client IP because the
+         *       device holds no credential yet.
+         */
         post: operations["startDeviceLink"];
         delete?: never;
         options?: never;
@@ -345,7 +362,20 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Poll device link */
+        /**
+         * Poll device link
+         * @description Polls an in-flight device link using the secret `device_code` and an
+         *     Ed25519 signature over `hugo-device-link-v1:<device_code>`.
+         *
+         *     - Every link refusal (unknown/consumed `device_code`, missing/malformed
+         *       signature, or signature from a different key) returns the single
+         *       canonical `401 invalid_credentials` problem+json body (`AUTH-TENANCY.md §4`)
+         *       and leaves any pending link untouched.
+         *     - Once a signed-in user approves the link and the Ed25519 proof verifies,
+         *       the link is consumed atomically, the `devices` record is created bound
+         *       to the approving account, and the signed EdDSA device credential is
+         *       returned once.
+         */
         post: operations["pollDeviceLink"];
         delete?: never;
         options?: never;
@@ -362,7 +392,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Approve device link */
+        /**
+         * Approve device link
+         * @description Approves a pending device link identified by `user_code` and binds it to
+         *     the authenticated caller's active tenant account.
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: write}`).
+         *     - Returns `410 link_expired` if the user code is older than 10 minutes.
+         *     - Returns `409 conflict` if the link has already been approved.
+         */
         post: operations["approveDeviceLink"];
         delete?: never;
         options?: never;
@@ -377,7 +415,14 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get device */
+        /**
+         * Get device
+         * @description Returns one device belonging to the authenticated caller's active tenant
+         *     account. Addressing a device owned by another tenant always returns `404`
+         *     (`not_found`) with a cross-tenant refusal audit row omitting target names.
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: read}`).
+         */
         get: operations["getDevice"];
         put?: never;
         post?: never;
@@ -396,7 +441,19 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Revoke device */
+        /**
+         * Revoke device
+         * @description Idempotently revokes a linked device owned by the caller's active tenant
+         *     account, stamps `revoked_at`, and publishes a `device.revoked` event on
+         *     the cloud event bus so active tunnel sessions disconnect and future
+         *     tunnel handshakes are rejected with `device_revoked`.
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: admin}`).
+         *     - Addressing another tenant's device returns `404 not_found` with a
+         *       cross-tenant refusal audit row omitting target names.
+         *     - Optional JSON body field `reason` (string, max 256 chars) is recorded in
+         *       the emitted `device.revoked` event.
+         */
         post: operations["revokeDevice"];
         delete?: never;
         options?: never;
@@ -2431,16 +2488,108 @@ export interface components {
         };
         /** @description Projection of table `devices` (secret and tenant columns never returned). */
         Device: {
+            /** @description Canonical device ULID. */
             id?: string;
+            /** @description Human-readable device name. */
             name?: string;
+            /** @description Device class (`desktop`, `server`, or `companion`). */
             kind?: string;
+            /** @description Last reported 5-part device build version. */
             version?: string;
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description Last tunnel or API heartbeat timestamp (UTC RFC 3339).
+             */
             last_seen_at?: string;
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description Revocation timestamp (UTC RFC 3339) when revoked; omitted for active devices.
+             */
             revoked_at?: string;
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description Link completion timestamp (UTC RFC 3339).
+             */
             created_at?: string;
+        };
+        /** @description Pending device link handle returned by `POST /api/v1/devices/link/start`. */
+        DeviceLinkStartResponse: {
+            /** @description High-entropy secret device code held by the device for polling `/api/v1/devices/link/poll`. */
+            device_code: string;
+            /** @description Short human-entered approval code (`XXXX-XXXX`) entered by a signed-in user at `/link`. */
+            user_code: string;
+            /**
+             * Format: uri
+             * @description Absolute verification URL (`<HUGO_BASE_URL>/link?code=<user_code>`).
+             */
+            verification_url: string;
+            /**
+             * Format: date-time
+             * @description UTC RFC 3339 expiration timestamp (10 minutes from start).
+             */
+            expires_at: string;
+            /** @description Link lifetime in seconds (`600`). */
+            expires_in: number;
+            /** @description Recommended polling interval in seconds (`5`). */
+            interval_seconds: number;
+        };
+        /** @description Request payload for `POST /api/v1/devices/link/approve` binding a pending user code to the caller's active account. */
+        DeviceLinkApproveRequest: {
+            /** @description User-entered approval code from `startDeviceLink` (case- and hyphen-insensitive; required at runtime). */
+            user_code?: string;
+            /** @description Optional friendly device name chosen by the approving user. */
+            name?: string;
+            /** @description Optional device kind (`desktop`, `server`, or `companion`). */
+            kind?: string;
+            /** @description Optional 5-part device build version. */
+            version?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Confirmation returned by `POST /api/v1/devices/link/approve` when a pending link is bound to the caller's account. */
+        DeviceLinkApproveResponse: {
+            /**
+             * @description Approval status (`approved`).
+             * @enum {string}
+             */
+            status: "approved";
+            /** @description Canonical normalized user code (`XXXX-XXXX`). */
+            user_code: string;
+            /** @description Account ULID bound to the device link. */
+            account_id: string;
+            /** @description User ULID of the signed-in approver. */
+            approved_by: string;
+            /**
+             * Format: date-time
+             * @description UTC RFC 3339 expiration timestamp of the approved link.
+             */
+            expires_at: string;
+        };
+        /** @description Poll result returned by `POST /api/v1/devices/link/poll` (`pending` while awaiting approval; `linked` with one-time EdDSA device credential once approved and verified). */
+        DeviceLinkPollResponse: {
+            /**
+             * @description Current link status (`pending` or `linked`).
+             * @enum {string}
+             */
+            status: "pending" | "linked";
+            /** @description Recommended polling interval in seconds while `status` is `pending`. */
+            interval_seconds?: number;
+            /** @description Assigned device ULID (present when `status` is `linked`). */
+            device_id?: string;
+            /** @description Account ULID to which the device credential is bound (present when `status` is `linked`). */
+            account_id?: string;
+            /** @description Account slug (e.g. `acme`) when resolvable (present when `status` is `linked`). */
+            account_slug?: string;
+            /** @description Signed EdDSA device credential bearer token bound to `device_id` and `account_id` (returned once when `status` is `linked`). */
+            credential?: string;
+            /** @description Credential token scheme (`Bearer`, present when `status` is `linked`). */
+            token_type?: string;
+            /**
+             * Format: date-time
+             * @description Link expiration (when `pending`) or credential expiration (when `linked`), UTC RFC 3339.
+             */
+            expires_at?: string;
+            device?: components["schemas"]["Device"];
         };
         /** @description Projection of table `bots` (secret and tenant columns never returned). */
         Bot: {
@@ -2794,6 +2943,23 @@ export interface components {
                  *       "title": "Conflict",
                  *       "status": 0,
                  *       "code": "conflict"
+                 *     }
+                 */
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Resource expired or permanently gone */
+        Gone: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "type": "about:blank",
+                 *       "title": "Gone",
+                 *       "status": 410,
+                 *       "code": "link_expired"
                  *     }
                  */
                 "application/problem+json": components["schemas"]["Problem"];
@@ -3715,15 +3881,14 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache tenant device inventory. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /**
-                     * @example {
-                     *       "items": []
-                     *     }
-                     */
                     "application/json": {
                         items: components["schemas"]["Device"][];
                         next_cursor?: string;
@@ -3750,9 +3915,9 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        /** @description JSON object conforming to `DeviceLinkStartRequest` (`public_key`, optional `name`, `kind`, `version`). */
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -3763,12 +3928,15 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache device codes. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["Device"];
+                    "application/json": components["schemas"]["DeviceLinkStartResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -3790,9 +3958,9 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        /** @description JSON object conforming to `DeviceLinkPollRequest` (`device_code`, `signature` or `proof`, optional `name`, `kind`, `version`). */
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -3803,18 +3971,22 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache device credentials. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["Device"];
+                    "application/json": components["schemas"]["DeviceLinkPollResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            410: components["responses"]["Gone"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
@@ -3832,10 +4004,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["DeviceLinkApproveRequest"];
             };
         };
         responses: {
@@ -3843,12 +4012,15 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
-                    "application/json": components["schemas"]["Device"];
+                    "application/json": components["schemas"]["DeviceLinkApproveResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -3856,6 +4028,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            410: components["responses"]["Gone"];
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
@@ -3877,11 +4050,14 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["Device"];
                 };
             };
@@ -3909,7 +4085,6 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @example {} */
                 "application/json": {
                     [key: string]: unknown;
                 };
@@ -3920,11 +4095,14 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["Device"];
                 };
             };

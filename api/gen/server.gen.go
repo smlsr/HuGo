@@ -8,6 +8,7 @@ import (
 	"compress/flate"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +23,39 @@ import (
 	"github.com/oapi-codegen/runtime"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
+
+// Defines values for DeviceLinkApproveResponseStatus.
+const (
+	Approved DeviceLinkApproveResponseStatus = "approved"
+)
+
+// Valid indicates whether the value is a known member of the DeviceLinkApproveResponseStatus enum.
+func (e DeviceLinkApproveResponseStatus) Valid() bool {
+	switch e {
+	case Approved:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DeviceLinkPollResponseStatus.
+const (
+	Linked  DeviceLinkPollResponseStatus = "linked"
+	Pending DeviceLinkPollResponseStatus = "pending"
+)
+
+// Valid indicates whether the value is a known member of the DeviceLinkPollResponseStatus enum.
+func (e DeviceLinkPollResponseStatus) Valid() bool {
+	switch e {
+	case Linked:
+		return true
+	case Pending:
+		return true
+	default:
+		return false
+	}
+}
 
 // Account Projection of table `accounts` (secret and tenant columns never returned).
 type Account struct {
@@ -142,13 +176,117 @@ type Conversation struct {
 
 // Device Projection of table `devices` (secret and tenant columns never returned).
 type Device struct {
-	CreatedAt  *time.Time `json:"created_at,omitempty"`
-	Id         *string    `json:"id,omitempty"`
-	Kind       *string    `json:"kind,omitempty"`
+	// CreatedAt Link completion timestamp (UTC RFC 3339).
+	CreatedAt *time.Time `json:"created_at,omitempty"`
+
+	// Id Canonical device ULID.
+	Id *string `json:"id,omitempty"`
+
+	// Kind Device class (`desktop`, `server`, or `companion`).
+	Kind *string `json:"kind,omitempty"`
+
+	// LastSeenAt Last tunnel or API heartbeat timestamp (UTC RFC 3339).
 	LastSeenAt *time.Time `json:"last_seen_at,omitempty"`
-	Name       *string    `json:"name,omitempty"`
-	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
-	Version    *string    `json:"version,omitempty"`
+
+	// Name Human-readable device name.
+	Name *string `json:"name,omitempty"`
+
+	// RevokedAt Revocation timestamp (UTC RFC 3339) when revoked; omitted for active devices.
+	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+
+	// Version Last reported 5-part device build version.
+	Version *string `json:"version,omitempty"`
+}
+
+// DeviceLinkApproveRequest Request payload for `POST /api/v1/devices/link/approve` binding a pending user code to the caller's active account.
+type DeviceLinkApproveRequest struct {
+	// Kind Optional device kind (`desktop`, `server`, or `companion`).
+	Kind *string `json:"kind,omitempty"`
+
+	// Name Optional friendly device name chosen by the approving user.
+	Name *string `json:"name,omitempty"`
+
+	// UserCode User-entered approval code from `startDeviceLink` (case- and hyphen-insensitive; required at runtime).
+	UserCode *string `json:"user_code,omitempty"`
+
+	// Version Optional 5-part device build version.
+	Version              *string        `json:"version,omitempty"`
+	AdditionalProperties map[string]any `json:"-"`
+}
+
+// DeviceLinkApproveResponse Confirmation returned by `POST /api/v1/devices/link/approve` when a pending link is bound to the caller's account.
+type DeviceLinkApproveResponse struct {
+	// AccountId Account ULID bound to the device link.
+	AccountId string `json:"account_id"`
+
+	// ApprovedBy User ULID of the signed-in approver.
+	ApprovedBy string `json:"approved_by"`
+
+	// ExpiresAt UTC RFC 3339 expiration timestamp of the approved link.
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// Status Approval status (`approved`).
+	Status DeviceLinkApproveResponseStatus `json:"status"`
+
+	// UserCode Canonical normalized user code (`XXXX-XXXX`).
+	UserCode string `json:"user_code"`
+}
+
+// DeviceLinkApproveResponseStatus Approval status (`approved`).
+type DeviceLinkApproveResponseStatus string
+
+// DeviceLinkPollResponse Poll result returned by `POST /api/v1/devices/link/poll` (`pending` while awaiting approval; `linked` with one-time EdDSA device credential once approved and verified).
+type DeviceLinkPollResponse struct {
+	// AccountId Account ULID to which the device credential is bound (present when `status` is `linked`).
+	AccountId *string `json:"account_id,omitempty"`
+
+	// AccountSlug Account slug (e.g. `acme`) when resolvable (present when `status` is `linked`).
+	AccountSlug *string `json:"account_slug,omitempty"`
+
+	// Credential Signed EdDSA device credential bearer token bound to `device_id` and `account_id` (returned once when `status` is `linked`).
+	Credential *string `json:"credential,omitempty"`
+
+	// Device Projection of table `devices` (secret and tenant columns never returned).
+	Device *Device `json:"device,omitempty"`
+
+	// DeviceId Assigned device ULID (present when `status` is `linked`).
+	DeviceId *string `json:"device_id,omitempty"`
+
+	// ExpiresAt Link expiration (when `pending`) or credential expiration (when `linked`), UTC RFC 3339.
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+
+	// IntervalSeconds Recommended polling interval in seconds while `status` is `pending`.
+	IntervalSeconds *int `json:"interval_seconds,omitempty"`
+
+	// Status Current link status (`pending` or `linked`).
+	Status DeviceLinkPollResponseStatus `json:"status"`
+
+	// TokenType Credential token scheme (`Bearer`, present when `status` is `linked`).
+	TokenType *string `json:"token_type,omitempty"`
+}
+
+// DeviceLinkPollResponseStatus Current link status (`pending` or `linked`).
+type DeviceLinkPollResponseStatus string
+
+// DeviceLinkStartResponse Pending device link handle returned by `POST /api/v1/devices/link/start`.
+type DeviceLinkStartResponse struct {
+	// DeviceCode High-entropy secret device code held by the device for polling `/api/v1/devices/link/poll`.
+	DeviceCode string `json:"device_code"`
+
+	// ExpiresAt UTC RFC 3339 expiration timestamp (10 minutes from start).
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// ExpiresIn Link lifetime in seconds (`600`).
+	ExpiresIn int `json:"expires_in"`
+
+	// IntervalSeconds Recommended polling interval in seconds (`5`).
+	IntervalSeconds int `json:"interval_seconds"`
+
+	// UserCode Short human-entered approval code (`XXXX-XXXX`) entered by a signed-in user at `/link`.
+	UserCode string `json:"user_code"`
+
+	// VerificationUrl Absolute verification URL (`<HUGO_BASE_URL>/link?code=<user_code>`).
+	VerificationUrl string `json:"verification_url"`
 }
 
 // Entitlements Entitlements: fields are completed by the owning ticket before code (rule 18).
@@ -455,6 +593,9 @@ type Conflict = Problem
 
 // Forbidden defines model for Forbidden.
 type Forbidden = Problem
+
+// Gone defines model for Gone.
+type Gone = Problem
 
 // Internal defines model for Internal.
 type Internal = Problem
@@ -905,9 +1046,6 @@ type ListDevicesParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
 	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
 }
-
-// ApproveDeviceLinkJSONBody defines body for ApproveDeviceLink for application/json ContentType.
-type ApproveDeviceLinkJSONBody map[string]any
 
 // ApproveDeviceLinkParams defines parameters for ApproveDeviceLink.
 type ApproveDeviceLinkParams struct {
@@ -1516,7 +1654,7 @@ type WakeComputerJSONRequestBody WakeComputerJSONBody
 type SendMessageJSONRequestBody SendMessageJSONBody
 
 // ApproveDeviceLinkJSONRequestBody defines body for ApproveDeviceLink for application/json ContentType.
-type ApproveDeviceLinkJSONRequestBody ApproveDeviceLinkJSONBody
+type ApproveDeviceLinkJSONRequestBody = DeviceLinkApproveRequest
 
 // PollDeviceLinkJSONRequestBody defines body for PollDeviceLink for application/json ContentType.
 type PollDeviceLinkJSONRequestBody PollDeviceLinkJSONBody
@@ -1655,6 +1793,119 @@ type ScimCreateUserJSONRequestBody ScimCreateUserJSONBody
 
 // ScimPatchUserJSONRequestBody defines body for ScimPatchUser for application/json ContentType.
 type ScimPatchUserJSONRequestBody ScimPatchUserJSONBody
+
+// Getter for additional properties for DeviceLinkApproveRequest. Returns the specified
+// element and whether it was found
+func (a DeviceLinkApproveRequest) Get(fieldName string) (value any, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for DeviceLinkApproveRequest
+func (a *DeviceLinkApproveRequest) Set(fieldName string, value any) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]any)
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for DeviceLinkApproveRequest to handle AdditionalProperties
+func (a *DeviceLinkApproveRequest) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := runtime.JSONUnmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["kind"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Kind)
+		if err != nil {
+			return fmt.Errorf("error reading 'kind': %w", err)
+		}
+		delete(object, "kind")
+	}
+
+	if raw, found := object["name"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Name)
+		if err != nil {
+			return fmt.Errorf("error reading 'name': %w", err)
+		}
+		delete(object, "name")
+	}
+
+	if raw, found := object["user_code"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.UserCode)
+		if err != nil {
+			return fmt.Errorf("error reading 'user_code': %w", err)
+		}
+		delete(object, "user_code")
+	}
+
+	if raw, found := object["version"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Version)
+		if err != nil {
+			return fmt.Errorf("error reading 'version': %w", err)
+		}
+		delete(object, "version")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]any)
+		for fieldName, fieldBuf := range object {
+			var fieldVal any
+			err := runtime.JSONUnmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for DeviceLinkApproveRequest to handle AdditionalProperties
+func (a DeviceLinkApproveRequest) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	if a.Kind != nil {
+		object["kind"], err = runtime.JSONMarshal(a.Kind)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'kind': %w", err)
+		}
+	}
+
+	if a.Name != nil {
+		object["name"], err = runtime.JSONMarshal(a.Name)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'name': %w", err)
+		}
+	}
+
+	if a.UserCode != nil {
+		object["user_code"], err = runtime.JSONMarshal(a.UserCode)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'user_code': %w", err)
+		}
+	}
+
+	if a.Version != nil {
+		object["version"], err = runtime.JSONMarshal(a.Version)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'version': %w", err)
+		}
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = runtime.JSONMarshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return runtime.JSONMarshal(object)
+}
 
 // RequestEditorFn is the function signature for the RequestEditor callback function
 type RequestEditorFn func(ctx context.Context, req *http.Request) error
@@ -2449,10 +2700,25 @@ type ClientInterface interface {
 
 	// ListDevices List devices
 	//
+	// Returns one cursor-paginated page of linked and revoked devices belonging
+	// to the authenticated caller's active tenant account, ordered ascending by
+	// device ULID.
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: read}`)
+	//   in domain `acct:<account_id>`.
+	// - Emits RFC 8288 `Link: <...>; rel="next"` when `next_cursor` is non-empty.
+	//
 	// Corresponds with GET /api/v1/devices (the `ListDevices` operationId).
 	ListDevices(ctx context.Context, params *ListDevicesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ApproveDeviceLinkWithBody Approve device link
+	//
+	// Approves a pending device link identified by `user_code` and binds it to
+	// the authenticated caller's active tenant account.
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: write}`).
+	// - Returns `410 link_expired` if the user code is older than 10 minutes.
+	// - Returns `409 conflict` if the link has already been approved.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2461,12 +2727,31 @@ type ClientInterface interface {
 
 	// ApproveDeviceLink Approve device link
 	//
+	// Approves a pending device link identified by `user_code` and binds it to
+	// the authenticated caller's active tenant account.
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: write}`).
+	// - Returns `410 link_expired` if the user code is older than 10 minutes.
+	// - Returns `409 conflict` if the link has already been approved.
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /api/v1/devices/link/approve (the `ApproveDeviceLink` operationId).
 	ApproveDeviceLink(ctx context.Context, params *ApproveDeviceLinkParams, body ApproveDeviceLinkJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// PollDeviceLinkWithBody Poll device link
+	//
+	// Polls an in-flight device link using the secret `device_code` and an
+	// Ed25519 signature over `hugo-device-link-v1:<device_code>`.
+	//
+	// - Every link refusal (unknown/consumed `device_code`, missing/malformed
+	//   signature, or signature from a different key) returns the single
+	//   canonical `401 invalid_credentials` problem+json body (`AUTH-TENANCY.md §4`)
+	//   and leaves any pending link untouched.
+	// - Once a signed-in user approves the link and the Ed25519 proof verifies,
+	//   the link is consumed atomically, the `devices` record is created bound
+	//   to the approving account, and the signed EdDSA device credential is
+	//   returned once.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2475,12 +2760,31 @@ type ClientInterface interface {
 
 	// PollDeviceLink Poll device link
 	//
+	// Polls an in-flight device link using the secret `device_code` and an
+	// Ed25519 signature over `hugo-device-link-v1:<device_code>`.
+	//
+	// - Every link refusal (unknown/consumed `device_code`, missing/malformed
+	//   signature, or signature from a different key) returns the single
+	//   canonical `401 invalid_credentials` problem+json body (`AUTH-TENANCY.md §4`)
+	//   and leaves any pending link untouched.
+	// - Once a signed-in user approves the link and the Ed25519 proof verifies,
+	//   the link is consumed atomically, the `devices` record is created bound
+	//   to the approving account, and the signed EdDSA device credential is
+	//   returned once.
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /api/v1/devices/link/poll (the `PollDeviceLink` operationId).
 	PollDeviceLink(ctx context.Context, params *PollDeviceLinkParams, body PollDeviceLinkJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// StartDeviceLinkWithBody Start device link
+	//
+	// Initiates a 10-minute device-link flow by storing the device's 32-byte
+	// Ed25519 public key and returning a high-entropy `device_code`, a human
+	// `user_code` (`XXXX-XXXX`), and a `verification_url` (`<HUGO_BASE_URL>/link?code=<user_code>`).
+	//
+	// - Public endpoint (`security: []`) rate-limited per client IP because the
+	//   device holds no credential yet.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2489,6 +2793,13 @@ type ClientInterface interface {
 
 	// StartDeviceLink Start device link
 	//
+	// Initiates a 10-minute device-link flow by storing the device's 32-byte
+	// Ed25519 public key and returning a high-entropy `device_code`, a human
+	// `user_code` (`XXXX-XXXX`), and a `verification_url` (`<HUGO_BASE_URL>/link?code=<user_code>`).
+	//
+	// - Public endpoint (`security: []`) rate-limited per client IP because the
+	//   device holds no credential yet.
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /api/v1/devices/link/start (the `StartDeviceLink` operationId).
@@ -2496,10 +2807,27 @@ type ClientInterface interface {
 
 	// GetDevice Get device
 	//
+	// Returns one device belonging to the authenticated caller's active tenant
+	// account. Addressing a device owned by another tenant always returns `404`
+	// (`not_found`) with a cross-tenant refusal audit row omitting target names.
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: read}`).
+	//
 	// Corresponds with GET /api/v1/devices/{deviceId} (the `GetDevice` operationId).
 	GetDevice(ctx context.Context, deviceId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// RevokeDeviceWithBody Revoke device
+	//
+	// Idempotently revokes a linked device owned by the caller's active tenant
+	// account, stamps `revoked_at`, and publishes a `device.revoked` event on
+	// the cloud event bus so active tunnel sessions disconnect and future
+	// tunnel handshakes are rejected with `device_revoked`.
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: admin}`).
+	// - Addressing another tenant's device returns `404 not_found` with a
+	//   cross-tenant refusal audit row omitting target names.
+	// - Optional JSON body field `reason` (string, max 256 chars) is recorded in
+	//   the emitted `device.revoked` event.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2507,6 +2835,17 @@ type ClientInterface interface {
 	RevokeDeviceWithBody(ctx context.Context, deviceId string, params *RevokeDeviceParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// RevokeDevice Revoke device
+	//
+	// Idempotently revokes a linked device owned by the caller's active tenant
+	// account, stamps `revoked_at`, and publishes a `device.revoked` event on
+	// the cloud event bus so active tunnel sessions disconnect and future
+	// tunnel handshakes are rejected with `device_revoked`.
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: admin}`).
+	// - Addressing another tenant's device returns `404 not_found` with a
+	//   cross-tenant refusal audit row omitting target names.
+	// - Optional JSON body field `reason` (string, max 256 chars) is recorded in
+	//   the emitted `device.revoked` event.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -5203,6 +5542,14 @@ func (c *Client) SendMessage(ctx context.Context, conversationId string, params 
 
 // ListDevices List devices
 //
+// Returns one cursor-paginated page of linked and revoked devices belonging
+// to the authenticated caller's active tenant account, ordered ascending by
+// device ULID.
+//
+//   - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: read}`)
+//     in domain `acct:<account_id>`.
+//   - Emits RFC 8288 `Link: <...>; rel="next"` when `next_cursor` is non-empty.
+//
 // Corresponds with GET /api/v1/devices (the `ListDevices` operationId).
 func (c *Client) ListDevices(ctx context.Context, params *ListDevicesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListDevicesRequest(c.Server, params)
@@ -5217,6 +5564,13 @@ func (c *Client) ListDevices(ctx context.Context, params *ListDevicesParams, req
 }
 
 // ApproveDeviceLinkWithBody Approve device link
+//
+// Approves a pending device link identified by `user_code` and binds it to
+// the authenticated caller's active tenant account.
+//
+// - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: write}`).
+// - Returns `410 link_expired` if the user code is older than 10 minutes.
+// - Returns `409 conflict` if the link has already been approved.
 //
 // Takes any type of body and a specified content type.
 //
@@ -5235,6 +5589,13 @@ func (c *Client) ApproveDeviceLinkWithBody(ctx context.Context, params *ApproveD
 
 // ApproveDeviceLink Approve device link
 //
+// Approves a pending device link identified by `user_code` and binds it to
+// the authenticated caller's active tenant account.
+//
+// - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: write}`).
+// - Returns `410 link_expired` if the user code is older than 10 minutes.
+// - Returns `409 conflict` if the link has already been approved.
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /api/v1/devices/link/approve (the `ApproveDeviceLink` operationId).
@@ -5251,6 +5612,18 @@ func (c *Client) ApproveDeviceLink(ctx context.Context, params *ApproveDeviceLin
 }
 
 // PollDeviceLinkWithBody Poll device link
+//
+// Polls an in-flight device link using the secret `device_code` and an
+// Ed25519 signature over `hugo-device-link-v1:<device_code>`.
+//
+//   - Every link refusal (unknown/consumed `device_code`, missing/malformed
+//     signature, or signature from a different key) returns the single
+//     canonical `401 invalid_credentials` problem+json body (`AUTH-TENANCY.md §4`)
+//     and leaves any pending link untouched.
+//   - Once a signed-in user approves the link and the Ed25519 proof verifies,
+//     the link is consumed atomically, the `devices` record is created bound
+//     to the approving account, and the signed EdDSA device credential is
+//     returned once.
 //
 // Takes any type of body and a specified content type.
 //
@@ -5269,6 +5642,18 @@ func (c *Client) PollDeviceLinkWithBody(ctx context.Context, params *PollDeviceL
 
 // PollDeviceLink Poll device link
 //
+// Polls an in-flight device link using the secret `device_code` and an
+// Ed25519 signature over `hugo-device-link-v1:<device_code>`.
+//
+//   - Every link refusal (unknown/consumed `device_code`, missing/malformed
+//     signature, or signature from a different key) returns the single
+//     canonical `401 invalid_credentials` problem+json body (`AUTH-TENANCY.md §4`)
+//     and leaves any pending link untouched.
+//   - Once a signed-in user approves the link and the Ed25519 proof verifies,
+//     the link is consumed atomically, the `devices` record is created bound
+//     to the approving account, and the signed EdDSA device credential is
+//     returned once.
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /api/v1/devices/link/poll (the `PollDeviceLink` operationId).
@@ -5285,6 +5670,13 @@ func (c *Client) PollDeviceLink(ctx context.Context, params *PollDeviceLinkParam
 }
 
 // StartDeviceLinkWithBody Start device link
+//
+// Initiates a 10-minute device-link flow by storing the device's 32-byte
+// Ed25519 public key and returning a high-entropy `device_code`, a human
+// `user_code` (`XXXX-XXXX`), and a `verification_url` (`<HUGO_BASE_URL>/link?code=<user_code>`).
+//
+//   - Public endpoint (`security: []`) rate-limited per client IP because the
+//     device holds no credential yet.
 //
 // Takes any type of body and a specified content type.
 //
@@ -5303,6 +5695,13 @@ func (c *Client) StartDeviceLinkWithBody(ctx context.Context, params *StartDevic
 
 // StartDeviceLink Start device link
 //
+// Initiates a 10-minute device-link flow by storing the device's 32-byte
+// Ed25519 public key and returning a high-entropy `device_code`, a human
+// `user_code` (`XXXX-XXXX`), and a `verification_url` (`<HUGO_BASE_URL>/link?code=<user_code>`).
+//
+//   - Public endpoint (`security: []`) rate-limited per client IP because the
+//     device holds no credential yet.
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /api/v1/devices/link/start (the `StartDeviceLink` operationId).
@@ -5320,6 +5719,12 @@ func (c *Client) StartDeviceLink(ctx context.Context, params *StartDeviceLinkPar
 
 // GetDevice Get device
 //
+// Returns one device belonging to the authenticated caller's active tenant
+// account. Addressing a device owned by another tenant always returns `404`
+// (`not_found`) with a cross-tenant refusal audit row omitting target names.
+//
+// - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: read}`).
+//
 // Corresponds with GET /api/v1/devices/{deviceId} (the `GetDevice` operationId).
 func (c *Client) GetDevice(ctx context.Context, deviceId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetDeviceRequest(c.Server, deviceId)
@@ -5334,6 +5739,17 @@ func (c *Client) GetDevice(ctx context.Context, deviceId string, reqEditors ...R
 }
 
 // RevokeDeviceWithBody Revoke device
+//
+// Idempotently revokes a linked device owned by the caller's active tenant
+// account, stamps `revoked_at`, and publishes a `device.revoked` event on
+// the cloud event bus so active tunnel sessions disconnect and future
+// tunnel handshakes are rejected with `device_revoked`.
+//
+//   - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: admin}`).
+//   - Addressing another tenant's device returns `404 not_found` with a
+//     cross-tenant refusal audit row omitting target names.
+//   - Optional JSON body field `reason` (string, max 256 chars) is recorded in
+//     the emitted `device.revoked` event.
 //
 // Takes any type of body and a specified content type.
 //
@@ -5351,6 +5767,17 @@ func (c *Client) RevokeDeviceWithBody(ctx context.Context, deviceId string, para
 }
 
 // RevokeDevice Revoke device
+//
+// Idempotently revokes a linked device owned by the caller's active tenant
+// account, stamps `revoked_at`, and publishes a `device.revoked` event on
+// the cloud event bus so active tunnel sessions disconnect and future
+// tunnel handshakes are rejected with `device_revoked`.
+//
+//   - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: admin}`).
+//   - Addressing another tenant's device returns `404 not_found` with a
+//     cross-tenant refusal audit row omitting target names.
+//   - Optional JSON body field `reason` (string, max 256 chars) is recorded in
+//     the emitted `device.revoked` event.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -17220,12 +17647,27 @@ type ClientWithResponsesInterface interface {
 
 	// ListDevicesWithResponse List devices
 	//
+	// Returns one cursor-paginated page of linked and revoked devices belonging
+	// to the authenticated caller's active tenant account, ordered ascending by
+	// device ULID.
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: read}`)
+	//   in domain `acct:<account_id>`.
+	// - Emits RFC 8288 `Link: <...>; rel="next"` when `next_cursor` is non-empty.
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/devices (the `ListDevices` operationId).
 	ListDevicesWithResponse(ctx context.Context, params *ListDevicesParams, reqEditors ...RequestEditorFn) (*ListDevicesResponse, error)
 
 	// ApproveDeviceLinkWithBodyWithResponse Approve device link
+	//
+	// Approves a pending device link identified by `user_code` and binds it to
+	// the authenticated caller's active tenant account.
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: write}`).
+	// - Returns `410 link_expired` if the user code is older than 10 minutes.
+	// - Returns `409 conflict` if the link has already been approved.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -17234,12 +17676,31 @@ type ClientWithResponsesInterface interface {
 
 	// ApproveDeviceLinkWithResponse Approve device link
 	//
+	// Approves a pending device link identified by `user_code` and binds it to
+	// the authenticated caller's active tenant account.
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: write}`).
+	// - Returns `410 link_expired` if the user code is older than 10 minutes.
+	// - Returns `409 conflict` if the link has already been approved.
+	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/devices/link/approve (the `ApproveDeviceLink` operationId).
 	ApproveDeviceLinkWithResponse(ctx context.Context, params *ApproveDeviceLinkParams, body ApproveDeviceLinkJSONRequestBody, reqEditors ...RequestEditorFn) (*ApproveDeviceLinkResponse, error)
 
 	// PollDeviceLinkWithBodyWithResponse Poll device link
+	//
+	// Polls an in-flight device link using the secret `device_code` and an
+	// Ed25519 signature over `hugo-device-link-v1:<device_code>`.
+	//
+	// - Every link refusal (unknown/consumed `device_code`, missing/malformed
+	//   signature, or signature from a different key) returns the single
+	//   canonical `401 invalid_credentials` problem+json body (`AUTH-TENANCY.md §4`)
+	//   and leaves any pending link untouched.
+	// - Once a signed-in user approves the link and the Ed25519 proof verifies,
+	//   the link is consumed atomically, the `devices` record is created bound
+	//   to the approving account, and the signed EdDSA device credential is
+	//   returned once.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -17248,12 +17709,31 @@ type ClientWithResponsesInterface interface {
 
 	// PollDeviceLinkWithResponse Poll device link
 	//
+	// Polls an in-flight device link using the secret `device_code` and an
+	// Ed25519 signature over `hugo-device-link-v1:<device_code>`.
+	//
+	// - Every link refusal (unknown/consumed `device_code`, missing/malformed
+	//   signature, or signature from a different key) returns the single
+	//   canonical `401 invalid_credentials` problem+json body (`AUTH-TENANCY.md §4`)
+	//   and leaves any pending link untouched.
+	// - Once a signed-in user approves the link and the Ed25519 proof verifies,
+	//   the link is consumed atomically, the `devices` record is created bound
+	//   to the approving account, and the signed EdDSA device credential is
+	//   returned once.
+	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/devices/link/poll (the `PollDeviceLink` operationId).
 	PollDeviceLinkWithResponse(ctx context.Context, params *PollDeviceLinkParams, body PollDeviceLinkJSONRequestBody, reqEditors ...RequestEditorFn) (*PollDeviceLinkResponse, error)
 
 	// StartDeviceLinkWithBodyWithResponse Start device link
+	//
+	// Initiates a 10-minute device-link flow by storing the device's 32-byte
+	// Ed25519 public key and returning a high-entropy `device_code`, a human
+	// `user_code` (`XXXX-XXXX`), and a `verification_url` (`<HUGO_BASE_URL>/link?code=<user_code>`).
+	//
+	// - Public endpoint (`security: []`) rate-limited per client IP because the
+	//   device holds no credential yet.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -17262,12 +17742,25 @@ type ClientWithResponsesInterface interface {
 
 	// StartDeviceLinkWithResponse Start device link
 	//
+	// Initiates a 10-minute device-link flow by storing the device's 32-byte
+	// Ed25519 public key and returning a high-entropy `device_code`, a human
+	// `user_code` (`XXXX-XXXX`), and a `verification_url` (`<HUGO_BASE_URL>/link?code=<user_code>`).
+	//
+	// - Public endpoint (`security: []`) rate-limited per client IP because the
+	//   device holds no credential yet.
+	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/devices/link/start (the `StartDeviceLink` operationId).
 	StartDeviceLinkWithResponse(ctx context.Context, params *StartDeviceLinkParams, body StartDeviceLinkJSONRequestBody, reqEditors ...RequestEditorFn) (*StartDeviceLinkResponse, error)
 
 	// GetDeviceWithResponse Get device
+	//
+	// Returns one device belonging to the authenticated caller's active tenant
+	// account. Addressing a device owned by another tenant always returns `404`
+	// (`not_found`) with a cross-tenant refusal audit row omitting target names.
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: read}`).
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -17276,12 +17769,34 @@ type ClientWithResponsesInterface interface {
 
 	// RevokeDeviceWithBodyWithResponse Revoke device
 	//
+	// Idempotently revokes a linked device owned by the caller's active tenant
+	// account, stamps `revoked_at`, and publishes a `device.revoked` event on
+	// the cloud event bus so active tunnel sessions disconnect and future
+	// tunnel handshakes are rejected with `device_revoked`.
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: admin}`).
+	// - Addressing another tenant's device returns `404 not_found` with a
+	//   cross-tenant refusal audit row omitting target names.
+	// - Optional JSON body field `reason` (string, max 256 chars) is recorded in
+	//   the emitted `device.revoked` event.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /api/v1/devices/{deviceId}/revoke (the `RevokeDevice` operationId).
 	RevokeDeviceWithBodyWithResponse(ctx context.Context, deviceId string, params *RevokeDeviceParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RevokeDeviceResponse, error)
 
 	// RevokeDeviceWithResponse Revoke device
+	//
+	// Idempotently revokes a linked device owned by the caller's active tenant
+	// account, stamps `revoked_at`, and publishes a `device.revoked` event on
+	// the cloud event bus so active tunnel sessions disconnect and future
+	// tunnel handshakes are rejected with `device_revoked`.
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: admin}`).
+	// - Addressing another tenant's device returns `404 not_found` with a
+	//   cross-tenant refusal audit row omitting target names.
+	// - Optional JSON body field `reason` (string, max 256 chars) is recorded in
+	//   the emitted `device.revoked` event.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -26575,6 +27090,8 @@ func (r SendMessageResponse) ContentType() string {
 
 // ListDevicesResponse200Headers the declared response headers of an HTTP 200 response for ListDevices
 type ListDevicesResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -26693,6 +27210,8 @@ func (r ListDevicesResponse) ContentType() string {
 
 // ApproveDeviceLinkResponse200Headers the declared response headers of an HTTP 200 response for ApproveDeviceLink
 type ApproveDeviceLinkResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -26701,7 +27220,7 @@ type ApproveDeviceLinkResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *Device
+	JSON200 *DeviceLinkApproveResponse
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -26712,6 +27231,8 @@ type ApproveDeviceLinkResponse struct {
 	ApplicationproblemJSON404 *NotFound
 	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
 	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON410 the response for an HTTP 410 `application/problem+json` response
+	ApplicationproblemJSON410 *Gone
 	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
 	ApplicationproblemJSON422 *Validation
 	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
@@ -26725,7 +27246,7 @@ type ApproveDeviceLinkResponse struct {
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r ApproveDeviceLinkResponse) GetJSON200() *Device {
+func (r ApproveDeviceLinkResponse) GetJSON200() *DeviceLinkApproveResponse {
 	return r.JSON200
 }
 
@@ -26752,6 +27273,11 @@ func (r ApproveDeviceLinkResponse) GetApplicationproblemJSON404() *NotFound {
 // GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
 func (r ApproveDeviceLinkResponse) GetApplicationproblemJSON409() *Conflict {
 	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON410 returns the response for an HTTP 410 `application/problem+json` response
+func (r ApproveDeviceLinkResponse) GetApplicationproblemJSON410() *Gone {
+	return r.ApplicationproblemJSON410
 }
 
 // GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
@@ -26805,6 +27331,8 @@ func (r ApproveDeviceLinkResponse) ContentType() string {
 
 // PollDeviceLinkResponse200Headers the declared response headers of an HTTP 200 response for PollDeviceLink
 type PollDeviceLinkResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -26813,7 +27341,7 @@ type PollDeviceLinkResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *Device
+	JSON200 *DeviceLinkPollResponse
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -26822,6 +27350,8 @@ type PollDeviceLinkResponse struct {
 	ApplicationproblemJSON404 *NotFound
 	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
 	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON410 the response for an HTTP 410 `application/problem+json` response
+	ApplicationproblemJSON410 *Gone
 	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
 	ApplicationproblemJSON422 *Validation
 	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
@@ -26835,7 +27365,7 @@ type PollDeviceLinkResponse struct {
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r PollDeviceLinkResponse) GetJSON200() *Device {
+func (r PollDeviceLinkResponse) GetJSON200() *DeviceLinkPollResponse {
 	return r.JSON200
 }
 
@@ -26857,6 +27387,11 @@ func (r PollDeviceLinkResponse) GetApplicationproblemJSON404() *NotFound {
 // GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
 func (r PollDeviceLinkResponse) GetApplicationproblemJSON409() *Conflict {
 	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON410 returns the response for an HTTP 410 `application/problem+json` response
+func (r PollDeviceLinkResponse) GetApplicationproblemJSON410() *Gone {
+	return r.ApplicationproblemJSON410
 }
 
 // GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
@@ -26910,6 +27445,8 @@ func (r PollDeviceLinkResponse) ContentType() string {
 
 // StartDeviceLinkResponse200Headers the declared response headers of an HTTP 200 response for StartDeviceLink
 type StartDeviceLinkResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -26918,7 +27455,7 @@ type StartDeviceLinkResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *Device
+	JSON200 *DeviceLinkStartResponse
 	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
 	ApplicationproblemJSON400 *BadRequest
 	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
@@ -26940,7 +27477,7 @@ type StartDeviceLinkResponse struct {
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r StartDeviceLinkResponse) GetJSON200() *Device {
+func (r StartDeviceLinkResponse) GetJSON200() *DeviceLinkStartResponse {
 	return r.JSON200
 }
 
@@ -27015,6 +27552,8 @@ func (r StartDeviceLinkResponse) ContentType() string {
 
 // GetDeviceResponse200Headers the declared response headers of an HTTP 200 response for GetDevice
 type GetDeviceResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -27127,6 +27666,8 @@ func (r GetDeviceResponse) ContentType() string {
 
 // RevokeDeviceResponse200Headers the declared response headers of an HTTP 200 response for RevokeDevice
 type RevokeDeviceResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -37932,6 +38473,14 @@ func (c *ClientWithResponses) SendMessageWithResponse(ctx context.Context, conve
 
 // ListDevicesWithResponse List devices
 //
+// Returns one cursor-paginated page of linked and revoked devices belonging
+// to the authenticated caller's active tenant account, ordered ascending by
+// device ULID.
+//
+//   - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: read}`)
+//     in domain `acct:<account_id>`.
+//   - Emits RFC 8288 `Link: <...>; rel="next"` when `next_cursor` is non-empty.
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/devices (the `ListDevices` operationId).
@@ -37944,6 +38493,13 @@ func (c *ClientWithResponses) ListDevicesWithResponse(ctx context.Context, param
 }
 
 // ApproveDeviceLinkWithBodyWithResponse Approve device link
+//
+// Approves a pending device link identified by `user_code` and binds it to
+// the authenticated caller's active tenant account.
+//
+// - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: write}`).
+// - Returns `410 link_expired` if the user code is older than 10 minutes.
+// - Returns `409 conflict` if the link has already been approved.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -37958,6 +38514,13 @@ func (c *ClientWithResponses) ApproveDeviceLinkWithBodyWithResponse(ctx context.
 
 // ApproveDeviceLinkWithResponse Approve device link
 //
+// Approves a pending device link identified by `user_code` and binds it to
+// the authenticated caller's active tenant account.
+//
+// - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: write}`).
+// - Returns `410 link_expired` if the user code is older than 10 minutes.
+// - Returns `409 conflict` if the link has already been approved.
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/devices/link/approve (the `ApproveDeviceLink` operationId).
@@ -37970,6 +38533,18 @@ func (c *ClientWithResponses) ApproveDeviceLinkWithResponse(ctx context.Context,
 }
 
 // PollDeviceLinkWithBodyWithResponse Poll device link
+//
+// Polls an in-flight device link using the secret `device_code` and an
+// Ed25519 signature over `hugo-device-link-v1:<device_code>`.
+//
+//   - Every link refusal (unknown/consumed `device_code`, missing/malformed
+//     signature, or signature from a different key) returns the single
+//     canonical `401 invalid_credentials` problem+json body (`AUTH-TENANCY.md §4`)
+//     and leaves any pending link untouched.
+//   - Once a signed-in user approves the link and the Ed25519 proof verifies,
+//     the link is consumed atomically, the `devices` record is created bound
+//     to the approving account, and the signed EdDSA device credential is
+//     returned once.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -37984,6 +38559,18 @@ func (c *ClientWithResponses) PollDeviceLinkWithBodyWithResponse(ctx context.Con
 
 // PollDeviceLinkWithResponse Poll device link
 //
+// Polls an in-flight device link using the secret `device_code` and an
+// Ed25519 signature over `hugo-device-link-v1:<device_code>`.
+//
+//   - Every link refusal (unknown/consumed `device_code`, missing/malformed
+//     signature, or signature from a different key) returns the single
+//     canonical `401 invalid_credentials` problem+json body (`AUTH-TENANCY.md §4`)
+//     and leaves any pending link untouched.
+//   - Once a signed-in user approves the link and the Ed25519 proof verifies,
+//     the link is consumed atomically, the `devices` record is created bound
+//     to the approving account, and the signed EdDSA device credential is
+//     returned once.
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/devices/link/poll (the `PollDeviceLink` operationId).
@@ -37996,6 +38583,13 @@ func (c *ClientWithResponses) PollDeviceLinkWithResponse(ctx context.Context, pa
 }
 
 // StartDeviceLinkWithBodyWithResponse Start device link
+//
+// Initiates a 10-minute device-link flow by storing the device's 32-byte
+// Ed25519 public key and returning a high-entropy `device_code`, a human
+// `user_code` (`XXXX-XXXX`), and a `verification_url` (`<HUGO_BASE_URL>/link?code=<user_code>`).
+//
+//   - Public endpoint (`security: []`) rate-limited per client IP because the
+//     device holds no credential yet.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -38010,6 +38604,13 @@ func (c *ClientWithResponses) StartDeviceLinkWithBodyWithResponse(ctx context.Co
 
 // StartDeviceLinkWithResponse Start device link
 //
+// Initiates a 10-minute device-link flow by storing the device's 32-byte
+// Ed25519 public key and returning a high-entropy `device_code`, a human
+// `user_code` (`XXXX-XXXX`), and a `verification_url` (`<HUGO_BASE_URL>/link?code=<user_code>`).
+//
+//   - Public endpoint (`security: []`) rate-limited per client IP because the
+//     device holds no credential yet.
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/devices/link/start (the `StartDeviceLink` operationId).
@@ -38022,6 +38623,12 @@ func (c *ClientWithResponses) StartDeviceLinkWithResponse(ctx context.Context, p
 }
 
 // GetDeviceWithResponse Get device
+//
+// Returns one device belonging to the authenticated caller's active tenant
+// account. Addressing a device owned by another tenant always returns `404`
+// (`not_found`) with a cross-tenant refusal audit row omitting target names.
+//
+// - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: read}`).
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -38036,6 +38643,17 @@ func (c *ClientWithResponses) GetDeviceWithResponse(ctx context.Context, deviceI
 
 // RevokeDeviceWithBodyWithResponse Revoke device
 //
+// Idempotently revokes a linked device owned by the caller's active tenant
+// account, stamps `revoked_at`, and publishes a `device.revoked` event on
+// the cloud event bus so active tunnel sessions disconnect and future
+// tunnel handshakes are rejected with `device_revoked`.
+//
+//   - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: admin}`).
+//   - Addressing another tenant's device returns `404 not_found` with a
+//     cross-tenant refusal audit row omitting target names.
+//   - Optional JSON body field `reason` (string, max 256 chars) is recorded in
+//     the emitted `device.revoked` event.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /api/v1/devices/{deviceId}/revoke (the `RevokeDevice` operationId).
@@ -38048,6 +38666,17 @@ func (c *ClientWithResponses) RevokeDeviceWithBodyWithResponse(ctx context.Conte
 }
 
 // RevokeDeviceWithResponse Revoke device
+//
+// Idempotently revokes a linked device owned by the caller's active tenant
+// account, stamps `revoked_at`, and publishes a `device.revoked` event on
+// the cloud event bus so active tunnel sessions disconnect and future
+// tunnel handshakes are rejected with `device_revoked`.
+//
+//   - Enforced by the shared Casbin enforcer (`x-authz: {obj: device, act: admin}`).
+//   - Addressing another tenant's device returns `404 not_found` with a
+//     cross-tenant refusal audit row omitting target names.
+//   - Optional JSON body field `reason` (string, max 256 chars) is recorded in
+//     the emitted `device.revoked` event.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -47865,6 +48494,20 @@ func ParseListDevicesResponse(rsp *http.Response) (*ListDevicesResponse, error) 
 	switch {
 	case rsp.StatusCode == 200:
 		var headers ListDevicesResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -47900,7 +48543,7 @@ func ParseApproveDeviceLinkResponse(rsp *http.Response) (*ApproveDeviceLinkRespo
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest Device
+		var dest DeviceLinkApproveResponse
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -47941,6 +48584,13 @@ func ParseApproveDeviceLinkResponse(rsp *http.Response) (*ApproveDeviceLinkRespo
 		}
 		response.ApplicationproblemJSON409 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 410:
+		var dest Gone
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON410 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest Validation
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
@@ -47974,6 +48624,20 @@ func ParseApproveDeviceLinkResponse(rsp *http.Response) (*ApproveDeviceLinkRespo
 	switch {
 	case rsp.StatusCode == 200:
 		var headers ApproveDeviceLinkResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -48009,7 +48673,7 @@ func ParsePollDeviceLinkResponse(rsp *http.Response) (*PollDeviceLinkResponse, e
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest Device
+		var dest DeviceLinkPollResponse
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -48042,6 +48706,13 @@ func ParsePollDeviceLinkResponse(rsp *http.Response) (*PollDeviceLinkResponse, e
 			return nil, err
 		}
 		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 410:
+		var dest Gone
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON410 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest Validation
@@ -48076,6 +48747,20 @@ func ParsePollDeviceLinkResponse(rsp *http.Response) (*PollDeviceLinkResponse, e
 	switch {
 	case rsp.StatusCode == 200:
 		var headers PollDeviceLinkResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -48111,7 +48796,7 @@ func ParseStartDeviceLinkResponse(rsp *http.Response) (*StartDeviceLinkResponse,
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest Device
+		var dest DeviceLinkStartResponse
 		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -48178,6 +48863,20 @@ func ParseStartDeviceLinkResponse(rsp *http.Response) (*StartDeviceLinkResponse,
 	switch {
 	case rsp.StatusCode == 200:
 		var headers StartDeviceLinkResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -48287,6 +48986,20 @@ func ParseGetDeviceResponse(rsp *http.Response) (*GetDeviceResponse, error) {
 	switch {
 	case rsp.StatusCode == 200:
 		var headers GetDeviceResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -48396,6 +49109,20 @@ func ParseRevokeDeviceResponse(rsp *http.Response) (*RevokeDeviceResponse, error
 	switch {
 	case rsp.StatusCode == 200:
 		var headers RevokeDeviceResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -66334,6 +67061,8 @@ type ConflictApplicationProblemPlusJSONResponse Problem
 
 type ForbiddenApplicationProblemPlusJSONResponse Problem
 
+type GoneApplicationProblemPlusJSONResponse Problem
+
 type InternalApplicationProblemPlusJSONResponse Problem
 
 type NotFoundApplicationProblemPlusJSONResponse Problem
@@ -80589,6 +81318,8 @@ type ListDevicesResponseObject interface {
 }
 
 type ListDevices200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -80608,6 +81339,24 @@ func (response ListDevices200JSONResponse) VisitListDevicesResponse(w http.Respo
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -80785,12 +81534,14 @@ type ApproveDeviceLinkResponseObject interface {
 }
 
 type ApproveDeviceLink200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
 
 type ApproveDeviceLink200JSONResponse struct {
-	Body    Device
+	Body    DeviceLinkApproveResponse
 	Headers ApproveDeviceLink200ResponseHeaders
 }
 
@@ -80801,6 +81552,24 @@ func (response ApproveDeviceLink200JSONResponse) VisitApproveDeviceLinkResponse(
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -80904,6 +81673,22 @@ func (response ApproveDeviceLink409ApplicationProblemPlusJSONResponse) VisitAppr
 	return err
 }
 
+type ApproveDeviceLink410ApplicationProblemPlusJSONResponse struct {
+	GoneApplicationProblemPlusJSONResponse
+}
+
+func (response ApproveDeviceLink410ApplicationProblemPlusJSONResponse) VisitApproveDeviceLinkResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.GoneApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(410)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ApproveDeviceLink422ApplicationProblemPlusJSONResponse struct {
 	ValidationApplicationProblemPlusJSONResponse
 }
@@ -80978,12 +81763,14 @@ type PollDeviceLinkResponseObject interface {
 }
 
 type PollDeviceLink200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
 
 type PollDeviceLink200JSONResponse struct {
-	Body    Device
+	Body    DeviceLinkPollResponse
 	Headers PollDeviceLink200ResponseHeaders
 }
 
@@ -80994,6 +81781,24 @@ func (response PollDeviceLink200JSONResponse) VisitPollDeviceLinkResponse(w http
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -81081,6 +81886,22 @@ func (response PollDeviceLink409ApplicationProblemPlusJSONResponse) VisitPollDev
 	return err
 }
 
+type PollDeviceLink410ApplicationProblemPlusJSONResponse struct {
+	GoneApplicationProblemPlusJSONResponse
+}
+
+func (response PollDeviceLink410ApplicationProblemPlusJSONResponse) VisitPollDeviceLinkResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.GoneApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(410)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type PollDeviceLink422ApplicationProblemPlusJSONResponse struct {
 	ValidationApplicationProblemPlusJSONResponse
 }
@@ -81155,12 +81976,14 @@ type StartDeviceLinkResponseObject interface {
 }
 
 type StartDeviceLink200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
 
 type StartDeviceLink200JSONResponse struct {
-	Body    Device
+	Body    DeviceLinkStartResponse
 	Headers StartDeviceLink200ResponseHeaders
 }
 
@@ -81171,6 +81994,24 @@ func (response StartDeviceLink200JSONResponse) VisitStartDeviceLinkResponse(w ht
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -81331,6 +82172,8 @@ type GetDeviceResponseObject interface {
 }
 
 type GetDevice200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -81347,6 +82190,24 @@ func (response GetDevice200JSONResponse) VisitGetDeviceResponse(w http.ResponseW
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -81525,6 +82386,8 @@ type RevokeDeviceResponseObject interface {
 }
 
 type RevokeDevice200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -81541,6 +82404,24 @@ func (response RevokeDevice200JSONResponse) VisitRevokeDeviceResponse(w http.Res
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -102984,220 +103865,271 @@ func (sh *strictHandler) ScimPatchUser(w http.ResponseWriter, r *http.Request, i
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"77/f/78AAAD//w==",
+	"7L2Ncts4tvj5KijtrRpnr2TZzkcn7pq66zhKou7Y1pXtTvdMshJEHkkYUwAHAOVoXH6efY99sn/hgxQp",
+	"kRItybFsY+rejkyCIPFxfjjn4AC4qXhsFDIKVIrK4U1lCNgHrn+2sYQ2jDChhA7UBeENYYTVLzkJoXJY",
+	"IVTCAHjl9rZa+QO4IIyquz4Ij5NQ6j8rr2sh5hKNzX3E+kgOAfUiEvhIDrFEAvgYfH2Vw78jELJSnX+X",
+	"kFx9xq16V4g5HoG033kcccG4+kXU+/4dAZ9UqhWKR+o5z9xdlGO10vRhFDIJ1Jv8DpMkK1MZ07xSyWoq",
+	"XTrTEf7xBehADiuH+wdvqzkv+UJGRBZ9ZqBvpjP0oY+jQFYOX+9VVe5kFI0qhwd76i9CzV/71fmmuK1W",
+	"OIiQUQG6et5jv22r9VC1NpVA9U8chgHxsGqmeshZL4DRf/9LmCaEH3gUBmCe8M0LxjggfifVRBLLSFQO",
+	"96oVSaRKrN6VakP7abjHInnYCzC9qtymS/hfHPqVw8r/VZ92wbq5K+ot80GmPNkOlX7JbbVyzGg/IN56",
+	"pfPiTHKLdTy9e09lSt5wW618ZLxHfB/oWiXqJ7nkFulj6vY9lWn6ittq5ROjsFZ5AkKvOvAjJBz8VJFe",
+	"7acKpV9yb+Vpg2AR9wDZr0CMoxD4CKscggkaqLcrmFAJnOJgTXGzmeS2XvwKBJxruN1TkWfec1utnDL5",
+	"kUXUX6twlMlOX+eSW7pTJlF8+54KNn3FbVUPdBrOsF6x2kcXjc6X5knzovEhv2TqTSiwr7q/jpp+y221",
+	"cklxJIeMk/+sWcB4DPA4+EAlwYHIL2fmjfdWzsxbTDnHmAS4F6yHmh6THdbvB0TTJG+YYxLZBAoCUSgk",
+	"BzxCUeoD7m/4K/FypY+plsLSqmQr18U4yabTxySAApGdvg0lye6p/POvuk2y1QrPkeexyJQ1+2SLs3+B",
+	"J2MtVNUU6mKTWnTRjgCPg0SY+kgCxVQijwXRiApEYQwccZARp+C/2K1UKyFnIXBJjJLlccAS/A7Wr+0z",
+	"PlK/Kj6WUJNklOoOsUJYrRAtjCGWirGVw8r/+8+92ruj2ufffj85bdUu/qj94/vNwZvb/8p71miNN/M3",
+	"wgDTjsl57p4IokG+/muvsJ6qH5X0KCRWES5ThSHpXMHkkVVhgIXsROKObyyseA5jdnXHzITHQl34gjYI",
+	"ORsbPaJUK5jkazYDpuIaeG4Rza07ljF5qDdZva1W6Rs+SExU5a3ZT64IzRcnHsWStlrGMUbzJDUajTCf",
+	"5N6TjAUdDwfBGi/P7W6RT2RjDOXJqR7ogHpi3T7nxePUfPfxJCvojXfoC2pEX6ephlgMcz9C3eiEHMa5",
+	"d++l27FIeqwIQlEARfRft7tKzAcgS44f73GAqac/Evs+Uc2Lg1aq0SWPYN6w1w8doj6BwBcIc0BKNwhA",
+	"go96E+0iYteU0AGSxLsCiXrQZzqVD2hHlR7tv9UdbP6LAtYr2bF7AeutO5gZfatjPuNmM0QTQ3zw+k0+",
+	"MMh/IJMRofLNq0o1z1M3XzWsrMj32Nqibkepzkjrl3lyPcYS54u86gyRBL5WP15tLNF98KfpJoQKySNd",
+	"+/kDxAhGjE86GWj2GAsAa2+LqtxAmLFvkarowcjyfu7ueOrPXalTHQ8xpVBWefFM6jU7171WeQDY76w7",
+	"kBSrjyyS1s2++aawYlO2LWzydSU9uMYTUdhFVxPDMfFgrQZY22JQusoYNmMzKBQSv0Dbjm92tJmca3EM",
+	"irQmzgJYOE7kKqNQcnCP+9Mxo5Kz4G6D/MzD9zPYHzOqhCZxf5Tq9dNH1uz560LCwvCnj3L3oq6GmCtF",
+	"aC3N0ziZSvXNDxoRJdvc8GSjfovsW78QehX3avVqVfNC4lGIdi4vjlH74zF6+fLlO53rXdpoRqQwZZR4",
+	"OECmQOjyS/OD/tC1mjL7ElOxyAuwEGin64O4kizsVlFXz9/ybhUxbgYPTAmj3bRkzjBUAND8+sJCIhmp",
+	"3q9yO2o10RAwlz3AcgOVF4M4+9LP0QjTGgfs615h61ClzS1B1tEzO0U0Zsa1Wvi16HoIFNlMfkVsRKQC",
+	"Xp9xZIYW+wGifLHGRVPvujo5hIyrV9iJeFs+MwFvH90t5yIwfUB1auObgtTEcvkRwD6EQjwJGDZF77bO",
+	"zi9QHYekPt6v2xqoB4Re1Y3FAF3UI9RXowFGIZhfkQBuhgPJ9Hjh4SAA/jcRV6V17s4LbX4fPwtNCeI6",
+	"UqnW6Ov53S15SZ8ToH4wSfc45A2ZABqPf6bscVHVSzJhBns5L1UJO541rmbmSwTwGlAJHHwUG2Km/vqc",
+	"jVBXSMzltJG7aMfDAmoai8NJOARaI1QAFUTV7q96Fl7PhGKJeERV/8yvicIemlTGks6ZKvabV6v2VRMU",
+	"kcNPRvtECZqS25j0qgnK9EotztMuqW4iIlCPRWosmeuWBf3R3ujk4d3OZ2iqZ/O1taXeuTrubUliB+18",
+	"lzEvtnE7ggwo+DVCbQcyvXK1N5t5dJFL0jQzzYT7LFbtB8Wfn9RCSV9K4nydqexYLEwCtNONX2CEHGg0",
+	"qhz+M6m1yve7yeB0rKbqOwPyH/BTHNvp/vnnn3/W1H9yoaLHHyN06itsKdJvrKb7UrZ1MzX+faHMtFgQ",
+	"FAuMuos4iCiQZeUlZEHQRTtdKydKbkgACF9jIjXUbb3/iroqPfhddE3kEDFq2hA1/A/nR3GPn05AI0a9",
+	"VCdQpBoDJ31S4GguKWaSqQ/0hmkxS700EfCdkIMAKg0GuqY9uup+XIwXa0im/dp43i7/e9VdtAO7g13U",
+	"xd4IuomKIVgw1ipNya/MMyJsiedff65BUNgsPcAcOJLsSo1mMbS6iQXf1U3VnTZIF+0kXUm36R2/1U8U",
+	"/0XzytY8mPUlzNSsMJRLq9P329KLSKhtiBQBd8wHxIL0QqkiqYqfTxl/XhWloXoHk0NpDGMcdAR4jPoi",
+	"T+312GgE1AcfKUFXAh0/hQhF9kEr85m6i4uxm+PLKqb0ccSVVWlG24TUCVuUcpZulBjaNkGlWjF3c+Gt",
+	"u2ziuJ9577SeTc/W/Uph+73u790qWknU8rG+GNHnSllbwGirkKR0BDTE1A+gLLK1Ntidh6iVnPzx7TMZ",
+	"DJWOyVk4QdaqjumgBrghBIl3x15X+n/ca7rFg8fu5lWInf09NCI0kiCMBqyLfAeDMn49oQVyG5A+6OEr",
+	"JQU73Td7e5lukOrxmxO2ne7ropcs0E/Oh4xLNNQmcb6pkFFRUJymN0E4pRxqjQZL1NUN2C0yCkjfRiJ1",
+	"Ip4zxhz1BAsiCSidFF22v6Cd7rdob++l9/ny01nn/dF5o3PZ/qIvgX7j/6hP/btJk5TW3O9m2zfiZKk8",
+	"pnt8VteaK0OmS2Y6SE7b5gl4g2p31ygOyC9vV6efvB+36scAQLa1P0F782b8/cFlmO/rx0FglwecYOkN",
+	"8xP1sIDUIoL5OXxlExbf+ZDvv65WvCF4V+Af5U9zDVjhvH7+xJsqAPjnwDWf8hZDmOm3ojl4ClyXgkgY",
+	"iWXqiq5w+642u65MDV3MOZ5M4+kWVZwwzy+6Jzb6RQohn4sqUFyRIBDvIzUSLfxqheLCZlsQOyOZxMHi",
+	"9onCZfcVs8/BWzYdV9I6i1vA9ox0n5xmV7USNC8us2XKFGC+S6ZaddrjvheJc6ot50T6vkTyrkJXOLkQ",
+	"YL0Y56RIDkEIPMj/hhHzo6BwWm7A8ejuwrS446/aoVftjcm9QujO9tekm8Y1kFSTbYPqtE9Pu23mLXn9",
+	"rEn7wIF6cMJ8uON0YfbZ+xnWTrzwE5ZwjSd3+7bpc/f2Xefa31xyOmvkhR3joF536p4PbPCIUjVxgfAB",
+	"Va/180fzIeBADjceFVccPxHRmViDlGzhURhkgytSX6qDcPOf08t9CoMwbRVJjqmIVaJ54TV67cZjOk5y",
+	"dPejSA6Vdeph1fmM0xkRbbDKie4IdlrE9gfrfEE6WO3HjCvvU2NqFo6gezdf2tTLmf/GeILyzi6vvMzm",
+	"HWBFWcuyWWqPDw4IFkiPrkp8f/t6of1Vsou8AJNRvheKiDDAk86SqZ/hzJSjeap4ztFnI5xnYx5j0SM0",
+	"/nqTCu3orzw0xs+0laz1o50j/3dBHcHIhEyX6VhQU4kR9n0OIjtbabK58+x1lEw27DCORKQ7u+3AfQLc",
+	"+FQiajybllx3nXVbUPW2xfuMo2voIS8gSvXNfYkAocS3wJGsu5RNkv7+na4g2hGnC2I9Rfn5R73C1o4r",
+	"ZqerKuwwZeQmjZxfMzZNqSZY7qTS0wtxluaLq0nLZ+cgPL101nbi77k0GzE++UiCspEbNv6xTwJ46GCd",
+	"6cqqnNiXgiHQBowvJb9S/vw7xvHkjhaTFvAR0R0yx6XU6PfBdFrbxbo7rPevqoL3iy7ycIh7JFBjSIgJ",
+	"FwgHAbu2MQt6Ci533KHqHuEzI4DpBNVFY009nH7rzxp3fhZgw0XNcG7iNAIipOrq5t21uLYzbWIaAsY4",
+	"iHBK0xRDzMFHQPuMe2ZqtpRVP+0dLUx4rlG/eSDNWh8aIBlw2FbJVlseP86I77VSwZQlCMKI73XiGMt1",
+	"Q8D0SFG08GKhnrxeLGuYr2ALERUElXLwCQdPdiJOCheezfSG+bGUlgKFXhw/jW4qIkXucqDCvmaWCqEx",
+	"8F6s86mxvFtF3WtOJKgf2B8Rqn5EomgoZL1/Fb7CVISeP9XL/W3Im3lZj0kTBxT01b/pqNEynVy9Vy9q",
+	"yu3GrQCXDVcNA7xumCpkPc1JZyxrdOV2nSAaENqkQuIgKF0U9YzoEPMU+GsvvRFmQNb6+MDGp+UG/OvX",
+	"bSiWO+oFRAwL5E6QAcUy4tBhV/kgWOhVnK9nFhBv0o5KK0yhfqDDo7UVpgHHVGkkjHauCPU7Hub3wDYO",
+	"WBQFty9Y5FZszCvwrG2JVytKc+94EJRtJ7uOfc616hVNESTLVnO6GNMzSOX8h6lvLoqf1r4Lr7AuC9au",
+	"zRBN343fkfIP6gLmQi4Swwt2BaVJF4lhR8+2P7IF5mGApXpLvl9IrLWMLa+vtWFAhOQTw+CStcvtQx1L",
+	"4fWqOPPCPEc+TK4Z9+1woxTdojVPyzm76drTC7DK4tQs13po2/P+NMvpYriiyRMIliwv5DCCUU+1U2yB",
+	"zH8jB1mwyn1d/2g7Ki0BEX14F0KiRK7ZH/w78q0PdpV2iaFvnS9jnFgmFS0Q4qbBVt5Kgd95NfWCGTc7",
+	"a5jbs849Moq3ArvbfFH6yfuZMTo3Psc7fpZ56J6+iAxok6bWiZSQSKUsdwiNtxp8cOl8oEXn96Q+CyLh",
+	"blPQuVJwRUobeCbkYyvctIWLaZdpLgsMyXsbhRftNURmjMV00GzRtGVeO14A9oYpbJRoTqke6XDwGPcJ",
+	"HTy0DqT3nyls1wHDwcZnoXWHXnfvn00OWEKyMFx7luAr9IaMXTWory3Nkt3h2jzVAfvYI7PSrCa/UWtC",
+	"TxB6ESdycq4DxO3WJ/l7qg2jAeuIq04yS3HUaqKr6fbCmig6vHz67qGUofF3kJEJPU82aF6YfCroJsnH",
+	"uH5/+3qx/H232jTos7zVIHQQALIeU9U5eCSH2u+rGnyCPl9+OkOfLy5aunRTnQGp0te8gEVm8Y760zdb",
+	"QpsZDTwCpPqHWZi/iz4BVX8ozQQLCAiFXxH4ROrUARkrrSScoIj6wBEOSZ2FQNW/u5XpdoX6a45azVQc",
+	"02FlvK81VZO8clh5ubu/u2eWdAx1A8ZTVPGWgfUb+6vp32rPmNkeKfnapl85rHwCGW9ImN24+p92I2g9",
+	"SZjsA53kWEm7WYzaVryD9feZPZ8P9vYW7Po4v9tj6X0Z46Lk7Mt49nulmt4+/M/aZ9W0qfjBvIztA/U4",
+	"2W218mct2ZC1ltl/fNHz2c3K9ee9MpWQ91RSWfXU7tj6kf3lj8xuO/pq7+XyhzKbIb/ae7X8iWSnXf3A",
+	"u+UPpPeQfnVwsPyB1Bah+pES70hvlXtbrbwuU8XJfsj6gZelKni6k2mKpVpmEoT98/ttdQrVf35XQpDs",
+	"m6fELuapkns8EHrVppXcyvdq5UcNRz4x9m8FfiTbLavrcvifZCJK6dJKGvWUUZyDKsuPWjwi6103qd70",
+	"9EfNmEiVw8pRq1k7Oj4+uzy9OLfRACYMMwuISz3Df/+MqOZX+/R19Zld8A1VtGy8Z/5kdaAsMkVnR87b",
+	"2SLdOrQ5tDm0pdBmgLEpuunJ8vXxdltdqB7VjS9YFKpJX4iQJzbNQzLQHiZSIqU5zmNt1SsO0FFtnvry",
+	"mY3tYhd6qWieo2kjzobxUPghO15yYMqSCD/9su+5kHaAdIDcVkAqlqBRApPNKX8mz5V0PyZyoNekYyLB",
+	"YM9pfk7zc2BzYFsENsMLi7bNKn6roq2k3le/iQRw6yczuynP47ANIzb+KTjMyct838/gagZpr/J2WtQz",
+	"rxUn7c9b2o04bJW0L3FiGdFtMx0J+FTF16lFTi1yoNxCh5iBGuIGP1umG6kM8zWk1DKMGhsD58Q3gh1G",
+	"OSZjK5KpfX7OkvTOenwoTGY2bHKsdKzcala2IolSxEEsRZAYmZmFYatjM1n/UBKcjdOL5sWXxkkjH579",
+	"AMzEQVGYhd7O6INZPvOzhF+v2HNC74R+64MhtPggPxaPWNYTIZ2V89QB1Iud4ncV89aXo4uPZ+2THBHX",
+	"i1oXThG2dIo5ZecZTOoZ0rgZPQew5zqjF1rZ31501W/UP9bLXWS+aUEuY66ZvJyt5tQ1R7tnZ6OFhhJr",
+	"sW49cywfdiGpXcFksZJmDo9/nmqaPTjfKWoOXc9WUcMhQVcGAIkXPiT6yhqRqSHpXBnJWkqvy4vPtaNW",
+	"8/fGXwuCr471QjMrr3dF1TOfGbSQczRyNNpmGhkRj3m0HTjKUabqN1cwWRobNWZXhbTKsR51li6cyQnj",
+	"9oQzqR68xcJoDjlaZtrEqZ6ncWNK78wbx7DnbN5MGTBlWHxt9ZXFKeEqFWfUarXP/jj6UoCx+k38c9nu",
+	"BPF7S4UQJXlu6f4ESSU6lDiUbP0GBVPReyQgqWMqrs1mM/lelSN9/2cwxc11ORQ6FD4FFBpmbI6GllEb",
+	"5mHkE1k3u80tNhFVwoZJ9yyNxKT8zkx0QHvGZqKSAwQxCBKkqctrKHf68bIku/zQvMij2I/4vMJcijX0",
+	"7UfFsfJaUYpODiMOI9uMESOH2woSOax7Q8YE1OJNowqNwmOdrnCLO2fGLQBWvDezo1WaVo49q7EnOz2u",
+	"xTJvI7lIDheTRZ/C4tXibeYr2YPd4tMIyYCCj/Sx6LWAjMFHhhg8PkfAHBKJekqOS87dfTn71DytHX8+",
+	"OztvtOeRFDB7zkQ+ib7o245AjkCOQFtAoFgcVwcP/PCGmA5AIEwR8c1BYXrfcRyfwLw5srBILkSLuu/Y",
+	"4tjibLGn59KJpbs8qmasL308bWJ+CQj6peOVlpCJQ5+DGBajqW0SnCc8dIhyiHLqz4OrP1YuU4rKhi0w",
+	"SwZktKIVrK3zi6P2Re34/Tx0hGB1DwdBD3tXhZ7kc8GO4zROXp28PnJ5PRcMedP+vLqwNv0Wio/iRxLz",
+	"Achf0ZwEC32oUi0SgJSowmaEVh89tkhiz3UCJ65OXJ+AuArbmVeXVZ2D0CPnWfPD8VRu7SGomE7iARzB",
+	"DyL0JM3qctojQUDooN7DAbZn8xZF7r63SX6WqMbvc6LqjPWtj63tJcIRi76VrNWnTOMMSpjtzdOPjXbt",
+	"uN340JzZzC6Wb28I3tVCh6JZvXgcp3NWu2OVY9VTXaPsTcV8HV5l10VuFFiEjhnxYHHwazNO9BwjXxPm",
+	"uLBXh7LnGvZKpgTYTsUrEngACyF2qVM4gjmCOYI9Q4JFVvy3E1/X0BsydrVostcDMob3Jv1Xm9xZj856",
+	"dE7prZjz1eKJrDyj60RA78SbUtO/8TtCzsbEB64jcrGMeJmppAUoClhP1KMwYNgXy/xX7wPWu9RJHYPu",
+	"xqCA9RyAnMb0KNxXCgkoisU8IZkCxRpBcj0tAstRdf7X6XHt/Zez93mcuhFDvHADHC1oZTaqEEO8nbve",
+	"OFQ4VDySWTkja6sDImtYrckHtmQrh/fsme7h8J65zRscpp6xD6jHMmut9Z+rY4rNLrQmSnRHQGXeYuv3",
+	"ZxdLty1XAurMqTvpSMyxx7HnkVhTTK4DnxkjahX6zGhJdTKKd4zJp1JT33dUclRyVHpyVDLCvYVUuukx",
+	"ueTcBHP6QC6Ycjw8Oj93aIITvW0RPdMP1hW9majA1cyRQvfpvcnWdzcKu1HYoSDtPl2PAxvxSmDpDedB",
+	"cBn6eAvHWWdIOIQ5hG0LwgwktteQqHuMjoELXf2Lp4aOMykfinlPYa4pXZNu0smR8flOOnkzTIkJmb2+",
+	"ssLnzQhaWWQen53+0WifH100z06XTkxlpNmpgg+hCmaB6sjnyPcY1r9mubE++rJa4obYV6Q3Tg9UyGej",
+	"2cndWcfOOnYkdCRcfNzDg/v4iiA34HjR2VdmKuCTSeQmBBwvHC9+yoQAGsQi97DzAlEOE1rRvTPBqT4O",
+	"ZQ5ljxxlrWhTKLvHyQFCheSRl8wNLCBeM53Ucc9xz3HPcW8B90iWF9tIvxGMGJ8snBM90Uk+kgDcjOg6",
+	"M6LTenTzoQ6Mz3c+1CAH9S1QYipaEq1s4NrnSx59etI4OWv/tYyLdfWRhXBsA/ZTQv3InWNpPDmOOI5s",
+	"M0eU5KU58uAYKXCUfVWK270jwtmMjmyObE+DbJoYm0Nb1nK8FxUpoj4rDpG4pD4z8nesD3R1CHQIdAh0",
+	"CFy0nID6LCagF0NjSxkYBtjTnrfCmYNzHT/RStI5/rlpAwc+B74c8J3byI8wBYttnDPgLJKELjkyph0n",
+	"clMGq08Z2Ep08wWOiM93voBPSRLTMLm0spuPTyWrjB7YPru8aJ42lq6TigXWaXkPoeUluHRcc1x7BKuj",
+	"eEKLtcCWVfVWJluRuicBe8O6LdmCgyH0AeMXKnF8+Lej4ENQMNMEDoUOhdtt9CpqIM2Y+Lz1FA/19TVg",
+	"aJ4vicKLxtHx5wwHvaFKGizZMyRO9By3lLeFdxaqw9cz3uFjSoBkhXt8afV9PaaSVQZex5+PTk8bX5bv",
+	"5GGzdRs632nzjbgxHI8cjx7FufOxlK8FpJndNlYlUo5GVb+xv+xGz0VrzwtxlWNKJjluZ4CtY4hjyKNZ",
+	"gb4hgGxMo1m0Pe39M8K5nBzaHNqezla1j0o9qo9g1LPSU7Q43QrgiU3pSOhI6EjoSLhkjbpFABol2Hgc",
+	"OBQCD2DRTCRQPyGiTuyI6IjoiOiIuDj8lvopJMbc2DYkslEYSSswC84xiFM9y0lJW3o3K+lQ9pzPHZgy",
+	"YLrxdnxtjfMGpsJVimJnJ63Li0a7xBkDNmM3NXm3cwHi9nBUclR6FGcCJHK+HpZmzwJYmUt56lX9Jv5Z",
+	"6ijaYnjlGZpJzu5QWieeW3Yo7cbEM3s87VpqQ2F0wE+Quu9uIHcDuSPFXIDApjCxQeNiYZDA9g7QzlRx",
+	"hHOE28o4gcdnqtTNvqplnMPlt3S+Nx4+JW/zMaOSM7cUxjHTOZ353PbO8Q1PBncip2elal121o4v2l9K",
+	"87OeAkrh3s9pjj4pCzQhmUOOQ87W7wOdQc72EWfR1tA/iyDOMHXgc+B7cttEbzn5lutaIWceCFHSXm0l",
+	"qZ3N6mxWx1HH0Q3brGEKMI+XpfWbkPi39SsSBMUh8r+TIJjh6j1TNSezkDg11qmxDr/PFr+KQnP4fYzw",
+	"5SAk5rLW4+xaAC/mbtskjCX1vU3vbH8HTQdNB81yTk+NkCk3ewlEHh03hccBaKH1fxYCjeXz3CT9ifMs",
+	"+0Zksiw4vybSGxI6QC3OJPNYINDOV+idM1UPL35FffV1AmEOyIc+oeAjQpGqBiwm1FM/YKy6xe54f3eC",
+	"R4ELvH3mAq16+VSaRdzPH58wBwDhglXZ6rYLw3NheE7VcWQsuSRbIeNRRuFJ4COiPqOManMRJ3bKjRPh",
+	"J63cyGlPf3TqzTW+gmLt5iu+cmsMnHLjlBtHxrIxHPhq61cY0DFwoetfw3D657Jtm1NJS9Iwnfe2hsem",
+	"CuXw4vDyCBZpZsRwSpiUXK+zWDMtD+VPlz0+O/2j0T4/umiend4FOJmd/wqjxU7iRPeMnecSKJZtYxcl",
+	"5lD6PKPERlOubCdHqwt2Q73TNqj3ycTnbpw6DdJh71FtiJqzEerK1Ju1UTetPvowJl5GPcyKVxtkxKlA",
+	"jAIyOkstxANCsQQfhXgAiPVRQOgV+AhTH3EYM/Xb5ot6EDA6IHTwjUqG5BCQKiBQqdAAPvJwEAD/m0DY",
+	"k2QMSALFVCLseSyisooY94GrvIUH1Cd0gHqTb9Tkji6/ND/sfqPfaA01aJ9xD3zUm+i3iCFWjx1j0SMU",
+	"gbnL0U7X1vAhumG9fx3a76yq1x8iNcTcdl98owgRinym5Bp1sefJw2/R3t5Lz35Wh/j6b+ju6nePiBSo",
+	"/fEYvT14+xZ1vxB6dYjME7u7uybpr4hD8PdvWvv7Vumi6yFQ1E3pgl1EBKKM1mAUysnuN70P1Jyq/sG2",
+	"13bvUStMBx7Bh2n3SusG1HQRcSVZiIZMSFXfR94IUJv1mCSeKuAYB1FGRb+peHo7PL+DVcc+2Dt4U9s/",
+	"qO3vXeztHer/+0elWiGqqvb2f9vL+d/+3n6lWrkiVKWx75+O4voDTrCHzmXkE6Y+IR5FKnu7+7vq/3HP",
+	"86G/f/Cycvtd434zNoOppwe0Fo6xN4RaHNA3h4Gj4BpPBOpSVhOScegiwRBRhB2BTzAnIBCFMXDkqYxi",
+	"MbZySugYqGR8sltZqArFg/cxG6k+OPcV72reEHPsSeAoYNfAPSy0P3BEJBJDxiUaYjFEO4yrV79QbFIw",
+	"MB1Z0+Oo1USECompByW/xqkSTpV4KAvKT3AfqxLxlZVNJz9BTSnt4fLic+1D44/mcaN23G58yFMe6mr8",
+	"r+Mw5Gycme6bYYhJIBBGoR3LLR/U84j4SivoEzOGdyMBvOMxH7par+gR6gtEJJLsG72rGrFJHUErZLfd",
+	"F3rkj7Wj7qv9PV2KDvwIFYy7iBj0qGIgVQw1urPAB47kEFO0v4dGhEYSxExGe++QZ8UgyUTXzxALhAPV",
+	"lBPUA6DIVrifpyrYujbDihpvH2yHaGHvq885Zj5kVQHznaor5HcKVXNpVaBwpE66i7r7/vhDrfHx0+fK",
+	"zAi9fARWVWXrLoHqho3fdIX42dpo2RrQRe8pdCLJivWiqTZarPHs7e9VqsnrOr3JgqRaOTIdWOSpWPux",
+	"ipVgIynG/TSAqeL7UF+cIuIUkbKKyH6Jsn9iFJzWMh140hBfU3nJekDuS3sJWXbpb1beWywIBMIUEVrr",
+	"B2QwlJlRKhJKorVKAR4Hibrmbkp/wfQbbfgHr1/vv0OCDCiWEQfElMXUHSrhNk/UVH618b71N6SymToc",
+	"tCozBj4xL+fQjwQO0E5Eryi7pnWPURGNwM9+RRWNiFDfWR/hoM+U3faNoum3VBHjqS/rczZCGPmk3wcO",
+	"VKIrmLxA3KopuqiEDgJQeXiYMko8HCj1ZV9Ze6qDdzwOWqXDgeiikLNeAKP/VoMh6jF/gna6unUuGqdH",
+	"p8d/7Y589P//f6+M80VVWABY64p0kigGpq6pZJE31GpPDZ1RDxDW3w1+jVCjb+FY00yUJ5Wj+iNugpAz",
+	"1kdj4ErhFFX10iQtESipQizZSJUsmFR1Aluloos4eIz7OrFxSpgBW+dkHV1T3Sb2ZsWfYb4XNfwP50dx",
+	"T5pWFyJCZWMqG3zE1BCRo+SpXrktGp6Sn69EDluqYrNajflEpFKoyrgmcqhEaV4adKOkFZxU/1WirxXs",
+	"vf2Dl69ev/nl7Tvjipn9+07+neTd6u69/O/vf1/mRrpdZ1Imi6nfzs9OkbmtjQjGRxpMDHWn/UT1GjtO",
+	"d9HODCO6SY10FQ+6ukm6VcRC81Goq+pSJVSVrP61Zeu+2K1sXk02juU8kwH82EBQiZX46X5lBWtOpFZU",
+	"m21KEUQDpe16IzUQpXI9rMDkt2Hvk0fOyG8f/9FoX/zveVM0afu1d9x807wK//zj+Ld3uzD57T/+16ZK",
+	"dPWPP/8R/nVw+ebkw8ffTz4cXRf8/4+TDw3S/99dQQaVajzqHS72gO7/bA9o/GGd5W+cNSt+yfHcJuO5",
+	"bfZqRbIroB3b798D5jpItVqxI8JMx7jGRKr+nhoDsi1fxrbRTs0xDjoCPEZ9UTl8nfqy+MUr2TVG8u7P",
+	"qFnik50TCuGsoC21gpxN8xNsmuzZviwI1jFawqgXEK/GAethrJJ1T1qHYyyBzAetCma1UUJ1IqUcVzZt",
+	"3ujl78X2TZMSSbDUvtn9vZrxTKKUSYL6AbtWxVCkiY0dc/9vAr08qPUmEqYWjqkNZTPYSWGlyRov35AM",
+	"hjVQSAsnsxYKRsNopCyltPd3p/vnn3/+WVP/6b4wKjTWagfpW9WhE/FApTM20+fLT2ed90fnjc5l+4ux",
+	"mnQd/I/K7u8mTZK9tapeWLOqZb4bqB8yQiXa6cb95RD983v3BeJYqgrRnRaFCq0BUdZRs4V64OFIgKoZ",
+	"pb3bth6ywBeIsrR6PwGZp86fqzbaFn3eqgbncb9Jq/OpaVvdr0zDpg3iWR1/2h/Sw3F5LcQ831HPH1b2",
+	"9//919Ffv/845v0/zuu/XEy+/u/ns8EvQ2/cwiE5Cfh1E+OW9/myzbZO+db1mdK+pwV7OCVbt2GRKzrd",
+	"qkNM/QA2YKCV0cPiNIRWDt/s7RUoZvleZ93oGTxUDitDKUNxWK8PowHbDZiHAwlC7o7SdFjTcW1b98E1",
+	"POaD0+2erW73HNQ1LWmb1Nfi4RrnDNa/6mEfpYf9ZmuTKtqN+ZFdIFYch2e/NQmtQ3eIrPtG4zlxdOT7",
+	"HLRLeDp6s2tq1FVMmRzq1cdmIt2QiE+nqV91v9GdLmWy01ddtfvCDvrI40yImn0udk6rZpCIs2vERkRq",
+	"jUFiPgCJ1FAn7iGIL0/D+gRWvyoV1B03ys9bWWfD5lRzfUg8Pgvj5tKD8VYFx911+HSTvG6S10WbPezS",
+	"Rz9m4zbHmk3HyrqJNV/g1YgNYhlMbGC6QDiOVp8d8ZToLhkzq8reHYUCdW2YewfLrnFJaH1CDPULrFdj",
+	"1ybqIr2/C2LURK55AYt8e60XCaXTx6+LKIUA2SYTyCfCY5Qqi1K9ox/JiMM3apMpc0wM8ZXdXIaDMj3j",
+	"iZDYsxJ/wyZHWH1KcRwCl9YiMjrD30RcxWmtAU01Bqsw6Bnk1XSGGjqLTWZtfet55T6BwFctpDS7Ltox",
+	"iK2iEf6BDl6/QQrq4gUiwk7h6v144glgUG+aTp3PNGGeTtHWKe5braj+XO+PKfZXIodtqyDfZHbTVHeV",
+	"JDEhUYBDpY3oxrTqdEopSRRslbZj0q7pdtm0/8O2cZ7G1U5Ws2yHyjXFzsz79qfvc2qZU8ucWvZkNi7W",
+	"qN2IZqaH7ftQzYBKIs1zYtEON410up+1fjjzUrd+2Mn71pthkBWTWOQzl1e2yFK5lN3oqnF60bz40jhp",
+	"nF5k1w6bbSsXbtfZUEnOJQc8qrjdNJ1IPdRumsbaFnFHTGRqvKY0je8iR3/MSdAQcGBzX+j170Uk8O0K",
+	"OWliKqyaj0KsKgT1GddarlJtB1jCNdbJqnqd+TfaxUHwd2UudbVerP/c776oqorhEz1fTQYRBx/1AwCJ",
+	"BHBt/xqvgTIEWSTRNJdqrE4LRGjNnkJjbEAdJq1D2rWjo4ZD0kUCgr6OaWbXWl5R96N6TxtCxmUXAR1D",
+	"wELQOag3hZz1FAVCAB5/jLH4v2rvRupDVFJFhCBAHAZESJgWw/gLdDy3F3FuPEFTt8PB6709NBIoBF6z",
+	"rgVJRsAiWbXh7Umwvx8l2kgcg/IaCbNTQG0EI6ZqURlCu6ht7dPk7XKIJepjoj5QlRd1TWc5RD67pnp9",
+	"gMoonuU/RBHlgL2h6vZdtNNn3FN1MX0KBhz7oCMDcBBchoeojwMBXR3Hri5ZteQES28Y33zx6zTAYP7L",
+	"GEdDPAZEmfbHTPtDEgujkMuMe0Q3xGfAXPYAS4QHSorQTpdHlAL3uy8QDkPA3IY0EY7YNUUCPPV6U3tc",
+	"B8nADy+IfNVcnI1QVzKJg3Pb2qp0UZj6Sz3XHakigZ9cVrnsdD/U/nhj/VFf9b4KRrB2bXiFDxKTQG+w",
+	"0LU1ZabRVV0om56aQYX6CDhnXGUa711kfWs+1r41JWaYMjoZsUhYd6FdwZmODJIMvdlD1v+i+5dd7TkT",
+	"M7TTfXXwDrWPLhqdL82T5kXjgy6Q8eC1QfJJ7agvgRdOZ2kp+qwLO+98yrLEVEyKAVr+tfQsoUBWfKYB",
+	"XVrU+1EQ2OQWRaaT75qWsD1GB5PHVZ96Oo0rxYj4YR0AYnV94wjSnrR/R8AnUwcJDoI8673HWACYbmQ2",
+	"TpfsyKwNSqlpjQs0w/D/iZGEdhSKYmYhc9tUGw50ePqLTDS6EuC4kDOiG1/uYQF/ZN06lWpFDwqVw8r+",
+	"21fxXx+whLRnaP9i/5epZ8gbgncF/pGcSfJ2mmTAKoeVAdvfPXizu3+gLCMshpXDyjv/zas3L723v/Tw",
+	"wZu3714dvIXXBwdv4d3Ld/Dq9Vvv1av9l2/eHrypVCszElo5fFOtjEyETkDGyoi1mNB91Pq+NEIqOmGk",
+	"2rzy4ahxcnaq+jRnA45HlcPKsRYbpRLbyq0cVtQ449d8GNf21fUh4/LzzBenA8vZVZ6D7O2r3XTq8VwL",
+	"aIVC97JUK+ztvZ37lOmQN71lZHFDTbiB9rE1bqWuUq0EWHuNT0TlcC/VAketZqb6WwGWfcZHSwpd3ARc",
+	"5vS9Xw73Xs+G/+tWikI1FJ+DVzmsvHy5t7daw1W3sOavGb/SuxenKv5lquIvLk9PG1/uVPfDqPdo635B",
+	"rbxK1cr58efGh8svjfadKkZJrcqA3ycdNlvQr2ft3+9YyiTLhy6iFhI6IPRHfX/34Jfd10t4c5Aud+N9",
+	"KdzXrqG3Pa0JqrSQLdWbVKk+HV00vh79lSnZUXO+UD3S52Zy6V4HsU0RIqOp6xJPVXX75x0RosxirWx9",
+	"sNbNHTQuG3kWTwwmemvKjspRubQ6mqNz2etlOkEJjWpOHdovVoe+l9cnHmwUX1u4FmBQ2eObImH8pcrE",
+	"znzrTKeYb/olgmKzjXvpnCwcZGVhv0zHV6bPedzXM2H4ASYU5XR+tJMxm+wTz8yyWCJKTmN/hBr7PY5S",
+	"+3OSucIoVXriMeXgzJ93RDs4EGy6zYPx+sw5+cxOoYwCYhyNmPZGZcc5Ox3CrqlK4nPSl8bJsOZKk5Cz",
+	"H7NLTITEAVh/j3WyuXAOt9DkbjNLBf639B4xM6c02CVeaU+p3hZBYhJUDivT9RkIfngAPvi/KsHiE4T7",
+	"qmftixQcXh28q1b0NKiythlDJ5hOkK1wPeVq92DtsUge9gJMryqlxb5lCpEn8u35r0Q7ZfzEy2R5UYdP",
+	"eZHz1v1KGABHNBr1gCvRsovrkGToGhOJetA3yJF8QuggV7yIycVJ+7y0rzoturKEfPzSaFx0Lk+P/jhq",
+	"fjl6/6WRFpM0to3nn6MoNcU6FZHXey+nImKHTHSZSXpPQvLRTCXMfRza0aO5nq3S21UR6gWRb1Yveaoz",
+	"BGaawe7AGUsV0lX5Q64jQ0+iU98uWk/3CWRmUE/NkdsLd1pNZ7qR2R9+FAmJlF2GAjYYqDaKJNr5o9Gu",
+	"7R28elFyGV3z9GNNd+3s9DljV6J+E09R2vVz+Ud6tMEDMoav0FNPlYrUnubrTvTYYESebYKGrV0XlOeW",
+	"B296ebAVdnSdSHtCM4WMDWzlEgKvJaERn0+OjlP72Jl+VFkeFdS+OK19bbz/fHb2e4ZrhOq9BGuqDwZL",
+	"kdY0qRs68UNtGuJQ5FDkULQARVamEVgx3TSQVLZIbzjqQ2oj17UopLd+9aDuDbGs250W9QlGhUg61gui",
+	"jodYHifJHZPuxKRmXO0nzIfAIcnFV293fLUReaQYgby00MeESzhypzjrSEw3/Z7mUCLUunn6sdGutdpn",
+	"f/5VgDMY9cBXZvdSkDXilI5hjmGOYU+dYZAS962l10iJ1OLzvLPit+2HBd7PKdyzCHLncDuyPddT5BJ4",
+	"oFEMhK3FW4Yji3SzZJ9Np5o51cwB7ImrZnwq7VuGrpEX1uPQvEJknXjhpyR8z+GqPK5SFedQ5VC11ag6",
+	"8UI0DdKNMTXywvjiqpwaeWEnzqMEqU6OW7V43cksqZh6Td3DQdDD3lWhFXnihWdHkRwexwl/oryfAx/r",
+	"aDIn7m4ubqNzcUpAtQAgb9qvU3J6t2k4LSCIg084ePFeE7+iudk5s5NELRI6elqWmZI7ajVrJ8etOekN",
+	"MRdQrGW01O0TL2xhIZ1d5MDj9IwnqWdoMUcjL0ShFfTSDFt4tq5SM4SVgdUZZXJY7KBOhO15+qZTrHFu",
+	"aYew5+qWVgQTCQZWZVhmQ7YVEVZd6GmeiqtTqZxK5Xj0dL3MUyJtp1JVvzE/7EoXHwKQMI+tD/r6Amzl",
+	"LHaJM/4ZS10y8Hk1v6DKfL/vtm595lJp+sEWSWW1cG/znyBs39247cZtR4i5dasbwcOGrAizkcksHy5D",
+	"H2/zeOwsEkc2R7btIpthxmOySOzcsoiPjM93qeiTe+PpZUdCR0JHQkfChSQ0Z32P4rn77eegBLEAgBcg",
+	"pFMFHQAdAB0AywFQEeNRKYKSsWBpAMCFTvSA/HORBC6SwMHxyUQSSMuTh/QAlkRj/Ub9c1sPWUA8s2ok",
+	"ygvnjGJOtkzC+4RlTlbqI53O6XROh9VnGGMaTamKwhg/W6N3wtIjM+UQZkLxzWl9fxPZczSxJ8kYkASK",
+	"qUTY81hE5Tdqd41FO10R9fRRhAJ4h+gzF81/9UZe6odPRBjgSUdRUx/JaPLQib/R5E8RRAN7W+rHmJK2",
+	"+FxD2yzqoRf21M0G7TPuTXf4EkPMwUfHWPQIRWDucrTTtdV9iG5Y71+H+kCIqirXIVJj2m33hTmmEpk3",
+	"mi84/Bbt7b30pt+q/4auPsvQSOhszQnE7V5m3Vd7+4jQser/HY+Drk8ciO6vcVL1Ruz7XJWKDhCmTA6B",
+	"21r+m4jrOZ3jK0SZ7PSVyHbtiS5UZxP5ROqDQ/VZgio7VRv2vE5V6b+iMRGkFwDqRRJFNARuTx1MfU3q",
+	"TS9RP6ZJt+BcxROorH10ILumwI8801enknWUqVp1H7VZj0niCaQfyZzhkbRP5bCyt//bXt7/9vcq1Uq6",
+	"mykjQL1XX5XLnkz3XzUOqW/Q36Xu6S6j8/Pk4cJs7GaVptj/j3r/rnaEVSsLP35PH9yX9H5zMn1HEL+z",
+	"t3/w8tXrN7+8fYd7ng/9+G+VPuqZJXL8cGG+VmgXv/4OZzqcQJmRe5WzFvRxpCPwCeazRy6YTpxQy523",
+	"4LQYp8XcITwks0AGVrcJ1bg6o7AU7ld+dHnxudY4/XjWPm60Z1SXuh6f9PeLUmqMYFwNFYGydFkfddUw",
+	"rwf42y7ycIh7JFDaTIgJ1+dgs2t7UrEcwrfcoXx6MHNW/bEaws5CFeFF9RsFNUKltx8VeASxatI9n1AP",
+	"fKu/8K45ZjrkTIInhcYHZ5HUB3ordcOe9IciAUgOiUAhngQM62OUh8TXB9/4ROhTANKj+2VTfz6j4ldT",
+	"VGQ9pAgbxFodSdjzjZNRHhHqQwjU1yca784qW0sVqiKlYdJKteza+sOYwHWuAmFbeK7pVZNrfcI8uZoe",
+	"cYcRP9OP/5krM/a92smadzsMORtrKOTe77HCR6005lsY5ub3corCqztpAJk2/vnKQDzomH484JhK4TQC",
+	"pxE4jeAOGsEEhRlQb5N2MGJ8UjemfuEM2ieQ5zrFiU7+8zbn0K/7SAJwDkwn6Nsv6NZjNoqlZCrn+sLq",
+	"s0Pm+bLOy8bJWfsvHR5eMMszI8xujalDkkPS05xT2SCSZiZVVmJSSvVgxPdq8QEii6N3zojvtZKUz3EH",
+	"j3QNuNAbx7PnG3qjsIHCFAxioqkbd+IZ9keEJjxTj3fClIgtxZoyqlrtsz+aHxrt2lGruWxbj4wMO63r",
+	"LlpXFn+OU45Tj2BzjwyptgtUhWpY/Sb+GR9uu2iF8WKi5UT4TTN3cX4Ojw6Pz3ml8aPH4+HydXcOkA6Q",
+	"DpAOkCusv3sceAyDaEDostPhhMRBAH7LJn6ODjxTdlsVzoPnyPacT4ezPEBhAoSYbvGVladKTQZlpyVa",
+	"Xy4/NU/P85BWt59ZrOBZYTaS7Rx6d1LIZnDouOW4tc3csh3VAmtNXmUVss0B60bZkAv36b2kZDGzcixS",
+	"/Y/bo9eJ4rZ4j+I+vEXCWLxN74ztcz8S992N2m7UdqjIDcmcNTa209YwQ3c90p7xYovDeM63cPB2dosj",
+	"oCPg1k61bafZwgLiWV9qoe/YbETUjgJ4pm7jpPzOZ+wY9nx9xmZHIMQtCBKOxQxZXYczWw2V5djZl+Zx",
+	"s3G+aHHNOsh65spVCnaOSo5K2762ZpNQmtGuVqRSjnpVYndwRyxHLEesZxFVtN3IisSwLtkVmICifGC1",
+	"YUCEBN6KxPBCpXXIuhuyknpzxHLE2mpixaKOFBiQtMKeMCsSwzXWL+fsn1JMq8vzz0Wkqt/of0udkLuA",
+	"WbnbYet83eS7k8gtOyB36+SRa1LwydJ45HPA3Bu2bfJn6VKOC99KPPjOrexQ9vxOedMkQHyKghhkyaWV",
+	"ncpJDiV41vryqdZufGqeX7T/mlteMcu1VIxfUcTRjHg/7oCjWVY5qDiobHvEUSyz87Pu2w+W+tgIxOJJ",
+	"+Vgq/4gTP1AoktPGnDbmwPl0JvkTco6nYHmE7Kzf2F+3dQ5jdgWLnNnq/gxP7w2nOdmMk1e6GFGntDr2",
+	"Pk83u4LQHH3XhW92evAe6Bv1AiKGxXBtmQRufa5jmGPYkw/H0rK+IZs7OzNxb+iyklOwZ2iAyagVJ3T4",
+	"cvhy+Hq6O4YqYUdhStofg+qlenLmZNy8E8pSZXKy72TfyX7RCVGbEv77dnpNZf8m+d30b+tXMFmgzhz5",
+	"foICVQ2lNsOcZu8cVI6QjpDPlJBHvj/FI7qCybbqRyyShIKo39hfpYJC2yZtKSIm+bqgUCeeWxYUypN+",
+	"nMimlYd1fC8205KBoe2zy4vmaWPhlkz3L28/Lzwqrh03gjtEbH1c1Gb4kDVvVsfDwoNNtnZMfj42ikOb",
+	"Q9sj2mJpu7SfJUZJnUd0QVBSRK30nbJrh0CHQIdAh8CFAUQRjfmHqEbGI2HgkjB3k7YdlYxwvy8KPokw",
+	"92kruvh2h8hnGt9uGcmjbGj7w5nByxh5Db0hY1cL1xua1F9tyifgVbNFaVA/ZIQ6uDi4PB7vGrpO5DDG",
+	"i/rz57ClfXFa+9p4//ns7PfSaDnkTC7c87yt7/80yjij1MHRwfEpGaeaHxvl48oGaiEgI6rgGMW7SBXq",
+	"WlG5xYE6py2dsoxcwJFjxmNQqKLMMpJonYNiVF5ZPBAlNyOgMtc+u5w5KiHNh7qHqQcLjqU81vfvDxVO",
+	"Q3KEc4R77AtONCTWhdyMIrRJysFYlbp4Hz/JAY/aEW2YdA+Fup/um3cYchh6QpvwaTFWGEIQC/J2qFyC",
+	"DGiN0JpVXBbPFJ6TAW3Sdpz0Oe4qmqkCN83nePZ8p/kUOhChiE95EDNN3SJ0daqp5zvlj907b346bZ4u",
+	"5Fr9xv4qb1oaUS+ncsV5Owtzg6rdDGsdFB0UH4GtabG4Hg1n9oy/Xxz2CV24wdRHfd/h0OHQ4dDhsCwO",
+	"DTUeIQ4lvoIaGwNfcJogvoKzMXDHRMdEx0THxNJnE+IrQAotW4rFKxIES1yAJsmzdP2pojuXn0PXM3b5",
+	"xdKfQMtcWN3RF8tUKWL93vzyxSxqz3fbccASjJi6fUTvpEaZZnAMcgzaag+bFnBDofUgNKM5rUKhOb2p",
+	"TkYh4wvOoG/q+45Pjk+OT0+ST0bAt5ZPN/rfUpv1FUAqx69l83Qb9Tkx3LKN+rZDDIs36LtfGfvuxmY3",
+	"NjsoZNa6bIAIG/FeRLmnOMmtHHSdjeE45ji2TSdAPQIDo85hTJYfsKxFrp0kfTjyuekpNz3lsPg0pqcQ",
+	"TwHlQTW9hYBkQdDD3tWiDWFMCqcVOq3Q4c/hb8nuLwYWj0A1lCAWzJFdgHB2sCOeI54j3pJQShBbaAhL",
+	"wN6wbougqGd+Ke75HPflol2vLtSzH3SqUuyLs97OaQFdmnPblo4mjiZbPzugZRf5VgBjpOirqxuO5vGS",
+	"QLloHB1/LssTgccLthM9x2P4KUBx6pTjoOPgk9moBo9hYyDMqlb3SELJwgUklCzMCKFjoWOhY6Fj4fJN",
+	"u1hoWSgSdGwLDSNKzQ42udbkWQj0wiSZke190z2zcnd+TaQ3JHSAWpxJ5rFAoJ2v0Dtn6iNe/Ir6CmAC",
+	"YQ7Ihz6h4CNCkfoWLCbUUz/Mvma74/3dCR4FPzcG04nCaqKQ6e6qzyAZd5qkn5sLsx2d0FRH12eWezUO",
+	"WA8NFdU8QKUaMMBHvQmSQ0AN/+D16/13yIcx8QB5QxwEQAeACBXEB50m6XJoiKkvhvgKKssl5OLytPb5",
+	"8r2RD+GRUX18UP/EWRQu2FfTI6MvREib7Kf5Vj0yaoNgEffceXduAHywAdAjo/eAOfCcUc8jIxQQIdEg",
+	"lo3Eu+qR0Z2GPOyP9BJ361tVj5cZ8S4vPtfOj5sntU/ts8vWggWf6lvNmjAtx25RlYORg9GTg5FnVn0O",
+	"rIg/OI3m1Yz6DVm8qEqVw6xKKQBVjguCuDVVTvy2QPxMn94e8VOyI71hvpC11K1tkzGnUTiNwiFti5Cm",
+	"AbKdCsWlsLKx0G1hUjmxdmLtxHrGaxFZ0Xgwqb48b7RL+SyUEDuXhSORI9FTdVlERsIfGkVz+sUd/BX5",
+	"kHLuCid62+2u2BLRqxbr8Z9A3pdwfXfjsRuPHRSmUBiA3B4iLHNfbtmQ64wLBzMHs63zXm6LbaE/n49j",
+	"TGVFJmAeDpCQ2LuqVCsRDyqHlaGUoTis14fRgO3qBBKE3B2B5o0tz03MOPXVel8W+zcjvpf+23548rfK",
+	"ZvoX9jwWUSky10JyBZPMJROTlrnUY9mnPEZVGXVnytzQx7dmsg85G+Mgc9Ee+prOb6hqN5uKs0gSmv0O",
+	"u6IxdSWOHE192iiM9DiRc9GTQSY7c8hEusK8cObPAZZwrbeOSa6GQTQgM+WGARGST7KVP2LZK72A9TKP",
+	"EdoHrrtnOhUJAk21VI1RSaQ5xzZbvZFPZObTWEA8kq20IWNXmQthJDJVNgQcZPtVGGDZZzzTl2zs4+33",
+	"2/8TAAD//w==",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,
