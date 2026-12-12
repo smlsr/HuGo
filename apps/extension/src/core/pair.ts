@@ -11,6 +11,7 @@ import {
   type OriginPermissionManager,
 } from './permissions.ts';
 import {
+  bumpPairingControlEpoch,
   clearLastPairingOutcome,
   clearPairedDevice,
   clearPendingPairing,
@@ -19,6 +20,7 @@ import {
   normalizeCloudBaseUrl,
   readLastPairingOutcome,
   readPairedDevice,
+  readPairingControlEpoch,
   readPendingPairing,
   readRawPendingPairing,
   writeCloudBaseUrl,
@@ -59,6 +61,7 @@ export interface ActivePairingSession {
   readonly verificationUrl: string;
   readonly keyPair: PairingKeyPair;
   readonly startedAt?: string;
+  readonly controlEpoch?: number;
 }
 
 export type PairingPollOutcome =
@@ -99,6 +102,7 @@ export type PendingPairingInspection =
   | {
       readonly kind: 'expired';
       readonly deviceCode: string;
+      readonly controlEpoch: number;
       readonly outcome: Extract<PairingPollOutcome, { kind: 'expired' }>;
     }
   | {
@@ -250,6 +254,10 @@ export class ExtensionPairingClient {
     return this.now();
   }
 
+  async readControlEpoch(): Promise<number> {
+    return readPairingControlEpoch(this.sessionStorage);
+  }
+
   async readLastPairingOutcome(): Promise<LastPairingOutcomeRecord | undefined> {
     return readLastPairingOutcome(this.sessionStorage);
   }
@@ -334,6 +342,7 @@ export class ExtensionPairingClient {
     const verificationUrl = buildLinkVerificationUrl(cloudBaseUrl, data);
     const privateKeyPkcs8Base64 = await keyPair.exportPrivateKey();
     const startedAt = new Date(this.now()).toISOString();
+    const controlEpoch = await bumpPairingControlEpoch(this.sessionStorage);
     await clearLastPairingOutcome(this.sessionStorage);
     await writePendingPairing(this.sessionStorage, {
       cloud_base_url: cloudBaseUrl,
@@ -343,6 +352,7 @@ export class ExtensionPairingClient {
       public_key_base64: keyPair.publicKeyBase64,
       private_key_pkcs8_base64: privateKeyPkcs8Base64,
       started_at: startedAt,
+      control_epoch: controlEpoch,
     });
 
     this.logger.emit(
@@ -364,20 +374,29 @@ export class ExtensionPairingClient {
       verificationUrl,
       keyPair,
       startedAt,
+      controlEpoch,
     };
   }
 
   async inspectPendingPairing(): Promise<PendingPairingInspection> {
+    const currentEpoch = await readPairingControlEpoch(this.sessionStorage);
     const record = await readRawPendingPairing(this.sessionStorage);
     if (!record) {
       return { kind: 'none' };
     }
+    const sessionEpoch = record.control_epoch ?? currentEpoch;
     if (isTimestampExpired(record.start.expires_at, this.now())) {
+      if ((await readPairingControlEpoch(this.sessionStorage)) !== sessionEpoch) {
+        return { kind: 'none' };
+      }
       const cleared = await clearPendingPairingIfMatches(
         this.sessionStorage,
         record.start.device_code,
       );
-      if (!cleared) {
+      if (
+        !cleared ||
+        (await readPairingControlEpoch(this.sessionStorage)) !== sessionEpoch
+      ) {
         return { kind: 'none' };
       }
       this.logger.emit(
@@ -394,6 +413,7 @@ export class ExtensionPairingClient {
       return {
         kind: 'expired',
         deviceCode: record.start.device_code,
+        controlEpoch: sessionEpoch,
         outcome: {
           kind: 'expired',
           message: 'Pairing code expired. Request a new code to continue.',
@@ -424,6 +444,7 @@ export class ExtensionPairingClient {
           verificationUrl: record.verification_url,
           keyPair,
           startedAt: record.started_at,
+          controlEpoch: sessionEpoch,
         },
       };
     } catch {
@@ -438,12 +459,17 @@ export class ExtensionPairingClient {
   async resumePairing(): Promise<ActivePairingSession | undefined> {
     const inspected = await this.inspectPendingPairing();
     if (inspected.kind === 'expired') {
-      await writeLastPairingOutcome(this.sessionStorage, {
-        device_code: inspected.deviceCode,
-        status: 'expired',
-        message: inspected.outcome.message,
-        at: new Date(this.now()).toISOString(),
-      });
+      if (
+        (await readPairingControlEpoch(this.sessionStorage)) ===
+        inspected.controlEpoch
+      ) {
+        await writeLastPairingOutcome(this.sessionStorage, {
+          device_code: inspected.deviceCode,
+          status: 'expired',
+          message: inspected.outcome.message,
+          at: new Date(this.now()).toISOString(),
+        });
+      }
       return undefined;
     }
     if (inspected.kind === 'active') {
@@ -482,16 +508,46 @@ export class ExtensionPairingClient {
     session: ActivePairingSession,
     signal?: AbortSignal,
   ): Promise<PairingPollOutcome> {
+    const startEpoch =
+      session.controlEpoch ??
+      (await readPairingControlEpoch(this.sessionStorage));
+    if ((await readPairingControlEpoch(this.sessionStorage)) !== startEpoch) {
+      return {
+        kind: 'error',
+        message: 'Pairing session was cancelled or replaced.',
+        stale: true,
+      };
+    }
+
     const alreadyLinked = await this.checkAlreadyLinkedForSession(session);
     if (alreadyLinked) {
+      if ((await readPairingControlEpoch(this.sessionStorage)) !== startEpoch) {
+        return {
+          kind: 'error',
+          message: 'Pairing session was cancelled or replaced.',
+          stale: true,
+        };
+      }
       return { kind: 'linked', device: alreadyLinked };
     }
 
     if (isTimestampExpired(session.start.expires_at, this.now())) {
-      const cleared = await clearPendingPairingIfMatches(
+      const epochBeforeClear = await readPairingControlEpoch(
+        this.sessionStorage,
+      );
+      if (epochBeforeClear !== startEpoch) {
+        return {
+          kind: 'expired',
+          message: 'Pairing code expired. Request a new code to continue.',
+          stale: true,
+        };
+      }
+      await clearPendingPairingIfMatches(
         this.sessionStorage,
         session.start.device_code,
       );
+      const isStale =
+        (await readPairingControlEpoch(this.sessionStorage)) !== startEpoch;
       this.logger.emit(
         createShellLogEvent(
           {
@@ -506,7 +562,7 @@ export class ExtensionPairingClient {
       return {
         kind: 'expired',
         message: 'Pairing code expired. Request a new code to continue.',
-        ...(!cleared ? { stale: true } : {}),
+        ...(isStale ? { stale: true } : {}),
       };
     }
 
@@ -514,6 +570,8 @@ export class ExtensionPairingClient {
       session.cloudBaseUrl,
     );
     if (!hasPerm) {
+      const isStale =
+        (await readPairingControlEpoch(this.sessionStorage)) !== startEpoch;
       this.logger.emit(
         createShellLogEvent(
           {
@@ -528,6 +586,7 @@ export class ExtensionPairingClient {
       return {
         kind: 'error',
         message: `Host permission for ${session.cloudBaseUrl} is required to complete pairing.`,
+        ...(isStale ? { stale: true } : {}),
       };
     }
 
@@ -562,6 +621,8 @@ export class ExtensionPairingClient {
       data = result.data;
       response = result.response;
     } catch {
+      const isStale =
+        (await readPairingControlEpoch(this.sessionStorage)) !== startEpoch;
       this.logger.emit(
         createShellLogEvent(
           {
@@ -576,14 +637,23 @@ export class ExtensionPairingClient {
       return {
         kind: 'offline',
         message: 'HuGo Cloud is unreachable. Check your connection and retry.',
+        ...(isStale ? { stale: true } : {}),
       };
     }
 
     if (response.status === 410) {
-      const cleared = await clearPendingPairingIfMatches(
+      const epochBeforeClear = await readPairingControlEpoch(
         this.sessionStorage,
-        session.start.device_code,
       );
+      if (epochBeforeClear === startEpoch) {
+        await clearPendingPairingIfMatches(
+          this.sessionStorage,
+          session.start.device_code,
+        );
+      }
+      const isStale =
+        epochBeforeClear !== startEpoch ||
+        (await readPairingControlEpoch(this.sessionStorage)) !== startEpoch;
       this.logger.emit(
         createShellLogEvent(
           {
@@ -599,11 +669,22 @@ export class ExtensionPairingClient {
       return {
         kind: 'expired',
         message: 'Pairing code expired. Request a new code to continue.',
-        ...(!cleared ? { stale: true } : {}),
+        ...(isStale ? { stale: true } : {}),
       };
     }
 
     if (response.status === 401) {
+      const epochBeforeHandle = await readPairingControlEpoch(
+        this.sessionStorage,
+      );
+      if (epochBeforeHandle !== startEpoch) {
+        return {
+          kind: 'refused',
+          message:
+            'Pairing verification was refused. Request a new code to retry.',
+          stale: true,
+        };
+      }
       // PollDeviceLink consumes device_code on first linked response and returns
       // 401 on any concurrent loser poll; check if another poller already saved
       // the paired device before surfacing a refusal.
@@ -613,12 +694,24 @@ export class ExtensionPairingClient {
         winnerPaired = await this.checkAlreadyLinkedForSession(session);
       }
       if (winnerPaired) {
+        if (
+          (await readPairingControlEpoch(this.sessionStorage)) !== startEpoch
+        ) {
+          return {
+            kind: 'refused',
+            message:
+              'Pairing verification was refused. Request a new code to retry.',
+            stale: true,
+          };
+        }
         return { kind: 'linked', device: winnerPaired };
       }
-      const cleared = await clearPendingPairingIfMatches(
+      await clearPendingPairingIfMatches(
         this.sessionStorage,
         session.start.device_code,
       );
+      const isStale =
+        (await readPairingControlEpoch(this.sessionStorage)) !== startEpoch;
       this.logger.emit(
         createShellLogEvent(
           {
@@ -634,11 +727,13 @@ export class ExtensionPairingClient {
       return {
         kind: 'refused',
         message: 'Pairing verification was refused. Request a new code to retry.',
-        ...(!cleared ? { stale: true } : {}),
+        ...(isStale ? { stale: true } : {}),
       };
     }
 
     if (!response.ok || !data) {
+      const isStale =
+        (await readPairingControlEpoch(this.sessionStorage)) !== startEpoch;
       this.logger.emit(
         createShellLogEvent(
           {
@@ -655,11 +750,14 @@ export class ExtensionPairingClient {
         kind: 'error',
         status: response.status,
         message: `Pairing poll failed (HTTP ${response.status}).`,
+        ...(isStale ? { stale: true } : {}),
       };
     }
 
     switch (data.status) {
       case 'pending': {
+        const isStale =
+          (await readPairingControlEpoch(this.sessionStorage)) !== startEpoch;
         this.logger.emit(
           createShellLogEvent(
             {
@@ -675,10 +773,13 @@ export class ExtensionPairingClient {
           kind: 'pending',
           intervalSeconds:
             data.interval_seconds ?? session.start.interval_seconds ?? 5,
+          ...(isStale ? { stale: true } : {}),
         };
       }
       case 'linked': {
         if (!data.credential || !data.device_id || !data.account_id) {
+          const isStale =
+            (await readPairingControlEpoch(this.sessionStorage)) !== startEpoch;
           this.logger.emit(
             createShellLogEvent(
               {
@@ -696,10 +797,15 @@ export class ExtensionPairingClient {
             status: response.status,
             message:
               'Pairing succeeded but the server returned an incomplete device record.',
+            ...(isStale ? { stale: true } : {}),
           };
         }
-        const activePending = await readRawPendingPairing(this.sessionStorage);
-        if (activePending?.start.device_code !== session.start.device_code) {
+        // Only discard a single-use server credential when an explicit user
+        // control action (startPairing/cancelPairing/unpair) bumped the epoch;
+        // passive local clock expiry clearing pendingPairing must NOT drop it.
+        if (
+          (await readPairingControlEpoch(this.sessionStorage)) !== startEpoch
+        ) {
           return {
             kind: 'error',
             message: 'Pairing session was cancelled or replaced.',
@@ -723,6 +829,23 @@ export class ExtensionPairingClient {
             session.start.device_code,
           ),
         ]);
+        if (
+          (await readPairingControlEpoch(this.sessionStorage)) !== startEpoch
+        ) {
+          const currentPaired = await readPairedDevice(this.storage, this.now());
+          if (
+            currentPaired &&
+            currentPaired.device_id === record.device_id &&
+            currentPaired.credential === record.credential
+          ) {
+            await clearPairedDevice(this.storage);
+          }
+          return {
+            kind: 'error',
+            message: 'Pairing session was cancelled or replaced.',
+            stale: true,
+          };
+        }
         this.logger.emit(
           createShellLogEvent(
             {
@@ -748,6 +871,7 @@ export class ExtensionPairingClient {
   }
 
   async cancelPairing(): Promise<void> {
+    await bumpPairingControlEpoch(this.sessionStorage);
     await clearPendingPairing(this.sessionStorage);
     await clearLastPairingOutcome(this.sessionStorage);
     this.logger.emit(
@@ -763,8 +887,9 @@ export class ExtensionPairingClient {
   }
 
   async unpair(): Promise<void> {
-    await clearPairedDevice(this.storage);
+    await bumpPairingControlEpoch(this.sessionStorage);
     await clearPendingPairing(this.sessionStorage);
+    await clearPairedDevice(this.storage);
     await clearLastPairingOutcome(this.sessionStorage);
     this.logger.emit(
       createShellLogEvent(

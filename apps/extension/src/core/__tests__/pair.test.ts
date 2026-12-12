@@ -453,6 +453,150 @@ describe('EXT-SHELL one-time code pairing through /link', () => {
     expect(pollCalls).toBe(0);
   });
 
+  it('persists single-use linked credential even if passive local clock expiry cleared pendingPairing while poll was in flight', async () => {
+    const storage = new InMemoryExtensionStorage();
+    const sessionStorage = new InMemoryExtensionStorage();
+    let nowMs = Date.parse('2026-12-12T12:00:00.000Z');
+    let releasePoll: ((res: Response) => void) | undefined;
+
+    const fetchSpy = vi.fn<typeof fetch>(async (input, init) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      if (req.url.endsWith('/api/v1/devices/link/start')) {
+        return new Response(
+          JSON.stringify({
+            device_code: 'dlink_passive_skew',
+            user_code: 'SKEW-8888',
+            verification_url: 'https://hugo.localtest.me/link?code=SKEW-8888',
+            expires_at: '2026-12-12T12:10:00.000Z',
+            expires_in: 600,
+            interval_seconds: 5,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (req.url.endsWith('/api/v1/devices/link/poll')) {
+        return new Promise<Response>((resolve) => {
+          releasePoll = resolve;
+        });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const client = new ExtensionPairingClient({
+      storage,
+      sessionStorage,
+      fetchFn: fetchSpy,
+      crypto: createDeterministicCrypto(),
+      now: () => nowMs,
+    });
+
+    const session = await client.startPairing({
+      cloudBaseUrl: 'https://hugo.localtest.me',
+    });
+    const pollPromise = client.pollPairing(session);
+    await vi.waitFor(() => {
+      expect(releasePoll).toBeDefined();
+    });
+
+    // Passive local clock expiry clears pendingPairing while the HTTP poll is in flight
+    // (must NOT bump pairingControlEpoch).
+    nowMs = Date.parse('2026-12-12T12:10:05.000Z');
+    expect(await readPendingPairing(sessionStorage, nowMs)).toBeUndefined();
+
+    // Server returns single-use linked credential -> must still be saved, never dropped!
+    releasePoll!(
+      new Response(
+        JSON.stringify({
+          status: 'linked',
+          device_id: 'dev_single_use_saved',
+          account_id: 'acc_acme',
+          credential: 'single_use_jwt_preserved',
+          token_type: 'Bearer',
+          expires_at: '2099-01-01T00:00:00Z',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    const outcome = await pollPromise;
+    expect(outcome.kind).toBe('linked');
+    expect(outcome.stale).toBeUndefined();
+    const stored = await readPairedDevice(storage, nowMs);
+    expect(stored?.device_id).toBe('dev_single_use_saved');
+    expect(stored?.credential).toBe('single_use_jwt_preserved');
+  });
+
+  it('discards in-flight linked response as stale when unpair or cancelPairing bumps controlEpoch mid-flight', async () => {
+    for (const action of ['cancel', 'unpair'] as const) {
+      const storage = new InMemoryExtensionStorage();
+      const sessionStorage = new InMemoryExtensionStorage();
+      let releasePoll: ((res: Response) => void) | undefined;
+
+      const fetchSpy = vi.fn<typeof fetch>(async (input, init) => {
+        const req = input instanceof Request ? input : new Request(input, init);
+        if (req.url.endsWith('/api/v1/devices/link/start')) {
+          return new Response(
+            JSON.stringify({
+              device_code: `dlink_${action}_race`,
+              user_code: 'RACE-9999',
+              verification_url: 'https://hugo.localtest.me/link?code=RACE-9999',
+              expires_at: '2099-01-01T00:10:00Z',
+              expires_in: 600,
+              interval_seconds: 5,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (req.url.endsWith('/api/v1/devices/link/poll')) {
+          return new Promise<Response>((resolve) => {
+            releasePoll = resolve;
+          });
+        }
+        return new Response('not found', { status: 404 });
+      });
+
+      const client = new ExtensionPairingClient({
+        storage,
+        sessionStorage,
+        fetchFn: fetchSpy,
+        crypto: createDeterministicCrypto(),
+      });
+
+      const session = await client.startPairing({
+        cloudBaseUrl: 'https://hugo.localtest.me',
+      });
+      const pollPromise = client.pollPairing(session);
+      await vi.waitFor(() => {
+        expect(releasePoll).toBeDefined();
+      });
+
+      if (action === 'cancel') {
+        await client.cancelPairing();
+      } else {
+        await client.unpair();
+      }
+
+      releasePoll!(
+        new Response(
+          JSON.stringify({
+            status: 'linked',
+            device_id: `dev_should_not_persist_${action}`,
+            account_id: 'acc_acme',
+            credential: 'discarded_jwt',
+            token_type: 'Bearer',
+            expires_at: '2099-01-01T00:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+
+      const outcome = await pollPromise;
+      expect(outcome.stale).toBe(true);
+      expect(await readPairedDevice(storage)).toBeUndefined();
+      expect(await readPendingPairing(sessionStorage)).toBeUndefined();
+    }
+  });
+
   it('never wipes a newer replacement pendingPairing when a stale in-flight poll completes or fails', async () => {
     const storage = new InMemoryExtensionStorage();
     const sessionStorage = new InMemoryExtensionStorage();

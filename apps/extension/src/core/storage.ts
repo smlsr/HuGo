@@ -7,6 +7,7 @@ export const STORAGE_KEYS = {
   cloudBaseUrl: 'hugo.ext.cloud_base_url.v1',
   pendingPairing: 'hugo.ext.pending_pairing.v1',
   lastPairingOutcome: 'hugo.ext.last_pairing_outcome.v1',
+  pairingControlEpoch: 'hugo.ext.pairing_control_epoch.v1',
 } as const;
 
 export interface PairedDeviceRecord {
@@ -28,6 +29,7 @@ export interface PendingPairingRecord {
   readonly public_key_base64: string;
   readonly private_key_pkcs8_base64: string;
   readonly started_at?: string;
+  readonly control_epoch?: number;
 }
 
 export type PairingOutcomeStatus =
@@ -305,6 +307,38 @@ export async function clearLastPairingOutcome(
   sessionStorage: ExtensionStorage,
 ): Promise<void> {
   await sessionStorage.remove(STORAGE_KEYS.lastPairingOutcome);
+}
+
+const monotonicEpochFloor = new WeakMap<ExtensionStorage, number>();
+
+/**
+ * Reads the monotonic pairing control epoch persisted in sessionStorage.
+ * Incremented ONLY on explicit user/session actions (`startPairing`,
+ * `cancelPairing`, `unpair`) and never by passive local clock expiry.
+ */
+export async function readPairingControlEpoch(
+  sessionStorage: ExtensionStorage,
+): Promise<number> {
+  const raw = await sessionStorage.get<number>(STORAGE_KEYS.pairingControlEpoch);
+  const stored =
+    typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? raw : 0;
+  const floor = monotonicEpochFloor.get(sessionStorage) ?? 0;
+  const effective = Math.max(stored, floor);
+  if (effective > floor) {
+    monotonicEpochFloor.set(sessionStorage, effective);
+  }
+  return effective;
+}
+
+export async function bumpPairingControlEpoch(
+  sessionStorage: ExtensionStorage,
+): Promise<number> {
+  const current = await readPairingControlEpoch(sessionStorage);
+  const next =
+    Math.max(current, monotonicEpochFloor.get(sessionStorage) ?? 0) + 1;
+  monotonicEpochFloor.set(sessionStorage, next);
+  await sessionStorage.set(STORAGE_KEYS.pairingControlEpoch, next);
+  return next;
 }
 
 export async function readCloudBaseUrl(storage: ExtensionStorage): Promise<string> {

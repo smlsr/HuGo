@@ -8,6 +8,7 @@ import {
   clearPairedDevice,
   readLastPairingOutcome,
   readPairedDevice,
+  readPairingControlEpoch,
   readPendingPairing,
   readRawPendingPairing,
   registerBackgroundRuntime,
@@ -662,6 +663,206 @@ describe('EXT-SHELL background service worker runtime', () => {
     } finally {
       handle.stop();
       setTimeoutSpy.mockRestore();
+    }
+  });
+
+  it('preserves linked credential when passive expiry clears pendingPairing mid-flight, while keeping state cleared on concurrent cancel/unpair across linked, expired, and refused', async () => {
+    const storage = new InMemoryExtensionStorage();
+    const sessionStorage = new InMemoryExtensionStorage();
+    const fake = createFakeBackgroundChrome();
+    let nowMs = Date.parse('2026-12-12T12:00:00.000Z');
+    let startSeq = 0;
+    let releasePoll: ((res: Response) => void) | undefined;
+
+    const fetchSpy = vi.fn<typeof fetch>(async (input, init) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      if (req.url.endsWith('/api/v1/devices/link/start')) {
+        startSeq += 1;
+        return new Response(
+          JSON.stringify({
+            device_code: `dlink_epoch_${startSeq}`,
+            user_code: `EPC${startSeq}-1234`,
+            verification_url: `https://hugo.localtest.me/link?code=EPC${startSeq}-1234`,
+            expires_at: '2026-12-12T12:10:00.000Z',
+            expires_in: 600,
+            interval_seconds: 5,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (req.url.endsWith('/api/v1/devices/link/poll')) {
+        return new Promise<Response>((resolve) => {
+          releasePoll = resolve;
+        });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const connection = new ExtensionConnection({
+      storage,
+      nativeTransport: new UnavailableNativeMessagingTransport(),
+      fetchFn: fetchSpy,
+    });
+    const pairing = new ExtensionPairingClient({
+      storage,
+      sessionStorage,
+      fetchFn: fetchSpy,
+      now: () => nowMs,
+    });
+
+    const handle = registerBackgroundRuntime({
+      connection,
+      pairing,
+      chromeApi: fake.chromeApi,
+    });
+    try {
+      await flushMicrotasks();
+
+      // 1. Passive local clock expiry clears pendingPairing mid-flight (NO controlEpoch bump):
+      // server returns single-use `linked` -> credential, outcome, and CLD badge MUST persist.
+      await pairing.startPairing({ cloudBaseUrl: 'https://hugo.localtest.me' });
+      const pendingPassive = await readPendingPairing(sessionStorage, nowMs);
+      fake.emitStorageChange(
+        {
+          [STORAGE_KEYS.pairingControlEpoch]: {
+            newValue: await readPairingControlEpoch(sessionStorage),
+          },
+          [STORAGE_KEYS.pendingPairing]: { newValue: pendingPassive },
+        },
+        'session',
+      );
+      await vi.waitFor(() => {
+        expect(releasePoll).toBeDefined();
+      });
+
+      // Local clock skew triggers passive removal of pendingPairing and storage event.
+      nowMs = Date.parse('2026-12-12T12:10:05.000Z');
+      expect(await readPendingPairing(sessionStorage, nowMs)).toBeUndefined();
+      fake.emitStorageChange(
+        {
+          [STORAGE_KEYS.pendingPairing]: {
+            oldValue: pendingPassive,
+            newValue: undefined,
+          },
+        },
+        'session',
+      );
+
+      releasePoll!(
+        new Response(
+          JSON.stringify({
+            status: 'linked',
+            device_id: 'dev_bg_passive_ok',
+            account_id: 'acc_acme',
+            credential: 'bg_single_use_jwt',
+            token_type: 'Bearer',
+            expires_at: '2099-01-01T00:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+      await vi.waitFor(async () => {
+        expect((await readPairedDevice(storage, nowMs))?.device_id).toBe(
+          'dev_bg_passive_ok',
+        );
+      });
+      expect((await readLastPairingOutcome(sessionStorage))?.status).toBe(
+        'linked',
+      );
+      expect(fake.badgeHistory.at(-1)).toBe('CLD');
+
+      // Reset clock & unpair cleanly before testing explicit cancel/unpair during terminal outcomes.
+      nowMs = Date.parse('2026-12-12T12:00:00.000Z');
+      await pairing.unpair();
+      fake.emitStorageChange(
+        { [STORAGE_KEYS.pairedDevice]: { newValue: undefined } },
+        'local',
+      );
+      await flushMicrotasks();
+      expect(fake.badgeHistory.at(-1)).toBe('PAIR');
+
+      // 2. Concurrent cancelPairing / unpair during terminal `linked` (200), `expired` (410),
+      // and `refused` (401) polls must NEVER write pairedDevice, lastPairingOutcome, or alter PAIR badge.
+      const terminalCases: Array<{
+        response: () => Response;
+        action: 'cancel' | 'unpair';
+      }> = [
+        {
+          response: () =>
+            new Response(
+              JSON.stringify({
+                status: 'linked',
+                device_id: 'dev_bg_canceled_linked',
+                account_id: 'acc_acme',
+                credential: 'discarded_bg_jwt',
+                token_type: 'Bearer',
+                expires_at: '2099-01-01T00:00:00Z',
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            ),
+          action: 'unpair',
+        },
+        {
+          response: () =>
+            new Response(JSON.stringify({ code: 'link_expired' }), {
+              status: 410,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          action: 'cancel',
+        },
+        {
+          response: () =>
+            new Response(JSON.stringify({ code: 'invalid_credentials' }), {
+              status: 401,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          action: 'unpair',
+        },
+      ];
+      for (const tc of terminalCases) {
+        releasePoll = undefined;
+        await pairing.startPairing({ cloudBaseUrl: 'https://hugo.localtest.me' });
+        const pending = await readPendingPairing(sessionStorage, nowMs);
+        fake.emitStorageChange(
+          {
+            [STORAGE_KEYS.pairingControlEpoch]: {
+              newValue: await readPairingControlEpoch(sessionStorage),
+            },
+            [STORAGE_KEYS.pendingPairing]: { newValue: pending },
+          },
+          'session',
+        );
+        await vi.waitFor(() => {
+          expect(releasePoll).toBeDefined();
+        });
+
+        if (tc.action === 'cancel') {
+          await pairing.cancelPairing();
+        } else {
+          await pairing.unpair();
+        }
+        fake.emitStorageChange(
+          {
+            [STORAGE_KEYS.pairingControlEpoch]: {
+              newValue: await readPairingControlEpoch(sessionStorage),
+            },
+            [STORAGE_KEYS.pendingPairing]: {
+              oldValue: pending,
+              newValue: undefined,
+            },
+          },
+          'session',
+        );
+
+        releasePoll!(tc.response());
+        await flushMicrotasks();
+
+        expect(await readLastPairingOutcome(sessionStorage)).toBeUndefined();
+        expect(await readPairedDevice(storage, nowMs)).toBeUndefined();
+        expect(fake.badgeHistory.at(-1)).toBe('PAIR');
+      }
+    } finally {
+      handle.stop();
     }
   });
 });

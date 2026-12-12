@@ -45,27 +45,29 @@ export interface BackgroundChromeApi {
   };
 }
 
-export async function syncActionBadge(
-  connection: ExtensionConnection,
-  actionApi?: BadgeActionApi,
-): Promise<'LOC' | 'CLD' | 'PAIR'> {
-  const state = await connection.resolveConnection();
-  let text: 'LOC' | 'CLD' | 'PAIR';
+function badgeTextForState(
+  state: Awaited<ReturnType<ExtensionConnection['resolveConnection']>>,
+): 'LOC' | 'CLD' | 'PAIR' {
   switch (state.mode) {
     case 'native':
-      text = 'LOC';
-      break;
+      return 'LOC';
     case 'cloud':
-      text = 'CLD';
-      break;
+      return 'CLD';
     case 'unpaired':
-      text = 'PAIR';
-      break;
+      return 'PAIR';
     default: {
       const exhaustive: never = state;
       throw new Error(`Unhandled connection mode: ${String(exhaustive)}`);
     }
   }
+}
+
+export async function syncActionBadge(
+  connection: ExtensionConnection,
+  actionApi?: BadgeActionApi,
+): Promise<'LOC' | 'CLD' | 'PAIR'> {
+  const state = await connection.resolveConnection();
+  const text = badgeTextForState(state);
   const target =
     actionApi ??
     (typeof chrome !== 'undefined' ? chrome.action : undefined);
@@ -121,7 +123,8 @@ export function registerBackgroundRuntime(options: {
   let pollTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   let inFlightPromise: Promise<PollPairingResult> | null = null;
   let inFlightDeviceCode: string | null = null;
-  let inFlightCancelled = false;
+  let latestControlEpoch = 0;
+  let badgeSyncSeq = 0;
   let rescheduleNeeded = false;
   let pendingReplacementDeviceCode: string | null = null;
 
@@ -130,6 +133,59 @@ export function registerBackgroundRuntime(options: {
       globalThis.clearTimeout(pollTimer);
       pollTimer = undefined;
     }
+  };
+
+  const getCurrentControlEpoch = async (): Promise<number> => {
+    const stored = await pairing.readControlEpoch();
+    if (stored > latestControlEpoch) {
+      latestControlEpoch = stored;
+    }
+    return latestControlEpoch;
+  };
+
+  const syncBadgeGuarded = async (expectedEpoch?: number): Promise<void> => {
+    const seq = ++badgeSyncSeq;
+    const state = await connection.resolveConnection();
+    if (disposed || seq !== badgeSyncSeq) {
+      return;
+    }
+    if (
+      expectedEpoch !== undefined &&
+      (await getCurrentControlEpoch()) !== expectedEpoch
+    ) {
+      return;
+    }
+    if (disposed || seq !== badgeSyncSeq) {
+      return;
+    }
+    const target =
+      chromeApi?.action ??
+      (typeof chrome !== 'undefined' ? chrome.action : undefined);
+    if (target?.setBadgeText) {
+      await target.setBadgeText({ text: badgeTextForState(state) });
+    }
+  };
+
+  const persistOutcomeIfEpochMatches = async (
+    expectedEpoch: number,
+    record: LastPairingOutcomeRecord,
+  ): Promise<boolean> => {
+    if (disposed || (await getCurrentControlEpoch()) !== expectedEpoch) {
+      return false;
+    }
+    await pairing.writeLastPairingOutcome(record);
+    if (disposed || (await getCurrentControlEpoch()) !== expectedEpoch) {
+      const stored = await pairing.readLastPairingOutcome();
+      if (
+        stored &&
+        stored.device_code === record.device_code &&
+        stored.at === record.at
+      ) {
+        await pairing.clearLastPairingOutcome();
+      }
+      return false;
+    }
+    return true;
   };
 
   const pollPendingNow = (
@@ -142,11 +198,11 @@ export function registerBackgroundRuntime(options: {
       return inFlightPromise;
     }
     inFlightDeviceCode = expectedDeviceCode ?? null;
-    inFlightCancelled = false;
     clearPollTimer();
 
     const runPoll = async (): Promise<PollPairingResult> => {
       try {
+        const pollStartEpoch = await getCurrentControlEpoch();
         const inspected = await pairing.inspectPendingPairing();
         if (disposed) {
           return { kind: 'idle' };
@@ -168,7 +224,13 @@ export function registerBackgroundRuntime(options: {
               message: formatPairingOutcomeMessage(inspected.outcome),
               at: new Date(pairing.getNow()).toISOString(),
             };
-            await pairing.writeLastPairingOutcome(outcomeRecord);
+            const wrote = await persistOutcomeIfEpochMatches(
+              inspected.controlEpoch,
+              outcomeRecord,
+            );
+            if (!wrote) {
+              return { kind: 'idle' };
+            }
             return {
               kind: 'outcome',
               deviceCode: inspected.deviceCode,
@@ -186,6 +248,7 @@ export function registerBackgroundRuntime(options: {
         }
 
         const session = inspected.session;
+        const sessionEpoch = session.controlEpoch ?? pollStartEpoch;
         inFlightDeviceCode = session.start.device_code;
         if (
           rescheduleNeeded &&
@@ -201,7 +264,12 @@ export function registerBackgroundRuntime(options: {
           pendingReplacementDeviceCode !== null &&
           pendingReplacementDeviceCode !== session.start.device_code;
 
-        if (disposed || outcome.stale || replacedByNewer) {
+        if (
+          disposed ||
+          outcome.stale ||
+          replacedByNewer ||
+          (await getCurrentControlEpoch()) !== sessionEpoch
+        ) {
           return { kind: 'idle' };
         }
 
@@ -214,8 +282,8 @@ export function registerBackgroundRuntime(options: {
             pairing.getSessionStorage(),
           );
           if (
-            inFlightCancelled ||
-            currentPending?.start.device_code !== session.start.device_code
+            currentPending?.start.device_code !== session.start.device_code ||
+            (await getCurrentControlEpoch()) !== sessionEpoch
           ) {
             return { kind: 'idle' };
           }
@@ -230,11 +298,21 @@ export function registerBackgroundRuntime(options: {
             ? { interval_seconds: outcome.intervalSeconds }
             : {}),
         };
-        await pairing.writeLastPairingOutcome(outcomeRecord);
+        const wrote = await persistOutcomeIfEpochMatches(
+          sessionEpoch,
+          outcomeRecord,
+        );
+        if (!wrote) {
+          return { kind: 'idle' };
+        }
 
         switch (outcome.kind) {
           case 'pending': {
-            if (!disposed && !rescheduleNeeded && !inFlightCancelled) {
+            if (
+              !disposed &&
+              !rescheduleNeeded &&
+              (await getCurrentControlEpoch()) === sessionEpoch
+            ) {
               const delayMs = Math.max(
                 minPollIntervalMs,
                 (outcome.intervalSeconds || 5) * 1000,
@@ -246,11 +324,20 @@ export function registerBackgroundRuntime(options: {
             break;
           }
           case 'linked': {
-            await syncActionBadge(connection, chromeApi?.action);
+            if (
+              !disposed &&
+              (await getCurrentControlEpoch()) === sessionEpoch
+            ) {
+              await syncBadgeGuarded(sessionEpoch);
+            }
             break;
           }
           case 'offline': {
-            if (!disposed && !rescheduleNeeded && !inFlightCancelled) {
+            if (
+              !disposed &&
+              !rescheduleNeeded &&
+              (await getCurrentControlEpoch()) === sessionEpoch
+            ) {
               const delayMs = Math.max(
                 minPollIntervalMs,
                 (session.start.interval_seconds || 5) * 1000,
@@ -278,7 +365,6 @@ export function registerBackgroundRuntime(options: {
       } finally {
         inFlightPromise = null;
         inFlightDeviceCode = null;
-        inFlightCancelled = false;
         if (!disposed && rescheduleNeeded) {
           const nextDeviceCode = pendingReplacementDeviceCode ?? undefined;
           rescheduleNeeded = false;
@@ -293,11 +379,11 @@ export function registerBackgroundRuntime(options: {
     return inFlightPromise;
   };
 
-  void syncActionBadge(connection, chromeApi?.action);
+  void syncBadgeGuarded();
   void pollPendingNow();
 
   const onLifecycle = (): void => {
-    void syncActionBadge(connection, chromeApi?.action);
+    void syncBadgeGuarded();
     void pollPendingNow();
   };
 
@@ -310,7 +396,21 @@ export function registerBackgroundRuntime(options: {
       (STORAGE_KEYS.pairedDevice in changes ||
         STORAGE_KEYS.cloudBaseUrl in changes)
     ) {
-      void syncActionBadge(connection, chromeApi?.action);
+      void syncBadgeGuarded();
+    }
+
+    if (
+      (areaName === 'session' || areaName === 'local') &&
+      STORAGE_KEYS.pairingControlEpoch in changes
+    ) {
+      const nextEpoch = changes[STORAGE_KEYS.pairingControlEpoch]?.newValue;
+      if (
+        typeof nextEpoch === 'number' &&
+        Number.isFinite(nextEpoch) &&
+        nextEpoch > latestControlEpoch
+      ) {
+        latestControlEpoch = nextEpoch;
+      }
     }
 
     if (
@@ -327,7 +427,6 @@ export function registerBackgroundRuntime(options: {
           if (newDeviceCode !== inFlightDeviceCode) {
             rescheduleNeeded = true;
             pendingReplacementDeviceCode = newDeviceCode;
-            inFlightCancelled = false;
           }
         } else {
           void pollPendingNow(newDeviceCode);
@@ -335,9 +434,6 @@ export function registerBackgroundRuntime(options: {
       } else {
         rescheduleNeeded = false;
         pendingReplacementDeviceCode = null;
-        if (inFlightPromise) {
-          inFlightCancelled = true;
-        }
         clearPollTimer();
       }
     }
