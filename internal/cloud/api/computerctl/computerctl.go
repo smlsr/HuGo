@@ -657,7 +657,10 @@ func validateHumanTakeoverPrincipal(p enforcer.Principal) (string, error) {
 }
 
 // evaluatePolicy checks F2 Policy.Decide before dispatching a mutating computer
-// control side effect. When a policy engine is configured, anything other than
+// control side effect. Direct authenticated human-operator computer control
+// requests run under PolicyModeFull so explicit hard blocks and custom CEL
+// deny/ask rules still enforce fail-closed while unblocked operator actions
+// succeed by default. When a policy engine is configured, anything other than
 // PolicyOutcomeAllow (or any evaluation error) fails closed.
 func (h *Handler) evaluatePolicy(ctx context.Context, p enforcer.Principal, botID, opName string, kind ports.ActionKind, target string, meta map[string]string) error {
 	if h == nil || h.policy == nil {
@@ -668,6 +671,7 @@ func (h *Handler) evaluatePolicy(ctx context.Context, p enforcer.Principal, botI
 		AccountID: p.AccountID,
 		BotID:     strings.TrimSpace(botID),
 		Origin:    "person",
+		Mode:      ports.PolicyModeFull,
 		Call:      ports.ToolCall{Name: opName},
 		Kind:      kind,
 		Target:    sanitizeAuditTarget(target),
@@ -888,20 +892,36 @@ func (h *Handler) withIdempotency(w http.ResponseWriter, r *http.Request, p enfo
 		fn(w, r)
 		return
 	}
-	rawKey := r.Header.Get(httpx.HeaderIdempotencyKey)
-	if rawKey == "" {
+	vals := r.Header.Values(httpx.HeaderIdempotencyKey)
+	if len(vals) == 0 {
 		fn(w, r)
+		return
+	}
+	rawKey := vals[0]
+	if strings.TrimSpace(rawKey) == "" {
+		httpx.ErrorContext(
+			w,
+			r.Context(),
+			http.StatusBadRequest,
+			httpx.CodeInvalidRequest,
+			httpx.Problem{
+				Status:  http.StatusBadRequest,
+				Code:    httpx.CodeInvalidRequest,
+				Detail:  "Idempotency-Key must be 1 to 128 printable ASCII characters",
+				Pointer: "/header/Idempotency-Key",
+			},
+		)
 		return
 	}
 	ctx := ports.WithAccount(r.Context(), p.AccountID)
 	req := r.Clone(ctx)
-	if isValidRawIdempotencyKey(rawKey) {
+	if normKey, valid := normalizeRawIdempotencyKey(rawKey); valid {
 		sum := sha256.Sum256([]byte(
 			strings.TrimSpace(p.AccountID) + "\x00" +
 				strings.TrimSpace(p.Subject) + "\x00" +
 				strings.ToUpper(r.Method) + "\x00" +
 				r.URL.Path + "\x00" +
-				rawKey,
+				normKey,
 		))
 		req.Header = r.Header.Clone()
 		req.Header.Set(httpx.HeaderIdempotencyKey, hex.EncodeToString(sum[:]))
@@ -909,16 +929,17 @@ func (h *Handler) withIdempotency(w http.ResponseWriter, r *http.Request, p enfo
 	h.idemMW.Middleware(http.HandlerFunc(fn)).ServeHTTP(w, req)
 }
 
-func isValidRawIdempotencyKey(key string) bool {
-	if len(key) < 1 || len(key) > 128 {
-		return false
+func normalizeRawIdempotencyKey(raw string) (string, bool) {
+	key := strings.TrimSpace(raw)
+	if key == "" || len(key) > httpx.MaxIdempotencyKeyLength {
+		return "", false
 	}
 	for i := 0; i < len(key); i++ {
-		if key[i] < 0x20 || key[i] > 0x7e {
-			return false
+		if key[i] < 0x21 || key[i] > 0x7e {
+			return "", false
 		}
 	}
-	return true
+	return key, true
 }
 
 // normalizeAllowedOrigins validates configured origin strings, stripping empty

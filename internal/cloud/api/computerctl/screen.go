@@ -73,8 +73,9 @@ type screenClientMessage struct {
 //     takeover frame is dropped, answered with {"type":"error","code":"forbidden"},
 //     and written to the refusal audit log.
 //   - Control sessions acquire a fenced single-controller takeover lease on both
-//     cloud LeaseManager and companion BoxScreen, continuously renewing both and
-//     re-checking live Casbin policy on every input frame and renewal tick.
+//     cloud LeaseManager and companion BoxScreen, serializing renewal, input,
+//     takeover, handback, and teardown under leaseOpMu so fences never race and
+//     companion leases are never orphaned.
 func (h *Handler) OpenComputerScreen(w http.ResponseWriter, r *http.Request, computerId string, params gen.OpenComputerScreenParams) {
 	ctx, span := h.startSpan(r.Context(), "computerctl.open_screen", attribute.String("op", "openComputerScreen"))
 	defer span.End()
@@ -194,8 +195,7 @@ func (h *Handler) OpenComputerScreen(w http.ResponseWriter, r *http.Request, com
 	tenantCtx := ports.WithAccount(ctx, principal.AccountID)
 
 	// When opening directly in control mode, enforce F2 Policy.Decide and
-	// persist the fail-closed start audit row BEFORE opening a control session
-	// or preempting any active bot lease.
+	// fast-fail when no audit writer is configured BEFORE opening box screen.
 	if effectiveCap == ports.ScreenCapabilityControl {
 		if !h.requirePolicyOrWriteError(w, r, principal, botID, "computer.screen.takeover", ports.ActionKindChange, fmt.Sprintf("computer:%s/screen", comp.ID), map[string]string{
 			"computer_id": comp.ID,
@@ -203,15 +203,7 @@ func (h *Handler) OpenComputerScreen(w http.ResponseWriter, r *http.Request, com
 		}) {
 			return
 		}
-		if _, auditErr := h.recordAudit(tenantCtx, AuditEvent{
-			AccountID: principal.AccountID,
-			Actor:     humanHolder,
-			BotID:     botID,
-			Action:    "computer.screen.control.start",
-			Kind:      "change",
-			Target:    fmt.Sprintf("computer:%s/screen", comp.ID),
-			Outcome:   "allow",
-		}); auditErr != nil {
+		if h.audit == nil {
 			h.logOutcome(ctx, principal.AccountID, botID, "", "audit_failed")
 			httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, ErrAuditUnavailable)
 			return
@@ -219,7 +211,8 @@ func (h *Handler) OpenComputerScreen(w http.ResponseWriter, r *http.Request, com
 	}
 
 	// Open the companion box screen session BEFORE upgrading to WebSocket so
-	// offline/error responses return proper HTTP 503/4xx problem+json.
+	// offline/error responses return proper HTTP 503/4xx problem+json. Opening a
+	// screen session does not preempt any active bot lease.
 	screenSess, err := box.Screen().Open(tenantCtx, ports.ScreenOpenRequest{
 		BotID:      leaseBotKey,
 		Mode:       mode,
@@ -227,17 +220,6 @@ func (h *Handler) OpenComputerScreen(w http.ResponseWriter, r *http.Request, com
 		MaxFPS:     fps,
 	})
 	if err != nil {
-		if effectiveCap == ports.ScreenCapabilityControl {
-			_, _ = h.recordAudit(tenantCtx, AuditEvent{
-				AccountID: principal.AccountID,
-				Actor:     humanHolder,
-				BotID:     botID,
-				Action:    "computer.screen.control.end",
-				Kind:      "change",
-				Target:    fmt.Sprintf("computer:%s/screen", comp.ID),
-				Outcome:   "open_failed",
-			})
-		}
 		h.logOutcome(ctx, principal.AccountID, botID, "", "screen_open_failed")
 		h.writeBoxError(w, r, err)
 		return
@@ -249,6 +231,24 @@ func (h *Handler) OpenComputerScreen(w http.ResponseWriter, r *http.Request, com
 		hasLease      bool
 	)
 	if effectiveCap == ports.ScreenCapabilityControl {
+		controlTarget := fmt.Sprintf("computer:%s/screen:%s", comp.ID, screenSess.SessionID)
+		// Fail-closed: persist hash-chained start audit row with exact SessionID
+		// BEFORE preempting any active bot lease via Acquire / AcquireLease.
+		if _, auditErr := h.recordAudit(tenantCtx, AuditEvent{
+			AccountID: principal.AccountID,
+			Actor:     humanHolder,
+			BotID:     botID,
+			Action:    "computer.screen.control.start",
+			Kind:      "change",
+			Target:    controlTarget,
+			Outcome:   "allow",
+		}); auditErr != nil {
+			_ = box.Screen().Revoke(context.WithoutCancel(tenantCtx), ports.ScreenRevokeRequest{SessionID: screenSess.SessionID})
+			h.logOutcome(ctx, principal.AccountID, botID, "", "audit_failed")
+			httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, ErrAuditUnavailable)
+			return
+		}
+
 		lease, leaseErr := h.leases.Acquire(tenantCtx, lifecycle.LeaseRequest{
 			ComputerID: comp.ID,
 			BotID:      leaseBotKey,
@@ -264,7 +264,7 @@ func (h *Handler) OpenComputerScreen(w http.ResponseWriter, r *http.Request, com
 				BotID:     botID,
 				Action:    "computer.screen.control.end",
 				Kind:      "change",
-				Target:    fmt.Sprintf("computer:%s/screen:%s", comp.ID, screenSess.SessionID),
+				Target:    controlTarget,
 				Outcome:   "lease_failed",
 			})
 			h.logOutcome(ctx, principal.AccountID, botID, "", "lease_acquire_failed")
@@ -286,7 +286,7 @@ func (h *Handler) OpenComputerScreen(w http.ResponseWriter, r *http.Request, com
 				BotID:     botID,
 				Action:    "computer.screen.control.end",
 				Kind:      "change",
-				Target:    fmt.Sprintf("computer:%s/screen:%s", comp.ID, screenSess.SessionID),
+				Target:    controlTarget,
 				Outcome:   "box_lease_failed",
 			})
 			h.logOutcome(ctx, principal.AccountID, botID, "", "box_lease_acquire_failed")
@@ -325,7 +325,10 @@ func (h *Handler) OpenComputerScreen(w http.ResponseWriter, r *http.Request, com
 	sessCtx, cancelSess := context.WithCancel(tenantCtx)
 	defer cancelSess()
 
+	// Lock ordering invariant: leaseOpMu -> stateMu (never reverse, and never
+	// hold leaseOpMu while calling writeJSON which acquires writeMu).
 	var (
+		leaseOpMu       sync.Mutex
 		stateMu         sync.Mutex
 		writeMu         sync.Mutex
 		wg              sync.WaitGroup
@@ -372,7 +375,8 @@ func (h *Handler) OpenComputerScreen(w http.ResponseWriter, r *http.Request, com
 		})
 	}
 
-	releaseActiveControl := func(releaseCtx context.Context, outcome string) {
+	// releaseActiveControlLocked MUST be called while holding leaseOpMu.
+	releaseActiveControlLocked := func(releaseCtx context.Context, outcome string) (bool, string) {
 		stateMu.Lock()
 		held := curHasLease
 		leaseFence := curLease.Fence
@@ -383,11 +387,12 @@ func (h *Handler) OpenComputerScreen(w http.ResponseWriter, r *http.Request, com
 		stateMu.Unlock()
 
 		if !held {
-			return
+			return false, sid
 		}
 		_ = box.Screen().ReleaseLease(releaseCtx, ports.ScreenReleaseLeaseRequest{BotID: leaseBotKey, Fence: boxFence})
 		_ = h.leases.Release(releaseCtx, comp.ID, leaseBotKey, leaseFence)
 		auditControlEnd(sid, outcome)
+		return true, sid
 	}
 
 	startFramePump := func(sessionID string) {
@@ -434,7 +439,6 @@ func (h *Handler) OpenComputerScreen(w http.ResponseWriter, r *http.Request, com
 		stateMu.Lock()
 		prevCancel := frameCancel
 		frameCancel = nil
-		sid := curSessionID
 		stateMu.Unlock()
 		if prevCancel != nil {
 			prevCancel()
@@ -442,7 +446,11 @@ func (h *Handler) OpenComputerScreen(w http.ResponseWriter, r *http.Request, com
 
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(tenantCtx), auditWriteTimeout)
 		defer cleanupCancel()
-		releaseActiveControl(cleanupCtx, "closed")
+
+		leaseOpMu.Lock()
+		_, sid := releaseActiveControlLocked(cleanupCtx, "closed")
+		leaseOpMu.Unlock()
+
 		_ = box.Screen().Revoke(cleanupCtx, ports.ScreenRevokeRequest{SessionID: sid})
 		auditControlEnd(sid, "closed")
 		wg.Wait()
@@ -467,6 +475,93 @@ func (h *Handler) OpenComputerScreen(w http.ResponseWriter, r *http.Request, com
 	}
 	h.logOutcome(ctx, principal.AccountID, botID, "", "screen_opened_"+string(effectiveCap))
 
+	// renewOnce serializes cloud + companion lease renewal under leaseOpMu so
+	// companion fence updates never race concurrent box.Input, handback, or
+	// teardown, and any newly acquired companion lease is immediately released
+	// if control ended concurrently.
+	renewOnce := func() *ScreenWSMessage {
+		leaseOpMu.Lock()
+		defer leaseOpMu.Unlock()
+
+		stateMu.Lock()
+		held := curHasLease
+		fence := curLease.Fence
+		stateMu.Unlock()
+		if !held || sessCtx.Err() != nil {
+			return nil
+		}
+
+		// Live Casbin re-check on renewal tick (fail closed on revocation/error).
+		allowedNow, enfErr := h.enforceControl(sessCtx, principal)
+		if enfErr != nil || !allowedNow {
+			reason := "policy_revoked"
+			if enfErr != nil {
+				reason = "authz_error"
+			}
+			h.recordAuthzRefusal(sessCtx, principal, "control", "openComputerScreen.renew", http.StatusForbidden, reason)
+			releaseCtx, cancelRel := context.WithTimeout(context.WithoutCancel(tenantCtx), auditWriteTimeout)
+			releaseActiveControlLocked(releaseCtx, "revoked")
+			cancelRel()
+			return &ScreenWSMessage{
+				Type:    "error",
+				Code:    httpx.CodeForbidden,
+				Message: "computer control permission revoked",
+			}
+		}
+
+		renewed, rErr := h.leases.Renew(sessCtx, comp.ID, leaseBotKey, fence, defaultLeaseTTL)
+		if rErr != nil {
+			releaseCtx, cancelRel := context.WithTimeout(context.WithoutCancel(tenantCtx), auditWriteTimeout)
+			releaseActiveControlLocked(releaseCtx, "lease_lost")
+			cancelRel()
+			return &ScreenWSMessage{
+				Type:    "error",
+				Code:    codeLeaseLost,
+				Message: "screen control lease lost",
+			}
+		}
+
+		boxLease, blErr := box.Screen().AcquireLease(sessCtx, ports.ScreenLeaseRequest{
+			BotID:      leaseBotKey,
+			Holder:     humanHolder,
+			Kind:       string(lifecycle.LeaseKindTakeover),
+			TTLSeconds: int(defaultLeaseTTL / time.Second),
+		})
+		if blErr != nil {
+			releaseCtx, cancelRel := context.WithTimeout(context.WithoutCancel(tenantCtx), auditWriteTimeout)
+			releaseActiveControlLocked(releaseCtx, "box_lease_lost")
+			cancelRel()
+			return &ScreenWSMessage{
+				Type:    "error",
+				Code:    codeLeaseLost,
+				Message: "companion screen control lease lost",
+			}
+		}
+
+		newBoxFence := renewed.Fence
+		if boxLease != nil && boxLease.Fence > 0 {
+			newBoxFence = boxLease.Fence
+		}
+
+		stateMu.Lock()
+		stillHeld := curHasLease && curLease.Fence == fence && sessCtx.Err() == nil
+		if stillHeld {
+			curLease = renewed
+			curBoxFence = newBoxFence
+		}
+		stateMu.Unlock()
+
+		if !stillHeld {
+			// Control ended or session closed while AcquireLease was running:
+			// immediately release the newly acquired companion lease so no orphan
+			// takeover lease remains on the companion.
+			releaseCtx, cancelRel := context.WithTimeout(context.WithoutCancel(tenantCtx), auditWriteTimeout)
+			_ = box.Screen().ReleaseLease(releaseCtx, ports.ScreenReleaseLeaseRequest{BotID: leaseBotKey, Fence: newBoxFence})
+			cancelRel()
+		}
+		return nil
+	}
+
 	// Background renewal goroutine: re-evaluates live Casbin computer:control
 	// and renews BOTH cloud LeaseManager AND companion BoxScreen leases.
 	if humanAllowed {
@@ -480,76 +575,383 @@ func (h *Handler) OpenComputerScreen(w http.ResponseWriter, r *http.Request, com
 				case <-sessCtx.Done():
 					return
 				case <-ticker.C:
-					stateMu.Lock()
-					held := curHasLease
-					fence := curLease.Fence
-					stateMu.Unlock()
-					if !held {
-						continue
+					if errMsg := renewOnce(); errMsg != nil {
+						_ = writeJSON(*errMsg)
 					}
-
-					// Live Casbin re-check on renewal tick (fail closed on revocation/error).
-					allowedNow, enfErr := h.enforceControl(sessCtx, principal)
-					if enfErr != nil || !allowedNow {
-						reason := "policy_revoked"
-						if enfErr != nil {
-							reason = "authz_error"
-						}
-						h.recordAuthzRefusal(sessCtx, principal, "control", "openComputerScreen.renew", http.StatusForbidden, reason)
-						releaseCtx, cancelRel := context.WithTimeout(context.WithoutCancel(tenantCtx), auditWriteTimeout)
-						releaseActiveControl(releaseCtx, "revoked")
-						cancelRel()
-						_ = writeJSON(ScreenWSMessage{
-							Type:    "error",
-							Code:    httpx.CodeForbidden,
-							Message: "computer control permission revoked",
-						})
-						continue
-					}
-
-					renewed, rErr := h.leases.Renew(sessCtx, comp.ID, leaseBotKey, fence, defaultLeaseTTL)
-					if rErr != nil {
-						releaseCtx, cancelRel := context.WithTimeout(context.WithoutCancel(tenantCtx), auditWriteTimeout)
-						releaseActiveControl(releaseCtx, "lease_lost")
-						cancelRel()
-						_ = writeJSON(ScreenWSMessage{
-							Type:    "error",
-							Code:    codeLeaseLost,
-							Message: "screen control lease lost",
-						})
-						continue
-					}
-
-					// Renew/extend the companion box lease before defaultLeaseTTL expires.
-					boxLease, blErr := box.Screen().AcquireLease(sessCtx, ports.ScreenLeaseRequest{
-						BotID:      leaseBotKey,
-						Holder:     humanHolder,
-						Kind:       string(lifecycle.LeaseKindTakeover),
-						TTLSeconds: int(defaultLeaseTTL / time.Second),
-					})
-					if blErr != nil {
-						releaseCtx, cancelRel := context.WithTimeout(context.WithoutCancel(tenantCtx), auditWriteTimeout)
-						releaseActiveControl(releaseCtx, "box_lease_lost")
-						cancelRel()
-						_ = writeJSON(ScreenWSMessage{
-							Type:    "error",
-							Code:    codeLeaseLost,
-							Message: "companion screen control lease lost",
-						})
-						continue
-					}
-
-					stateMu.Lock()
-					if curHasLease && curLease.Fence == fence {
-						curLease = renewed
-						if boxLease != nil && boxLease.Fence > 0 {
-							curBoxFence = boxLease.Fence
-						}
-					}
-					stateMu.Unlock()
 				}
 			}
 		}()
+	}
+
+	handleInput := func(env screenClientMessage) ScreenWSMessage {
+		leaseOpMu.Lock()
+		defer leaseOpMu.Unlock()
+
+		stateMu.Lock()
+		capNow := curCap
+		sessCapNow := curSessionCap
+		held := curHasLease
+		fence := curLease.Fence
+		boxFence := curBoxFence
+		sid := curSessionID
+		stateMu.Unlock()
+
+		// Enforce view-only vs control separation AND human-session invariant.
+		if capNow != ports.ScreenCapabilityControl || sessCapNow != ports.ScreenCapabilityControl || !humanAllowed || !held {
+			reason := "view_only_input_denied"
+			msg := "computer control permission required"
+			if canControlPolicy && humanErr != nil {
+				reason = "non_human_control_denied"
+				msg = ErrHumanSessionRequired.Error()
+			}
+			h.recordAuthzRefusal(sessCtx, principal, "control", "openComputerScreen.input", http.StatusForbidden, reason)
+			h.logOutcome(sessCtx, principal.AccountID, botID, "", "screen_input_forbidden")
+			return ScreenWSMessage{
+				Type:    "error",
+				Code:    httpx.CodeForbidden,
+				Message: msg,
+			}
+		}
+
+		// Live Casbin computer:control check on every active input frame.
+		allowedNow, enfErr := h.enforceControl(sessCtx, principal)
+		if enfErr != nil || !allowedNow {
+			reason := "policy_revoked"
+			if enfErr != nil {
+				reason = "authz_error"
+			}
+			h.recordAuthzRefusal(sessCtx, principal, "control", "openComputerScreen.input", http.StatusForbidden, reason)
+			releaseCtx, cancelRel := context.WithTimeout(context.WithoutCancel(tenantCtx), auditWriteTimeout)
+			releaseActiveControlLocked(releaseCtx, "revoked")
+			cancelRel()
+			h.logOutcome(sessCtx, principal.AccountID, botID, "", "screen_input_revoked")
+			return ScreenWSMessage{
+				Type:    "error",
+				Code:    httpx.CodeForbidden,
+				Message: "computer control permission revoked",
+			}
+		}
+
+		if _, err := h.leases.Validate(sessCtx, comp.ID, leaseBotKey, fence); err != nil {
+			releaseCtx, cancelRel := context.WithTimeout(context.WithoutCancel(tenantCtx), auditWriteTimeout)
+			releaseActiveControlLocked(releaseCtx, "lease_lost")
+			cancelRel()
+			return ScreenWSMessage{
+				Type:    "error",
+				Code:    codeLeaseLost,
+				Message: "screen control lease lost",
+			}
+		}
+
+		inReq := extractInputRequest(env)
+		if inReq.Kind == "" {
+			return ScreenWSMessage{
+				Type:    "error",
+				Code:    httpx.CodeInvalidRequest,
+				Message: "input.kind is required",
+			}
+		}
+		inReq.BotID = leaseBotKey
+		inReq.SessionID = sid
+		inReq.Fence = boxFence
+
+		res, inErr := box.Input(sessCtx, inReq)
+		if inErr != nil {
+			errCode := httpx.CodeInvalidRequest
+			errMsg := "input rejected"
+			switch {
+			case errors.Is(inErr, ports.ErrBoxLeaseLost):
+				errCode = codeLeaseLost
+				errMsg = "screen control lease lost"
+			case errors.Is(inErr, ports.ErrBoxForbidden):
+				errCode = httpx.CodeForbidden
+				errMsg = "computer control permission required"
+			case errors.Is(inErr, ports.ErrComputerNotRunning), errors.Is(inErr, ports.ErrBotOffline):
+				errCode = codeComputerNotRunning
+				errMsg = "companion computer offline"
+			}
+			return ScreenWSMessage{
+				Type:    "error",
+				Code:    errCode,
+				Message: errMsg,
+			}
+		}
+
+		accepted := true
+		outFence := fence
+		if res != nil {
+			accepted = res.Accepted
+			if res.Fence != 0 {
+				outFence = res.Fence
+			}
+		}
+		return ScreenWSMessage{
+			Type:     "input_ack",
+			Accepted: accepted,
+			Fence:    outFence,
+		}
+	}
+
+	handleTakeover := func(env screenClientMessage) ScreenWSMessage {
+		leaseOpMu.Lock()
+		defer leaseOpMu.Unlock()
+
+		// Takeover requires Casbin computer:control, an authenticated
+		// interactive human session, F2 Policy.Decide allow, and fail-closed
+		// start audit BEFORE preempting any lease.
+		allowedNow, enfErr := h.enforceControl(sessCtx, principal)
+		if enfErr != nil || !allowedNow || humanErr != nil {
+			reason := "takeover_policy_denied"
+			msg := "computer control permission required"
+			if allowedNow && humanErr != nil {
+				reason = "non_human_takeover_denied"
+				msg = ErrHumanSessionRequired.Error()
+			}
+			h.recordAuthzRefusal(sessCtx, principal, "control", "openComputerScreen.takeover", http.StatusForbidden, reason)
+			h.logOutcome(sessCtx, principal.AccountID, botID, "", "screen_takeover_forbidden")
+			return ScreenWSMessage{
+				Type:    "error",
+				Code:    httpx.CodeForbidden,
+				Message: msg,
+			}
+		}
+
+		if polErr := h.evaluatePolicy(sessCtx, principal, botID, "computer.screen.takeover", ports.ActionKindChange, fmt.Sprintf("computer:%s/screen", comp.ID), map[string]string{
+			"computer_id": comp.ID,
+		}); polErr != nil {
+			code := httpx.CodeUnavailable
+			msg := "policy engine unavailable"
+			if errors.Is(polErr, ErrPolicyDenied) {
+				code = httpx.CodeForbidden
+				msg = ErrPolicyDenied.Error()
+				h.recordAuthzRefusal(sessCtx, principal, "control", "openComputerScreen.takeover", http.StatusForbidden, "f2_policy_deny")
+			}
+			h.logOutcome(sessCtx, principal.AccountID, botID, "", "screen_takeover_policy_denied")
+			return ScreenWSMessage{
+				Type:    "error",
+				Code:    code,
+				Message: msg,
+			}
+		}
+
+		// Repeat takeover by the current control holder is idempotent:
+		// renew leases cleanly without releasing the held lease.
+		stateMu.Lock()
+		alreadyHeld := curHasLease && curLease.Holder == humanHolder && curSessionCap == ports.ScreenCapabilityControl
+		existingLease := curLease
+		existingSid := curSessionID
+		existingSessCap := curSessionCap
+		stateMu.Unlock()
+
+		if alreadyHeld {
+			renewed, rErr := h.leases.Renew(sessCtx, comp.ID, leaseBotKey, existingLease.Fence, defaultLeaseTTL)
+			if rErr == nil {
+				boxLease, blErr := box.Screen().AcquireLease(sessCtx, ports.ScreenLeaseRequest{
+					BotID:      leaseBotKey,
+					Holder:     humanHolder,
+					Kind:       string(lifecycle.LeaseKindTakeover),
+					TTLSeconds: int(defaultLeaseTTL / time.Second),
+				})
+				if blErr == nil {
+					newBoxFence := renewed.Fence
+					if boxLease != nil && boxLease.Fence > 0 {
+						newBoxFence = boxLease.Fence
+					}
+					stateMu.Lock()
+					if curHasLease && curLease.Fence == existingLease.Fence {
+						curLease = renewed
+						curBoxFence = newBoxFence
+					}
+					stateMu.Unlock()
+					exp := renewed.ExpiresAt
+					return ScreenWSMessage{
+						Type:       "takeover_ack",
+						SessionID:  existingSid,
+						Capability: string(ports.ScreenCapabilityControl),
+						Holder:     renewed.Holder,
+						Fence:      renewed.Fence,
+						ExpiresAt:  &exp,
+					}
+				}
+			}
+			// Existing lease expired or was preempted externally; fall through to fresh takeover.
+		}
+
+		if h.audit == nil {
+			return ScreenWSMessage{
+				Type:    "error",
+				Code:    httpx.CodeUnavailable,
+				Message: ErrAuditUnavailable.Error(),
+			}
+		}
+
+		// Upgrade view-only box screen session to a control-capable session BEFORE
+		// writing takeover.start so start/end audit records carry the exact
+		// control SessionID. Opening a box screen session does not preempt any lease.
+		var (
+			newSess      *ports.ScreenSession
+			openedNewBox bool
+		)
+		targetSessionID := existingSid
+		if existingSessCap != ports.ScreenCapabilityControl {
+			var openErr error
+			newSess, openErr = box.Screen().Open(sessCtx, ports.ScreenOpenRequest{
+				BotID:      leaseBotKey,
+				Mode:       mode,
+				Capability: ports.ScreenCapabilityControl,
+				MaxFPS:     fps,
+			})
+			if openErr != nil {
+				return ScreenWSMessage{
+					Type:    "error",
+					Code:    codeComputerNotRunning,
+					Message: "unable to open companion control screen session",
+				}
+			}
+			targetSessionID = newSess.SessionID
+			openedNewBox = true
+		}
+
+		targetAudit := fmt.Sprintf("computer:%s/screen:%s", comp.ID, targetSessionID)
+
+		// Fail-closed: persist start audit row BEFORE preempting any active bot lease.
+		if _, auditErr := h.recordAudit(sessCtx, AuditEvent{
+			AccountID: principal.AccountID,
+			Actor:     humanHolder,
+			BotID:     botID,
+			Action:    "computer.screen.takeover.start",
+			Kind:      "change",
+			Target:    targetAudit,
+			Outcome:   "allow",
+		}); auditErr != nil {
+			if openedNewBox {
+				_ = box.Screen().Revoke(context.WithoutCancel(sessCtx), ports.ScreenRevokeRequest{SessionID: newSess.SessionID})
+			}
+			return ScreenWSMessage{
+				Type:    "error",
+				Code:    httpx.CodeUnavailable,
+				Message: ErrAuditUnavailable.Error(),
+			}
+		}
+
+		lease, leaseErr := h.leases.Acquire(sessCtx, lifecycle.LeaseRequest{
+			ComputerID: comp.ID,
+			BotID:      leaseBotKey,
+			Holder:     humanHolder,
+			Kind:       lifecycle.LeaseKindTakeover,
+			TTL:        defaultLeaseTTL,
+			Force:      env.Force,
+		})
+		if leaseErr != nil {
+			if openedNewBox {
+				_ = box.Screen().Revoke(context.WithoutCancel(sessCtx), ports.ScreenRevokeRequest{SessionID: newSess.SessionID})
+			}
+			_, _ = h.recordAudit(sessCtx, AuditEvent{
+				AccountID: principal.AccountID,
+				Actor:     humanHolder,
+				BotID:     botID,
+				Action:    "computer.screen.takeover.end",
+				Kind:      "change",
+				Target:    targetAudit,
+				Outcome:   "failed",
+			})
+			code := codeLeaseHeld
+			if errors.Is(leaseErr, ports.ErrInvalidInput) {
+				code = httpx.CodeInvalidRequest
+			}
+			return ScreenWSMessage{
+				Type:    "error",
+				Code:    code,
+				Message: "unable to acquire screen takeover lease",
+			}
+		}
+
+		boxLease, blErr := box.Screen().AcquireLease(sessCtx, ports.ScreenLeaseRequest{
+			BotID:      leaseBotKey,
+			Holder:     humanHolder,
+			Kind:       string(lifecycle.LeaseKindTakeover),
+			TTLSeconds: int(defaultLeaseTTL / time.Second),
+		})
+		if blErr != nil {
+			_ = h.leases.Release(context.WithoutCancel(sessCtx), comp.ID, leaseBotKey, lease.Fence)
+			if openedNewBox {
+				_ = box.Screen().Revoke(context.WithoutCancel(sessCtx), ports.ScreenRevokeRequest{SessionID: newSess.SessionID})
+			}
+			_, _ = h.recordAudit(sessCtx, AuditEvent{
+				AccountID: principal.AccountID,
+				Actor:     humanHolder,
+				BotID:     botID,
+				Action:    "computer.screen.takeover.end",
+				Kind:      "change",
+				Target:    targetAudit,
+				Outcome:   "failed",
+			})
+			return ScreenWSMessage{
+				Type:    "error",
+				Code:    codeLeaseHeld,
+				Message: "unable to acquire companion screen takeover lease",
+			}
+		}
+		newBoxFence := lease.Fence
+		if boxLease != nil && boxLease.Fence > 0 {
+			newBoxFence = boxLease.Fence
+		}
+
+		stateMu.Lock()
+		oldSessionID := curSessionID
+		if openedNewBox {
+			curSessionID = newSess.SessionID
+			curSessionCap = ports.ScreenCapabilityControl
+		}
+		curLease = lease
+		curBoxFence = newBoxFence
+		curHasLease = true
+		everHeldControl = true
+		curCap = ports.ScreenCapabilityControl
+		endAudited = false
+		stateMu.Unlock()
+
+		if openedNewBox {
+			startFramePump(newSess.SessionID)
+			if oldSessionID != "" && oldSessionID != newSess.SessionID {
+				_ = box.Screen().Revoke(context.WithoutCancel(sessCtx), ports.ScreenRevokeRequest{SessionID: oldSessionID})
+			}
+		}
+
+		exp := lease.ExpiresAt
+		h.logOutcome(sessCtx, principal.AccountID, botID, "", "screen_takeover_acquired")
+		return ScreenWSMessage{
+			Type:       "takeover_ack",
+			SessionID:  targetSessionID,
+			Capability: string(ports.ScreenCapabilityControl),
+			Holder:     lease.Holder,
+			Fence:      lease.Fence,
+			ExpiresAt:  &exp,
+		}
+	}
+
+	handleHandback := func() ScreenWSMessage {
+		leaseOpMu.Lock()
+		defer leaseOpMu.Unlock()
+
+		held, sid := releaseActiveControlLocked(sessCtx, "handback")
+		if held {
+			_, _ = h.recordAudit(sessCtx, AuditEvent{
+				AccountID: principal.AccountID,
+				Actor:     humanHolder,
+				BotID:     botID,
+				Action:    "computer.screen.takeover.end",
+				Kind:      "change",
+				Target:    fmt.Sprintf("computer:%s/screen:%s", comp.ID, sid),
+				Outcome:   "handback",
+			})
+			h.logOutcome(sessCtx, principal.AccountID, botID, "", "screen_handback")
+		}
+		return ScreenWSMessage{
+			Type:       "handback_ack",
+			SessionID:  sid,
+			Capability: string(ports.ScreenCapabilityView),
+		}
 	}
 
 	// Start initial frame stream pump for the opened session.
@@ -582,356 +984,12 @@ func (h *Handler) OpenComputerScreen(w http.ResponseWriter, r *http.Request, com
 		switch msgKind {
 		case "ping":
 			_ = writeJSON(ScreenWSMessage{Type: "pong"})
-
 		case "input":
-			stateMu.Lock()
-			capNow := curCap
-			sessCapNow := curSessionCap
-			held := curHasLease
-			fence := curLease.Fence
-			boxFence := curBoxFence
-			sid := curSessionID
-			stateMu.Unlock()
-
-			// Enforce view-only vs control separation AND human-session invariant.
-			if capNow != ports.ScreenCapabilityControl || sessCapNow != ports.ScreenCapabilityControl || !humanAllowed || !held {
-				reason := "view_only_input_denied"
-				msg := "computer control permission required"
-				if canControlPolicy && humanErr != nil {
-					reason = "non_human_control_denied"
-					msg = ErrHumanSessionRequired.Error()
-				}
-				h.recordAuthzRefusal(sessCtx, principal, "control", "openComputerScreen.input", http.StatusForbidden, reason)
-				h.logOutcome(sessCtx, principal.AccountID, botID, "", "screen_input_forbidden")
-				_ = writeJSON(ScreenWSMessage{
-					Type:    "error",
-					Code:    httpx.CodeForbidden,
-					Message: msg,
-				})
-				continue
-			}
-
-			// Live Casbin computer:control check on every active input frame.
-			allowedNow, enfErr := h.enforceControl(sessCtx, principal)
-			if enfErr != nil || !allowedNow {
-				reason := "policy_revoked"
-				if enfErr != nil {
-					reason = "authz_error"
-				}
-				h.recordAuthzRefusal(sessCtx, principal, "control", "openComputerScreen.input", http.StatusForbidden, reason)
-				releaseCtx, cancelRel := context.WithTimeout(context.WithoutCancel(tenantCtx), auditWriteTimeout)
-				releaseActiveControl(releaseCtx, "revoked")
-				cancelRel()
-				h.logOutcome(sessCtx, principal.AccountID, botID, "", "screen_input_revoked")
-				_ = writeJSON(ScreenWSMessage{
-					Type:    "error",
-					Code:    httpx.CodeForbidden,
-					Message: "computer control permission revoked",
-				})
-				continue
-			}
-
-			if _, err := h.leases.Validate(sessCtx, comp.ID, leaseBotKey, fence); err != nil {
-				releaseCtx, cancelRel := context.WithTimeout(context.WithoutCancel(tenantCtx), auditWriteTimeout)
-				releaseActiveControl(releaseCtx, "lease_lost")
-				cancelRel()
-				_ = writeJSON(ScreenWSMessage{
-					Type:    "error",
-					Code:    codeLeaseLost,
-					Message: "screen control lease lost",
-				})
-				continue
-			}
-
-			inReq := extractInputRequest(env)
-			if inReq.Kind == "" {
-				_ = writeJSON(ScreenWSMessage{
-					Type:    "error",
-					Code:    httpx.CodeInvalidRequest,
-					Message: "input.kind is required",
-				})
-				continue
-			}
-			inReq.BotID = leaseBotKey
-			inReq.SessionID = sid
-			inReq.Fence = boxFence
-
-			res, inErr := box.Input(sessCtx, inReq)
-			if inErr != nil {
-				errCode := httpx.CodeInvalidRequest
-				errMsg := "input rejected"
-				switch {
-				case errors.Is(inErr, ports.ErrBoxLeaseLost):
-					errCode = codeLeaseLost
-					errMsg = "screen control lease lost"
-				case errors.Is(inErr, ports.ErrBoxForbidden):
-					errCode = httpx.CodeForbidden
-					errMsg = "computer control permission required"
-				case errors.Is(inErr, ports.ErrComputerNotRunning), errors.Is(inErr, ports.ErrBotOffline):
-					errCode = codeComputerNotRunning
-					errMsg = "companion computer offline"
-				}
-				_ = writeJSON(ScreenWSMessage{
-					Type:    "error",
-					Code:    errCode,
-					Message: errMsg,
-				})
-				continue
-			}
-
-			accepted := true
-			outFence := fence
-			if res != nil {
-				accepted = res.Accepted
-				if res.Fence != 0 {
-					outFence = res.Fence
-				}
-			}
-			_ = writeJSON(ScreenWSMessage{
-				Type:     "input_ack",
-				Accepted: accepted,
-				Fence:    outFence,
-			})
-
+			_ = writeJSON(handleInput(env))
 		case "takeover":
-			// Takeover requires Casbin computer:control, an authenticated
-			// interactive human session, F2 Policy.Decide allow, and fail-closed
-			// start audit BEFORE preempting any lease. Any holder/actor fields
-			// sent by the client are ignored; holder is strictly humanHolder.
-			allowedNow, enfErr := h.enforceControl(sessCtx, principal)
-			if enfErr != nil || !allowedNow || humanErr != nil {
-				reason := "takeover_policy_denied"
-				msg := "computer control permission required"
-				if allowedNow && humanErr != nil {
-					reason = "non_human_takeover_denied"
-					msg = ErrHumanSessionRequired.Error()
-				}
-				h.recordAuthzRefusal(sessCtx, principal, "control", "openComputerScreen.takeover", http.StatusForbidden, reason)
-				h.logOutcome(sessCtx, principal.AccountID, botID, "", "screen_takeover_forbidden")
-				_ = writeJSON(ScreenWSMessage{
-					Type:    "error",
-					Code:    httpx.CodeForbidden,
-					Message: msg,
-				})
-				continue
-			}
-
-			if polErr := h.evaluatePolicy(sessCtx, principal, botID, "computer.screen.takeover", ports.ActionKindChange, fmt.Sprintf("computer:%s/screen", comp.ID), map[string]string{
-				"computer_id": comp.ID,
-			}); polErr != nil {
-				code := httpx.CodeUnavailable
-				msg := "policy engine unavailable"
-				if errors.Is(polErr, ErrPolicyDenied) {
-					code = httpx.CodeForbidden
-					msg = ErrPolicyDenied.Error()
-					h.recordAuthzRefusal(sessCtx, principal, "control", "openComputerScreen.takeover", http.StatusForbidden, "f2_policy_deny")
-				}
-				h.logOutcome(sessCtx, principal.AccountID, botID, "", "screen_takeover_policy_denied")
-				_ = writeJSON(ScreenWSMessage{
-					Type:    "error",
-					Code:    code,
-					Message: msg,
-				})
-				continue
-			}
-
-			// Repeat takeover by the current control holder is idempotent:
-			// renew leases cleanly without releasing the held lease.
-			stateMu.Lock()
-			alreadyHeld := curHasLease && curLease.Holder == humanHolder && curSessionCap == ports.ScreenCapabilityControl
-			existingLease := curLease
-			existingSid := curSessionID
-			existingSessCap := curSessionCap
-			stateMu.Unlock()
-
-			if alreadyHeld {
-				renewed, rErr := h.leases.Renew(sessCtx, comp.ID, leaseBotKey, existingLease.Fence, defaultLeaseTTL)
-				if rErr == nil {
-					boxLease, blErr := box.Screen().AcquireLease(sessCtx, ports.ScreenLeaseRequest{
-						BotID:      leaseBotKey,
-						Holder:     humanHolder,
-						Kind:       string(lifecycle.LeaseKindTakeover),
-						TTLSeconds: int(defaultLeaseTTL / time.Second),
-					})
-					if blErr == nil {
-						stateMu.Lock()
-						if curHasLease && curLease.Fence == existingLease.Fence {
-							curLease = renewed
-							if boxLease != nil && boxLease.Fence > 0 {
-								curBoxFence = boxLease.Fence
-							}
-						}
-						stateMu.Unlock()
-						exp := renewed.ExpiresAt
-						_ = writeJSON(ScreenWSMessage{
-							Type:       "takeover_ack",
-							SessionID:  existingSid,
-							Capability: string(ports.ScreenCapabilityControl),
-							Holder:     renewed.Holder,
-							Fence:      renewed.Fence,
-							ExpiresAt:  &exp,
-						})
-						continue
-					}
-				}
-				// Existing lease expired or was preempted externally; fall through to fresh takeover.
-			}
-
-			// Fail-closed: persist start audit row BEFORE preempting any active bot lease.
-			if _, auditErr := h.recordAudit(sessCtx, AuditEvent{
-				AccountID: principal.AccountID,
-				Actor:     humanHolder,
-				BotID:     botID,
-				Action:    "computer.screen.takeover.start",
-				Kind:      "change",
-				Target:    fmt.Sprintf("computer:%s/screen:%s", comp.ID, existingSid),
-				Outcome:   "allow",
-			}); auditErr != nil {
-				_ = writeJSON(ScreenWSMessage{
-					Type:    "error",
-					Code:    httpx.CodeUnavailable,
-					Message: ErrAuditUnavailable.Error(),
-				})
-				continue
-			}
-
-			// Upgrade view-only box screen session to a control-capable session so
-			// box.Input receives a control-authorized SessionID.
-			var (
-				newSess      *ports.ScreenSession
-				openedNewBox bool
-			)
-			targetSessionID := existingSid
-			if existingSessCap != ports.ScreenCapabilityControl {
-				var openErr error
-				newSess, openErr = box.Screen().Open(sessCtx, ports.ScreenOpenRequest{
-					BotID:      leaseBotKey,
-					Mode:       mode,
-					Capability: ports.ScreenCapabilityControl,
-					MaxFPS:     fps,
-				})
-				if openErr != nil {
-					_ = writeJSON(ScreenWSMessage{
-						Type:    "error",
-						Code:    codeComputerNotRunning,
-						Message: "unable to open companion control screen session",
-					})
-					continue
-				}
-				targetSessionID = newSess.SessionID
-				openedNewBox = true
-			}
-
-			lease, leaseErr := h.leases.Acquire(sessCtx, lifecycle.LeaseRequest{
-				ComputerID: comp.ID,
-				BotID:      leaseBotKey,
-				Holder:     humanHolder,
-				Kind:       lifecycle.LeaseKindTakeover,
-				TTL:        defaultLeaseTTL,
-				Force:      env.Force,
-			})
-			if leaseErr != nil {
-				if openedNewBox {
-					_ = box.Screen().Revoke(context.WithoutCancel(sessCtx), ports.ScreenRevokeRequest{SessionID: newSess.SessionID})
-				}
-				code := codeLeaseHeld
-				if errors.Is(leaseErr, ports.ErrInvalidInput) {
-					code = httpx.CodeInvalidRequest
-				}
-				_ = writeJSON(ScreenWSMessage{
-					Type:    "error",
-					Code:    code,
-					Message: "unable to acquire screen takeover lease",
-				})
-				continue
-			}
-
-			boxLease, blErr := box.Screen().AcquireLease(sessCtx, ports.ScreenLeaseRequest{
-				BotID:      leaseBotKey,
-				Holder:     humanHolder,
-				Kind:       string(lifecycle.LeaseKindTakeover),
-				TTLSeconds: int(defaultLeaseTTL / time.Second),
-			})
-			if blErr != nil {
-				_ = h.leases.Release(context.WithoutCancel(sessCtx), comp.ID, leaseBotKey, lease.Fence)
-				if openedNewBox {
-					_ = box.Screen().Revoke(context.WithoutCancel(sessCtx), ports.ScreenRevokeRequest{SessionID: newSess.SessionID})
-				}
-				_ = writeJSON(ScreenWSMessage{
-					Type:    "error",
-					Code:    codeLeaseHeld,
-					Message: "unable to acquire companion screen takeover lease",
-				})
-				continue
-			}
-			newBoxFence := lease.Fence
-			if boxLease != nil && boxLease.Fence > 0 {
-				newBoxFence = boxLease.Fence
-			}
-
-			stateMu.Lock()
-			oldSessionID := curSessionID
-			if openedNewBox {
-				curSessionID = newSess.SessionID
-				curSessionCap = ports.ScreenCapabilityControl
-			}
-			curLease = lease
-			curBoxFence = newBoxFence
-			curHasLease = true
-			everHeldControl = true
-			curCap = ports.ScreenCapabilityControl
-			endAudited = false
-			stateMu.Unlock()
-
-			if openedNewBox {
-				startFramePump(newSess.SessionID)
-				if oldSessionID != "" && oldSessionID != newSess.SessionID {
-					_ = box.Screen().Revoke(context.WithoutCancel(sessCtx), ports.ScreenRevokeRequest{SessionID: oldSessionID})
-				}
-			}
-
-			exp := lease.ExpiresAt
-			h.logOutcome(sessCtx, principal.AccountID, botID, "", "screen_takeover_acquired")
-			_ = writeJSON(ScreenWSMessage{
-				Type:       "takeover_ack",
-				SessionID:  targetSessionID,
-				Capability: string(ports.ScreenCapabilityControl),
-				Holder:     lease.Holder,
-				Fence:      lease.Fence,
-				ExpiresAt:  &exp,
-			})
-
+			_ = writeJSON(handleTakeover(env))
 		case "handback":
-			stateMu.Lock()
-			held := curHasLease
-			fence := curLease.Fence
-			boxFence := curBoxFence
-			sid := curSessionID
-			curHasLease = false
-			curCap = ports.ScreenCapabilityView
-			stateMu.Unlock()
-
-			if held {
-				_ = box.Screen().ReleaseLease(sessCtx, ports.ScreenReleaseLeaseRequest{BotID: leaseBotKey, Fence: boxFence})
-				_ = h.leases.Release(sessCtx, comp.ID, leaseBotKey, fence)
-				_, _ = h.recordAudit(sessCtx, AuditEvent{
-					AccountID: principal.AccountID,
-					Actor:     humanHolder,
-					BotID:     botID,
-					Action:    "computer.screen.takeover.end",
-					Kind:      "change",
-					Target:    fmt.Sprintf("computer:%s/screen:%s", comp.ID, sid),
-					Outcome:   "handback",
-				})
-				auditControlEnd(sid, "handback")
-				h.logOutcome(sessCtx, principal.AccountID, botID, "", "screen_handback")
-			}
-			_ = writeJSON(ScreenWSMessage{
-				Type:       "handback_ack",
-				SessionID:  sid,
-				Capability: string(ports.ScreenCapabilityView),
-			})
-
+			_ = writeJSON(handleHandback())
 		default:
 			_ = writeJSON(ScreenWSMessage{
 				Type:    "error",

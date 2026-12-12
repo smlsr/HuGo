@@ -174,12 +174,22 @@ func (b *errExecBox) Exec(_ context.Context, _ ports.ExecRequest, out chan<- por
 func TestBoxExecTerminalSessionBufCapEmitCancelAndErrorScrub(t *testing.T) {
 	fakeBox := computerfake.NewBox()
 
-	// 1. Buffer cap at maxTerminalLineBufBytes returns ErrInvalidInput.
+	// 1. Buffer cap at maxTerminalLineBufBytes returns ErrInvalidInput and resets
+	// s.buf so subsequent valid commands on the same session are not wedged.
+	fakeBox.ScriptExec(
+		func(req ports.ExecRequest) bool {
+			return len(req.Argv) == 1 && req.Argv[0] == "whoami"
+		},
+		computerfake.ScriptedExec{
+			Chunks:   []ports.ExecChunk{{Stream: ports.ExecStreamStdout, Data: []byte("hugo\n")}},
+			ExitCode: 0,
+		},
+	)
 	sess := &boxExecTerminalSession{
 		id:     "term-1",
 		box:    fakeBox,
 		cwd:    ports.BoxHomeDir,
-		outCh:  make(chan []byte, 1),
+		outCh:  make(chan []byte, 4),
 		doneCh: make(chan struct{}),
 	}
 	oversized := make([]byte, maxTerminalLineBufBytes+1)
@@ -189,14 +199,31 @@ func TestBoxExecTerminalSessionBufCapEmitCancelAndErrorScrub(t *testing.T) {
 	if err := sess.Write(context.Background(), oversized); !errors.Is(err, ports.ErrInvalidInput) {
 		t.Fatalf("oversized Write err = %v, want ErrInvalidInput", err)
 	}
+	if err := sess.Write(context.Background(), []byte("whoami\n")); err != nil {
+		t.Fatalf("valid Write after overflow failed (session wedged): %v", err)
+	}
+	recoveredChunk, err := sess.Read(context.Background())
+	if err != nil {
+		t.Fatalf("Read after overflow recovery: %v", err)
+	}
+	if strings.TrimSpace(string(recoveredChunk)) != "hugo" {
+		t.Fatalf("recovered output = %q, want hugo", string(recoveredChunk))
+	}
 
 	// 2. emit never deadlocks when outCh is full and ctx is canceled.
-	sess.outCh <- []byte("fill-channel")
+	fullSess := &boxExecTerminalSession{
+		id:     "term-full",
+		box:    fakeBox,
+		cwd:    ports.BoxHomeDir,
+		outCh:  make(chan []byte, 1),
+		doneCh: make(chan struct{}),
+	}
+	fullSess.outCh <- []byte("fill-channel")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
 	done := make(chan struct{})
 	go func() {
-		sess.emit(ctx, []byte("would-block"))
+		fullSess.emit(ctx, []byte("would-block"))
 		close(done)
 	}()
 	select {
