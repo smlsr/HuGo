@@ -9,7 +9,9 @@ import 'dart:convert';
 import 'package:hugo_api/src/deserialize.dart';
 import 'package:dio/dio.dart';
 
+import 'package:hugo_api/src/model/entitlements.dart';
 import 'package:hugo_api/src/model/problem.dart';
+import 'package:hugo_api/src/model/put_entitlement_overrides_request.dart';
 
 class EntitlementsApi {
 
@@ -18,7 +20,7 @@ class EntitlementsApi {
   const EntitlementsApi(this._dio);
 
   /// Get entitlements
-  /// 
+  /// Returns the authenticated account&#39;s resolved plan entitlements (plan defaults merged with active operator overrides), organization per-member sub-allocations, and current resource usage (bots, managed and own-provider companions, local Docker computers, always-on companions, monthly included cloud computer hours, max routines per bot, and monthly cloud inference credit used).  - Enforced by the shared Casbin enforcer (&#x60;x-authz: {obj: entitlement, act: read}&#x60;)   in domain &#x60;acct:&lt;account_id&gt;&#x60;. - Unauthenticated callers receive &#x60;401 invalid_credentials&#x60;; callers without   &#x60;entitlement:read&#x60; (such as &#x60;approver&#x60;) receive &#x60;403 forbidden&#x60;; callers   addressing another tenant&#39;s account receive &#x60;404 not_found&#x60; without leaking   existence. 
   ///
   /// Parameters:
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
@@ -28,9 +30,9 @@ class EntitlementsApi {
   /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
   /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
   ///
-  /// Returns a [Future] containing a [Response] with a [Map<String, Object?>] as data
+  /// Returns a [Future] containing a [Response] with a [Entitlements] as data
   /// Throws [DioException] if API call or serialization fails
-  Future<Response<Map<String, Object?>>> getEntitlements({ 
+  Future<Response<Entitlements>> getEntitlements({ 
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -69,11 +71,11 @@ class EntitlementsApi {
       onReceiveProgress: onReceiveProgress,
     );
 
-    Map<String, Object?>? _responseData;
+    Entitlements? _responseData;
 
     try {
 final rawData = _response.data;
-_responseData = rawData == null ? null : deserialize<Map<String, Object?>, Object?>(rawData, 'Map<String, Object?>', growable: true);
+_responseData = rawData == null ? null : deserialize<Entitlements, Entitlements>(rawData, 'Entitlements', growable: true);
 
     } catch (error, stackTrace) {
       throw DioException(
@@ -85,7 +87,7 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
       );
     }
 
-    return Response<Map<String, Object?>>(
+    return Response<Entitlements>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,
@@ -98,11 +100,11 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
   }
 
   /// Put entitlement overrides
-  /// 
+  /// Sets or clears operator entitlement overrides (and optional organization per-member sub-allocations) for a target account, recording the mandatory audit &#x60;reason&#x60; and operator principal on every persisted row in &#x60;account_entitlement_overrides&#x60;.  - Enforced by the shared Casbin enforcer (&#x60;x-authz: {obj: platform, act: admin}&#x60;).   Non-operator callers in the same account receive &#x60;403 forbidden&#x60;; callers   addressing another account without platform admin receive &#x60;404 not_found&#x60;. - Missing or blank &#x60;reason&#x60;, unknown override keys, or invalid override values   are rejected with &#x60;422 validation_failed&#x60;. 
   ///
   /// Parameters:
-  /// * [accountId] 
-  /// * [requestBody] 
+  /// * [accountId] - Target tenant account ULID (or slug).
+  /// * [putEntitlementOverridesRequest] 
   /// * [idempotencyKey] 
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
@@ -111,11 +113,11 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
   /// * [onSendProgress] - A [ProgressCallback] that can be used to get the send progress
   /// * [onReceiveProgress] - A [ProgressCallback] that can be used to get the receive progress
   ///
-  /// Returns a [Future] containing a [Response] with a [Map<String, Object?>] as data
+  /// Returns a [Future] containing a [Response] with a [Entitlements] as data
   /// Throws [DioException] if API call or serialization fails
-  Future<Response<Map<String, Object?>>> putEntitlementOverrides({ 
+  Future<Response<Entitlements>> putEntitlementOverrides({ 
     required String accountId,
-    required Map<String, Object?> requestBody,
+    required PutEntitlementOverridesRequest putEntitlementOverridesRequest,
     String? idempotencyKey,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
@@ -152,7 +154,7 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
     dynamic _bodyData;
 
     try {
-      _bodyData = jsonEncode(requestBody);
+      _bodyData = jsonEncode(putEntitlementOverridesRequest);
 
     } catch(error, stackTrace) {
       throw DioException(
@@ -175,11 +177,11 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
       onReceiveProgress: onReceiveProgress,
     );
 
-    Map<String, Object?>? _responseData;
+    Entitlements? _responseData;
 
     try {
 final rawData = _response.data;
-_responseData = rawData == null ? null : deserialize<Map<String, Object?>, Object?>(rawData, 'Map<String, Object?>', growable: true);
+_responseData = rawData == null ? null : deserialize<Entitlements, Entitlements>(rawData, 'Entitlements', growable: true);
 
     } catch (error, stackTrace) {
       throw DioException(
@@ -191,7 +193,7 @@ _responseData = rawData == null ? null : deserialize<Map<String, Object?>, Objec
       );
     }
 
-    return Response<Map<String, Object?>>(
+    return Response<Entitlements>(
       data: _responseData,
       headers: _response.headers,
       isRedirect: _response.isRedirect,

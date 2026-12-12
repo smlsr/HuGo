@@ -1161,10 +1161,226 @@ components:
       type: object
       description: 'Balance: fields are completed by the owning ticket before code (rule 18).'
       additionalProperties: true
+    EntitlementLimits:
+      type: object
+      description: Effective resource limits and allowed compute options resolved from the account's plan merged with operator overrides.
+      required:
+        - max_bots
+        - max_companions
+        - max_always_on
+        - allowed_sizes
+        - allowed_providers
+        - computer_hours_per_mo
+        - max_routines_per_bot
+        - inference_credit_usd
+      properties:
+        max_bots:
+          type: integer
+          minimum: 0
+          description: Maximum active (non-deleted) bots permitted for the account.
+        max_companions:
+          type: integer
+          minimum: 0
+          description: Maximum non-gone cloud companion computers (HUGO-managed and own-provider combined; local Docker computers are excluded).
+        max_always_on:
+          type: integer
+          minimum: 0
+          description: Maximum always-on cloud companion computers permitted concurrently.
+        allowed_sizes:
+          type: array
+          description: Permitted computer sizes (`small`, `standard`, `large`).
+          items:
+            type: string
+            enum:
+              - small
+              - standard
+              - large
+        allowed_providers:
+          type: array
+          description: Permitted computer providers (`docker`, `e2b`, `fly`).
+          items:
+            type: string
+            enum:
+              - docker
+              - e2b
+              - fly
+        computer_hours_per_mo:
+          type: integer
+          minimum: 0
+          description: Monthly included cloud companion computer hours (own-provider and local Docker computers consume 0 included hours).
+        max_routines_per_bot:
+          type: integer
+          minimum: 0
+          description: Maximum routines permitted per bot (defaults to 50).
+        inference_credit_usd:
+          type: number
+          format: double
+          minimum: 0
+          description: Monthly included HUGO Inference credit allowance in USD.
+    EntitlementUsage:
+      type: object
+      description: Current account resource usage evaluated against resolved entitlements.
+      required:
+        - bots
+        - companions
+        - managed_companions
+        - own_provider_companions
+        - local_docker_computers
+        - always_on
+        - computer_hours_used
+        - routines_max_per_bot
+        - inference_credit_used_usd
+      properties:
+        bots:
+          type: integer
+          minimum: 0
+          description: Active (non-deleted) bots currently in the account.
+        companions:
+          type: integer
+          minimum: 0
+          description: Non-gone companion computers counted toward `max_companions` (managed + own-provider; local Docker computers are not counted).
+        managed_companions:
+          type: integer
+          minimum: 0
+          description: Non-gone HUGO-managed cloud companion computers (count toward both `max_companions` and included computer hours).
+        own_provider_companions:
+          type: integer
+          minimum: 0
+          description: Non-gone companions on the account's own provider connection (count toward `max_companions` but consume 0 included computer hours).
+        local_docker_computers:
+          type: integer
+          minimum: 0
+          description: Non-gone local Docker computers on the user's own machine (excluded from `max_companions` and included hours).
+        always_on:
+          type: integer
+          minimum: 0
+          description: Non-gone cloud companion computers currently configured with `always_on = true`.
+        computer_hours_used:
+          type: number
+          format: double
+          minimum: 0
+          description: Included HUGO cloud companion hours consumed in the current UTC billing month (excludes own-provider/BYOK and local Docker usage).
+        routines_max_per_bot:
+          type: integer
+          minimum: 0
+          description: Highest number of routines currently configured on any single bot in the account.
+        inference_credit_used_usd:
+          type: number
+          format: double
+          minimum: 0
+          description: HUGO-cloud-billed inference credit consumed in the current UTC billing month in USD.
+    EntitlementOverrideEntry:
+      type: object
+      description: One operator-applied override row persisted in `account_entitlement_overrides`.
+      required:
+        - key
+        - value
+        - set_by
+        - reason
+        - set_at
+      properties:
+        key:
+          type: string
+          description: Canonical entitlement override key (e.g. `max_companions`, `allowed_sizes`, `member_allocations`, or `member_allocation:<user_id>`).
+        value:
+          description: JSON value stored for this override key.
+        set_by:
+          type: string
+          description: Operator principal identifier that recorded the override.
+        reason:
+          type: string
+          description: Required audit reason recorded when setting the override.
+        set_at:
+          type: string
+          format: date-time
+          description: UTC RFC 3339 timestamp when the override was written.
+    MemberAllocation:
+      type: object
+      description: Organization-level per-member sub-allocation cap within the account's pooled entitlement limits.
+      required:
+        - user_id
+      properties:
+        user_id:
+          type: string
+          description: Member user ULID, or `*` for the organization-wide default per-member cap.
+        max_companions:
+          type: integer
+          minimum: 0
+          description: Maximum companion computers allocated to this member out of the organization pool.
+        max_bots:
+          type: integer
+          minimum: 0
+          description: Maximum active bots allocated to this member out of the organization pool.
+        max_always_on:
+          type: integer
+          minimum: 0
+          description: Maximum always-on companions allocated to this member out of the organization pool.
+        computer_hours_per_mo:
+          type: integer
+          minimum: 0
+          description: Monthly included cloud companion hours allocated to this member out of the organization pool.
+    PutEntitlementOverridesRequest:
+      type: object
+      description: Operator request to set or clear per-account entitlement overrides and optional per-member sub-allocations. Runtime validation requires a non-empty `reason` and at least one entry in `overrides`, `clear`, or `member_allocations`.
+      additionalProperties: true
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 1000
+          description: Mandatory non-empty audit reason explaining why the operator is changing this account's overrides.
+        overrides:
+          type: object
+          description: Map of canonical entitlement key to override JSON value; setting a key to `null` clears that override.
+          additionalProperties: true
+        clear:
+          type: array
+          description: Optional list of entitlement override keys to remove and revert to plan defaults.
+          items:
+            type: string
+        member_allocations:
+          type: array
+          description: Optional organization per-member sub-allocations persisted under the `member_allocations` override key.
+          items:
+            $ref: '#/components/schemas/MemberAllocation'
     Entitlements:
       type: object
-      description: 'Entitlements: fields are completed by the owning ticket before code (rule 18).'
-      additionalProperties: true
+      description: Resolved plan entitlements, active operator overrides, organization per-member sub-allocations, and current resource usage for an account.
+      required:
+        - account_id
+        - plan_id
+        - plan_name
+        - limits
+        - plan_defaults
+        - usage
+        - overrides
+        - member_allocations
+      properties:
+        account_id:
+          type: string
+          description: Canonical tenant account ULID.
+        plan_id:
+          type: string
+          description: Account subscription plan identifier (e.g. `free`, `pro`, `team`).
+        plan_name:
+          type: string
+          description: Human-readable subscription plan name.
+        limits:
+          $ref: '#/components/schemas/EntitlementLimits'
+        plan_defaults:
+          $ref: '#/components/schemas/EntitlementLimits'
+        usage:
+          $ref: '#/components/schemas/EntitlementUsage'
+        overrides:
+          type: array
+          description: Active operator entitlement overrides ordered deterministically by `key`.
+          items:
+            $ref: '#/components/schemas/EntitlementOverrideEntry'
+        member_allocations:
+          type: array
+          description: Organization per-member sub-allocations ordered deterministically by `user_id`.
+          items:
+            $ref: '#/components/schemas/MemberAllocation'
     AuditEvent:
       type: object
       description: Projection of table `audit_events` (secret and tenant columns never returned).

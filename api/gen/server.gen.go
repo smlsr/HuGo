@@ -8,6 +8,7 @@ import (
 	"compress/flate"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +23,48 @@ import (
 	"github.com/oapi-codegen/runtime"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
+
+// Defines values for EntitlementLimitsAllowedProviders.
+const (
+	Docker EntitlementLimitsAllowedProviders = "docker"
+	E2b    EntitlementLimitsAllowedProviders = "e2b"
+	Fly    EntitlementLimitsAllowedProviders = "fly"
+)
+
+// Valid indicates whether the value is a known member of the EntitlementLimitsAllowedProviders enum.
+func (e EntitlementLimitsAllowedProviders) Valid() bool {
+	switch e {
+	case Docker:
+		return true
+	case E2b:
+		return true
+	case Fly:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EntitlementLimitsAllowedSizes.
+const (
+	Large    EntitlementLimitsAllowedSizes = "large"
+	Small    EntitlementLimitsAllowedSizes = "small"
+	Standard EntitlementLimitsAllowedSizes = "standard"
+)
+
+// Valid indicates whether the value is a known member of the EntitlementLimitsAllowedSizes enum.
+func (e EntitlementLimitsAllowedSizes) Valid() bool {
+	switch e {
+	case Large:
+		return true
+	case Small:
+		return true
+	case Standard:
+		return true
+	default:
+		return false
+	}
+}
 
 // Account Projection of table `accounts` (secret and tenant columns never returned).
 type Account struct {
@@ -151,8 +194,113 @@ type Device struct {
 	Version    *string    `json:"version,omitempty"`
 }
 
-// Entitlements Entitlements: fields are completed by the owning ticket before code (rule 18).
-type Entitlements map[string]any
+// EntitlementLimits Effective resource limits and allowed compute options resolved from the account's plan merged with operator overrides.
+type EntitlementLimits struct {
+	// AllowedProviders Permitted computer providers (`docker`, `e2b`, `fly`).
+	AllowedProviders []EntitlementLimitsAllowedProviders `json:"allowed_providers"`
+
+	// AllowedSizes Permitted computer sizes (`small`, `standard`, `large`).
+	AllowedSizes []EntitlementLimitsAllowedSizes `json:"allowed_sizes"`
+
+	// ComputerHoursPerMo Monthly included cloud companion computer hours (own-provider and local Docker computers consume 0 included hours).
+	ComputerHoursPerMo int `json:"computer_hours_per_mo"`
+
+	// InferenceCreditUsd Monthly included HUGO Inference credit allowance in USD.
+	InferenceCreditUsd float64 `json:"inference_credit_usd"`
+
+	// MaxAlwaysOn Maximum always-on cloud companion computers permitted concurrently.
+	MaxAlwaysOn int `json:"max_always_on"`
+
+	// MaxBots Maximum active (non-deleted) bots permitted for the account.
+	MaxBots int `json:"max_bots"`
+
+	// MaxCompanions Maximum non-gone cloud companion computers (HUGO-managed and own-provider combined; local Docker computers are excluded).
+	MaxCompanions int `json:"max_companions"`
+
+	// MaxRoutinesPerBot Maximum routines permitted per bot (defaults to 50).
+	MaxRoutinesPerBot int `json:"max_routines_per_bot"`
+}
+
+// EntitlementLimitsAllowedProviders defines model for EntitlementLimits.AllowedProviders.
+type EntitlementLimitsAllowedProviders string
+
+// EntitlementLimitsAllowedSizes defines model for EntitlementLimits.AllowedSizes.
+type EntitlementLimitsAllowedSizes string
+
+// EntitlementOverrideEntry One operator-applied override row persisted in `account_entitlement_overrides`.
+type EntitlementOverrideEntry struct {
+	// Key Canonical entitlement override key (e.g. `max_companions`, `allowed_sizes`, `member_allocations`, or `member_allocation:<user_id>`).
+	Key string `json:"key"`
+
+	// Reason Required audit reason recorded when setting the override.
+	Reason string `json:"reason"`
+
+	// SetAt UTC RFC 3339 timestamp when the override was written.
+	SetAt time.Time `json:"set_at"`
+
+	// SetBy Operator principal identifier that recorded the override.
+	SetBy string `json:"set_by"`
+
+	// Value JSON value stored for this override key.
+	Value any `json:"value"`
+}
+
+// EntitlementUsage Current account resource usage evaluated against resolved entitlements.
+type EntitlementUsage struct {
+	// AlwaysOn Non-gone cloud companion computers currently configured with `always_on = true`.
+	AlwaysOn int `json:"always_on"`
+
+	// Bots Active (non-deleted) bots currently in the account.
+	Bots int `json:"bots"`
+
+	// Companions Non-gone companion computers counted toward `max_companions` (managed + own-provider; local Docker computers are not counted).
+	Companions int `json:"companions"`
+
+	// ComputerHoursUsed Included HUGO cloud companion hours consumed in the current UTC billing month (excludes own-provider/BYOK and local Docker usage).
+	ComputerHoursUsed float64 `json:"computer_hours_used"`
+
+	// InferenceCreditUsedUsd HUGO-cloud-billed inference credit consumed in the current UTC billing month in USD.
+	InferenceCreditUsedUsd float64 `json:"inference_credit_used_usd"`
+
+	// LocalDockerComputers Non-gone local Docker computers on the user's own machine (excluded from `max_companions` and included hours).
+	LocalDockerComputers int `json:"local_docker_computers"`
+
+	// ManagedCompanions Non-gone HUGO-managed cloud companion computers (count toward both `max_companions` and included computer hours).
+	ManagedCompanions int `json:"managed_companions"`
+
+	// OwnProviderCompanions Non-gone companions on the account's own provider connection (count toward `max_companions` but consume 0 included computer hours).
+	OwnProviderCompanions int `json:"own_provider_companions"`
+
+	// RoutinesMaxPerBot Highest number of routines currently configured on any single bot in the account.
+	RoutinesMaxPerBot int `json:"routines_max_per_bot"`
+}
+
+// Entitlements Resolved plan entitlements, active operator overrides, organization per-member sub-allocations, and current resource usage for an account.
+type Entitlements struct {
+	// AccountId Canonical tenant account ULID.
+	AccountId string `json:"account_id"`
+
+	// Limits Effective resource limits and allowed compute options resolved from the account's plan merged with operator overrides.
+	Limits EntitlementLimits `json:"limits"`
+
+	// MemberAllocations Organization per-member sub-allocations ordered deterministically by `user_id`.
+	MemberAllocations []MemberAllocation `json:"member_allocations"`
+
+	// Overrides Active operator entitlement overrides ordered deterministically by `key`.
+	Overrides []EntitlementOverrideEntry `json:"overrides"`
+
+	// PlanDefaults Effective resource limits and allowed compute options resolved from the account's plan merged with operator overrides.
+	PlanDefaults EntitlementLimits `json:"plan_defaults"`
+
+	// PlanId Account subscription plan identifier (e.g. `free`, `pro`, `team`).
+	PlanId string `json:"plan_id"`
+
+	// PlanName Human-readable subscription plan name.
+	PlanName string `json:"plan_name"`
+
+	// Usage Current account resource usage evaluated against resolved entitlements.
+	Usage EntitlementUsage `json:"usage"`
+}
 
 // FleetReport defines model for FleetReport.
 type FleetReport struct {
@@ -261,6 +409,24 @@ type Me struct {
 	UserId string `json:"user_id"`
 }
 
+// MemberAllocation Organization-level per-member sub-allocation cap within the account's pooled entitlement limits.
+type MemberAllocation struct {
+	// ComputerHoursPerMo Monthly included cloud companion hours allocated to this member out of the organization pool.
+	ComputerHoursPerMo *int `json:"computer_hours_per_mo,omitempty"`
+
+	// MaxAlwaysOn Maximum always-on companions allocated to this member out of the organization pool.
+	MaxAlwaysOn *int `json:"max_always_on,omitempty"`
+
+	// MaxBots Maximum active bots allocated to this member out of the organization pool.
+	MaxBots *int `json:"max_bots,omitempty"`
+
+	// MaxCompanions Maximum companion computers allocated to this member out of the organization pool.
+	MaxCompanions *int `json:"max_companions,omitempty"`
+
+	// UserId Member user ULID, or `*` for the organization-wide default per-member cap.
+	UserId string `json:"user_id"`
+}
+
 // MemoryFile Projection of table `memory_files` (secret and tenant columns never returned).
 type MemoryFile struct {
 	BotId     *string    `json:"bot_id,omitempty"`
@@ -351,6 +517,22 @@ type PushToken struct {
 	Id        *string    `json:"id,omitempty"`
 	Platform  *string    `json:"platform,omitempty"`
 	UserId    *string    `json:"user_id,omitempty"`
+}
+
+// PutEntitlementOverridesRequest Operator request to set or clear per-account entitlement overrides and optional per-member sub-allocations. Runtime validation requires a non-empty `reason` and at least one entry in `overrides`, `clear`, or `member_allocations`.
+type PutEntitlementOverridesRequest struct {
+	// Clear Optional list of entitlement override keys to remove and revert to plan defaults.
+	Clear *[]string `json:"clear,omitempty"`
+
+	// MemberAllocations Optional organization per-member sub-allocations persisted under the `member_allocations` override key.
+	MemberAllocations *[]MemberAllocation `json:"member_allocations,omitempty"`
+
+	// Overrides Map of canonical entitlement key to override JSON value; setting a key to `null` clears that override.
+	Overrides *map[string]any `json:"overrides,omitempty"`
+
+	// Reason Mandatory non-empty audit reason explaining why the operator is changing this account's overrides.
+	Reason               *string        `json:"reason,omitempty"`
+	AdditionalProperties map[string]any `json:"-"`
 }
 
 // RegistryPlugin Projection of table `registry_plugins` (secret and tenant columns never returned).
@@ -508,9 +690,6 @@ type UpdateMemberRoleJSONBody map[string]any
 type UpdateMemberRoleParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
-
-// PutEntitlementOverridesJSONBody defines body for PutEntitlementOverrides for application/json ContentType.
-type PutEntitlementOverridesJSONBody map[string]any
 
 // PutEntitlementOverridesParams defines parameters for PutEntitlementOverrides.
 type PutEntitlementOverridesParams struct {
@@ -1411,7 +1590,7 @@ type InviteMemberJSONRequestBody InviteMemberJSONBody
 type UpdateMemberRoleJSONRequestBody UpdateMemberRoleJSONBody
 
 // PutEntitlementOverridesJSONRequestBody defines body for PutEntitlementOverrides for application/json ContentType.
-type PutEntitlementOverridesJSONRequestBody PutEntitlementOverridesJSONBody
+type PutEntitlementOverridesJSONRequestBody = PutEntitlementOverridesRequest
 
 // PutPlanJSONRequestBody defines body for PutPlan for application/json ContentType.
 type PutPlanJSONRequestBody PutPlanJSONBody
@@ -1656,6 +1835,119 @@ type ScimCreateUserJSONRequestBody ScimCreateUserJSONBody
 // ScimPatchUserJSONRequestBody defines body for ScimPatchUser for application/json ContentType.
 type ScimPatchUserJSONRequestBody ScimPatchUserJSONBody
 
+// Getter for additional properties for PutEntitlementOverridesRequest. Returns the specified
+// element and whether it was found
+func (a PutEntitlementOverridesRequest) Get(fieldName string) (value any, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for PutEntitlementOverridesRequest
+func (a *PutEntitlementOverridesRequest) Set(fieldName string, value any) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]any)
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for PutEntitlementOverridesRequest to handle AdditionalProperties
+func (a *PutEntitlementOverridesRequest) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := runtime.JSONUnmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["clear"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Clear)
+		if err != nil {
+			return fmt.Errorf("error reading 'clear': %w", err)
+		}
+		delete(object, "clear")
+	}
+
+	if raw, found := object["member_allocations"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.MemberAllocations)
+		if err != nil {
+			return fmt.Errorf("error reading 'member_allocations': %w", err)
+		}
+		delete(object, "member_allocations")
+	}
+
+	if raw, found := object["overrides"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Overrides)
+		if err != nil {
+			return fmt.Errorf("error reading 'overrides': %w", err)
+		}
+		delete(object, "overrides")
+	}
+
+	if raw, found := object["reason"]; found {
+		err = runtime.JSONUnmarshal(raw, &a.Reason)
+		if err != nil {
+			return fmt.Errorf("error reading 'reason': %w", err)
+		}
+		delete(object, "reason")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]any)
+		for fieldName, fieldBuf := range object {
+			var fieldVal any
+			err := runtime.JSONUnmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for PutEntitlementOverridesRequest to handle AdditionalProperties
+func (a PutEntitlementOverridesRequest) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	if a.Clear != nil {
+		object["clear"], err = runtime.JSONMarshal(a.Clear)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'clear': %w", err)
+		}
+	}
+
+	if a.MemberAllocations != nil {
+		object["member_allocations"], err = runtime.JSONMarshal(a.MemberAllocations)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'member_allocations': %w", err)
+		}
+	}
+
+	if a.Overrides != nil {
+		object["overrides"], err = runtime.JSONMarshal(a.Overrides)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'overrides': %w", err)
+		}
+	}
+
+	if a.Reason != nil {
+		object["reason"], err = runtime.JSONMarshal(a.Reason)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'reason': %w", err)
+		}
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = runtime.JSONMarshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return runtime.JSONMarshal(object)
+}
+
 // RequestEditorFn is the function signature for the RequestEditor callback function
 type RequestEditorFn func(ctx context.Context, req *http.Request) error
 
@@ -1789,12 +2081,34 @@ type ClientInterface interface {
 
 	// PutEntitlementOverridesWithBody Put entitlement overrides
 	//
+	// Sets or clears operator entitlement overrides (and optional organization
+	// per-member sub-allocations) for a target account, recording the mandatory
+	// audit `reason` and operator principal on every persisted row in
+	// `account_entitlement_overrides`.
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: platform, act: admin}`).
+	//   Non-operator callers in the same account receive `403 forbidden`; callers
+	//   addressing another account without platform admin receive `404 not_found`.
+	// - Missing or blank `reason`, unknown override keys, or invalid override values
+	//   are rejected with `422 validation_failed`.
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with PUT /api/v1/admin/accounts/{accountId}/entitlement-overrides (the `PutEntitlementOverrides` operationId).
 	PutEntitlementOverridesWithBody(ctx context.Context, accountId string, params *PutEntitlementOverridesParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// PutEntitlementOverrides Put entitlement overrides
+	//
+	// Sets or clears operator entitlement overrides (and optional organization
+	// per-member sub-allocations) for a target account, recording the mandatory
+	// audit `reason` and operator principal on every persisted row in
+	// `account_entitlement_overrides`.
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: platform, act: admin}`).
+	//   Non-operator callers in the same account receive `403 forbidden`; callers
+	//   addressing another account without platform admin receive `404 not_found`.
+	// - Missing or blank `reason`, unknown override keys, or invalid override values
+	//   are rejected with `422 validation_failed`.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2514,6 +2828,20 @@ type ClientInterface interface {
 	RevokeDevice(ctx context.Context, deviceId string, params *RevokeDeviceParams, body RevokeDeviceJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetEntitlements Get entitlements
+	//
+	// Returns the authenticated account's resolved plan entitlements (plan defaults
+	// merged with active operator overrides), organization per-member
+	// sub-allocations, and current resource usage (bots, managed and own-provider
+	// companions, local Docker computers, always-on companions, monthly included
+	// cloud computer hours, max routines per bot, and monthly cloud inference
+	// credit used).
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: entitlement, act: read}`)
+	//   in domain `acct:<account_id>`.
+	// - Unauthenticated callers receive `401 invalid_credentials`; callers without
+	//   `entitlement:read` (such as `approver`) receive `403 forbidden`; callers
+	//   addressing another tenant's account receive `404 not_found` without leaking
+	//   existence.
 	//
 	// Corresponds with GET /api/v1/entitlements (the `GetEntitlements` operationId).
 	GetEntitlements(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -3503,6 +3831,17 @@ func (c *Client) UpdateMemberRole(ctx context.Context, accountId string, userId 
 
 // PutEntitlementOverridesWithBody Put entitlement overrides
 //
+// Sets or clears operator entitlement overrides (and optional organization
+// per-member sub-allocations) for a target account, recording the mandatory
+// audit `reason` and operator principal on every persisted row in
+// `account_entitlement_overrides`.
+//
+//   - Enforced by the shared Casbin enforcer (`x-authz: {obj: platform, act: admin}`).
+//     Non-operator callers in the same account receive `403 forbidden`; callers
+//     addressing another account without platform admin receive `404 not_found`.
+//   - Missing or blank `reason`, unknown override keys, or invalid override values
+//     are rejected with `422 validation_failed`.
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with PUT /api/v1/admin/accounts/{accountId}/entitlement-overrides (the `PutEntitlementOverrides` operationId).
@@ -3519,6 +3858,17 @@ func (c *Client) PutEntitlementOverridesWithBody(ctx context.Context, accountId 
 }
 
 // PutEntitlementOverrides Put entitlement overrides
+//
+// Sets or clears operator entitlement overrides (and optional organization
+// per-member sub-allocations) for a target account, recording the mandatory
+// audit `reason` and operator principal on every persisted row in
+// `account_entitlement_overrides`.
+//
+//   - Enforced by the shared Casbin enforcer (`x-authz: {obj: platform, act: admin}`).
+//     Non-operator callers in the same account receive `403 forbidden`; callers
+//     addressing another account without platform admin receive `404 not_found`.
+//   - Missing or blank `reason`, unknown override keys, or invalid override values
+//     are rejected with `422 validation_failed`.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -5368,6 +5718,20 @@ func (c *Client) RevokeDevice(ctx context.Context, deviceId string, params *Revo
 }
 
 // GetEntitlements Get entitlements
+//
+// Returns the authenticated account's resolved plan entitlements (plan defaults
+// merged with active operator overrides), organization per-member
+// sub-allocations, and current resource usage (bots, managed and own-provider
+// companions, local Docker computers, always-on companions, monthly included
+// cloud computer hours, max routines per bot, and monthly cloud inference
+// credit used).
+//
+//   - Enforced by the shared Casbin enforcer (`x-authz: {obj: entitlement, act: read}`)
+//     in domain `acct:<account_id>`.
+//   - Unauthenticated callers receive `401 invalid_credentials`; callers without
+//     `entitlement:read` (such as `approver`) receive `403 forbidden`; callers
+//     addressing another tenant's account receive `404 not_found` without leaking
+//     existence.
 //
 // Corresponds with GET /api/v1/entitlements (the `GetEntitlements` operationId).
 func (c *Client) GetEntitlements(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -16492,12 +16856,34 @@ type ClientWithResponsesInterface interface {
 
 	// PutEntitlementOverridesWithBodyWithResponse Put entitlement overrides
 	//
+	// Sets or clears operator entitlement overrides (and optional organization
+	// per-member sub-allocations) for a target account, recording the mandatory
+	// audit `reason` and operator principal on every persisted row in
+	// `account_entitlement_overrides`.
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: platform, act: admin}`).
+	//   Non-operator callers in the same account receive `403 forbidden`; callers
+	//   addressing another account without platform admin receive `404 not_found`.
+	// - Missing or blank `reason`, unknown override keys, or invalid override values
+	//   are rejected with `422 validation_failed`.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PUT /api/v1/admin/accounts/{accountId}/entitlement-overrides (the `PutEntitlementOverrides` operationId).
 	PutEntitlementOverridesWithBodyWithResponse(ctx context.Context, accountId string, params *PutEntitlementOverridesParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutEntitlementOverridesResponse, error)
 
 	// PutEntitlementOverridesWithResponse Put entitlement overrides
+	//
+	// Sets or clears operator entitlement overrides (and optional organization
+	// per-member sub-allocations) for a target account, recording the mandatory
+	// audit `reason` and operator principal on every persisted row in
+	// `account_entitlement_overrides`.
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: platform, act: admin}`).
+	//   Non-operator callers in the same account receive `403 forbidden`; callers
+	//   addressing another account without platform admin receive `404 not_found`.
+	// - Missing or blank `reason`, unknown override keys, or invalid override values
+	//   are rejected with `422 validation_failed`.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -17289,6 +17675,20 @@ type ClientWithResponsesInterface interface {
 	RevokeDeviceWithResponse(ctx context.Context, deviceId string, params *RevokeDeviceParams, body RevokeDeviceJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokeDeviceResponse, error)
 
 	// GetEntitlementsWithResponse Get entitlements
+	//
+	// Returns the authenticated account's resolved plan entitlements (plan defaults
+	// merged with active operator overrides), organization per-member
+	// sub-allocations, and current resource usage (bots, managed and own-provider
+	// companions, local Docker computers, always-on companions, monthly included
+	// cloud computer hours, max routines per bot, and monthly cloud inference
+	// credit used).
+	//
+	// - Enforced by the shared Casbin enforcer (`x-authz: {obj: entitlement, act: read}`)
+	//   in domain `acct:<account_id>`.
+	// - Unauthenticated callers receive `401 invalid_credentials`; callers without
+	//   `entitlement:read` (such as `approver`) receive `403 forbidden`; callers
+	//   addressing another tenant's account receive `404 not_found` without leaking
+	//   existence.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -18874,6 +19274,8 @@ func (r UpdateMemberRoleResponse) ContentType() string {
 
 // PutEntitlementOverridesResponse200Headers the declared response headers of an HTTP 200 response for PutEntitlementOverrides
 type PutEntitlementOverridesResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -27239,6 +27641,8 @@ func (r RevokeDeviceResponse) ContentType() string {
 
 // GetEntitlementsResponse200Headers the declared response headers of an HTTP 200 response for GetEntitlements
 type GetEntitlementsResponse200Headers struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -36580,6 +36984,17 @@ func (c *ClientWithResponses) UpdateMemberRoleWithResponse(ctx context.Context, 
 
 // PutEntitlementOverridesWithBodyWithResponse Put entitlement overrides
 //
+// Sets or clears operator entitlement overrides (and optional organization
+// per-member sub-allocations) for a target account, recording the mandatory
+// audit `reason` and operator principal on every persisted row in
+// `account_entitlement_overrides`.
+//
+//   - Enforced by the shared Casbin enforcer (`x-authz: {obj: platform, act: admin}`).
+//     Non-operator callers in the same account receive `403 forbidden`; callers
+//     addressing another account without platform admin receive `404 not_found`.
+//   - Missing or blank `reason`, unknown override keys, or invalid override values
+//     are rejected with `422 validation_failed`.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with PUT /api/v1/admin/accounts/{accountId}/entitlement-overrides (the `PutEntitlementOverrides` operationId).
@@ -36592,6 +37007,17 @@ func (c *ClientWithResponses) PutEntitlementOverridesWithBodyWithResponse(ctx co
 }
 
 // PutEntitlementOverridesWithResponse Put entitlement overrides
+//
+// Sets or clears operator entitlement overrides (and optional organization
+// per-member sub-allocations) for a target account, recording the mandatory
+// audit `reason` and operator principal on every persisted row in
+// `account_entitlement_overrides`.
+//
+//   - Enforced by the shared Casbin enforcer (`x-authz: {obj: platform, act: admin}`).
+//     Non-operator callers in the same account receive `403 forbidden`; callers
+//     addressing another account without platform admin receive `404 not_found`.
+//   - Missing or blank `reason`, unknown override keys, or invalid override values
+//     are rejected with `422 validation_failed`.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -38061,6 +38487,20 @@ func (c *ClientWithResponses) RevokeDeviceWithResponse(ctx context.Context, devi
 }
 
 // GetEntitlementsWithResponse Get entitlements
+//
+// Returns the authenticated account's resolved plan entitlements (plan defaults
+// merged with active operator overrides), organization per-member
+// sub-allocations, and current resource usage (bots, managed and own-provider
+// companions, local Docker computers, always-on companions, monthly included
+// cloud computer hours, max routines per bot, and monthly cloud inference
+// credit used).
+//
+//   - Enforced by the shared Casbin enforcer (`x-authz: {obj: entitlement, act: read}`)
+//     in domain `acct:<account_id>`.
+//   - Unauthenticated callers receive `401 invalid_credentials`; callers without
+//     `entitlement:read` (such as `approver`) receive `403 forbidden`; callers
+//     addressing another tenant's account receive `404 not_found` without leaking
+//     existence.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -40458,6 +40898,20 @@ func ParsePutEntitlementOverridesResponse(rsp *http.Response) (*PutEntitlementOv
 	switch {
 	case rsp.StatusCode == 200:
 		var headers PutEntitlementOverridesResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -48505,6 +48959,20 @@ func ParseGetEntitlementsResponse(rsp *http.Response) (*GetEntitlementsResponse,
 	switch {
 	case rsp.StatusCode == 200:
 		var headers GetEntitlementsResponse200Headers
+		if values := rsp.Header.Values("Cache-Control"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Cache-Control", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.CacheControl = &value
+		}
+		if values := rsp.Header.Values("X-Hugo-Commit"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Commit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XHugoCommit = &value
+		}
 		if values := rsp.Header.Values("X-Hugo-Version"); len(values) > 0 {
 			var value string
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Hugo-Version", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
@@ -67490,6 +67958,8 @@ type PutEntitlementOverridesResponseObject interface {
 }
 
 type PutEntitlementOverrides200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -67506,6 +67976,24 @@ func (response PutEntitlementOverrides200JSONResponse) VisitPutEntitlementOverri
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -81716,6 +82204,8 @@ type GetEntitlementsResponseObject interface {
 }
 
 type GetEntitlements200ResponseHeaders struct {
+	CacheControl        *string
+	XHugoCommit         *string
 	XHugoVersion        *string
 	XRateLimitRemaining *int
 }
@@ -81732,6 +82222,24 @@ func (response GetEntitlements200JSONResponse) VisitGetEntitlementsResponse(w ht
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XHugoCommit != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Commit", *response.Headers.XHugoCommit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Hugo-Commit: %w", err)
+			}
+			w.Header().Set("X-Hugo-Commit", v)
+		}
+	}
 	if response.Headers.XHugoVersion != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Hugo-Version", *response.Headers.XHugoVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -102984,220 +103492,269 @@ func (sh *strictHandler) ScimPatchUser(w http.ResponseWriter, r *http.Request, i
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"77/f/78AAAD//w==",
+	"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",
+	"Q8pyY8n4Pt7/uP9/AQAA//8=",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

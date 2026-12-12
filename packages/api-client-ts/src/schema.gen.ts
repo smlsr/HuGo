@@ -1965,7 +1965,22 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get entitlements */
+        /**
+         * Get entitlements
+         * @description Returns the authenticated account's resolved plan entitlements (plan defaults
+         *     merged with active operator overrides), organization per-member
+         *     sub-allocations, and current resource usage (bots, managed and own-provider
+         *     companions, local Docker computers, always-on companions, monthly included
+         *     cloud computer hours, max routines per bot, and monthly cloud inference
+         *     credit used).
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: entitlement, act: read}`)
+         *       in domain `acct:<account_id>`.
+         *     - Unauthenticated callers receive `401 invalid_credentials`; callers without
+         *       `entitlement:read` (such as `approver`) receive `403 forbidden`; callers
+         *       addressing another tenant's account receive `404 not_found` without leaking
+         *       existence.
+         */
         get: operations["getEntitlements"];
         put?: never;
         post?: never;
@@ -1983,7 +1998,19 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Put entitlement overrides */
+        /**
+         * Put entitlement overrides
+         * @description Sets or clears operator entitlement overrides (and optional organization
+         *     per-member sub-allocations) for a target account, recording the mandatory
+         *     audit `reason` and operator principal on every persisted row in
+         *     `account_entitlement_overrides`.
+         *
+         *     - Enforced by the shared Casbin enforcer (`x-authz: {obj: platform, act: admin}`).
+         *       Non-operator callers in the same account receive `403 forbidden`; callers
+         *       addressing another account without platform admin receive `404 not_found`.
+         *     - Missing or blank `reason`, unknown override keys, or invalid override values
+         *       are rejected with `422 validation_failed`.
+         */
         put: operations["putEntitlementOverrides"];
         post?: never;
         delete?: never;
@@ -2655,9 +2682,114 @@ export interface components {
         Balance: {
             [key: string]: unknown;
         };
-        /** @description Entitlements: fields are completed by the owning ticket before code (rule 18). */
-        Entitlements: {
+        /** @description Effective resource limits and allowed compute options resolved from the account's plan merged with operator overrides. */
+        EntitlementLimits: {
+            /** @description Maximum active (non-deleted) bots permitted for the account. */
+            max_bots: number;
+            /** @description Maximum non-gone cloud companion computers (HUGO-managed and own-provider combined; local Docker computers are excluded). */
+            max_companions: number;
+            /** @description Maximum always-on cloud companion computers permitted concurrently. */
+            max_always_on: number;
+            /** @description Permitted computer sizes (`small`, `standard`, `large`). */
+            allowed_sizes: ("small" | "standard" | "large")[];
+            /** @description Permitted computer providers (`docker`, `e2b`, `fly`). */
+            allowed_providers: ("docker" | "e2b" | "fly")[];
+            /** @description Monthly included cloud companion computer hours (own-provider and local Docker computers consume 0 included hours). */
+            computer_hours_per_mo: number;
+            /** @description Maximum routines permitted per bot (defaults to 50). */
+            max_routines_per_bot: number;
+            /**
+             * Format: double
+             * @description Monthly included HUGO Inference credit allowance in USD.
+             */
+            inference_credit_usd: number;
+        };
+        /** @description Current account resource usage evaluated against resolved entitlements. */
+        EntitlementUsage: {
+            /** @description Active (non-deleted) bots currently in the account. */
+            bots: number;
+            /** @description Non-gone companion computers counted toward `max_companions` (managed + own-provider; local Docker computers are not counted). */
+            companions: number;
+            /** @description Non-gone HUGO-managed cloud companion computers (count toward both `max_companions` and included computer hours). */
+            managed_companions: number;
+            /** @description Non-gone companions on the account's own provider connection (count toward `max_companions` but consume 0 included computer hours). */
+            own_provider_companions: number;
+            /** @description Non-gone local Docker computers on the user's own machine (excluded from `max_companions` and included hours). */
+            local_docker_computers: number;
+            /** @description Non-gone cloud companion computers currently configured with `always_on = true`. */
+            always_on: number;
+            /**
+             * Format: double
+             * @description Included HUGO cloud companion hours consumed in the current UTC billing month (excludes own-provider/BYOK and local Docker usage).
+             */
+            computer_hours_used: number;
+            /** @description Highest number of routines currently configured on any single bot in the account. */
+            routines_max_per_bot: number;
+            /**
+             * Format: double
+             * @description HUGO-cloud-billed inference credit consumed in the current UTC billing month in USD.
+             */
+            inference_credit_used_usd: number;
+        };
+        /** @description One operator-applied override row persisted in `account_entitlement_overrides`. */
+        EntitlementOverrideEntry: {
+            /** @description Canonical entitlement override key (e.g. `max_companions`, `allowed_sizes`, `member_allocations`, or `member_allocation:<user_id>`). */
+            key: string;
+            /** @description JSON value stored for this override key. */
+            value: unknown;
+            /** @description Operator principal identifier that recorded the override. */
+            set_by: string;
+            /** @description Required audit reason recorded when setting the override. */
+            reason: string;
+            /**
+             * Format: date-time
+             * @description UTC RFC 3339 timestamp when the override was written.
+             */
+            set_at: string;
+        };
+        /** @description Organization-level per-member sub-allocation cap within the account's pooled entitlement limits. */
+        MemberAllocation: {
+            /** @description Member user ULID, or `*` for the organization-wide default per-member cap. */
+            user_id: string;
+            /** @description Maximum companion computers allocated to this member out of the organization pool. */
+            max_companions?: number;
+            /** @description Maximum active bots allocated to this member out of the organization pool. */
+            max_bots?: number;
+            /** @description Maximum always-on companions allocated to this member out of the organization pool. */
+            max_always_on?: number;
+            /** @description Monthly included cloud companion hours allocated to this member out of the organization pool. */
+            computer_hours_per_mo?: number;
+        };
+        /** @description Operator request to set or clear per-account entitlement overrides and optional per-member sub-allocations. Runtime validation requires a non-empty `reason` and at least one entry in `overrides`, `clear`, or `member_allocations`. */
+        PutEntitlementOverridesRequest: {
+            /** @description Mandatory non-empty audit reason explaining why the operator is changing this account's overrides. */
+            reason?: string;
+            /** @description Map of canonical entitlement key to override JSON value; setting a key to `null` clears that override. */
+            overrides?: {
+                [key: string]: unknown;
+            };
+            /** @description Optional list of entitlement override keys to remove and revert to plan defaults. */
+            clear?: string[];
+            /** @description Optional organization per-member sub-allocations persisted under the `member_allocations` override key. */
+            member_allocations?: components["schemas"]["MemberAllocation"][];
+        } & {
             [key: string]: unknown;
+        };
+        /** @description Resolved plan entitlements, active operator overrides, organization per-member sub-allocations, and current resource usage for an account. */
+        Entitlements: {
+            /** @description Canonical tenant account ULID. */
+            account_id: string;
+            /** @description Account subscription plan identifier (e.g. `free`, `pro`, `team`). */
+            plan_id: string;
+            /** @description Human-readable subscription plan name. */
+            plan_name: string;
+            limits: components["schemas"]["EntitlementLimits"];
+            plan_defaults: components["schemas"]["EntitlementLimits"];
+            usage: components["schemas"]["EntitlementUsage"];
+            /** @description Active operator entitlement overrides ordered deterministically by `key`. */
+            overrides: components["schemas"]["EntitlementOverrideEntry"][];
+            /** @description Organization per-member sub-allocations ordered deterministically by `user_id`. */
+            member_allocations: components["schemas"]["MemberAllocation"][];
         };
         /** @description Projection of table `audit_events` (secret and tenant columns never returned). */
         AuditEvent: {
@@ -8492,11 +8624,14 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache tenant entitlements or usage. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["Entitlements"];
                 };
             };
@@ -8518,16 +8653,14 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
             };
             path: {
+                /** @description Target tenant account ULID (or slug). */
                 accountId: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                /** @example {} */
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["PutEntitlementOverridesRequest"];
             };
         };
         responses: {
@@ -8535,11 +8668,14 @@ export interface operations {
             200: {
                 headers: {
                     "X-Hugo-Version": components["headers"]["Version"];
+                    /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
+                    "X-Hugo-Commit"?: string;
                     "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
+                    /** @description Always `no-store` so intermediaries never cache tenant entitlements or overrides. */
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    /** @example {} */
                     "application/json": components["schemas"]["Entitlements"];
                 };
             };

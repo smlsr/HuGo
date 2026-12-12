@@ -142,6 +142,102 @@ void main() {
       expect(permsResp.data!.permissions.first.act, equals('read'));
     });
 
+    test('Entitlements and PutEntitlementOverridesRequest round-trip typed JSON through EntitlementsApi', () async {
+      final entPayload = <String, Object?>{
+        'account_id': '01J00000000000000000000010',
+        'plan_id': 'pro',
+        'plan_name': 'Pro',
+        'limits': <String, Object?>{
+          'max_bots': 10,
+          'max_companions': 8,
+          'max_always_on': 1,
+          'allowed_sizes': <Object?>['small', 'standard', 'large'],
+          'allowed_providers': <Object?>['docker', 'e2b', 'fly'],
+          'computer_hours_per_mo': 100,
+          'max_routines_per_bot': 50,
+          'inference_credit_usd': 50.0,
+        },
+        'plan_defaults': <String, Object?>{
+          'max_bots': 10,
+          'max_companions': 3,
+          'max_always_on': 1,
+          'allowed_sizes': <Object?>['small', 'standard'],
+          'allowed_providers': <Object?>['docker', 'e2b', 'fly'],
+          'computer_hours_per_mo': 100,
+          'max_routines_per_bot': 50,
+          'inference_credit_usd': 50.0,
+        },
+        'usage': <String, Object?>{
+          'bots': 4,
+          'companions': 2,
+          'managed_companions': 2,
+          'own_provider_companions': 0,
+          'local_docker_computers': 1,
+          'always_on': 1,
+          'computer_hours_used': 12.5,
+          'routines_max_per_bot': 2,
+          'inference_credit_used_usd': 8.25,
+        },
+        'overrides': <Object?>[
+          <String, Object?>{
+            'key': 'max_companions',
+            'value': 8,
+            'set_by': 'user:01J00000000000000000000011',
+            'reason': 'Q4 pilot expansion',
+            'set_at': '2026-12-12T15:00:00Z',
+          },
+        ],
+        'member_allocations': <Object?>[
+          <String, Object?>{
+            'user_id': '01J00000000000000000000003',
+            'max_companions': 2,
+          },
+        ],
+      };
+
+      final dio = Dio(BaseOptions(baseUrl: 'https://hugo.localtest.me'))
+        ..httpClientAdapter = _MockAdapter((options) {
+          if (options.method == 'GET') {
+            expect(options.path, equals('/api/v1/entitlements'));
+          } else {
+            expect(options.method, equals('PUT'));
+            expect(
+              options.path,
+              equals('/api/v1/admin/accounts/01J00000000000000000000010/entitlement-overrides'),
+            );
+          }
+          return ResponseBody.fromString(
+            jsonEncode(entPayload),
+            200,
+            headers: <String, List<String>>{
+              Headers.contentTypeHeader: <String>[Headers.jsonContentType],
+            },
+          );
+        });
+
+      final api = HugoApi(dio: dio);
+      final getResp = await api.getEntitlementsApi().getEntitlements();
+      expect(getResp.statusCode, equals(200));
+      expect(getResp.data, isA<Entitlements>());
+      expect(getResp.data!.planId, equals('pro'));
+      expect(getResp.data!.limits.maxCompanions, equals(8));
+      expect(getResp.data!.planDefaults.maxCompanions, equals(3));
+      expect(getResp.data!.usage.companions, equals(2));
+      expect(getResp.data!.overrides.single.key, equals('max_companions'));
+      expect(getResp.data!.memberAllocations.single.maxCompanions, equals(2));
+
+      final putResp = await api.getEntitlementsApi().putEntitlementOverrides(
+        accountId: '01J00000000000000000000010',
+        putEntitlementOverridesRequest: PutEntitlementOverridesRequest(
+          reason: 'Q4 pilot expansion',
+          overrides: <String, Object?>{'max_companions': 8},
+        ),
+      );
+      expect(putResp.statusCode, equals(200));
+      expect(putResp.data, isA<Entitlements>());
+      expect(putResp.data!.limits.maxCompanions, equals(8));
+    });
+
     test('untyped type: object API responses deserialize nested objects, arrays, primitives, and nulls', () async {
       final payload = <String, Object?>{
         'id': 'usr_acme_owner',
@@ -167,7 +263,7 @@ void main() {
       final dio = Dio(BaseOptions(baseUrl: 'https://hugo.localtest.me'))
         ..httpClientAdapter = _MockAdapter((options) {
           expect(options.method, equals('GET'));
-          expect(options.path, equals('/api/v1/entitlements'));
+          expect(options.path, equals('/api/v1/billing/balance'));
           return ResponseBody.fromString(
             jsonEncode(payload),
             200,
@@ -178,7 +274,7 @@ void main() {
         });
 
       final api = HugoApi(dio: dio);
-      final response = await api.getEntitlementsApi().getEntitlements();
+      final response = await api.getBillingApi().getBalance();
 
       expect(response.statusCode, equals(200));
       expect(response.data, isA<Map<String, Object?>>());

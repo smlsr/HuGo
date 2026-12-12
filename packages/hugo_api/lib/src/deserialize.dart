@@ -8,6 +8,10 @@ import 'package:hugo_api/src/model/channel.dart';
 import 'package:hugo_api/src/model/computer.dart';
 import 'package:hugo_api/src/model/conversation.dart';
 import 'package:hugo_api/src/model/device.dart';
+import 'package:hugo_api/src/model/entitlement_limits.dart';
+import 'package:hugo_api/src/model/entitlement_override_entry.dart';
+import 'package:hugo_api/src/model/entitlement_usage.dart';
+import 'package:hugo_api/src/model/entitlements.dart';
 import 'package:hugo_api/src/model/fleet_report.dart';
 import 'package:hugo_api/src/model/fleet_service_row.dart';
 import 'package:hugo_api/src/model/health_info.dart';
@@ -34,6 +38,7 @@ import 'package:hugo_api/src/model/list_skills200_response.dart';
 import 'package:hugo_api/src/model/list_usage200_response.dart';
 import 'package:hugo_api/src/model/mcp_server.dart';
 import 'package:hugo_api/src/model/me.dart';
+import 'package:hugo_api/src/model/member_allocation.dart';
 import 'package:hugo_api/src/model/memory_file.dart';
 import 'package:hugo_api/src/model/my_permissions.dart';
 import 'package:hugo_api/src/model/oidc_provider.dart';
@@ -43,6 +48,7 @@ import 'package:hugo_api/src/model/plugin_install.dart';
 import 'package:hugo_api/src/model/policy_rule.dart';
 import 'package:hugo_api/src/model/problem.dart';
 import 'package:hugo_api/src/model/push_token.dart';
+import 'package:hugo_api/src/model/put_entitlement_overrides_request.dart';
 import 'package:hugo_api/src/model/registry_plugin.dart';
 import 'package:hugo_api/src/model/routine.dart';
 import 'package:hugo_api/src/model/run.dart';
@@ -102,6 +108,14 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Conversation.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Device':
           return Device.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'EntitlementLimits':
+          return EntitlementLimits.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'EntitlementOverrideEntry':
+          return EntitlementOverrideEntry.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'EntitlementUsage':
+          return EntitlementUsage.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'Entitlements':
+          return Entitlements.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'FleetReport':
           return FleetReport.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'FleetServiceRow':
@@ -154,6 +168,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return McpServer.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Me':
           return Me.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'MemberAllocation':
+          return MemberAllocation.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'MemoryFile':
           return MemoryFile.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'MyPermissions':
@@ -172,6 +188,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Problem.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PushToken':
           return PushToken.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PutEntitlementOverridesRequest':
+          return PutEntitlementOverridesRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'RegistryPlugin':
           return RegistryPlugin.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Routine':
