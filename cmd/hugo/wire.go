@@ -4,6 +4,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/hugo-ai/hugo/cmd/hugo/core"
+	"github.com/hugo-ai/hugo/internal/bot/service"
 )
 
 // CommandRegistrar constructs an optional top-level subcommand wired into the
@@ -23,4 +24,8 @@ func registeredCommands() []CommandRegistrar {
 	out := make([]CommandRegistrar, len(extraCommands))
 	copy(out, extraCommands)
 	return out
+}
+
+func init() {
+	registerCommand(service.NewCommand)
 }

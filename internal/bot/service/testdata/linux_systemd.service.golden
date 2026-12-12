@@ -1,0 +1,19 @@
+[Unit]
+Description=HUGO Local Bot Daemon (hugod)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/hugod serve --listen 127.0.0.1:7717 --socket /home/alice/.hugo/hugod.sock --data-dir /home/alice/.hugo
+Environment=HUGO_DATA_DIR=/home/alice/.hugo
+Environment=HUGOD_LISTEN_ADDR=127.0.0.1:7717
+Environment=HUGOD_SOCKET=/home/alice/.hugo/hugod.sock
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0077
+
+[Install]
+WantedBy=default.target
