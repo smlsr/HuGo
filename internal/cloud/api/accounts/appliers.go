@@ -138,9 +138,16 @@ func IsVerifiedTunnelTransport(ctx context.Context) bool {
 
 var forwardedIdentityHeaders = []string{
 	authzenforcer.HeaderTargetAccount,
+	"X-Hugo-Actor",
+	"X-Hugo-Scopes",
 	"X-Hugo-User",
+	"X-Hugo-User-Id",
 	"X-Hugo-Subject",
 	"X-Hugo-Principal",
+	"X-Hugo-Role",
+	"X-Hugo-Roles",
+	"X-Hugo-Tenant",
+	"X-Hugo-Identity",
 }
 
 func hasForwardedIdentityHeaders(r *http.Request) bool {
@@ -182,37 +189,40 @@ func NewLocalHandler(cfg Config) (*Handler, error) {
 
 // MountLocal mounts the 6 accounts OpenAPI routes on r using h and optional
 // caller authentication middleware (for example hugod's local socket or
-// verified Ed25519 tunnel identity middleware). MountLocal always installs a
-// fail-closed Casbin x-authz enforcement guard immediately before every route
-// handler: untrusted X-Hugo-* forwarded identity headers without a verified
-// tunnel transport are rejected with 401, missing authenticated Principals are
-// rejected with 401, cross-tenant targets answer 404, and Casbin denials
-// answer 403.
+// verified Ed25519 tunnel identity middleware). MountLocal attaches caller
+// middlewares followed by localAuthzMiddleware directly on the Chi router
+// BEFORE ServerInterfaceWrapper performs parameter binding (in standard
+// outer-to-inner Chi order): untrusted X-Hugo-* forwarded identity headers
+// without a verified tunnel transport are rejected with 401, missing
+// authenticated Principals are rejected with 401, cross-tenant targets answer
+// 404, and Casbin denials answer 403.
 func MountLocal(r chi.Router, h *Handler, middlewares ...gen.MiddlewareFunc) {
 	if r == nil || h == nil {
 		return
 	}
 	srv := WrapServer(gen.Unimplemented{}, h)
-	allMW := make([]gen.MiddlewareFunc, 0, len(middlewares)+1)
-	// ServerInterfaceWrapper wraps index 0 innermost (closest to the handler),
-	// so caller auth middlewares run first and localAuthzMiddleware always
-	// enforces Casbin x-authz immediately before the route handler.
-	allMW = append(allMW, localAuthzMiddleware(h))
-	allMW = append(allMW, middlewares...)
-
 	wrapper := gen.ServerInterfaceWrapper{
-		Handler:            srv,
-		HandlerMiddlewares: allMW,
+		Handler: srv,
 		ErrorHandlerFunc: func(w http.ResponseWriter, req *http.Request, err error) {
 			httpx.ErrorContext(w, req.Context(), http.StatusBadRequest, httpx.CodeInvalidRequest, err)
 		},
 	}
-	r.Get("/api/v1/accounts/{accountId}", wrapper.GetAccount)
-	r.Patch("/api/v1/accounts/{accountId}", wrapper.UpdateAccount)
-	r.Get("/api/v1/accounts/{accountId}/members", wrapper.ListMembers)
-	r.Post("/api/v1/accounts/{accountId}/members", wrapper.InviteMember)
-	r.Patch("/api/v1/accounts/{accountId}/members/{userId}", wrapper.UpdateMemberRole)
-	r.Delete("/api/v1/accounts/{accountId}/members/{userId}", wrapper.RemoveMember)
+
+	chain := make([]func(http.Handler) http.Handler, 0, len(middlewares)+1)
+	for _, mw := range middlewares {
+		if mw != nil {
+			chain = append(chain, mw)
+		}
+	}
+	chain = append(chain, localAuthzMiddleware(h))
+
+	scoped := r.With(chain...)
+	scoped.Get("/api/v1/accounts/{accountId}", wrapper.GetAccount)
+	scoped.Patch("/api/v1/accounts/{accountId}", wrapper.UpdateAccount)
+	scoped.Get("/api/v1/accounts/{accountId}/members", wrapper.ListMembers)
+	scoped.Post("/api/v1/accounts/{accountId}/members", wrapper.InviteMember)
+	scoped.Patch("/api/v1/accounts/{accountId}/members/{userId}", wrapper.UpdateMemberRole)
+	scoped.Delete("/api/v1/accounts/{accountId}/members/{userId}", wrapper.RemoveMember)
 }
 
 func localAuthzMiddleware(h *Handler) gen.MiddlewareFunc {
@@ -351,9 +361,13 @@ func (h *Handler) applyAccountUpdated(ctx context.Context, cmd ports.Command) (p
 
 	err := h.withAccountMutationLock(ctx, acct, func() error {
 		return h.tx.InTx(ctx, func(txCtx context.Context) error {
+			tenantTxCtx := ports.WithAccount(txCtx, acct)
+			if lockErr := h.lockAccountInTx(tenantTxCtx, acct); lockErr != nil {
+				return lockErr
+			}
 			planID := strings.TrimSpace(payload.PlanID)
 			createdAt := payload.UpdatedAt.UTC()
-			if existing, getErr := h.accounts.Get(txCtx, acct); getErr == nil {
+			if existing, getErr := h.accounts.Get(tenantTxCtx, acct); getErr == nil {
 				if planID == "" {
 					planID = existing.PlanID
 				}
@@ -369,7 +383,7 @@ func (h *Handler) applyAccountUpdated(ctx context.Context, cmd ports.Command) (p
 			if createdAt.IsZero() {
 				createdAt = h.clock.Now().UTC()
 			}
-			return h.accounts.Put(txCtx, corestore.Account{
+			return h.accounts.Put(tenantTxCtx, corestore.Account{
 				ID:        acct,
 				Name:      strings.TrimSpace(payload.Name),
 				Slug:      strings.TrimSpace(payload.Slug),
@@ -433,10 +447,17 @@ func (h *Handler) applyMemberInvited(ctx context.Context, cmd ports.Command) (po
 		grantedBy = "sync:cloud"
 	}
 
-	var idempotent bool
+	var (
+		idempotent bool
+		oldRoles   []string
+		ackRole    = string(role)
+	)
 	err = h.withAccountMutationLock(ctx, acct, func() error {
 		return h.tx.InTx(ctx, func(txCtx context.Context) error {
 			tenantTxCtx := ports.WithAccount(txCtx, acct)
+			if lockErr := h.lockAccountInTx(tenantTxCtx, acct); lockErr != nil {
+				return lockErr
+			}
 			var dn *string
 			if trimmedDN := strings.TrimSpace(payload.DisplayName); trimmedDN != "" {
 				dn = &trimmedDN
@@ -464,9 +485,23 @@ func (h *Handler) applyMemberInvited(ctx context.Context, cmd ports.Command) (po
 				return mErr
 			}
 			if len(existingMemberships.Items) > 0 {
+				// Replayed invite for an existing member is an idempotent NO-OP:
+				// preserve the member's current grant ID and role so a replay
+				// can never revert subsequent role promotions/demotions or a sole owner.
 				membershipID = existingMemberships.Items[0].ID
 				idempotent = true
-			} else if putErr := h.memberships.Put(tenantTxCtx, corestore.Membership{
+				existingGrants, gErr := h.listUserGrants(tenantTxCtx, payload.UserID)
+				if gErr != nil {
+					return gErr
+				}
+				currentRoles := extractAccountRoles(filterAccountGrants(existingGrants, acct), acct)
+				if len(currentRoles) > 0 {
+					ackRole = currentRoles[0]
+				}
+				return nil
+			}
+
+			if putErr := h.memberships.Put(tenantTxCtx, corestore.Membership{
 				ID:        membershipID,
 				AccountID: acct,
 				UserID:    payload.UserID,
@@ -479,7 +514,9 @@ func (h *Handler) applyMemberInvited(ctx context.Context, cmd ports.Command) (po
 			if gErr != nil {
 				return gErr
 			}
-			for _, g := range filterAccountGrants(existingGrants, acct) {
+			accountGrants := filterAccountGrants(existingGrants, acct)
+			oldRoles = extractAccountRoles(accountGrants, acct)
+			for _, g := range accountGrants {
 				if g.ID == grantID {
 					continue
 				}
@@ -506,12 +543,14 @@ func (h *Handler) applyMemberInvited(ctx context.Context, cmd ports.Command) (po
 	if err != nil {
 		return classifyApplierError(err)
 	}
-	_ = h.syncEnforcerAfterCommit(ctx, payload.UserID, acct, nil, []string{string(role)})
+	if !idempotent {
+		_ = h.syncEnforcerAfterCommit(ctx, payload.UserID, acct, oldRoles, []string{string(role)})
+	}
 	return okCmd(commandAck{
 		AccountID:    acct,
 		UserID:       payload.UserID,
 		MembershipID: membershipID,
-		Role:         string(role),
+		Role:         ackRole,
 		Idempotent:   idempotent,
 	}), nil
 }
@@ -557,6 +596,9 @@ func (h *Handler) applyMemberRoleUpdated(ctx context.Context, cmd ports.Command)
 	err = h.withAccountMutationLock(ctx, acct, func() error {
 		return h.tx.InTx(ctx, func(txCtx context.Context) error {
 			tenantTxCtx := ports.WithAccount(txCtx, acct)
+			if lockErr := h.lockAccountInTx(tenantTxCtx, acct); lockErr != nil {
+				return lockErr
+			}
 			if _, mErr := h.findMembership(tenantTxCtx, payload.UserID); mErr != nil {
 				return mErr
 			}
@@ -624,6 +666,9 @@ func (h *Handler) applyMemberRemoved(ctx context.Context, cmd ports.Command) (po
 	err := h.withAccountMutationLock(ctx, acct, func() error {
 		return h.tx.InTx(ctx, func(txCtx context.Context) error {
 			tenantTxCtx := ports.WithAccount(txCtx, acct)
+			if lockErr := h.lockAccountInTx(tenantTxCtx, acct); lockErr != nil {
+				return lockErr
+			}
 			membership, mErr := h.findMembership(tenantTxCtx, payload.UserID)
 			if errors.Is(mErr, ports.ErrNotFound) {
 				idempotent = true

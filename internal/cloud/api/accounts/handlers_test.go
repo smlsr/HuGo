@@ -1460,6 +1460,7 @@ func TestLocalHandlerAndMountLocalFailClosedCasbin(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = enf.Close(context.Background()) })
 
+	auditor := &recordingAuditor{}
 	localHandler, err := accountsapi.NewLocalHandler(accountsapi.Config{
 		Tx:          store,
 		Accounts:    store.Accounts(),
@@ -1468,19 +1469,21 @@ func TestLocalHandlerAndMountLocalFailClosedCasbin(t *testing.T) {
 		Grants:      store.Grants(),
 		CasbinRules: store.CasbinRules(),
 		Enforcer:    enf,
+		Auditor:     auditor,
 		Clock:       fixedClock{now: now},
 	})
 	if err != nil {
 		t.Fatalf("NewLocalHandler: %v", err)
 	}
 
-	// 1. MountLocal with zero middleware fails closed (401).
+	// 1. MountLocal with zero middleware fails closed (401) BEFORE param binding
+	//    (invalid ?limit=notanint must still return 401, not 400).
 	bareRouter := chi.NewRouter()
 	accountsapi.MountLocal(bareRouter, localHandler)
 	rec := httptest.NewRecorder()
-	bareRouter.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/accounts/"+acmeAccountID, nil))
+	bareRouter.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/accounts/"+acmeAccountID+"/members?limit=notanint", nil))
 	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated MountLocal GET = %d, want 401; body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("unauthenticated MountLocal GET with invalid query = %d, want 401; body=%s", rec.Code, rec.Body.String())
 	}
 
 	// 2. MountLocal with context-only account (no Principal) fails closed (401).
@@ -1578,20 +1581,97 @@ func TestLocalHandlerAndMountLocalFailClosedCasbin(t *testing.T) {
 
 	// Spoofed X-Hugo-* headers without verified tunnel transport are rejected with 401.
 	setAuth(acmeOwner, false)
-	spoofReq := httptest.NewRequest(http.MethodGet, "/api/v1/accounts/"+acmeAccountID, nil)
-	spoofReq.Header.Set("X-Hugo-Account", acmeAccountID)
-	rec = httptest.NewRecorder()
-	r.ServeHTTP(rec, spoofReq)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("untrusted X-Hugo-Account header = %d, want 401; body=%s", rec.Code, rec.Body.String())
+	for _, hdr := range []struct {
+		name  string
+		value string
+	}{
+		{"X-Hugo-Account", acmeAccountID},
+		{"X-Hugo-User", "owner@acme.test"},
+		{"X-Hugo-Actor", "user:" + acmeOwnerID},
+		{"X-Hugo-Scopes", "account:admin member:admin"},
+	} {
+		spoofReq := httptest.NewRequest(http.MethodGet, "/api/v1/accounts/"+acmeAccountID, nil)
+		spoofReq.Header.Set(hdr.name, hdr.value)
+		rec = httptest.NewRecorder()
+		r.ServeHTTP(rec, spoofReq)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("untrusted %s header = %d, want 401; body=%s", hdr.name, rec.Code, rec.Body.String())
+		}
 	}
 
-	spoofUserReq := httptest.NewRequest(http.MethodGet, "/api/v1/accounts/"+acmeAccountID, nil)
-	spoofUserReq.Header.Set("X-Hugo-User", "owner@acme.test")
+	// Invalid query params still fail closed BEFORE ServerInterfaceWrapper binds parameters:
+	// cross-tenant -> 404 (not 400), unauthorized approver -> 403 (not 400).
+	setAuth(globexOwner, false)
 	rec = httptest.NewRecorder()
-	r.ServeHTTP(rec, spoofUserReq)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("untrusted X-Hugo-User header = %d, want 401; body=%s", rec.Code, rec.Body.String())
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/accounts/"+acmeAccountID+"/members?limit=notanint", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("cross-tenant GET members with invalid limit = %d, want 404; body=%s", rec.Code, rec.Body.String())
+	}
+
+	acmeApprover := authzenforcer.Principal{
+		UserID:      acmeApproverID,
+		Subject:     authzenforcer.SubjectForUser(acmeApproverID),
+		AccountID:   acmeAccountID,
+		AccountSlug: "acme",
+	}
+	setAuth(acmeApprover, false)
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/accounts/"+acmeAccountID+"/members?limit=notanint", nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("approver GET members with invalid limit = %d, want 403; body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Verify standard outer-to-inner Chi middleware order on MountLocal.
+	var order []string
+	orderRouter := chi.NewRouter()
+	accountsapi.MountLocal(
+		orderRouter,
+		localHandler,
+		func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				order = append(order, "mw1")
+				next.ServeHTTP(w, req)
+			})
+		},
+		func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				order = append(order, "mw2")
+				rctx := authzenforcer.WithPrincipal(req.Context(), acmeOwner)
+				next.ServeHTTP(w, req.WithContext(rctx))
+			})
+		},
+	)
+	rec = httptest.NewRecorder()
+	orderRouter.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/accounts/"+acmeAccountID, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ordered MountLocal GET = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Join(order, ",") != "mw1,mw2" {
+		t.Fatalf("MountLocal middleware order = %v, want [mw1 mw2]", order)
+	}
+
+	// Email-shaped Principal.Subject must be redacted on 403 and 404 refusal audit rows.
+	emailSubjectPrincipal := authzenforcer.Principal{
+		UserID:      acmeMemberID,
+		Subject:     "sensitive.email@acme.test",
+		AccountID:   acmeAccountID,
+		AccountSlug: "acme",
+	}
+	setAuth(emailSubjectPrincipal, false)
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/accounts/"+acmeAccountID, nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("email-subject GET = %d, want 403; body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/accounts/"+globexAccountID, nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("email-subject cross-tenant GET = %d, want 404; body=%s", rec.Code, rec.Body.String())
+	}
+	for _, ev := range auditor.Snapshot() {
+		if strings.Contains(ev.Actor, "@") || strings.Contains(ev.Actor, "sensitive.email") {
+			t.Fatalf("refusal audit leaked raw email in Actor = %q (action=%s)", ev.Actor, ev.Action)
+		}
 	}
 
 	// Verified tunnel transport allows matching X-Hugo-Account (200) and returns 404 on cross-tenant X-Hugo-Account.
@@ -1943,5 +2023,263 @@ func TestPostCommitSyncDetachedCtxAndReloadFailureEviction(t *testing.T) {
 	}
 	if allowedAfter {
 		t.Fatal("stale role:admin survived in memory after ReloadPolicy failure; expected immediate eviction")
+	}
+}
+
+type recordingAuditor struct {
+	mu     sync.Mutex
+	events []accountsapi.AuditEvent
+}
+
+func (r *recordingAuditor) RecordAccountAudit(_ context.Context, ev accountsapi.AuditEvent) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, ev)
+	return nil
+}
+
+func (r *recordingAuditor) Snapshot() []accountsapi.AuditEvent {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]accountsapi.AuditEvent, len(r.events))
+	copy(out, r.events)
+	return out
+}
+
+// TestReplayedApplyMemberInvitedPreservesRoleAndGrant verifies that replaying
+// an earlier member.invited command after a member has been promoted (e.g., to
+// owner) is a true idempotent NO-OP that preserves the member's current grant
+// ID, role, and Casbin permissions.
+func TestReplayedApplyMemberInvitedPreservesRoleAndGrant(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+
+	botStore, err := corestore.Open(ctx, corestore.Config{
+		Dialect: corestore.DialectSQLite,
+		DSN:     filepath.Join(t.TempDir(), "replay-invite.db"),
+		Clock:   fixedClock{now: now},
+	})
+	if err != nil {
+		t.Fatalf("open bot store: %v", err)
+	}
+	t.Cleanup(func() { _ = botStore.Close() })
+	if err := botStore.Migrate(ctx); err != nil {
+		t.Fatalf("botStore.Migrate: %v", err)
+	}
+	if _, err := authzload.LoadDefaultGORM(ctx, botStore.DB()); err != nil {
+		t.Fatalf("LoadDefaultGORM: %v", err)
+	}
+	botEnforcer, err := authzenforcer.New(authzenforcer.Config{
+		DB:    botStore.DB(),
+		Clock: fixedClock{now: now},
+	})
+	if err != nil {
+		t.Fatalf("authzenforcer.New: %v", err)
+	}
+	t.Cleanup(func() { _ = botEnforcer.Close(context.Background()) })
+
+	// Seed the account row on the bot store.
+	if err := botStore.Accounts().Put(ctx, corestore.Account{
+		ID: acmeAccountID, Name: "Acme", Slug: "acme", PlanID: "pro", CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed account: %v", err)
+	}
+
+	localHandler, err := accountsapi.NewLocalHandler(accountsapi.Config{
+		Tx:          botStore,
+		Accounts:    botStore.Accounts(),
+		Users:       botStore.Users(),
+		Memberships: botStore.Memberships(),
+		Grants:      botStore.Grants(),
+		CasbinRules: botStore.CasbinRules(),
+		Enforcer:    botEnforcer,
+		Clock:       fixedClock{now: now},
+	})
+	if err != nil {
+		t.Fatalf("NewLocalHandler: %v", err)
+	}
+	appliers := newMemoryAppliers()
+	if err := accountsapi.RegisterAppliers(appliers, localHandler); err != nil {
+		t.Fatalf("RegisterAppliers: %v", err)
+	}
+
+	const (
+		userID        = "01J00000000000000000000951"
+		membershipID  = "01J00000000000000000000952"
+		inviteGrantID = "01J00000000000000000000953"
+		ownerGrantID  = "01J00000000000000000000954"
+	)
+
+	invitePayload, _ := json.Marshal(accountsapi.MemberInvitedCommand{
+		AccountID:    acmeAccountID,
+		UserID:       userID,
+		MembershipID: membershipID,
+		GrantID:      inviteGrantID,
+		Email:        "promoted@acme.test",
+		DisplayName:  "Promoted User",
+		AuthType:     "oidc",
+		Status:       "active",
+		Role:         "member",
+		GrantedBy:    "user:" + acmeOwnerID,
+		CreatedAt:    now,
+	})
+	inviteCmd := ports.Command{
+		AccountID: acmeAccountID,
+		Type:      accountsapi.CmdMemberInvited,
+		Payload:   invitePayload,
+	}
+
+	if res, err := appliers.Apply(ctx, inviteCmd); err != nil || res.Rejected {
+		t.Fatalf("initial applyMemberInvited = (%+v, %v), want accepted", res, err)
+	}
+
+	// Promote member to sole owner.
+	promotePayload, _ := json.Marshal(accountsapi.MemberRoleUpdatedCommand{
+		AccountID: acmeAccountID,
+		UserID:    userID,
+		GrantID:   ownerGrantID,
+		Role:      "owner",
+		GrantedBy: "user:" + acmeOwnerID,
+		UpdatedAt: now.Add(time.Minute),
+	})
+	promoteCmd := ports.Command{
+		AccountID: acmeAccountID,
+		Type:      accountsapi.CmdMemberRoleUpdated,
+		Payload:   promotePayload,
+	}
+	if res, err := appliers.Apply(ctx, promoteCmd); err != nil || res.Rejected {
+		t.Fatalf("applyMemberRoleUpdated = (%+v, %v), want accepted", res, err)
+	}
+
+	// Replay the earlier member.invited command — must be an idempotent NO-OP!
+	replayRes, err := appliers.Apply(ctx, inviteCmd)
+	if err != nil || replayRes.Rejected {
+		t.Fatalf("replayed applyMemberInvited = (%+v, %v), want accepted idempotent", replayRes, err)
+	}
+
+	// Verify grant ID and owner role were NOT reverted to inviteGrantID/member.
+	tenantCtx := ports.WithAccount(ctx, acmeAccountID)
+	grants, err := botStore.Grants().ListByUser(tenantCtx, userID)
+	if err != nil {
+		t.Fatalf("ListByUser: %v", err)
+	}
+	if len(grants) != 1 || grants[0].ID != ownerGrantID || grants[0].Role != "owner" {
+		t.Fatalf("grants after replayed invite = %+v, want single owner grant %s", grants, ownerGrantID)
+	}
+
+	allowed, err := botEnforcer.Enforce(ctx, authzenforcer.SubjectForUser(userID), authzenforcer.DomainForAccount(acmeAccountID), "account", "admin")
+	if err != nil || !allowed {
+		t.Fatalf("Casbin account:admin after replayed invite = (%v, %v), want (true, nil)", allowed, err)
+	}
+}
+
+// TestWireAppOpenLazyAndDeviceListerPropagatesErrors verifies that:
+//  1. WireApp performs zero eager DB I/O at startup so corestore.OpenLazy works cleanly.
+//  2. The default SQL/GORM DeviceLister propagates real DB/context errors instead of
+//     swallowing them as "table does not exist" and silently dropping commands.
+//  3. Transaction-scoped pg_advisory_xact_lock is used (never session-level pg_advisory_lock).
+func TestWireAppOpenLazyAndDeviceListerPropagatesErrors(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+
+	// 1. OpenLazy against an unreachable PostgreSQL endpoint must succeed in WireApp with zero DB I/O.
+	lazyStore, err := corestore.OpenLazy(ctx, corestore.Config{
+		Dialect: corestore.DialectPostgres,
+		DSN:     "postgres://hugo:secret@127.0.0.1:1/hugo?sslmode=disable",
+		Clock:   fixedClock{now: now},
+	})
+	if err != nil {
+		t.Fatalf("corestore.OpenLazy: %v", err)
+	}
+	t.Cleanup(func() { _ = lazyStore.Close() })
+
+	lazyApp, err := app.New(ctx, app.Config{
+		Role:        app.RoleAPI,
+		ServiceName: "hugo-cloud-api",
+		Env:         "local",
+		BaseURL:     "https://hugo.localtest.me",
+		ListenAddr:  "127.0.0.1:0",
+	},
+		app.WithClock(fixedClock{now: now}),
+		app.WithRegistrations(
+			func(a *app.App) {
+				a.Tx = lazyStore
+				a.Repos.Register("core.store", lazyStore)
+			},
+			accountsapi.WireApp,
+		),
+	)
+	if err != nil {
+		t.Fatalf("app.New with OpenLazy store: %v", err)
+	}
+	t.Cleanup(func() { _ = lazyApp.Close(context.Background()) })
+	if _, ok := lazyApp.Repos.Lookup("api.accounts"); !ok {
+		t.Fatal("WireApp failed to register api.accounts on OpenLazy store")
+	}
+
+	// 2. Real DB / canceled-context error on gormDeviceLister must be propagated, not swallowed.
+	sqliteStore, err := corestore.Open(ctx, corestore.Config{
+		Dialect: corestore.DialectSQLite,
+		DSN:     filepath.Join(t.TempDir(), "dev-lister-err.db"),
+		Clock:   fixedClock{now: now},
+	})
+	if err != nil {
+		t.Fatalf("corestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = sqliteStore.Close() })
+	if err := sqliteStore.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	seedTestTenants(t, ctx, sqliteStore, now)
+
+	cmds := newRecordingCommands()
+	wiredApp, err := app.New(ctx, app.Config{
+		Role:        app.RoleAPI,
+		ServiceName: "hugo-cloud-api",
+		Env:         "local",
+		BaseURL:     "https://hugo.localtest.me",
+		ListenAddr:  "127.0.0.1:0",
+	},
+		app.WithClock(fixedClock{now: now}),
+		app.WithRegistrations(
+			func(a *app.App) {
+				a.Tx = sqliteStore
+				a.Commands = cmds
+				a.Repos.Register("core.store", sqliteStore)
+			},
+			accountsapi.WireApp,
+		),
+	)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = wiredApp.Close(context.Background()) })
+	rawHandler, ok := wiredApp.Repos.Lookup("api.accounts")
+	if !ok {
+		t.Fatal("api.accounts not registered")
+	}
+	h := rawHandler.(*accountsapi.Handler)
+
+	// Close the underlying SQLite DB so device listing encounters a real DB error.
+	_ = sqliteStore.Close()
+	body := gen.UpdateAccountJSONRequestBody{"name": "Should Fail"}
+	if _, err := h.UpdateAccount(ports.WithAccount(ctx, acmeAccountID), gen.UpdateAccountRequestObject{
+		AccountId: acmeAccountID,
+		Body:      &body,
+	}); err == nil {
+		t.Fatal("UpdateAccount succeeded against closed DB, expected propagated DB error")
+	}
+
+	// 3. Static guard: never use session-level pg_advisory_lock; use transaction-scoped pg_advisory_xact_lock.
+	srcBytes, err := os.ReadFile("handlers.go")
+	if err != nil {
+		t.Fatalf("read handlers.go: %v", err)
+	}
+	src := string(srcBytes)
+	if strings.Contains(src, "pg_advisory_lock(") {
+		t.Fatal("handlers.go must not use session-level pg_advisory_lock; use transaction-scoped pg_advisory_xact_lock")
+	}
+	if !strings.Contains(src, "pg_advisory_xact_lock($1)") {
+		t.Fatal("handlers.go must acquire transaction-scoped pg_advisory_xact_lock($1) inside InTx")
 	}
 }

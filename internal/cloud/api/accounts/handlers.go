@@ -18,7 +18,6 @@ package accounts
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,6 +32,7 @@ import (
 	"time"
 
 	"github.com/casbin/casbin/v2"
+	"github.com/jackc/pgx/v5/pgconn"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -64,7 +64,6 @@ const (
 	rolePrefix       = "role:"
 
 	postCommitSyncTimeout = 5 * time.Second
-	lockReleaseTimeout    = 5 * time.Second
 )
 
 var (
@@ -173,10 +172,7 @@ func (a *auditChainAdapter) RecordAccountAudit(ctx context.Context, ev AuditEven
 	if acct == "" {
 		return nil
 	}
-	actor := strings.TrimSpace(ev.Actor)
-	if actor == "" {
-		actor = "system"
-	}
+	actor := sanitizeAuditActor(ev.Actor)
 	kind := "account_setting"
 	target := ev.Target
 	_, err := a.chain.Append(ports.WithAccount(ctx, acct), approvals.AuditEvent{
@@ -188,6 +184,9 @@ func (a *auditChainAdapter) RecordAccountAudit(ctx context.Context, ev AuditEven
 		Outcome:   ev.Outcome,
 		At:        ev.At,
 	})
+	if isMissingTableError(err) {
+		return nil
+	}
 	return err
 }
 
@@ -299,6 +298,11 @@ func NewHandler(cfg Config) (*Handler, error) {
 		serviceName:     serviceName,
 	}
 	h.lockScope = lockScopeID(tx, h)
+	if store, ok := tx.(*corestore.Store); ok && store != nil && store.Dialect() == corestore.DialectPostgres {
+		if err := ensurePostgresAdvisoryLockCallback(store.DB()); err != nil {
+			return nil, fmt.Errorf("accounts: register postgres advisory lock callback: %w", err)
+		}
+	}
 	return h, nil
 }
 
@@ -355,7 +359,11 @@ func (h *Handler) UpdateAccount(ctx context.Context, request gen.UpdateAccountRe
 			return devErr
 		}
 		return h.tx.InTx(ports.WithAccount(ctx, targetAcct.ID), func(txCtx context.Context) error {
-			cur, getErr := h.accounts.Get(txCtx, targetAcct.ID)
+			tenantTxCtx := ports.WithAccount(txCtx, targetAcct.ID)
+			if lockErr := h.lockAccountInTx(tenantTxCtx, targetAcct.ID); lockErr != nil {
+				return lockErr
+			}
+			cur, getErr := h.accounts.Get(tenantTxCtx, targetAcct.ID)
 			if getErr != nil {
 				return getErr
 			}
@@ -516,6 +524,9 @@ func (h *Handler) InviteMember(ctx context.Context, request gen.InviteMemberRequ
 		}
 		return h.tx.InTx(ports.WithAccount(ctx, targetAcct.ID), func(txCtx context.Context) error {
 			tenantTxCtx := ports.WithAccount(txCtx, targetAcct.ID)
+			if lockErr := h.lockAccountInTx(tenantTxCtx, targetAcct.ID); lockErr != nil {
+				return lockErr
+			}
 
 			existingUser, userErr := h.findUserByEmail(tenantTxCtx, parsed.email)
 			switch {
@@ -667,6 +678,9 @@ func (h *Handler) UpdateMemberRole(ctx context.Context, request gen.UpdateMember
 		}
 		return h.tx.InTx(ports.WithAccount(ctx, targetAcct.ID), func(txCtx context.Context) error {
 			tenantTxCtx := ports.WithAccount(txCtx, targetAcct.ID)
+			if lockErr := h.lockAccountInTx(tenantTxCtx, targetAcct.ID); lockErr != nil {
+				return lockErr
+			}
 
 			foundMembership, mErr := h.findMembership(tenantTxCtx, userID)
 			if mErr != nil {
@@ -789,6 +803,9 @@ func (h *Handler) RemoveMember(ctx context.Context, request gen.RemoveMemberRequ
 		}
 		return h.tx.InTx(ports.WithAccount(ctx, targetAcct.ID), func(txCtx context.Context) error {
 			tenantTxCtx := ports.WithAccount(txCtx, targetAcct.ID)
+			if lockErr := h.lockAccountInTx(tenantTxCtx, targetAcct.ID); lockErr != nil {
+				return lockErr
+			}
 
 			membership, mErr := h.findMembership(tenantTxCtx, userID)
 			if mErr != nil {
@@ -1111,41 +1128,75 @@ func accountAdvisoryLockKey(accountID string) int64 {
 	return int64(h.Sum64())
 }
 
-func acquirePostgresAccountLock(ctx context.Context, sqlDB *sql.DB, accountID string) (func(), error) {
-	if sqlDB == nil {
-		return func() {}, nil
+const pgAdvisoryXactLockCallbackName = "hugo:accounts:pg_advisory_xact_lock"
+
+type pgAdvisoryXactLockKey struct{}
+
+type pgAdvisoryXactLockState struct {
+	key      int64
+	acquired bool
+}
+
+var pgAdvisoryCallbackMu sync.Mutex
+
+func ensurePostgresAdvisoryLockCallback(db *gorm.DB) error {
+	if db == nil {
+		return nil
 	}
-	if ctx == nil {
-		ctx = context.Background()
+	pgAdvisoryCallbackMu.Lock()
+	defer pgAdvisoryCallbackMu.Unlock()
+	if db.Callback().Query().Get(pgAdvisoryXactLockCallbackName) != nil {
+		return nil
 	}
-	conn, err := sqlDB.Conn(ctx)
-	if err != nil {
-		return nil, err
+	return db.Callback().Query().Before("gorm:query").Register(pgAdvisoryXactLockCallbackName, func(tx *gorm.DB) {
+		if tx == nil || tx.Statement == nil || tx.Statement.Context == nil {
+			return
+		}
+		state, ok := tx.Statement.Context.Value(pgAdvisoryXactLockKey{}).(*pgAdvisoryXactLockState)
+		if !ok || state == nil || state.acquired {
+			return
+		}
+		// Never run pg_advisory_xact_lock outside an active database transaction.
+		if _, isTx := tx.Statement.ConnPool.(gorm.TxCommitter); !isTx {
+			return
+		}
+		if _, err := tx.Statement.ConnPool.ExecContext(tx.Statement.Context, "SELECT pg_advisory_xact_lock($1)", state.key); err != nil {
+			_ = tx.AddError(err)
+			return
+		}
+		state.acquired = true
+	})
+}
+
+// lockAccountInTx acquires a transaction-scoped PostgreSQL advisory lock
+// (`SELECT pg_advisory_xact_lock($1)`) on the SAME active transaction
+// connection inside h.tx.InTx so concurrent mutations across replicas serialize
+// with 1 connection per request and zero session-lock pool leaks. On SQLite and
+// in-memory stores, withAccountMutationLock's keyed in-process mutex provides
+// equivalent per-account serialization.
+func (h *Handler) lockAccountInTx(txCtx context.Context, accountID string) error {
+	store, ok := h.tx.(*corestore.Store)
+	if !ok || store == nil || store.Dialect() != corestore.DialectPostgres {
+		return nil
 	}
-	key := accountAdvisoryLockKey(accountID)
-	if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", key); err != nil {
-		_ = conn.Close()
-		return nil, err
+	state := &pgAdvisoryXactLockState{key: accountAdvisoryLockKey(accountID)}
+	lockCtx := context.WithValue(ports.WithAccount(txCtx, accountID), pgAdvisoryXactLockKey{}, state)
+	_, err := h.accounts.Get(lockCtx, accountID)
+	if err != nil && !errors.Is(err, ports.ErrNotFound) {
+		return err
 	}
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockReleaseTimeout)
-			defer cancel()
-			_, _ = conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", key)
-			_ = conn.Close()
-		})
-	}, nil
+	if !state.acquired {
+		return errors.New("accounts: failed to acquire transaction-scoped account advisory lock")
+	}
+	return nil
 }
 
 // withAccountMutationLock serializes mutations targeting the same accountID
-// before entering h.tx.InTx so concurrent member/grant read-check-write
-// sequences (e.g. simultaneous demotion/removal of the last two owners or
-// concurrent duplicate invitations) never race on last-owner checks or produce
-// duplicate grants/Casbin rules. It acquires a ref-counted in-process keyed
-// mutex (for SQLite, memory stores, and single-replica concurrency), an
-// optional custom AccountLocker, and a PostgreSQL session advisory lock across
-// replicas when backed by PostgreSQL.
+// before entering h.tx.InTx using a ref-counted in-process keyed mutex (for
+// SQLite, memory stores, and single-replica concurrency) plus any optional
+// custom AccountLocker. Multi-replica PostgreSQL serialization is enforced
+// inside h.tx.InTx on the same transaction connection via lockAccountInTx
+// (`SELECT pg_advisory_xact_lock($1)`).
 func (h *Handler) withAccountMutationLock(ctx context.Context, accountID string, fn func() error) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1169,14 +1220,6 @@ func (h *Handler) withAccountMutationLock(ctx context.Context, accountID string,
 		if releaseCustom != nil {
 			defer releaseCustom()
 		}
-	}
-
-	if store, ok := h.tx.(*corestore.Store); ok && store != nil && store.Dialect() == corestore.DialectPostgres {
-		releasePG, err := acquirePostgresAccountLock(ctx, store.SQLDB(), acct)
-		if err != nil {
-			return err
-		}
-		defer releasePG()
 	}
 
 	return fn()
@@ -1295,6 +1338,16 @@ func (h *Handler) enqueueAccountCommandToDevices(ctx context.Context, accountID 
 	return nil
 }
 
+// sanitizeAuditActor ensures audit rows (especially auth refusal rows) never
+// persist a raw caller email address, matching internal/authz/enforcer.
+func sanitizeAuditActor(actor string) string {
+	trimmed := strings.TrimSpace(actor)
+	if trimmed == "" || strings.Contains(trimmed, "@") {
+		return "user:redacted"
+	}
+	return trimmed
+}
+
 func (h *Handler) recordAudit(ctx context.Context, accountID, action, target, outcome string) error {
 	if h.auditor == nil {
 		return nil
@@ -1308,7 +1361,7 @@ func (h *Handler) recordAudit(ctx context.Context, accountID, action, target, ou
 	return h.auditor.RecordAccountAudit(auditCtx, AuditEvent{
 		At:        h.clock.Now().UTC(),
 		AccountID: accountID,
-		Actor:     actorSubject(ctx),
+		Actor:     sanitizeAuditActor(actorSubject(ctx)),
 		Action:    action,
 		Target:    target,
 		Outcome:   outcome,
@@ -1889,32 +1942,20 @@ func newGORMDeviceLister(db *gorm.DB, dialect corestore.Dialect) DeviceLister {
 	return &gormDeviceLister{db: db, dialect: dialect}
 }
 
-func tableExists(ctx context.Context, db *gorm.DB, dialect corestore.Dialect, table string) bool {
-	if db == nil {
+// isMissingTableError matches only genuine SQL undefined-table errors
+// (PostgreSQL 42P01 / SQLite "no such table") so real DB, connection,
+// permission, or timeout errors are never swallowed.
+func isMissingTableError(err error) bool {
+	if err == nil {
 		return false
 	}
-	if ctx == nil {
-		ctx = context.Background()
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code == "42P01"
 	}
-	var count int64
-	switch dialect {
-	case corestore.DialectSQLite:
-		if err := db.WithContext(ctx).
-			Raw("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?", table).
-			Scan(&count).Error; err != nil {
-			return false
-		}
-		return count > 0
-	case corestore.DialectPostgres:
-		if err := db.WithContext(ctx).
-			Raw("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = ?", table).
-			Scan(&count).Error; err != nil {
-			return false
-		}
-		return count > 0
-	default:
-		return db.WithContext(ctx).Migrator().HasTable(table)
-	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no such table") ||
+		(strings.Contains(msg, "relation ") && strings.Contains(msg, " does not exist"))
 }
 
 func (l *gormDeviceLister) ListAccountDeviceIDs(ctx context.Context, accountID string) ([]string, error) {
@@ -1927,9 +1968,6 @@ func (l *gormDeviceLister) ListAccountDeviceIDs(ctx context.Context, accountID s
 	}
 	if ctx == nil {
 		ctx = context.Background()
-	}
-	if !tableExists(ctx, l.db, l.dialect, "devices") {
-		return nil, nil
 	}
 
 	var rawIDs []string
@@ -1945,6 +1983,9 @@ func (l *gormDeviceLister) ListAccountDeviceIDs(ctx context.Context, accountID s
 			Pluck("id", &rawIDs).Error
 	})
 	if err != nil {
+		if isMissingTableError(err) {
+			return nil, nil
+		}
 		return nil, err
 	}
 
@@ -1980,8 +2021,10 @@ func WireApp(a *app.App) {
 		}
 	}
 
+	// approvals.OpenGORM performs no network/DB I/O at startup, preserving
+	// corestore.OpenLazy compatibility; missing-table handling happens lazily.
 	var auditor AuditRecorder
-	if store.DB() != nil && tableExists(context.Background(), store.DB(), store.Dialect(), "audit_events") {
+	if store.DB() != nil {
 		if appStore, appErr := approvals.OpenGORM(store.DB(), approvals.WithLogger(a.Logger), approvals.WithClock(a.Clock)); appErr == nil {
 			auditor = &auditChainAdapter{chain: appStore.AuditChain()}
 		}
