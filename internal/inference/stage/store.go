@@ -444,6 +444,13 @@ func (s *Store) Consume(ctx context.Context, req modelselect.StageConsumeRequest
 	}
 }
 
+// ExistsLuaScript performs a non-destructive read-only existence check on the
+// active staged prompt key so callers (such as ModelSelector idempotency) can
+// verify a staged entry has not been evicted or consumed.
+const ExistsLuaScript = `
+return redis.call('EXISTS', KEYS[1])
+`
+
 // Evict immediately deletes the staged entry and any consumed tombstone for
 // selectionID within the caller's account. Evict is idempotent and increments
 // hugo.inference.stage.ops{op="evict"}.
@@ -468,6 +475,33 @@ func (s *Store) Evict(ctx context.Context, selectionID string) error {
 	s.recordMetric(ctx, "evict")
 	s.logOp(ctx, slog.LevelInfo, "evict", "ok")
 	return nil
+}
+
+// Exists reports whether an unexpired, unconsumed staged prompt entry currently
+// exists in Redis for selectionID within the caller's account without
+// consuming or decrypting it.
+func (s *Store) Exists(ctx context.Context, selectionID string) (bool, error) {
+	acct, err := ports.RequireAccount(ctx)
+	if err != nil {
+		return false, err
+	}
+	selID := strings.TrimSpace(selectionID)
+	if selID == "" {
+		return false, fmt.Errorf("%w: selection_id is required", ports.ErrInvalidInput)
+	}
+	if strings.ContainsAny(acct, " \t\r\n") || strings.ContainsAny(selID, " \t\r\n") {
+		return false, fmt.Errorf("%w: account_id and selection_id must not contain whitespace or control characters", ports.ErrInvalidInput)
+	}
+
+	reply, err := s.backend.Eval(ctx, ExistsLuaScript, []string{StageKey(acct, selID)})
+	if err != nil {
+		return false, err
+	}
+	n, ok := reply.(int64)
+	if !ok {
+		return false, errors.New("stage: unexpected exists script reply")
+	}
+	return n > 0, nil
 }
 
 func parseConsumeReply(reply any) (int64, string, error) {

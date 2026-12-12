@@ -193,7 +193,13 @@ func (e *PolicyEvaluator) EvaluateRequest(
 		}, nil
 
 	case modelselect.LockModeProfileLocked:
-		// Profile Locked: organization mandates locked_profile_id.
+		// Profile Locked: organization mandates locked_profile_id, but only if
+		// intersected AllowedModes still permits PROFILE mode (fail closed on
+		// disjoint policy layers where IntersectPolicies emptied AllowedModes).
+		if !policy.AllowsMode(modelselect.SelectionModeProfile) {
+			e.recordDenial(ctx, policy, reqMode, actorUserID, botID, safeAuditTarget(sel, policy.LockMode, "mode_not_allowed"), "mode_not_allowed")
+			return EvaluatedSelection{}, fmt.Errorf("%w: selection mode %q is not allowed", modelselect.ErrModelPolicyViolation, modelselect.SelectionModeProfile)
+		}
 		lockedID := strings.TrimSpace(policy.LockedProfileID)
 		if lockedID == "" {
 			e.recordDenial(ctx, policy, reqMode, actorUserID, botID, safeAuditTarget(sel, policy.LockMode, "profile_locked_missing_id"), "profile_locked_missing_id")
@@ -256,8 +262,41 @@ func (e *PolicyEvaluator) EvaluateRequest(
 	}
 }
 
+// EvaluateTestProfileRequest enforces policy rules for dry-run TestProfile
+// requests. Unlike SelectAndStage (which silently redirects non-matching
+// selections to locked_profile_id under LockModeProfileLocked), TestProfile
+// fails closed with ErrProfileLocked when the caller attempts to test a
+// different ProfileID or inline ProfileText under LockModeProfileLocked.
+func (e *PolicyEvaluator) EvaluateTestProfileRequest(
+	ctx context.Context,
+	rawPolicy modelselect.EffectiveModelPolicy,
+	sel modelselect.ModelSelection,
+	actorUserID string,
+	botID string,
+) (EvaluatedSelection, error) {
+	evaluated, err := e.EvaluateRequest(ctx, rawPolicy, sel, actorUserID, botID)
+	if err != nil {
+		return EvaluatedSelection{}, err
+	}
+	if evaluated.Policy.LockMode == modelselect.LockModeProfileLocked && evaluated.ForcedLockedProfile {
+		e.recordDenial(
+			ctx,
+			evaluated.Policy,
+			modelselect.SelectionModeProfile,
+			actorUserID,
+			botID,
+			safeAuditTarget(sel, evaluated.Policy.LockMode, "profile_locked_target_mismatch"),
+			"profile_locked_target_mismatch",
+		)
+		return EvaluatedSelection{}, fmt.Errorf("%w: account is locked to profile %q", modelselect.ErrProfileLocked, evaluated.Policy.LockedProfileID)
+	}
+	return evaluated, nil
+}
+
 // CheckManualCandidate verifies a manual model_ref against allow_local_byok,
-// glob allowlists, and known candidate cost_tier metadata.
+// glob allowlists, and candidate cost_tier metadata. For cloud:* targets when
+// policy.MaxCostTier is stricter than unlimited, uncataloged or unknown-tier
+// models fail closed with ErrModelPolicyViolation.
 func (e *PolicyEvaluator) CheckManualCandidate(
 	ctx context.Context,
 	rawPolicy modelselect.EffectiveModelPolicy,
@@ -286,22 +325,38 @@ func (e *PolicyEvaluator) CheckManualCandidate(
 	}
 
 	canon := parsed.String()
-	for _, c := range catalog {
-		if cp, parseErr := modelselect.ParseModelRef(c.Ref); parseErr == nil && cp.String() == canon {
-			if c.CostTier != "" && !policy.AllowsCostTier(c.CostTier) {
-				e.recordDenial(ctx, policy, modelselect.SelectionModeManual, actorUserID, botID, canon, "cost_tier_exceeded")
-				return modelselect.NamespacedModelRef{}, fmt.Errorf("%w: model %q exceeds max_cost_tier %q", modelselect.ErrModelNotAllowed, canon, policy.MaxCostTier)
+	switch parsed.Scope {
+	case modelselect.ProviderScopeCloud:
+		var (
+			foundInCatalog bool
+			tier           modelselect.CostTier
+		)
+		for _, c := range catalog {
+			if cp, parseErr := modelselect.ParseModelRef(c.Ref); parseErr == nil && cp.String() == canon {
+				foundInCatalog = true
+				tier = c.CostTier
+				break
 			}
-			break
 		}
-	}
-	for _, c := range localCandidates {
-		if cp, parseErr := modelselect.ParseModelRef(c.Ref); parseErr == nil && cp.String() == canon {
-			if c.CostTier != "" && !policy.AllowsCostTier(c.CostTier) {
+		if foundInCatalog && tier != "" {
+			if !policy.AllowsCostTier(tier) {
 				e.recordDenial(ctx, policy, modelselect.SelectionModeManual, actorUserID, botID, canon, "cost_tier_exceeded")
 				return modelselect.NamespacedModelRef{}, fmt.Errorf("%w: model %q exceeds max_cost_tier %q", modelselect.ErrModelNotAllowed, canon, policy.MaxCostTier)
 			}
-			break
+		} else if policy.MaxCostTier != "" && policy.MaxCostTier != modelselect.CostTierUnlimited {
+			e.recordDenial(ctx, policy, modelselect.SelectionModeManual, actorUserID, botID, canon, "unknown_cost_tier")
+			return modelselect.NamespacedModelRef{}, fmt.Errorf("%w: model %q has unknown cost tier under max_cost_tier %q", modelselect.ErrModelPolicyViolation, canon, policy.MaxCostTier)
+		}
+
+	case modelselect.ProviderScopeLocal:
+		for _, c := range localCandidates {
+			if cp, parseErr := modelselect.ParseModelRef(c.Ref); parseErr == nil && cp.String() == canon {
+				if c.CostTier != "" && !policy.AllowsCostTier(c.CostTier) {
+					e.recordDenial(ctx, policy, modelselect.SelectionModeManual, actorUserID, botID, canon, "cost_tier_exceeded")
+					return modelselect.NamespacedModelRef{}, fmt.Errorf("%w: model %q exceeds max_cost_tier %q", modelselect.ErrModelNotAllowed, canon, policy.MaxCostTier)
+				}
+				break
+			}
 		}
 	}
 	return parsed, nil

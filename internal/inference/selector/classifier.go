@@ -292,9 +292,22 @@ func (c *Classifier) Classify(ctx context.Context, in ClassifyInput) (ClassifyOu
 
 func (c *Classifier) resolveVirtualKey(ctx context.Context, accountID string) (string, error) {
 	if c.vkResolver != nil {
-		return c.vkResolver(ctx, accountID)
+		vk, err := c.vkResolver(ctx, accountID)
+		if err == nil && strings.TrimSpace(vk) != "" {
+			return strings.TrimSpace(vk), nil
+		}
+		if c.virtualKey != "" {
+			return c.virtualKey, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		return "", fmt.Errorf("%w: empty virtual key for account", ports.ErrUpstreamUnavailable)
 	}
-	return c.virtualKey, nil
+	if c.virtualKey != "" {
+		return c.virtualKey, nil
+	}
+	return "", fmt.Errorf("%w: no virtual key configured", ports.ErrUpstreamUnavailable)
 }
 
 // buildClassifierPayload constructs the OpenAI-compatible chat completion body
@@ -364,14 +377,15 @@ func buildClassifierPayload(model string, in ClassifyInput) ([]byte, error) {
 }
 
 // SanitizeTaskExcerpt truncates raw untrusted user text to <= 2000 runes,
-// strips trust-boundary delimiter tokens, and neutralizes control-header lines
-// (profile:, profile_instructions:, mode:, task:, task_excerpt:) so untrusted
-// prompt text cannot spoof trusted classifier directives.
+// strips trust-boundary delimiter tokens in a fixed-point loop (preventing
+// nested delimiter smuggling), and neutralizes control-header lines
+// (profile:, profile_instructions:, mode:, task:, task_excerpt:,
+// max_reasoning_effort:, permitted_candidates:, hints:) so untrusted prompt
+// text cannot spoof trusted classifier directives.
 func SanitizeTaskExcerpt(raw string) string {
 	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
 	normalized = strings.ReplaceAll(normalized, "\r", "\n")
-	normalized = strings.ReplaceAll(normalized, untrustedOpenDelimiter, "")
-	normalized = strings.ReplaceAll(normalized, untrustedCloseDelimiter, "")
+	normalized = stripDelimitersFixedPoint(normalized)
 	normalized = strings.TrimSpace(normalized)
 	if normalized == "" {
 		return ""
@@ -381,15 +395,61 @@ func SanitizeTaskExcerpt(raw string) string {
 	lines := strings.Split(normalized, "\n")
 	for i, line := range lines {
 		lower := strings.ToLower(strings.TrimSpace(line))
-		if strings.HasPrefix(lower, "profile:") ||
-			strings.HasPrefix(lower, "profile_instructions:") ||
-			strings.HasPrefix(lower, "mode:") ||
-			strings.HasPrefix(lower, "task:") ||
-			strings.HasPrefix(lower, "task_excerpt:") {
+		if isControlDirectiveLine(lower) {
 			lines[i] = "> " + strings.TrimSpace(line)
 		}
 	}
-	return truncateRunes(strings.Join(lines, "\n"), MaxTaskExcerptRunes)
+	out := stripDelimitersFixedPoint(strings.Join(lines, "\n"))
+	return truncateRunes(out, MaxTaskExcerptRunes)
+}
+
+func stripDelimitersFixedPoint(s string) string {
+	openLower := strings.ToLower(untrustedOpenDelimiter)
+	closeLower := strings.ToLower(untrustedCloseDelimiter)
+	for {
+		next := removeCaseInsensitiveToken(s, openLower)
+		next = removeCaseInsensitiveToken(next, closeLower)
+		if next == s {
+			return s
+		}
+		s = next
+	}
+}
+
+func removeCaseInsensitiveToken(s, lowerToken string) string {
+	if lowerToken == "" || len(s) < len(lowerToken) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	i := 0
+	for i < len(s) {
+		if i+len(lowerToken) <= len(s) && strings.EqualFold(s[i:i+len(lowerToken)], lowerToken) {
+			i += len(lowerToken)
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+func isControlDirectiveLine(lower string) bool {
+	for _, prefix := range []string{
+		"profile:",
+		"profile_instructions:",
+		"mode:",
+		"task:",
+		"task_excerpt:",
+		"max_reasoning_effort:",
+		"permitted_candidates:",
+		"hints:",
+	} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func parseClassifierResponse(body []byte) (classifierWireDecision, error) {

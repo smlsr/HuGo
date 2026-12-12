@@ -19,7 +19,7 @@
         "enabled": true,
         "priority": 1,
         "scope": "global",
-        "cel_expression": "model == \"hugo/router-fast\"",
+        "cel_expression": "model == \"hugo/router-fast\" || model == \"router-fast\"",
         "targets": [
           {
             "provider": "vertex",
@@ -40,7 +40,8 @@
           "value": "",
           "models": [],
           "aliases": {
-            "hugo/router-fast": "gemini-2.5-flash"
+            "hugo/router-fast": "gemini-2.5-flash",
+            "router-fast": "gemini-2.5-flash"
           },
           "weight": 1.0,
           "vertex_key_config": {

@@ -421,6 +421,7 @@ func TestAC1_AdaptiveNEONResolvesEffortAndStagesEncryptedPrompt(t *testing.T) {
 		Selection:      modelselect.ModelSelection{Mode: modelselect.SelectionModeProfile, ProfileID: adaptiveID},
 		TaskExcerpt:    "What is the capital of France?",
 		PromptPayload:  easyPayload,
+		ContentType:    "application/json",
 		StagePrompt:    true,
 		IdempotencyKey: "idem-ac1-easy",
 	})

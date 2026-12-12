@@ -6,10 +6,14 @@ import (
 	"os"
 	"strings"
 
+	"gorm.io/gorm"
+
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/inference/upstream"
 	"github.com/hugo-ai/hugo/internal/inference/stage"
 	"github.com/hugo-ai/hugo/internal/policy/audit"
+	"github.com/hugo-ai/hugo/internal/store/approvals"
+	"github.com/hugo-ai/hugo/internal/store/billing"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
 	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
@@ -65,6 +69,8 @@ func WireApp(a *app.App) {
 		return
 	}
 
+	coreDB := lookupCoreDB(a)
+
 	var cls *Classifier
 	if bifrostURL := strings.TrimSpace(a.Config.BifrostURL); bifrostURL != "" {
 		bfClient, bfErr := upstream.NewBifrostClient(upstream.Config{
@@ -79,12 +85,13 @@ func WireApp(a *app.App) {
 			logWireSkipped(a, "invalid_bifrost_config")
 			return
 		}
-		routerVK := resolveRouterVirtualKey(a)
+		vkResolver, staticVK := resolveVirtualKeyResolver(a, bfClient, coreDB)
 		cls, err = NewClassifier(ClassifierConfig{
-			Upstream:   bfClient,
-			Model:      envCfg.Model,
-			Timeout:    envCfg.Timeout,
-			VirtualKey: routerVK,
+			Upstream:           bfClient,
+			Model:              envCfg.Model,
+			Timeout:            envCfg.Timeout,
+			VirtualKey:         staticVK,
+			VirtualKeyResolver: vkResolver,
 		})
 		if err != nil {
 			logWireSkipped(a, "classifier_init_failed")
@@ -93,7 +100,8 @@ func WireApp(a *app.App) {
 	}
 
 	stageStore, _ := stage.Lookup(a.Repos)
-	auditRec := lookupAuditRecorder(a)
+	auditRec := lookupAuditRecorder(a, coreDB)
+	catalog := resolveCatalogProvider(a, coreDB)
 
 	var (
 		selectionsCounter telemetry.Int64Counter
@@ -109,6 +117,7 @@ func WireApp(a *app.App) {
 		Policies:          policies,
 		Stage:             stageStore,
 		Receipts:          receipts,
+		Catalog:           catalog,
 		Classifier:        cls,
 		Audit:             auditRec,
 		Clock:             a.Clock,
@@ -152,9 +161,31 @@ func lookupReceiptRepo(repos *app.Repos) (modelselect.SelectionReceiptRepo, bool
 	return r, ok
 }
 
-func lookupAuditRecorder(a *app.App) AuditRecorder {
+type gormDBProvider interface {
+	DB() *gorm.DB
+}
+
+func lookupCoreDB(a *app.App) *gorm.DB {
 	if a == nil || a.Repos == nil {
 		return nil
+	}
+	raw, ok := a.Repos.Lookup("core.store")
+	if !ok || raw == nil {
+		return nil
+	}
+	if p, ok := raw.(gormDBProvider); ok {
+		return p.DB()
+	}
+	return nil
+}
+
+func lookupAuditRecorder(a *app.App, coreDB *gorm.DB) AuditRecorder {
+	if a == nil || a.Repos == nil {
+		return nil
+	}
+	clk := a.Clock
+	if clk == nil {
+		clk = ports.RealClock{}
 	}
 	for _, key := range []string{"inference.selector.audit", "policy.audit_recorder", "approvals.audit_chain"} {
 		raw, ok := a.Repos.Lookup(key)
@@ -167,14 +198,117 @@ func lookupAuditRecorder(a *app.App) AuditRecorder {
 		case *audit.Recorder:
 			return NewAuditRecorder(v)
 		case audit.Chain:
-			clk := a.Clock
-			if clk == nil {
-				clk = ports.RealClock{}
-			}
 			return NewAuditRecorder(audit.New(v, audit.WithClock(clk)))
 		}
 	}
+	if coreDB != nil {
+		if appStore, err := approvals.OpenGORM(coreDB, approvals.WithLogger(a.Logger), approvals.WithClock(clk)); err == nil {
+			return NewAuditRecorder(audit.New(appStore.AuditChain(), audit.WithClock(clk)))
+		}
+	}
 	return nil
+}
+
+func resolveCatalogProvider(a *app.App, coreDB *gorm.DB) CatalogProvider {
+	if a != nil && a.Repos != nil {
+		if raw, ok := a.Repos.Lookup("inference.catalog_provider"); ok && raw != nil {
+			if cp, ok := raw.(CatalogProvider); ok {
+				return cp
+			}
+		}
+	}
+	if coreDB != nil {
+		return NewPriceListCatalogProvider(coreDB, DefaultCloudCatalog())
+	}
+	return NewStaticCatalogProvider(DefaultCloudCatalog())
+}
+
+type virtualKeyEnsurer interface {
+	EnsureKey(ctx context.Context, accountID string) (string, error)
+}
+
+func resolveVirtualKeyResolver(a *app.App, bfClient *upstream.BifrostClient, coreDB *gorm.DB) (VirtualKeyResolver, string) {
+	staticVK := resolveRouterVirtualKey(a)
+	if a == nil || a.Repos == nil {
+		return nil, staticVK
+	}
+
+	for _, key := range []string{"inference.router_vk_resolver", "inference.virtual_key_manager", "billing.virtual_key_manager"} {
+		raw, ok := a.Repos.Lookup(key)
+		if !ok || raw == nil {
+			continue
+		}
+		switch v := raw.(type) {
+		case VirtualKeyResolver:
+			return v, staticVK
+		case func(context.Context, string) (string, error):
+			return VirtualKeyResolver(v), staticVK
+		case virtualKeyEnsurer:
+			return v.EnsureKey, staticVK
+		}
+	}
+
+	if bfClient == nil || a.Secrets == nil {
+		return nil, staticVK
+	}
+
+	var vkRepo ports.VirtualKeyRepo[billing.VirtualKey]
+	if raw, ok := a.Repos.Lookup("billing.virtual_keys"); ok && raw != nil {
+		if r, ok := raw.(ports.VirtualKeyRepo[billing.VirtualKey]); ok {
+			vkRepo = r
+		}
+	}
+	if vkRepo == nil && coreDB != nil {
+		if dialect, ok := billingDialectForGORM(coreDB); ok {
+			if bStore, err := billing.New(
+				dialect,
+				coreDB,
+				billing.WithClock(a.Clock),
+				billing.WithLogger(a.Logger),
+				billing.WithServiceName(a.Config.ServiceName),
+			); err == nil {
+				vkRepo = bStore.VirtualKeys()
+			}
+		}
+	}
+	if vkRepo == nil {
+		return nil, staticVK
+	}
+
+	wrapper, err := upstream.NewSecretKMSWrapper(a.Secrets, upstream.DefaultKMSKeySecretRef)
+	if err != nil {
+		return nil, staticVK
+	}
+	envCipher, err := upstream.NewEnvelopeCipher(wrapper)
+	if err != nil {
+		return nil, staticVK
+	}
+	vkMgr, err := upstream.NewVirtualKeyManager(upstream.VirtualKeyManagerConfig{
+		Upstream:    bfClient,
+		Repo:        vkRepo,
+		Cipher:      envCipher,
+		Clock:       a.Clock,
+		Logger:      a.Logger,
+		ServiceName: a.Config.ServiceName,
+	})
+	if err != nil {
+		return nil, staticVK
+	}
+	return vkMgr.EnsureKey, staticVK
+}
+
+func billingDialectForGORM(gdb *gorm.DB) (billing.Dialect, bool) {
+	if gdb == nil || gdb.Dialector == nil {
+		return "", false
+	}
+	switch strings.ToLower(gdb.Dialector.Name()) {
+	case string(billing.DialectPostgres):
+		return billing.DialectPostgres, true
+	case string(billing.DialectSQLite), "sqlite3":
+		return billing.DialectSQLite, true
+	default:
+		return "", false
+	}
 }
 
 func resolveRouterVirtualKey(a *app.App) string {

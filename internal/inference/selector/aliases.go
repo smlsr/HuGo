@@ -178,16 +178,19 @@ func DefaultCloudCatalog() []modelselect.SelectionCandidate {
 	}
 }
 
-// PriceListCatalogProvider reads enabled, router_eligible rows from the global
-// price_list table (0008_billing.sql + 0016_model_profiles_and_selection_policy.sql)
-// and merges alias metadata into SelectionCandidates.
+// PriceListCatalogProvider reads enabled rows from the global price_list table
+// (0008_billing.sql + 0016_model_profiles_and_selection_policy.sql) and merges
+// alias and cost-tier metadata into SelectionCandidates. Both router_eligible=true
+// and router_eligible=false rows are returned with RouterEligible preserved so
+// FilterCandidates restricts automatic/profile routing while CheckManualCandidate
+// can enforce MaxCostTier across every enabled cloud model.
 type PriceListCatalogProvider struct {
 	db       *gorm.DB
 	fallback []modelselect.SelectionCandidate
 }
 
 // NewPriceListCatalogProvider builds a SQL-backed catalog provider with a
-// fallback slice used only if price_list has no router-eligible rows yet.
+// fallback slice used only if price_list has no enabled rows yet.
 func NewPriceListCatalogProvider(db *gorm.DB, fallback []modelselect.SelectionCandidate) *PriceListCatalogProvider {
 	if len(fallback) == 0 {
 		fallback = DefaultCloudCatalog()
@@ -205,7 +208,8 @@ type priceListRow struct {
 	RouterEligible          bool   `gorm:"column:router_eligible"`
 }
 
-// ListCloudCandidates loads active router-eligible cloud models from price_list.
+// ListCloudCandidates loads all enabled cloud models from price_list (both
+// router-eligible and manual-only) with RouterEligible preserved accurately.
 func (p *PriceListCatalogProvider) ListCloudCandidates(ctx context.Context) ([]modelselect.SelectionCandidate, error) {
 	if p == nil || p.db == nil {
 		return NewStaticCatalogProvider(p.fallback).ListCloudCandidates(ctx)
@@ -214,7 +218,7 @@ func (p *PriceListCatalogProvider) ListCloudCandidates(ctx context.Context) ([]m
 	err := p.db.WithContext(ctx).
 		Table("price_list").
 		Select("model, upstream_model, enabled, aliases, cost_tier, supports_reasoning_effort, router_eligible").
-		Where("enabled = ? AND router_eligible = ?", true, true).
+		Where("enabled = ?", true).
 		Order("model ASC").
 		Scan(&rows).Error
 	if err != nil {
