@@ -101,6 +101,13 @@ case "${cmd1}:${cmd2}" in
     echo "${FAKE_GCLOUD_PROJECT_NUMBER:-123456789012}"
     exit 0
     ;;
+  projects:add-iam-policy-binding)
+    if [ "${FAKE_GCLOUD_PROJECT_IAM_BIND_FAIL:-0}" = "1" ]; then
+      echo "ERROR: PERMISSION_DENIED: cannot modify project IAM policy" >&2
+      exit 1
+    fi
+    exit 0
+    ;;
   services:list)
     if [ -f "${STATE}/enabled_apis" ]; then
       cat "${STATE}/enabled_apis"
@@ -127,6 +134,19 @@ case "${cmd1}:${cmd2}" in
       fi
       echo "ERROR: NOT_FOUND: service account ${sa} does not exist" >&2
       exit 1
+    elif [ "$sub" = "create" ]; then
+      if [ "${FAKE_GCLOUD_SA_CREATE_FAIL:-0}" = "1" ]; then
+        echo "ERROR: PERMISSION_DENIED: cannot create service account ${sa}" >&2
+        exit 1
+      fi
+      proj="hugo-517401"
+      for a in "$@"; do
+        case "$a" in
+          --project=*) proj="${a#--project=}" ;;
+        esac
+      done
+      printf '%s@%s.iam.gserviceaccount.com\n' "$sa" "$proj" > "${STATE}/dedicated_sa_exists"
+      exit 0
     elif [ "$sub" = "add-iam-policy-binding" ]; then
       if [ "${FAKE_GCLOUD_ACTAS_BIND_FAIL:-0}" = "1" ]; then
         echo "ERROR: PERMISSION_DENIED: cannot modify IAM policy for ${sa}" >&2
@@ -255,6 +275,11 @@ case "${cmd1}:${cmd2}" in
     exit 0
     ;;
   builds:submit)
+    if [ -n "${FAKE_GCLOUD_SUBMIT_FAIL_ONCE_FILE:-}" ] && [ -f "${FAKE_GCLOUD_SUBMIT_FAIL_ONCE_FILE}" ]; then
+      cat "${FAKE_GCLOUD_SUBMIT_FAIL_ONCE_FILE}" >&2
+      rm -f "${FAKE_GCLOUD_SUBMIT_FAIL_ONCE_FILE}"
+      exit 1
+    fi
     if [ -n "${FAKE_GCLOUD_SUBMIT_FAIL_STDERR:-}" ]; then
       printf '%s\n' "$FAKE_GCLOUD_SUBMIT_FAIL_STDERR" >&2
       exit 1
@@ -377,7 +402,7 @@ PYEOF
     fail "validate-config without PyYAML must reject logsBucket"
   fi
 
-  # 2. First run on fresh project hugo-517401 (no APIs, no bucket, no dedicated SA yet).
+  # 2. First run on fresh project hugo-517401 (no APIs, no bucket, missing project IAM, no dedicated SA yet).
   local state_file="${work}/cb-state.env"
   local art_dir="${work}/artifacts1"
   local summary_file="${work}/gh-summary.md"
@@ -387,6 +412,9 @@ PYEOF
   FAKE_GCLOUD_STATE="$state" \
   FAKE_GCLOUD_BUILD_ID="cb-fresh-001" \
   FAKE_GCLOUD_BUILD_STATUS="SUCCESS" \
+  CLOUDBUILD_TEST_PROJECT_IAM_CMD="exit 1" \
+  CLOUDBUILD_IAM_CONFLICT_SLEEP="0" \
+  CLOUDBUILD_SUBMIT_RETRY_SLEEP="0" \
   CLOUDBUILD_POLL_INTERVAL="0.05" \
   GITHUB_STEP_SUMMARY="$summary_file" \
   HUGO_CLOUDBUILD_PROJECT="hugo-517401" \
@@ -406,12 +434,16 @@ PYEOF
 
   local calls
   calls="$(cat "${state}/calls.log")"
-  assert_contains "$calls" "services enable cloudbuild.googleapis.com storage.googleapis.com --project=hugo-517401" "bootstrap API enable"
+  assert_contains "$calls" "services enable cloudbuild.googleapis.com storage.googleapis.com cloudresourcemanager.googleapis.com iam.googleapis.com logging.googleapis.com --project=hugo-517401" "bootstrap 5 required APIs"
   assert_contains "$calls" "storage buckets create gs://hugo-517401-hugo-ci-cache --project=hugo-517401 --location=us-central1 --uniform-bucket-level-access --public-access-prevention" "bootstrap bucket create"
   assert_contains "$calls" "storage buckets update gs://hugo-517401-hugo-ci-cache --lifecycle-file=" "bootstrap bucket lifecycle"
+  assert_contains "$calls" "projects add-iam-policy-binding hugo-517401 --member=serviceAccount:deployer@hugo-517401.iam.gserviceaccount.com --role=roles/serviceusage.serviceUsageConsumer --condition=None" "bootstrap submitter serviceUsageConsumer"
+  assert_contains "$calls" "projects add-iam-policy-binding hugo-517401 --member=serviceAccount:deployer@hugo-517401.iam.gserviceaccount.com --role=roles/cloudbuild.builds.editor --condition=None" "bootstrap submitter builds.editor"
+  assert_contains "$calls" "iam service-accounts create hugo-ci-cloudbuild --project=hugo-517401 --display-name=HuGo Cloud Build CI Worker" "bootstrap dedicated worker SA"
+  assert_contains "$calls" "projects add-iam-policy-binding hugo-517401 --member=serviceAccount:hugo-ci-cloudbuild@hugo-517401.iam.gserviceaccount.com --role=roles/logging.logWriter --condition=None" "bootstrap worker logWriter"
   assert_contains "$calls" "--role=roles/storage.objectAdmin" "bootstrap bucket objectAdmin grant"
   assert_contains "$calls" "--role=roles/storage.legacyBucketReader" "bootstrap bucket legacyBucketReader grant"
-  assert_contains "$calls" "--service-account=projects/hugo-517401/serviceAccounts/deployer@hugo-517401.iam.gserviceaccount.com" "fallback active SA"
+  assert_contains "$calls" "--service-account=projects/hugo-517401/serviceAccounts/hugo-ci-cloudbuild@hugo-517401.iam.gserviceaccount.com" "uses newly created dedicated worker SA"
   assert_contains "$calls" "--gcs-log-dir=gs://hugo-517401-hugo-ci-cache/logs/ac1-fresh" "regional GCS log dir"
   assert_contains "$calls" "--async" "async submit"
   assert_contains "$calls" "storage rm --quiet gs://hugo-517401-hugo-ci-cache/staging/ac1-fresh-source.tar.gz" "EXIT cleanup deletes staged source tarball"
@@ -450,14 +482,16 @@ PYEOF
   [ -f "${art_dir}/cloudbuild-summary.md" ] || fail "expected downloaded summary.md"
   assert_contains "$(cat "$summary_file")" "cb-fresh-001" "GITHUB_STEP_SUMMARY"
 
-  # 3. Repeat run after Terraform provisions dedicated hugo-ci-cloudbuild@ SA: zero redundant
-  #    API enables or bucket creations, and dedicated worker SA is selected automatically.
+  # 3. Steady-state repeat run when APIs, bucket, project IAM, and dedicated hugo-ci-cloudbuild@ SA
+  #    all already exist: zero redundant API enables, bucket creates, SA creates, or IAM policy writes!
   printf 'hugo-ci-cloudbuild@hugo-517401.iam.gserviceaccount.com\n' > "${state}/dedicated_sa_exists"
   : > "${state}/calls.log"
   GCLOUD_BIN="${fake_bin}/gcloud" \
   FAKE_GCLOUD_STATE="$state" \
   FAKE_GCLOUD_BUILD_ID="cb-warm-002" \
   FAKE_GCLOUD_BUILD_STATUS="SUCCESS" \
+  CLOUDBUILD_TEST_PROJECT_IAM_CMD="exit 0" \
+  CLOUDBUILD_TEST_ACT_AS_CMD="exit 0" \
   CLOUDBUILD_POLL_INTERVAL="0.05" \
   HUGO_CLOUDBUILD_PROJECT="hugo-517401" \
   SEGMENTS_JSON='["infra"]' \
@@ -467,8 +501,11 @@ PYEOF
 
   local warm_calls
   warm_calls="$(cat "${state}/calls.log")"
-  assert_not_contains "$warm_calls" "services enable" "idempotent repeat skips services enable"
-  assert_not_contains "$warm_calls" "storage buckets create" "idempotent repeat skips bucket create"
+  assert_not_contains "$warm_calls" "services enable" "steady-state repeat skips services enable"
+  assert_not_contains "$warm_calls" "storage buckets create" "steady-state repeat skips bucket create"
+  assert_not_contains "$warm_calls" "iam service-accounts create" "steady-state repeat skips SA create"
+  assert_not_contains "$warm_calls" "projects add-iam-policy-binding" "steady-state repeat does zero project IAM writes"
+  assert_not_contains "$warm_calls" "storage buckets add-iam-policy-binding" "steady-state repeat does zero bucket IAM writes"
   assert_contains "$warm_calls" "--service-account=projects/hugo-517401/serviceAccounts/hugo-ci-cloudbuild@hugo-517401.iam.gserviceaccount.com" "dedicated worker SA preferred"
 
   # 4. Fail-closed on FAILURE and TIMEOUT while still downloading artifacts.
@@ -930,13 +967,16 @@ test_AC1_credential_scrubbing_actas_fallback_and_cross_project_sa() {
 
   local matrix_json='[{"lane":"infra","lane_slug":"infra","segments_json":"[{\"segment\":\"infra\",\"kind\":\"infra\",\"shard\":1,\"total_shards\":1}]","segments_csv":",infra,","kinds_csv":",infra,","timeout_minutes":15}]'
 
-  # 1. Cross-project active SA with verified actAs uses SA's own project and scrubs staged tarball cleanly.
+  # 1. Cross-project active SA with verified actAs uses SA's own project (when dedicated SA unavailable)
+  #    and scrubs staged tarball cleanly.
   GCLOUD_BIN="${fake_bin}/gcloud" \
   FAKE_GCLOUD_STATE="$state" \
   FAKE_GCLOUD_ACTIVE_SA="ci-bot@shared-ci-999.iam.gserviceaccount.com" \
+  FAKE_GCLOUD_SA_CREATE_FAIL="1" \
   FAKE_GCLOUD_BUILD_ID="cb-sec-001" \
   FAKE_GCLOUD_BUILD_STATUS="SUCCESS" \
   CLOUDBUILD_TEST_ACT_AS_CMD="exit 0" \
+  CLOUDBUILD_TEST_PROJECT_IAM_CMD="exit 0" \
   CLOUDBUILD_POLL_INTERVAL="0.05" \
   GOOGLE_APPLICATION_CREDENTIALS="${repo}/gha-creds-deadbeef1234.json" \
   HUGO_CLOUDBUILD_PROJECT="hugo-517401" \
@@ -970,14 +1010,17 @@ test_AC1_credential_scrubbing_actas_fallback_and_cross_project_sa() {
   # 2. Active SA lacking actAs cleanly falls back to default Cloud Build SA (omitting --service-account
   #    and granting <projectNumber>@cloudbuild.gserviceaccount.com objectAdmin + legacyBucketReader).
   : > "${state}/calls.log"
+  rm -rf "${state}/gcs/hugo-517401-hugo-ci-cache"
   GCLOUD_BIN="${fake_bin}/gcloud" \
   FAKE_GCLOUD_STATE="$state" \
   FAKE_GCLOUD_ACTIVE_SA="restricted@hugo-517401.iam.gserviceaccount.com" \
+  FAKE_GCLOUD_SA_CREATE_FAIL="1" \
   FAKE_GCLOUD_ACTAS_BIND_FAIL="1" \
   FAKE_GCLOUD_PROJECT_NUMBER="987654321098" \
   FAKE_GCLOUD_BUILD_ID="cb-sec-002" \
   FAKE_GCLOUD_BUILD_STATUS="SUCCESS" \
   CLOUDBUILD_TEST_ACT_AS_CMD="exit 1" \
+  CLOUDBUILD_TEST_PROJECT_IAM_CMD="exit 0" \
   CLOUDBUILD_POLL_INTERVAL="0.05" \
   HUGO_CLOUDBUILD_PROJECT="hugo-517401" \
   SEGMENTS_JSON='["infra"]' \
@@ -990,6 +1033,56 @@ test_AC1_credential_scrubbing_actas_fallback_and_cross_project_sa() {
   assert_not_contains "$calls2" "--service-account=" "missing actAs omits --service-account to use default Cloud Build SA"
   assert_contains "$calls2" "serviceAccount:987654321098@cloudbuild.gserviceaccount.com --role=roles/storage.objectAdmin" "default Cloud Build SA granted objectAdmin"
   assert_contains "$calls2" "serviceAccount:987654321098@cloudbuild.gserviceaccount.com --role=roles/storage.legacyBucketReader" "default Cloud Build SA granted legacyBucketReader"
+
+  # 3. Turnkey project IAM bootstrap + propagation retry when initial submit hits PERMISSION_DENIED
+  #    for missing roles/serviceusage.serviceUsageConsumer, and fail-closed actionable error when caller lacks projectIamAdmin.
+  : > "${state}/calls.log"
+  local fail_once="${work}/submit-fail-once.err"
+  printf 'ERROR: (gcloud.builds.submit) PERMISSION_DENIED: Grant the caller the roles/serviceusage.serviceUsageConsumer role\n' > "$fail_once"
+  GCLOUD_BIN="${fake_bin}/gcloud" \
+  FAKE_GCLOUD_STATE="$state" \
+  FAKE_GCLOUD_SA_CREATE_FAIL="1" \
+  FAKE_GCLOUD_SUBMIT_FAIL_ONCE_FILE="$fail_once" \
+  FAKE_GCLOUD_BUILD_ID="cb-iam-retry-001" \
+  FAKE_GCLOUD_BUILD_STATUS="SUCCESS" \
+  CLOUDBUILD_TEST_ACT_AS_CMD="exit 0" \
+  CLOUDBUILD_POLL_INTERVAL="0.05" \
+  CLOUDBUILD_IAM_CONFLICT_SLEEP="0" \
+  CLOUDBUILD_SUBMIT_RETRY_SLEEP="0" \
+  HUGO_CLOUDBUILD_PROJECT="hugo-517401" \
+  SEGMENTS_JSON='["infra"]' \
+  MATRIX_JSON="$matrix_json" \
+  VERSION="0.1.0.202.abcdef123" \
+    bash "${repo}/scripts/ci/cloudbuild-run.sh" --state-file "${work}/iam-ok.env" --artifacts-dir "${work}/art-iam-ok" --run-key "iam-retry-ok" >/dev/null
+
+  local calls3
+  calls3="$(cat "${state}/calls.log")"
+  assert_contains "$calls3" "projects add-iam-policy-binding hugo-517401 --member=serviceAccount:deployer@hugo-517401.iam.gserviceaccount.com --role=roles/serviceusage.serviceUsageConsumer --condition=None" "grants serviceUsageConsumer on PERMISSION_DENIED"
+  assert_contains "$calls3" "projects add-iam-policy-binding hugo-517401 --member=serviceAccount:deployer@hugo-517401.iam.gserviceaccount.com --role=roles/cloudbuild.builds.editor --condition=None" "grants cloudbuild.builds.editor on PERMISSION_DENIED"
+  assert_contains "$calls3" "projects add-iam-policy-binding hugo-517401 --member=serviceAccount:deployer@hugo-517401.iam.gserviceaccount.com --role=roles/logging.logWriter --condition=None" "grants logging.logWriter on PERMISSION_DENIED"
+
+  local iam_fail_err="" iam_fail_rc=0
+  set +e
+  iam_fail_err="$(
+    GCLOUD_BIN="${fake_bin}/gcloud" \
+    FAKE_GCLOUD_STATE="$state" \
+    FAKE_GCLOUD_SA_CREATE_FAIL="1" \
+    FAKE_GCLOUD_PROJECT_IAM_BIND_FAIL="1" \
+    FAKE_GCLOUD_SUBMIT_FAIL_STDERR="ERROR: (gcloud.builds.submit) PERMISSION_DENIED: Grant the caller the roles/serviceusage.serviceUsageConsumer role" \
+    CLOUDBUILD_TEST_ACT_AS_CMD="exit 0" \
+    CLOUDBUILD_IAM_CONFLICT_SLEEP="0" \
+    CLOUDBUILD_SUBMIT_RETRY_SLEEP="0" \
+    HUGO_CLOUDBUILD_PROJECT="hugo-517401" \
+    SEGMENTS_JSON='["infra"]' \
+    MATRIX_JSON="$matrix_json" \
+    VERSION="0.1.0.203.abcdef123" \
+      bash "${repo}/scripts/ci/cloudbuild-run.sh" --state-file "${work}/iam-fail.env" --artifacts-dir "${work}/art-iam-fail" --run-key "iam-retry-fail" 2>&1 >/dev/null
+  )"
+  iam_fail_rc=$?
+  set -e
+  [ "$iam_fail_rc" -ne 0 ] || fail "expected non-zero exit when both submit and project IAM bind fail"
+  assert_contains "$iam_fail_err" "roles/serviceusage.serviceUsageConsumer" "actionable hint lists serviceUsageConsumer"
+  assert_contains "$iam_fail_err" "roles/cloudbuild.builds.editor" "actionable hint lists cloudbuild.builds.editor"
 }
 
 # AC3 (R1 worker hardening): errexit preserved inside run_one_segment, PR_BODY propagation,

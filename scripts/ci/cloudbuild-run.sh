@@ -37,6 +37,10 @@ RUN_KEY="${HUGO_CLOUDBUILD_RUN_KEY:-}"
 SAVE_CACHE="${CLOUDBUILD_SAVE_CACHE:-true}"
 POLL_INTERVAL="${CLOUDBUILD_POLL_INTERVAL:-5}"
 MAX_WAIT_SECONDS="${CLOUDBUILD_MAX_WAIT_SECONDS:-2820}"
+SUBMIT_RETRY_DELAYS="${CLOUDBUILD_SUBMIT_RETRY_DELAYS:-5 10 15 15 15}"
+SUBMIT_RETRY_SLEEP="${CLOUDBUILD_SUBMIT_RETRY_SLEEP:-}"
+IAM_CONFLICT_SLEEP="${CLOUDBUILD_IAM_CONFLICT_SLEEP:-2}"
+RETRY_SUBMIT_IAM="${CLOUDBUILD_RETRY_SUBMIT_IAM:-1}"
 SKIP_BOOTSTRAP="${CLOUDBUILD_SKIP_BOOTSTRAP:-0}"
 DRY_RUN=0
 MODE="run"
@@ -689,6 +693,87 @@ PYEOF
   return "$rc"
 }
 
+# Verify whether the active identity holds required project-level Cloud Build permissions
+# (serviceusage.services.use and cloudbuild.builds.create) so steady-state parallel runs
+# perform ZERO project IAM writes and avoid concurrent policy etag contention.
+# Returns: 0 = both permissions granted, 1 = at least one missing, 2 = indeterminate.
+test_project_iam_permissions() {
+  local had_e=0
+  case $- in *e*) had_e=1 ;; esac
+  if [ -n "${CLOUDBUILD_TEST_PROJECT_IAM_CMD:-}" ]; then
+    local hook_rc=0
+    set +e
+    bash -c "${CLOUDBUILD_TEST_PROJECT_IAM_CMD}" _ "$PROJECT_ID" >/dev/null 2>&1
+    hook_rc=$?
+    [ "$had_e" -eq 1 ] && set -e
+    return "$hook_rc"
+  fi
+
+  local token=""
+  token="$("$GCLOUD_BIN" auth print-access-token 2>/dev/null | tr -d '[:space:]' || true)"
+  if [ -z "$token" ]; then
+    return 2
+  fi
+
+  local rc=0
+  set +e
+  python3 - "$PROJECT_ID" "$token" <<'PYEOF' >/dev/null 2>&1
+import json, sys, urllib.error, urllib.parse, urllib.request
+
+project_id, token = sys.argv[1], sys.argv[2]
+required = ["serviceusage.services.use", "cloudbuild.builds.create"]
+url = f"https://cloudresourcemanager.googleapis.com/v1/projects/{urllib.parse.quote(project_id, safe='')}:testIamPermissions"
+payload = json.dumps({"permissions": required}).encode("utf-8")
+req = urllib.request.Request(
+    url,
+    data=payload,
+    method="POST",
+    headers={
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+    },
+)
+try:
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        body = json.loads(resp.read().decode("utf-8"))
+        perms = set(body.get("permissions") or [])
+        sys.exit(0 if all(p in perms for p in required) else 1)
+except urllib.error.HTTPError as exc:
+    if exc.code == 403:
+        sys.exit(1)
+    sys.exit(2)
+except Exception:
+    sys.exit(2)
+PYEOF
+  rc=$?
+  [ "$had_e" -eq 1 ] && set -e
+  return "$rc"
+}
+
+# Idempotently grant a project-level IAM role with retry on transient etag/propagation conflicts.
+bind_project_role() {
+  local member_sa="$1" role="$2"
+  [ -n "$member_sa" ] || return 1
+  local attempt err=""
+  for attempt in 1 2 3; do
+    if err="$("$GCLOUD_BIN" projects add-iam-policy-binding "$PROJECT_ID" \
+      --member="serviceAccount:${member_sa}" \
+      --role="$role" \
+      --condition=None \
+      --quiet 2>&1)"; then
+      return 0
+    fi
+    if printf '%s' "$err" | grep -Eiq 'CONFLICT|ABORTED|etag|concurrent|NOT_FOUND|does not exist'; then
+      if [ "$attempt" -lt 3 ] && [ -n "$IAM_CONFLICT_SLEEP" ] && [ "$IAM_CONFLICT_SLEEP" != "0" ]; then
+        sleep "$IAM_CONFLICT_SLEEP"
+      fi
+      continue
+    fi
+    return 1
+  done
+  return 1
+}
+
 # Attempt idempotent roles/iam.serviceAccountUser grant (when needed) and confirm actAs.
 ensure_act_as() {
   local target_sa="$1" active_sa="$2"
@@ -704,15 +789,25 @@ ensure_act_as() {
 
   local bind_ok=0
   if [ -n "$active_sa" ]; then
-    local target_proj
+    local target_proj attempt err=""
     target_proj="$(extract_sa_project "$target_sa")"
-    if "$GCLOUD_BIN" iam service-accounts add-iam-policy-binding "$target_sa" \
-      --project="$target_proj" \
-      --member="serviceAccount:${active_sa}" \
-      --role="roles/iam.serviceAccountUser" \
-      --quiet >/dev/null 2>&1; then
-      bind_ok=1
-    fi
+    for attempt in 1 2 3; do
+      if err="$("$GCLOUD_BIN" iam service-accounts add-iam-policy-binding "$target_sa" \
+        --project="$target_proj" \
+        --member="serviceAccount:${active_sa}" \
+        --role="roles/iam.serviceAccountUser" \
+        --quiet 2>&1)"; then
+        bind_ok=1
+        break
+      fi
+      if printf '%s' "$err" | grep -Eiq 'CONFLICT|ABORTED|etag|concurrent|NOT_FOUND|does not exist'; then
+        if [ "$attempt" -lt 3 ] && [ -n "$IAM_CONFLICT_SLEEP" ] && [ "$IAM_CONFLICT_SLEEP" != "0" ]; then
+          sleep "$IAM_CONFLICT_SLEEP"
+        fi
+        continue
+      fi
+      break
+    done
   fi
 
   set +e
@@ -722,30 +817,36 @@ ensure_act_as() {
   if [ "$test_rc" -eq 0 ]; then
     return 0
   fi
-  if [ "$test_rc" -eq 2 ] && [ "$bind_ok" -eq 1 ]; then
+  if [ "$bind_ok" -eq 1 ] && { [ "$test_rc" -eq 2 ] || [ "${WORKER_SA_CREATED:-0}" -eq 1 ]; }; then
     return 0
   fi
   return 1
 }
 
-# Turnkey idempotent bootstrap: enable Cloud Build + Storage APIs, ensure GCS bucket + lifecycle,
-# and resolve execution service account with verified actAs (or fallback to project default Cloud Build SA).
+# Turnkey idempotent bootstrap: enable required GCP APIs, ensure GCS bucket + lifecycle,
+# preflight project IAM (only mutating when permissions are missing), ensure dedicated
+# hugo-ci-cloudbuild worker SA, and resolve execution SA with verified actAs.
 ACTIVE_SA_EMAIL="$(resolve_active_sa_email)"
 BUILD_SA_EMAIL=""
 BUILD_SA_RESOURCE=""
 BUCKET_CREATED=0
+WORKER_SA_CREATED=0
+IAM_BOOTSTRAPPED=0
+APIS_ENABLED_NOW=0
 
 bootstrap_gcp() {
   local enabled_raw="" missing_apis=() api err=""
   enabled_raw="$("$GCLOUD_BIN" services list --enabled --project="$PROJECT_ID" --format="value(config.name)" 2>/dev/null || true)"
-  for api in cloudbuild.googleapis.com storage.googleapis.com; do
+  for api in cloudbuild.googleapis.com storage.googleapis.com cloudresourcemanager.googleapis.com iam.googleapis.com logging.googleapis.com; do
     if ! printf '%s\n' "$enabled_raw" | grep -Fxq "$api"; then
       missing_apis+=("$api")
     fi
   done
   if [ "${#missing_apis[@]}" -gt 0 ]; then
     log_info "enabling GCP API(s) on ${PROJECT_ID}: ${missing_apis[*]}"
-    if ! err="$("$GCLOUD_BIN" services enable "${missing_apis[@]}" --project="$PROJECT_ID" --quiet 2>&1)"; then
+    if err="$("$GCLOUD_BIN" services enable "${missing_apis[@]}" --project="$PROJECT_ID" --quiet 2>&1)"; then
+      APIS_ENABLED_NOW=1
+    else
       log_err "unable to enable ${missing_apis[*]} (continuing if already active): ${err}"
     fi
   fi
@@ -794,6 +895,50 @@ JSONEOF
       --lifecycle-file="$lc_json" \
       --project="$PROJECT_ID" \
       --quiet >/dev/null 2>&1 || true
+  fi
+
+  # Preflight project-level submitter permissions; only bind roles when missing so steady-state
+  # parallel CI runs never touch project IAM policies or hit concurrent etag conflicts.
+  local proj_iam_rc=0
+  set +e
+  test_project_iam_permissions
+  proj_iam_rc=$?
+  set -e
+  if [ "$proj_iam_rc" -eq 1 ] && [ -n "$ACTIVE_SA_EMAIL" ]; then
+    log_info "active SA missing project Cloud Build/ServiceUsage permissions on ${PROJECT_ID}; granting roles/serviceusage.serviceUsageConsumer and roles/cloudbuild.builds.editor"
+    local role bound_submitter=0
+    for role in roles/serviceusage.serviceUsageConsumer roles/cloudbuild.builds.editor; do
+      if bind_project_role "$ACTIVE_SA_EMAIL" "$role"; then
+        bound_submitter=1
+        IAM_BOOTSTRAPPED=1
+      fi
+    done
+    if [ "$bound_submitter" -eq 0 ]; then
+      log_info "unable to grant project IAM roles on ${PROJECT_ID} (caller may lack setIamPolicy); continuing"
+    fi
+  fi
+
+  # Ensure dedicated least-privilege worker SA exists when using automatic SA resolution.
+  if [ -z "$BUILD_SA" ]; then
+    local dedicated="hugo-ci-cloudbuild@${PROJECT_ID}.iam.gserviceaccount.com"
+    if ! "$GCLOUD_BIN" iam service-accounts describe "$dedicated" --project="$PROJECT_ID" --format="value(email)" >/dev/null 2>&1; then
+      log_info "creating dedicated Cloud Build worker service account ${dedicated}"
+      if err="$("$GCLOUD_BIN" iam service-accounts create hugo-ci-cloudbuild \
+        --project="$PROJECT_ID" \
+        --display-name="HuGo Cloud Build CI Worker" \
+        --quiet 2>&1)"; then
+        WORKER_SA_CREATED=1
+        if bind_project_role "$dedicated" roles/logging.logWriter; then
+          IAM_BOOTSTRAPPED=1
+        fi
+      else
+        if "$GCLOUD_BIN" iam service-accounts describe "$dedicated" --project="$PROJECT_ID" --format="value(email)" >/dev/null 2>&1; then
+          log_info "dedicated worker SA ${dedicated} created concurrently; continuing"
+        else
+          log_info "unable to create dedicated worker SA ${dedicated} (continuing with fallback SA)"
+        fi
+      fi
+    fi
   fi
 }
 
@@ -854,12 +999,7 @@ resolve_build_service_account() {
   BUILD_SA_RESOURCE=""
 }
 
-if [ "$SKIP_BOOTSTRAP" != "1" ]; then
-  bootstrap_gcp
-fi
-resolve_build_service_account
-
-if [ "$SKIP_BOOTSTRAP" != "1" ]; then
+ensure_bucket_iam_for_build() {
   if [ -n "$BUILD_SA_EMAIL" ]; then
     grant_bucket_iam "$BUILD_SA_EMAIL"
     if [ -n "$ACTIVE_SA_EMAIL" ] && [ "$ACTIVE_SA_EMAIL" != "$BUILD_SA_EMAIL" ]; then
@@ -868,6 +1008,7 @@ if [ "$SKIP_BOOTSTRAP" != "1" ]; then
   else
     # When omitting --service-account, grant bucket objectAdmin + legacyBucketReader to the
     # project's default Cloud Build service account so GCS_ONLY logs and cache access work.
+    local proj_num
     proj_num="$("$GCLOUD_BIN" projects describe "$PROJECT_ID" --format="value(projectNumber)" 2>/dev/null | tr -d '[:space:]' || true)"
     if [[ "$proj_num" =~ ^[0-9]+$ ]]; then
       grant_bucket_iam "${proj_num}@cloudbuild.gserviceaccount.com"
@@ -876,13 +1017,38 @@ if [ "$SKIP_BOOTSTRAP" != "1" ]; then
       grant_bucket_iam "$ACTIVE_SA_EMAIL"
     fi
   fi
+}
+
+if [ "$SKIP_BOOTSTRAP" != "1" ]; then
+  bootstrap_gcp
+fi
+resolve_build_service_account
+
+# Avoid steady-state bucket IAM contention on parallel runs: grant bucket IAM during
+# initial bootstrap (new bucket / new worker SA / new project IAM / explicit force) or
+# reactively if a GCS upload hits 403/AccessDenied.
+if [ "$SKIP_BOOTSTRAP" != "1" ] && {
+  [ "$BUCKET_CREATED" -eq 1 ] ||
+  [ "$WORKER_SA_CREATED" -eq 1 ] ||
+  [ "$IAM_BOOTSTRAPPED" -eq 1 ] ||
+  [ "${CLOUDBUILD_FORCE_BUCKET_IAM:-0}" = "1" ];
+}; then
+  ensure_bucket_iam_for_build
 fi
 
 # Upload credential-free source archive and plan JSON to GCS.
 log_info "uploading source archive and plan to gs://${CI_BUCKET}/staging/${RUN_KEY}-*"
 if ! err="$("$GCLOUD_BIN" storage cp --quiet "$SOURCE_LOCAL" "$STAGING_SRC_URI" 2>&1)"; then
-  log_err "failed to upload source archive: ${err}"
-  exit 1
+  if [ "$SKIP_BOOTSTRAP" != "1" ] && printf '%s' "$err" | grep -Eiq '403|PermissionDenied|AccessDenied|PERMISSION_DENIED'; then
+    ensure_bucket_iam_for_build
+    if ! err="$("$GCLOUD_BIN" storage cp --quiet "$SOURCE_LOCAL" "$STAGING_SRC_URI" 2>&1)"; then
+      log_err "failed to upload source archive: ${err}"
+      exit 1
+    fi
+  else
+    log_err "failed to upload source archive: ${err}"
+    exit 1
+  fi
 fi
 STAGING_SRC_UPLOADED=1
 if ! err="$("$GCLOUD_BIN" storage cp --quiet "$PLAN_LOCAL" "$STAGING_PLAN_URI" 2>&1)"; then
@@ -909,14 +1075,86 @@ if [ -n "$BUILD_SA_RESOURCE" ]; then
   submit_args+=("--service-account=${BUILD_SA_RESOURCE}")
 fi
 
+# Best-effort idempotent project IAM bootstrap invoked reactively if `gcloud builds submit`
+# fails with PERMISSION_DENIED (zero extra IAM calls on healthy steady-state runs).
+grant_project_iam_if_needed() {
+  local bound_any=0 role
+  if [ -n "$ACTIVE_SA_EMAIL" ]; then
+    for role in roles/serviceusage.serviceUsageConsumer roles/cloudbuild.builds.editor roles/logging.logWriter; do
+      if bind_project_role "$ACTIVE_SA_EMAIL" "$role"; then
+        bound_any=1
+      fi
+    done
+  fi
+  if [ -n "$BUILD_SA_EMAIL" ] && [ "$BUILD_SA_EMAIL" != "$ACTIVE_SA_EMAIL" ]; then
+    if bind_project_role "$BUILD_SA_EMAIL" "roles/logging.logWriter"; then
+      bound_any=1
+    fi
+  fi
+  [ "$bound_any" -eq 1 ]
+}
+
 log_info "submitting Cloud Build (project=${PROJECT_ID}, region=${REGION}, run_key=${RUN_KEY}, sa=${BUILD_SA_RESOURCE:-project-default})"
 submit_err_file="${WORK_TMP}/submit.err"
-if ! BUILD_ID="$("$GCLOUD_BIN" "${submit_args[@]}" 2>"$submit_err_file" | head -n 1 | tr -d '[:space:]')"; then
-  log_err "gcloud builds submit failed: $(cat "$submit_err_file")"
-  exit 1
+submit_ok=0
+submit_out=""
+BUILD_ID=""
+if submit_out="$("$GCLOUD_BIN" "${submit_args[@]}" 2>"$submit_err_file")"; then
+  BUILD_ID="$(printf '%s\n' "$submit_out" | head -n 1 | tr -d '[:space:]')"
+  if [ -n "$BUILD_ID" ]; then
+    submit_ok=1
+  fi
 fi
-if [ -z "$BUILD_ID" ]; then
-  log_err "gcloud builds submit returned empty build ID: $(cat "$submit_err_file")"
+
+if [ "$submit_ok" -eq 0 ]; then
+  submit_err_text="$(cat "$submit_err_file" 2>/dev/null || true)"
+  if printf '%s' "$submit_err_text" | grep -Eiq 'PERMISSION_DENIED|serviceUsageConsumer|serviceusage\.services\.use|cloudbuild\.builds\.create|iam\.serviceAccounts\.actAs|API has not been used|not enabled'; then
+    if [ "$SKIP_BOOTSTRAP" != "1" ] && [ "$IAM_BOOTSTRAPPED" -eq 0 ]; then
+      log_info "Cloud Build submit returned PERMISSION_DENIED; attempting idempotent project IAM bootstrap on ${PROJECT_ID}"
+      if grant_project_iam_if_needed; then
+        IAM_BOOTSTRAPPED=1
+        ensure_bucket_iam_for_build
+        log_info "granted Cloud Build project IAM roles on ${PROJECT_ID}; retrying submit after IAM propagation"
+      fi
+    fi
+    if [ "$RETRY_SUBMIT_IAM" != "0" ] && { [ "$IAM_BOOTSTRAPPED" -eq 1 ] || [ "$WORKER_SA_CREATED" -eq 1 ] || [ "$APIS_ENABLED_NOW" -eq 1 ]; }; then
+      retry_idx=0
+      for delay in $SUBMIT_RETRY_DELAYS; do
+        retry_idx=$((retry_idx + 1))
+        if [ "$CANCELLED_BY_SIGNAL" -eq 1 ]; then
+          exit 130
+        fi
+        wait_s="$delay"
+        if [ -n "$SUBMIT_RETRY_SLEEP" ]; then
+          wait_s="$SUBMIT_RETRY_SLEEP"
+        fi
+        if [ -n "$wait_s" ] && [ "$wait_s" != "0" ]; then
+          log_info "waiting ${wait_s}s for GCP IAM/API propagation (retry ${retry_idx}) before retrying Cloud Build submit..."
+          sleep "$wait_s" &
+          wait $! || true
+        fi
+        if submit_out="$("$GCLOUD_BIN" "${submit_args[@]}" 2>"$submit_err_file")"; then
+          BUILD_ID="$(printf '%s\n' "$submit_out" | head -n 1 | tr -d '[:space:]')"
+          if [ -n "$BUILD_ID" ]; then
+            submit_ok=1
+            break
+          fi
+        fi
+        submit_err_text="$(cat "$submit_err_file" 2>/dev/null || true)"
+        if ! printf '%s' "$submit_err_text" | grep -Eiq 'PERMISSION_DENIED|serviceUsageConsumer|serviceusage\.services\.use|cloudbuild\.builds\.create|iam\.serviceAccounts\.actAs|API has not been used|not enabled'; then
+          break
+        fi
+      done
+    fi
+  fi
+fi
+
+if [ "$submit_ok" -eq 0 ]; then
+  final_submit_err="$(cat "$submit_err_file" 2>/dev/null || true)"
+  log_err "gcloud builds submit failed: ${final_submit_err}"
+  if printf '%s' "$final_submit_err" | grep -Eiq 'PERMISSION_DENIED|serviceUsageConsumer|serviceusage\.services\.use|cloudbuild\.builds\.create'; then
+    log_err "grant project IAM roles on ${PROJECT_ID} to your GCP_SA submitter: roles/serviceusage.serviceUsageConsumer, roles/cloudbuild.builds.editor, and roles/logging.logWriter (e.g. gcloud projects add-iam-policy-binding ${PROJECT_ID} --member=serviceAccount:<GCP_SA_EMAIL> --role=roles/serviceusage.serviceUsageConsumer --condition=None)"
+  fi
   exit 1
 fi
 
