@@ -9,6 +9,12 @@ String _exhaustiveEventTag(HugoEvent event) => switch (event) {
       AuditAppendedEvent(:final data) => 'audit.appended:${data.outcome}',
       BotActivateEvent(:final data) => 'bot.activate:${data.fence}',
       BotPresenceEvent(:final data) => 'bot.presence:${data.online}',
+      BrowserBackendFailoverEvent(:final data) =>
+        'browser.backend.failover:${data.fromBackend}->${data.toBackend}',
+      BrowserBackendHealthEvent(:final data) =>
+        'browser.backend.health:${data.health}',
+      BrowserRouteSelectedEvent(:final data) =>
+        'browser.route.selected:${data.backendKind}',
       ComputerBrowserRestartedEvent(:final data) =>
         'computer.browser_restarted:${data.state}',
       ComputerStateEvent(:final data) => 'computer.state:${data.state}',
@@ -55,8 +61,8 @@ String _exhaustiveEventTag(HugoEvent event) => switch (event) {
 
 void main() {
   group('HugoEvent generated Dart union', () {
-    test('registers all 41 sorted AsyncAPI event types', () {
-      expect(hugoEventTypes.length, equals(41));
+    test('registers all 44 sorted AsyncAPI event types', () {
+      expect(hugoEventTypes.length, equals(44));
       final sorted = List<String>.from(hugoEventTypes)..sort();
       expect(hugoEventTypes, equals(sorted));
     });
@@ -258,6 +264,50 @@ void main() {
                 '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
             timedOut: false,
             truncated: false,
+          ),
+        ),
+        BrowserRouteSelectedEvent(
+          accountId: '01J000000000000000000000AA',
+          deviceId: '01J000000000000000000000BB',
+          seq: 13,
+          fence: 4,
+          at: at,
+          data: const BrowserRouteSelectedData(
+            botId: '01J000000000000000000000CC',
+            backendKind: 'playwright-persistent-mcp',
+            tier: 'tier2_local_portal',
+            routingMode: 'local_only',
+            ruleId: 'rule-corp-locked',
+            siteOrigin: 'https://intranet.corp.acme.test',
+            locked: true,
+          ),
+        ),
+        BrowserBackendFailoverEvent(
+          accountId: '01J000000000000000000000AA',
+          deviceId: '01J000000000000000000000BB',
+          seq: 14,
+          fence: 4,
+          at: at,
+          data: const BrowserBackendFailoverData(
+            botId: '01J000000000000000000000CC',
+            fromBackend: 'browserbase-mcp',
+            toBackend: 'kernel-mcp',
+            reason: 'rate_limited',
+            attempt: 1,
+          ),
+        ),
+        BrowserBackendHealthEvent(
+          accountId: '01J000000000000000000000AA',
+          deviceId: '01J000000000000000000000BB',
+          seq: 15,
+          fence: 4,
+          at: at,
+          data: const BrowserBackendHealthData(
+            backendId: '01J00000000000000000000021',
+            backendKind: 'browserbase-mcp',
+            health: 'degraded',
+            previousHealth: 'healthy',
+            latencyMs: 480,
           ),
         ),
       ];

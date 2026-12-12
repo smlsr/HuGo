@@ -41,8 +41,8 @@ const baseEnvelope = {
   bot_id: '01J000000000000000000000CC',
 };
 
-test('EVENT_TYPES exposes all 41 sorted AsyncAPI event types', () => {
-  assert.equal(EVENT_TYPES.length, 41);
+test('EVENT_TYPES exposes all 44 sorted AsyncAPI event types', () => {
+  assert.equal(EVENT_TYPES.length, 44);
   const sorted = [...EVENT_TYPES].sort();
   assert.deepEqual([...EVENT_TYPES], sorted);
   for (const t of EVENT_TYPES) {
@@ -155,6 +155,38 @@ test('aligned ports enums parse cleanly across approval, message, computer, and 
           output_tokens: 412,
           cost_micros: 14250,
         },
+      },
+    },
+    {
+      type: 'browser.route.selected',
+      data: {
+        bot_id: 'bot1',
+        backend_kind: 'playwright-persistent-mcp',
+        tier: 'tier2_local_portal',
+        routing_mode: 'local_only',
+        rule_id: 'rule-corp-locked',
+        site_origin: 'https://intranet.corp.acme.test',
+        locked: true,
+      },
+    },
+    {
+      type: 'browser.backend.failover',
+      data: {
+        bot_id: 'bot1',
+        from_backend: 'browserbase-mcp',
+        to_backend: 'kernel-mcp',
+        reason: 'rate_limited',
+        attempt: 1,
+      },
+    },
+    {
+      type: 'browser.backend.health',
+      data: {
+        backend_id: 'bb-1',
+        backend_kind: 'browserbase-mcp',
+        health: 'degraded',
+        previous_health: 'healthy',
+        latency_ms: 480,
       },
     },
   ];

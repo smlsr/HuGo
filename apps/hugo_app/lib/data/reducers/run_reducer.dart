@@ -830,6 +830,9 @@ class RunStreamState {
       case AuditAppendedEvent():
       case BotActivateEvent():
       case BotPresenceEvent():
+      case BrowserBackendFailoverEvent():
+      case BrowserBackendHealthEvent():
+      case BrowserRouteSelectedEvent():
       case ComputerBrowserRestartedEvent():
       case ComputerStateEvent():
       case ConfigChangedEvent():
