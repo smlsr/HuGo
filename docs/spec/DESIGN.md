@@ -390,7 +390,7 @@ Rules the loop must hold:
 | `shell`, `read_file`, `write_file`, `list_dir` | Run on the bot's computer through the provider (section 9). Implemented in `internal/tools/fs/{shell,files}.go` (`RUN-TOOLS-FS`): `Toolset.Register` wires `shell` (`ports.Box.Exec` with bounded timeout, streaming one `ActivityEvent` per output chunk to an `ActivitySink`/`BusActivitySink`, exit code + scrubbed stdout/stderr in `ShellResult`, untrusted source `"shell"`) and `read_file`/`write_file`/`list_dir` (`ports.Box.Files` strictly confined to the bot workspace under `ports.BoxHomeDir`, rejecting `..`, absolute escapes, and workspace-escaping or dangling symlinks with `ports.ErrPathEscape`, tagging `read_file`/`list_dir` untrusted source `"file"`, and redacting secrets before results or activity events leave the tool) |
 | `browser_*` | Navigate, snapshot (accessibility tree), click, type, extract, screenshot (section 10) |
 | `computer_*` | Pointer, keyboard and screenshot for non-browser desktop apps |
-| `memory_read`, `memory_write` | Section 16 |
+| `memory_read`, `memory_write` | Section 16. Implemented in `internal/memory/store/{store,tools}.go` (`MEM-STORE`): `Toolset.RegisterForBot` / `Toolset.ApplyToRun` wire `memory_read` and `memory_write` with `base_rev` optimistic concurrency (returning structured conflict payloads with `current_rev` and `current_content` on `ErrConflict`), hide memory tools and skip loading `MEMORY.md`/`shared/MEMORY.md` when `MemoryOn == false`, enforce tainted-write policy/approval and bot `SOUL.md` approval gates, enforce guest-turn audience isolation, and scrub secrets before persisting |
 | `routine_create`, `routine_update`, `check_back` | Section 14 |
 | `skill_use`, `skill_save` | Section 11 |
 | `delegate`, `spawn_subagents`, `message_bot` | Section 17 |
@@ -2049,6 +2049,8 @@ type Store interface {
     Search(ctx context.Context, botID, query string, limit int) ([]Hit, error)
 }
 ```
+
+Implementation (`MEM-STORE`): `internal/memory/store` (`store.go`, `tools.go`, `store_test.go`) implements `FileStore` (satisfying `Store`) and `Toolset` (`memory_read`, `memory_write`). Supported Markdown paths (`SOUL.md`, `MEMORY.md`, `memory/<topic>.md`, `memory/archive.md`, `memory/log/YYYY-MM-DD.md`, `memory/audience/<id>.md`, and account-scoped `shared/MEMORY.md`) are normalized, strictly confined under `DataDir` via Go 1.26 `os.OpenRoot` with symlink-segment rejection and atomic temp-file renames, and optionally backed by `internal/store/bots` (`memory_files` + `memory_journal` + `ports.Tx`). Every write checks `baseRev` (returning `*ConflictError` wrapping `ErrConflict`/`ports.ErrConflict` with `CurrentRev` and `CurrentContent` while keeping content out of `Error()`), scrubs secrets (named raw/URL-encoded/base64, headers, URL credentials, bearer/API keys, PEM blocks) idempotently before persisting to DB/disk/journal/knowledge, records a `memory_journal` row (supporting `Undo` for both updates and creations), enforces `MemoryOn == false` (skipping `MEMORY.md` & `shared/MEMORY.md` loading and hiding memory tools without deleting files), enforces tainted-write policy escalation (`policy.Decide` + `Approvals.Await`), guest-turn audience isolation, and optional `KnowledgeBridge` sync (`agent_knowledge` and `global_knowledge`, with `proposed` status on bot writes to `shared/MEMORY.md`).
 
 ## 17. Roster, channels, delegation and subagents
 
