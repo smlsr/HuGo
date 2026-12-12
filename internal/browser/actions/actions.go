@@ -3068,12 +3068,16 @@ func (s *Service) bindBrowserAliasLocked(targetID, concreteID string) []string {
 
 	// Unbind any logical target that previously owned cid and purge its stale
 	// state and snapshot refs so prevTID cannot retain refs/PageInfo for cid.
+	// Guard prevTID != cid so aliasing a logical tid onto a previously
+	// self-keyed concrete session cid preserves cid's canonical state and refs.
 	if prevTID != "" && prevTID != tid {
 		if s.activeSessionID[prevTID] == cid {
 			delete(s.activeSessionID, prevTID)
 		}
-		delete(s.states, prevTID)
-		addPurge(prevTID)
+		if prevTID != cid {
+			delete(s.states, prevTID)
+			addPurge(prevTID)
+		}
 	}
 
 	// Record strict 1-to-1 concrete session ownership (including self-keyed

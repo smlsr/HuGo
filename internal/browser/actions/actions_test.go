@@ -3561,3 +3561,89 @@ func TestBugbotRound3Fixes(t *testing.T) {
 		}
 	})
 }
+
+// --- Round-4 incremental Bugbot regression test (1-line alias guard) ---
+
+func TestBugbotRound4Fix_AliasToSelfKeyedSessionPreservesCanonicalState(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), testAcctAcme)
+	clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 18, 10, 0, 0, time.UTC))
+
+	sess := newCRMFixtureSession("pw-self-canonical-1", ports.BrowserBackendPlaywrightMCP, "btn-native-export")
+	sess.nodes = []ports.BrowserNode{
+		{Ref: "e1", Role: "textbox", Name: "Current Password", Sensitive: true},
+		{Ref: "btn-native-export", Role: "button", Name: "Export CSV"},
+	}
+
+	router := &recordingRouter{
+		resolve: func(_ context.Context, _ ports.RouteRequest) (ports.RouteDecision, error) {
+			return ports.RouteDecision{
+				BackendKind: ports.BrowserBackendPlaywrightMCP,
+				Tier:        ports.BrowserTierStateless,
+				Mode:        ports.BrowserRoutingModeAuto,
+			}, nil
+		},
+	}
+	polSpy := &spyPolicy{inner: polengine.New()}
+	actSvc := actions.NewService(actions.Config{
+		Snapshots: snapshot.NewService(snapshot.Config{Clock: clk}),
+		Policy:    polSpy,
+		Approvals: ports.AllowAllApprovals{},
+		Audit:     actions.NewMemoryAuditRecorder(),
+		Router:    router,
+		Clock:     clk,
+	})
+
+	// Step 1: Navigate + CaptureSnapshot under self-keyed BrowserID == sess.ID().
+	selfTgt := actions.Target{
+		AccountID:      testAcctAcme,
+		BotID:          testBotAtlas,
+		RunID:          "run-r4-self-alias",
+		Origin:         "person",
+		Mode:           ports.PolicyModeFull,
+		BrowserID:      sess.ID(),
+		BrowserSession: sess,
+	}
+	if _, err := actSvc.Navigate(ctx, selfTgt, actions.NavigateRequest{URL: "https://self-keyed.acme.test/account"}); err != nil {
+		t.Fatalf("self-keyed Navigate: %v", err)
+	}
+	if _, err := actSvc.CaptureSnapshot(ctx, selfTgt, snapshot.Options{}); err != nil {
+		t.Fatalf("self-keyed CaptureSnapshot: %v", err)
+	}
+
+	// Step 2: Execute actions under a distinct logical Target.BrowserID != sess.ID()
+	// bound to that SAME concrete session; currentURL, fieldNames, and nativeRefs
+	// MUST all remain preserved and mirrored onto the logical alias!
+	aliasTgt := selfTgt
+	aliasTgt.BrowserID = "bot-logical-alias"
+
+	// 2a. Native ref from the self-keyed snapshot MUST resolve via preserved nativeRefs!
+	if _, err := actSvc.Click(ctx, aliasTgt, actions.ClickRequest{Ref: "btn-native-export"}); err != nil {
+		t.Fatalf("alias Click(native ref btn-native-export) failed: %v", err)
+	}
+	if sess.exportRequested.Load() != 1 {
+		t.Fatalf("expected Export CSV click via preserved nativeRef, exportRequested=%d", sess.exportRequested.Load())
+	}
+
+	// 2b. Page-level fieldNames ("Current Password") AND currentURL MUST remain preserved on Press!
+	router.mu.Lock()
+	router.reqs = nil
+	router.mu.Unlock()
+	if _, err := actSvc.Press(ctx, aliasTgt, actions.PressRequest{Key: "Enter"}); err != nil {
+		t.Fatalf("alias Press(Enter): %v", err)
+	}
+	router.mu.Lock()
+	pressRouteReqs := slices.Clone(router.reqs)
+	router.mu.Unlock()
+	if len(pressRouteReqs) == 0 || pressRouteReqs[0].URL != "https://self-keyed.acme.test/account" {
+		t.Fatalf("alias Press router URL = %+v, want preserved %q", pressRouteReqs, "https://self-keyed.acme.test/account")
+	}
+
+	polReqs := polSpy.Requests()
+	lastPol := polReqs[len(polReqs)-1]
+	if lastPol.Kind != ports.ActionKindCredentialChange {
+		t.Fatalf("alias Press ActionKind = %q, want %q (preserved page fieldNames)", lastPol.Kind, ports.ActionKindCredentialChange)
+	}
+	if lastPol.Metadata["page_url"] != "https://self-keyed.acme.test/account" || !strings.Contains(lastPol.Metadata["field_names"], "Current Password") {
+		t.Fatalf("alias Press lost preserved state metadata: %+v", lastPol.Metadata)
+	}
+}
