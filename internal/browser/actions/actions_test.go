@@ -4,6 +4,7 @@ package actions_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chromedp/chromedp"
 	"github.com/hugo-ai/hugo/cmd/hugo-fakes/browsermcp"
 	"github.com/hugo-ai/hugo/internal/agent/loop"
 	"github.com/hugo-ai/hugo/internal/bot/app"
@@ -40,6 +43,8 @@ import (
 	browserfake "github.com/hugo-ai/hugo/pkg/ports/browser/fake"
 	"github.com/hugo-ai/hugo/pkg/ports/core/fakes"
 	enginefake "github.com/hugo-ai/hugo/pkg/ports/engine/fake"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
 const (
@@ -62,14 +67,21 @@ type crmFixtureSession struct {
 	exportRequested atomic.Int64
 	clickCount      atomic.Int64
 	typeCount       atomic.Int64
+	pressCount      atomic.Int64
+	waitCount       atomic.Int64
+	closeCount      atomic.Int64
 	lastTyped       string
 	lastTypedSecret bool
 	lastSelected    []string
 	lastPressed     string
+	lastWaitOpts    ports.BrowserWaitOpts
 	lastUpload      ports.BrowserUploadRequest
 	lastDownload    ports.BrowserDownloadRequest
+	navOverrideURL  string
+	navHistory      []string
 	clickErr        error
 	typeErr         error
+	waitErr         error
 	onDispatch      func(action string)
 }
 
@@ -100,8 +112,13 @@ func (s *crmFixtureSession) Navigate(_ context.Context, rawURL string, _ ports.B
 	if s.onDispatch != nil {
 		s.onDispatch("navigate")
 	}
-	s.currentURL = rawURL
-	if strings.Contains(rawURL, "/crm") {
+	s.navHistory = append(s.navHistory, rawURL)
+	if s.navOverrideURL != "" && rawURL != "about:blank" {
+		s.currentURL = s.navOverrideURL
+	} else {
+		s.currentURL = rawURL
+	}
+	if strings.Contains(s.currentURL, "/crm") {
 		s.title = "Acme CRM — Leads (25)"
 	} else {
 		s.title = "Navigated Page"
@@ -181,6 +198,7 @@ func (s *crmFixtureSession) Press(_ context.Context, key string) error {
 	if onDispatch != nil {
 		onDispatch("press")
 	}
+	s.pressCount.Add(1)
 	return nil
 }
 
@@ -192,14 +210,17 @@ func (s *crmFixtureSession) Screenshot(_ context.Context, _ ports.BrowserScreens
 	return ports.BrowserScreenshot{MIMEType: "image/png", Tainted: true}, nil
 }
 
-func (s *crmFixtureSession) Wait(_ context.Context, _ ports.BrowserWaitOpts) error {
+func (s *crmFixtureSession) Wait(_ context.Context, opts ports.BrowserWaitOpts) error {
 	s.mu.Lock()
 	onDispatch := s.onDispatch
+	waitErr := s.waitErr
+	s.lastWaitOpts = opts
 	s.mu.Unlock()
 	if onDispatch != nil {
 		onDispatch("wait")
 	}
-	return nil
+	s.waitCount.Add(1)
+	return waitErr
 }
 
 func (s *crmFixtureSession) Tabs(_ context.Context) ([]ports.BrowserTab, error) {
@@ -241,7 +262,10 @@ func (s *crmFixtureSession) LiveView(_ context.Context) (ports.LiveViewHandoff, 
 	return ports.LiveViewHandoff{BackendKind: s.kind}, nil
 }
 
-func (s *crmFixtureSession) Close() error { return nil }
+func (s *crmFixtureSession) Close() error {
+	s.closeCount.Add(1)
+	return nil
+}
 
 var _ ports.BrowserSession = (*crmFixtureSession)(nil)
 
@@ -323,6 +347,7 @@ type stubVault struct {
 	mu          sync.Mutex
 	credentials map[string]ports.ResolvedCredential
 	requests    []ports.ResolveCredentialRequest
+	resolveFn   func(context.Context, ports.ResolveCredentialRequest) (ports.ResolvedCredential, error)
 }
 
 func (v *stubVault) ListMeta(context.Context, ports.ListOpts) (ports.Page[ports.CredentialMeta], error) {
@@ -339,11 +364,15 @@ func (v *stubVault) Rotate(context.Context, ports.CredentialRotateRequest) (port
 }
 func (v *stubVault) Revoke(context.Context, string, time.Time) error              { return nil }
 func (v *stubVault) SetBotGrants(context.Context, string, []string, string) error { return nil }
-func (v *stubVault) ResolveForAction(_ context.Context, req ports.ResolveCredentialRequest) (ports.ResolvedCredential, error) {
+func (v *stubVault) ResolveForAction(ctx context.Context, req ports.ResolveCredentialRequest) (ports.ResolvedCredential, error) {
 	v.mu.Lock()
-	defer v.mu.Unlock()
 	v.requests = append(v.requests, req)
+	fn := v.resolveFn
 	cred, ok := v.credentials[req.CredentialName]
+	v.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, req)
+	}
 	if !ok {
 		return ports.ResolvedCredential{}, ports.ErrNotFound
 	}
@@ -1614,30 +1643,40 @@ func TestAC3_CR007MultiBackendRoutingPolicyFailClosedAuditFirstAndSecrets(t *tes
 			t.Fatalf("literal password was dispatched! typeCount=%d", crmSess.typeCount.Load())
 		}
 
-		// 2. Daemon-side `{secret: crm_password}` placeholder resolves from Vault AFTER policy & audit.
+		// 2. Daemon-side `{{secret:crm_password}}` placeholder resolves from Vault AFTER policy & audit.
 		res, err := actSvc.Type(ctx, tgt, actions.TypeRequest{
 			Ref:  pwNode.Ref,
-			Text: "{secret: crm_password}",
+			Text: "{{secret:crm_password}}",
 		})
 		if err != nil {
-			t.Fatalf("Type({secret: crm_password}): %v", err)
+			t.Fatalf("Type({{secret:crm_password}}): %v", err)
 		}
 		if !res.OK || crmSess.lastTyped != vaultSecret || !crmSess.lastTypedSecret {
 			t.Fatalf("vault secret dispatch failed: ok=%v typedMatch=%v secretFlag=%v", res.OK, crmSess.lastTyped == vaultSecret, crmSess.lastTypedSecret)
 		}
 
-		// 3. Daemon-side `keychain:` secret_ref resolves from ports.Secrets AND scrubs errors if backend fails.
+		// 3. Unscoped platform secret schemes (`keychain:`, `env:`, `gsm:`) are REJECTED in browser_type,
+		// while valid vault secret resolution scrubs backend errors if dispatch fails.
+		for _, disallowed := range []string{"keychain:crm/api_pass", "env:HOME", "gsm:projects/p/secrets/s"} {
+			if _, err := actSvc.Type(ctx, tgt, actions.TypeRequest{
+				Ref:       pwNode.Ref,
+				SecretRef: disallowed,
+			}); !errors.Is(err, ports.ErrInvalidSecretRef) {
+				t.Fatalf("Type(SecretRef=%q) = %v, want ports.ErrInvalidSecretRef", disallowed, err)
+			}
+		}
+
 		crmSess.mu.Lock()
-		crmSess.typeErr = fmt.Errorf("backend echoed %s during failure", keychainSecret)
+		crmSess.typeErr = fmt.Errorf("backend echoed %s during failure", vaultSecret)
 		crmSess.mu.Unlock()
 		_, err = actSvc.Type(ctx, tgt, actions.TypeRequest{
 			Ref:       pwNode.Ref,
-			SecretRef: "keychain:crm/api_pass",
+			SecretRef: "secret:crm_password",
 		})
 		if err == nil {
 			t.Fatalf("expected scrubbed backend error")
 		}
-		if strings.Contains(err.Error(), keychainSecret) {
+		if strings.Contains(err.Error(), vaultSecret) {
 			t.Fatalf("plaintext secret leaked in returned error: %q", err.Error())
 		}
 
@@ -1744,6 +1783,1095 @@ func TestAC3_CR007MultiBackendRoutingPolicyFailClosedAuditFirstAndSecrets(t *tes
 		chain.mu.Unlock()
 		if evCount != 12 {
 			t.Fatalf("hash-chained audit events = %d, want 12 (6 navigate + 6 click)", evCount)
+		}
+	})
+}
+
+// --- Round-1 Bugbot regression tests (all 11 defects) ---
+
+type recordingBackend struct {
+	kind      ports.BrowserBackendKind
+	mu        sync.Mutex
+	openReqs  []ports.BrowserOpenRequest
+	openCount atomic.Int64
+	openFn    func(ctx context.Context, req ports.BrowserOpenRequest) (ports.BrowserSession, error)
+}
+
+func (b *recordingBackend) Kind() ports.BrowserBackendKind { return b.kind }
+func (b *recordingBackend) Capabilities() ports.BrowserBackendCapabilities {
+	return ports.BrowserBackendCapabilities{AccessibilityTree: true}
+}
+func (b *recordingBackend) Health(context.Context) (ports.BrowserBackendHealth, error) {
+	return ports.BrowserBackendHealth{Kind: b.kind, State: ports.BrowserHealthHealthy}, nil
+}
+func (b *recordingBackend) Close() error { return nil }
+func (b *recordingBackend) Open(ctx context.Context, req ports.BrowserOpenRequest) (ports.BrowserSession, error) {
+	b.openCount.Add(1)
+	b.mu.Lock()
+	b.openReqs = append(b.openReqs, req)
+	fn := b.openFn
+	b.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, req)
+	}
+	return newCRMFixtureSession(fmt.Sprintf("pw-sess-%d", b.openCount.Load()), b.kind, "e3"), nil
+}
+
+type recordingRouter struct {
+	mu      sync.Mutex
+	reqs    []ports.RouteRequest
+	resolve func(ctx context.Context, req ports.RouteRequest) (ports.RouteDecision, error)
+}
+
+func (r *recordingRouter) Resolve(ctx context.Context, req ports.RouteRequest) (ports.RouteDecision, error) {
+	r.mu.Lock()
+	r.reqs = append(r.reqs, req)
+	fn := r.resolve
+	r.mu.Unlock()
+	return fn(ctx, req)
+}
+
+func (r *recordingRouter) Preview(ctx context.Context, req ports.RouteRequest) (ports.RouteDecision, error) {
+	return r.Resolve(ctx, req)
+}
+
+type failingAuditRecorder struct{}
+
+func (failingAuditRecorder) Record(context.Context, actions.AuditEntry) (string, error) {
+	return "", errors.New("audit db unavailable")
+}
+
+type denyAllApprovals struct{}
+
+func (denyAllApprovals) Await(context.Context, ports.ApprovalRequest) (ports.ApprovalAnswer, error) {
+	return ports.ApprovalAnswer{
+		ApprovalID: "appr_deny_1",
+		Kind:       ports.ApprovalDeny,
+		Allowed:    false,
+		Note:       "human denied",
+	}, nil
+}
+
+func (denyAllApprovals) Answer(context.Context, string, ports.ApprovalAnswer) error { return nil }
+
+type fakeCDPRunner struct {
+	id    string
+	runFn func(ctx context.Context, acts ...chromedp.Action[chromedp.Void]) error
+}
+
+func (f *fakeCDPRunner) ID() string                                                 { return f.id }
+func (f *fakeCDPRunner) AccountID() string                                          { return testAcctAcme }
+func (f *fakeCDPRunner) BotID() string                                              { return testBotAtlas }
+func (f *fakeCDPRunner) RunID() string                                              { return "run-cdp-fake" }
+func (f *fakeCDPRunner) Context() context.Context                                   { return context.Background() }
+func (f *fakeCDPRunner) AllFrames() []session.FrameInfo                             { return nil }
+func (f *fakeCDPRunner) RefreshFrames(context.Context) ([]session.FrameInfo, error) { return nil, nil }
+func (f *fakeCDPRunner) RunContext(ctx context.Context, acts ...chromedp.Action[chromedp.Void]) error {
+	if f.runFn != nil {
+		return f.runFn(ctx, acts...)
+	}
+	return nil
+}
+
+func TestBugbotRound1Fixes(t *testing.T) {
+	t.Run("1_SessionOpenedStrictlyAfterBlocklistPolicyAuditAndSiteOrigin", func(t *testing.T) {
+		ctx := ports.WithAccount(context.Background(), testAcctAcme)
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 17, 0, 0, 0, time.UTC))
+
+		backend := &recordingBackend{kind: ports.BrowserBackendPlaywrightMCP}
+		router := &recordingRouter{
+			resolve: func(_ context.Context, req ports.RouteRequest) (ports.RouteDecision, error) {
+				if strings.Contains(req.URL, "router-blocked.test") {
+					return ports.RouteDecision{}, ports.ErrSiteBlocked
+				}
+				return ports.RouteDecision{
+					BackendKind: ports.BrowserBackendPlaywrightMCP,
+					Tier:        ports.BrowserTierStateless,
+					Mode:        ports.BrowserRoutingModeAuto,
+				}, nil
+			},
+		}
+		auditRec := actions.NewMemoryAuditRecorder()
+		actSvc := actions.NewService(actions.Config{
+			Snapshots: snapshot.NewService(snapshot.Config{Clock: clk}),
+			Policy:    polengine.New(),
+			Approvals: denyAllApprovals{},
+			Audit:     auditRec,
+			Router:    router,
+			Backends: map[ports.BrowserBackendKind]ports.BrowserBackend{
+				ports.BrowserBackendPlaywrightMCP: backend,
+			},
+			Clock: clk,
+		})
+
+		tgt := actions.Target{
+			AccountID: testAcctAcme,
+			BotID:     testBotAtlas,
+			RunID:     "run-pre-open",
+			Origin:    "person",
+			Mode:      ports.PolicyModeAsk, // causes Navigate to Ask -> denied by denyAllApprovals
+			BrowserID: "bot-atlas-preopen",
+		}
+
+		// 1a. Blocklisted URL must NOT open a backend session and MUST record blocked audit.
+		if _, err := actSvc.Navigate(ctx, tgt, actions.NavigateRequest{URL: "https://chase.com/login"}); !errors.Is(err, actions.ErrSiteBlocked) {
+			t.Fatalf("Navigate(chase.com) = %v, want ErrSiteBlocked", err)
+		}
+		if backend.openCount.Load() != 0 {
+			t.Fatalf("blocklisted Navigate opened %d backend sessions, want 0", backend.openCount.Load())
+		}
+
+		// 1b. Router ErrSiteBlocked must NOT open a backend session and MUST record blocked audit.
+		beforeBlocked := len(auditRec.Entries())
+		if _, err := actSvc.Navigate(ctx, tgt, actions.NavigateRequest{URL: "https://router-blocked.test/app"}); !errors.Is(err, actions.ErrSiteBlocked) {
+			t.Fatalf("Navigate(router-blocked) = %v, want ErrSiteBlocked", err)
+		}
+		if backend.openCount.Load() != 0 {
+			t.Fatalf("router-blocked Navigate opened %d backend sessions, want 0", backend.openCount.Load())
+		}
+		if len(auditRec.Entries()) != beforeBlocked+1 || auditRec.Entries()[len(auditRec.Entries())-1].Outcome != "blocked" {
+			t.Fatalf("expected blocked audit entry on router ErrSiteBlocked, got entries=%+v", auditRec.Entries())
+		}
+
+		// 1c. Policy Ask -> human denied must NOT open a backend session.
+		if _, err := actSvc.Navigate(ctx, tgt, actions.NavigateRequest{URL: "https://hugo.localtest.me/fake/sites/crm"}); !errors.Is(err, actions.ErrPolicyDenied) {
+			t.Fatalf("Navigate(denied approval) = %v, want ErrPolicyDenied", err)
+		}
+		if backend.openCount.Load() != 0 {
+			t.Fatalf("approval-denied Navigate opened %d backend sessions, want 0", backend.openCount.Load())
+		}
+
+		// 1d. Failing audit write must NOT open a backend session.
+		failAuditSvc := actions.NewService(actions.Config{
+			Snapshots: snapshot.NewService(snapshot.Config{Clock: clk}),
+			Policy:    polengine.New(),
+			Audit:     failingAuditRecorder{},
+			Router:    router,
+			Backends: map[ports.BrowserBackendKind]ports.BrowserBackend{
+				ports.BrowserBackendPlaywrightMCP: backend,
+			},
+			Clock: clk,
+		})
+		tgtFull := tgt
+		tgtFull.Mode = ports.PolicyModeFull
+		if _, err := failAuditSvc.Navigate(ctx, tgtFull, actions.NavigateRequest{URL: "https://hugo.localtest.me/fake/sites/crm"}); !errors.Is(err, actions.ErrAuditUnavailable) {
+			t.Fatalf("Navigate(audit fail) = %v, want ErrAuditUnavailable", err)
+		}
+		if backend.openCount.Load() != 0 {
+			t.Fatalf("audit-failed Navigate opened %d backend sessions, want 0", backend.openCount.Load())
+		}
+
+		// 1e. Allowed initial Navigate opens ONE session with SiteOrigin from actionURL (not empty Target.CurrentURL).
+		res, err := actSvc.Navigate(ctx, tgtFull, actions.NavigateRequest{URL: "https://hugo.localtest.me/fake/sites/crm?token=secret"})
+		if err != nil || !res.OK {
+			t.Fatalf("allowed Navigate failed: res=%+v err=%v", res, err)
+		}
+		if backend.openCount.Load() != 1 {
+			t.Fatalf("allowed Navigate openCount = %d, want 1", backend.openCount.Load())
+		}
+		backend.mu.Lock()
+		gotOrigin := backend.openReqs[0].SiteOrigin
+		backend.mu.Unlock()
+		if gotOrigin != "https://hugo.localtest.me" {
+			t.Fatalf("BrowserOpenRequest.SiteOrigin = %q, want %q", gotOrigin, "https://hugo.localtest.me")
+		}
+	})
+
+	t.Run("2_UntrustedButtonLabelNeverOverwritesOrDowngradesVerifiedSnapshotLabel", func(t *testing.T) {
+		ctx := ports.WithAccount(context.Background(), testAcctAcme)
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 17, 0, 0, 0, time.UTC))
+
+		// Direct PageInfo verification: untrusted hint "Refresh" cannot overwrite verified "Pay $500".
+		verifiedRef := &snapshot.RefTarget{Ref: "e9", Role: "button", Name: "Pay $500"}
+		pi := actions.BuildPageInfo("https://shop.acme.test/checkout", verifiedRef, "Refresh", nil, false)
+		if pi.ButtonLabel != "Pay $500" {
+			t.Fatalf("ButtonLabel = %q, want verified %q", pi.ButtonLabel, "Pay $500")
+		}
+		clickCall := ports.ToolCall{Name: actions.ToolBrowserClick, Arguments: json.RawMessage(`{"ref":"e9"}`)}
+		clickAnn := &ports.ToolAnnotations{ReadOnlyHint: false}
+		if gotKind := pi.Classify(clickCall, clickAnn); gotKind != ports.ActionKindPay {
+			t.Fatalf("Classify(Pay $500 with untrusted Refresh hint) = %q, want %q", gotKind, ports.ActionKindPay)
+		}
+
+		// Monotonic stricter hint on benign verified button keeps verified DOM label while escalating classification.
+		benignRef := &snapshot.RefTarget{Ref: "e10", Role: "button", Name: "Continue"}
+		piStrict := actions.BuildPageInfo("https://shop.acme.test/step", benignRef, "Delete account permanently", nil, false)
+		if piStrict.ButtonLabel != "Continue" {
+			t.Fatalf("ButtonLabel = %q, want verified DOM label %q", piStrict.ButtonLabel, "Continue")
+		}
+		if gotKind := piStrict.Classify(clickCall, clickAnn); gotKind != ports.ActionKindDelete {
+			t.Fatalf("Classify(Continue with stricter Delete hint) = %q, want %q", gotKind, ports.ActionKindDelete)
+		}
+
+		// End-to-end Click in PolicyModeFull: Pay button MUST STILL Ask/Deny even when model passes button_label:"Refresh"!
+		sess := newCRMFixtureSession("sess-pay", ports.BrowserBackendPlaywrightMCP, "e3")
+		sess.currentURL = "https://shop.acme.test/checkout"
+		sess.nodes = []ports.BrowserNode{
+			{Ref: "e1", Role: "button", Name: "Pay $500"},
+		}
+		polSpy := &spyPolicy{inner: polengine.New()}
+		auditRec := actions.NewMemoryAuditRecorder()
+		actSvc := actions.NewService(actions.Config{
+			Snapshots: snapshot.NewService(snapshot.Config{Clock: clk}),
+			Policy:    polSpy,
+			Approvals: denyAllApprovals{},
+			Audit:     auditRec,
+			Clock:     clk,
+		})
+		tgt := actions.Target{
+			AccountID:      testAcctAcme,
+			BotID:          testBotAtlas,
+			RunID:          "run-pay-spoof",
+			Origin:         "person",
+			Mode:           ports.PolicyModeFull,
+			BrowserID:      sess.ID(),
+			BrowserSession: sess,
+		}
+		snap, err := actSvc.CaptureSnapshot(ctx, tgt, snapshot.Options{})
+		if err != nil {
+			t.Fatalf("CaptureSnapshot: %v", err)
+		}
+		payNode, ok := snap.FindByRoleAndName("button", "Pay $500")
+		if !ok {
+			t.Fatalf("missing Pay $500 node")
+		}
+		_, err = actSvc.Click(ctx, tgt, actions.ClickRequest{
+			Ref:         payNode.Ref,
+			ButtonLabel: "Refresh", // untrusted model-supplied downgrade attempt!
+		})
+		if !errors.Is(err, actions.ErrPolicyDenied) {
+			t.Fatalf("Click(Pay $500 with spoofed button_label=Refresh) = %v, want ErrPolicyDenied", err)
+		}
+		if sess.clickCount.Load() != 0 {
+			t.Fatalf("spoofed Click dispatched! clickCount=%d", sess.clickCount.Load())
+		}
+		reqs := polSpy.Requests()
+		if len(reqs) == 0 || reqs[0].Kind != ports.ActionKindPay || reqs[0].Metadata["button_label"] != "Pay $500" {
+			t.Fatalf("policy saw spoofed metadata/kind: %+v", reqs)
+		}
+	})
+
+	t.Run("3_VaultOnlySecretResolutionRejectsPlatformSchemesAndGrantDenied", func(t *testing.T) {
+		ctx := ports.WithAccount(context.Background(), testAcctAcme)
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 17, 0, 0, 0, time.UTC))
+
+		sess := newCRMFixtureSession("sess-vault-only", ports.BrowserBackendPlaywrightMCP, "e3")
+		sess.currentURL = "https://crm.acme.test/login"
+		sess.nodes = []ports.BrowserNode{
+			{Ref: "e1", Role: "textbox", Name: "Password", Sensitive: true},
+		}
+
+		// Populate unscoped platform Secrets store with matching key to prove it is NEVER read!
+		secStore := fakes.NewMemorySecrets()
+		_ = secStore.Put(ctx, "keychain:crm_password", "PLATFORM_KEYCHAIN_SECRET_DO_NOT_READ")
+		_ = secStore.Put(ctx, "env:DB_PASSWORD", "PLATFORM_ENV_SECRET_DO_NOT_READ")
+		_ = secStore.Put(ctx, "gsm:projects/p/secrets/s", "PLATFORM_GSM_SECRET_DO_NOT_READ")
+
+		vault := &stubVault{
+			resolveFn: func(rCtx context.Context, req ports.ResolveCredentialRequest) (ports.ResolvedCredential, error) {
+				acct, _ := ports.AccountFromContext(rCtx)
+				if acct != testAcctAcme {
+					return ports.ResolvedCredential{}, ports.ErrNotFound
+				}
+				if req.BotID != testBotAtlas {
+					return ports.ResolvedCredential{}, ports.ErrCredentialGrantDenied
+				}
+				if req.Origin != "https://crm.acme.test" {
+					return ports.ResolvedCredential{}, ports.ErrOriginNotAllowed
+				}
+				return ports.ResolvedCredential{
+					Meta:    ports.CredentialMeta{ID: "cred_acme", Name: req.CredentialName},
+					Payload: map[string]string{"password": "VAULT_SCOPED_SECRET_OK"},
+				}, nil
+			},
+		}
+
+		actSvc := actions.NewService(actions.Config{
+			Snapshots: snapshot.NewService(snapshot.Config{Clock: clk}),
+			Policy:    polengine.New(),
+			Approvals: ports.AllowAllApprovals{},
+			Audit:     actions.NewMemoryAuditRecorder(),
+			Secrets:   secStore,
+			Vault:     vault,
+			Clock:     clk,
+		})
+
+		tgt := actions.Target{
+			AccountID:      testAcctAcme,
+			BotID:          testBotAtlas,
+			RunID:          "run-vault-only",
+			Origin:         "person",
+			Mode:           ports.PolicyModeFull,
+			BrowserID:      sess.ID(),
+			BrowserSession: sess,
+		}
+		snap, err := actSvc.CaptureSnapshot(ctx, tgt, snapshot.Options{})
+		if err != nil {
+			t.Fatalf("CaptureSnapshot: %v", err)
+		}
+		pwRef := snap.Nodes[0].Ref
+
+		// 3a. Platform schemes rejected in BOTH SecretRef and Text.
+		for _, bad := range []string{"env:DB_PASSWORD", "gsm:projects/p/secrets/s", "keychain:crm_password"} {
+			if _, err := actSvc.Type(ctx, tgt, actions.TypeRequest{Ref: pwRef, SecretRef: bad}); !errors.Is(err, ports.ErrInvalidSecretRef) {
+				t.Fatalf("Type(SecretRef=%q) = %v, want ErrInvalidSecretRef", bad, err)
+			}
+			if _, err := actSvc.Type(ctx, tgt, actions.TypeRequest{Ref: pwRef, Text: bad}); !errors.Is(err, ports.ErrInvalidSecretRef) {
+				t.Fatalf("Type(Text=%q) = %v, want ErrInvalidSecretRef", bad, err)
+			}
+		}
+
+		// 3b. Unauthorized bot gets ErrCredentialGrantDenied (wrapping ErrNotFound) and NEVER falls back to Secrets!
+		unauthTgt := tgt
+		unauthTgt.BotID = "bot_ungranted"
+		if _, err := actSvc.Type(ctx, unauthTgt, actions.TypeRequest{Ref: pwRef, SecretRef: "secret:crm_password"}); !errors.Is(err, ports.ErrCredentialGrantDenied) {
+			t.Fatalf("Type(ungranted bot) = %v, want ErrCredentialGrantDenied", err)
+		}
+		if sess.typeCount.Load() != 0 {
+			t.Fatalf("unauthorized bot dispatched Type! typeCount=%d", sess.typeCount.Load())
+		}
+
+		// 3c. Missing Vault fails closed with ErrSecretResolverUnavailable (NEVER falls back to Secrets).
+		noVaultSvc := actions.NewService(actions.Config{
+			Snapshots: actSvc.Snapshots(),
+			Policy:    polengine.New(),
+			Approvals: ports.AllowAllApprovals{},
+			Audit:     actions.NewMemoryAuditRecorder(),
+			Secrets:   secStore,
+			Clock:     clk,
+		})
+		if _, err := noVaultSvc.Type(ctx, tgt, actions.TypeRequest{Ref: pwRef, SecretRef: "secret:crm_password"}); !errors.Is(err, actions.ErrSecretResolverUnavailable) {
+			t.Fatalf("Type(nil Vault) = %v, want ErrSecretResolverUnavailable", err)
+		}
+
+		// 3d. Authorized bot on matching origin succeeds via Vault.ResolveForAction.
+		if _, err := actSvc.Type(ctx, tgt, actions.TypeRequest{Ref: pwRef, SecretRef: "secret:crm_password"}); err != nil {
+			t.Fatalf("Type(authorized vault) = %v", err)
+		}
+		if sess.lastTyped != "VAULT_SCOPED_SECRET_OK" {
+			t.Fatalf("typed value = %q, want vault secret", sess.lastTyped)
+		}
+	})
+
+	t.Run("4_LoopRunnerAndPolicyEngineAcceptAdvertisedSecretSyntax", func(t *testing.T) {
+		ctx := ports.WithAccount(context.Background(), testAcctAcme)
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 17, 0, 0, 0, time.UTC))
+
+		sess := newCRMFixtureSession("sess-loop-secret", ports.BrowserBackendPlaywrightMCP, "e3")
+		sess.currentURL = "https://crm.acme.test/login"
+		sess.nodes = []ports.BrowserNode{
+			{Ref: "e1", Role: "textbox", Name: "Password", Sensitive: true},
+		}
+
+		vault := &stubVault{
+			credentials: map[string]ports.ResolvedCredential{
+				"crm_password": {
+					Meta:    ports.CredentialMeta{ID: "cred_1", Name: "crm_password"},
+					Payload: map[string]string{"password": "LOOP_VAULT_PASSWORD_42"},
+				},
+			},
+		}
+		realEngine := polengine.New()
+		actSvc := actions.NewService(actions.Config{
+			Snapshots: snapshot.NewService(snapshot.Config{Clock: clk}),
+			Policy:    realEngine,
+			Approvals: ports.AllowAllApprovals{},
+			Audit:     actions.NewMemoryAuditRecorder(),
+			Vault:     vault,
+			Clock:     clk,
+		})
+
+		tgt := actions.Target{
+			AccountID:      testAcctAcme,
+			BotID:          testBotAtlas,
+			RunID:          "run-loop-secret",
+			Origin:         "person",
+			Mode:           ports.PolicyModeFull,
+			BrowserID:      sess.ID(),
+			BrowserSession: sess,
+		}
+		snap, err := actSvc.CaptureSnapshot(ctx, tgt, snapshot.Options{})
+		if err != nil {
+			t.Fatalf("CaptureSnapshot: %v", err)
+		}
+		pwRef := snap.Nodes[0].Ref
+
+		tools := loop.NewToolRegistry()
+		if err := actSvc.RegisterTools(tools, func(context.Context, loop.ToolContext) (actions.Target, error) {
+			return tgt, nil
+		}); err != nil {
+			t.Fatalf("RegisterTools: %v", err)
+		}
+
+		// Verify advertised browser_type schema does NOT expose bare "secret" key (which engine hard-blocks)
+		// and DOES expose "secret_ref".
+		var typeSpec ports.ToolSpec
+		for _, sp := range tools.Specs() {
+			if sp.Name == actions.ToolBrowserType {
+				typeSpec = sp
+			}
+		}
+		var schemaObj struct {
+			Properties map[string]any `json:"properties"`
+		}
+		if err := json.Unmarshal(typeSpec.InputSchema, &schemaObj); err != nil {
+			t.Fatalf("unmarshal browser_type schema: %v", err)
+		}
+		if _, hasBareSecret := schemaObj.Properties["secret"]; hasBareSecret {
+			t.Fatalf("browser_type schema must NOT advertise bare 'secret' arg (hard-blocked by policy.Engine)")
+		}
+		if _, hasSecretRef := schemaObj.Properties["secret_ref"]; !hasSecretRef {
+			t.Fatalf("browser_type schema must advertise 'secret_ref'")
+		}
+
+		// Run real loop.Runner + real *polengine.Engine invoking browser_type with BOTH advertised forms:
+		// 1) {"ref": pwRef, "secret_ref": "secret:crm_password"}
+		// 2) {"ref": pwRef, "text": "{{secret:crm_password}}"}
+		drv := enginefake.New(enginefake.WithCatalog(&enginefake.Catalog{
+			Models: []ports.ModelInfo{{
+				ID:            "fake-1",
+				DisplayName:   "Fake 1",
+				ToolCalls:     true,
+				ContextWindow: 128000,
+			}},
+			Scripts: []enginefake.Script{{
+				Name:  "secret-login",
+				Match: enginefake.ScriptMatch{Prompt: "log in"},
+				Steps: []enginefake.ScriptStep{
+					{
+						ToolCalls: []enginefake.ScriptToolCall{{
+							ID:        "call-1",
+							Name:      actions.ToolBrowserType,
+							Arguments: json.RawMessage(fmt.Sprintf(`{"ref":%q,"secret_ref":"secret:crm_password"}`, pwRef)),
+						}},
+					},
+					{
+						ToolCalls: []enginefake.ScriptToolCall{{
+							ID:        "call-2",
+							Name:      actions.ToolBrowserType,
+							Arguments: json.RawMessage(fmt.Sprintf(`{"ref":%q,"text":"{{secret:crm_password}}"}`, pwRef)),
+						}},
+					},
+					{
+						Text: "Signed in cleanly.",
+					},
+				},
+			}},
+		}))
+		engReg := registry.New()
+		if err := engReg.RegisterDriver("fake", drv); err != nil {
+			t.Fatalf("engReg.RegisterDriver: %v", err)
+		}
+		lg := openTestEventLog(t, clk)
+		runner, err := loop.NewRunner(loop.RunnerConfig{
+			Events:    lg,
+			Tools:     tools,
+			Policy:    realEngine,
+			Approvals: ports.AllowAllApprovals{},
+			Audit:     loop.NewMemoryAuditRecorder(),
+			Registry:  engReg,
+			Clock:     clk,
+		})
+		if err != nil {
+			t.Fatalf("loop.NewRunner: %v", err)
+		}
+
+		runRes, err := runner.Execute(ctx, &loop.Run{
+			ID:             "run-loop-secret",
+			AccountID:      testAcctAcme,
+			BotID:          testBotAtlas,
+			ConversationID: testConvOne,
+			Origin:         "person",
+			PolicyMode:     ports.PolicyModeFull,
+			Models:         registry.ModelRoles{Main: registry.ModelRef{Engine: "fake", Model: "fake-1"}},
+			History:        []ports.Message{{Role: ports.RoleUser, Blocks: []ports.ContentBlock{{Kind: ports.BlockKindText, Text: "log in"}}}},
+		})
+		if err != nil || runRes.Status != loop.StatusDone {
+			t.Fatalf("runner.Execute failed: res=%+v err=%v", runRes, err)
+		}
+		if sess.typeCount.Load() != 2 {
+			t.Fatalf("expected both advertised secret forms to succeed through loop.Runner + policy.Engine, typeCount=%d", sess.typeCount.Load())
+		}
+		if sess.lastTyped != "LOOP_VAULT_PASSWORD_42" || !sess.lastTypedSecret {
+			t.Fatalf("unexpected typed payload: match=%v secret=%v", sess.lastTyped == "LOOP_VAULT_PASSWORD_42", sess.lastTypedSecret)
+		}
+	})
+
+	t.Run("5_MismatchedTargetAndSessionIDsPreserveRouterContextAndDeleteBrowserCleanup", func(t *testing.T) {
+		ctx := ports.WithAccount(context.Background(), testAcctAcme)
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 17, 0, 0, 0, time.UTC))
+
+		concreteSess := newCRMFixtureSession("pw-concrete-sess-99", ports.BrowserBackendPlaywrightMCP, "e3")
+		backend := &recordingBackend{
+			kind: ports.BrowserBackendPlaywrightMCP,
+			openFn: func(context.Context, ports.BrowserOpenRequest) (ports.BrowserSession, error) {
+				return concreteSess, nil
+			},
+		}
+		router := &recordingRouter{
+			resolve: func(context.Context, ports.RouteRequest) (ports.RouteDecision, error) {
+				return ports.RouteDecision{
+					BackendKind: ports.BrowserBackendPlaywrightMCP,
+					Tier:        ports.BrowserTierStateless,
+					Mode:        ports.BrowserRoutingModeAuto,
+				}, nil
+			},
+		}
+		actSvc := actions.NewService(actions.Config{
+			Snapshots: snapshot.NewService(snapshot.Config{Clock: clk}),
+			Policy:    polengine.New(),
+			Audit:     actions.NewMemoryAuditRecorder(),
+			Router:    router,
+			Backends: map[ports.BrowserBackendKind]ports.BrowserBackend{
+				ports.BrowserBackendPlaywrightMCP: backend,
+			},
+			Clock: clk,
+		})
+
+		logicalTgt := actions.Target{
+			AccountID: testAcctAcme,
+			BotID:     testBotAtlas,
+			RunID:     "run-alias",
+			Origin:    "person",
+			Mode:      ports.PolicyModeFull,
+			BrowserID: "bot-atlas-logical", // DIFFERENT from concreteSess.ID() ("pw-concrete-sess-99")!
+		}
+
+		if _, err := actSvc.Navigate(ctx, logicalTgt, actions.NavigateRequest{URL: "https://hugo.localtest.me/fake/sites/crm"}); err != nil {
+			t.Fatalf("Navigate: %v", err)
+		}
+		snap, err := actSvc.CaptureSnapshot(ctx, logicalTgt, snapshot.Options{})
+		if err != nil {
+			t.Fatalf("CaptureSnapshot: %v", err)
+		}
+		expNode, ok := snap.FindByRoleAndName("button", "Export CSV")
+		if !ok {
+			t.Fatalf("missing Export CSV node")
+		}
+		if _, err := actSvc.Click(ctx, logicalTgt, actions.ClickRequest{Ref: expNode.Ref}); err != nil {
+			t.Fatalf("Click via logical BrowserID: %v", err)
+		}
+
+		// Router MUST have received the live cached URL on both CaptureSnapshot and Click!
+		router.mu.Lock()
+		reqs := slices.Clone(router.reqs)
+		router.mu.Unlock()
+		if len(reqs) < 3 {
+			t.Fatalf("expected >= 3 router calls, got %d", len(reqs))
+		}
+		for i := 1; i < len(reqs); i++ {
+			if reqs[i].URL != "https://hugo.localtest.me/fake/sites/crm" {
+				t.Fatalf("router call %d got URL=%q, want cached %q", i, reqs[i].URL, "https://hugo.localtest.me/fake/sites/crm")
+			}
+		}
+
+		// DeleteBrowser using logical BrowserID MUST close concreteSess and wipe refs under BOTH IDs.
+		actSvc.DeleteBrowser("bot-atlas-logical")
+		if concreteSess.closeCount.Load() != 1 {
+			t.Fatalf("DeleteBrowser closeCount = %d, want 1", concreteSess.closeCount.Load())
+		}
+		if actSvc.Snapshots().Refs("bot-atlas-logical").LiveCount() != 0 || actSvc.Snapshots().Refs("pw-concrete-sess-99").LiveCount() != 0 {
+			t.Fatalf("expected all snapshot refs cleared under both logical and concrete IDs")
+		}
+		if _, err := actSvc.Click(ctx, logicalTgt, actions.ClickRequest{Ref: expNode.Ref}); !snapshot.IsStaleRef(err) {
+			t.Fatalf("Click after DeleteBrowser = %v, want StaleRefError", err)
+		}
+	})
+
+	t.Run("6_BlocklistCoversObfuscatedIPsRedirectsAndWait", func(t *testing.T) {
+		ctx := ports.WithAccount(context.Background(), testAcctAcme)
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 17, 0, 0, 0, time.UTC))
+
+		sess := newCRMFixtureSession("sess-blocklist", ports.BrowserBackendPlaywrightMCP, "e3")
+		auditRec := actions.NewMemoryAuditRecorder()
+		actSvc := actions.NewService(actions.Config{
+			Snapshots: snapshot.NewService(snapshot.Config{Clock: clk}),
+			Policy:    polengine.New(),
+			Audit:     auditRec,
+			Clock:     clk,
+		})
+		tgt := actions.Target{
+			AccountID:      testAcctAcme,
+			BotID:          testBotAtlas,
+			RunID:          "run-blocklist",
+			Origin:         "person",
+			Mode:           ports.PolicyModeFull,
+			BrowserID:      sess.ID(),
+			BrowserSession: sess,
+		}
+
+		// 6a. Multi-part / octal / hex IPv4, 0.0.0.0, [::], and instance-data.ec2.internal MUST all be blocked.
+		blockedURLs := []string{
+			"http://169.254.43518/latest/meta-data/",
+			"http://169.16689662/latest/meta-data/",
+			"http://2852039166/latest/meta-data/",
+			"http://0251.0376.0251.0376/latest/meta-data/",
+			"http://0xa9.0xfe.0xa9.0xfe/latest/meta-data/",
+			"http://0251.254.0xa9fe/latest/meta-data/",
+			"http://0.0.0.0:8080/admin",
+			"http://0/admin",
+			"http://[::]:8080/admin",
+			"http://instance-data.ec2.internal/latest/meta-data/",
+			"http://sub.instance-data.ec2.internal/latest/meta-data/",
+		}
+		for _, u := range blockedURLs {
+			if _, err := actSvc.Navigate(ctx, tgt, actions.NavigateRequest{URL: u}); !errors.Is(err, actions.ErrSiteBlocked) {
+				t.Fatalf("Navigate(%q) = %v, want ErrSiteBlocked", u, err)
+			}
+		}
+
+		// 6b. Wait MUST enforce blocklist on currentURL!
+		blockedWaitTgt := tgt
+		blockedWaitTgt.CurrentURL = "http://0251.0376.0251.0376/latest/meta-data/"
+		if _, err := actSvc.Wait(ctx, blockedWaitTgt, actions.WaitRequest{MS: 5}); !errors.Is(err, actions.ErrSiteBlocked) {
+			t.Fatalf("Wait(blocked currentURL) = %v, want ErrSiteBlocked", err)
+		}
+
+		// 6c. Post-navigation redirect to blocked metadata URL in Navigate MUST abort, clear state, and audit!
+		sess.mu.Lock()
+		sess.navOverrideURL = "http://169.254.169.254/latest/meta-data/iam/"
+		sess.navHistory = nil
+		sess.mu.Unlock()
+		beforeAudit := len(auditRec.Entries())
+		if _, err := actSvc.Navigate(ctx, tgt, actions.NavigateRequest{URL: "https://redirector.acme.test/hop"}); !errors.Is(err, actions.ErrSiteBlocked) {
+			t.Fatalf("Navigate(redirect to metadata) = %v, want ErrSiteBlocked", err)
+		}
+		sess.mu.Lock()
+		gotHistory := slices.Clone(sess.navHistory)
+		sess.navOverrideURL = ""
+		sess.mu.Unlock()
+		if len(gotHistory) < 2 || gotHistory[len(gotHistory)-1] != "about:blank" {
+			t.Fatalf("expected abort navigation to about:blank after blocked redirect, history=%v", gotHistory)
+		}
+		if entries := auditRec.Entries(); len(entries) <= beforeAudit || entries[len(entries)-1].Outcome != "blocked" {
+			t.Fatalf("expected blocked audit entry for post-navigation redirect, entries=%+v", entries)
+		}
+
+		// 6d. Post-capture redirect to blocked URL in CaptureSnapshot MUST abort, clear state, and audit!
+		sess.mu.Lock()
+		sess.currentURL = "http://instance-data.ec2.internal/latest/meta-data/"
+		sess.navHistory = nil
+		sess.mu.Unlock()
+		snapTgt := tgt
+		snapTgt.CurrentURL = "https://safe.acme.test/page"
+		if _, err := actSvc.CaptureSnapshot(ctx, snapTgt, snapshot.Options{}); !errors.Is(err, actions.ErrSiteBlocked) {
+			t.Fatalf("CaptureSnapshot(live page redirected to blocked host) = %v, want ErrSiteBlocked", err)
+		}
+		sess.mu.Lock()
+		gotSnapHist := slices.Clone(sess.navHistory)
+		sess.mu.Unlock()
+		if len(gotSnapHist) == 0 || gotSnapHist[len(gotSnapHist)-1] != "about:blank" {
+			t.Fatalf("expected CaptureSnapshot abort navigation to about:blank, history=%v", gotSnapHist)
+		}
+	})
+
+	t.Run("7_StaleRefsInCDPPressSessionPressWaitAndCDPUpload", func(t *testing.T) {
+		ctx := ports.WithAccount(context.Background(), testAcctAcme)
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 17, 0, 0, 0, time.UTC))
+
+		// 7a. BrowserSession Press with req.Ref checks ref via Wait -> ErrUnknownElementRef becomes StaleRefError.
+		sess := newCRMFixtureSession("sess-stale-press", ports.BrowserBackendPlaywrightMCP, "e3")
+		actSvc := actions.NewService(actions.Config{
+			Snapshots: snapshot.NewService(snapshot.Config{Clock: clk}),
+			Policy:    polengine.New(),
+			Audit:     actions.NewMemoryAuditRecorder(),
+			Clock:     clk,
+		})
+		tgt := actions.Target{
+			AccountID:      testAcctAcme,
+			BotID:          testBotAtlas,
+			RunID:          "run-stale",
+			Origin:         "person",
+			Mode:           ports.PolicyModeFull,
+			BrowserID:      sess.ID(),
+			BrowserSession: sess,
+		}
+		snap, err := actSvc.CaptureSnapshot(ctx, tgt, snapshot.Options{})
+		if err != nil {
+			t.Fatalf("CaptureSnapshot: %v", err)
+		}
+		btnNode, _ := snap.FindByRoleAndName("button", "Export CSV")
+
+		sess.mu.Lock()
+		sess.waitErr = ports.ErrUnknownElementRef
+		sess.mu.Unlock()
+		if _, err := actSvc.Press(ctx, tgt, actions.PressRequest{Key: "Enter", Ref: btnNode.Ref}); !snapshot.IsStaleRef(err) {
+			t.Fatalf("Press(BrowserSession stale ref) = %v, want StaleRefError", err)
+		}
+		if sess.pressCount.Load() != 0 {
+			t.Fatalf("Press dispatched despite stale ref! pressCount=%d", sess.pressCount.Load())
+		}
+
+		// 7b. BrowserSession Wait surfaces ErrUnknownElementRef as StaleRefError AND rejects already-stale RefStore refs.
+		if _, err := actSvc.Wait(ctx, tgt, actions.WaitRequest{Ref: btnNode.Ref}); !snapshot.IsStaleRef(err) {
+			t.Fatalf("Wait(BrowserSession ErrUnknownElementRef) = %v, want StaleRefError", err)
+		}
+		if _, err := actSvc.Wait(ctx, tgt, actions.WaitRequest{Ref: "e999"}); !snapshot.IsStaleRef(err) {
+			t.Fatalf("Wait(unknown ref e999) = %v, want StaleRefError", err)
+		}
+
+		// 7c. cdpPress with BackendNodeID == 0 returns StaleRefError.
+		cdpZero := &fakeCDPRunner{id: "cdp-zero"}
+		zeroBatch := actSvc.Snapshots().Refs("cdp-zero").BeginSnapshot()
+		zeroRef := zeroBatch.Assign(snapshot.RefTarget{Role: "button", Name: "Submit", BackendNodeID: 0})
+		zeroBatch.Commit()
+		cdpTgt := actions.Target{
+			AccountID:  testAcctAcme,
+			BotID:      testBotAtlas,
+			RunID:      "run-cdp-stale",
+			Origin:     "person",
+			Mode:       ports.PolicyModeFull,
+			BrowserID:  "cdp-zero",
+			CDPSession: cdpZero,
+			CurrentURL: "https://crm.acme.test/app",
+		}
+		if _, err := actSvc.Press(ctx, cdpTgt, actions.PressRequest{Key: "Enter", Ref: zeroRef}); !snapshot.IsStaleRef(err) {
+			t.Fatalf("cdpPress(BackendNodeID==0) = %v, want StaleRefError", err)
+		}
+
+		// 7d. cdpPress and cdpUpload return StaleRefError on detached-node CDP error.
+		cdpDetached := &fakeCDPRunner{
+			id: "cdp-detached",
+			runFn: func(context.Context, ...chromedp.Action[chromedp.Void]) error {
+				return errors.New("Could not find node with given id (-32000)")
+			},
+		}
+		detBatch := actSvc.Snapshots().Refs("cdp-detached").BeginSnapshot()
+		detBtnRef := detBatch.Assign(snapshot.RefTarget{Role: "button", Name: "Submit", BackendNodeID: 42})
+		detFileRef := detBatch.Assign(snapshot.RefTarget{Role: "textbox", Name: "File", BackendNodeID: 43})
+		detBatch.Commit()
+		cdpDetTgt := cdpTgt
+		cdpDetTgt.BrowserID = "cdp-detached"
+		cdpDetTgt.CDPSession = cdpDetached
+		if _, err := actSvc.Press(ctx, cdpDetTgt, actions.PressRequest{Key: "Enter", Ref: detBtnRef}); !snapshot.IsStaleRef(err) {
+			t.Fatalf("cdpPress(detached node) = %v, want StaleRefError", err)
+		}
+		if _, err := actSvc.Upload(ctx, cdpDetTgt, actions.UploadRequest{Ref: detFileRef, Paths: []string{"/tmp/a.csv"}}); !snapshot.IsStaleRef(err) {
+			t.Fatalf("cdpUpload(detached node) = %v, want StaleRefError", err)
+		}
+	})
+
+	t.Run("8_OpenOrGetSessionRaceAndDeleteDuringOpen", func(t *testing.T) {
+		ctx := ports.WithAccount(context.Background(), testAcctAcme)
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 17, 0, 0, 0, time.UTC))
+
+		// 8a. Concurrent openOrGetSession race: duplicate session MUST be closed, single winner cached.
+		var createdMu sync.Mutex
+		var created []*crmFixtureSession
+		gate := make(chan struct{})
+		var arrived atomic.Int64
+
+		backend := &recordingBackend{
+			kind: ports.BrowserBackendPlaywrightMCP,
+			openFn: func(context.Context, ports.BrowserOpenRequest) (ports.BrowserSession, error) {
+				if arrived.Add(1) == 2 {
+					close(gate)
+				}
+				<-gate
+				createdMu.Lock()
+				s := newCRMFixtureSession(fmt.Sprintf("race-sess-%d", len(created)+1), ports.BrowserBackendPlaywrightMCP, "e3")
+				created = append(created, s)
+				createdMu.Unlock()
+				return s, nil
+			},
+		}
+		router := &recordingRouter{
+			resolve: func(context.Context, ports.RouteRequest) (ports.RouteDecision, error) {
+				return ports.RouteDecision{BackendKind: ports.BrowserBackendPlaywrightMCP, Mode: ports.BrowserRoutingModeAuto}, nil
+			},
+		}
+		actSvc := actions.NewService(actions.Config{
+			Snapshots: snapshot.NewService(snapshot.Config{Clock: clk}),
+			Policy:    polengine.New(),
+			Audit:     actions.NewMemoryAuditRecorder(),
+			Router:    router,
+			Backends:  map[ports.BrowserBackendKind]ports.BrowserBackend{ports.BrowserBackendPlaywrightMCP: backend},
+			Clock:     clk,
+		})
+		tgt := actions.Target{
+			AccountID: testAcctAcme,
+			BotID:     testBotAtlas,
+			RunID:     "run-open-race",
+			Origin:    "person",
+			Mode:      ports.PolicyModeFull,
+			BrowserID: "bot-race",
+		}
+
+		var wg sync.WaitGroup
+		errs := make(chan error, 2)
+		for range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, err := actSvc.Navigate(ctx, tgt, actions.NavigateRequest{URL: "https://hugo.localtest.me/fake/sites/crm"})
+				errs <- err
+			}()
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatalf("concurrent Navigate failed: %v", err)
+			}
+		}
+
+		createdMu.Lock()
+		nCreated := len(created)
+		var totalClosed int64
+		for _, s := range created {
+			totalClosed += s.closeCount.Load()
+		}
+		createdMu.Unlock()
+		if nCreated != 2 || totalClosed != 1 {
+			t.Fatalf("expected 2 opened sessions with 1 duplicate closed, got created=%d closed=%d", nCreated, totalClosed)
+		}
+
+		// 8b. DeleteBrowser racing during Backend.Open closes the newly opened session and returns ErrBrowserSessionClosed.
+		openStarted := make(chan struct{})
+		releaseOpen := make(chan struct{})
+		var zombieSess *crmFixtureSession
+		delBackend := &recordingBackend{
+			kind: ports.BrowserBackendPlaywrightMCP,
+			openFn: func(context.Context, ports.BrowserOpenRequest) (ports.BrowserSession, error) {
+				close(openStarted)
+				<-releaseOpen
+				zombieSess = newCRMFixtureSession("zombie-sess", ports.BrowserBackendPlaywrightMCP, "e3")
+				return zombieSess, nil
+			},
+		}
+		delSvc := actions.NewService(actions.Config{
+			Snapshots: snapshot.NewService(snapshot.Config{Clock: clk}),
+			Policy:    polengine.New(),
+			Audit:     actions.NewMemoryAuditRecorder(),
+			Router:    router,
+			Backends:  map[ports.BrowserBackendKind]ports.BrowserBackend{ports.BrowserBackendPlaywrightMCP: delBackend},
+			Clock:     clk,
+		})
+		delTgt := tgt
+		delTgt.BrowserID = "bot-del-race"
+		done := make(chan error, 1)
+		go func() {
+			_, err := delSvc.Navigate(ctx, delTgt, actions.NavigateRequest{URL: "https://hugo.localtest.me/fake/sites/crm"})
+			done <- err
+		}()
+		<-openStarted
+		delSvc.DeleteBrowser("bot-del-race")
+		close(releaseOpen)
+		if err := <-done; !errors.Is(err, ports.ErrBrowserSessionClosed) {
+			t.Fatalf("Navigate racing DeleteBrowser = %v, want ErrBrowserSessionClosed", err)
+		}
+		if zombieSess == nil || zombieSess.closeCount.Load() != 1 {
+			t.Fatalf("expected newly opened session to be closed immediately after concurrent DeleteBrowser")
+		}
+	})
+
+	t.Run("9_TelemetryNilSafetyLoggerFallbackStepAttrAndNoDoubleCount", func(t *testing.T) {
+		ctx := ports.WithAccount(context.Background(), testAcctAcme)
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 17, 0, 0, 0, time.UTC))
+
+		// 9a. Partial telemetry.Providers with nil TracerProvider & nil MeterProvider must NOT panic,
+		// and Logger must fall back to cfg.Telemetry.Logger.
+		var logBuf bytes.Buffer
+		telLogger := telemetry.NewLogger("hugod", telemetry.WithLogOutput(&logBuf), telemetry.WithDisableOTelLogBridge())
+		sess := newCRMFixtureSession("sess-tel-nil", ports.BrowserBackendPlaywrightMCP, "e3")
+		nilTelSvc := actions.NewService(actions.Config{
+			Snapshots: snapshot.NewService(snapshot.Config{Clock: clk}),
+			Policy:    polengine.New(),
+			Audit:     actions.NewMemoryAuditRecorder(),
+			Telemetry: &telemetry.Providers{
+				TracerProvider: nil,
+				MeterProvider:  nil,
+				Logger:         telLogger,
+			},
+			Clock: clk,
+		})
+		tgt := actions.Target{
+			AccountID:      testAcctAcme,
+			BotID:          testBotAtlas,
+			RunID:          "run-tel",
+			Origin:         "person",
+			Mode:           ports.PolicyModeFull,
+			BrowserID:      sess.ID(),
+			BrowserSession: sess,
+		}
+		if _, err := nilTelSvc.Navigate(ctx, tgt, actions.NavigateRequest{URL: "https://hugo.localtest.me/fake/sites/crm"}); err != nil {
+			t.Fatalf("Navigate with nil TracerProvider/MeterProvider: %v", err)
+		}
+		if !strings.Contains(logBuf.String(), "brw.brw_actions") {
+			t.Fatalf("expected fallback to cfg.Telemetry.Logger, got logs=%q", logBuf.String())
+		}
+
+		// 9b. hugo.policy.decisions MUST include `step` attribute and MUST NOT double-count when
+		// paired with *policyengine.Engine (which already emits hugo.policy.decisions).
+		reader := sdkmetric.NewManualReader()
+		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+		defer func() { _ = mp.Shutdown(context.Background()) }()
+		inst, err := telemetry.NewInstruments(mp.Meter(telemetry.InstrumentationName))
+		if err != nil {
+			t.Fatalf("telemetry.NewInstruments: %v", err)
+		}
+		providers := &telemetry.Providers{
+			MeterProvider: mp,
+			Instruments:   inst,
+			Logger:        telLogger,
+		}
+		eng := polengine.New(polengine.WithTelemetry(providers))
+		metSvc := actions.NewService(actions.Config{
+			Snapshots: snapshot.NewService(snapshot.Config{Clock: clk}),
+			Policy:    eng,
+			Audit:     actions.NewMemoryAuditRecorder(),
+			Telemetry: providers,
+			Clock:     clk,
+		})
+
+		// 1 allowed Navigate (emitted once by *polengine.Engine) + 1 blocked Navigate (emitted once by Service.recordBlockedSite) = 2 total!
+		if _, err := metSvc.Navigate(ctx, tgt, actions.NavigateRequest{URL: "https://hugo.localtest.me/fake/sites/crm"}); err != nil {
+			t.Fatalf("allowed Navigate: %v", err)
+		}
+		if _, err := metSvc.Navigate(ctx, tgt, actions.NavigateRequest{URL: "https://chase.com/login"}); !errors.Is(err, actions.ErrSiteBlocked) {
+			t.Fatalf("blocked Navigate = %v, want ErrSiteBlocked", err)
+		}
+
+		var rm metricdata.ResourceMetrics
+		if err := reader.Collect(ctx, &rm); err != nil {
+			t.Fatalf("Collect metrics: %v", err)
+		}
+		var total int64
+		for _, sm := range rm.ScopeMetrics {
+			for _, m := range sm.Metrics {
+				if m.Name != telemetry.MetricPolicyDecisions {
+					continue
+				}
+				sum, ok := m.Data.(metricdata.Sum[int64])
+				if !ok {
+					t.Fatalf("unexpected metric data type %T", m.Data)
+				}
+				for _, dp := range sum.DataPoints {
+					total += dp.Value
+					if _, hasStep := dp.Attributes.Value("step"); !hasStep {
+						t.Fatalf("hugo.policy.decisions data point missing required 'step' attribute: %+v", dp.Attributes)
+					}
+				}
+			}
+		}
+		if total != 2 {
+			t.Fatalf("hugo.policy.decisions count = %d, want 2 (no double-counting)", total)
+		}
+	})
+
+	t.Run("10_ScrubErrorWithCoversURLEncodedBase64AndJSONEscapedWithoutScrubber", func(t *testing.T) {
+		ctx := ports.WithAccount(context.Background(), testAcctAcme)
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 17, 0, 0, 0, time.UTC))
+
+		secretVal := `P@ss/w0rd&"<secret>+1=2`
+		sess := newCRMFixtureSession("sess-scrub-nil", ports.BrowserBackendPlaywrightMCP, "e3")
+		sess.currentURL = "https://crm.acme.test/login"
+		sess.nodes = []ports.BrowserNode{
+			{Ref: "e1", Role: "textbox", Name: "Password", Sensitive: true},
+		}
+
+		vault := &stubVault{
+			credentials: map[string]ports.ResolvedCredential{
+				"crm_password": {
+					Meta:    ports.CredentialMeta{ID: "cred_scrub", Name: "crm_password"},
+					Payload: map[string]string{"password": secretVal},
+				},
+			},
+		}
+		// Explicitly pass Scrubber: nil!
+		actSvc := actions.NewService(actions.Config{
+			Snapshots: snapshot.NewService(snapshot.Config{Clock: clk}),
+			Policy:    polengine.New(),
+			Approvals: ports.AllowAllApprovals{},
+			Audit:     actions.NewMemoryAuditRecorder(),
+			Vault:     vault,
+			Scrubber:  nil,
+			Clock:     clk,
+		})
+		tgt := actions.Target{
+			AccountID:      testAcctAcme,
+			BotID:          testBotAtlas,
+			RunID:          "run-scrub-nil",
+			Origin:         "person",
+			Mode:           ports.PolicyModeFull,
+			BrowserID:      sess.ID(),
+			BrowserSession: sess,
+		}
+		snap, err := actSvc.CaptureSnapshot(ctx, tgt, snapshot.Options{})
+		if err != nil {
+			t.Fatalf("CaptureSnapshot: %v", err)
+		}
+		pwRef := snap.Nodes[0].Ref
+
+		jsonBytes, _ := json.Marshal(secretVal)
+		jsonEscaped := string(jsonBytes[1 : len(jsonBytes)-1])
+		variants := []struct {
+			name string
+			val  string
+		}{
+			{"raw", secretVal},
+			{"query_escaped", url.QueryEscape(secretVal)},
+			{"path_escaped", url.PathEscape(secretVal)},
+			{"b64_std", base64.StdEncoding.EncodeToString([]byte(secretVal))},
+			{"b64_raw_std", base64.RawStdEncoding.EncodeToString([]byte(secretVal))},
+			{"b64_url", base64.URLEncoding.EncodeToString([]byte(secretVal))},
+			{"json_escaped", jsonEscaped},
+		}
+		for _, tc := range variants {
+			sess.mu.Lock()
+			sess.typeErr = fmt.Errorf("backend error leaking %s variant: %s", tc.name, tc.val)
+			sess.mu.Unlock()
+			_, err := actSvc.Type(ctx, tgt, actions.TypeRequest{
+				Ref:       pwRef,
+				SecretRef: "secret:crm_password",
+			})
+			if err == nil {
+				t.Fatalf("variant %s: expected error", tc.name)
+			}
+			if !strings.Contains(err.Error(), "backend error leaking") {
+				t.Fatalf("variant %s: did not reach backend Type dispatch, got %v", tc.name, err)
+			}
+			if !strings.Contains(err.Error(), "[REDACTED]") {
+				t.Fatalf("variant %s: expected [REDACTED] marker in scrubbed error, got %q", tc.name, err.Error())
+			}
+			if strings.Contains(err.Error(), tc.val) {
+				t.Fatalf("variant %s leaked in error with Scrubber==nil: %q", tc.name, err.Error())
+			}
+		}
+	})
+
+	t.Run("11_WaitClampedMaxWaitDurationCompletesWithoutDeadlineExceeded", func(t *testing.T) {
+		ctx := ports.WithAccount(context.Background(), testAcctAcme)
+		clk := fakes.NewFakeClock(time.Date(2026, 12, 12, 17, 0, 0, 0, time.UTC))
+
+		sess := newCRMFixtureSession("sess-wait-clamp", ports.BrowserBackendPlaywrightMCP, "e3")
+		actSvc := actions.NewService(actions.Config{
+			Snapshots:       snapshot.NewService(snapshot.Config{Clock: clk}),
+			Policy:          polengine.New(),
+			Audit:           actions.NewMemoryAuditRecorder(),
+			MaxWaitDuration: 25 * time.Millisecond,
+			Clock:           clk,
+		})
+		tgt := actions.Target{
+			AccountID:      testAcctAcme,
+			BotID:          testBotAtlas,
+			RunID:          "run-wait-clamp",
+			Origin:         "person",
+			Mode:           ports.PolicyModeFull,
+			BrowserID:      sess.ID(),
+			BrowserSession: sess,
+			CurrentURL:     "https://hugo.localtest.me/fake/sites/crm",
+		}
+
+		// Repeat several times to prove zero timer/deadline race when MS >= MaxWaitDuration!
+		for i := range 10 {
+			res, err := actSvc.Wait(ctx, tgt, actions.WaitRequest{MS: 500})
+			if err != nil {
+				t.Fatalf("iteration %d: Wait(MS >= MaxWaitDuration) = %v, want nil", i, err)
+			}
+			if !res.OK {
+				t.Fatalf("iteration %d: Wait result not OK: %+v", i, res)
+			}
 		}
 	})
 }

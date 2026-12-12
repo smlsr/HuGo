@@ -3,7 +3,7 @@
 // `browser_press`, `browser_wait`, plus router-selected `Upload` and `Download`
 // dispatch) with accessibility-ref validation, PageInfo policy classification,
 // CR-007 multi-backend Browser MCP routing metadata, and daemon-side
-// `{secret: name}` resolution (docs/spec/DESIGN.md §10.1, §10.4, §15;
+// vault secret resolution (docs/spec/DESIGN.md §10.1, §10.4, §15;
 // docs/spec/DOMAIN-FLOWS.md F2, F6, F15; ticket BRW-ACTIONS + CR-007).
 package actions
 
@@ -34,7 +34,9 @@ type PageInfo struct {
 	URLPath string `json:"url_path,omitempty"`
 	// Site is the lowercase hostname (without port) extracted from URL.
 	Site string `json:"site,omitempty"`
-	// ButtonLabel is the accessible label of the button, link, or control being activated.
+	// ButtonLabel is the verified accessible label of the button, link, or
+	// control being activated. Untrusted caller hints never overwrite a
+	// non-empty label captured from the live accessibility snapshot.
 	ButtonLabel string `json:"button_label,omitempty"`
 	// FieldNames lists accessible labels or names of targeted or form fields (never values).
 	FieldNames []string `json:"field_names,omitempty"`
@@ -44,6 +46,12 @@ type PageInfo struct {
 	Sensitive bool `json:"sensitive,omitempty"`
 	// Role is the ARIA role of the targeted element when resolved from a snapshot ref.
 	Role string `json:"role,omitempty"`
+
+	// callerButtonHint holds an optional model/caller button_label hint when a
+	// verified snapshot ButtonLabel already exists; it can ONLY escalate
+	// classification to a stricter ActionKind and can NEVER overwrite or
+	// downgrade ButtonLabel in metadata, approval summaries, or audit logs.
+	callerButtonHint string
 }
 
 // SanitizePageURL strips userinfo, query parameters, and fragments from rawURL
@@ -91,7 +99,12 @@ func SanitizePageURL(rawURL string) (cleanURL, urlPath, site string) {
 
 // BuildPageInfo constructs a sanitized PageInfo for an action from the current
 // or target page URL, an optional resolved snapshot RefTarget, optional form
-// field names captured from the active snapshot, and optional caller overrides.
+// field names captured from the active snapshot, and optional caller hints.
+//
+// Security invariant: an untrusted caller `buttonHint` NEVER overwrites a
+// non-empty verified label from `target.Name`. It is used as `ButtonLabel`
+// only when no verified snapshot label exists; otherwise it is retained solely
+// as a monotonically-stricter classification signal.
 //
 // When fieldTargeted is true (for example browser_type or browser_select),
 // FieldNames includes only the targeted field's name and explicit overrides so
@@ -100,7 +113,7 @@ func SanitizePageURL(rawURL string) (cleanURL, urlPath, site string) {
 func BuildPageInfo(
 	rawURL string,
 	target *snapshot.RefTarget,
-	buttonOverride string,
+	buttonHint string,
 	pageFieldNames []string,
 	fieldTargeted bool,
 	extraFieldNames ...string,
@@ -126,6 +139,7 @@ func BuildPageInfo(
 		info.FieldNames = append(info.FieldNames, trimmed)
 	}
 
+	var verifiedButtonLabel string
 	if target != nil {
 		info.Role = strings.ToLower(strings.TrimSpace(target.Role))
 		info.Sensitive = target.Sensitive
@@ -135,6 +149,7 @@ func BuildPageInfo(
 		} else if isFieldRole(info.Role) {
 			addField(targetName)
 		} else if targetName != "" {
+			verifiedButtonLabel = targetName
 			info.ButtonLabel = targetName
 		}
 		if target.Sensitive {
@@ -142,8 +157,12 @@ func BuildPageInfo(
 		}
 	}
 
-	if trimmedBtn := strings.TrimSpace(buttonOverride); trimmedBtn != "" {
-		info.ButtonLabel = trimmedBtn
+	if trimmedBtn := strings.TrimSpace(buttonHint); trimmedBtn != "" {
+		if verifiedButtonLabel == "" && len(info.FieldNames) == 0 {
+			info.ButtonLabel = trimmedBtn
+		} else if !strings.EqualFold(trimmedBtn, verifiedButtonLabel) {
+			info.callerButtonHint = trimmedBtn
+		}
 	}
 
 	for _, extra := range extraFieldNames {
@@ -182,7 +201,8 @@ func BuildPageInfo(
 }
 
 // ToKindsPageInfo converts PageInfo to internal/policy/kinds.PageInfo so
-// kinds.Classify inspects only button label, field names, and clean URL path.
+// kinds.Classify inspects only the verified button label, field names, and
+// clean URL path.
 func (p PageInfo) ToKindsPageInfo() *kinds.PageInfo {
 	urlForKinds := p.URL
 	if urlForKinds == "" {
@@ -199,8 +219,59 @@ func (p PageInfo) ToKindsPageInfo() *kinds.PageInfo {
 }
 
 // Classify classifies call using PageInfo through internal/policy/kinds.
+// If an untrusted caller button hint was supplied alongside a verified
+// snapshot label, Classify takes the stricter of the two classifications so
+// a caller hint can never downgrade an AlwaysAsks or mutating action.
 func (p PageInfo) Classify(call ports.ToolCall, ann *ports.ToolAnnotations) ports.ActionKind {
-	return kinds.Classify(kinds.FromToolCall(call, ann), p.ToKindsPageInfo())
+	input := kinds.FromToolCall(call, ann)
+	verified := kinds.Classify(input, p.ToKindsPageInfo())
+	if p.callerButtonHint == "" {
+		return verified
+	}
+	hintInfo := &kinds.PageInfo{
+		URL:         firstNonEmpty(p.URL, p.URLPath),
+		ButtonLabel: p.callerButtonHint,
+		FieldNames:  slices.Clone(p.FieldNames),
+	}
+	hinted := kinds.Classify(input, hintInfo)
+	return stricterActionKind(verified, hinted)
+}
+
+func stricterActionKind(a, b ports.ActionKind) ports.ActionKind {
+	if actionKindRank(b) > actionKindRank(a) {
+		return b
+	}
+	return a
+}
+
+func actionKindRank(k ports.ActionKind) int {
+	switch k {
+	case ports.ActionKindPay:
+		return 100
+	case ports.ActionKindCredentialChange:
+		return 95
+	case ports.ActionKindDelete:
+		return 90
+	case ports.ActionKindSend:
+		return 85
+	case ports.ActionKindPublish:
+		return 80
+	case ports.ActionKindShare:
+		return 75
+	case ports.ActionKindAccountSetting:
+		return 70
+	case ports.ActionKindExec:
+		return 50
+	case ports.ActionKindChange:
+		return 30
+	case ports.ActionKindRead:
+		return 10
+	default:
+		if k.AlwaysAsks() {
+			return 65
+		}
+		return 0
+	}
 }
 
 // Metadata returns non-secret PolicyRequest.Metadata entries representing this
