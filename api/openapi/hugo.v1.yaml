@@ -294,6 +294,46 @@ paths:
     $ref: paths/platform.yaml#/~1api~1v1~1admin~1plans
   /api/v1/admin/plans/{planId}:
     $ref: paths/platform.yaml#/~1api~1v1~1admin~1plans~1{planId}
+  /api/v1/platform/maintenance:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1maintenance
+  /api/v1/platform/admins:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1admins
+  /api/v1/platform/admins/{adminId}:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1admins~1{adminId}
+  /api/v1/platform/secrets:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1secrets
+  /api/v1/platform/secrets/{secretId}/rotate:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1secrets~1{secretId}~1rotate
+  /api/v1/platform/secrets/{secretId}/revoke:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1secrets~1{secretId}~1revoke
+  /api/v1/platform/otel/status:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1otel~1status
+  /api/v1/platform/otel/config:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1otel~1config
+  /api/v1/platform/otel/validate:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1otel~1validate
+  /api/v1/platform/otel/reload:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1otel~1reload
+  /api/v1/platform/otel/restart:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1otel~1restart
+  /api/v1/platform/bifrost/status:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1status
+  /api/v1/platform/bifrost/config:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1config
+  /api/v1/platform/bifrost/validate:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1validate
+  /api/v1/platform/bifrost/reload:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1reload
+  /api/v1/platform/bifrost/restart:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1restart
+  /api/v1/platform/bifrost/providers:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1providers
+  /api/v1/platform/bifrost/providers/{providerId}/secret:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1providers~1{providerId}~1secret
+  /api/v1/platform/bifrost/providers/{providerId}/revoke:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1providers~1{providerId}~1revoke
+  /api/v1/platform/bifrost/providers/{providerId}/test:
+    $ref: paths/platform.yaml#/~1api~1v1~1platform~1bifrost~1providers~1{providerId}~1test
   /api/v1/tunnel:
     $ref: paths/tunnel.yaml#/~1api~1v1~1tunnel
   /scim/v2/Users:
@@ -1869,3 +1909,131 @@ components:
       type: object
       description: 'Tunnel: fields are completed by the owning ticket before code (rule 18).'
       additionalProperties: true
+    PlatformMaintenanceState:
+      type: object
+      properties:
+        maintenance_mode:
+          type: boolean
+        drain_state:
+          type: string
+        cache_state:
+          type: string
+        fleet_version:
+          type: string
+        fleet_health:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    PlatformAdminRecord:
+      type: object
+      properties:
+        id:
+          type: string
+        email:
+          type: string
+          format: email
+        role_label:
+          type: string
+        last_active_at:
+          type: string
+          format: date-time
+        is_last_active_admin:
+          type: boolean
+    PlatformSecretMetadata:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        plane:
+          type: string
+        provider:
+          type: string
+        fingerprint:
+          type: string
+        version:
+          type: string
+        rotated_at:
+          type: string
+          format: date-time
+        health:
+          type: string
+    PlatformConfigValidationResult:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        messages:
+          type: array
+          items:
+            type: string
+    PlatformOtelStatus:
+      type: object
+      properties:
+        service:
+          type: string
+        health:
+          type: string
+        exporter_mode:
+          type: string
+        project_id:
+          type: string
+        reload_mode:
+          type: string
+    PlatformOtelConfig:
+      type: object
+      properties:
+        revision:
+          type: string
+        config_text:
+          type: string
+        exporter_mode:
+          type: string
+        project_id:
+          type: string
+    PlatformBifrostStatus:
+      type: object
+      properties:
+        service:
+          type: string
+        health:
+          type: string
+        active_provider_pools:
+          type: array
+          items:
+            type: string
+        google_backend_mode:
+          type: string
+        reload_mode:
+          type: string
+    PlatformBifrostConfig:
+      type: object
+      properties:
+        revision:
+          type: string
+        config_text:
+          type: string
+        google_backend_mode:
+          type: string
+        default_vertex_project_id:
+          type: string
+        default_vertex_region:
+          type: string
+    PlatformBifrostProvider:
+      type: object
+      properties:
+        provider_id:
+          type: string
+        provider:
+          type: string
+        credential_source:
+          type: string
+        health:
+          type: string
+        fingerprint:
+          type: string
+        rotated_at:
+          type: string
+          format: date-time

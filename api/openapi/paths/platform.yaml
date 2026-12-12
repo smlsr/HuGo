@@ -164,3 +164,1048 @@
         $ref: '../hugo.v1.yaml#/components/responses/Internal'
       '503':
         $ref: '../hugo.v1.yaml#/components/responses/Unavailable'
+/api/v1/platform/maintenance:
+  get:
+    operationId: getPlatformMaintenance
+    tags:
+    - platform
+    summary: Get Platform maintenance state
+    x-audience: internal
+    x-status: planned
+    x-ticket: CR-014
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_maintenance
+      act: read
+    responses:
+      '200':
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformMaintenanceState'
+            example:
+              maintenance_mode: false
+              drain_state: idle
+              cache_state: warm
+              fleet_version: 0.1.0.0.dev
+              fleet_health: ok
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+  put:
+    operationId: putPlatformMaintenance
+    tags:
+    - platform
+    summary: Update Platform maintenance state
+    x-audience: internal
+    x-status: planned
+    x-ticket: CR-014
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_maintenance
+      act: write
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: true
+          example:
+            maintenance_mode: true
+            drain_action: start
+            cache_action: reconcile
+    responses:
+      '200':
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformMaintenanceState'
+            example:
+              maintenance_mode: true
+              drain_state: draining
+              cache_state: reconciling
+              fleet_version: 0.1.0.0.dev
+              fleet_health: maintenance
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+/api/v1/platform/admins:
+  get:
+    operationId: listPlatformAdmins
+    tags:
+    - platform
+    summary: List Platform Admins
+    x-audience: internal
+    x-status: planned
+    x-ticket: CR-014
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_admin
+      act: read
+    responses:
+      '200':
+        description: OK
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                items:
+                  type: array
+                  items:
+                    $ref: '../hugo.v1.yaml#/components/schemas/PlatformAdminRecord'
+            example:
+              items:
+              - id: plat-admin-1
+                email: operator@hugo.test
+                role_label: Platform Admin
+                last_active_at: '2026-12-12T16:00:00Z'
+                is_last_active_admin: true
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+  post:
+    operationId: createPlatformAdmin
+    tags:
+    - platform
+    summary: Create or promote a Platform Admin
+    x-audience: internal
+    x-status: planned
+    x-ticket: CR-014
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_admin
+      act: write
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: true
+          example:
+            email: platform-admin@hugo.test
+            mode: promote
+    responses:
+      '200':
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformAdminRecord'
+            example:
+              id: plat-admin-2
+              email: platform-admin@hugo.test
+              role_label: Platform Admin
+              is_last_active_admin: false
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+/api/v1/platform/admins/{adminId}:
+  patch:
+    operationId: updatePlatformAdmin
+    tags:
+    - platform
+    summary: Update Platform Admin metadata
+    x-audience: internal
+    x-status: planned
+    x-ticket: CR-014
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_admin
+      act: write
+    parameters:
+    - name: adminId
+      in: path
+      required: true
+      schema:
+        type: string
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: true
+          example:
+            note: Primary on-call
+    responses:
+      '200':
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformAdminRecord'
+            example:
+              id: plat-admin-2
+              email: platform-admin@hugo.test
+              role_label: Platform Admin
+              is_last_active_admin: false
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+  delete:
+    operationId: removePlatformAdmin
+    tags:
+    - platform
+    summary: Remove a Platform Admin
+    x-audience: internal
+    x-status: planned
+    x-ticket: CR-014
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_admin
+      act: admin
+    parameters:
+    - name: adminId
+      in: path
+      required: true
+      schema:
+        type: string
+    responses:
+      '200':
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformAdminRecord'
+            example:
+              id: plat-admin-2
+              email: platform-admin@hugo.test
+              role_label: revoked
+              is_last_active_admin: false
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '409':
+        $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+/api/v1/platform/secrets:
+  get:
+    operationId: listPlatformSecrets
+    tags:
+    - platform
+    summary: List Platform secret metadata
+    x-audience: internal
+    x-status: planned
+    x-ticket: CR-014
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_secret
+      act: read
+    responses:
+      '200':
+        description: OK
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                items:
+                  type: array
+                  items:
+                    $ref: '../hugo.v1.yaml#/components/schemas/PlatformSecretMetadata'
+            example:
+              items:
+              - id: ps_gemini_platform
+                name: GEMINI_API_KEY
+                plane: platform_managed
+                provider: google_ai_studio
+                fingerprint: sha256:3f3a
+                version: '5'
+                health: ok
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+  post:
+    operationId: createPlatformSecret
+    tags:
+    - platform
+    summary: Create or replace a Platform secret ref
+    x-audience: internal
+    x-status: planned
+    x-ticket: CR-014
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_secret
+      act: write
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: true
+          example:
+            name: GEMINI_API_KEY
+            plane: platform_managed
+            provider: google_ai_studio
+            secret_value: '***write-only***'
+    responses:
+      '200':
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformSecretMetadata'
+            example:
+              id: ps_gemini_platform
+              name: GEMINI_API_KEY
+              plane: platform_managed
+              provider: google_ai_studio
+              fingerprint: sha256:7a90
+              version: '6'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+/api/v1/platform/secrets/{secretId}/rotate:
+  post:
+    operationId: rotatePlatformSecret
+    tags:
+    - platform
+    summary: Rotate a Platform secret
+    x-audience: internal
+    x-status: planned
+    x-ticket: CR-014
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_secret
+      act: write
+    parameters:
+    - name: secretId
+      in: path
+      required: true
+      schema:
+        type: string
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: true
+          example:
+            secret_value: '***write-only***'
+    responses:
+      '200':
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformSecretMetadata'
+            example:
+              id: ps_gemini_platform
+              name: GEMINI_API_KEY
+              plane: platform_managed
+              provider: google_ai_studio
+              fingerprint: sha256:a381
+              version: '7'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+/api/v1/platform/secrets/{secretId}/revoke:
+  post:
+    operationId: revokePlatformSecret
+    tags:
+    - platform
+    summary: Revoke a Platform secret
+    x-audience: internal
+    x-status: planned
+    x-ticket: CR-014
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_secret
+      act: admin
+    parameters:
+    - name: secretId
+      in: path
+      required: true
+      schema:
+        type: string
+    responses:
+      '200':
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformSecretMetadata'
+            example:
+              id: ps_gemini_platform
+              name: GEMINI_API_KEY
+              plane: platform_managed
+              provider: google_ai_studio
+              fingerprint: sha256:a381
+              version: revoked
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+/api/v1/platform/otel/status:
+  get:
+    operationId: getPlatformOtelStatus
+    tags:
+    - platform
+    summary: Get Platform OTel Collector status
+    x-audience: internal
+    x-status: planned
+    x-ticket: CR-014
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_otel
+      act: read
+    responses:
+      '200':
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformOtelStatus'
+            example:
+              service: hugo-otel-collector
+              health: ok
+              exporter_mode: googlecloud
+              project_id: hugo-517401
+              reload_mode: sighup_then_restart
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+/api/v1/platform/otel/config:
+  get:
+    operationId: getPlatformOtelConfig
+    tags:
+    - platform
+    summary: Get Platform OTel Collector config
+    x-audience: internal
+    x-status: planned
+    x-ticket: CR-014
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_otel
+      act: read
+    responses:
+      '200':
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformOtelConfig'
+            example:
+              revision: otel-r7
+              config_text: "exporters:\n  googlecloud: {}"
+              exporter_mode: googlecloud
+              project_id: hugo-517401
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+  put:
+    operationId: putPlatformOtelConfig
+    tags:
+    - platform
+    summary: Put Platform OTel Collector config
+    x-audience: internal
+    x-status: planned
+    x-ticket: CR-014
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_otel
+      act: write
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PlatformOtelConfig'
+          example:
+            revision: otel-r8
+            config_text: "exporters:\n  googlecloud: {}"
+            exporter_mode: googlecloud
+            project_id: hugo-517401
+    responses:
+      '200':
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformOtelConfig'
+            example:
+              revision: otel-r8
+              config_text: "exporters:\n  googlecloud: {}"
+              exporter_mode: googlecloud
+              project_id: hugo-517401
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+/api/v1/platform/otel/validate:
+  post:
+    operationId: validatePlatformOtelConfig
+    tags:
+    - platform
+    summary: Validate Platform OTel Collector config
+    x-audience: internal
+    x-status: planned
+    x-ticket: CR-014
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_otel
+      act: write
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PlatformOtelConfig'
+          example:
+            config_text: "exporters:\n  googlecloud: {}"
+    responses:
+      '200':
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformConfigValidationResult'
+            example:
+              ok: true
+              messages:
+              - config accepted
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+/api/v1/platform/otel/reload:
+  post:
+    operationId: reloadPlatformOtelConfig
+    tags:
+    - platform
+    summary: Reload Platform OTel Collector config
+    x-audience: internal
+    x-status: planned
+    x-ticket: CR-014
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_otel
+      act: admin
+    responses:
+      '200':
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformOtelStatus'
+            example:
+              service: hugo-otel-collector
+              health: ok
+              exporter_mode: googlecloud
+              project_id: hugo-517401
+              reload_mode: sighup_then_restart
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+/api/v1/platform/otel/restart:
+  post:
+    operationId: restartPlatformOtel
+    tags:
+    - platform
+    summary: Restart Platform OTel Collector
+    x-audience: internal
+    x-status: planned
+    x-ticket: CR-014
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_otel
+      act: admin
+    responses:
+      '200':
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformOtelStatus'
+            example:
+              service: hugo-otel-collector
+              health: ok
+              exporter_mode: googlecloud
+              project_id: hugo-517401
+              reload_mode: supervised_restart
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+/api/v1/platform/bifrost/status:
+  get:
+    operationId: getPlatformBifrostStatus
+    tags:
+    - platform
+    summary: Get Platform Bifrost router status
+    x-audience: internal
+    x-status: planned
+    x-ticket: CR-014
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_bifrost
+      act: read
+    responses:
+      '200':
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformBifrostStatus'
+            example:
+              service: hugo-bifrost
+              health: ok
+              active_provider_pools:
+              - openai
+              - anthropic
+              - google
+              google_backend_mode: google_vertex
+              reload_mode: reload_or_restart
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+/api/v1/platform/bifrost/config:
+  get:
+    operationId: getPlatformBifrostConfig
+    tags:
+    - platform
+    summary: Get Platform Bifrost config
+    x-audience: internal
+    x-status: planned
+    x-ticket: CR-014
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_bifrost
+      act: read
+    responses:
+      '200':
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformBifrostConfig'
+            example:
+              revision: bf-r11
+              config_text: "providers:\n  vertex: {}"
+              google_backend_mode: google_vertex
+              default_vertex_project_id: hugo-517401
+              default_vertex_region: us-central1
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+  put:
+    operationId: putPlatformBifrostConfig
+    tags:
+    - platform
+    summary: Put Platform Bifrost config
+    x-audience: internal
+    x-status: planned
+    x-ticket: CR-014
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_bifrost
+      act: write
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PlatformBifrostConfig'
+          example:
+            revision: bf-r12
+            config_text: "providers:\n  vertex: {}"
+            google_backend_mode: google_vertex
+            default_vertex_project_id: hugo-517401
+            default_vertex_region: us-central1
+    responses:
+      '200':
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformBifrostConfig'
+            example:
+              revision: bf-r12
+              config_text: "providers:\n  vertex: {}"
+              google_backend_mode: google_vertex
+              default_vertex_project_id: hugo-517401
+              default_vertex_region: us-central1
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+/api/v1/platform/bifrost/validate:
+  post:
+    operationId: validatePlatformBifrostConfig
+    tags:
+    - platform
+    summary: Validate Platform Bifrost config
+    x-audience: internal
+    x-status: planned
+    x-ticket: CR-014
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_bifrost
+      act: write
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../hugo.v1.yaml#/components/schemas/PlatformBifrostConfig'
+          example:
+            config_text: "providers:\n  vertex: {}"
+    responses:
+      '200':
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformConfigValidationResult'
+            example:
+              ok: true
+              messages:
+              - config accepted
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+/api/v1/platform/bifrost/reload:
+  post:
+    operationId: reloadPlatformBifrostConfig
+    tags:
+    - platform
+    summary: Reload Platform Bifrost config
+    x-audience: internal
+    x-status: planned
+    x-ticket: CR-014
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_bifrost
+      act: admin
+    responses:
+      '200':
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformBifrostStatus'
+            example:
+              service: hugo-bifrost
+              health: ok
+              active_provider_pools:
+              - google
+              google_backend_mode: google_vertex
+              reload_mode: reload_or_restart
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+/api/v1/platform/bifrost/restart:
+  post:
+    operationId: restartPlatformBifrost
+    tags:
+    - platform
+    summary: Restart Platform Bifrost
+    x-audience: internal
+    x-status: planned
+    x-ticket: CR-014
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_bifrost
+      act: admin
+    responses:
+      '200':
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformBifrostStatus'
+            example:
+              service: hugo-bifrost
+              health: ok
+              active_provider_pools:
+              - google
+              google_backend_mode: google_vertex
+              reload_mode: supervised_restart
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+/api/v1/platform/bifrost/providers:
+  get:
+    operationId: listPlatformBifrostProviders
+    tags:
+    - platform
+    summary: List Platform Bifrost provider pools
+    x-audience: internal
+    x-status: planned
+    x-ticket: CR-014
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_bifrost
+      act: read
+    responses:
+      '200':
+        description: OK
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                items:
+                  type: array
+                  items:
+                    $ref: '../hugo.v1.yaml#/components/schemas/PlatformBifrostProvider'
+            example:
+              items:
+              - provider_id: google
+                provider: google
+                credential_source: platform_managed
+                health: ok
+                fingerprint: adc
+                rotated_at: '2026-12-12T16:00:00Z'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+/api/v1/platform/bifrost/providers/{providerId}/secret:
+  put:
+    operationId: putPlatformBifrostProviderSecret
+    tags:
+    - platform
+    summary: Put Platform Bifrost provider secret ref
+    x-audience: internal
+    x-status: planned
+    x-ticket: CR-014
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_bifrost
+      act: write
+    parameters:
+    - name: providerId
+      in: path
+      required: true
+      schema:
+        type: string
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: true
+          example:
+            google_backend_mode: google_ai_studio
+            secret_value: '***write-only***'
+    responses:
+      '200':
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformBifrostProvider'
+            example:
+              provider_id: google
+              provider: google
+              credential_source: platform_managed
+              health: ok
+              fingerprint: sha256:af92
+              rotated_at: '2026-12-12T16:10:00Z'
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+/api/v1/platform/bifrost/providers/{providerId}/revoke:
+  post:
+    operationId: revokePlatformBifrostProviderSecret
+    tags:
+    - platform
+    summary: Revoke Platform Bifrost provider secret ref
+    x-audience: internal
+    x-status: planned
+    x-ticket: CR-014
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_bifrost
+      act: admin
+    parameters:
+    - name: providerId
+      in: path
+      required: true
+      schema:
+        type: string
+    responses:
+      '200':
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformBifrostProvider'
+            example:
+              provider_id: google
+              provider: google
+              credential_source: platform_managed
+              health: revoked
+              fingerprint: sha256:af92
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'
+/api/v1/platform/bifrost/providers/{providerId}/test:
+  post:
+    operationId: testPlatformBifrostProvider
+    tags:
+    - platform
+    summary: Test Platform Bifrost provider connectivity
+    x-audience: internal
+    x-status: planned
+    x-ticket: CR-014
+    security:
+    - session: []
+    - apiKey: []
+    x-authz:
+      obj: platform_bifrost
+      act: read
+    parameters:
+    - name: providerId
+      in: path
+      required: true
+      schema:
+        type: string
+    responses:
+      '200':
+        description: OK
+        content:
+          application/json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/PlatformConfigValidationResult'
+            example:
+              ok: true
+              messages:
+              - provider connection healthy
+      '401':
+        $ref: '../hugo.v1.yaml#/components/responses/Unauthorized'
+      '403':
+        $ref: '../hugo.v1.yaml#/components/responses/Forbidden'
+      '500':
+        $ref: '../hugo.v1.yaml#/components/responses/Internal'

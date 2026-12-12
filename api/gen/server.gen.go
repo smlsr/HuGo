@@ -425,6 +425,88 @@ type Plan struct {
 	Name         *string `json:"name,omitempty"`
 }
 
+// PlatformAdminRecord defines model for PlatformAdminRecord.
+type PlatformAdminRecord struct {
+	Email             *openapi_types.Email `json:"email,omitempty"`
+	Id                *string              `json:"id,omitempty"`
+	IsLastActiveAdmin *bool                `json:"is_last_active_admin,omitempty"`
+	LastActiveAt      *time.Time           `json:"last_active_at,omitempty"`
+	RoleLabel         *string              `json:"role_label,omitempty"`
+}
+
+// PlatformBifrostConfig defines model for PlatformBifrostConfig.
+type PlatformBifrostConfig struct {
+	ConfigText             *string `json:"config_text,omitempty"`
+	DefaultVertexProjectId *string `json:"default_vertex_project_id,omitempty"`
+	DefaultVertexRegion    *string `json:"default_vertex_region,omitempty"`
+	GoogleBackendMode      *string `json:"google_backend_mode,omitempty"`
+	Revision               *string `json:"revision,omitempty"`
+}
+
+// PlatformBifrostProvider defines model for PlatformBifrostProvider.
+type PlatformBifrostProvider struct {
+	CredentialSource *string    `json:"credential_source,omitempty"`
+	Fingerprint      *string    `json:"fingerprint,omitempty"`
+	Health           *string    `json:"health,omitempty"`
+	Provider         *string    `json:"provider,omitempty"`
+	ProviderId       *string    `json:"provider_id,omitempty"`
+	RotatedAt        *time.Time `json:"rotated_at,omitempty"`
+}
+
+// PlatformBifrostStatus defines model for PlatformBifrostStatus.
+type PlatformBifrostStatus struct {
+	ActiveProviderPools *[]string `json:"active_provider_pools,omitempty"`
+	GoogleBackendMode   *string   `json:"google_backend_mode,omitempty"`
+	Health              *string   `json:"health,omitempty"`
+	ReloadMode          *string   `json:"reload_mode,omitempty"`
+	Service             *string   `json:"service,omitempty"`
+}
+
+// PlatformConfigValidationResult defines model for PlatformConfigValidationResult.
+type PlatformConfigValidationResult struct {
+	Messages *[]string `json:"messages,omitempty"`
+	Ok       *bool     `json:"ok,omitempty"`
+}
+
+// PlatformMaintenanceState defines model for PlatformMaintenanceState.
+type PlatformMaintenanceState struct {
+	CacheState      *string    `json:"cache_state,omitempty"`
+	DrainState      *string    `json:"drain_state,omitempty"`
+	FleetHealth     *string    `json:"fleet_health,omitempty"`
+	FleetVersion    *string    `json:"fleet_version,omitempty"`
+	MaintenanceMode *bool      `json:"maintenance_mode,omitempty"`
+	UpdatedAt       *time.Time `json:"updated_at,omitempty"`
+}
+
+// PlatformOtelConfig defines model for PlatformOtelConfig.
+type PlatformOtelConfig struct {
+	ConfigText   *string `json:"config_text,omitempty"`
+	ExporterMode *string `json:"exporter_mode,omitempty"`
+	ProjectId    *string `json:"project_id,omitempty"`
+	Revision     *string `json:"revision,omitempty"`
+}
+
+// PlatformOtelStatus defines model for PlatformOtelStatus.
+type PlatformOtelStatus struct {
+	ExporterMode *string `json:"exporter_mode,omitempty"`
+	Health       *string `json:"health,omitempty"`
+	ProjectId    *string `json:"project_id,omitempty"`
+	ReloadMode   *string `json:"reload_mode,omitempty"`
+	Service      *string `json:"service,omitempty"`
+}
+
+// PlatformSecretMetadata defines model for PlatformSecretMetadata.
+type PlatformSecretMetadata struct {
+	Fingerprint *string    `json:"fingerprint,omitempty"`
+	Health      *string    `json:"health,omitempty"`
+	Id          *string    `json:"id,omitempty"`
+	Name        *string    `json:"name,omitempty"`
+	Plane       *string    `json:"plane,omitempty"`
+	Provider    *string    `json:"provider,omitempty"`
+	RotatedAt   *time.Time `json:"rotated_at,omitempty"`
+	Version     *string    `json:"version,omitempty"`
+}
+
 // PluginInstall Projection of table `plugins_installed` (secret and tenant columns never returned).
 type PluginInstall struct {
 	// Consent Human consent record captured at install or update time (bound to `digest` and approved permissions/scripts).
@@ -1619,6 +1701,24 @@ type TestOidcProviderParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
 
+// CreatePlatformAdminJSONBody defines body for CreatePlatformAdmin for application/json ContentType.
+type CreatePlatformAdminJSONBody map[string]any
+
+// UpdatePlatformAdminJSONBody defines body for UpdatePlatformAdmin for application/json ContentType.
+type UpdatePlatformAdminJSONBody map[string]any
+
+// PutPlatformBifrostProviderSecretJSONBody defines body for PutPlatformBifrostProviderSecret for application/json ContentType.
+type PutPlatformBifrostProviderSecretJSONBody map[string]any
+
+// PutPlatformMaintenanceJSONBody defines body for PutPlatformMaintenance for application/json ContentType.
+type PutPlatformMaintenanceJSONBody map[string]any
+
+// CreatePlatformSecretJSONBody defines body for CreatePlatformSecret for application/json ContentType.
+type CreatePlatformSecretJSONBody map[string]any
+
+// RotatePlatformSecretJSONBody defines body for RotatePlatformSecret for application/json ContentType.
+type RotatePlatformSecretJSONBody map[string]any
+
 // ListInstalledPluginsParams defines parameters for ListInstalledPlugins.
 type ListInstalledPluginsParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
@@ -2098,6 +2198,36 @@ type UpdateOidcProviderJSONRequestBody UpdateOidcProviderJSONBody
 
 // TestOidcProviderJSONRequestBody defines body for TestOidcProvider for application/json ContentType.
 type TestOidcProviderJSONRequestBody TestOidcProviderJSONBody
+
+// CreatePlatformAdminJSONRequestBody defines body for CreatePlatformAdmin for application/json ContentType.
+type CreatePlatformAdminJSONRequestBody CreatePlatformAdminJSONBody
+
+// UpdatePlatformAdminJSONRequestBody defines body for UpdatePlatformAdmin for application/json ContentType.
+type UpdatePlatformAdminJSONRequestBody UpdatePlatformAdminJSONBody
+
+// PutPlatformBifrostConfigJSONRequestBody defines body for PutPlatformBifrostConfig for application/json ContentType.
+type PutPlatformBifrostConfigJSONRequestBody = PlatformBifrostConfig
+
+// PutPlatformBifrostProviderSecretJSONRequestBody defines body for PutPlatformBifrostProviderSecret for application/json ContentType.
+type PutPlatformBifrostProviderSecretJSONRequestBody PutPlatformBifrostProviderSecretJSONBody
+
+// ValidatePlatformBifrostConfigJSONRequestBody defines body for ValidatePlatformBifrostConfig for application/json ContentType.
+type ValidatePlatformBifrostConfigJSONRequestBody = PlatformBifrostConfig
+
+// PutPlatformMaintenanceJSONRequestBody defines body for PutPlatformMaintenance for application/json ContentType.
+type PutPlatformMaintenanceJSONRequestBody PutPlatformMaintenanceJSONBody
+
+// PutPlatformOtelConfigJSONRequestBody defines body for PutPlatformOtelConfig for application/json ContentType.
+type PutPlatformOtelConfigJSONRequestBody = PlatformOtelConfig
+
+// ValidatePlatformOtelConfigJSONRequestBody defines body for ValidatePlatformOtelConfig for application/json ContentType.
+type ValidatePlatformOtelConfigJSONRequestBody = PlatformOtelConfig
+
+// CreatePlatformSecretJSONRequestBody defines body for CreatePlatformSecret for application/json ContentType.
+type CreatePlatformSecretJSONRequestBody CreatePlatformSecretJSONBody
+
+// RotatePlatformSecretJSONRequestBody defines body for RotatePlatformSecret for application/json ContentType.
+type RotatePlatformSecretJSONRequestBody RotatePlatformSecretJSONBody
 
 // InstallPluginJSONRequestBody defines body for InstallPlugin for application/json ContentType.
 type InstallPluginJSONRequestBody InstallPluginJSONBody
@@ -3942,6 +4072,226 @@ type ClientInterface interface {
 	//
 	// Corresponds with POST /api/v1/oidc-providers/{providerId}:test (the `TestOidcProvider` operationId).
 	TestOidcProvider(ctx context.Context, providerId string, params *TestOidcProviderParams, body TestOidcProviderJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListPlatformAdmins List Platform Admins
+	//
+	// Corresponds with GET /api/v1/platform/admins (the `ListPlatformAdmins` operationId).
+	ListPlatformAdmins(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreatePlatformAdminWithBody Create or promote a Platform Admin
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/platform/admins (the `CreatePlatformAdmin` operationId).
+	CreatePlatformAdminWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreatePlatformAdmin Create or promote a Platform Admin
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/platform/admins (the `CreatePlatformAdmin` operationId).
+	CreatePlatformAdmin(ctx context.Context, body CreatePlatformAdminJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RemovePlatformAdmin Remove a Platform Admin
+	//
+	// Corresponds with DELETE /api/v1/platform/admins/{adminId} (the `RemovePlatformAdmin` operationId).
+	RemovePlatformAdmin(ctx context.Context, adminId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdatePlatformAdminWithBody Update Platform Admin metadata
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PATCH /api/v1/platform/admins/{adminId} (the `UpdatePlatformAdmin` operationId).
+	UpdatePlatformAdminWithBody(ctx context.Context, adminId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdatePlatformAdmin Update Platform Admin metadata
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PATCH /api/v1/platform/admins/{adminId} (the `UpdatePlatformAdmin` operationId).
+	UpdatePlatformAdmin(ctx context.Context, adminId string, body UpdatePlatformAdminJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetPlatformBifrostConfig Get Platform Bifrost config
+	//
+	// Corresponds with GET /api/v1/platform/bifrost/config (the `GetPlatformBifrostConfig` operationId).
+	GetPlatformBifrostConfig(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutPlatformBifrostConfigWithBody Put Platform Bifrost config
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /api/v1/platform/bifrost/config (the `PutPlatformBifrostConfig` operationId).
+	PutPlatformBifrostConfigWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutPlatformBifrostConfig Put Platform Bifrost config
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /api/v1/platform/bifrost/config (the `PutPlatformBifrostConfig` operationId).
+	PutPlatformBifrostConfig(ctx context.Context, body PutPlatformBifrostConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListPlatformBifrostProviders List Platform Bifrost provider pools
+	//
+	// Corresponds with GET /api/v1/platform/bifrost/providers (the `ListPlatformBifrostProviders` operationId).
+	ListPlatformBifrostProviders(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RevokePlatformBifrostProviderSecret Revoke Platform Bifrost provider secret ref
+	//
+	// Corresponds with POST /api/v1/platform/bifrost/providers/{providerId}/revoke (the `RevokePlatformBifrostProviderSecret` operationId).
+	RevokePlatformBifrostProviderSecret(ctx context.Context, providerId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutPlatformBifrostProviderSecretWithBody Put Platform Bifrost provider secret ref
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /api/v1/platform/bifrost/providers/{providerId}/secret (the `PutPlatformBifrostProviderSecret` operationId).
+	PutPlatformBifrostProviderSecretWithBody(ctx context.Context, providerId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutPlatformBifrostProviderSecret Put Platform Bifrost provider secret ref
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /api/v1/platform/bifrost/providers/{providerId}/secret (the `PutPlatformBifrostProviderSecret` operationId).
+	PutPlatformBifrostProviderSecret(ctx context.Context, providerId string, body PutPlatformBifrostProviderSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// TestPlatformBifrostProvider Test Platform Bifrost provider connectivity
+	//
+	// Corresponds with POST /api/v1/platform/bifrost/providers/{providerId}/test (the `TestPlatformBifrostProvider` operationId).
+	TestPlatformBifrostProvider(ctx context.Context, providerId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ReloadPlatformBifrostConfig Reload Platform Bifrost config
+	//
+	// Corresponds with POST /api/v1/platform/bifrost/reload (the `ReloadPlatformBifrostConfig` operationId).
+	ReloadPlatformBifrostConfig(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RestartPlatformBifrost Restart Platform Bifrost
+	//
+	// Corresponds with POST /api/v1/platform/bifrost/restart (the `RestartPlatformBifrost` operationId).
+	RestartPlatformBifrost(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetPlatformBifrostStatus Get Platform Bifrost router status
+	//
+	// Corresponds with GET /api/v1/platform/bifrost/status (the `GetPlatformBifrostStatus` operationId).
+	GetPlatformBifrostStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ValidatePlatformBifrostConfigWithBody Validate Platform Bifrost config
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/platform/bifrost/validate (the `ValidatePlatformBifrostConfig` operationId).
+	ValidatePlatformBifrostConfigWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ValidatePlatformBifrostConfig Validate Platform Bifrost config
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/platform/bifrost/validate (the `ValidatePlatformBifrostConfig` operationId).
+	ValidatePlatformBifrostConfig(ctx context.Context, body ValidatePlatformBifrostConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetPlatformMaintenance Get Platform maintenance state
+	//
+	// Corresponds with GET /api/v1/platform/maintenance (the `GetPlatformMaintenance` operationId).
+	GetPlatformMaintenance(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutPlatformMaintenanceWithBody Update Platform maintenance state
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /api/v1/platform/maintenance (the `PutPlatformMaintenance` operationId).
+	PutPlatformMaintenanceWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutPlatformMaintenance Update Platform maintenance state
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /api/v1/platform/maintenance (the `PutPlatformMaintenance` operationId).
+	PutPlatformMaintenance(ctx context.Context, body PutPlatformMaintenanceJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetPlatformOtelConfig Get Platform OTel Collector config
+	//
+	// Corresponds with GET /api/v1/platform/otel/config (the `GetPlatformOtelConfig` operationId).
+	GetPlatformOtelConfig(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutPlatformOtelConfigWithBody Put Platform OTel Collector config
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /api/v1/platform/otel/config (the `PutPlatformOtelConfig` operationId).
+	PutPlatformOtelConfigWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutPlatformOtelConfig Put Platform OTel Collector config
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /api/v1/platform/otel/config (the `PutPlatformOtelConfig` operationId).
+	PutPlatformOtelConfig(ctx context.Context, body PutPlatformOtelConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ReloadPlatformOtelConfig Reload Platform OTel Collector config
+	//
+	// Corresponds with POST /api/v1/platform/otel/reload (the `ReloadPlatformOtelConfig` operationId).
+	ReloadPlatformOtelConfig(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RestartPlatformOtel Restart Platform OTel Collector
+	//
+	// Corresponds with POST /api/v1/platform/otel/restart (the `RestartPlatformOtel` operationId).
+	RestartPlatformOtel(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetPlatformOtelStatus Get Platform OTel Collector status
+	//
+	// Corresponds with GET /api/v1/platform/otel/status (the `GetPlatformOtelStatus` operationId).
+	GetPlatformOtelStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ValidatePlatformOtelConfigWithBody Validate Platform OTel Collector config
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/platform/otel/validate (the `ValidatePlatformOtelConfig` operationId).
+	ValidatePlatformOtelConfigWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ValidatePlatformOtelConfig Validate Platform OTel Collector config
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/platform/otel/validate (the `ValidatePlatformOtelConfig` operationId).
+	ValidatePlatformOtelConfig(ctx context.Context, body ValidatePlatformOtelConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListPlatformSecrets List Platform secret metadata
+	//
+	// Corresponds with GET /api/v1/platform/secrets (the `ListPlatformSecrets` operationId).
+	ListPlatformSecrets(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreatePlatformSecretWithBody Create or replace a Platform secret ref
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/platform/secrets (the `CreatePlatformSecret` operationId).
+	CreatePlatformSecretWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreatePlatformSecret Create or replace a Platform secret ref
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/platform/secrets (the `CreatePlatformSecret` operationId).
+	CreatePlatformSecret(ctx context.Context, body CreatePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RevokePlatformSecret Revoke a Platform secret
+	//
+	// Corresponds with POST /api/v1/platform/secrets/{secretId}/revoke (the `RevokePlatformSecret` operationId).
+	RevokePlatformSecret(ctx context.Context, secretId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RotatePlatformSecretWithBody Rotate a Platform secret
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/platform/secrets/{secretId}/rotate (the `RotatePlatformSecret` operationId).
+	RotatePlatformSecretWithBody(ctx context.Context, secretId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RotatePlatformSecret Rotate a Platform secret
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/platform/secrets/{secretId}/rotate (the `RotatePlatformSecret` operationId).
+	RotatePlatformSecret(ctx context.Context, secretId string, body RotatePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListInstalledPlugins List installed plugins
 	//
@@ -7461,6 +7811,586 @@ func (c *Client) TestOidcProviderWithBody(ctx context.Context, providerId string
 // Corresponds with POST /api/v1/oidc-providers/{providerId}:test (the `TestOidcProvider` operationId).
 func (c *Client) TestOidcProvider(ctx context.Context, providerId string, params *TestOidcProviderParams, body TestOidcProviderJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewTestOidcProviderRequest(c.Server, providerId, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListPlatformAdmins List Platform Admins
+//
+// Corresponds with GET /api/v1/platform/admins (the `ListPlatformAdmins` operationId).
+func (c *Client) ListPlatformAdmins(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListPlatformAdminsRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreatePlatformAdminWithBody Create or promote a Platform Admin
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/platform/admins (the `CreatePlatformAdmin` operationId).
+func (c *Client) CreatePlatformAdminWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreatePlatformAdminRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreatePlatformAdmin Create or promote a Platform Admin
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/platform/admins (the `CreatePlatformAdmin` operationId).
+func (c *Client) CreatePlatformAdmin(ctx context.Context, body CreatePlatformAdminJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreatePlatformAdminRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RemovePlatformAdmin Remove a Platform Admin
+//
+// Corresponds with DELETE /api/v1/platform/admins/{adminId} (the `RemovePlatformAdmin` operationId).
+func (c *Client) RemovePlatformAdmin(ctx context.Context, adminId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRemovePlatformAdminRequest(c.Server, adminId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UpdatePlatformAdminWithBody Update Platform Admin metadata
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PATCH /api/v1/platform/admins/{adminId} (the `UpdatePlatformAdmin` operationId).
+func (c *Client) UpdatePlatformAdminWithBody(ctx context.Context, adminId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdatePlatformAdminRequestWithBody(c.Server, adminId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UpdatePlatformAdmin Update Platform Admin metadata
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PATCH /api/v1/platform/admins/{adminId} (the `UpdatePlatformAdmin` operationId).
+func (c *Client) UpdatePlatformAdmin(ctx context.Context, adminId string, body UpdatePlatformAdminJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdatePlatformAdminRequest(c.Server, adminId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetPlatformBifrostConfig Get Platform Bifrost config
+//
+// Corresponds with GET /api/v1/platform/bifrost/config (the `GetPlatformBifrostConfig` operationId).
+func (c *Client) GetPlatformBifrostConfig(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetPlatformBifrostConfigRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutPlatformBifrostConfigWithBody Put Platform Bifrost config
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /api/v1/platform/bifrost/config (the `PutPlatformBifrostConfig` operationId).
+func (c *Client) PutPlatformBifrostConfigWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutPlatformBifrostConfigRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutPlatformBifrostConfig Put Platform Bifrost config
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /api/v1/platform/bifrost/config (the `PutPlatformBifrostConfig` operationId).
+func (c *Client) PutPlatformBifrostConfig(ctx context.Context, body PutPlatformBifrostConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutPlatformBifrostConfigRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListPlatformBifrostProviders List Platform Bifrost provider pools
+//
+// Corresponds with GET /api/v1/platform/bifrost/providers (the `ListPlatformBifrostProviders` operationId).
+func (c *Client) ListPlatformBifrostProviders(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListPlatformBifrostProvidersRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RevokePlatformBifrostProviderSecret Revoke Platform Bifrost provider secret ref
+//
+// Corresponds with POST /api/v1/platform/bifrost/providers/{providerId}/revoke (the `RevokePlatformBifrostProviderSecret` operationId).
+func (c *Client) RevokePlatformBifrostProviderSecret(ctx context.Context, providerId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRevokePlatformBifrostProviderSecretRequest(c.Server, providerId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutPlatformBifrostProviderSecretWithBody Put Platform Bifrost provider secret ref
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /api/v1/platform/bifrost/providers/{providerId}/secret (the `PutPlatformBifrostProviderSecret` operationId).
+func (c *Client) PutPlatformBifrostProviderSecretWithBody(ctx context.Context, providerId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutPlatformBifrostProviderSecretRequestWithBody(c.Server, providerId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutPlatformBifrostProviderSecret Put Platform Bifrost provider secret ref
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /api/v1/platform/bifrost/providers/{providerId}/secret (the `PutPlatformBifrostProviderSecret` operationId).
+func (c *Client) PutPlatformBifrostProviderSecret(ctx context.Context, providerId string, body PutPlatformBifrostProviderSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutPlatformBifrostProviderSecretRequest(c.Server, providerId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// TestPlatformBifrostProvider Test Platform Bifrost provider connectivity
+//
+// Corresponds with POST /api/v1/platform/bifrost/providers/{providerId}/test (the `TestPlatformBifrostProvider` operationId).
+func (c *Client) TestPlatformBifrostProvider(ctx context.Context, providerId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewTestPlatformBifrostProviderRequest(c.Server, providerId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ReloadPlatformBifrostConfig Reload Platform Bifrost config
+//
+// Corresponds with POST /api/v1/platform/bifrost/reload (the `ReloadPlatformBifrostConfig` operationId).
+func (c *Client) ReloadPlatformBifrostConfig(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReloadPlatformBifrostConfigRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RestartPlatformBifrost Restart Platform Bifrost
+//
+// Corresponds with POST /api/v1/platform/bifrost/restart (the `RestartPlatformBifrost` operationId).
+func (c *Client) RestartPlatformBifrost(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRestartPlatformBifrostRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetPlatformBifrostStatus Get Platform Bifrost router status
+//
+// Corresponds with GET /api/v1/platform/bifrost/status (the `GetPlatformBifrostStatus` operationId).
+func (c *Client) GetPlatformBifrostStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetPlatformBifrostStatusRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ValidatePlatformBifrostConfigWithBody Validate Platform Bifrost config
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/platform/bifrost/validate (the `ValidatePlatformBifrostConfig` operationId).
+func (c *Client) ValidatePlatformBifrostConfigWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewValidatePlatformBifrostConfigRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ValidatePlatformBifrostConfig Validate Platform Bifrost config
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/platform/bifrost/validate (the `ValidatePlatformBifrostConfig` operationId).
+func (c *Client) ValidatePlatformBifrostConfig(ctx context.Context, body ValidatePlatformBifrostConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewValidatePlatformBifrostConfigRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetPlatformMaintenance Get Platform maintenance state
+//
+// Corresponds with GET /api/v1/platform/maintenance (the `GetPlatformMaintenance` operationId).
+func (c *Client) GetPlatformMaintenance(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetPlatformMaintenanceRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutPlatformMaintenanceWithBody Update Platform maintenance state
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /api/v1/platform/maintenance (the `PutPlatformMaintenance` operationId).
+func (c *Client) PutPlatformMaintenanceWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutPlatformMaintenanceRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutPlatformMaintenance Update Platform maintenance state
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /api/v1/platform/maintenance (the `PutPlatformMaintenance` operationId).
+func (c *Client) PutPlatformMaintenance(ctx context.Context, body PutPlatformMaintenanceJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutPlatformMaintenanceRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetPlatformOtelConfig Get Platform OTel Collector config
+//
+// Corresponds with GET /api/v1/platform/otel/config (the `GetPlatformOtelConfig` operationId).
+func (c *Client) GetPlatformOtelConfig(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetPlatformOtelConfigRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutPlatformOtelConfigWithBody Put Platform OTel Collector config
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /api/v1/platform/otel/config (the `PutPlatformOtelConfig` operationId).
+func (c *Client) PutPlatformOtelConfigWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutPlatformOtelConfigRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutPlatformOtelConfig Put Platform OTel Collector config
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /api/v1/platform/otel/config (the `PutPlatformOtelConfig` operationId).
+func (c *Client) PutPlatformOtelConfig(ctx context.Context, body PutPlatformOtelConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutPlatformOtelConfigRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ReloadPlatformOtelConfig Reload Platform OTel Collector config
+//
+// Corresponds with POST /api/v1/platform/otel/reload (the `ReloadPlatformOtelConfig` operationId).
+func (c *Client) ReloadPlatformOtelConfig(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReloadPlatformOtelConfigRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RestartPlatformOtel Restart Platform OTel Collector
+//
+// Corresponds with POST /api/v1/platform/otel/restart (the `RestartPlatformOtel` operationId).
+func (c *Client) RestartPlatformOtel(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRestartPlatformOtelRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetPlatformOtelStatus Get Platform OTel Collector status
+//
+// Corresponds with GET /api/v1/platform/otel/status (the `GetPlatformOtelStatus` operationId).
+func (c *Client) GetPlatformOtelStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetPlatformOtelStatusRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ValidatePlatformOtelConfigWithBody Validate Platform OTel Collector config
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/platform/otel/validate (the `ValidatePlatformOtelConfig` operationId).
+func (c *Client) ValidatePlatformOtelConfigWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewValidatePlatformOtelConfigRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ValidatePlatformOtelConfig Validate Platform OTel Collector config
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/platform/otel/validate (the `ValidatePlatformOtelConfig` operationId).
+func (c *Client) ValidatePlatformOtelConfig(ctx context.Context, body ValidatePlatformOtelConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewValidatePlatformOtelConfigRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListPlatformSecrets List Platform secret metadata
+//
+// Corresponds with GET /api/v1/platform/secrets (the `ListPlatformSecrets` operationId).
+func (c *Client) ListPlatformSecrets(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListPlatformSecretsRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreatePlatformSecretWithBody Create or replace a Platform secret ref
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/platform/secrets (the `CreatePlatformSecret` operationId).
+func (c *Client) CreatePlatformSecretWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreatePlatformSecretRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreatePlatformSecret Create or replace a Platform secret ref
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/platform/secrets (the `CreatePlatformSecret` operationId).
+func (c *Client) CreatePlatformSecret(ctx context.Context, body CreatePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreatePlatformSecretRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RevokePlatformSecret Revoke a Platform secret
+//
+// Corresponds with POST /api/v1/platform/secrets/{secretId}/revoke (the `RevokePlatformSecret` operationId).
+func (c *Client) RevokePlatformSecret(ctx context.Context, secretId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRevokePlatformSecretRequest(c.Server, secretId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RotatePlatformSecretWithBody Rotate a Platform secret
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/platform/secrets/{secretId}/rotate (the `RotatePlatformSecret` operationId).
+func (c *Client) RotatePlatformSecretWithBody(ctx context.Context, secretId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRotatePlatformSecretRequestWithBody(c.Server, secretId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RotatePlatformSecret Rotate a Platform secret
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/platform/secrets/{secretId}/rotate (the `RotatePlatformSecret` operationId).
+func (c *Client) RotatePlatformSecret(ctx context.Context, secretId string, body RotatePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRotatePlatformSecretRequest(c.Server, secretId, body)
 	if err != nil {
 		return nil, err
 	}
@@ -15267,6 +16197,887 @@ func NewTestOidcProviderRequestWithBody(server string, providerId string, params
 	return req, nil
 }
 
+// NewListPlatformAdminsRequest constructs an http.Request for the ListPlatformAdmins method
+func NewListPlatformAdminsRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/platform/admins"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewCreatePlatformAdminRequest calls the generic CreatePlatformAdmin builder with application/json body
+func NewCreatePlatformAdminRequest(server string, body CreatePlatformAdminJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreatePlatformAdminRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewCreatePlatformAdminRequestWithBody constructs an http.Request for the CreatePlatformAdmin method, with any body, and a specified content type
+func NewCreatePlatformAdminRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/platform/admins"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewRemovePlatformAdminRequest constructs an http.Request for the RemovePlatformAdmin method
+func NewRemovePlatformAdminRequest(server string, adminId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "adminId", adminId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/platform/admins/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUpdatePlatformAdminRequest calls the generic UpdatePlatformAdmin builder with application/json body
+func NewUpdatePlatformAdminRequest(server string, adminId string, body UpdatePlatformAdminJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUpdatePlatformAdminRequestWithBody(server, adminId, "application/json", bodyReader)
+}
+
+// NewUpdatePlatformAdminRequestWithBody constructs an http.Request for the UpdatePlatformAdmin method, with any body, and a specified content type
+func NewUpdatePlatformAdminRequestWithBody(server string, adminId string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "adminId", adminId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/platform/admins/" + pathParam0
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPatch, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewGetPlatformBifrostConfigRequest constructs an http.Request for the GetPlatformBifrostConfig method
+func NewGetPlatformBifrostConfigRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/platform/bifrost/config"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewPutPlatformBifrostConfigRequest calls the generic PutPlatformBifrostConfig builder with application/json body
+func NewPutPlatformBifrostConfigRequest(server string, body PutPlatformBifrostConfigJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPutPlatformBifrostConfigRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewPutPlatformBifrostConfigRequestWithBody constructs an http.Request for the PutPlatformBifrostConfig method, with any body, and a specified content type
+func NewPutPlatformBifrostConfigRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/platform/bifrost/config"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewListPlatformBifrostProvidersRequest constructs an http.Request for the ListPlatformBifrostProviders method
+func NewListPlatformBifrostProvidersRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/platform/bifrost/providers"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewRevokePlatformBifrostProviderSecretRequest constructs an http.Request for the RevokePlatformBifrostProviderSecret method
+func NewRevokePlatformBifrostProviderSecretRequest(server string, providerId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "providerId", providerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/platform/bifrost/providers/" + pathParam0 + "/revoke"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewPutPlatformBifrostProviderSecretRequest calls the generic PutPlatformBifrostProviderSecret builder with application/json body
+func NewPutPlatformBifrostProviderSecretRequest(server string, providerId string, body PutPlatformBifrostProviderSecretJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPutPlatformBifrostProviderSecretRequestWithBody(server, providerId, "application/json", bodyReader)
+}
+
+// NewPutPlatformBifrostProviderSecretRequestWithBody constructs an http.Request for the PutPlatformBifrostProviderSecret method, with any body, and a specified content type
+func NewPutPlatformBifrostProviderSecretRequestWithBody(server string, providerId string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "providerId", providerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/platform/bifrost/providers/" + pathParam0 + "/secret"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewTestPlatformBifrostProviderRequest constructs an http.Request for the TestPlatformBifrostProvider method
+func NewTestPlatformBifrostProviderRequest(server string, providerId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "providerId", providerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/platform/bifrost/providers/" + pathParam0 + "/test"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewReloadPlatformBifrostConfigRequest constructs an http.Request for the ReloadPlatformBifrostConfig method
+func NewReloadPlatformBifrostConfigRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/platform/bifrost/reload"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewRestartPlatformBifrostRequest constructs an http.Request for the RestartPlatformBifrost method
+func NewRestartPlatformBifrostRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/platform/bifrost/restart"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetPlatformBifrostStatusRequest constructs an http.Request for the GetPlatformBifrostStatus method
+func NewGetPlatformBifrostStatusRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/platform/bifrost/status"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewValidatePlatformBifrostConfigRequest calls the generic ValidatePlatformBifrostConfig builder with application/json body
+func NewValidatePlatformBifrostConfigRequest(server string, body ValidatePlatformBifrostConfigJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewValidatePlatformBifrostConfigRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewValidatePlatformBifrostConfigRequestWithBody constructs an http.Request for the ValidatePlatformBifrostConfig method, with any body, and a specified content type
+func NewValidatePlatformBifrostConfigRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/platform/bifrost/validate"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewGetPlatformMaintenanceRequest constructs an http.Request for the GetPlatformMaintenance method
+func NewGetPlatformMaintenanceRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/platform/maintenance"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewPutPlatformMaintenanceRequest calls the generic PutPlatformMaintenance builder with application/json body
+func NewPutPlatformMaintenanceRequest(server string, body PutPlatformMaintenanceJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPutPlatformMaintenanceRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewPutPlatformMaintenanceRequestWithBody constructs an http.Request for the PutPlatformMaintenance method, with any body, and a specified content type
+func NewPutPlatformMaintenanceRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/platform/maintenance"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewGetPlatformOtelConfigRequest constructs an http.Request for the GetPlatformOtelConfig method
+func NewGetPlatformOtelConfigRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/platform/otel/config"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewPutPlatformOtelConfigRequest calls the generic PutPlatformOtelConfig builder with application/json body
+func NewPutPlatformOtelConfigRequest(server string, body PutPlatformOtelConfigJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPutPlatformOtelConfigRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewPutPlatformOtelConfigRequestWithBody constructs an http.Request for the PutPlatformOtelConfig method, with any body, and a specified content type
+func NewPutPlatformOtelConfigRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/platform/otel/config"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewReloadPlatformOtelConfigRequest constructs an http.Request for the ReloadPlatformOtelConfig method
+func NewReloadPlatformOtelConfigRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/platform/otel/reload"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewRestartPlatformOtelRequest constructs an http.Request for the RestartPlatformOtel method
+func NewRestartPlatformOtelRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/platform/otel/restart"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetPlatformOtelStatusRequest constructs an http.Request for the GetPlatformOtelStatus method
+func NewGetPlatformOtelStatusRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/platform/otel/status"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewValidatePlatformOtelConfigRequest calls the generic ValidatePlatformOtelConfig builder with application/json body
+func NewValidatePlatformOtelConfigRequest(server string, body ValidatePlatformOtelConfigJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewValidatePlatformOtelConfigRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewValidatePlatformOtelConfigRequestWithBody constructs an http.Request for the ValidatePlatformOtelConfig method, with any body, and a specified content type
+func NewValidatePlatformOtelConfigRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/platform/otel/validate"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewListPlatformSecretsRequest constructs an http.Request for the ListPlatformSecrets method
+func NewListPlatformSecretsRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/platform/secrets"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewCreatePlatformSecretRequest calls the generic CreatePlatformSecret builder with application/json body
+func NewCreatePlatformSecretRequest(server string, body CreatePlatformSecretJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreatePlatformSecretRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewCreatePlatformSecretRequestWithBody constructs an http.Request for the CreatePlatformSecret method, with any body, and a specified content type
+func NewCreatePlatformSecretRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/platform/secrets"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewRevokePlatformSecretRequest constructs an http.Request for the RevokePlatformSecret method
+func NewRevokePlatformSecretRequest(server string, secretId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "secretId", secretId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/platform/secrets/" + pathParam0 + "/revoke"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewRotatePlatformSecretRequest calls the generic RotatePlatformSecret builder with application/json body
+func NewRotatePlatformSecretRequest(server string, secretId string, body RotatePlatformSecretJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := runtime.JSONMarshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewRotatePlatformSecretRequestWithBody(server, secretId, "application/json", bodyReader)
+}
+
+// NewRotatePlatformSecretRequestWithBody constructs an http.Request for the RotatePlatformSecret method, with any body, and a specified content type
+func NewRotatePlatformSecretRequestWithBody(server string, secretId string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "secretId", secretId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := "/api/v1/platform/secrets/" + pathParam0 + "/rotate"
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewListInstalledPluginsRequest constructs an http.Request for the ListInstalledPlugins method
 func NewListInstalledPluginsRequest(server string, params *ListInstalledPluginsParams) (*http.Request, error) {
 	var err error
@@ -19550,6 +21361,258 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with POST /api/v1/oidc-providers/{providerId}:test (the `TestOidcProvider` operationId).
 	TestOidcProviderWithResponse(ctx context.Context, providerId string, params *TestOidcProviderParams, body TestOidcProviderJSONRequestBody, reqEditors ...RequestEditorFn) (*TestOidcProviderResponse, error)
+
+	// ListPlatformAdminsWithResponse List Platform Admins
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/platform/admins (the `ListPlatformAdmins` operationId).
+	ListPlatformAdminsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListPlatformAdminsResponse, error)
+
+	// CreatePlatformAdminWithBodyWithResponse Create or promote a Platform Admin
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/platform/admins (the `CreatePlatformAdmin` operationId).
+	CreatePlatformAdminWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreatePlatformAdminResponse, error)
+
+	// CreatePlatformAdminWithResponse Create or promote a Platform Admin
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/platform/admins (the `CreatePlatformAdmin` operationId).
+	CreatePlatformAdminWithResponse(ctx context.Context, body CreatePlatformAdminJSONRequestBody, reqEditors ...RequestEditorFn) (*CreatePlatformAdminResponse, error)
+
+	// RemovePlatformAdminWithResponse Remove a Platform Admin
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /api/v1/platform/admins/{adminId} (the `RemovePlatformAdmin` operationId).
+	RemovePlatformAdminWithResponse(ctx context.Context, adminId string, reqEditors ...RequestEditorFn) (*RemovePlatformAdminResponse, error)
+
+	// UpdatePlatformAdminWithBodyWithResponse Update Platform Admin metadata
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PATCH /api/v1/platform/admins/{adminId} (the `UpdatePlatformAdmin` operationId).
+	UpdatePlatformAdminWithBodyWithResponse(ctx context.Context, adminId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdatePlatformAdminResponse, error)
+
+	// UpdatePlatformAdminWithResponse Update Platform Admin metadata
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PATCH /api/v1/platform/admins/{adminId} (the `UpdatePlatformAdmin` operationId).
+	UpdatePlatformAdminWithResponse(ctx context.Context, adminId string, body UpdatePlatformAdminJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdatePlatformAdminResponse, error)
+
+	// GetPlatformBifrostConfigWithResponse Get Platform Bifrost config
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/platform/bifrost/config (the `GetPlatformBifrostConfig` operationId).
+	GetPlatformBifrostConfigWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetPlatformBifrostConfigResponse, error)
+
+	// PutPlatformBifrostConfigWithBodyWithResponse Put Platform Bifrost config
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/platform/bifrost/config (the `PutPlatformBifrostConfig` operationId).
+	PutPlatformBifrostConfigWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutPlatformBifrostConfigResponse, error)
+
+	// PutPlatformBifrostConfigWithResponse Put Platform Bifrost config
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/platform/bifrost/config (the `PutPlatformBifrostConfig` operationId).
+	PutPlatformBifrostConfigWithResponse(ctx context.Context, body PutPlatformBifrostConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*PutPlatformBifrostConfigResponse, error)
+
+	// ListPlatformBifrostProvidersWithResponse List Platform Bifrost provider pools
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/platform/bifrost/providers (the `ListPlatformBifrostProviders` operationId).
+	ListPlatformBifrostProvidersWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListPlatformBifrostProvidersResponse, error)
+
+	// RevokePlatformBifrostProviderSecretWithResponse Revoke Platform Bifrost provider secret ref
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/platform/bifrost/providers/{providerId}/revoke (the `RevokePlatformBifrostProviderSecret` operationId).
+	RevokePlatformBifrostProviderSecretWithResponse(ctx context.Context, providerId string, reqEditors ...RequestEditorFn) (*RevokePlatformBifrostProviderSecretResponse, error)
+
+	// PutPlatformBifrostProviderSecretWithBodyWithResponse Put Platform Bifrost provider secret ref
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/platform/bifrost/providers/{providerId}/secret (the `PutPlatformBifrostProviderSecret` operationId).
+	PutPlatformBifrostProviderSecretWithBodyWithResponse(ctx context.Context, providerId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutPlatformBifrostProviderSecretResponse, error)
+
+	// PutPlatformBifrostProviderSecretWithResponse Put Platform Bifrost provider secret ref
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/platform/bifrost/providers/{providerId}/secret (the `PutPlatformBifrostProviderSecret` operationId).
+	PutPlatformBifrostProviderSecretWithResponse(ctx context.Context, providerId string, body PutPlatformBifrostProviderSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*PutPlatformBifrostProviderSecretResponse, error)
+
+	// TestPlatformBifrostProviderWithResponse Test Platform Bifrost provider connectivity
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/platform/bifrost/providers/{providerId}/test (the `TestPlatformBifrostProvider` operationId).
+	TestPlatformBifrostProviderWithResponse(ctx context.Context, providerId string, reqEditors ...RequestEditorFn) (*TestPlatformBifrostProviderResponse, error)
+
+	// ReloadPlatformBifrostConfigWithResponse Reload Platform Bifrost config
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/platform/bifrost/reload (the `ReloadPlatformBifrostConfig` operationId).
+	ReloadPlatformBifrostConfigWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ReloadPlatformBifrostConfigResponse, error)
+
+	// RestartPlatformBifrostWithResponse Restart Platform Bifrost
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/platform/bifrost/restart (the `RestartPlatformBifrost` operationId).
+	RestartPlatformBifrostWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*RestartPlatformBifrostResponse, error)
+
+	// GetPlatformBifrostStatusWithResponse Get Platform Bifrost router status
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/platform/bifrost/status (the `GetPlatformBifrostStatus` operationId).
+	GetPlatformBifrostStatusWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetPlatformBifrostStatusResponse, error)
+
+	// ValidatePlatformBifrostConfigWithBodyWithResponse Validate Platform Bifrost config
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/platform/bifrost/validate (the `ValidatePlatformBifrostConfig` operationId).
+	ValidatePlatformBifrostConfigWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ValidatePlatformBifrostConfigResponse, error)
+
+	// ValidatePlatformBifrostConfigWithResponse Validate Platform Bifrost config
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/platform/bifrost/validate (the `ValidatePlatformBifrostConfig` operationId).
+	ValidatePlatformBifrostConfigWithResponse(ctx context.Context, body ValidatePlatformBifrostConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*ValidatePlatformBifrostConfigResponse, error)
+
+	// GetPlatformMaintenanceWithResponse Get Platform maintenance state
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/platform/maintenance (the `GetPlatformMaintenance` operationId).
+	GetPlatformMaintenanceWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetPlatformMaintenanceResponse, error)
+
+	// PutPlatformMaintenanceWithBodyWithResponse Update Platform maintenance state
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/platform/maintenance (the `PutPlatformMaintenance` operationId).
+	PutPlatformMaintenanceWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutPlatformMaintenanceResponse, error)
+
+	// PutPlatformMaintenanceWithResponse Update Platform maintenance state
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/platform/maintenance (the `PutPlatformMaintenance` operationId).
+	PutPlatformMaintenanceWithResponse(ctx context.Context, body PutPlatformMaintenanceJSONRequestBody, reqEditors ...RequestEditorFn) (*PutPlatformMaintenanceResponse, error)
+
+	// GetPlatformOtelConfigWithResponse Get Platform OTel Collector config
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/platform/otel/config (the `GetPlatformOtelConfig` operationId).
+	GetPlatformOtelConfigWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetPlatformOtelConfigResponse, error)
+
+	// PutPlatformOtelConfigWithBodyWithResponse Put Platform OTel Collector config
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/platform/otel/config (the `PutPlatformOtelConfig` operationId).
+	PutPlatformOtelConfigWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutPlatformOtelConfigResponse, error)
+
+	// PutPlatformOtelConfigWithResponse Put Platform OTel Collector config
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /api/v1/platform/otel/config (the `PutPlatformOtelConfig` operationId).
+	PutPlatformOtelConfigWithResponse(ctx context.Context, body PutPlatformOtelConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*PutPlatformOtelConfigResponse, error)
+
+	// ReloadPlatformOtelConfigWithResponse Reload Platform OTel Collector config
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/platform/otel/reload (the `ReloadPlatformOtelConfig` operationId).
+	ReloadPlatformOtelConfigWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ReloadPlatformOtelConfigResponse, error)
+
+	// RestartPlatformOtelWithResponse Restart Platform OTel Collector
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/platform/otel/restart (the `RestartPlatformOtel` operationId).
+	RestartPlatformOtelWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*RestartPlatformOtelResponse, error)
+
+	// GetPlatformOtelStatusWithResponse Get Platform OTel Collector status
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/platform/otel/status (the `GetPlatformOtelStatus` operationId).
+	GetPlatformOtelStatusWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetPlatformOtelStatusResponse, error)
+
+	// ValidatePlatformOtelConfigWithBodyWithResponse Validate Platform OTel Collector config
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/platform/otel/validate (the `ValidatePlatformOtelConfig` operationId).
+	ValidatePlatformOtelConfigWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ValidatePlatformOtelConfigResponse, error)
+
+	// ValidatePlatformOtelConfigWithResponse Validate Platform OTel Collector config
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/platform/otel/validate (the `ValidatePlatformOtelConfig` operationId).
+	ValidatePlatformOtelConfigWithResponse(ctx context.Context, body ValidatePlatformOtelConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*ValidatePlatformOtelConfigResponse, error)
+
+	// ListPlatformSecretsWithResponse List Platform secret metadata
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/platform/secrets (the `ListPlatformSecrets` operationId).
+	ListPlatformSecretsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListPlatformSecretsResponse, error)
+
+	// CreatePlatformSecretWithBodyWithResponse Create or replace a Platform secret ref
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/platform/secrets (the `CreatePlatformSecret` operationId).
+	CreatePlatformSecretWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreatePlatformSecretResponse, error)
+
+	// CreatePlatformSecretWithResponse Create or replace a Platform secret ref
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/platform/secrets (the `CreatePlatformSecret` operationId).
+	CreatePlatformSecretWithResponse(ctx context.Context, body CreatePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*CreatePlatformSecretResponse, error)
+
+	// RevokePlatformSecretWithResponse Revoke a Platform secret
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/platform/secrets/{secretId}/revoke (the `RevokePlatformSecret` operationId).
+	RevokePlatformSecretWithResponse(ctx context.Context, secretId string, reqEditors ...RequestEditorFn) (*RevokePlatformSecretResponse, error)
+
+	// RotatePlatformSecretWithBodyWithResponse Rotate a Platform secret
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/platform/secrets/{secretId}/rotate (the `RotatePlatformSecret` operationId).
+	RotatePlatformSecretWithBodyWithResponse(ctx context.Context, secretId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RotatePlatformSecretResponse, error)
+
+	// RotatePlatformSecretWithResponse Rotate a Platform secret
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/platform/secrets/{secretId}/rotate (the `RotatePlatformSecret` operationId).
+	RotatePlatformSecretWithResponse(ctx context.Context, secretId string, body RotatePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*RotatePlatformSecretResponse, error)
 
 	// ListInstalledPluginsWithResponse List installed plugins
 	//
@@ -32592,6 +34655,1651 @@ func (r TestOidcProviderResponse) ContentType() string {
 	return ""
 }
 
+type ListPlatformAdminsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *struct {
+		Items *[]PlatformAdminRecord `json:"items,omitempty"`
+	}
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListPlatformAdminsResponse) GetJSON200() *struct {
+	Items *[]PlatformAdminRecord `json:"items,omitempty"`
+} {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListPlatformAdminsResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListPlatformAdminsResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ListPlatformAdminsResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r ListPlatformAdminsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListPlatformAdminsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListPlatformAdminsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListPlatformAdminsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type CreatePlatformAdminResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PlatformAdminRecord
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r CreatePlatformAdminResponse) GetJSON200() *PlatformAdminRecord {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r CreatePlatformAdminResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r CreatePlatformAdminResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r CreatePlatformAdminResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r CreatePlatformAdminResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r CreatePlatformAdminResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CreatePlatformAdminResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreatePlatformAdminResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CreatePlatformAdminResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type RemovePlatformAdminResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PlatformAdminRecord
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r RemovePlatformAdminResponse) GetJSON200() *PlatformAdminRecord {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r RemovePlatformAdminResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r RemovePlatformAdminResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r RemovePlatformAdminResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r RemovePlatformAdminResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r RemovePlatformAdminResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r RemovePlatformAdminResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RemovePlatformAdminResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RemovePlatformAdminResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type UpdatePlatformAdminResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PlatformAdminRecord
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r UpdatePlatformAdminResponse) GetJSON200() *PlatformAdminRecord {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r UpdatePlatformAdminResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r UpdatePlatformAdminResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r UpdatePlatformAdminResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r UpdatePlatformAdminResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r UpdatePlatformAdminResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UpdatePlatformAdminResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r UpdatePlatformAdminResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetPlatformBifrostConfigResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PlatformBifrostConfig
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetPlatformBifrostConfigResponse) GetJSON200() *PlatformBifrostConfig {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetPlatformBifrostConfigResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetPlatformBifrostConfigResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r GetPlatformBifrostConfigResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r GetPlatformBifrostConfigResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetPlatformBifrostConfigResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetPlatformBifrostConfigResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetPlatformBifrostConfigResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type PutPlatformBifrostConfigResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PlatformBifrostConfig
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r PutPlatformBifrostConfigResponse) GetJSON200() *PlatformBifrostConfig {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r PutPlatformBifrostConfigResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r PutPlatformBifrostConfigResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r PutPlatformBifrostConfigResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r PutPlatformBifrostConfigResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PutPlatformBifrostConfigResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PutPlatformBifrostConfigResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PutPlatformBifrostConfigResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ListPlatformBifrostProvidersResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *struct {
+		Items *[]PlatformBifrostProvider `json:"items,omitempty"`
+	}
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListPlatformBifrostProvidersResponse) GetJSON200() *struct {
+	Items *[]PlatformBifrostProvider `json:"items,omitempty"`
+} {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListPlatformBifrostProvidersResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListPlatformBifrostProvidersResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ListPlatformBifrostProvidersResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r ListPlatformBifrostProvidersResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListPlatformBifrostProvidersResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListPlatformBifrostProvidersResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListPlatformBifrostProvidersResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type RevokePlatformBifrostProviderSecretResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PlatformBifrostProvider
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r RevokePlatformBifrostProviderSecretResponse) GetJSON200() *PlatformBifrostProvider {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r RevokePlatformBifrostProviderSecretResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r RevokePlatformBifrostProviderSecretResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r RevokePlatformBifrostProviderSecretResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r RevokePlatformBifrostProviderSecretResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r RevokePlatformBifrostProviderSecretResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RevokePlatformBifrostProviderSecretResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RevokePlatformBifrostProviderSecretResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type PutPlatformBifrostProviderSecretResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PlatformBifrostProvider
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r PutPlatformBifrostProviderSecretResponse) GetJSON200() *PlatformBifrostProvider {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r PutPlatformBifrostProviderSecretResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r PutPlatformBifrostProviderSecretResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r PutPlatformBifrostProviderSecretResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r PutPlatformBifrostProviderSecretResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PutPlatformBifrostProviderSecretResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PutPlatformBifrostProviderSecretResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PutPlatformBifrostProviderSecretResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type TestPlatformBifrostProviderResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PlatformConfigValidationResult
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r TestPlatformBifrostProviderResponse) GetJSON200() *PlatformConfigValidationResult {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r TestPlatformBifrostProviderResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r TestPlatformBifrostProviderResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r TestPlatformBifrostProviderResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r TestPlatformBifrostProviderResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r TestPlatformBifrostProviderResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r TestPlatformBifrostProviderResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r TestPlatformBifrostProviderResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ReloadPlatformBifrostConfigResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PlatformBifrostStatus
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ReloadPlatformBifrostConfigResponse) GetJSON200() *PlatformBifrostStatus {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ReloadPlatformBifrostConfigResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ReloadPlatformBifrostConfigResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ReloadPlatformBifrostConfigResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r ReloadPlatformBifrostConfigResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ReloadPlatformBifrostConfigResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ReloadPlatformBifrostConfigResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ReloadPlatformBifrostConfigResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type RestartPlatformBifrostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PlatformBifrostStatus
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r RestartPlatformBifrostResponse) GetJSON200() *PlatformBifrostStatus {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r RestartPlatformBifrostResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r RestartPlatformBifrostResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r RestartPlatformBifrostResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r RestartPlatformBifrostResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r RestartPlatformBifrostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RestartPlatformBifrostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RestartPlatformBifrostResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetPlatformBifrostStatusResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PlatformBifrostStatus
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetPlatformBifrostStatusResponse) GetJSON200() *PlatformBifrostStatus {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetPlatformBifrostStatusResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetPlatformBifrostStatusResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r GetPlatformBifrostStatusResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r GetPlatformBifrostStatusResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetPlatformBifrostStatusResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetPlatformBifrostStatusResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetPlatformBifrostStatusResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ValidatePlatformBifrostConfigResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PlatformConfigValidationResult
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ValidatePlatformBifrostConfigResponse) GetJSON200() *PlatformConfigValidationResult {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ValidatePlatformBifrostConfigResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ValidatePlatformBifrostConfigResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ValidatePlatformBifrostConfigResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r ValidatePlatformBifrostConfigResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ValidatePlatformBifrostConfigResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ValidatePlatformBifrostConfigResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ValidatePlatformBifrostConfigResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetPlatformMaintenanceResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PlatformMaintenanceState
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetPlatformMaintenanceResponse) GetJSON200() *PlatformMaintenanceState {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetPlatformMaintenanceResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetPlatformMaintenanceResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r GetPlatformMaintenanceResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r GetPlatformMaintenanceResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetPlatformMaintenanceResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetPlatformMaintenanceResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetPlatformMaintenanceResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type PutPlatformMaintenanceResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PlatformMaintenanceState
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r PutPlatformMaintenanceResponse) GetJSON200() *PlatformMaintenanceState {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r PutPlatformMaintenanceResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r PutPlatformMaintenanceResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r PutPlatformMaintenanceResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r PutPlatformMaintenanceResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r PutPlatformMaintenanceResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PutPlatformMaintenanceResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PutPlatformMaintenanceResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PutPlatformMaintenanceResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetPlatformOtelConfigResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PlatformOtelConfig
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetPlatformOtelConfigResponse) GetJSON200() *PlatformOtelConfig {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetPlatformOtelConfigResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetPlatformOtelConfigResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r GetPlatformOtelConfigResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r GetPlatformOtelConfigResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetPlatformOtelConfigResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetPlatformOtelConfigResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetPlatformOtelConfigResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type PutPlatformOtelConfigResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PlatformOtelConfig
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r PutPlatformOtelConfigResponse) GetJSON200() *PlatformOtelConfig {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r PutPlatformOtelConfigResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r PutPlatformOtelConfigResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r PutPlatformOtelConfigResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r PutPlatformOtelConfigResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PutPlatformOtelConfigResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PutPlatformOtelConfigResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PutPlatformOtelConfigResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ReloadPlatformOtelConfigResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PlatformOtelStatus
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ReloadPlatformOtelConfigResponse) GetJSON200() *PlatformOtelStatus {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ReloadPlatformOtelConfigResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ReloadPlatformOtelConfigResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ReloadPlatformOtelConfigResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r ReloadPlatformOtelConfigResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ReloadPlatformOtelConfigResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ReloadPlatformOtelConfigResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ReloadPlatformOtelConfigResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type RestartPlatformOtelResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PlatformOtelStatus
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r RestartPlatformOtelResponse) GetJSON200() *PlatformOtelStatus {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r RestartPlatformOtelResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r RestartPlatformOtelResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r RestartPlatformOtelResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r RestartPlatformOtelResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r RestartPlatformOtelResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RestartPlatformOtelResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RestartPlatformOtelResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetPlatformOtelStatusResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PlatformOtelStatus
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetPlatformOtelStatusResponse) GetJSON200() *PlatformOtelStatus {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetPlatformOtelStatusResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetPlatformOtelStatusResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r GetPlatformOtelStatusResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r GetPlatformOtelStatusResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetPlatformOtelStatusResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetPlatformOtelStatusResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetPlatformOtelStatusResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ValidatePlatformOtelConfigResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PlatformConfigValidationResult
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ValidatePlatformOtelConfigResponse) GetJSON200() *PlatformConfigValidationResult {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ValidatePlatformOtelConfigResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ValidatePlatformOtelConfigResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ValidatePlatformOtelConfigResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r ValidatePlatformOtelConfigResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ValidatePlatformOtelConfigResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ValidatePlatformOtelConfigResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ValidatePlatformOtelConfigResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ListPlatformSecretsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *struct {
+		Items *[]PlatformSecretMetadata `json:"items,omitempty"`
+	}
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListPlatformSecretsResponse) GetJSON200() *struct {
+	Items *[]PlatformSecretMetadata `json:"items,omitempty"`
+} {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r ListPlatformSecretsResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r ListPlatformSecretsResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r ListPlatformSecretsResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r ListPlatformSecretsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListPlatformSecretsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListPlatformSecretsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListPlatformSecretsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type CreatePlatformSecretResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PlatformSecretMetadata
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r CreatePlatformSecretResponse) GetJSON200() *PlatformSecretMetadata {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r CreatePlatformSecretResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r CreatePlatformSecretResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r CreatePlatformSecretResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r CreatePlatformSecretResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CreatePlatformSecretResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreatePlatformSecretResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CreatePlatformSecretResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type RevokePlatformSecretResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PlatformSecretMetadata
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r RevokePlatformSecretResponse) GetJSON200() *PlatformSecretMetadata {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r RevokePlatformSecretResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r RevokePlatformSecretResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r RevokePlatformSecretResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r RevokePlatformSecretResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r RevokePlatformSecretResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RevokePlatformSecretResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RevokePlatformSecretResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type RotatePlatformSecretResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PlatformSecretMetadata
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON500 the response for an HTTP 500 `application/problem+json` response
+	ApplicationproblemJSON500 *Internal
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r RotatePlatformSecretResponse) GetJSON200() *PlatformSecretMetadata {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r RotatePlatformSecretResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r RotatePlatformSecretResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON500 returns the response for an HTTP 500 `application/problem+json` response
+func (r RotatePlatformSecretResponse) GetApplicationproblemJSON500() *Internal {
+	return r.ApplicationproblemJSON500
+}
+
+// GetBody returns the raw response body bytes
+func (r RotatePlatformSecretResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r RotatePlatformSecretResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RotatePlatformSecretResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RotatePlatformSecretResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // ListInstalledPluginsResponse200Headers the declared response headers of an HTTP 200 response for ListInstalledPlugins
 type ListInstalledPluginsResponse200Headers struct {
 	Link                *string
@@ -40966,6 +44674,474 @@ func (c *ClientWithResponses) TestOidcProviderWithResponse(ctx context.Context, 
 		return nil, err
 	}
 	return ParseTestOidcProviderResponse(rsp)
+}
+
+// ListPlatformAdminsWithResponse List Platform Admins
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/platform/admins (the `ListPlatformAdmins` operationId).
+func (c *ClientWithResponses) ListPlatformAdminsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListPlatformAdminsResponse, error) {
+	rsp, err := c.ListPlatformAdmins(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListPlatformAdminsResponse(rsp)
+}
+
+// CreatePlatformAdminWithBodyWithResponse Create or promote a Platform Admin
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/platform/admins (the `CreatePlatformAdmin` operationId).
+func (c *ClientWithResponses) CreatePlatformAdminWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreatePlatformAdminResponse, error) {
+	rsp, err := c.CreatePlatformAdminWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreatePlatformAdminResponse(rsp)
+}
+
+// CreatePlatformAdminWithResponse Create or promote a Platform Admin
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/platform/admins (the `CreatePlatformAdmin` operationId).
+func (c *ClientWithResponses) CreatePlatformAdminWithResponse(ctx context.Context, body CreatePlatformAdminJSONRequestBody, reqEditors ...RequestEditorFn) (*CreatePlatformAdminResponse, error) {
+	rsp, err := c.CreatePlatformAdmin(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreatePlatformAdminResponse(rsp)
+}
+
+// RemovePlatformAdminWithResponse Remove a Platform Admin
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /api/v1/platform/admins/{adminId} (the `RemovePlatformAdmin` operationId).
+func (c *ClientWithResponses) RemovePlatformAdminWithResponse(ctx context.Context, adminId string, reqEditors ...RequestEditorFn) (*RemovePlatformAdminResponse, error) {
+	rsp, err := c.RemovePlatformAdmin(ctx, adminId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRemovePlatformAdminResponse(rsp)
+}
+
+// UpdatePlatformAdminWithBodyWithResponse Update Platform Admin metadata
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PATCH /api/v1/platform/admins/{adminId} (the `UpdatePlatformAdmin` operationId).
+func (c *ClientWithResponses) UpdatePlatformAdminWithBodyWithResponse(ctx context.Context, adminId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdatePlatformAdminResponse, error) {
+	rsp, err := c.UpdatePlatformAdminWithBody(ctx, adminId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdatePlatformAdminResponse(rsp)
+}
+
+// UpdatePlatformAdminWithResponse Update Platform Admin metadata
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PATCH /api/v1/platform/admins/{adminId} (the `UpdatePlatformAdmin` operationId).
+func (c *ClientWithResponses) UpdatePlatformAdminWithResponse(ctx context.Context, adminId string, body UpdatePlatformAdminJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdatePlatformAdminResponse, error) {
+	rsp, err := c.UpdatePlatformAdmin(ctx, adminId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdatePlatformAdminResponse(rsp)
+}
+
+// GetPlatformBifrostConfigWithResponse Get Platform Bifrost config
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/platform/bifrost/config (the `GetPlatformBifrostConfig` operationId).
+func (c *ClientWithResponses) GetPlatformBifrostConfigWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetPlatformBifrostConfigResponse, error) {
+	rsp, err := c.GetPlatformBifrostConfig(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetPlatformBifrostConfigResponse(rsp)
+}
+
+// PutPlatformBifrostConfigWithBodyWithResponse Put Platform Bifrost config
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/platform/bifrost/config (the `PutPlatformBifrostConfig` operationId).
+func (c *ClientWithResponses) PutPlatformBifrostConfigWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutPlatformBifrostConfigResponse, error) {
+	rsp, err := c.PutPlatformBifrostConfigWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutPlatformBifrostConfigResponse(rsp)
+}
+
+// PutPlatformBifrostConfigWithResponse Put Platform Bifrost config
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/platform/bifrost/config (the `PutPlatformBifrostConfig` operationId).
+func (c *ClientWithResponses) PutPlatformBifrostConfigWithResponse(ctx context.Context, body PutPlatformBifrostConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*PutPlatformBifrostConfigResponse, error) {
+	rsp, err := c.PutPlatformBifrostConfig(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutPlatformBifrostConfigResponse(rsp)
+}
+
+// ListPlatformBifrostProvidersWithResponse List Platform Bifrost provider pools
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/platform/bifrost/providers (the `ListPlatformBifrostProviders` operationId).
+func (c *ClientWithResponses) ListPlatformBifrostProvidersWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListPlatformBifrostProvidersResponse, error) {
+	rsp, err := c.ListPlatformBifrostProviders(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListPlatformBifrostProvidersResponse(rsp)
+}
+
+// RevokePlatformBifrostProviderSecretWithResponse Revoke Platform Bifrost provider secret ref
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/platform/bifrost/providers/{providerId}/revoke (the `RevokePlatformBifrostProviderSecret` operationId).
+func (c *ClientWithResponses) RevokePlatformBifrostProviderSecretWithResponse(ctx context.Context, providerId string, reqEditors ...RequestEditorFn) (*RevokePlatformBifrostProviderSecretResponse, error) {
+	rsp, err := c.RevokePlatformBifrostProviderSecret(ctx, providerId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRevokePlatformBifrostProviderSecretResponse(rsp)
+}
+
+// PutPlatformBifrostProviderSecretWithBodyWithResponse Put Platform Bifrost provider secret ref
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/platform/bifrost/providers/{providerId}/secret (the `PutPlatformBifrostProviderSecret` operationId).
+func (c *ClientWithResponses) PutPlatformBifrostProviderSecretWithBodyWithResponse(ctx context.Context, providerId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutPlatformBifrostProviderSecretResponse, error) {
+	rsp, err := c.PutPlatformBifrostProviderSecretWithBody(ctx, providerId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutPlatformBifrostProviderSecretResponse(rsp)
+}
+
+// PutPlatformBifrostProviderSecretWithResponse Put Platform Bifrost provider secret ref
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/platform/bifrost/providers/{providerId}/secret (the `PutPlatformBifrostProviderSecret` operationId).
+func (c *ClientWithResponses) PutPlatformBifrostProviderSecretWithResponse(ctx context.Context, providerId string, body PutPlatformBifrostProviderSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*PutPlatformBifrostProviderSecretResponse, error) {
+	rsp, err := c.PutPlatformBifrostProviderSecret(ctx, providerId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutPlatformBifrostProviderSecretResponse(rsp)
+}
+
+// TestPlatformBifrostProviderWithResponse Test Platform Bifrost provider connectivity
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/platform/bifrost/providers/{providerId}/test (the `TestPlatformBifrostProvider` operationId).
+func (c *ClientWithResponses) TestPlatformBifrostProviderWithResponse(ctx context.Context, providerId string, reqEditors ...RequestEditorFn) (*TestPlatformBifrostProviderResponse, error) {
+	rsp, err := c.TestPlatformBifrostProvider(ctx, providerId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseTestPlatformBifrostProviderResponse(rsp)
+}
+
+// ReloadPlatformBifrostConfigWithResponse Reload Platform Bifrost config
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/platform/bifrost/reload (the `ReloadPlatformBifrostConfig` operationId).
+func (c *ClientWithResponses) ReloadPlatformBifrostConfigWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ReloadPlatformBifrostConfigResponse, error) {
+	rsp, err := c.ReloadPlatformBifrostConfig(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseReloadPlatformBifrostConfigResponse(rsp)
+}
+
+// RestartPlatformBifrostWithResponse Restart Platform Bifrost
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/platform/bifrost/restart (the `RestartPlatformBifrost` operationId).
+func (c *ClientWithResponses) RestartPlatformBifrostWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*RestartPlatformBifrostResponse, error) {
+	rsp, err := c.RestartPlatformBifrost(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRestartPlatformBifrostResponse(rsp)
+}
+
+// GetPlatformBifrostStatusWithResponse Get Platform Bifrost router status
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/platform/bifrost/status (the `GetPlatformBifrostStatus` operationId).
+func (c *ClientWithResponses) GetPlatformBifrostStatusWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetPlatformBifrostStatusResponse, error) {
+	rsp, err := c.GetPlatformBifrostStatus(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetPlatformBifrostStatusResponse(rsp)
+}
+
+// ValidatePlatformBifrostConfigWithBodyWithResponse Validate Platform Bifrost config
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/platform/bifrost/validate (the `ValidatePlatformBifrostConfig` operationId).
+func (c *ClientWithResponses) ValidatePlatformBifrostConfigWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ValidatePlatformBifrostConfigResponse, error) {
+	rsp, err := c.ValidatePlatformBifrostConfigWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseValidatePlatformBifrostConfigResponse(rsp)
+}
+
+// ValidatePlatformBifrostConfigWithResponse Validate Platform Bifrost config
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/platform/bifrost/validate (the `ValidatePlatformBifrostConfig` operationId).
+func (c *ClientWithResponses) ValidatePlatformBifrostConfigWithResponse(ctx context.Context, body ValidatePlatformBifrostConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*ValidatePlatformBifrostConfigResponse, error) {
+	rsp, err := c.ValidatePlatformBifrostConfig(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseValidatePlatformBifrostConfigResponse(rsp)
+}
+
+// GetPlatformMaintenanceWithResponse Get Platform maintenance state
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/platform/maintenance (the `GetPlatformMaintenance` operationId).
+func (c *ClientWithResponses) GetPlatformMaintenanceWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetPlatformMaintenanceResponse, error) {
+	rsp, err := c.GetPlatformMaintenance(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetPlatformMaintenanceResponse(rsp)
+}
+
+// PutPlatformMaintenanceWithBodyWithResponse Update Platform maintenance state
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/platform/maintenance (the `PutPlatformMaintenance` operationId).
+func (c *ClientWithResponses) PutPlatformMaintenanceWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutPlatformMaintenanceResponse, error) {
+	rsp, err := c.PutPlatformMaintenanceWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutPlatformMaintenanceResponse(rsp)
+}
+
+// PutPlatformMaintenanceWithResponse Update Platform maintenance state
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/platform/maintenance (the `PutPlatformMaintenance` operationId).
+func (c *ClientWithResponses) PutPlatformMaintenanceWithResponse(ctx context.Context, body PutPlatformMaintenanceJSONRequestBody, reqEditors ...RequestEditorFn) (*PutPlatformMaintenanceResponse, error) {
+	rsp, err := c.PutPlatformMaintenance(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutPlatformMaintenanceResponse(rsp)
+}
+
+// GetPlatformOtelConfigWithResponse Get Platform OTel Collector config
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/platform/otel/config (the `GetPlatformOtelConfig` operationId).
+func (c *ClientWithResponses) GetPlatformOtelConfigWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetPlatformOtelConfigResponse, error) {
+	rsp, err := c.GetPlatformOtelConfig(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetPlatformOtelConfigResponse(rsp)
+}
+
+// PutPlatformOtelConfigWithBodyWithResponse Put Platform OTel Collector config
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/platform/otel/config (the `PutPlatformOtelConfig` operationId).
+func (c *ClientWithResponses) PutPlatformOtelConfigWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutPlatformOtelConfigResponse, error) {
+	rsp, err := c.PutPlatformOtelConfigWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutPlatformOtelConfigResponse(rsp)
+}
+
+// PutPlatformOtelConfigWithResponse Put Platform OTel Collector config
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /api/v1/platform/otel/config (the `PutPlatformOtelConfig` operationId).
+func (c *ClientWithResponses) PutPlatformOtelConfigWithResponse(ctx context.Context, body PutPlatformOtelConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*PutPlatformOtelConfigResponse, error) {
+	rsp, err := c.PutPlatformOtelConfig(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutPlatformOtelConfigResponse(rsp)
+}
+
+// ReloadPlatformOtelConfigWithResponse Reload Platform OTel Collector config
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/platform/otel/reload (the `ReloadPlatformOtelConfig` operationId).
+func (c *ClientWithResponses) ReloadPlatformOtelConfigWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ReloadPlatformOtelConfigResponse, error) {
+	rsp, err := c.ReloadPlatformOtelConfig(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseReloadPlatformOtelConfigResponse(rsp)
+}
+
+// RestartPlatformOtelWithResponse Restart Platform OTel Collector
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/platform/otel/restart (the `RestartPlatformOtel` operationId).
+func (c *ClientWithResponses) RestartPlatformOtelWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*RestartPlatformOtelResponse, error) {
+	rsp, err := c.RestartPlatformOtel(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRestartPlatformOtelResponse(rsp)
+}
+
+// GetPlatformOtelStatusWithResponse Get Platform OTel Collector status
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/platform/otel/status (the `GetPlatformOtelStatus` operationId).
+func (c *ClientWithResponses) GetPlatformOtelStatusWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetPlatformOtelStatusResponse, error) {
+	rsp, err := c.GetPlatformOtelStatus(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetPlatformOtelStatusResponse(rsp)
+}
+
+// ValidatePlatformOtelConfigWithBodyWithResponse Validate Platform OTel Collector config
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/platform/otel/validate (the `ValidatePlatformOtelConfig` operationId).
+func (c *ClientWithResponses) ValidatePlatformOtelConfigWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ValidatePlatformOtelConfigResponse, error) {
+	rsp, err := c.ValidatePlatformOtelConfigWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseValidatePlatformOtelConfigResponse(rsp)
+}
+
+// ValidatePlatformOtelConfigWithResponse Validate Platform OTel Collector config
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/platform/otel/validate (the `ValidatePlatformOtelConfig` operationId).
+func (c *ClientWithResponses) ValidatePlatformOtelConfigWithResponse(ctx context.Context, body ValidatePlatformOtelConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*ValidatePlatformOtelConfigResponse, error) {
+	rsp, err := c.ValidatePlatformOtelConfig(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseValidatePlatformOtelConfigResponse(rsp)
+}
+
+// ListPlatformSecretsWithResponse List Platform secret metadata
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/platform/secrets (the `ListPlatformSecrets` operationId).
+func (c *ClientWithResponses) ListPlatformSecretsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListPlatformSecretsResponse, error) {
+	rsp, err := c.ListPlatformSecrets(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListPlatformSecretsResponse(rsp)
+}
+
+// CreatePlatformSecretWithBodyWithResponse Create or replace a Platform secret ref
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/platform/secrets (the `CreatePlatformSecret` operationId).
+func (c *ClientWithResponses) CreatePlatformSecretWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreatePlatformSecretResponse, error) {
+	rsp, err := c.CreatePlatformSecretWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreatePlatformSecretResponse(rsp)
+}
+
+// CreatePlatformSecretWithResponse Create or replace a Platform secret ref
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/platform/secrets (the `CreatePlatformSecret` operationId).
+func (c *ClientWithResponses) CreatePlatformSecretWithResponse(ctx context.Context, body CreatePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*CreatePlatformSecretResponse, error) {
+	rsp, err := c.CreatePlatformSecret(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreatePlatformSecretResponse(rsp)
+}
+
+// RevokePlatformSecretWithResponse Revoke a Platform secret
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/platform/secrets/{secretId}/revoke (the `RevokePlatformSecret` operationId).
+func (c *ClientWithResponses) RevokePlatformSecretWithResponse(ctx context.Context, secretId string, reqEditors ...RequestEditorFn) (*RevokePlatformSecretResponse, error) {
+	rsp, err := c.RevokePlatformSecret(ctx, secretId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRevokePlatformSecretResponse(rsp)
+}
+
+// RotatePlatformSecretWithBodyWithResponse Rotate a Platform secret
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/platform/secrets/{secretId}/rotate (the `RotatePlatformSecret` operationId).
+func (c *ClientWithResponses) RotatePlatformSecretWithBodyWithResponse(ctx context.Context, secretId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RotatePlatformSecretResponse, error) {
+	rsp, err := c.RotatePlatformSecretWithBody(ctx, secretId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRotatePlatformSecretResponse(rsp)
+}
+
+// RotatePlatformSecretWithResponse Rotate a Platform secret
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/platform/secrets/{secretId}/rotate (the `RotatePlatformSecret` operationId).
+func (c *ClientWithResponses) RotatePlatformSecretWithResponse(ctx context.Context, secretId string, body RotatePlatformSecretJSONRequestBody, reqEditors ...RequestEditorFn) (*RotatePlatformSecretResponse, error) {
+	rsp, err := c.RotatePlatformSecret(ctx, secretId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRotatePlatformSecretResponse(rsp)
 }
 
 // ListInstalledPluginsWithResponse List installed plugins
@@ -54161,6 +58337,1255 @@ func ParseTestOidcProviderResponse(rsp *http.Response) (*TestOidcProviderRespons
 	return response, nil
 }
 
+// ParseListPlatformAdminsResponse parses an HTTP response from a ListPlatformAdminsWithResponse call
+func ParseListPlatformAdminsResponse(rsp *http.Response) (*ListPlatformAdminsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListPlatformAdminsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest struct {
+			Items *[]PlatformAdminRecord `json:"items,omitempty"`
+		}
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCreatePlatformAdminResponse parses an HTTP response from a CreatePlatformAdminWithResponse call
+func ParseCreatePlatformAdminResponse(rsp *http.Response) (*CreatePlatformAdminResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreatePlatformAdminResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PlatformAdminRecord
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseRemovePlatformAdminResponse parses an HTTP response from a RemovePlatformAdminWithResponse call
+func ParseRemovePlatformAdminResponse(rsp *http.Response) (*RemovePlatformAdminResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RemovePlatformAdminResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PlatformAdminRecord
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUpdatePlatformAdminResponse parses an HTTP response from a UpdatePlatformAdminWithResponse call
+func ParseUpdatePlatformAdminResponse(rsp *http.Response) (*UpdatePlatformAdminResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UpdatePlatformAdminResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PlatformAdminRecord
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetPlatformBifrostConfigResponse parses an HTTP response from a GetPlatformBifrostConfigWithResponse call
+func ParseGetPlatformBifrostConfigResponse(rsp *http.Response) (*GetPlatformBifrostConfigResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetPlatformBifrostConfigResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PlatformBifrostConfig
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParsePutPlatformBifrostConfigResponse parses an HTTP response from a PutPlatformBifrostConfigWithResponse call
+func ParsePutPlatformBifrostConfigResponse(rsp *http.Response) (*PutPlatformBifrostConfigResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PutPlatformBifrostConfigResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PlatformBifrostConfig
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListPlatformBifrostProvidersResponse parses an HTTP response from a ListPlatformBifrostProvidersWithResponse call
+func ParseListPlatformBifrostProvidersResponse(rsp *http.Response) (*ListPlatformBifrostProvidersResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListPlatformBifrostProvidersResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest struct {
+			Items *[]PlatformBifrostProvider `json:"items,omitempty"`
+		}
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseRevokePlatformBifrostProviderSecretResponse parses an HTTP response from a RevokePlatformBifrostProviderSecretWithResponse call
+func ParseRevokePlatformBifrostProviderSecretResponse(rsp *http.Response) (*RevokePlatformBifrostProviderSecretResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RevokePlatformBifrostProviderSecretResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PlatformBifrostProvider
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParsePutPlatformBifrostProviderSecretResponse parses an HTTP response from a PutPlatformBifrostProviderSecretWithResponse call
+func ParsePutPlatformBifrostProviderSecretResponse(rsp *http.Response) (*PutPlatformBifrostProviderSecretResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PutPlatformBifrostProviderSecretResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PlatformBifrostProvider
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseTestPlatformBifrostProviderResponse parses an HTTP response from a TestPlatformBifrostProviderWithResponse call
+func ParseTestPlatformBifrostProviderResponse(rsp *http.Response) (*TestPlatformBifrostProviderResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &TestPlatformBifrostProviderResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PlatformConfigValidationResult
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseReloadPlatformBifrostConfigResponse parses an HTTP response from a ReloadPlatformBifrostConfigWithResponse call
+func ParseReloadPlatformBifrostConfigResponse(rsp *http.Response) (*ReloadPlatformBifrostConfigResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ReloadPlatformBifrostConfigResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PlatformBifrostStatus
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseRestartPlatformBifrostResponse parses an HTTP response from a RestartPlatformBifrostWithResponse call
+func ParseRestartPlatformBifrostResponse(rsp *http.Response) (*RestartPlatformBifrostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RestartPlatformBifrostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PlatformBifrostStatus
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetPlatformBifrostStatusResponse parses an HTTP response from a GetPlatformBifrostStatusWithResponse call
+func ParseGetPlatformBifrostStatusResponse(rsp *http.Response) (*GetPlatformBifrostStatusResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetPlatformBifrostStatusResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PlatformBifrostStatus
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseValidatePlatformBifrostConfigResponse parses an HTTP response from a ValidatePlatformBifrostConfigWithResponse call
+func ParseValidatePlatformBifrostConfigResponse(rsp *http.Response) (*ValidatePlatformBifrostConfigResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ValidatePlatformBifrostConfigResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PlatformConfigValidationResult
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetPlatformMaintenanceResponse parses an HTTP response from a GetPlatformMaintenanceWithResponse call
+func ParseGetPlatformMaintenanceResponse(rsp *http.Response) (*GetPlatformMaintenanceResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetPlatformMaintenanceResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PlatformMaintenanceState
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParsePutPlatformMaintenanceResponse parses an HTTP response from a PutPlatformMaintenanceWithResponse call
+func ParsePutPlatformMaintenanceResponse(rsp *http.Response) (*PutPlatformMaintenanceResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PutPlatformMaintenanceResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PlatformMaintenanceState
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetPlatformOtelConfigResponse parses an HTTP response from a GetPlatformOtelConfigWithResponse call
+func ParseGetPlatformOtelConfigResponse(rsp *http.Response) (*GetPlatformOtelConfigResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetPlatformOtelConfigResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PlatformOtelConfig
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParsePutPlatformOtelConfigResponse parses an HTTP response from a PutPlatformOtelConfigWithResponse call
+func ParsePutPlatformOtelConfigResponse(rsp *http.Response) (*PutPlatformOtelConfigResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PutPlatformOtelConfigResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PlatformOtelConfig
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseReloadPlatformOtelConfigResponse parses an HTTP response from a ReloadPlatformOtelConfigWithResponse call
+func ParseReloadPlatformOtelConfigResponse(rsp *http.Response) (*ReloadPlatformOtelConfigResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ReloadPlatformOtelConfigResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PlatformOtelStatus
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseRestartPlatformOtelResponse parses an HTTP response from a RestartPlatformOtelWithResponse call
+func ParseRestartPlatformOtelResponse(rsp *http.Response) (*RestartPlatformOtelResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RestartPlatformOtelResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PlatformOtelStatus
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetPlatformOtelStatusResponse parses an HTTP response from a GetPlatformOtelStatusWithResponse call
+func ParseGetPlatformOtelStatusResponse(rsp *http.Response) (*GetPlatformOtelStatusResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetPlatformOtelStatusResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PlatformOtelStatus
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseValidatePlatformOtelConfigResponse parses an HTTP response from a ValidatePlatformOtelConfigWithResponse call
+func ParseValidatePlatformOtelConfigResponse(rsp *http.Response) (*ValidatePlatformOtelConfigResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ValidatePlatformOtelConfigResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PlatformConfigValidationResult
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListPlatformSecretsResponse parses an HTTP response from a ListPlatformSecretsWithResponse call
+func ParseListPlatformSecretsResponse(rsp *http.Response) (*ListPlatformSecretsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListPlatformSecretsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest struct {
+			Items *[]PlatformSecretMetadata `json:"items,omitempty"`
+		}
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCreatePlatformSecretResponse parses an HTTP response from a CreatePlatformSecretWithResponse call
+func ParseCreatePlatformSecretResponse(rsp *http.Response) (*CreatePlatformSecretResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreatePlatformSecretResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PlatformSecretMetadata
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseRevokePlatformSecretResponse parses an HTTP response from a RevokePlatformSecretWithResponse call
+func ParseRevokePlatformSecretResponse(rsp *http.Response) (*RevokePlatformSecretResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RevokePlatformSecretResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PlatformSecretMetadata
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseRotatePlatformSecretResponse parses an HTTP response from a RotatePlatformSecretWithResponse call
+func ParseRotatePlatformSecretResponse(rsp *http.Response) (*RotatePlatformSecretResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RotatePlatformSecretResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PlatformSecretMetadata
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest Internal
+		if err := runtime.JSONUnmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseListInstalledPluginsResponse parses an HTTP response from a ListInstalledPluginsWithResponse call
 func ParseListInstalledPluginsResponse(rsp *http.Response) (*ListInstalledPluginsResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -60475,6 +65900,84 @@ type ServerInterface interface {
 	// TestOidcProvider Test oidc provider
 	// (POST /api/v1/oidc-providers/{providerId}:test)
 	TestOidcProvider(w http.ResponseWriter, r *http.Request, providerId string, params TestOidcProviderParams)
+	// ListPlatformAdmins List Platform Admins
+	// (GET /api/v1/platform/admins)
+	ListPlatformAdmins(w http.ResponseWriter, r *http.Request)
+	// CreatePlatformAdmin Create or promote a Platform Admin
+	// (POST /api/v1/platform/admins)
+	CreatePlatformAdmin(w http.ResponseWriter, r *http.Request)
+	// RemovePlatformAdmin Remove a Platform Admin
+	// (DELETE /api/v1/platform/admins/{adminId})
+	RemovePlatformAdmin(w http.ResponseWriter, r *http.Request, adminId string)
+	// UpdatePlatformAdmin Update Platform Admin metadata
+	// (PATCH /api/v1/platform/admins/{adminId})
+	UpdatePlatformAdmin(w http.ResponseWriter, r *http.Request, adminId string)
+	// GetPlatformBifrostConfig Get Platform Bifrost config
+	// (GET /api/v1/platform/bifrost/config)
+	GetPlatformBifrostConfig(w http.ResponseWriter, r *http.Request)
+	// PutPlatformBifrostConfig Put Platform Bifrost config
+	// (PUT /api/v1/platform/bifrost/config)
+	PutPlatformBifrostConfig(w http.ResponseWriter, r *http.Request)
+	// ListPlatformBifrostProviders List Platform Bifrost provider pools
+	// (GET /api/v1/platform/bifrost/providers)
+	ListPlatformBifrostProviders(w http.ResponseWriter, r *http.Request)
+	// RevokePlatformBifrostProviderSecret Revoke Platform Bifrost provider secret ref
+	// (POST /api/v1/platform/bifrost/providers/{providerId}/revoke)
+	RevokePlatformBifrostProviderSecret(w http.ResponseWriter, r *http.Request, providerId string)
+	// PutPlatformBifrostProviderSecret Put Platform Bifrost provider secret ref
+	// (PUT /api/v1/platform/bifrost/providers/{providerId}/secret)
+	PutPlatformBifrostProviderSecret(w http.ResponseWriter, r *http.Request, providerId string)
+	// TestPlatformBifrostProvider Test Platform Bifrost provider connectivity
+	// (POST /api/v1/platform/bifrost/providers/{providerId}/test)
+	TestPlatformBifrostProvider(w http.ResponseWriter, r *http.Request, providerId string)
+	// ReloadPlatformBifrostConfig Reload Platform Bifrost config
+	// (POST /api/v1/platform/bifrost/reload)
+	ReloadPlatformBifrostConfig(w http.ResponseWriter, r *http.Request)
+	// RestartPlatformBifrost Restart Platform Bifrost
+	// (POST /api/v1/platform/bifrost/restart)
+	RestartPlatformBifrost(w http.ResponseWriter, r *http.Request)
+	// GetPlatformBifrostStatus Get Platform Bifrost router status
+	// (GET /api/v1/platform/bifrost/status)
+	GetPlatformBifrostStatus(w http.ResponseWriter, r *http.Request)
+	// ValidatePlatformBifrostConfig Validate Platform Bifrost config
+	// (POST /api/v1/platform/bifrost/validate)
+	ValidatePlatformBifrostConfig(w http.ResponseWriter, r *http.Request)
+	// GetPlatformMaintenance Get Platform maintenance state
+	// (GET /api/v1/platform/maintenance)
+	GetPlatformMaintenance(w http.ResponseWriter, r *http.Request)
+	// PutPlatformMaintenance Update Platform maintenance state
+	// (PUT /api/v1/platform/maintenance)
+	PutPlatformMaintenance(w http.ResponseWriter, r *http.Request)
+	// GetPlatformOtelConfig Get Platform OTel Collector config
+	// (GET /api/v1/platform/otel/config)
+	GetPlatformOtelConfig(w http.ResponseWriter, r *http.Request)
+	// PutPlatformOtelConfig Put Platform OTel Collector config
+	// (PUT /api/v1/platform/otel/config)
+	PutPlatformOtelConfig(w http.ResponseWriter, r *http.Request)
+	// ReloadPlatformOtelConfig Reload Platform OTel Collector config
+	// (POST /api/v1/platform/otel/reload)
+	ReloadPlatformOtelConfig(w http.ResponseWriter, r *http.Request)
+	// RestartPlatformOtel Restart Platform OTel Collector
+	// (POST /api/v1/platform/otel/restart)
+	RestartPlatformOtel(w http.ResponseWriter, r *http.Request)
+	// GetPlatformOtelStatus Get Platform OTel Collector status
+	// (GET /api/v1/platform/otel/status)
+	GetPlatformOtelStatus(w http.ResponseWriter, r *http.Request)
+	// ValidatePlatformOtelConfig Validate Platform OTel Collector config
+	// (POST /api/v1/platform/otel/validate)
+	ValidatePlatformOtelConfig(w http.ResponseWriter, r *http.Request)
+	// ListPlatformSecrets List Platform secret metadata
+	// (GET /api/v1/platform/secrets)
+	ListPlatformSecrets(w http.ResponseWriter, r *http.Request)
+	// CreatePlatformSecret Create or replace a Platform secret ref
+	// (POST /api/v1/platform/secrets)
+	CreatePlatformSecret(w http.ResponseWriter, r *http.Request)
+	// RevokePlatformSecret Revoke a Platform secret
+	// (POST /api/v1/platform/secrets/{secretId}/revoke)
+	RevokePlatformSecret(w http.ResponseWriter, r *http.Request, secretId string)
+	// RotatePlatformSecret Rotate a Platform secret
+	// (POST /api/v1/platform/secrets/{secretId}/rotate)
+	RotatePlatformSecret(w http.ResponseWriter, r *http.Request, secretId string)
 	// ListInstalledPlugins List installed plugins
 	// (GET /api/v1/plugins)
 	ListInstalledPlugins(w http.ResponseWriter, r *http.Request, params ListInstalledPluginsParams)
@@ -61302,6 +66805,162 @@ func (_ Unimplemented) UpdateOidcProvider(w http.ResponseWriter, r *http.Request
 // TestOidcProvider Test oidc provider
 // (POST /api/v1/oidc-providers/{providerId}:test)
 func (_ Unimplemented) TestOidcProvider(w http.ResponseWriter, r *http.Request, providerId string, params TestOidcProviderParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListPlatformAdmins List Platform Admins
+// (GET /api/v1/platform/admins)
+func (_ Unimplemented) ListPlatformAdmins(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// CreatePlatformAdmin Create or promote a Platform Admin
+// (POST /api/v1/platform/admins)
+func (_ Unimplemented) CreatePlatformAdmin(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// RemovePlatformAdmin Remove a Platform Admin
+// (DELETE /api/v1/platform/admins/{adminId})
+func (_ Unimplemented) RemovePlatformAdmin(w http.ResponseWriter, r *http.Request, adminId string) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// UpdatePlatformAdmin Update Platform Admin metadata
+// (PATCH /api/v1/platform/admins/{adminId})
+func (_ Unimplemented) UpdatePlatformAdmin(w http.ResponseWriter, r *http.Request, adminId string) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetPlatformBifrostConfig Get Platform Bifrost config
+// (GET /api/v1/platform/bifrost/config)
+func (_ Unimplemented) GetPlatformBifrostConfig(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// PutPlatformBifrostConfig Put Platform Bifrost config
+// (PUT /api/v1/platform/bifrost/config)
+func (_ Unimplemented) PutPlatformBifrostConfig(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListPlatformBifrostProviders List Platform Bifrost provider pools
+// (GET /api/v1/platform/bifrost/providers)
+func (_ Unimplemented) ListPlatformBifrostProviders(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// RevokePlatformBifrostProviderSecret Revoke Platform Bifrost provider secret ref
+// (POST /api/v1/platform/bifrost/providers/{providerId}/revoke)
+func (_ Unimplemented) RevokePlatformBifrostProviderSecret(w http.ResponseWriter, r *http.Request, providerId string) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// PutPlatformBifrostProviderSecret Put Platform Bifrost provider secret ref
+// (PUT /api/v1/platform/bifrost/providers/{providerId}/secret)
+func (_ Unimplemented) PutPlatformBifrostProviderSecret(w http.ResponseWriter, r *http.Request, providerId string) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// TestPlatformBifrostProvider Test Platform Bifrost provider connectivity
+// (POST /api/v1/platform/bifrost/providers/{providerId}/test)
+func (_ Unimplemented) TestPlatformBifrostProvider(w http.ResponseWriter, r *http.Request, providerId string) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ReloadPlatformBifrostConfig Reload Platform Bifrost config
+// (POST /api/v1/platform/bifrost/reload)
+func (_ Unimplemented) ReloadPlatformBifrostConfig(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// RestartPlatformBifrost Restart Platform Bifrost
+// (POST /api/v1/platform/bifrost/restart)
+func (_ Unimplemented) RestartPlatformBifrost(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetPlatformBifrostStatus Get Platform Bifrost router status
+// (GET /api/v1/platform/bifrost/status)
+func (_ Unimplemented) GetPlatformBifrostStatus(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ValidatePlatformBifrostConfig Validate Platform Bifrost config
+// (POST /api/v1/platform/bifrost/validate)
+func (_ Unimplemented) ValidatePlatformBifrostConfig(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetPlatformMaintenance Get Platform maintenance state
+// (GET /api/v1/platform/maintenance)
+func (_ Unimplemented) GetPlatformMaintenance(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// PutPlatformMaintenance Update Platform maintenance state
+// (PUT /api/v1/platform/maintenance)
+func (_ Unimplemented) PutPlatformMaintenance(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetPlatformOtelConfig Get Platform OTel Collector config
+// (GET /api/v1/platform/otel/config)
+func (_ Unimplemented) GetPlatformOtelConfig(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// PutPlatformOtelConfig Put Platform OTel Collector config
+// (PUT /api/v1/platform/otel/config)
+func (_ Unimplemented) PutPlatformOtelConfig(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ReloadPlatformOtelConfig Reload Platform OTel Collector config
+// (POST /api/v1/platform/otel/reload)
+func (_ Unimplemented) ReloadPlatformOtelConfig(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// RestartPlatformOtel Restart Platform OTel Collector
+// (POST /api/v1/platform/otel/restart)
+func (_ Unimplemented) RestartPlatformOtel(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetPlatformOtelStatus Get Platform OTel Collector status
+// (GET /api/v1/platform/otel/status)
+func (_ Unimplemented) GetPlatformOtelStatus(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ValidatePlatformOtelConfig Validate Platform OTel Collector config
+// (POST /api/v1/platform/otel/validate)
+func (_ Unimplemented) ValidatePlatformOtelConfig(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListPlatformSecrets List Platform secret metadata
+// (GET /api/v1/platform/secrets)
+func (_ Unimplemented) ListPlatformSecrets(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// CreatePlatformSecret Create or replace a Platform secret ref
+// (POST /api/v1/platform/secrets)
+func (_ Unimplemented) CreatePlatformSecret(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// RevokePlatformSecret Revoke a Platform secret
+// (POST /api/v1/platform/secrets/{secretId}/revoke)
+func (_ Unimplemented) RevokePlatformSecret(w http.ResponseWriter, r *http.Request, secretId string) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// RotatePlatformSecret Rotate a Platform secret
+// (POST /api/v1/platform/secrets/{secretId}/rotate)
+func (_ Unimplemented) RotatePlatformSecret(w http.ResponseWriter, r *http.Request, secretId string) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -66508,6 +72167,454 @@ func (siw *ServerInterfaceWrapper) TestOidcProvider(w http.ResponseWriter, r *ht
 	handler.ServeHTTP(w, r)
 }
 
+// ListPlatformAdmins operation middleware
+func (siw *ServerInterfaceWrapper) ListPlatformAdmins(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListPlatformAdmins(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreatePlatformAdmin operation middleware
+func (siw *ServerInterfaceWrapper) CreatePlatformAdmin(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreatePlatformAdmin(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RemovePlatformAdmin operation middleware
+func (siw *ServerInterfaceWrapper) RemovePlatformAdmin(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "adminId" -------------
+	var adminId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "adminId", chi.URLParam(r, "adminId"), &adminId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "adminId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RemovePlatformAdmin(w, r, adminId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// UpdatePlatformAdmin operation middleware
+func (siw *ServerInterfaceWrapper) UpdatePlatformAdmin(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "adminId" -------------
+	var adminId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "adminId", chi.URLParam(r, "adminId"), &adminId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "adminId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpdatePlatformAdmin(w, r, adminId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetPlatformBifrostConfig operation middleware
+func (siw *ServerInterfaceWrapper) GetPlatformBifrostConfig(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetPlatformBifrostConfig(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutPlatformBifrostConfig operation middleware
+func (siw *ServerInterfaceWrapper) PutPlatformBifrostConfig(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutPlatformBifrostConfig(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListPlatformBifrostProviders operation middleware
+func (siw *ServerInterfaceWrapper) ListPlatformBifrostProviders(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListPlatformBifrostProviders(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RevokePlatformBifrostProviderSecret operation middleware
+func (siw *ServerInterfaceWrapper) RevokePlatformBifrostProviderSecret(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "providerId" -------------
+	var providerId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "providerId", chi.URLParam(r, "providerId"), &providerId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "providerId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RevokePlatformBifrostProviderSecret(w, r, providerId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutPlatformBifrostProviderSecret operation middleware
+func (siw *ServerInterfaceWrapper) PutPlatformBifrostProviderSecret(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "providerId" -------------
+	var providerId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "providerId", chi.URLParam(r, "providerId"), &providerId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "providerId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutPlatformBifrostProviderSecret(w, r, providerId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// TestPlatformBifrostProvider operation middleware
+func (siw *ServerInterfaceWrapper) TestPlatformBifrostProvider(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "providerId" -------------
+	var providerId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "providerId", chi.URLParam(r, "providerId"), &providerId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "providerId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.TestPlatformBifrostProvider(w, r, providerId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ReloadPlatformBifrostConfig operation middleware
+func (siw *ServerInterfaceWrapper) ReloadPlatformBifrostConfig(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ReloadPlatformBifrostConfig(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RestartPlatformBifrost operation middleware
+func (siw *ServerInterfaceWrapper) RestartPlatformBifrost(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RestartPlatformBifrost(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetPlatformBifrostStatus operation middleware
+func (siw *ServerInterfaceWrapper) GetPlatformBifrostStatus(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetPlatformBifrostStatus(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ValidatePlatformBifrostConfig operation middleware
+func (siw *ServerInterfaceWrapper) ValidatePlatformBifrostConfig(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ValidatePlatformBifrostConfig(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetPlatformMaintenance operation middleware
+func (siw *ServerInterfaceWrapper) GetPlatformMaintenance(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetPlatformMaintenance(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutPlatformMaintenance operation middleware
+func (siw *ServerInterfaceWrapper) PutPlatformMaintenance(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutPlatformMaintenance(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetPlatformOtelConfig operation middleware
+func (siw *ServerInterfaceWrapper) GetPlatformOtelConfig(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetPlatformOtelConfig(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PutPlatformOtelConfig operation middleware
+func (siw *ServerInterfaceWrapper) PutPlatformOtelConfig(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutPlatformOtelConfig(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ReloadPlatformOtelConfig operation middleware
+func (siw *ServerInterfaceWrapper) ReloadPlatformOtelConfig(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ReloadPlatformOtelConfig(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RestartPlatformOtel operation middleware
+func (siw *ServerInterfaceWrapper) RestartPlatformOtel(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RestartPlatformOtel(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetPlatformOtelStatus operation middleware
+func (siw *ServerInterfaceWrapper) GetPlatformOtelStatus(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetPlatformOtelStatus(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ValidatePlatformOtelConfig operation middleware
+func (siw *ServerInterfaceWrapper) ValidatePlatformOtelConfig(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ValidatePlatformOtelConfig(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListPlatformSecrets operation middleware
+func (siw *ServerInterfaceWrapper) ListPlatformSecrets(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListPlatformSecrets(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreatePlatformSecret operation middleware
+func (siw *ServerInterfaceWrapper) CreatePlatformSecret(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreatePlatformSecret(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RevokePlatformSecret operation middleware
+func (siw *ServerInterfaceWrapper) RevokePlatformSecret(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "secretId" -------------
+	var secretId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "secretId", chi.URLParam(r, "secretId"), &secretId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "secretId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RevokePlatformSecret(w, r, secretId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RotatePlatformSecret operation middleware
+func (siw *ServerInterfaceWrapper) RotatePlatformSecret(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "secretId" -------------
+	var secretId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "secretId", chi.URLParam(r, "secretId"), &secretId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "secretId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RotatePlatformSecret(w, r, secretId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListInstalledPlugins operation middleware
 func (siw *ServerInterfaceWrapper) ListInstalledPlugins(w http.ResponseWriter, r *http.Request) {
 
@@ -69468,6 +75575,84 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Put(options.BaseURL+"/api/v1/admin/plans/{planId}", wrapper.PutPlan)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/platform/maintenance", wrapper.GetPlatformMaintenance)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/api/v1/platform/maintenance", wrapper.PutPlatformMaintenance)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/platform/admins", wrapper.ListPlatformAdmins)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/platform/admins", wrapper.CreatePlatformAdmin)
+	})
+	r.Group(func(r chi.Router) {
+		r.Delete(options.BaseURL+"/api/v1/platform/admins/{adminId}", wrapper.RemovePlatformAdmin)
+	})
+	r.Group(func(r chi.Router) {
+		r.Patch(options.BaseURL+"/api/v1/platform/admins/{adminId}", wrapper.UpdatePlatformAdmin)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/platform/secrets", wrapper.ListPlatformSecrets)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/platform/secrets", wrapper.CreatePlatformSecret)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/platform/secrets/{secretId}/rotate", wrapper.RotatePlatformSecret)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/platform/secrets/{secretId}/revoke", wrapper.RevokePlatformSecret)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/platform/otel/status", wrapper.GetPlatformOtelStatus)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/platform/otel/config", wrapper.GetPlatformOtelConfig)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/api/v1/platform/otel/config", wrapper.PutPlatformOtelConfig)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/platform/otel/validate", wrapper.ValidatePlatformOtelConfig)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/platform/otel/reload", wrapper.ReloadPlatformOtelConfig)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/platform/otel/restart", wrapper.RestartPlatformOtel)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/platform/bifrost/status", wrapper.GetPlatformBifrostStatus)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/platform/bifrost/config", wrapper.GetPlatformBifrostConfig)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/api/v1/platform/bifrost/config", wrapper.PutPlatformBifrostConfig)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/platform/bifrost/validate", wrapper.ValidatePlatformBifrostConfig)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/platform/bifrost/reload", wrapper.ReloadPlatformBifrostConfig)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/platform/bifrost/restart", wrapper.RestartPlatformBifrost)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/v1/platform/bifrost/providers", wrapper.ListPlatformBifrostProviders)
+	})
+	r.Group(func(r chi.Router) {
+		r.Put(options.BaseURL+"/api/v1/platform/bifrost/providers/{providerId}/secret", wrapper.PutPlatformBifrostProviderSecret)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/platform/bifrost/providers/{providerId}/revoke", wrapper.RevokePlatformBifrostProviderSecret)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/v1/platform/bifrost/providers/{providerId}/test", wrapper.TestPlatformBifrostProvider)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/v1/tunnel", wrapper.OpenTunnel)
@@ -90743,6 +96928,1871 @@ func (response TestOidcProvider503ApplicationProblemPlusJSONResponse) VisitTestO
 	return err
 }
 
+type ListPlatformAdminsRequestObject struct {
+}
+
+type ListPlatformAdminsResponseObject interface {
+	VisitListPlatformAdminsResponse(w http.ResponseWriter) error
+}
+
+type ListPlatformAdmins200JSONResponse struct {
+	Items *[]PlatformAdminRecord `json:"items,omitempty"`
+}
+
+func (response ListPlatformAdmins200JSONResponse) VisitListPlatformAdminsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListPlatformAdmins401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ListPlatformAdmins401ApplicationProblemPlusJSONResponse) VisitListPlatformAdminsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListPlatformAdmins403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ListPlatformAdmins403ApplicationProblemPlusJSONResponse) VisitListPlatformAdminsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListPlatformAdmins500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response ListPlatformAdmins500ApplicationProblemPlusJSONResponse) VisitListPlatformAdminsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreatePlatformAdminRequestObject struct {
+	Body *CreatePlatformAdminJSONRequestBody
+}
+
+type CreatePlatformAdminResponseObject interface {
+	VisitCreatePlatformAdminResponse(w http.ResponseWriter) error
+}
+
+type CreatePlatformAdmin200JSONResponse PlatformAdminRecord
+
+func (response CreatePlatformAdmin200JSONResponse) VisitCreatePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreatePlatformAdmin401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response CreatePlatformAdmin401ApplicationProblemPlusJSONResponse) VisitCreatePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreatePlatformAdmin403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response CreatePlatformAdmin403ApplicationProblemPlusJSONResponse) VisitCreatePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreatePlatformAdmin409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response CreatePlatformAdmin409ApplicationProblemPlusJSONResponse) VisitCreatePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreatePlatformAdmin500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response CreatePlatformAdmin500ApplicationProblemPlusJSONResponse) VisitCreatePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RemovePlatformAdminRequestObject struct {
+	AdminId string `json:"adminId"`
+}
+
+type RemovePlatformAdminResponseObject interface {
+	VisitRemovePlatformAdminResponse(w http.ResponseWriter) error
+}
+
+type RemovePlatformAdmin200JSONResponse PlatformAdminRecord
+
+func (response RemovePlatformAdmin200JSONResponse) VisitRemovePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RemovePlatformAdmin401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response RemovePlatformAdmin401ApplicationProblemPlusJSONResponse) VisitRemovePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RemovePlatformAdmin403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response RemovePlatformAdmin403ApplicationProblemPlusJSONResponse) VisitRemovePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RemovePlatformAdmin409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response RemovePlatformAdmin409ApplicationProblemPlusJSONResponse) VisitRemovePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RemovePlatformAdmin500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response RemovePlatformAdmin500ApplicationProblemPlusJSONResponse) VisitRemovePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdatePlatformAdminRequestObject struct {
+	AdminId string `json:"adminId"`
+	Body    *UpdatePlatformAdminJSONRequestBody
+}
+
+type UpdatePlatformAdminResponseObject interface {
+	VisitUpdatePlatformAdminResponse(w http.ResponseWriter) error
+}
+
+type UpdatePlatformAdmin200JSONResponse PlatformAdminRecord
+
+func (response UpdatePlatformAdmin200JSONResponse) VisitUpdatePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdatePlatformAdmin401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response UpdatePlatformAdmin401ApplicationProblemPlusJSONResponse) VisitUpdatePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdatePlatformAdmin403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response UpdatePlatformAdmin403ApplicationProblemPlusJSONResponse) VisitUpdatePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdatePlatformAdmin500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response UpdatePlatformAdmin500ApplicationProblemPlusJSONResponse) VisitUpdatePlatformAdminResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPlatformBifrostConfigRequestObject struct {
+}
+
+type GetPlatformBifrostConfigResponseObject interface {
+	VisitGetPlatformBifrostConfigResponse(w http.ResponseWriter) error
+}
+
+type GetPlatformBifrostConfig200JSONResponse PlatformBifrostConfig
+
+func (response GetPlatformBifrostConfig200JSONResponse) VisitGetPlatformBifrostConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPlatformBifrostConfig401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetPlatformBifrostConfig401ApplicationProblemPlusJSONResponse) VisitGetPlatformBifrostConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPlatformBifrostConfig403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response GetPlatformBifrostConfig403ApplicationProblemPlusJSONResponse) VisitGetPlatformBifrostConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPlatformBifrostConfig500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response GetPlatformBifrostConfig500ApplicationProblemPlusJSONResponse) VisitGetPlatformBifrostConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPlatformBifrostConfigRequestObject struct {
+	Body *PutPlatformBifrostConfigJSONRequestBody
+}
+
+type PutPlatformBifrostConfigResponseObject interface {
+	VisitPutPlatformBifrostConfigResponse(w http.ResponseWriter) error
+}
+
+type PutPlatformBifrostConfig200JSONResponse PlatformBifrostConfig
+
+func (response PutPlatformBifrostConfig200JSONResponse) VisitPutPlatformBifrostConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPlatformBifrostConfig401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response PutPlatformBifrostConfig401ApplicationProblemPlusJSONResponse) VisitPutPlatformBifrostConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPlatformBifrostConfig403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response PutPlatformBifrostConfig403ApplicationProblemPlusJSONResponse) VisitPutPlatformBifrostConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPlatformBifrostConfig500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response PutPlatformBifrostConfig500ApplicationProblemPlusJSONResponse) VisitPutPlatformBifrostConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListPlatformBifrostProvidersRequestObject struct {
+}
+
+type ListPlatformBifrostProvidersResponseObject interface {
+	VisitListPlatformBifrostProvidersResponse(w http.ResponseWriter) error
+}
+
+type ListPlatformBifrostProviders200JSONResponse struct {
+	Items *[]PlatformBifrostProvider `json:"items,omitempty"`
+}
+
+func (response ListPlatformBifrostProviders200JSONResponse) VisitListPlatformBifrostProvidersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListPlatformBifrostProviders401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ListPlatformBifrostProviders401ApplicationProblemPlusJSONResponse) VisitListPlatformBifrostProvidersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListPlatformBifrostProviders403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ListPlatformBifrostProviders403ApplicationProblemPlusJSONResponse) VisitListPlatformBifrostProvidersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListPlatformBifrostProviders500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response ListPlatformBifrostProviders500ApplicationProblemPlusJSONResponse) VisitListPlatformBifrostProvidersResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokePlatformBifrostProviderSecretRequestObject struct {
+	ProviderId string `json:"providerId"`
+}
+
+type RevokePlatformBifrostProviderSecretResponseObject interface {
+	VisitRevokePlatformBifrostProviderSecretResponse(w http.ResponseWriter) error
+}
+
+type RevokePlatformBifrostProviderSecret200JSONResponse PlatformBifrostProvider
+
+func (response RevokePlatformBifrostProviderSecret200JSONResponse) VisitRevokePlatformBifrostProviderSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokePlatformBifrostProviderSecret401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response RevokePlatformBifrostProviderSecret401ApplicationProblemPlusJSONResponse) VisitRevokePlatformBifrostProviderSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokePlatformBifrostProviderSecret403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response RevokePlatformBifrostProviderSecret403ApplicationProblemPlusJSONResponse) VisitRevokePlatformBifrostProviderSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokePlatformBifrostProviderSecret500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response RevokePlatformBifrostProviderSecret500ApplicationProblemPlusJSONResponse) VisitRevokePlatformBifrostProviderSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPlatformBifrostProviderSecretRequestObject struct {
+	ProviderId string `json:"providerId"`
+	Body       *PutPlatformBifrostProviderSecretJSONRequestBody
+}
+
+type PutPlatformBifrostProviderSecretResponseObject interface {
+	VisitPutPlatformBifrostProviderSecretResponse(w http.ResponseWriter) error
+}
+
+type PutPlatformBifrostProviderSecret200JSONResponse PlatformBifrostProvider
+
+func (response PutPlatformBifrostProviderSecret200JSONResponse) VisitPutPlatformBifrostProviderSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPlatformBifrostProviderSecret401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response PutPlatformBifrostProviderSecret401ApplicationProblemPlusJSONResponse) VisitPutPlatformBifrostProviderSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPlatformBifrostProviderSecret403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response PutPlatformBifrostProviderSecret403ApplicationProblemPlusJSONResponse) VisitPutPlatformBifrostProviderSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPlatformBifrostProviderSecret500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response PutPlatformBifrostProviderSecret500ApplicationProblemPlusJSONResponse) VisitPutPlatformBifrostProviderSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestPlatformBifrostProviderRequestObject struct {
+	ProviderId string `json:"providerId"`
+}
+
+type TestPlatformBifrostProviderResponseObject interface {
+	VisitTestPlatformBifrostProviderResponse(w http.ResponseWriter) error
+}
+
+type TestPlatformBifrostProvider200JSONResponse PlatformConfigValidationResult
+
+func (response TestPlatformBifrostProvider200JSONResponse) VisitTestPlatformBifrostProviderResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestPlatformBifrostProvider401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response TestPlatformBifrostProvider401ApplicationProblemPlusJSONResponse) VisitTestPlatformBifrostProviderResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestPlatformBifrostProvider403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response TestPlatformBifrostProvider403ApplicationProblemPlusJSONResponse) VisitTestPlatformBifrostProviderResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestPlatformBifrostProvider500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response TestPlatformBifrostProvider500ApplicationProblemPlusJSONResponse) VisitTestPlatformBifrostProviderResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReloadPlatformBifrostConfigRequestObject struct {
+}
+
+type ReloadPlatformBifrostConfigResponseObject interface {
+	VisitReloadPlatformBifrostConfigResponse(w http.ResponseWriter) error
+}
+
+type ReloadPlatformBifrostConfig200JSONResponse PlatformBifrostStatus
+
+func (response ReloadPlatformBifrostConfig200JSONResponse) VisitReloadPlatformBifrostConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReloadPlatformBifrostConfig401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ReloadPlatformBifrostConfig401ApplicationProblemPlusJSONResponse) VisitReloadPlatformBifrostConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReloadPlatformBifrostConfig403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ReloadPlatformBifrostConfig403ApplicationProblemPlusJSONResponse) VisitReloadPlatformBifrostConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReloadPlatformBifrostConfig500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response ReloadPlatformBifrostConfig500ApplicationProblemPlusJSONResponse) VisitReloadPlatformBifrostConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestartPlatformBifrostRequestObject struct {
+}
+
+type RestartPlatformBifrostResponseObject interface {
+	VisitRestartPlatformBifrostResponse(w http.ResponseWriter) error
+}
+
+type RestartPlatformBifrost200JSONResponse PlatformBifrostStatus
+
+func (response RestartPlatformBifrost200JSONResponse) VisitRestartPlatformBifrostResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestartPlatformBifrost401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response RestartPlatformBifrost401ApplicationProblemPlusJSONResponse) VisitRestartPlatformBifrostResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestartPlatformBifrost403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response RestartPlatformBifrost403ApplicationProblemPlusJSONResponse) VisitRestartPlatformBifrostResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestartPlatformBifrost500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response RestartPlatformBifrost500ApplicationProblemPlusJSONResponse) VisitRestartPlatformBifrostResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPlatformBifrostStatusRequestObject struct {
+}
+
+type GetPlatformBifrostStatusResponseObject interface {
+	VisitGetPlatformBifrostStatusResponse(w http.ResponseWriter) error
+}
+
+type GetPlatformBifrostStatus200JSONResponse PlatformBifrostStatus
+
+func (response GetPlatformBifrostStatus200JSONResponse) VisitGetPlatformBifrostStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPlatformBifrostStatus401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetPlatformBifrostStatus401ApplicationProblemPlusJSONResponse) VisitGetPlatformBifrostStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPlatformBifrostStatus403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response GetPlatformBifrostStatus403ApplicationProblemPlusJSONResponse) VisitGetPlatformBifrostStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPlatformBifrostStatus500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response GetPlatformBifrostStatus500ApplicationProblemPlusJSONResponse) VisitGetPlatformBifrostStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ValidatePlatformBifrostConfigRequestObject struct {
+	Body *ValidatePlatformBifrostConfigJSONRequestBody
+}
+
+type ValidatePlatformBifrostConfigResponseObject interface {
+	VisitValidatePlatformBifrostConfigResponse(w http.ResponseWriter) error
+}
+
+type ValidatePlatformBifrostConfig200JSONResponse PlatformConfigValidationResult
+
+func (response ValidatePlatformBifrostConfig200JSONResponse) VisitValidatePlatformBifrostConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ValidatePlatformBifrostConfig401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ValidatePlatformBifrostConfig401ApplicationProblemPlusJSONResponse) VisitValidatePlatformBifrostConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ValidatePlatformBifrostConfig403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ValidatePlatformBifrostConfig403ApplicationProblemPlusJSONResponse) VisitValidatePlatformBifrostConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ValidatePlatformBifrostConfig500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response ValidatePlatformBifrostConfig500ApplicationProblemPlusJSONResponse) VisitValidatePlatformBifrostConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPlatformMaintenanceRequestObject struct {
+}
+
+type GetPlatformMaintenanceResponseObject interface {
+	VisitGetPlatformMaintenanceResponse(w http.ResponseWriter) error
+}
+
+type GetPlatformMaintenance200JSONResponse PlatformMaintenanceState
+
+func (response GetPlatformMaintenance200JSONResponse) VisitGetPlatformMaintenanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPlatformMaintenance401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetPlatformMaintenance401ApplicationProblemPlusJSONResponse) VisitGetPlatformMaintenanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPlatformMaintenance403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response GetPlatformMaintenance403ApplicationProblemPlusJSONResponse) VisitGetPlatformMaintenanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPlatformMaintenance500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response GetPlatformMaintenance500ApplicationProblemPlusJSONResponse) VisitGetPlatformMaintenanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPlatformMaintenanceRequestObject struct {
+	Body *PutPlatformMaintenanceJSONRequestBody
+}
+
+type PutPlatformMaintenanceResponseObject interface {
+	VisitPutPlatformMaintenanceResponse(w http.ResponseWriter) error
+}
+
+type PutPlatformMaintenance200JSONResponse PlatformMaintenanceState
+
+func (response PutPlatformMaintenance200JSONResponse) VisitPutPlatformMaintenanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPlatformMaintenance401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response PutPlatformMaintenance401ApplicationProblemPlusJSONResponse) VisitPutPlatformMaintenanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPlatformMaintenance403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response PutPlatformMaintenance403ApplicationProblemPlusJSONResponse) VisitPutPlatformMaintenanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPlatformMaintenance409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response PutPlatformMaintenance409ApplicationProblemPlusJSONResponse) VisitPutPlatformMaintenanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPlatformMaintenance500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response PutPlatformMaintenance500ApplicationProblemPlusJSONResponse) VisitPutPlatformMaintenanceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPlatformOtelConfigRequestObject struct {
+}
+
+type GetPlatformOtelConfigResponseObject interface {
+	VisitGetPlatformOtelConfigResponse(w http.ResponseWriter) error
+}
+
+type GetPlatformOtelConfig200JSONResponse PlatformOtelConfig
+
+func (response GetPlatformOtelConfig200JSONResponse) VisitGetPlatformOtelConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPlatformOtelConfig401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetPlatformOtelConfig401ApplicationProblemPlusJSONResponse) VisitGetPlatformOtelConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPlatformOtelConfig403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response GetPlatformOtelConfig403ApplicationProblemPlusJSONResponse) VisitGetPlatformOtelConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPlatformOtelConfig500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response GetPlatformOtelConfig500ApplicationProblemPlusJSONResponse) VisitGetPlatformOtelConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPlatformOtelConfigRequestObject struct {
+	Body *PutPlatformOtelConfigJSONRequestBody
+}
+
+type PutPlatformOtelConfigResponseObject interface {
+	VisitPutPlatformOtelConfigResponse(w http.ResponseWriter) error
+}
+
+type PutPlatformOtelConfig200JSONResponse PlatformOtelConfig
+
+func (response PutPlatformOtelConfig200JSONResponse) VisitPutPlatformOtelConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPlatformOtelConfig401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response PutPlatformOtelConfig401ApplicationProblemPlusJSONResponse) VisitPutPlatformOtelConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPlatformOtelConfig403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response PutPlatformOtelConfig403ApplicationProblemPlusJSONResponse) VisitPutPlatformOtelConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PutPlatformOtelConfig500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response PutPlatformOtelConfig500ApplicationProblemPlusJSONResponse) VisitPutPlatformOtelConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReloadPlatformOtelConfigRequestObject struct {
+}
+
+type ReloadPlatformOtelConfigResponseObject interface {
+	VisitReloadPlatformOtelConfigResponse(w http.ResponseWriter) error
+}
+
+type ReloadPlatformOtelConfig200JSONResponse PlatformOtelStatus
+
+func (response ReloadPlatformOtelConfig200JSONResponse) VisitReloadPlatformOtelConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReloadPlatformOtelConfig401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ReloadPlatformOtelConfig401ApplicationProblemPlusJSONResponse) VisitReloadPlatformOtelConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReloadPlatformOtelConfig403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ReloadPlatformOtelConfig403ApplicationProblemPlusJSONResponse) VisitReloadPlatformOtelConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReloadPlatformOtelConfig500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response ReloadPlatformOtelConfig500ApplicationProblemPlusJSONResponse) VisitReloadPlatformOtelConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestartPlatformOtelRequestObject struct {
+}
+
+type RestartPlatformOtelResponseObject interface {
+	VisitRestartPlatformOtelResponse(w http.ResponseWriter) error
+}
+
+type RestartPlatformOtel200JSONResponse PlatformOtelStatus
+
+func (response RestartPlatformOtel200JSONResponse) VisitRestartPlatformOtelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestartPlatformOtel401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response RestartPlatformOtel401ApplicationProblemPlusJSONResponse) VisitRestartPlatformOtelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestartPlatformOtel403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response RestartPlatformOtel403ApplicationProblemPlusJSONResponse) VisitRestartPlatformOtelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RestartPlatformOtel500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response RestartPlatformOtel500ApplicationProblemPlusJSONResponse) VisitRestartPlatformOtelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPlatformOtelStatusRequestObject struct {
+}
+
+type GetPlatformOtelStatusResponseObject interface {
+	VisitGetPlatformOtelStatusResponse(w http.ResponseWriter) error
+}
+
+type GetPlatformOtelStatus200JSONResponse PlatformOtelStatus
+
+func (response GetPlatformOtelStatus200JSONResponse) VisitGetPlatformOtelStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPlatformOtelStatus401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetPlatformOtelStatus401ApplicationProblemPlusJSONResponse) VisitGetPlatformOtelStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPlatformOtelStatus403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response GetPlatformOtelStatus403ApplicationProblemPlusJSONResponse) VisitGetPlatformOtelStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetPlatformOtelStatus500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response GetPlatformOtelStatus500ApplicationProblemPlusJSONResponse) VisitGetPlatformOtelStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ValidatePlatformOtelConfigRequestObject struct {
+	Body *ValidatePlatformOtelConfigJSONRequestBody
+}
+
+type ValidatePlatformOtelConfigResponseObject interface {
+	VisitValidatePlatformOtelConfigResponse(w http.ResponseWriter) error
+}
+
+type ValidatePlatformOtelConfig200JSONResponse PlatformConfigValidationResult
+
+func (response ValidatePlatformOtelConfig200JSONResponse) VisitValidatePlatformOtelConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ValidatePlatformOtelConfig401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ValidatePlatformOtelConfig401ApplicationProblemPlusJSONResponse) VisitValidatePlatformOtelConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ValidatePlatformOtelConfig403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ValidatePlatformOtelConfig403ApplicationProblemPlusJSONResponse) VisitValidatePlatformOtelConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ValidatePlatformOtelConfig500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response ValidatePlatformOtelConfig500ApplicationProblemPlusJSONResponse) VisitValidatePlatformOtelConfigResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListPlatformSecretsRequestObject struct {
+}
+
+type ListPlatformSecretsResponseObject interface {
+	VisitListPlatformSecretsResponse(w http.ResponseWriter) error
+}
+
+type ListPlatformSecrets200JSONResponse struct {
+	Items *[]PlatformSecretMetadata `json:"items,omitempty"`
+}
+
+func (response ListPlatformSecrets200JSONResponse) VisitListPlatformSecretsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListPlatformSecrets401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ListPlatformSecrets401ApplicationProblemPlusJSONResponse) VisitListPlatformSecretsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListPlatformSecrets403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ListPlatformSecrets403ApplicationProblemPlusJSONResponse) VisitListPlatformSecretsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListPlatformSecrets500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response ListPlatformSecrets500ApplicationProblemPlusJSONResponse) VisitListPlatformSecretsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreatePlatformSecretRequestObject struct {
+	Body *CreatePlatformSecretJSONRequestBody
+}
+
+type CreatePlatformSecretResponseObject interface {
+	VisitCreatePlatformSecretResponse(w http.ResponseWriter) error
+}
+
+type CreatePlatformSecret200JSONResponse PlatformSecretMetadata
+
+func (response CreatePlatformSecret200JSONResponse) VisitCreatePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreatePlatformSecret401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response CreatePlatformSecret401ApplicationProblemPlusJSONResponse) VisitCreatePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreatePlatformSecret403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response CreatePlatformSecret403ApplicationProblemPlusJSONResponse) VisitCreatePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreatePlatformSecret500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response CreatePlatformSecret500ApplicationProblemPlusJSONResponse) VisitCreatePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokePlatformSecretRequestObject struct {
+	SecretId string `json:"secretId"`
+}
+
+type RevokePlatformSecretResponseObject interface {
+	VisitRevokePlatformSecretResponse(w http.ResponseWriter) error
+}
+
+type RevokePlatformSecret200JSONResponse PlatformSecretMetadata
+
+func (response RevokePlatformSecret200JSONResponse) VisitRevokePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokePlatformSecret401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response RevokePlatformSecret401ApplicationProblemPlusJSONResponse) VisitRevokePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokePlatformSecret403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response RevokePlatformSecret403ApplicationProblemPlusJSONResponse) VisitRevokePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokePlatformSecret500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response RevokePlatformSecret500ApplicationProblemPlusJSONResponse) VisitRevokePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RotatePlatformSecretRequestObject struct {
+	SecretId string `json:"secretId"`
+	Body     *RotatePlatformSecretJSONRequestBody
+}
+
+type RotatePlatformSecretResponseObject interface {
+	VisitRotatePlatformSecretResponse(w http.ResponseWriter) error
+}
+
+type RotatePlatformSecret200JSONResponse PlatformSecretMetadata
+
+func (response RotatePlatformSecret200JSONResponse) VisitRotatePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RotatePlatformSecret401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response RotatePlatformSecret401ApplicationProblemPlusJSONResponse) VisitRotatePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RotatePlatformSecret403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response RotatePlatformSecret403ApplicationProblemPlusJSONResponse) VisitRotatePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RotatePlatformSecret500ApplicationProblemPlusJSONResponse struct {
+	InternalApplicationProblemPlusJSONResponse
+}
+
+func (response RotatePlatformSecret500ApplicationProblemPlusJSONResponse) VisitRotatePlatformSecretResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.InternalApplicationProblemPlusJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListInstalledPluginsRequestObject struct {
 	Params ListInstalledPluginsParams
 }
@@ -101726,6 +109776,84 @@ type StrictServerInterface interface {
 	// TestOidcProvider Test oidc provider
 	// (POST /api/v1/oidc-providers/{providerId}:test)
 	TestOidcProvider(ctx context.Context, request TestOidcProviderRequestObject) (TestOidcProviderResponseObject, error)
+	// ListPlatformAdmins List Platform Admins
+	// (GET /api/v1/platform/admins)
+	ListPlatformAdmins(ctx context.Context, request ListPlatformAdminsRequestObject) (ListPlatformAdminsResponseObject, error)
+	// CreatePlatformAdmin Create or promote a Platform Admin
+	// (POST /api/v1/platform/admins)
+	CreatePlatformAdmin(ctx context.Context, request CreatePlatformAdminRequestObject) (CreatePlatformAdminResponseObject, error)
+	// RemovePlatformAdmin Remove a Platform Admin
+	// (DELETE /api/v1/platform/admins/{adminId})
+	RemovePlatformAdmin(ctx context.Context, request RemovePlatformAdminRequestObject) (RemovePlatformAdminResponseObject, error)
+	// UpdatePlatformAdmin Update Platform Admin metadata
+	// (PATCH /api/v1/platform/admins/{adminId})
+	UpdatePlatformAdmin(ctx context.Context, request UpdatePlatformAdminRequestObject) (UpdatePlatformAdminResponseObject, error)
+	// GetPlatformBifrostConfig Get Platform Bifrost config
+	// (GET /api/v1/platform/bifrost/config)
+	GetPlatformBifrostConfig(ctx context.Context, request GetPlatformBifrostConfigRequestObject) (GetPlatformBifrostConfigResponseObject, error)
+	// PutPlatformBifrostConfig Put Platform Bifrost config
+	// (PUT /api/v1/platform/bifrost/config)
+	PutPlatformBifrostConfig(ctx context.Context, request PutPlatformBifrostConfigRequestObject) (PutPlatformBifrostConfigResponseObject, error)
+	// ListPlatformBifrostProviders List Platform Bifrost provider pools
+	// (GET /api/v1/platform/bifrost/providers)
+	ListPlatformBifrostProviders(ctx context.Context, request ListPlatformBifrostProvidersRequestObject) (ListPlatformBifrostProvidersResponseObject, error)
+	// RevokePlatformBifrostProviderSecret Revoke Platform Bifrost provider secret ref
+	// (POST /api/v1/platform/bifrost/providers/{providerId}/revoke)
+	RevokePlatformBifrostProviderSecret(ctx context.Context, request RevokePlatformBifrostProviderSecretRequestObject) (RevokePlatformBifrostProviderSecretResponseObject, error)
+	// PutPlatformBifrostProviderSecret Put Platform Bifrost provider secret ref
+	// (PUT /api/v1/platform/bifrost/providers/{providerId}/secret)
+	PutPlatformBifrostProviderSecret(ctx context.Context, request PutPlatformBifrostProviderSecretRequestObject) (PutPlatformBifrostProviderSecretResponseObject, error)
+	// TestPlatformBifrostProvider Test Platform Bifrost provider connectivity
+	// (POST /api/v1/platform/bifrost/providers/{providerId}/test)
+	TestPlatformBifrostProvider(ctx context.Context, request TestPlatformBifrostProviderRequestObject) (TestPlatformBifrostProviderResponseObject, error)
+	// ReloadPlatformBifrostConfig Reload Platform Bifrost config
+	// (POST /api/v1/platform/bifrost/reload)
+	ReloadPlatformBifrostConfig(ctx context.Context, request ReloadPlatformBifrostConfigRequestObject) (ReloadPlatformBifrostConfigResponseObject, error)
+	// RestartPlatformBifrost Restart Platform Bifrost
+	// (POST /api/v1/platform/bifrost/restart)
+	RestartPlatformBifrost(ctx context.Context, request RestartPlatformBifrostRequestObject) (RestartPlatformBifrostResponseObject, error)
+	// GetPlatformBifrostStatus Get Platform Bifrost router status
+	// (GET /api/v1/platform/bifrost/status)
+	GetPlatformBifrostStatus(ctx context.Context, request GetPlatformBifrostStatusRequestObject) (GetPlatformBifrostStatusResponseObject, error)
+	// ValidatePlatformBifrostConfig Validate Platform Bifrost config
+	// (POST /api/v1/platform/bifrost/validate)
+	ValidatePlatformBifrostConfig(ctx context.Context, request ValidatePlatformBifrostConfigRequestObject) (ValidatePlatformBifrostConfigResponseObject, error)
+	// GetPlatformMaintenance Get Platform maintenance state
+	// (GET /api/v1/platform/maintenance)
+	GetPlatformMaintenance(ctx context.Context, request GetPlatformMaintenanceRequestObject) (GetPlatformMaintenanceResponseObject, error)
+	// PutPlatformMaintenance Update Platform maintenance state
+	// (PUT /api/v1/platform/maintenance)
+	PutPlatformMaintenance(ctx context.Context, request PutPlatformMaintenanceRequestObject) (PutPlatformMaintenanceResponseObject, error)
+	// GetPlatformOtelConfig Get Platform OTel Collector config
+	// (GET /api/v1/platform/otel/config)
+	GetPlatformOtelConfig(ctx context.Context, request GetPlatformOtelConfigRequestObject) (GetPlatformOtelConfigResponseObject, error)
+	// PutPlatformOtelConfig Put Platform OTel Collector config
+	// (PUT /api/v1/platform/otel/config)
+	PutPlatformOtelConfig(ctx context.Context, request PutPlatformOtelConfigRequestObject) (PutPlatformOtelConfigResponseObject, error)
+	// ReloadPlatformOtelConfig Reload Platform OTel Collector config
+	// (POST /api/v1/platform/otel/reload)
+	ReloadPlatformOtelConfig(ctx context.Context, request ReloadPlatformOtelConfigRequestObject) (ReloadPlatformOtelConfigResponseObject, error)
+	// RestartPlatformOtel Restart Platform OTel Collector
+	// (POST /api/v1/platform/otel/restart)
+	RestartPlatformOtel(ctx context.Context, request RestartPlatformOtelRequestObject) (RestartPlatformOtelResponseObject, error)
+	// GetPlatformOtelStatus Get Platform OTel Collector status
+	// (GET /api/v1/platform/otel/status)
+	GetPlatformOtelStatus(ctx context.Context, request GetPlatformOtelStatusRequestObject) (GetPlatformOtelStatusResponseObject, error)
+	// ValidatePlatformOtelConfig Validate Platform OTel Collector config
+	// (POST /api/v1/platform/otel/validate)
+	ValidatePlatformOtelConfig(ctx context.Context, request ValidatePlatformOtelConfigRequestObject) (ValidatePlatformOtelConfigResponseObject, error)
+	// ListPlatformSecrets List Platform secret metadata
+	// (GET /api/v1/platform/secrets)
+	ListPlatformSecrets(ctx context.Context, request ListPlatformSecretsRequestObject) (ListPlatformSecretsResponseObject, error)
+	// CreatePlatformSecret Create or replace a Platform secret ref
+	// (POST /api/v1/platform/secrets)
+	CreatePlatformSecret(ctx context.Context, request CreatePlatformSecretRequestObject) (CreatePlatformSecretResponseObject, error)
+	// RevokePlatformSecret Revoke a Platform secret
+	// (POST /api/v1/platform/secrets/{secretId}/revoke)
+	RevokePlatformSecret(ctx context.Context, request RevokePlatformSecretRequestObject) (RevokePlatformSecretResponseObject, error)
+	// RotatePlatformSecret Rotate a Platform secret
+	// (POST /api/v1/platform/secrets/{secretId}/rotate)
+	RotatePlatformSecret(ctx context.Context, request RotatePlatformSecretRequestObject) (RotatePlatformSecretResponseObject, error)
 	// ListInstalledPlugins List installed plugins
 	// (GET /api/v1/plugins)
 	ListInstalledPlugins(ctx context.Context, request ListInstalledPluginsRequestObject) (ListInstalledPluginsResponseObject, error)
@@ -105232,6 +113360,714 @@ func (sh *strictHandler) TestOidcProvider(w http.ResponseWriter, r *http.Request
 	}
 }
 
+// ListPlatformAdmins operation middleware
+func (sh *strictHandler) ListPlatformAdmins(w http.ResponseWriter, r *http.Request) {
+	var request ListPlatformAdminsRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListPlatformAdmins(ctx, request.(ListPlatformAdminsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListPlatformAdmins")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListPlatformAdminsResponseObject); ok {
+		if err := validResponse.VisitListPlatformAdminsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreatePlatformAdmin operation middleware
+func (sh *strictHandler) CreatePlatformAdmin(w http.ResponseWriter, r *http.Request) {
+	var request CreatePlatformAdminRequestObject
+
+	var body CreatePlatformAdminJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CreatePlatformAdmin(ctx, request.(CreatePlatformAdminRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreatePlatformAdmin")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreatePlatformAdminResponseObject); ok {
+		if err := validResponse.VisitCreatePlatformAdminResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RemovePlatformAdmin operation middleware
+func (sh *strictHandler) RemovePlatformAdmin(w http.ResponseWriter, r *http.Request, adminId string) {
+	var request RemovePlatformAdminRequestObject
+
+	request.AdminId = adminId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.RemovePlatformAdmin(ctx, request.(RemovePlatformAdminRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RemovePlatformAdmin")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RemovePlatformAdminResponseObject); ok {
+		if err := validResponse.VisitRemovePlatformAdminResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UpdatePlatformAdmin operation middleware
+func (sh *strictHandler) UpdatePlatformAdmin(w http.ResponseWriter, r *http.Request, adminId string) {
+	var request UpdatePlatformAdminRequestObject
+
+	request.AdminId = adminId
+
+	var body UpdatePlatformAdminJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.UpdatePlatformAdmin(ctx, request.(UpdatePlatformAdminRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UpdatePlatformAdmin")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(UpdatePlatformAdminResponseObject); ok {
+		if err := validResponse.VisitUpdatePlatformAdminResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetPlatformBifrostConfig operation middleware
+func (sh *strictHandler) GetPlatformBifrostConfig(w http.ResponseWriter, r *http.Request) {
+	var request GetPlatformBifrostConfigRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetPlatformBifrostConfig(ctx, request.(GetPlatformBifrostConfigRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetPlatformBifrostConfig")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetPlatformBifrostConfigResponseObject); ok {
+		if err := validResponse.VisitGetPlatformBifrostConfigResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutPlatformBifrostConfig operation middleware
+func (sh *strictHandler) PutPlatformBifrostConfig(w http.ResponseWriter, r *http.Request) {
+	var request PutPlatformBifrostConfigRequestObject
+
+	var body PutPlatformBifrostConfigJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PutPlatformBifrostConfig(ctx, request.(PutPlatformBifrostConfigRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutPlatformBifrostConfig")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutPlatformBifrostConfigResponseObject); ok {
+		if err := validResponse.VisitPutPlatformBifrostConfigResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListPlatformBifrostProviders operation middleware
+func (sh *strictHandler) ListPlatformBifrostProviders(w http.ResponseWriter, r *http.Request) {
+	var request ListPlatformBifrostProvidersRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListPlatformBifrostProviders(ctx, request.(ListPlatformBifrostProvidersRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListPlatformBifrostProviders")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListPlatformBifrostProvidersResponseObject); ok {
+		if err := validResponse.VisitListPlatformBifrostProvidersResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RevokePlatformBifrostProviderSecret operation middleware
+func (sh *strictHandler) RevokePlatformBifrostProviderSecret(w http.ResponseWriter, r *http.Request, providerId string) {
+	var request RevokePlatformBifrostProviderSecretRequestObject
+
+	request.ProviderId = providerId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.RevokePlatformBifrostProviderSecret(ctx, request.(RevokePlatformBifrostProviderSecretRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RevokePlatformBifrostProviderSecret")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RevokePlatformBifrostProviderSecretResponseObject); ok {
+		if err := validResponse.VisitRevokePlatformBifrostProviderSecretResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutPlatformBifrostProviderSecret operation middleware
+func (sh *strictHandler) PutPlatformBifrostProviderSecret(w http.ResponseWriter, r *http.Request, providerId string) {
+	var request PutPlatformBifrostProviderSecretRequestObject
+
+	request.ProviderId = providerId
+
+	var body PutPlatformBifrostProviderSecretJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PutPlatformBifrostProviderSecret(ctx, request.(PutPlatformBifrostProviderSecretRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutPlatformBifrostProviderSecret")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutPlatformBifrostProviderSecretResponseObject); ok {
+		if err := validResponse.VisitPutPlatformBifrostProviderSecretResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// TestPlatformBifrostProvider operation middleware
+func (sh *strictHandler) TestPlatformBifrostProvider(w http.ResponseWriter, r *http.Request, providerId string) {
+	var request TestPlatformBifrostProviderRequestObject
+
+	request.ProviderId = providerId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.TestPlatformBifrostProvider(ctx, request.(TestPlatformBifrostProviderRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "TestPlatformBifrostProvider")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(TestPlatformBifrostProviderResponseObject); ok {
+		if err := validResponse.VisitTestPlatformBifrostProviderResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ReloadPlatformBifrostConfig operation middleware
+func (sh *strictHandler) ReloadPlatformBifrostConfig(w http.ResponseWriter, r *http.Request) {
+	var request ReloadPlatformBifrostConfigRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ReloadPlatformBifrostConfig(ctx, request.(ReloadPlatformBifrostConfigRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ReloadPlatformBifrostConfig")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ReloadPlatformBifrostConfigResponseObject); ok {
+		if err := validResponse.VisitReloadPlatformBifrostConfigResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RestartPlatformBifrost operation middleware
+func (sh *strictHandler) RestartPlatformBifrost(w http.ResponseWriter, r *http.Request) {
+	var request RestartPlatformBifrostRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.RestartPlatformBifrost(ctx, request.(RestartPlatformBifrostRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RestartPlatformBifrost")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RestartPlatformBifrostResponseObject); ok {
+		if err := validResponse.VisitRestartPlatformBifrostResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetPlatformBifrostStatus operation middleware
+func (sh *strictHandler) GetPlatformBifrostStatus(w http.ResponseWriter, r *http.Request) {
+	var request GetPlatformBifrostStatusRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetPlatformBifrostStatus(ctx, request.(GetPlatformBifrostStatusRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetPlatformBifrostStatus")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetPlatformBifrostStatusResponseObject); ok {
+		if err := validResponse.VisitGetPlatformBifrostStatusResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ValidatePlatformBifrostConfig operation middleware
+func (sh *strictHandler) ValidatePlatformBifrostConfig(w http.ResponseWriter, r *http.Request) {
+	var request ValidatePlatformBifrostConfigRequestObject
+
+	var body ValidatePlatformBifrostConfigJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ValidatePlatformBifrostConfig(ctx, request.(ValidatePlatformBifrostConfigRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ValidatePlatformBifrostConfig")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ValidatePlatformBifrostConfigResponseObject); ok {
+		if err := validResponse.VisitValidatePlatformBifrostConfigResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetPlatformMaintenance operation middleware
+func (sh *strictHandler) GetPlatformMaintenance(w http.ResponseWriter, r *http.Request) {
+	var request GetPlatformMaintenanceRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetPlatformMaintenance(ctx, request.(GetPlatformMaintenanceRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetPlatformMaintenance")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetPlatformMaintenanceResponseObject); ok {
+		if err := validResponse.VisitGetPlatformMaintenanceResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutPlatformMaintenance operation middleware
+func (sh *strictHandler) PutPlatformMaintenance(w http.ResponseWriter, r *http.Request) {
+	var request PutPlatformMaintenanceRequestObject
+
+	var body PutPlatformMaintenanceJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PutPlatformMaintenance(ctx, request.(PutPlatformMaintenanceRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutPlatformMaintenance")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutPlatformMaintenanceResponseObject); ok {
+		if err := validResponse.VisitPutPlatformMaintenanceResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetPlatformOtelConfig operation middleware
+func (sh *strictHandler) GetPlatformOtelConfig(w http.ResponseWriter, r *http.Request) {
+	var request GetPlatformOtelConfigRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetPlatformOtelConfig(ctx, request.(GetPlatformOtelConfigRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetPlatformOtelConfig")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetPlatformOtelConfigResponseObject); ok {
+		if err := validResponse.VisitGetPlatformOtelConfigResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PutPlatformOtelConfig operation middleware
+func (sh *strictHandler) PutPlatformOtelConfig(w http.ResponseWriter, r *http.Request) {
+	var request PutPlatformOtelConfigRequestObject
+
+	var body PutPlatformOtelConfigJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.PutPlatformOtelConfig(ctx, request.(PutPlatformOtelConfigRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PutPlatformOtelConfig")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PutPlatformOtelConfigResponseObject); ok {
+		if err := validResponse.VisitPutPlatformOtelConfigResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ReloadPlatformOtelConfig operation middleware
+func (sh *strictHandler) ReloadPlatformOtelConfig(w http.ResponseWriter, r *http.Request) {
+	var request ReloadPlatformOtelConfigRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ReloadPlatformOtelConfig(ctx, request.(ReloadPlatformOtelConfigRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ReloadPlatformOtelConfig")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ReloadPlatformOtelConfigResponseObject); ok {
+		if err := validResponse.VisitReloadPlatformOtelConfigResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RestartPlatformOtel operation middleware
+func (sh *strictHandler) RestartPlatformOtel(w http.ResponseWriter, r *http.Request) {
+	var request RestartPlatformOtelRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.RestartPlatformOtel(ctx, request.(RestartPlatformOtelRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RestartPlatformOtel")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RestartPlatformOtelResponseObject); ok {
+		if err := validResponse.VisitRestartPlatformOtelResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetPlatformOtelStatus operation middleware
+func (sh *strictHandler) GetPlatformOtelStatus(w http.ResponseWriter, r *http.Request) {
+	var request GetPlatformOtelStatusRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetPlatformOtelStatus(ctx, request.(GetPlatformOtelStatusRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetPlatformOtelStatus")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetPlatformOtelStatusResponseObject); ok {
+		if err := validResponse.VisitGetPlatformOtelStatusResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ValidatePlatformOtelConfig operation middleware
+func (sh *strictHandler) ValidatePlatformOtelConfig(w http.ResponseWriter, r *http.Request) {
+	var request ValidatePlatformOtelConfigRequestObject
+
+	var body ValidatePlatformOtelConfigJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ValidatePlatformOtelConfig(ctx, request.(ValidatePlatformOtelConfigRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ValidatePlatformOtelConfig")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ValidatePlatformOtelConfigResponseObject); ok {
+		if err := validResponse.VisitValidatePlatformOtelConfigResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListPlatformSecrets operation middleware
+func (sh *strictHandler) ListPlatformSecrets(w http.ResponseWriter, r *http.Request) {
+	var request ListPlatformSecretsRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListPlatformSecrets(ctx, request.(ListPlatformSecretsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListPlatformSecrets")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListPlatformSecretsResponseObject); ok {
+		if err := validResponse.VisitListPlatformSecretsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreatePlatformSecret operation middleware
+func (sh *strictHandler) CreatePlatformSecret(w http.ResponseWriter, r *http.Request) {
+	var request CreatePlatformSecretRequestObject
+
+	var body CreatePlatformSecretJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CreatePlatformSecret(ctx, request.(CreatePlatformSecretRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreatePlatformSecret")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreatePlatformSecretResponseObject); ok {
+		if err := validResponse.VisitCreatePlatformSecretResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RevokePlatformSecret operation middleware
+func (sh *strictHandler) RevokePlatformSecret(w http.ResponseWriter, r *http.Request, secretId string) {
+	var request RevokePlatformSecretRequestObject
+
+	request.SecretId = secretId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.RevokePlatformSecret(ctx, request.(RevokePlatformSecretRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RevokePlatformSecret")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RevokePlatformSecretResponseObject); ok {
+		if err := validResponse.VisitRevokePlatformSecretResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RotatePlatformSecret operation middleware
+func (sh *strictHandler) RotatePlatformSecret(w http.ResponseWriter, r *http.Request, secretId string) {
+	var request RotatePlatformSecretRequestObject
+
+	request.SecretId = secretId
+
+	var body RotatePlatformSecretJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.RotatePlatformSecret(ctx, request.(RotatePlatformSecretRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RotatePlatformSecret")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RotatePlatformSecretResponseObject); ok {
+		if err := validResponse.VisitRotatePlatformSecretResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListInstalledPlugins operation middleware
 func (sh *strictHandler) ListInstalledPlugins(w http.ResponseWriter, r *http.Request, params ListInstalledPluginsParams) {
 	var request ListInstalledPluginsRequestObject
@@ -106876,396 +115712,431 @@ func (sh *strictHandler) ScimPatchUser(w http.ResponseWriter, r *http.Request, i
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"7L2Lcts49jf4KijtV/W395Ns2blM2l1Tu47jdDydxF5fur/5j7MiREISxiTABkDZmlSq9mn2wfZJtnAA",
-	"3iRSoi5O5BhdUxNZAkFczvnh3HDO15bPo5gzwpRsHX1tjQgOiICPl1iRSxJhyigb6i+kPyIR1p/UJCat",
-	"oxZligyJaH371m79QYSknOlfAyJ9QWMFf7ZedWIsFBqb3xEfIDUiqJ/QMEBqhBWSRIxJAN8K8ldCpGq1",
-	"Z98lldDD+KbfFWOBI6LsOE8SIbnQn6h+318JEZNWu8VwpJ/zza/zemy3zgISxVwR5k9+J5OsK7MYeV+F",
-	"Zh3drthphB8+EjZUo9bRweGbdsVLPtKIqrphhvBjscOADHASqtbRq25b906jJGodHXb1X5SZvw7as1vx",
-	"rd0SRMacSQLL8xYHl3ZZj/RuM0UYfMRxHFIf623ajwXvhyT6n/+WZgvJA47ikJgnAvOCMQ5p0CtskcIq",
-	"ka2jbrulqNKN9bsKe2iHhvs8UUf9ELO71rfiDP+HIIPWUet/289JcN/8KvcvzIDMfMoEVXzJt3brhLNB",
-	"SP31ZuennVRO6yT/9ZHmlL3hW7v1nos+DQLC1prRIOulckrvCz8/0pzyV2gOY4oIhsM1adB2Ujml9BWI",
-	"CAEc/0jzmnrPt3brM1fvecKCtSbHuOoNoJfK2X3mCqU/P9LE8ld8awP6A2KR9aZ1eXx92vt49uns+vRd",
-	"9cz0m1BoX/Vokyu95Vu7dcNwokZc0P+sOcEUGH1BAsIUxaGsnmfpjY82z9JbzDzHmIa4nw56xWn2uerx",
-	"wSCkjNRgP1fINkBcoCSWShAcoaQwgMc7Exq8XAspeqewsnLKymsxzrrpDTANSQ3L5m9DWbNHmv/sq75l",
-	"3YIUcOz7PDFzLT95Ifi/ia9S0UyvFPKwaS09tCOJL4hCmAVIEYaZQj4Pk4hJxMiYCCSISgQjwe5eq92K",
-	"BY+JUNRIHr4gWJGgh+G1Ay4i/akVYEU6ikYFckilpHaLAjPGWGmMbR21/u9/dTu/HHc+/OP3T58vOtd/",
-	"dP77y9fD19/+R9WzRpT6OvtDHGLWMz3P/CbDZFgtFNpveF+vj256HFMrHTZZwpj27siksIQjLEcbWMcp",
-	"wUH/pt+sF1QqHMX6+WXWeqo/zDijPg7Rzcezd6m0fnxxhu7IBIa20taEWKpeImsmcZ2OPX1fxKVCgviE",
-	"KaThTOOqr9cgFfxQIikbIjWiMh1YszmnNFIewIckwqwjCA5g80LcJyEacDE9+ZnuBBnzu4Wzuh8Rlo0V",
-	"3WOJ7HNtRAfp5+ZzkD6PDWXU7Z3H+/8+wr7y0AmWfcqQeQQNBWZ6FRUvLR1VJJKV3JHClRB40jKqxV8J",
-	"FfrI/JemH7ug2ZjaRWL9UstDJ6bR7BTsWiM/JetUlbH8YTadIG+UDHlP3vX+v//n//WQZTDOfIKSmDNE",
-	"GdUHcdbNT8lTd5VYFGItJT+o6iVKUaawVuka/Yo4CyeIKomuPhx3Dl+9NohFJZKKCxIgrJ+Xas8xuGPw",
-	"BQz+kcoqWQMPKYNdDqnUAhuygka6BRLtxBkBG5KVcGRqSiQNjspsotmHeQKVPdBnlqHdYuRB9fzMsFSe",
-	"xnmM/0oIMj/rpR4Q5Y+AlPRzKMZDYkgi4kIjl0xCJRF5oJXMM73oMPLqpY0FHxsdupEEYpqvKcVhJu+J",
-	"qCQe89OSEl72UH+yuqi3imgZEIWpXrw1xcw7yqpFSZGkUuZqHacqRJWUmkQRFpNqFuY87Pk4DNd4eaW4",
-	"mwRUnY5Jc61BP9Aj+ol1ac5PdbRZ8vEVr6HGJWhBa7PrbJXGo8pB6B96sSDjyl8fhex4onxeo/mIJCR1",
-	"ms+65KqwGBLVVHfKiOn0IeaigqSulEh8lWhB4x9X558RgXYoxpOQg8XXSi79CfJ+O71G+zim++ODfaC6",
-	"fdPaM7DrGSL4u9bgPcQF8o59n8TqCBX1fPMrlanIYU7oKTFxhCnrgb4/O+I/R0SNiJEhDIX/l4STqgOP",
-	"aYlJjw0pgWmIxkTQASUB8kOCtaSFVTpHTaWFg6HPuW4COFettH9Ooj4RcIDCGwzPIcr8MAlIgChDHpwj",
-	"nu42cxd0Z90F7ZYZQ42Ic3N9kkvBqZhD0nFrQWdIGBFYLSPeZGfz1LEqAn0uZLKBWdIOCB5BeaIRVv4o",
-	"1QXsYAY0VETIkrgz9/DP4W1FASA24owGQSsLpBJllRhQHHpTKSAlgPIutUtkWSUpvMUhZj5AAg4CqoeI",
-	"w4sCZSuRkFm/Cjx0hAaUhIFEWBCk1y0kyrCdnhm/NzoY9e+IQn0y4NAqIGhHYw06eLNbmFxhRCHvNzxG",
-	"+iHvr2t5Mpa9nhnG183ID3KED1+9rj6e6X9IqSPK1OuXrXaVo3R2aXjTA7bP1z5YrUzYi8CSWXWKjrHC",
-	"1QesJoZEEbHWqbGa5AY0+N0MiZRJOIwoZ9XiWEQiLia9kohSQG29uKE0kuY8o6RPIitdzfw6zt3pKxHV",
-	"yQgzRpqqCr5pvSZxPeqShwQHvXXFttrNEDxRNsph81th2abpXtjm63J6eI8nspZEV2PDMfXJWhuwzrNg",
-	"YtKawZgsNex6DhR8TIMa3Tb9sQciRBXJkGGdjiJ4SOaeE5WqH2koSqf0dMKZEjxc7pCfevhxDvsTzjTT",
-	"ZI62RlSfP7Im5a8LEhYMv/sp9yjKYYyFFoTW0vOMO7MZbcK8jV2tEHXUnD7tQ5napyXqiDINzgijVBco",
-	"Ww1nSWB1IzDaOUCKo4PDLvJHWGBfI/Hu3jJW2stUnZyyze7kRlutkvL+v5H+Y7eNrD9Zz2yI9UkII7JP",
-	"R1gJ+gCc4OM4zrkTaIyL/5IoJiKiUh9Scklr78wGvgOMb8i05kB4Yl7iWlaB80USwjZzupQ9B806K4ga",
-	"DZjtlAFrRmnsZnMuKz75OEfA+5AQdUlSU8+0bBLexNVyCQ5DG0n6SSvK1Y36WJI/apeq3YLg0vpf3lWf",
-	"tRr5iX9HguNqkXzIay1+1UqCngAJrogALqmKmzWqQp11jhERNPZlwILbd13y+yqbhmk6b+GkeX7eb3Kj",
-	"IxpxoT7ULaC8o2Eo3yYsCOdut1RYqNptm2NVV1zhcP7+JPGi3zUvXxF/keow39xjB5nvgKWMIk3m3bUt",
-	"B82yy/ScShOYJcnCruYU96WOnQt7OcPSj8WSyzLdHHSHuO1PdXxIpMTD6jFEPEjCWhViKHC0PDPNJ/xV",
-	"CXpVasx+qwXdaXrNyDRdgWyZ7B60c5rOybb0lio6O2MDIgjzyScekCVVm/Kzj3OsffLj37Ai93iy3Njy",
-	"5x5tXJo7GxsZIj/uwb2Ltc0MYmgNXT6PIlzDfITp1wbVp/mI4FCNNu4vqxfMEjZlFynwFo7isGwIKowU",
-	"BPnq53gialhdcZ7aApXATKYi0SzzivBR7E+fKsT541LMjY/DkAhEIX5ZTYAQjKElpYdU4wLD+oOq98ZF",
-	"xKty58LTvfnBUdVvvPl49q5S/Uo7TQM4pyZY2Zlui3bI3nAPediPiLdb17Vq2iWEdOGQ4oJX6h9/XkMM",
-	"rfKQH2IaVb4koDIO8aRXrauexwZY0KistNqnkH6qulseYcqq1hm0STt60wrtwCiPbpNu94Wf7xL8TYya",
-	"+r/XrBGJTDBFE8IiHd0Y4SAQRMqSo9B0s3QgXSKJMEu/wwWSCRC7JeABJcL43RImiOTh2CJXw1ixJktv",
-	"d3zABbonfeSHVIu+1WYCApp5JfFbkrJNiuPf8SQNvN22mUgsiCSsOvJOJv3a3U4XZsfTC2b3WX/MN7l6",
-	"ZWybRlvQwJmpxYG0SzPidrbzBXCwnJcR8ZdKNIu4mLynYVMjhfXVDGhIfrRhMb9vUGGnqzkCbSjJQuTX",
-	"wl+wpCGl8rSYXOTWpNklPh0MiCFaS2LeDu//u63Be9dDPo5xn4b6DIkxFRLhMOT3JMisbLjy3IGgAiqm",
-	"TgBDBO15Z81+wfL1vc6d7wWw8bxtuIJggCxUwry7k652aU/MRpAxDhNckDTlCAsSIMIGXPhENA6byKnj",
-	"AlNRqdRvHpCmtQ8AkBJw2F0pL1sVfpzTwL8oOH4aIAingd9L/UHrWjvhpKgLyZorJ6/nd4urBWwpkxoH",
-	"mCABFcRXvURQkF+r0GKKGmbPUtYIKIwFW6kFSFEZKFhLayaIEI2J6Kcynz7LvTby7gVVRH/AQUSZ/pDI",
-	"uqOQ9/9d+wqzEEhLGVr+19KelOnL+lzpniUJB/rfooerCZHr90K4YyUZX4S4qWstDvG6LjVStjRnxNhU",
-	"6aoknTAZUnbGpMJh2Hgq+hnZo+YpEqwdJiQrw1vBU4Tsz0gQnwvwvpjwRKyQHYC5a6hPWIiSQzt9njCI",
-	"vvcCOiRSeUaXgqgbEhQdNfvmfXJ3zygDQyLVvFMqvZPRB3MoMg9oMRGikiySvn7ZGZGHuZJdtnTN4/2o",
-	"RGbhsyQO91iirKN8EYJ1r2nk07UvjLF/h4fEyNw7B53XL5E+4oSPJUEh0VAo23oxqNL/cv3/XKDRJB4R",
-	"VuO3i5N+SOWoCv7/SGM0szZohGG9uZjRLu4Yv2fVIjkdMqxppcfvKq6NiITkoZRmP/9LotPg8NWrg19Q",
-	"9nAeMZp6BTFSIgHPYj6+8sWVwnExrkvIcZZt3BWJ/iACHe5197rZ3ppp7DWTFi94SP3JZdJYGo/hgZ5I",
-	"1pbG7VWXHme9O8qCno9FMG+xyUMcUp+qcJLdkuEMYYZMpEwHyzt7ZHR0fygNlUO64+olni9XHr7uZC5k",
-	"dCK4fzfQMPIWS/Li0Civ6WFnVgWBiU/w+9XvhAmCZdWe1+m0elEwS6/aWTk7o00Yj/EZVOu2hfDyua52",
-	"6KjAPwmjf+l9oWoEkkEuyrWNt3zXq3e5V3jcdfexID4JCPOJ6QLteFwM7dkuZk7gdnqaeIAYnk23UoOa",
-	"WhapeW9AfGoy25g4fC3zazkcxAt5Z7vvh9y/8/a9gLBJzTtqGVZvXkSlor4+kvxECML8ScawlPkCjmYS",
-	"oIgzrgz9hRNN35qLJgjknRI416uRevd7flXo4FtD+ejk9KMmHGGtFlpJoOFU8ILuN0CeYSgPjbGgmhKW",
-	"hpUzFidV4bEFhgnIAO57clAvrBipj+CLm1xXBA6jGnO4QIGYdETCIEz+4vxqttW+0md3hQUAS9Kr3afT",
-	"h5j4IK3CFuU5jzSb8+pN9E0cFtrxuh6y4p9EGDFyD7PbbbhrzdCweGMB1g4i+Jug4XIgePqgZ8qGJWCz",
-	"5jqLRL/mNwdMBijRkTSwWM3NLu4+IhAWkU8mYoB9uwTFewb6XLo5g8k/GwD81dg2iczSQEBTIqReNw8x",
-	"TYwh/U+dUbUaKi3D1mKkBch0KKuBJGwsn4+WxnBrrgkV2RluAlm6eyykzI0wKVSmALk0LsqLRGXYuF54",
-	"XTVOtpFM4pgLYGNCATYwkpQNw7K8ksSSCKX3TYunmEkzJRyivpYc0Jhi5Bl5b2VArQXSKMaCdDALOvIe",
-	"x5p/zQg7xaFVYiu/bwqt5vZBjwZyDtWllrhpwJP6JDI9IKx4ZE9mY/JEUqs1hUUrWeFWjNacssaVgrZr",
-	"Bh9jqvVa09TgtOJwPR8MoyOC/kpIos9zM729OFEekhMGWxBplNyx8AHz1Zqxtaqm5lQbKljN1Nt1eF1M",
-	"n1ma6qrIquoo+xHHV/X4NnpeLfmKCk55C2BQ5hAgFruaZebgrJ4v5lqnpwTHyii4rdIhVjgYl9mNxecl",
-	"mQbZ3LVZ/Y7HOBkbz2jxqXgJ6RaqwrL195oC6w48HwsxSW+VSjzWgJf37aE4N2ikMTwhZ0MQW/UjgyQM",
-	"0+fM7VtzLGh8JMxCqAXZFDdzHpNV9kloVH30nIQ8CTqKd/pcZd3pAyd7lV7UErRLtKMJeECHe/4IsyEJ",
-	"PLRfAvXdZeLH64F7w86L6vvCx2FYBhOz9ODfym91rwAdVTM1SzrPvsRN6jm462s3uXhCSnRPRHaQ6q0J",
-	"SEi1dl59MuUnwFKX+utDlFL4WSu+qMzajXnzmkh17FdfB7qC7Hqpt6bkp5ynnJesDQM6Jh2pSJwSBGFD",
-	"ykiFvygCNSuR88ShiDOisJgg01qfRzdXRgzwYjzx7FjLgSwBT0oZDhlc0YdoIhMit4SUno1EcR4iLIZJ",
-	"RJhCEY6RDQfWqzPCIujA6YACooivuJCVwYH9qgvGb3kpXkbjb5gMUUyEnlKKgvnxOxu3K/i9JKLXx/4d",
-	"YfPW07ZEtmU5zCUO8eRe0OFIdSI/hgPPNNeqgf2KKH9vd+4gFCWiwQiUeaevobMHd+5CIjX0eyH3cdjj",
-	"LJzAKW8bQGRizXGeRhrPRvRwhkDs3Mn8jQZt9SfyQHyQG/DEOAcZNLD2fP3RKAvw4wgL+JCnFu3lPWXx",
-	"b0RpHa3OeynokFaaLhkyv+k9AOVed2ruwZJ0HMNMzrkn/RHnIJBA4I7+wLU4XvNeQXwa0/RmSp2qnijj",
-	"MLPR1/swY5Q/u9xpZC/xZnfbFxCDbY4iCK/1cKJ4PSUUSKUJcUiqKoZwDRlTkP4RjbhU4NXiAt1cfqyW",
-	"GCEV1gJVSNIoCU3qtIShEXjmhub+WcJSf5ENPao+avJELnUwZMadublzBq4eNucVkt+1xjKYcZ+ATSFD",
-	"+tRfbnmZ4TEdYsMCQGs94JLdpaRBfeJszD4y5xTS2r21JpdkkdxlJ0vn2461YOjBhBPd/z0WAQpB0eYI",
-	"pwKbFuqMFDE3PdJigaZw9K5uDciy6ujBgqVML17l5ttGlTTL4LF2OmtpM+dAKkCz7mokeDI0udRgTewo",
-	"VMIYCdGO96r7AhVSEXuIDlBApc8ZAy1mt0bPN5lxeiaT4RyG4mkSHX0SSgrMk9owyhucif4+ZgFc30zN",
-	"XGVjiKfnnCYmsg1yU2PNeKshTJ/ZmVsSYCuRJtvPlZZ9XmkUM0qjBTNNvVor8X5FpSHpVrvLaO8ZceST",
-	"ndbjU35GO7lDiAWFu632NoNtRznb3ZxaPx8I6lTCd6nrrhRiOIfd25Y6UvHonjK4r2G193ZhckiLo23r",
-	"PQ2sK5UoHGCF27AyC3RLIBhc9MFW5KfKQLRXs3F5pqhsV0obl6NwkIh0WoHQP7NpZf/F4VKup80qgXYJ",
-	"YJ7LqXLFJyuR73LK2JXmKLVbV1gvSOeJWXWq0EIetqlCCFRzzoyOkjmOKx3Gc3wgG1cN9ajmcEdMYwKZ",
-	"1WH0ULNFKxxaS7B1W3LrlVZKeqnJytP0AGKlpvE28kCgsRPU+FVnKVso9+gGiEgfh4bZIK9bTsQ5G9ZI",
-	"PD9GF7b522cuT/p1l4CzlJUVUUwcqmE0uyFYGHNdNge4neTXEk9NJq2pmEX4NX1H4QYgTLAyjDGRo2t+",
-	"RxrHMiZy1FP6gUL0kCBDKpWwOZv1j8WAIi/3rXpZdJFWM9bKu16TGE+Pzw7BZAHWIyNiqex4c4OKCi+w",
-	"YYlpoPpqsBqHWOlxVay/fhPjGhN9u7Tp9TWUPqWhK2agFQ38yDL2PekbviYsiTRV6CZ6+n7UarfuSb9A",
-	"CQ1unJzfMyLKt01WzHA650pKtgwL8xtf2i3NKHdjaU6mBI9EjvZTSk/pyGRBsTJxPLtBQBfLRVAvoRHk",
-	"OknmI4TXT8DHC4JDIoBPU3N0yIdoB5h2D8a2l06k7s7DI1JjhZpaiTvv5q8uRMyDoHh88Vm20fuTT/Ci",
-	"P0kfwSB3INiqw1k4+XUKY7SkfnxxliW1l/rBkA+H1bEU32rJT0xM9HRD1LQAOenZ+On1Ai9LL/xamZf+",
-	"novABoqHJhJomWjxQojuhlMaXxrzVtNlM61/8K2xx7sTkqfcq0t7QMIFSQwFiYhWMHrTVrqSJ0PVZK5e",
-	"92bzZdKYA5LlqL6NCBMUxP97qkaZyQadXHa6B11QvkMkSWjflGp20DW0OUSJxEOCbObuR7lNmHmi1ySw",
-	"YMk0RQNik8s2kJHXGVluvK7LayYMBawo+wg+oDU6YWmfbcOCLSzbeTA2IyrTNuuGfFA27JHBoDJDth1T",
-	"eqcZZU8g80SmBUH1BwL24B2cKN5GjDPSRiG/b6OIBDSJ2mhEhyM4uSL8UKdnmhf1UiSoHo+fCacaJmQM",
-	"kZRm4QQZ5MNN5RIYFhjR7a2V9Gqdubeyb76EDsw35pT0cWjbG+deXesag3y2YXN2OxakMwjpcKRmGByC",
-	"oeL0ur9SGLAhX+jV971MSgsosYA4mu6yzOUVi9tOSdJuMktwWLM2Jt3McsmQ5yShsYl06iD7Rv/+NvHv",
-	"qnwOlzwMSdBJYgufoLoRYUJxI+oL3gl4GGKBfC6VCVPhzLhToKaEniwUQwAXnAy1LMcHYEjLd3HHQHTV",
-	"aU3hbpTuvAevkw1xrj9RpGlbIhWNQMnIsowu/0IIUe5lCeIbPBFhcZfEy71ljQFK4nMWNG1tVJ1Flj2g",
-	"HVC7TqBA3YxeV1yVrNOaaUyvSLtq9xfu1pc5VH6mSIUuo7+l/yGBJfGQBEOQPUCd75OQa3wbGncQ8HNT",
-	"saWNaul6qQotSUB5j7I4Ub3lNtE8yRO1/KOrMx4Nw3qvb+GaP4S18UEBKjR46AU2+2AUSgzh4nuPUTRk",
-	"GYjIIKwmE/umZL9NIFG2oBUeK7M5+sQUtJ8Yx4hxIu9AfTJ7VPUn/K5tDnk4rlKVvpeWtKi5zLqO+hPh",
-	"Icnxc3Zai1LJ9aK6XHIr4GwmYlWrYbVZqOcVf2mW33r5/f4rwZAnqmFzgRUBp1BvXgI6wTmI82uR89oV",
-	"mJaCrGmZcsV33iW1TpkeZQF5qDHkr3hgtlsJo6oOW6rMpFByxCb1y3GpyPdTKFwgvcIZXGCbnG5/2NF8",
-	"aUTBCvsBEeZyYPmUhvzLadVCLUNKEmOBIYLow81v5wjicZEZpn1mIHiE3v7z/PcM2nQvKbZ1snI99rbZ",
-	"HKl00isdCNWG5vmUMCV5VwnnGoWX78bEQ5mJL//0chX7SoJVRQgYLPPyg5g5bpbvYu1qWlzh0K7icnBs",
-	"nqxghVV6Gache40f2ZDgbtdvipwsTaYbW7VT7TJ3TM1kapTV67x4DdtzyjJe+TS6JHkGyOZeoOKTj5MX",
-	"9Mrcr1hyWOahRxoRHbKzotOsgfVW0iHrUdaz5o4fnsbtB5VBWksyqo8ZSWNVm9t4qs6OqzvaOI2PSey9",
-	"Fcn4agXrRV6uPGPP9/PYzKs1QKck66KcWpectmofrwn2RwXYaLCdSj/SM/YLyoY/2l8GwF+7r0OOw43n",
-	"GgaCXrf26yZtsFLxOF47F+TMoT1DD78JzJIQi0JWAOsnNxJwH+QjY6alaX7uNoTeE2HEYRL1SQARlfoQ",
-	"nycF+9gfkZ4gOCgIHY1sKfo5cMsv92A2tOUeM5azpR6xJrOlnskdRks9Ni21NcksymAJg97SM5tWJ4vP",
-	"1/Xbrtjoyk2cXraKJZmabpX49qe52XLKAgipa4h59j5Mj9jHnlgRHBvasNHwCmM/SQRVkyst9acVJ6HG",
-	"+syqgvVP3vWmizm1bJ0SODYJFsaGYN40Uio2kaw0emt+O/raoHl+mpkm79P1/cef14vf9w1YesArri6a",
-	"bBjWoKmJQyRqBGBn8i6BYeDD9fUFzC4XjJGefQc0HVPePhlymwYnzwuh6cPUQ9tDv2UJBvpYQjDur4hA",
-	"beH0ooTP4wlKWEAEwjHd5zFh+t+9LBzzqAWjOb44K5RkOGqNDwB/TPPWUevF3sFe1zgzR7CBWZ1ls09y",
-	"/6v9dBZ8gzxsxo2XjfYs0OcCUcd+6oWJscARUUTI1tG/vraofi3kO04lmlbWY6uIF0Y3MRpklfTyBVzU",
-	"JpJK/37Y7RaKv9pyp6VyzxAy/wAXckxgS9753FLBdipAClMxcr+3oIJBALP72vpfnQ96awulUKo6tg/s",
-	"p82+tVv/q3OJFflII6o6lyTClNmoqXnP60fyxjC8l2YRqp7KFmv/LQ5SDQweOVj8yA3DiRpxoY9489CL",
-	"xQ+956JPg4Aw88TLxU985uo9T5h9xS+LHzjhbBBSA+UvDw8XP/CHuZBil/3lYYN3ZDtjpv6qyRKfMQ2p",
-	"ODQPvGi0wGNMQ328lLAUeCaDsH99+dbOQfVfXzQT2BAjw3Ypnmq+x0MJ8beWc/Xx99DBSUBN/E6LPNgx",
-	"mu/V6D9ZTl19lGpuhOy3aQ96Lg+dVOxsxSFmDCwwDx1jB2gdtY4vzjrHJyfnN5+vr2xic1NRpgwQN5Aw",
-	"9PExol297Pnr9s8CEsUcTNN6TQ2qAG+85cFkdUCZZ2+ZPjm/TU/pm4M2B20O2grQZgBjU+gGeb/Xh7dv",
-	"7bni0b4JjpW1YtJHKtUn2+ZHYuBJIiTXqt7ClkArrbVFr9Tbo/e8MPKpeuJLuYaO802c9gox8qB6vpnj",
-	"YpdnjaHfAaQDyG0GSI0lKMrAZHPCn+lzJdmPywrQO2NjqoiBPSf5OcnPAZsDtnnAZvDCQttmBb9Voa2h",
-	"3Lf/NZFEWDuZyes0C4eXJOLj7wKHFX2Z8X0PXC1B2suqa5cQXtBy3P68ud2ww1Zx+wIjlmHdSw4pD35W",
-	"9nVikROLHFBuoUHMgBoSBn62TDbSHVZLSIWKch0+JkLQwDC2TdlXBtqLRJ3mD5xn7Z32+KNg8rRYEdBh",
-	"pcPKrcbKi0ShAuIgXkCQFDJLNS5Xh80shU1D4Dz9fH12/fH002k1eA5CYhwHdWEW73WDdyZP2Pdifig+",
-	"6pjeMf3WB0MA+6AgZY+U1zMmneZzyhoaxZdl84uPx9fvzy8/VbA41Oed6yK8gBYzws4zcOoZpHEePQdg",
-	"z9WjF1ve317o2v+q/7FW7jr1DRi5ibpm+nK6mhPXHNo9Ox0tNiixFtatp45Vg11MO3dkMl9IO4Z5PSUx",
-	"rXztpHXYPXzdOTjsHHSvu90j+N9/t8w1k1b34B/dyv8OcuT2aSe74tWy6calufVjvz1KJGl9+faluTEe",
-	"1lSvrsMvh19PQFrDMUV3BgUyU3xM4Zs1wlNj2rsjkykIo5qdTdn3KRi7uf7QOb44+/30n3OisE6A9Q2D",
-	"LY1ZG5SnlkaPpthRnGDGcJuXwjaEoXp/80txtvueuVHYSy8O9rhZnMdaMrNYZuECh7gOcbcbcQ2hppi7",
-	"PZBbITnuf70jk4WBYGN+V4vIFaoydOlitxxDbk/slqbgLWdIUz5tkS6XtnqORvd09s7w7nDsOatyOQbk",
-	"OJZ+t/pV6gJzNQqsuri4PP/j+GMNjO1/TT8uSseQvrdRzFTW55YmZMgW0UGJg5Ktz8iQs94TAZJ9zOS9",
-	"ya5TbT06ht+/B6Y4556DQgeFPwMUGszYHBpajNowHiYBVft5GuTKwviXYI+VCNs8bx0wvQZtZBSjToyH",
-	"lEG2rlBLknyARliOOv4IQ8VceIdN+n3LIEm4B9/ZpMVeVs3HFG38LwnV48dZ9gu042HfV7YcUl7f1BRA",
-	"8nb3btkt66BTNuDCz1P2yhEWJEAnWPYpQ8T8KtCOZ5f2CH3l/X8fmfG19TuPkD5yvkGPHXTOwgny+D0j",
-	"wjMVrEFH9+DygUkTHBNh6pr/ijxzgcBrI29MyT18wiy4ZQh5Zq90N5BNfUyQ97L7Qk/bcKQH7zsOAqFJ",
-	"iw0RZtwU/oX1hgUxKyHsVngvuy8R46o30AzqmaptWL9MkEEicWhXXfB7U3o9rXWtsBgSBaWr4KVXSRxz",
-	"oWRe8m1AQ1t6sz9BHvYVh0mZPKWmujGzn0xhfq8Nk0yLH5s3pGWQbUub/15/lJT5xLM1wROmaGimf5Wn",
-	"E0z93dN5BWfL2CLKkHesp3qqaUn31GpXWTiyJt/BxtGerYitlzTNe9+fIPKAfYVgbYuVuHfI3nAPeYkk",
-	"whJ7EmZkbvag8ns5kYpEpu4niCJ/JURMindCFBetBWLHgiEfvtYMLbCvvz4R3L8bpOV40wrimhw02XBV",
-	"NxCb7PbxRzIkmllMnbKqgWTp19cZSLaLlDM0JqKPNI5xbirDzdkM3d96r/ZxjPs0pAoKgMH3SDNg3Utt",
-	"rvh1XmmRQ5A0/6NAWuKte6NpvuY7C7XoC3xSv6mmuuF678zq1GdV3g1XZkXroVR9Vrze4/D/RAgu6jkw",
-	"r/+xxNDOmB8mUh8Xl+9P0IsXL35BIdcyRV+DPuLMbnxemHvHwwoZXPg7MkBbOyT4ee0BJXHcbED+35EB",
-	"+9oBwc+tRzO4wBNaQDn2IwLnAWRTzeS166JsUxJaUIyHeqXGOEymIoosMx+1NNvvkQfit9oWbs115aO5",
-	"bvCyE/3w+qDgRE8Tg9c60g+7Wt3BcqRBZc3/bE+9WJCxfuWa/y2IATiAFqa6S0uOSBgWSuQctYDTtNZs",
-	"+fmoFfOwA9927rm4g5qbrbwGSe0KveiC1A1AdNTaz57dF0QLPXvqQbW+fQFVbUOuhEzM+IHOhBPsj0jn",
-	"hDMleEWJguPwHk8k8hjvSMUF8ZDkRuKKSECxoCRN4Aw5qFNBEtLdy735gNH6SNldhQLx/gS9OXzzBllN",
-	"QaNrSNkd2vEMNuzt7RnU+hUJEv79FpbqtuXtmvKzEdeyNh4SicgDlWrRKKzif8KjiFboM78U5AcAVB9L",
-	"U8SdKiRHXChQYNAOFygg491UqjDYA7nbjy/OEGVSYeaThqNxZghnhvhhzp3CaVY0RMApuLpJFh5v6qK+",
-	"OOsc37w7u66yPzzEtgJ0pf3h9MGoqCXrQ72Noc6ccMsa2hOMNp0lJjcKMZJaOZXIC8vqpPdI1odMMdfg",
-	"+fLgTRedXP2BdjyTLP/vvhx7CPBpgJNQoX3kHfs+idURUuRB7evfd0ExZ+Q+pIx0AhIaekX/uDr/nPfE",
-	"Ai0oQWdZF0Ux6qFjW5jutH5uCuknYqav+T2ZXmB2N0ya+ZEA2YfhOcrGmhfTNQeJS1ptH3kvDw/ROOPV",
-	"3gDTkASeHpWxfzBYrF9evvob8qBMARGVFgFDUD/WJmDGgCQRFIf0P+ZQNCuBdjy9fW3kwYpBhVAv3YQ9",
-	"9M5suUSKI2iIEhYSKecs+uLNRVTm5bXrJHRbqKF43BGWRBpKfDlutVsgcrdbps+C8LKKUl0yjTjLhrNs",
-	"OMvGhi0bzlix3cYK/d1pJhrlIt3V1PFrhR/TsmCmAOGoBwdm6si19Z8P2i3TfCaQ39ggXqWB/M7Q8fMa",
-	"OpoZMiwB6kerBIdpmjXfVlHt52o5tJp4W19vWzS4bR3dzlna21b7toUVtKqiLfO7plFosoBK09aUM2ie",
-	"ETr8YDcNfoENgm8zUjIjXfO/rEvzljX/u219u2Wt8pZXFLWyysL0PvpyXLWJmTJitk2rJDNbR4M2Vm1Y",
-	"97bh7bYh4LZZ3bbmh7ah1rYl/bZd33a2ovDpltXvfrtqy9sLNrldjzHteuZqZ7TQBiZuV3JYu4J52/B3",
-	"e13KaK9NDIso4XtbFdPjxxJSgBVeZEc7MSdn5x2VMZdUVVbsPFYK+yPIejWgIdGnNRpR/ZdWlvk9CzkO",
-	"oKbdydUf+5/faQzaByAyI3IWTmfhdBbOJ2XhtJaULbZxqtG+P+Jckk5aeqc20vQE2tUWCnOxoXOE1rSM",
-	"swsNLSKWw5/V8Kd89xbYsqocV6JG89ElTvoh9TtpRXp4gjCl6b3gLaBDRgJzNHdCOiYBMoghkEEXRBk0",
-	"7Gs+bhDxeXP9ofPx/Lezz52TD+fnV6eXs5AU8iFl9Uj0EX52COQQyCHQFiBQyo6rAw958EeYaRUDM0Rt",
-	"rXHQizBKRa2NIQtP1Fxo0b87bHHY4vSxny/iJOXu5lA1pYHdC6pIpoJJEg4a3XJpgEyCDASRo3poujQN",
-	"rjI8dBDlIMqJPz9c/LF8WRBUNqyBWWRARipaQdu6uj6+vO6cvJ0FHSn5vo/DsI/9u9qcBVeSn6RtHL86",
-	"fn3i/HolOfJzel6dWc+CCyRIQAXxlY3U+RXNcLCkbBiSTiIJ0qxKNsO0UmGh5nHsFTRw7OrY9SdgV2mJ",
-	"eXVehR4knJznZ+9Ocr7tkwEXBGE2SQ9w4+aUa/Fpn4YhZcP9Pg4xjK4+HdBb2+R7sWr6PseqTlnf+oQ9",
-	"/Yw5Uta3nLW62zTtoIHafvb5/ell5+Ty9N3ZVEmwlL/9EfHv5hoUTWrUk7Sd09odVjms+lkTIPs5m6+D",
-	"V+WEqxsFLMrGnPpkftLVs7TRc8y5mmGOS7nqoOy53sqlOQJsp+CVSDwkc0HsRprUGA7BHII5BHt2CJZY",
-	"9t9O+Lon/RHnd/OcvZCN761p/6dt7rRHpz06o/RW+HxNskzLz+g+Y9Cl8KaR+zd9Ryz4mAZEQEQuVolo",
-	"4kqaA0Uh78v9JA45DuQi+9XbkPdvoKnDoOUwKOR9B0BOYnoS5isNCShJ2TxDMg0UawTJ9YEFFkPV1T8/",
-	"n3Tefjx/W4VTX+UIz62qAYzWJPu9HOHtLKXhoMJBxRPxyhleWx0gyorVmvjA1Xxr9luunqklmytnA3Iw",
-	"9XxtQH1eum8Nf64OU3ypy9Zvz68X1nzWDOrUqaVkJO6wx2HPE9GmuFoHfKaUqFXQZ0pK2qdRmjapGpXO",
-	"4HeHSg6VHCr9dKhkmHsLUelrn6sFBdlNWfNKYKqw8EB/rhq7Y71tYT1DB+uy3lRU4GrqSK359NF464s7",
-	"hd0p7KCgaD5dDwc2YpXAyh/NAsFNHOAtPGedIuEgzEHYtkCYAYntVST2fc7GREhY/vmuoZNSyx+FeT+D",
-	"r6m4ks7p5JDx+Tqd/ClMSRGy/P3KAp8/xWhNIfPk/PMfp5dXx9dn558XOqZK3OxEwR8hCpYB1SGfQ76n",
-	"cP+1jBvrQ19ZStwQ9tXJjXmtx2psNNncnXbstGOHhA4J55d8+OE2vjqQGwrM5gRMGlfAb6aRcwg4vHB4",
-	"8V0cAmiYstyP9QskFZhwkTw6JjjRx0GZg7InDmUXyaag7BGdA5SZEvGpb2AO4p0Vmzrcc7jncM/h3hzc",
-	"o2W82Eb0i0jExWSuT/QTNHlPQ+I8out4RPN1dP5QB4zP1x9qIAdKHhdR0SLRygqufb5J8Z2Ls86n00/n",
-	"l/9chIv7epC14HhJcFBg6iduHCvCk8MRhyPbjCOa84o48sNhpMZQ9qcW3B4dIpzO6JDNIdvPgWyAGJuD",
-	"trLm+CgiUsICXh8iccMCbvjvBAq6Ogh0EOgg0EHgvOsELOApAvopaGwpBsYh9sHyVus5uIL4iYusncM/",
-	"5zZwwOeArwL4rmzkR1wAi230GQieKMoWlIy5TBs5l8HqLgO7iM5f4BDx+foLRI4kKRpmX61s5hM5ZzWR",
-	"Ay/Pb67PPp8uvCeVMqyT8n6ElJfBpcM1h2tP4HaUyNBiLWAri3orI1uduKcI9kf7dmZzCkNAgfFr3Tgt",
-	"/u1Q8EegYGkLHBQ6KNxupVejBgKMSeutF/AQvl8DDM3zDaHw+vT45EMJB/2RbhouyBmSNnqOKeXt5J2G",
-	"6uDrGWf4yBEgu+GefrV6Xo+cs5qA18mH48+fTz8uzuRhu3UJnZdKvpFuhsMjh0dPou58yuVrAdJUto1V",
-	"EalCotr/aj/ZRM91d89r4apClcx63M4AW4chDkOezA30DQHIxiSaeelpHx8jnMnJQZuDtp8nVe2TEo/2",
-	"IxL1LffUXU63DPjJtnRI6JDQIaFDwgV31C0EoCiDjacBh1LiIZnniSQsyBARGjtEdIjoENEh4vzwWxYU",
-	"IDHFjW2DRB7FibIMM6eOQdrqWTol7eydV9JB2XOuO5BjQJ54O/1ujXoDOXM1QrHzTxc316eXDWoM2I6d",
-	"a3K5ugDpfjhUcqj0JGoCZHy+HixN1wJYGZeqxKv9r+nHRqVo68GrStHMenZFaR17bllR2o2xZ7k87Vpi",
-	"Q210wHfgui/uIHcHuUOKmQCBTcHEBpWLuUEC23tAO1XFIZxDuK2ME3h6qsq+yavaxDjcPKXzo+Hhz2Rt",
-	"PuFMCe6uwjjMdEZnMZPeOf3BV+FSyOlbrloXOzsn15cfG+PnfgFQanM/F3H0p9JAMyRzkOMgZ+vzQJcg",
-	"Z/sQZ15q6O+FIE4xdcDngO+nSxO95ci3WNaKBfeJlA311YustdNZnc7qcNTh6IZ11rgAME8XS/e/xjT4",
-	"tn9Hw7A+RP53GoZTuPrIqFrRWUydGOvEWAe/zxZ+NQrNwO9TBF9BpMJCdfqC30si6nH30jRMOfWtbe90",
-	"fweaDjQdaDYzegKE5LjZz0DkyeGm9AUhrFb7P48JS/nzyjT9jn6WA8MyZSy4uqfKH1E2RBeCK+7zUKKd",
-	"P0n/iut12P0VDfToJMKCoIAMKCMBogzpZcBywnz9gYw1WeyND/YmOApd4O0zZ2hN5Tk3y5TOnx4zh4TE",
-	"c25l659dGJ4Lw3OijkPGhleyNWQ8ySg8RURE9TCaiDbXaWMn3DgW/qmFG5VT+pMTb+7xHamXbv7Ed+6O",
-	"gRNunHDjkLFpDAe+2/obBmxMhIT1BzDM/1yUtrnQtCEaFvve1vDYwqQcvDh4eQKXNEtsmCNMga/XuaxZ",
-	"5Ifm1WVPzj//cXp5dXx9dv55GcApZf6rjRb7lDZ6ZNh5LoFi5T12UWIOSp9nlFiU48p24mh7TjbUpdKg",
-	"PiYmPnfl1EmQDvaeVELUikSoK6PetI66afExIGPqLxAP39k2zzEvqpm7E+Mcnj1fMS7I+D/Fs/SbleW3",
-	"IGOrhaa2m+sPnXenf5ydnHZOLk/fVaHXfkjZ3T6OY8HHc/wNx6aBYemPlN25tKlLiWIpFjrQcqC1zaBl",
-	"+dziFgoNp6+DXWUp7DHAK+bzrh5d8DB0sOVga3Ow5UBoNRAqFwTiYbgOysRJP6R+RxAM1N3Sm0SY0jRP",
-	"AtSfIDXKUMznAUGYBeg0OHz16uAXFAvOB4gyaNTXfLxJPIJ4+TmBqfpnh0gOkRwibRUiAV9uEpJsVyMs",
-	"EePIFyTQAIVDNCHqVySw0q+ByaOYCHR2sSkU+mo+LAiasJzUxEaf9redgRIOEpxu9VRCJIKU6bbVHJRj",
-	"x74gYz4vBvUSfn9sGHFOPod+Dv1+hnvEGi02A4DlWh8bQkAtnCnjB5Tz5KbTYrvvxeWllzped7y+9ZIO",
-	"KbNJyu6lr1cWegq9NI05P/18fXb98fTT6efrshvf3CCbe3PuVDe5UoLgqOUutjmW+lEX24AmkEwJMeOp",
-	"8ZrcNF6Gj/6Y4aARwaHt3bJQmR0uiUoEk6if0DBAFMwgagIW2bE5eVCM9YKgARdgkz2+OENDrMg9hmZt",
-	"dD8i7JZ5OAz/rqVrD+1wgeDPA2+3rRdGTJDP2YAOE0ECNAgJUUgSoUWDvVt2yzroT6pGPFEo76WNzCYF",
-	"ElHWsQmh0D1VIxiFN9JnqB/yJOjgmHpIknBwyxAS/B74FXnv9XsuScyF8hBhYxLymEAP+k2x4H2NAjEh",
-	"Ih2M3EvHUhqIbqoRIQyRIEMqFcmnobAYEiX1/PxECMJUODGjxHo0h6+6XRRJFBPRMU2RohHhiWojSdkw",
-	"JIOQDkda+QySTBppw/pj9ApJ3QllnYhEXK8i9kdkD11adSZ7uxphhQaY6gHq+SLPEMsRCvg983R3uiPP",
-	"bukRSpgg2B9psvfQzoALX69F/hQZChyQwGvDQtzER2iAQ0m8NnSDw9CKJZ+w8kfpj7u/Ih4braxiZFyg",
-	"ER4TxLjuo0APhAUxp0wB5PKIKkUC2IgPBAvVJ1ghPNRchHY8kTBGRODtIhzHBAvrKKAC8XuGJPH1683q",
-	"CaLfQx78MAn0dgkeIU9xhcMru9t6dklc+Es/50V6SiTIvta97HjvOn+89nYNfYwIQ55hrD1jWOwFRGEa",
-	"eohK5NmVQtRiERpxqZg5VFiAiBBc6E7TMGKYtyAB9pUeJxcIM84mEU8k8nEYEmHoUuNhJ7VKKo5ed5HV",
-	"pYG+UERZogh89EOq0ejsAu14Lw9/QZfH16e9j2efzq5P38GEgEK9S6LEpHM8UETA3DTqTIvUwEUfYLKz",
-	"hoQylpiFKWAA8D9wzwIUKLOPXiUBuASsPkjC0Da3UGSIfM/shKUYTV/Z0heeLsKVxoj04VY7l/WN3QCs",
-	"In8lRExyswgONUTPWED6nIcEs3UtqfAEzOzYuMkLYtrpNZrC8P8jhSS0o6EoxSxkfjbLhkM6ZCTYbbVb",
-	"YxwmYCECBk4nOcW66dd9LEmmkLS6ewd73Va7BYdC66h18OZl+tc7rPQCHHYPX3cODjsHB9cHfzvqdo+6",
-	"3f9utVv+iPh3JDhWU03e5E2GvHXUGvKDvcPXeweHWjPCctQ6av0SvH75+oX/5m99fPj6zS8vD9+QV4eH",
-	"b8gvL34hL1+98V++PHjx+s3h61a7NcWhraPX7VbEAz2ukI61AmthAmj0jjI9B4CQFjRM9J633h2ffjr/",
-	"rGla8KHAUeuodQJso0Viu7ito5Y+Z4JOQMadA/39iAv1YWrE+vv0bOZ3eunLK7l38OblXrH1eGYHQKAA",
-	"KivsQrf7ZmYo+ZGX/2R4cUNbuIH9sStuua7VboUYLICfZOuoW9iB44uz0vJfhFgNuIgWTLp+C4SqoL2/",
-	"HXVf2bmVdymJ9VF8RfzWUevFi253tY1rb+HK33NxBxeJCwv/orDw1zefP59+XGrtR0n/ya79nFV5WViV",
-	"q5MPp+9uPp5eLrUwmmt1B+Ix0WGzE/3z/PL3JWeZdfmjpwhMwoaUPewf7B3+be/VArw5LM779G0juO/c",
-	"k/727CbRsyXlWb0uzOq34+vTP4//WZrZ8dnspPp0ILhUj32IbQohSpI6zDgX1e2fS0KIVotB2HpntZsl",
-	"JC6j0aHUj5TJrQU9qkLkAnG0Quay3zchggYS1Yw4dFAvDn1pLk/8sFN8beaaA4NaH98UEqYj1Sp2aaxT",
-	"RDG79QsYxXabUukMLxyWeeGgCeFr1ecqpfUi2V+EmDJUQfxop6Q22SeemWaxgJWcxP4EJfZHPKUOZjhz",
-	"hVOqseOxYOCs9juiHRxKbq0hJLBWnxkjH1hwEWcEcYEiDtao8jln3SH8nukmgaADZYwMBbfmCfZHpJPm",
-	"Tp8xNB+H93gikcd4RyouiIckR7HgD5RIxMiYCGPdRFLhkFh7jzWyteYGoaQO1RMeRbTCxP1Lxx9hgX1F",
-	"BAr5PRE+lpBuKaIKASUgzTFgsgrIeBfxAViOrP2ZsiEYkSiTCjOfNByNi239kZ6lGvtbLHg/JNH/rLhj",
-	"6xuYL1pKW5qjFKZh66iVh4Qi8uATEpDgV81YYoLwQFPWgSyAw8vDX9otcINqbZtz9AmzCbILDi5Xe+u2",
-	"zxN11A8xu2s1ZvsLM4kqlr+cHSXaaWInXsTL8wi+YEWeZb4zpsiQCMSSqE+EZi1JfPDqKI7uMVWoTwYG",
-	"cpSYUDasZC9qenHcPsvtq7pFV+aQ9x9PT697N5+P/zg++3j89uNpkU2KsG0s/wIlBRdrziKvui9yFrFH",
-	"JropNX0kJnlvXAkzg0M7cJqDtyoRpI0o88MEKAIjXxNDaNwM5CGGw9FyFYKlfFDr8NBPQdTf5oXw/0ZU",
-	"6VAv+MjtF0sF8BsyQjEeEhQlUiGtl6GQD4d6jxKFdv44vex0D1/utprlkzj7/L4DpF12n3N+J/e/pi5K",
-	"G7ZfF3PrEzomf5K+fqpR1G3er4u73WBEnt2CU7u6LijP3Uja9I0ky+zoPuP2DM00ZGzggmRMRCcLjfjw",
-	"6fgESTpkWCWCIENHDe4kXV5/7vx5+vbD+fnvJVyjrK/3t6NpMFwIaWem9Sk0dnciHRQ5KNpCKLI8jYhl",
-	"000Dku5Wi81jGhCRg9FaKDQgQo9n3x9hBasQEpNMrBaSTgTBipyMMFRONM0dJi2FSWfpsn/iAXFlDl18",
-	"9ZbHVxuWRxojkF9k+hThMhxZKs46kXnum7yHBqHWZ5/fn152Li7P/9c/a+CMRH0SaLV7IZCdpi0dhjkM",
-	"cxj2s2MYKbD71qJXpFlqfu7UMvs9zxyq0xDkcqk6ZHuuuVQz8EBRCghbC28lHJknm13ahk40c6KZA7Cf",
-	"XTQTObdvGXRFfryfhubVQtYnP/4tC99zcNUcrgoL56DKQdVWQ9UnP0Z5kG4KU5Efp1+uilORH/fSPhog",
-	"1aeTi05672Qaqbh+zb6Pw7CP/btaLfKTH58fJ2p0kjb8jvx+RcTY1YV1vrjN++I0gwIDID+n6wKfLueG",
-	"AwZBggRUED/NNfErmvHOmUwSnURC9LRq4pI7vjjrfDq5mOHeGAs5J6/ghf75kx9fYKmcXuSAx8kZP6Wc",
-	"AWyOIj9GsWX0xhg2t8SEFjOk5YHVMcr0sKD2a8psz9M2XcAaZ5Z2EPZsK7X6MZIZDKyKYaWEbCtCWHuu",
-	"pTlnVydSOZHK4dHPa2XOEWk7har9r+aDvekSkJAoMgtb7+D7ObBVcdkl7fh7XHUpgc/L2QtVZvyBS936",
-	"zLnS0MEWcWW7Nrf5d2C2L+7cdue2Q4iZe6sbgYcNaREmkck0PtzEAd7m89hpJA7ZHLJtF7IZzHhKGon1",
-	"LTcp4pm6lx0SOiR0SOiQcC4SmvKiUeq7334cVETOAcBrIpUTBR0AOgB0ANgMADViPClBUHEeLgwAuIZG",
-	"PxD/XCSBiyRw4PjTRBIoiyc/0gLYEBr3v+p/vu3HPKS+uTWSVIVzJilOXpiGjwmWFV3pQTqZ08mcDlaf",
-	"YYxpkqMqilP42Rq5kywsmalGZCoU31Tr+y9ZrqOJfUXHBCnCMFMI+z5PmLplNmss2vFk0odShJKIHoWa",
-	"i+b/IZGX/hBQGYd40tOoCSUZTR/Q+JZlf8owGdqfFTzGNbeldQ3ttuiHdm3VzVM24MLPM3zJERYkQCdY",
-	"9ilDxPwq0I5nl/sIfeX9fx9BQYi2ntcR0mfaN2/XlKlE5o1mBEe3Sbf7ws/HCn8TD2oZGg6dXjmJhM1l",
-	"5r3sHiDKxpr+e74gsJ44lN6vaVP9RhwEQs+KDRFmXI2IsKv8XzJd52KPLxHjqjfQLOvZii4MukkCqqBw",
-	"KNQS1N3p1bD1OvWi/4rGVNJ+SFA/UShhMRG26mBhNIU3vUCDFE28mrqKn0hr7dKB/J4RcewbWs0567i0",
-	"tPp3dMn7XFFfInikVMMj25/WUat78I9u1X8H3Va7VSQzrQTo98K3atGTRfrV55AeA4xL/wYkA/356mhu",
-	"NzZZpZn2/6nfvweGsHZr7uC7ULgvo35Tlb4nadDrHhy+ePnq9d/e/IL7fkAG6d+6fdI3V+TE0dx+LdPO",
-	"f/0SNR0+kSYn9yq1FqAcaUQCisV0yQVDxBlquXoLTopxUswS4SGlCzJkdZ1Qn6tTAkttvvLjm+sPndPP",
-	"788vT04vp0SXfTifYPyykRgjudBHRag1XT5Anj7m4YD/5iEfx7hPQy3NxJgKqIPN722lYjUit5VHeV6Y",
-	"uSz+WAlhZ66IsNu+ZUSfUMX0oxJHJBVNvKsJ80lg5RfhmTLTseCK+EoCfAieKCjorcUNW+kPJZIgNaIS",
-	"xXgScgxllEc0gMI3AZVQBaB4ut+cwfA5k7+aqSJrIUXYQKyVkaStb5yd8oiygMSEBVDReG9a2FooUNUJ",
-	"DZOLws6uLT+MKbmvFCDsDs9svd5ykCfMk6vJEUuc+CU6/lclz9j3gpG16uc4FnwMoFD5e5/XPmq5sVrD",
-	"MD9+aSYovFxKAijt8fcXBtJDx9DxUGCmpJMInETgJIIlJIIJiktAvU3SQcTFZN+o+rUetN+IuoIWn6D5",
-	"90vOAa97T0PiDJiO0bef0a3FLEq5JOdz+GJ175B5vqnx8vTT+eU/ITy8xsszxczujqmDJAdJP6dPZYOQ",
-	"NOVUWQmTCqIHp4HfSQuIzI/eOaeBf5G1fI4ZPIor4EJvHJ4939AbDRsoLoBBimj6h6XwDAcRZRme6cd7",
-	"cYHFFsKaVqouLs//OHt3etk5vjhblNajxMNO6lpG6irDn8Mph1NPILlHCam2C6hqxbD9r+nHtLjtvBvG",
-	"8xGtIsIv79zF+Tl4dPD4nG8aP3l4PFp8784BpANIB5AOIFe4f/c04DEOkyFtEFaEkTFOdWI8pAwCeWI8",
-	"JIgPkO3C+PPDkAQ2WCiPnzYxQ7esHDONdjz7aC971NttIy4CIkiAAg18EWVUKqq7mqD+xL7slnkQPL1m",
-	"4LPpbL3Q5yviC6IQBM5ICM1OQ6OoXsdILxYXyOdhEjFpIqXSaO9dhAUx0Rom4livdb5+seAaeClnVfFD",
-	"pm6fXbcLu43bbVo15tJ0zHoC5UClC0tROSXltFUOfC6GKqXGWhiFTEcB69a7oywArgN33Jd2K6BDOPRb",
-	"coQPX70+qosZbvp3q92CmJrCIU8VgVfimO5BVHN63n359ijvz1arh3XHh93D152Dw85B97rbPYL//Xcu",
-	"n+gBdXwRaUpJ+iGVIyLy6O+sCniP36XzGadnaOtg73Cv2/r2ZSr6aR2zuKFbS8Y/0C7+kbK7CvB7f4Le",
-	"HL55gzxBwr/fwmBuWx6yGEg5QyFld+h+RBjyCkP1EJWIcdYhUewCsJ3o5ESnJctPTuF/QXxKv1k5FsN0",
-	"0Djy6uKsc/Hx5rezz1dVctO+HWpRiyxzr8U2LUFpdCVBG42SCLOOPayySSLKFK+Sm6xAcctSuUkLGYT9",
-	"lRCQOFCQCIh0ttLUnh2SBxABAgkvXoDqc3XLAjKmPjHAhZFn/tQiiQYumegjnARoZ8DDkN9rBPHenX86",
-	"Pvvcef/x/M+rvSjw0PuXR3DrbUCHCDzLEsUaDKRCfsiTwNSugcHCULUIaQdExoSZd+tx9blCVN4yPhiE",
-	"lBFzm80yN+rzYIIGlISBPNLilpH70I4BrDZK4X/3CB10Xr8sAKT3L9z5T7fzy17ni9dGOIxHmCUREdRH",
-	"hAUxp0zJNmIceXt7RpTz7FFX3T1cXkNXJPqDCHS4193rItPKPGsO9upHfcw40zIs8uyxbyTK1y87I/Jg",
-	"pUnUT1gQEmQ6Mp1mR3ShXx4bdX33CGU/oxGGZ3dMv39HB4dvkD415K7pqHiwe2inz3lIMCsNMkr0chPk",
-	"6WPfQzsJM/SKuEAJGxNBB5omzCglSK6C6POVBPYllqI9tGMO3lL35EGLhVQZ6ke2LTItzfU9z0pSR8gM",
-	"QZNKhJU/AgJMFxjoxipAgV37nHyrliknfGTp/ubj2TvNFpaLNAtMM4+cMD8j2AEXdh15InzSS0RY/aoP",
-	"19cXV0iQIZVKTPTSpbvK7xlcUbi5/IhiLCXJ+FKPC4RmIoD0r5I45kJJ5BVsPp3fycRD5tSEuH2JB3oD",
-	"lKBE7pU0IKP23LL56g5old/g7uiMamExywhnP8zTWdQWtPB/IqKyumCHaXEVyCUH1VTQtbMuKgzPU03Y",
-	"nALwbUsMiGV10lJrFYXMkgMSxOcicFTxvZXH5hdnplTDxjZfp0Y5NerZq1Hp0ZgdfuuoT2UD9Gb1p68a",
-	"WqZqk0xboCM+BtPqjF6IBoJHc1QmVNCYbllBZUqlvYTNKEtWJZqVGalEfU2Qt2wnFfiQZ7n8HTTpnAWZ",
-	"iKYlP906fTrk/C6Jd/fQcSHJxS2z8+iTkLMhZKrgU7kvrFVYTme8sKbvFYTFaYu5NZOvLi7epKtYJzCW",
-	"N/Qk04Zm9lMTA9qZo8jtatjN/IfFA6nCFwv/uOo0DpS3JW4i5ZMtg+X2fNcfZ2SWU/uTolXDGGW0Et/M",
-	"9VeGwdwAlr6Es3CCKKuBwltWlf2HJwqFBN/pLqmSiDxQqRmVVDgJG0GedQjW3N2fcr09XdD74lQwp4I5",
-	"FcypYO603/h94mms314/ltHD9hMI7az3ZpnQT1DGcKiHM+nMnGfVIsBMwsQFXiwzkjlOLKtZ3bL5Tqw9",
-	"lI4ZkgqRhxiDVuaHECNUyOuAuLhlEQ/oYILkHQ1DZGaOrj4cdw5fvbaeGZl6NdBAEDma8mcYpU/xW6ZH",
-	"y8h92a2DdowMAx6Nl4eHaeJC9I+r888InFJaedRCzz2Vi3xhc/1V+t0lb5VtvWGvlZ2XRWqza6mXaEUn",
-	"VkAGOAmVBA+NluL0auXNYL+5Sem0qnurzmGVafYJC4mURfLYN9QgLQntHlXuv/VnpWRQWpR0te2y5F1X",
-	"DGD3qIZGy+uc7mli/UkBUfr1+RNIa/+GjIn0cYhtONlmvWYps/44p9mWWEJgHZ6pGWRVF58hnkoPn71p",
-	"kGkOimcUf7D3Yq+7pvIwIIHfx7+8+dvrVy9fHB50l/17XeVhA+9fQQl4sXU+PItmVerjjQW6R1Eef4L9",
-	"n6M8HmxYeXzhlEenPDrl8Xtesdte9x0PqW8jvucaj2dvjUBpACSSkEgkfR7nMl119v1bVu3Ty31/EG0Y",
-	"YIX7BhHiCdq55+JOS8sQUojuRzQktyzG+tTSsqOJXwuo9DljWQzbWndJYF4zpuOCXJrpFgMaKqKBBnLH",
-	"whp4beTpJbEFA/Q6mET/twxlcXE9e6b1fCwCr+5OiCn9cqnX9/Gvg7Sn9/09zK28yyVfAUwX7XhcDNMq",
-	"CfpfnzN91sBU9N+GTL221gY8qxAasRck3L8SAtmQ0ho2utPWApm20UDJA/ZVvhd1L7S/b+SVAfGpUdUS",
-	"5XMt+XuQkxlqP8g7/U8/5P5dthhsUr8SmnI2Mqr7ETGulxGZoHsiCLJUiDgz5p97PJEdLO9sTuWOJk2k",
-	"SbNubFVkXDVWq75vxDehZRvDC+WbRsXZZmmQ598uqhz+0QCHkswtWXBgSgsIgqXN4Bvye4CIDvi5sO8T",
-	"CcYOao8aM5qAw0hSUjtqAVV00kYd/XvHmgQNAxy1uBjq00ITgW3fKghxB+3W/Yiwnk9CEPvAFgDb9ve/",
-	"o1sQk29b6Dbpdg9fm/+3e7un5VrTSL91LyvWcNva8H2gDLx+fJIsJ4g6QdTdx6FSlc6GojCaCoGr+zBM",
-	"nahlhNHzj2cnZ6dXheyoZe60m0EkOjn9iMhDLMxEZTu9nmIiGrhAERekfO6lrgstUd6yskgJhnotw0Vw",
-	"ITkzRPkj4t/JtrVISISB+zVGUEaCW2bKERGmxKRdvrqTXnT2zBj24kRl/g44D3J5Nb2xI9EOPGzj1NIv",
-	"tTBrZV2YZuV1nY1KuAUr6FzTa6XN9cxUgjKyoGyngo9sg4lZgpyjd09OmMIPNuwD/CWoeN7HgvdDEv1P",
-	"fe57WlC2RaDQ5fsT9PqX7oHxqnjWreKlegYfDIjBYXCmVAnSF8lacvRG7aN9rPxRhQxzE0siFIqSUNE4",
-	"nKJkrHhkbs0XhRnDwXoCmq57mWDQLYgnb7WsiWI8iaDGBh8TgV51u+jm6l1JGgGZtJOyeifGkzo5BFq2",
-	"5sseMZ7UiB44guvyiQyQ8Tnp0dh7yO2WpGwYgoRXuTiG04eYpQUQCotUXJiZ5Zgr7P04Ue4RxLclLHo5",
-	"R1wk6oxp/H0Ue7DEYxLM7umV/rrRdloQ7VFj/62Wyw+1XP6lva5c7xSEhQpCu2UOrdSq/NPOdFVeuiQy",
-	"CZ1u4nQTp5ssmR59k6rJlKF8Dd2kwlK+P51srsy4p7Y+GuQJgJPQ4g3CQ6zZ0VjIje37v7Kr9lMGdYiq",
-	"2ucC+ZgFoAahQOCBskKhGgmeDEfQ1YCOSUcqEqcdEDYEU7kJpb5lUaKwibzJXgW97KFza8gOJ1q8v8da",
-	"6wnpmCBb5E2PuvCqLNuAShgjoc2WYp8s3vUuRqRojSbPQ5AFTd0y71X3hdaIelbf8RA1EJZf03k0s35J",
-	"6UmVmBk1c1ar4SLdTBO9ZTUasO3PVWpK0WEzekyt9nJN5PaoL4GYXCbs2Ff2hJhKk5aRu9U4psk+p+SU",
-	"xws16tI+cx2hdfS3V9021IE7amEVYv2EPtchLEarKFzQoYmSIUIP1zjtobYc3dNnW0z2fB4BmFDj27ci",
-	"HJS3N+dfTHr6oB2CmTLiATwv76yMYhb5SWpUSwowegsfURGAeZLgwizddLIwQy+2jWbskmowrRNkFSh7",
-	"dosOFoj+kHrCNgc/ZyOV8MlsdnmCcwZlcQwKLbNJ63Hmqk8i61er4rxHXYlViN5J7E5idxL7SolRt19k",
-	"T+RoX/E7YvKiVgvslxCuTATcXTCip34OMa7owJ5pCDpBOx6OmfTayBv4kfXi35O+t6vFZ3NRYJmay4X0",
-	"qYkc9cxAvXUF3ULNYsjmtUIq1Gv9OpMO1YNReSYtqpbJoU8w8hwhquCChuLC5DotzaOt32oK2BbzoXoX",
-	"iRxdQ6fGi2KahHw4NCmq9AsU0UueBaBzyKpKxlpKCPnQ+B4uSUfYrYP79mkparNVtgi2+crbyefZRokk",
-	"okeDXQ+SlSFEUyHZJGQThfrb2aUF4xP6tcIvIkgc4gl0ZER5IRVkjHz18IBSpoPhHL5EI54IM/o/QXeq",
-	"vunSLkRDZa4uuDMDUyu6nvRri1duEjnag1Z76dp4xTB+k402c0al9C657ieNsYKoKrgAwE14LmhgVepJ",
-	"yjrZlv5YBUUz5yfep9Pm5nSYCDN0fPFZ2nUElcwuRroQE+YXRc1sf+bUzv7lFz3rEKsBFxFoHybNIayH",
-	"+bNj+unAd53actSHAF73pK/Xs24K6E/SR7oBkkk/wzEzpeLQCyO6J/3CgO5Jv6PppJMmz1s0rINlBKsZ",
-	"ksiO/1kB62IGZtNBI5wn3LDXSQo4vNfavIKSsgsJ/iR9Q8uVG0CCfAMMGeXJnUuOC6g8Mx3MfXh98CoP",
-	"5p5HVgfgSZjZRItdc8hxue3KObduf8wk8+V51BrncPCWNjwiCgdYYZd61wnnTjhvJpxnh0WcMXBRPNeH",
-	"y+rVRpeqdq4F85urD3VC+f5X+NcWuKrLG2Wy7mjxPEehWhG9lIBpRiC/ZY0k8h8vgZeyqlTMbCqfSqZJ",
-	"cJH9pI+K3bwawUzeKSP//IcInmdYgbwrVgpOg6B8waXspKmLdXeDROIQmXAowe/NFd5UBre3TRmOyFIh",
-	"RRMrSVfJmYYC5kiZc84tPY3swqshsfKdy7kHcMUtTEuy25CPqjDRwKamWut0fhaHrDsen/nxaNBkOw/H",
-	"9O58RTmfMiReESz80aVt/iwrcaeTv8guwrla3A7Onh2cGSTIsm4UwCz7auWw/qyHBuXJLj7+1rk8/e3s",
-	"6vrynzPVyaZxrZAuthLefiNqir2b1Gz8vinzlil7OI1VDlQcqGx7zrMsj8/M5fXtB5Z9Gx9cL0B9pDKD",
-	"mD/Sxo8CMm0njTlpzAHnM7pmmSHnOAeWJ4id+1/tp2/7goz5HakvsX0Jv0/h6aPBaUU34+yVrla3E1od",
-	"9j5Pv5cGoRn0XRd8y6Fpj4C+JoNbPbhemAY/uIqbwzCHYQ7DHv8qHPD6hnTusnfi0aDLck41ep2EmEYX",
-	"WZZKB18Ovhx8/azwBcyep3h/IqKXpuSIzHNGfJoUEczxvuN9x/tVPoNosjnmf2yjV877X7PPZ8G3/Tsy",
-	"mSPOHAdBBgV6GZrYuArdOwOVQ0iHkM8UIY+DoFD+5o5MtlU+4omijMj9r/bTTIR2VXzupWnbCBGzfl1Z",
-	"V8eeWxYYKjI6znjT8sM6thfbaQPWPL4461ye31yffT4t1nSdDZB6dH77fuFR6eq4E9xBxNbHRW0GH8rq",
-	"zerwEGPlj2YBwhQe2doz+fnoKA7aHLQ9oUpF2yX9LFBK9kXC5gQlJcxy32fIGesg0EGgg0AHgfUBRAlL",
-	"8Q8xgIwngoELwtxN28ukYYT7Y6HgTxHmnu+ii293EPlM49stRoqkHNr+49TgRRh5T/ojzu/m3jc0rf+0",
-	"LX8Cq5qdyqnN8+XAxYHLk7GuofuMD1N40X9+H2y5vP7c+fP07Yfz898bQ8uR4AqreVdk4PfvhjJOKXXg",
-	"6MDxZ1JOAT82io8rK6i1AJkwDY5JmtKtsqL4e6L8EcLIVHzTQuR0CfA8pWYbESaoPyJBXrYRSm+fXHa6",
-	"B10U8YCESJLQNM/SRUIOM2hziBKJhwTZhdxDV0SMSTD9SqgMScaEmaom+oc+h/TGNi3u3kxWMi0zJguT",
-	"kV0mDNKPNUo61n1Vk3QMlvS7SpmtPlfzM40e6rEWy33Pb/5SNycsKCVF7b7sdA+uDw4hKerL/261WwND",
-	"twfz06OahcoqgCTSxuViyTVc9shgwIV+S0QCmkQmZpeHYxL0gGRaRy3Y96Mh58OQ7A9JRBntvOwwYiqJ",
-	"pBQ1f06vD0ptbf0Q6BlKIWCh6qcLOWAzPgs4GN2BWGE/ucJhr0/DUI+Z+oLL1tHLw263bX8iUtEIcszG",
-	"go9pQETWLG8z1kDUOjpMv8iToUPC1Z6WkLIvoXPzPSBD9kNX02ScqOyLA2jKE1X88sWrbnELsravutNv",
-	"P/ibfjxh8K6gN9V3t9tdJuFw4gL/3Nn9FBSbpHSdK2Hr6DIJWybN3OXN56vac3rfxwxKsNQVSDiB3xFm",
-	"abJULlCMxR3UEWN76L0pAEYCUzsMisdAJtBClbDiecogy/zOYbeLzn/f/bXuwG3n9ZXzDPdppWX9YjPu",
-	"LL19MXf/YfcQHfs+iRUJ9pCZQAjJVBnCoV7KScc8HprO9HsLdQDywfnFZ9OcqyKiWgbRz6VvfNn9BaUk",
-	"PysqmBFssbTwXbXFvO5Qtge9/qQHh/g6muTUCZCKivYl5XziyDyIdjwzGA+ZtUBJjBSH4kdZMlPZzuVO",
-	"D5L+eqjPeUgw291wLvofI3gdrit4LSXpZJveWveQ19ySs7GcMH8kOOOJDCdQqs9wet5kb8tkgsPu4RaQ",
-	"xnfbeJEwM/c1t/1t6Zz4NTscKg4FW2N/ABmH9fEkJuWqJrUlvjALOhq7Z05DPUwoHZy+gwaEKTqgkArc",
-	"JPXO6oaYnN421bcvyV82yXeW+9iecVUnWsP8x/+Xrcg8PdAzFkDSc1M6pgSC6cjvsbSLN0lX6n5EQ5Kd",
-	"xrpBQf91JQ+cgL2l944N56wpY0/ZwzYpZKeaeI1N7EoJgiNjmxKdKy2DnsITAF3YCNoftXite02r9WY1",
-	"Doxcrjk2JFgSNOJhQMSMKJ6X30VTxXeNEF6qt/trSdCVNj3/tN1MH7okyGtzpTa0IooUjGjojFFFreyc",
-	"yWI+FlAKpsaoZ2vtwhBjQSRhFSK2WcHLhJl1e7qC9tJRMu2vdZLv1dUpEkQmEUFSox7zSeG0+hXoQ9Ag",
-	"PSLgxfogEBOUvcYsuySw5LAEBoPzRfiIperAqnfO3rWcTfIns0kuKa21W4o8KIN3HQlMWdrEFg2O0MEt",
-	"gwZHAGx2TLdMg8ER+nqr+UoLT62j2zmLfdtq39qxQksrXpqvC2s1t5vXB1Pt9XrBE7Bi8GN5m/IfKzfK",
-	"PlHedHjGbPtt69stu2V6FQ5LqzCgjMrR+sugNw1eMpcVncHUyXPbnNTeyENaSiDpeb6FptPMW1Mp1F2C",
-	"tAVnq3VFxkR0wNqoSKTpz/omtS7mc0gc6xMaq2khy7SC47iNJNFnM9Rb+nDz2zk6gSbGUWRbwuNv/3n+",
-	"exuF3MehKbSaFhPsUOaHSZBKbRJhKPFkSvEkpr4oVRLJpK8HK+s8nzcw+Z/W/Tnp+TgMoUI8vCAR0MR6",
-	"5PR2TbnlKhxypVa6iV7wHtTqAnEiwuIuibMW4BarfvjFK+P5ezruu/7ExFtWLdgKq9WdWa3atVq0UE2X",
-	"aXaNKldoZn3qF6erFwZ42np2HUU1pah2Fsz/tVUjvL7Qwmv9aupf9DisRDxKhryXisUNFYscEAweLK9r",
-	"LN7REZcKHCLTY5zb+99073ZoYaiVixCDs6an1+zNYbeaNFLFY1rXgO975pifq5TwRPkcMNpEM9pZ6S7h",
-	"gdZ88vsrwUyBbGBIQGBFej4WQS9N3lvcaH0CcK56Ri5edI40a7WUVnWXZBObVc8UiXuUBeQBGPGpMJb+",
-	"laqMqk0t4C/tFggODr8r8DuVo3qpHLXBVTr4/qt0cDi7TofNFurg5RziOoTFasaE2x3s9KJihV78rTEL",
-	"vpm3SnaZGltYQOi+NGqCU+OdGv8k4p6sWmq1261R5SUdsg5lHRvHMv8S7RUdsjN2mTZ9jgU3S0vgbsA6",
-	"THu+N2A1dCDKkMjxIMU0/RNlq6Oafr5HWdM7sFdnv30++zwX1/a/2k/V0Z5VoYqG1ZtdT0v7dtfTNng9",
-	"bQprHSg6UHwC8TcWFtdDw6mS6o8Lh8brWg+H7+F3B4cODh0cOjhsCocGNZ4gHCp8Rzp8TEQ9Il7jO3I+",
-	"JsJhosNEh4kOE5tiosYNE5G8nbB4R8NwgQnQNHmWpj89dWfyc9D1jE1+KfdnoGW+WN3Ql/JUI8T6/ezj",
-	"R5PvvdpsJwhWxLCpK7G5lBhltsFhkMOgrbawAYMbFFoPhKYkp1VQaEZu2qdRDJdb6rTGM/jd4ZPDJ4dP",
-	"PyU+GQbfWnz6Cv82qmNXA1IVdi3bp6th59hwy2rYbQcb1teue1we++LOZnc2O1AohWFuABE2Yr1IKgDh",
-	"IlFbeeg6HcPhmMOx7cGxi+QJKBj7goypnk0DZ9Jl1vTHIZ9zTzn3lIPFn8M9hUQBUH6opDcXIHkY9rF/",
-	"N69WimnhpEInFTr4c/C3oDCKAYsnIBoqIuf4yK6JdHqwQzyHeA7xFoRSErmFirAi2B/t2ylo1DOfNO4F",
-	"Ag/UvOKb1/rZd9CqEfalXW+nWwBmc2X30qGJQ5Ot9w4A76LAMmAKKfDt6oqjebwhoFyfHp98aIonEo/n",
-	"VNq8wmPyXQDFiVMOBx0O/jQ5Z/GYbAwIy6LVIyKh4vEcJFQ8LjGhw0KHhQ4LHRYuzr/NY4uFMoOObUFD",
-	"KGZSq02ex4RdmyZTvH1gyHOq8so9Vf6IsiG6EFxxn4cS7fxJ+ldcD2L3VzTQACYRFgQFZEAZCRBlSI8F",
-	"ywnz9QeTeXBvfLA3wVH4fWMwHSusxgolctc0Y4vkFOncfDFN6JQVCD1O+iH1O1lFQ709hCmovBWg/gSy",
-	"qp8Gh69eHfyCTFkw5I9wGBI2JIgySQNTKCcjOTTCLJAjfEdaiznk+uZz58PNW8Mf0qfR/vhw/zfBk7g+",
-	"+uDKp9FHKpVt9t1sqz6NLonkifCJOwDdAfijDkCfRm8JFkRUnHo+jVBIpULDlDcy66pPo6WOPBxEcMXd",
-	"2lb1401OvJvrD52rk7NPnd8uz28u5lz41GM1d8KAj92lKgdGDox+OjDyza3PoWXxH45Gs2LG/lc6/1KV",
-	"noe5lVIDVBUmCOruVDn22wL2MzS9PeyneUf5o2omu9A/bRuPOYnCSRQO0rYI0gBAtlOguJGWN+aaLUwr",
-	"x9aOrR1bT1ktEssaP4yrb65OLxvZLG5McWRnsnBI5JDopzRZ2PLnPxqKZuSLJewV1SDlzBWO9bbbXLEl",
-	"rNeul+N/I+qxmOuLO4/deexAIQeFIVHbgwiLzJdbduQ65cKBmQOzrbNebotuAcMX4xSmyiwDBbSRVNi/",
-	"a7VbiQhbR62RUrE82t8fJUO+Bw0UkWovIoA3dj5fU4zTo4a8LPZvTgO/+LcdePa37ib/C/tQU1qWvovp",
-	"HZmUvjIxaaWv+rz8VLHGfekHKN9a6j4WfIzD0pe2LHOxv5Fe3XIrwRNFWXkc9kZj4Zs0crQwtChO4Jyo",
-	"+NJXYak7U2SiuGB+PPXnECtyD6ljsm/jMBnSqXmTIZVKTMqLH/HyN/2Q90uPUTYgAsiz2IqGIaBaYcWY",
-	"osrUsS0vbxJQVRoaD6lPy4s24vyu9EWcyNKSjQgOy3SVFjQvrbSJffz25dv/HwAA//8=",
+	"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",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

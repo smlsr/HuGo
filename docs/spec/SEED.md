@@ -8,9 +8,9 @@
 | --- | --- | --- |
 | `acme` Acme Robotics | pro | `owner@acme.test`, `admin@acme.test`, `member@acme.test`, `viewer@acme.test`, `approver@acme.test` |
 | `globex` Globex | free | `owner@globex.test`, `admin@globex.test`, `member@globex.test`, `viewer@globex.test`, `approver@globex.test` |
-| platform | — | `operator@hugo.test` |
+| platform | — | `operator@hugo.test` (current verification persona), with `platform-admin@hugo.test` reserved as the user-facing Platform Admin alias in `CR-014` until the seed + verify migration lands |
 
-**Default project for every Verify AC:** org `acme`, bot `atlas`, persona `owner@acme.test`, base URL `https://hugo.localtest.me`. Cross-tenant checks use `owner@globex.test`.
+**Default project for every Verify AC:** org `acme`, bot `atlas`, persona `owner@acme.test`, base URL `https://hugo.localtest.me`. Cross-tenant checks use `owner@globex.test`. Phase 1 `CR-014` keeps `operator@hugo.test` as the stable verification persona while reserving `platform-admin@hugo.test` for the Platform Admin control plane delivered by `CAP-PLAT-ADMIN-STORE-API` (`D-075`).
 
 ## Manifests
 
@@ -27,6 +27,16 @@
 | `250-billing`, `260-registry` | versioned `price_list` across LLM/router/embedding/multimodal (with `cache_read`, `cache_write`, `reasoning`, `markup_bps`, plus `CR-010` `aliases`/`cost_tier`/`supports_reasoning_effort`/`router_eligible`), cloud compute (`compute:fly:*`, `compute:e2b:*`), cloud stealth browser (`browser:browserbase:session`, `browser:kernel:session`), cloud routines, and storage SKUs; funded `acme` balance + monthly `usage_budgets` row (`$500` limit, `80%` alert, hard-stop off); zero `globex` balance; 30 days of tagged `hugo_cloud` (billed) and `byok`/`local` (`$0` cloud charge + estimated BYOK cost) sample `usage_ledger` rows (`CR-012`, `D-071`..`D-073`); publisher `acme`, plugin `acme/acme-crm` (one revoked version) | SEED-OPS |
 | `255-xai-models` | first-class xAI Grok `price_list` rows (`xai/grok-4`, `xai/grok-4-fast-reasoning`, `xai/grok-4-fast-non-reasoning`, `xai/grok-code-fast-1`, `xai/grok-3`, `xai/grok-3-mini`, `xai/grok-2-vision-1212`) with USD-per-MTok micro pricing and enabled flags (CR-008 / D-050) | CAP-ENG-GROK |
 | `185-model-profiles` | `CR-010` natural-language `model_profiles` for `acme` (`Adaptive NEON` account default, `Tiered Haiku / NEON / Opus` account shared, `Atlas Deep Coding` bot `atlas`), `acme` `curated` `account_model_policies` (all 3 modes + custom profile text + local BYOK enabled), `globex` `cloud_auto_only` Auto Lockdown policy (zero user choice, preserving `Q6` keyless cloud chat), and `atlas` `default_selection` (`depends_on: [020-accounts, 030-users, 110-bots]`) | CAP-MDL-SEED |
+
+### Planned CR-014 platform-admin seed manifests (`D-075`, `D-076`)
+
+Reserved for the bounded `CR-014` implementation tickets once the backing schema and admin APIs land:
+
+| File | Creates | Owner ticket |
+| --- | --- | --- |
+| `270-platform-admin.yaml` | platform account personas and grants (`platform-admin@hugo.test` plus compatibility `operator@hugo.test` alias, immutable admin-audit seed rows, last-admin protection fixtures) | `CAP-PLAT-ADMIN-STORE-API` |
+| `271-platform-secrets.yaml` | metadata-only seeded `platform_secrets` refs for Bifrost providers, OTel collector, and Google AI Studio / Vertex mode examples (never plaintext secret values) | `CAP-PLAT-ADMIN-STORE-API` |
+| `272-platform-observability.yaml` | seeded OTel / Bifrost config revisions, health snapshots, and clean-log allowlist fixtures for verification | `CAP-PLAT-OTEL-SUPERVISOR` / `CAP-CLEAN-LOG-SWEEP` |
 
 ### Planned CR-003 capability seed manifests (`D-041`..`D-044`)
 

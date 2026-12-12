@@ -2360,6 +2360,352 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/platform/maintenance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Platform maintenance state */
+        get: operations["getPlatformMaintenance"];
+        /** Update Platform maintenance state */
+        put: operations["putPlatformMaintenance"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/admins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Platform Admins */
+        get: operations["listPlatformAdmins"];
+        put?: never;
+        /** Create or promote a Platform Admin */
+        post: operations["createPlatformAdmin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/admins/{adminId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove a Platform Admin */
+        delete: operations["removePlatformAdmin"];
+        options?: never;
+        head?: never;
+        /** Update Platform Admin metadata */
+        patch: operations["updatePlatformAdmin"];
+        trace?: never;
+    };
+    "/api/v1/platform/secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Platform secret metadata */
+        get: operations["listPlatformSecrets"];
+        put?: never;
+        /** Create or replace a Platform secret ref */
+        post: operations["createPlatformSecret"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/secrets/{secretId}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Rotate a Platform secret */
+        post: operations["rotatePlatformSecret"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/secrets/{secretId}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Revoke a Platform secret */
+        post: operations["revokePlatformSecret"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/otel/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Platform OTel Collector status */
+        get: operations["getPlatformOtelStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/otel/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Platform OTel Collector config */
+        get: operations["getPlatformOtelConfig"];
+        /** Put Platform OTel Collector config */
+        put: operations["putPlatformOtelConfig"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/otel/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Validate Platform OTel Collector config */
+        post: operations["validatePlatformOtelConfig"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/otel/reload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reload Platform OTel Collector config */
+        post: operations["reloadPlatformOtelConfig"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/otel/restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Restart Platform OTel Collector */
+        post: operations["restartPlatformOtel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/bifrost/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Platform Bifrost router status */
+        get: operations["getPlatformBifrostStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/bifrost/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Platform Bifrost config */
+        get: operations["getPlatformBifrostConfig"];
+        /** Put Platform Bifrost config */
+        put: operations["putPlatformBifrostConfig"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/bifrost/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Validate Platform Bifrost config */
+        post: operations["validatePlatformBifrostConfig"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/bifrost/reload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reload Platform Bifrost config */
+        post: operations["reloadPlatformBifrostConfig"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/bifrost/restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Restart Platform Bifrost */
+        post: operations["restartPlatformBifrost"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/bifrost/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Platform Bifrost provider pools */
+        get: operations["listPlatformBifrostProviders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/bifrost/providers/{providerId}/secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Put Platform Bifrost provider secret ref */
+        put: operations["putPlatformBifrostProviderSecret"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/bifrost/providers/{providerId}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Revoke Platform Bifrost provider secret ref */
+        post: operations["revokePlatformBifrostProviderSecret"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/platform/bifrost/providers/{providerId}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Test Platform Bifrost provider connectivity */
+        post: operations["testPlatformBifrostProvider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tunnel": {
         parameters: {
             query?: never;
@@ -3264,6 +3610,75 @@ export interface components {
         /** @description Tunnel: fields are completed by the owning ticket before code (rule 18). */
         Tunnel: {
             [key: string]: unknown;
+        };
+        PlatformMaintenanceState: {
+            maintenance_mode?: boolean;
+            drain_state?: string;
+            cache_state?: string;
+            fleet_version?: string;
+            fleet_health?: string;
+            /** Format: date-time */
+            updated_at?: string;
+        };
+        PlatformAdminRecord: {
+            id?: string;
+            /** Format: email */
+            email?: string;
+            role_label?: string;
+            /** Format: date-time */
+            last_active_at?: string;
+            is_last_active_admin?: boolean;
+        };
+        PlatformSecretMetadata: {
+            id?: string;
+            name?: string;
+            plane?: string;
+            provider?: string;
+            fingerprint?: string;
+            version?: string;
+            /** Format: date-time */
+            rotated_at?: string;
+            health?: string;
+        };
+        PlatformConfigValidationResult: {
+            ok?: boolean;
+            messages?: string[];
+        };
+        PlatformOtelStatus: {
+            service?: string;
+            health?: string;
+            exporter_mode?: string;
+            project_id?: string;
+            reload_mode?: string;
+        };
+        PlatformOtelConfig: {
+            revision?: string;
+            config_text?: string;
+            exporter_mode?: string;
+            project_id?: string;
+        };
+        PlatformBifrostStatus: {
+            service?: string;
+            health?: string;
+            active_provider_pools?: string[];
+            google_backend_mode?: string;
+            reload_mode?: string;
+        };
+        PlatformBifrostConfig: {
+            revision?: string;
+            config_text?: string;
+            google_backend_mode?: string;
+            default_vertex_project_id?: string;
+            default_vertex_region?: string;
+        };
+        PlatformBifrostProvider: {
+            provider_id?: string;
+            provider?: string;
+            credential_source?: string;
+            health?: string;
+            fingerprint?: string;
+            /** Format: date-time */
+            rotated_at?: string;
         };
     };
     responses: {
@@ -9961,6 +10376,996 @@ export interface operations {
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];
             503: components["responses"]["Unavailable"];
+        };
+    };
+    getPlatformMaintenance: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "maintenance_mode": false,
+                     *       "drain_state": "idle",
+                     *       "cache_state": "warm",
+                     *       "fleet_version": "0.1.0.0.dev",
+                     *       "fleet_health": "ok"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformMaintenanceState"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    putPlatformMaintenance: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "maintenance_mode": true,
+                 *       "drain_action": "start",
+                 *       "cache_action": "reconcile"
+                 *     }
+                 */
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "maintenance_mode": true,
+                     *       "drain_state": "draining",
+                     *       "cache_state": "reconciling",
+                     *       "fleet_version": "0.1.0.0.dev",
+                     *       "fleet_health": "maintenance"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformMaintenanceState"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    listPlatformAdmins: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "plat-admin-1",
+                     *           "email": "operator@hugo.test",
+                     *           "role_label": "Platform Admin",
+                     *           "last_active_at": "2026-12-12T16:00:00Z",
+                     *           "is_last_active_admin": true
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": {
+                        items?: components["schemas"]["PlatformAdminRecord"][];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    createPlatformAdmin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "email": "platform-admin@hugo.test",
+                 *       "mode": "promote"
+                 *     }
+                 */
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "plat-admin-2",
+                     *       "email": "platform-admin@hugo.test",
+                     *       "role_label": "Platform Admin",
+                     *       "is_last_active_admin": false
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformAdminRecord"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    removePlatformAdmin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                adminId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "plat-admin-2",
+                     *       "email": "platform-admin@hugo.test",
+                     *       "role_label": "revoked",
+                     *       "is_last_active_admin": false
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformAdminRecord"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    updatePlatformAdmin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                adminId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "note": "Primary on-call"
+                 *     }
+                 */
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "plat-admin-2",
+                     *       "email": "platform-admin@hugo.test",
+                     *       "role_label": "Platform Admin",
+                     *       "is_last_active_admin": false
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformAdminRecord"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    listPlatformSecrets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": "ps_gemini_platform",
+                     *           "name": "GEMINI_API_KEY",
+                     *           "plane": "platform_managed",
+                     *           "provider": "google_ai_studio",
+                     *           "fingerprint": "sha256:3f3a",
+                     *           "version": "5",
+                     *           "health": "ok"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": {
+                        items?: components["schemas"]["PlatformSecretMetadata"][];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    createPlatformSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "name": "GEMINI_API_KEY",
+                 *       "plane": "platform_managed",
+                 *       "provider": "google_ai_studio",
+                 *       "secret_value": "***write-only***"
+                 *     }
+                 */
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "ps_gemini_platform",
+                     *       "name": "GEMINI_API_KEY",
+                     *       "plane": "platform_managed",
+                     *       "provider": "google_ai_studio",
+                     *       "fingerprint": "sha256:7a90",
+                     *       "version": "6"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformSecretMetadata"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    rotatePlatformSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                secretId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "secret_value": "***write-only***"
+                 *     }
+                 */
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "ps_gemini_platform",
+                     *       "name": "GEMINI_API_KEY",
+                     *       "plane": "platform_managed",
+                     *       "provider": "google_ai_studio",
+                     *       "fingerprint": "sha256:a381",
+                     *       "version": "7"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformSecretMetadata"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    revokePlatformSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                secretId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "ps_gemini_platform",
+                     *       "name": "GEMINI_API_KEY",
+                     *       "plane": "platform_managed",
+                     *       "provider": "google_ai_studio",
+                     *       "fingerprint": "sha256:a381",
+                     *       "version": "revoked"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformSecretMetadata"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    getPlatformOtelStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "service": "hugo-otel-collector",
+                     *       "health": "ok",
+                     *       "exporter_mode": "googlecloud",
+                     *       "project_id": "hugo-517401",
+                     *       "reload_mode": "sighup_then_restart"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformOtelStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    getPlatformOtelConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "revision": "otel-r7",
+                     *       "config_text": "exporters:\n  googlecloud: {}",
+                     *       "exporter_mode": "googlecloud",
+                     *       "project_id": "hugo-517401"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformOtelConfig"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    putPlatformOtelConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "revision": "otel-r8",
+                 *       "config_text": "exporters:\n  googlecloud: {}",
+                 *       "exporter_mode": "googlecloud",
+                 *       "project_id": "hugo-517401"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PlatformOtelConfig"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "revision": "otel-r8",
+                     *       "config_text": "exporters:\n  googlecloud: {}",
+                     *       "exporter_mode": "googlecloud",
+                     *       "project_id": "hugo-517401"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformOtelConfig"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    validatePlatformOtelConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "config_text": "exporters:\n  googlecloud: {}"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PlatformOtelConfig"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "ok": true,
+                     *       "messages": [
+                     *         "config accepted"
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformConfigValidationResult"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    reloadPlatformOtelConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "service": "hugo-otel-collector",
+                     *       "health": "ok",
+                     *       "exporter_mode": "googlecloud",
+                     *       "project_id": "hugo-517401",
+                     *       "reload_mode": "sighup_then_restart"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformOtelStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    restartPlatformOtel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "service": "hugo-otel-collector",
+                     *       "health": "ok",
+                     *       "exporter_mode": "googlecloud",
+                     *       "project_id": "hugo-517401",
+                     *       "reload_mode": "supervised_restart"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformOtelStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    getPlatformBifrostStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "service": "hugo-bifrost",
+                     *       "health": "ok",
+                     *       "active_provider_pools": [
+                     *         "openai",
+                     *         "anthropic",
+                     *         "google"
+                     *       ],
+                     *       "google_backend_mode": "google_vertex",
+                     *       "reload_mode": "reload_or_restart"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformBifrostStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    getPlatformBifrostConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "revision": "bf-r11",
+                     *       "config_text": "providers:\n  vertex: {}",
+                     *       "google_backend_mode": "google_vertex",
+                     *       "default_vertex_project_id": "hugo-517401",
+                     *       "default_vertex_region": "us-central1"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformBifrostConfig"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    putPlatformBifrostConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "revision": "bf-r12",
+                 *       "config_text": "providers:\n  vertex: {}",
+                 *       "google_backend_mode": "google_vertex",
+                 *       "default_vertex_project_id": "hugo-517401",
+                 *       "default_vertex_region": "us-central1"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PlatformBifrostConfig"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "revision": "bf-r12",
+                     *       "config_text": "providers:\n  vertex: {}",
+                     *       "google_backend_mode": "google_vertex",
+                     *       "default_vertex_project_id": "hugo-517401",
+                     *       "default_vertex_region": "us-central1"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformBifrostConfig"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    validatePlatformBifrostConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "config_text": "providers:\n  vertex: {}"
+                 *     }
+                 */
+                "application/json": components["schemas"]["PlatformBifrostConfig"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "ok": true,
+                     *       "messages": [
+                     *         "config accepted"
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformConfigValidationResult"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    reloadPlatformBifrostConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "service": "hugo-bifrost",
+                     *       "health": "ok",
+                     *       "active_provider_pools": [
+                     *         "google"
+                     *       ],
+                     *       "google_backend_mode": "google_vertex",
+                     *       "reload_mode": "reload_or_restart"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformBifrostStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    restartPlatformBifrost: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "service": "hugo-bifrost",
+                     *       "health": "ok",
+                     *       "active_provider_pools": [
+                     *         "google"
+                     *       ],
+                     *       "google_backend_mode": "google_vertex",
+                     *       "reload_mode": "supervised_restart"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformBifrostStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    listPlatformBifrostProviders: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "provider_id": "google",
+                     *           "provider": "google",
+                     *           "credential_source": "platform_managed",
+                     *           "health": "ok",
+                     *           "fingerprint": "adc",
+                     *           "rotated_at": "2026-12-12T16:00:00Z"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": {
+                        items?: components["schemas"]["PlatformBifrostProvider"][];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    putPlatformBifrostProviderSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                providerId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "google_backend_mode": "google_ai_studio",
+                 *       "secret_value": "***write-only***"
+                 *     }
+                 */
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "provider_id": "google",
+                     *       "provider": "google",
+                     *       "credential_source": "platform_managed",
+                     *       "health": "ok",
+                     *       "fingerprint": "sha256:af92",
+                     *       "rotated_at": "2026-12-12T16:10:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformBifrostProvider"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    revokePlatformBifrostProviderSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                providerId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "provider_id": "google",
+                     *       "provider": "google",
+                     *       "credential_source": "platform_managed",
+                     *       "health": "revoked",
+                     *       "fingerprint": "sha256:af92"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformBifrostProvider"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    testPlatformBifrostProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                providerId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "ok": true,
+                     *       "messages": [
+                     *         "provider connection healthy"
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PlatformConfigValidationResult"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
         };
     };
     openTunnel: {

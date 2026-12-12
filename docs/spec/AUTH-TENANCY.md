@@ -4,14 +4,14 @@ Identity is the owner's `ssokit` (rule 22). Authorization is one Casbin enforcer
 
 ## 1. Tenancy
 
-- **Account** (`accounts`) is the tenant and the kit's `Org`. There is no separate Tenant level. Platform operators act in domain `*`.
+- **Account** (`accounts`) is the tenant and the kit's `Org`. There is no separate Tenant level. Platform operators / Platform Admins act in domain `*`.
 - Casbin domain for every tenant object: `acct:<account id>`. Bots, channels, routines, skills, computers and every other row belong to exactly one account.
 - Isolation: another account's object answers **404** (no existence leak); a visible object without permission answers **403**; no session answers **401** `invalid_credentials`.
 - Default seeded project for every test: org `acme` (Acme Robotics), bot `atlas`, persona `owner@acme.test`; the other tenant is `globex`.
 
 ## 2. Roles
 
-`owner`, `admin`, `member`, `viewer`, `approver` (may read conversations and approvals and answer approvals; the default scope of a paired phone) per account, and `operator` in domain `*` for platform staff.
+`owner`, `admin`, `member`, `viewer`, `approver` (may read conversations and approvals and answer approvals; the default scope of a paired phone) per account, and `operator` in domain `*` for platform staff. In `CR-014`, product/UI copy calls this platform-wide role **Platform Admin / God Admin**; the canonical role name stays `operator` in Phase 1 so existing authz loaders, generated matrix tests, and verification fixtures remain stable (`D-075`).
 
 ## 3. Decisions recorded (ssokit START_HERE table)
 
@@ -46,8 +46,9 @@ Error mapping: `ErrInvalidToken`, `ErrUnknownUser`, `ErrNoActiveAccount`, `ErrBi
 - The UI hides actions using `GET /api/v1/me/permissions` (`getMyPermissions`, alongside `GET /api/v1/me` `getMe`, both `x-status: implemented` and served by `internal/authz/enforcer`'s `MeHandler` with `Cache-Control: no-store`); every allowed `(obj, act)` pair is computed directly by `Enforcer.AllowedPermissions` without role checks in code, and the server always enforces.
 - `internal/authz/matrix` (`go generate ./internal/authz/matrix/...` via `gen.go` -> `matrix_gen_test.go`) parses every Role × object × action matrix table on this page (main table, CR-003 extensions, and §8 CR-009 extensions) and asserts every cell for all six canonical roles, cross-tenant domain isolation, and zero unmapped `p` rows in `config/casbin/policy.csv` against `config/casbin/model.conf` (AUTH-MATRIX-TEST).
 - Policy and grant changes are audited.
+- **Platform Admin control-plane separation (`CR-014`, `D-075`, `D-076`):** tenant/user BYOK keys remain tenant-scoped credentials in the account domain (`credential:read|write|admin|use`, backed by the tenant vault / `SecretsVault`) and are never copied into HuGo's platform key pool. Platform-managed inference credentials, OTel/Bifrost admin config, and maintenance controls live only in the platform domain `*` behind `platform_admin`, `platform_maintenance`, `platform_secret`, `platform_otel`, and `platform_bifrost` objects. The planned `platform-admin@hugo.test` persona is a user-facing alias over the canonical `operator` grant until the implementation ticket migrates seed + verify fixtures.
 - **Model selection governance (`CR-010`, `D-068`):** Casbin authorizes CRUD access to `model_profile` (`read`/`write`/`admin`) and `model_policy` (`read`/`admin`), where `member` may write only own `scope='user'` and `scope='bot'` profiles and `scope='account'` or `locked_by_org=true` mutations require `model_profile:admin`. Independently of role, every run selection passes `account_model_policies` evaluation (strictest-wins across account default, role override, and bot override): under `cloud_auto_only` (Auto Lockdown), both `hugo-cloud` and synced local `hugod` refuse any non-`cloud` mode, custom profile text, or `local:*` model with `403 model_policy_violation` and record an `audit_events` entry. Cross-tenant `profile_id`, `bot_id`, `conversation_id`, or `selection_id` references always return `404`.
-- **Usage metering & billing access (`CR-012`, `D-074`):** All CR-012 usage summary, export, budget, per-run receipt, and rate-card endpoints reuse existing Casbin `(obj, act)` pairs (`billing:read`, `billing:admin`, `run:read`, `platform:admin`), keeping `config/casbin/policy.csv` unchanged. Every usage query is scoped strictly by `ports.RequireAccount(ctx)`; cross-tenant `runId` or `botId` filters return `404` (never leaking another tenant's spend or existence), and callers lacking `billing:read`/`billing:admin` receive `403 forbidden`.
+- **Usage metering & billing access (`CR-012`, `D-074`) with credential-source separation (`CR-014`, `D-076`):** All CR-012 usage summary, export, budget, per-run receipt, and rate-card endpoints reuse existing Casbin `(obj, act)` pairs (`billing:read`, `billing:admin`, `run:read`, `platform:admin`). Every usage query is scoped strictly by `ports.RequireAccount(ctx)`, and each metered run records `credential_source = tenant_byok | platform_managed | platform_none` in receipts/logs so BYOK runs stay tenant-isolated and never consume platform inference quotas or markup; cross-tenant `runId` or `botId` filters return `404` (never leaking another tenant's spend or existence), and callers lacking `billing:read`/`billing:admin` receive `403 forbidden`.
 - **Audit trail access (`API-AUDIT`):** `GET /api/v1/audit/events` (`listAuditEvents`) and `GET /api/v1/audit/export` (`exportAuditEvents`) are `x-status: implemented` and served by `internal/cloud/api/audit` on both `hugo-cloud` (`WireApp` in `cmd/hugo-cloud/wire.go`) and `hugod` (`WireHugod` in `cmd/hugod/wire.go`, plus `audit.list`/`audit.export`/`audit.verify` bot command appliers). Enforced by Casbin `(audit, read)` (`owner` and `admin` allowed; `member`/`viewer`/`approver` receive `403 forbidden`), scoped strictly by active account, and failing closed with `404 not_found` on cross-tenant account selectors or cross-tenant `bot_id` filters without exposing `account_id` or secret material.
 
 ### Role × object × action matrix
@@ -102,6 +103,20 @@ Error mapping: `ErrInvalidToken`, `ErrUnknownUser`, `ErrNoActiveAccount`, `ErrBi
 | `oidc_provider` | `admin` | allow | allow | deny | deny | deny | deny | listOidcProviders, createOidcProvider, updateOidcProvider, testOidcProvider |
 | `platform` | `admin` | deny | deny | deny | deny | deny | allow | putEntitlementOverrides, putPlan, putPriceListEntry (CR-012) |
 | `platform` | `read` | deny | deny | deny | deny | deny | allow | getFleetDetail, listPlans |
+| `platform_admin` | `admin` | deny | deny | deny | deny | deny | allow | removePlatformAdmin |
+| `platform_admin` | `read` | deny | deny | deny | deny | deny | allow | listPlatformAdmins |
+| `platform_admin` | `write` | deny | deny | deny | deny | deny | allow | createPlatformAdmin, updatePlatformAdmin |
+| `platform_bifrost` | `admin` | deny | deny | deny | deny | deny | allow | reloadPlatformBifrostConfig, restartPlatformBifrost, revokePlatformBifrostProviderSecret |
+| `platform_bifrost` | `read` | deny | deny | deny | deny | deny | allow | getPlatformBifrostStatus, getPlatformBifrostConfig, listPlatformBifrostProviders, testPlatformBifrostProvider |
+| `platform_bifrost` | `write` | deny | deny | deny | deny | deny | allow | putPlatformBifrostConfig, validatePlatformBifrostConfig, putPlatformBifrostProviderSecret |
+| `platform_maintenance` | `read` | deny | deny | deny | deny | deny | allow | getPlatformMaintenance |
+| `platform_maintenance` | `write` | deny | deny | deny | deny | deny | allow | putPlatformMaintenance |
+| `platform_otel` | `admin` | deny | deny | deny | deny | deny | allow | reloadPlatformOtelConfig, restartPlatformOtel |
+| `platform_otel` | `read` | deny | deny | deny | deny | deny | allow | getPlatformOtelStatus, getPlatformOtelConfig |
+| `platform_otel` | `write` | deny | deny | deny | deny | deny | allow | putPlatformOtelConfig, validatePlatformOtelConfig |
+| `platform_secret` | `admin` | deny | deny | deny | deny | deny | allow | revokePlatformSecret |
+| `platform_secret` | `read` | deny | deny | deny | deny | deny | allow | listPlatformSecrets |
+| `platform_secret` | `write` | deny | deny | deny | deny | deny | allow | createPlatformSecret, rotatePlatformSecret |
 | `plugin` | `admin` | allow | allow | deny | deny | deny | deny | installPlugin, updatePlugin, uninstallPlugin |
 | `plugin` | `read` | allow | allow | allow | allow | deny | deny | listInstalledPlugins, getInstalledPlugin |
 | `policy` | `admin` | allow | allow | deny | deny | deny | deny | putPolicyRules, testPolicyRules |
