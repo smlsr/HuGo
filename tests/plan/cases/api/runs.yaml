@@ -1,0 +1,117 @@
+# Contract test cases for API-RUNS (getRun, cancelRun, streamRunEvents, getRunUsage).
+# Covers Casbin allow/deny matrices, cross-tenant 404 isolation, RFC 9457 422
+# validation pointers, SSE replay headers, and CR-012 per-run usage receipts.
+cases:
+- id: runs:getRun
+  name: GET /api/v1/runs/{runId}
+  operationId: getRun
+  area: runs
+  tags:
+  - runs
+  - api-runs
+  method: GET
+  path: /api/v1/runs/{runId}
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+
+- id: runs:cancelRun
+  name: POST /api/v1/runs/{runId}/cancel
+  operationId: cancelRun
+  area: runs
+  tags:
+  - runs
+  - api-runs
+  method: POST
+  path: /api/v1/runs/{runId}/cancel
+  body:
+    reason: cancelled_by_user
+  allow:
+  - owner
+  - admin
+  - member
+  deny:
+  - viewer
+  - approver
+  cross_tenant: '404'
+
+- id: runs:cancelRun:validation-invalid-reason
+  name: POST /api/v1/runs/{runId}/cancel rejects non-string reason with 422 pointer
+  operationId: cancelRun
+  area: runs
+  tags:
+  - runs
+  - api-runs
+  - validation
+  method: POST
+  path: /api/v1/runs/{runId}/cancel
+  persona: owner@acme.test
+  account: acme
+  body:
+    reason: 12345
+  expected_status: 422
+  expected_json:
+    code: validation_failed
+    pointer: /reason
+
+- id: runs:cancelRun:validation-invalid-force
+  name: POST /api/v1/runs/{runId}/cancel rejects non-boolean force with 422 pointer
+  operationId: cancelRun
+  area: runs
+  tags:
+  - runs
+  - api-runs
+  - validation
+  method: POST
+  path: /api/v1/runs/{runId}/cancel
+  persona: owner@acme.test
+  account: acme
+  body:
+    force: 'yes'
+  expected_status: 422
+  expected_json:
+    code: validation_failed
+    pointer: /force
+
+- id: runs:streamRunEvents
+  name: GET /api/v1/runs/{runId}/events
+  operationId: streamRunEvents
+  area: runs
+  tags:
+  - runs
+  - api-runs
+  method: GET
+  path: /api/v1/runs/{runId}/events
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'
+
+- id: runs:getRunUsage
+  name: GET /api/v1/runs/{runId}/usage (CR-012)
+  operationId: getRunUsage
+  area: runs
+  tags:
+  - runs
+  - api-runs
+  - billing
+  - cr-012
+  method: GET
+  path: /api/v1/runs/{runId}/usage
+  allow:
+  - owner
+  - admin
+  - member
+  - viewer
+  deny:
+  - approver
+  cross_tenant: '404'

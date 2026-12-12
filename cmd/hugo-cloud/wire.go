@@ -4,9 +4,15 @@ import (
 	"context"
 	"io"
 
+	"github.com/hugo-ai/hugo/internal/auth/apikeys"
 	authproviders "github.com/hugo-ai/hugo/internal/auth/providers"
 	authzenforcer "github.com/hugo-ai/hugo/internal/authz/enforcer"
 	authzload "github.com/hugo-ai/hugo/internal/authz/load"
+	cloudaudit "github.com/hugo-ai/hugo/internal/cloud/api/audit"
+	pluginsapi "github.com/hugo-ai/hugo/internal/cloud/api/plugins"
+	policiesapi "github.com/hugo-ai/hugo/internal/cloud/api/policies"
+	apipush "github.com/hugo-ai/hugo/internal/cloud/api/push"
+	runsapi "github.com/hugo-ai/hugo/internal/cloud/api/runs"
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
 	"github.com/hugo-ai/hugo/internal/inference/stage"
@@ -66,4 +72,10 @@ func init() {
 	register(mfa.WireCloud)
 	register(integrationcatalog.WireCloud)
 	register(stage.WireApp)
+	register(apipush.WireApp)
+	register(pluginsapi.WireApp)
+	register(apikeys.WireApp)
+	register(policiesapi.WireApp)
+	register(runsapi.WireApp)
+	register(cloudaudit.WireApp)
 }

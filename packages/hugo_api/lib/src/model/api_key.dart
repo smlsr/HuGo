@@ -20,55 +20,59 @@ class ApiKey {
   /// Returns a new [ApiKey] instance.
   ApiKey({
 
-     this.id,
+    required  this.id,
 
-     this.name,
+    required  this.name,
 
-     this.scopes,
+    required  this.scopes,
 
      this.lastUsedAt,
 
      this.revokedAt,
 
-     this.createdAt,
+    required  this.createdAt,
   });
 
+      /// Canonical ULID of the API key.
   @JsonKey(
     
     name: r'id',
-    required: false,
+    required: true,
     includeIfNull: false,
   )
 
 
-  final String? id;
+  final String id;
 
 
 
+      /// Human-readable label for the API key.
   @JsonKey(
     
     name: r'name',
-    required: false,
+    required: true,
     includeIfNull: false,
   )
 
 
-  final String? name;
+  final String name;
 
 
 
+      /// Canonical `obj:act` Casbin scopes granted to this key.
   @JsonKey(
     
     name: r'scopes',
-    required: false,
+    required: true,
     includeIfNull: false,
   )
 
 
-  final Object? scopes;
+  final List<String> scopes;
 
 
 
+      /// Timestamp of the most recent authenticated request using this key.
   @JsonKey(
     
     name: r'last_used_at',
@@ -81,6 +85,7 @@ class ApiKey {
 
 
 
+      /// Timestamp when this key was revoked, if revoked.
   @JsonKey(
     
     name: r'revoked_at',
@@ -93,15 +98,16 @@ class ApiKey {
 
 
 
+      /// Creation timestamp.
   @JsonKey(
     
     name: r'created_at',
-    required: false,
+    required: true,
     includeIfNull: false,
   )
 
 
-  final DateTime? createdAt;
+  final DateTime createdAt;
 
 
 
@@ -120,7 +126,7 @@ class ApiKey {
     int get hashCode =>
         id.hashCode +
         name.hashCode +
-        (scopes == null ? 0 : scopes.hashCode) +
+        scopes.hashCode +
         lastUsedAt.hashCode +
         revokedAt.hashCode +
         createdAt.hashCode;

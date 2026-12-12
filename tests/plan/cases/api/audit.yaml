@@ -1,0 +1,170 @@
+# API-AUDIT contract test cases (listAuditEvents, exportAuditEvents).
+# Executed by tests/harness/api/runner.go against the seeded ingress stack.
+cases:
+  - id: API-AUDIT-AC1-list-owner-acme
+    name: AC-1/AC-4 listAuditEvents allowed for owner@acme.test
+    operationId: listAuditEvents
+    area: audit
+    tags: [API-AUDIT, AC-1, AC-4, AC-6]
+    method: GET
+    path: /api/v1/audit/events
+    persona: owner@acme.test
+    account: acme
+    query:
+      limit: "25"
+    expected_status: 200
+    validate_schema: true
+
+  - id: API-AUDIT-AC1-list-admin-acme
+    name: AC-1 listAuditEvents allowed for admin@acme.test
+    operationId: listAuditEvents
+    area: audit
+    tags: [API-AUDIT, AC-1, AC-4]
+    method: GET
+    path: /api/v1/audit/events
+    persona: admin@acme.test
+    account: acme
+    expected_status: 200
+    validate_schema: true
+
+  - id: API-AUDIT-AC1-export-json-owner-acme
+    name: AC-1 exportAuditEvents JSON allowed for owner@acme.test
+    operationId: exportAuditEvents
+    area: audit
+    tags: [API-AUDIT, AC-1, AC-4]
+    method: GET
+    path: /api/v1/audit/export
+    persona: owner@acme.test
+    account: acme
+    query:
+      format: json
+      limit: "25"
+    headers:
+      Accept: application/json
+    expected_status: 200
+    validate_schema: true
+
+  - id: API-AUDIT-AC1-export-csv-owner-acme
+    name: AC-1 exportAuditEvents CSV allowed for owner@acme.test
+    operationId: exportAuditEvents
+    area: audit
+    tags: [API-AUDIT, AC-1, AC-4]
+    method: GET
+    path: /api/v1/audit/export
+    persona: owner@acme.test
+    account: acme
+    query:
+      format: csv
+      limit: "25"
+    headers:
+      Accept: text/csv
+    expected_status: 200
+    validate_schema: true
+
+  - id: API-AUDIT-AC2-list-invalid-since
+    name: AC-2 listAuditEvents rejects malformed since timestamp with 422
+    operationId: listAuditEvents
+    area: audit
+    tags: [API-AUDIT, AC-2]
+    method: GET
+    path: /api/v1/audit/events
+    persona: owner@acme.test
+    account: acme
+    query:
+      since: not-a-timestamp
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /query/since
+    validate_schema: true
+
+  - id: API-AUDIT-AC2-export-invalid-format
+    name: AC-2 exportAuditEvents rejects unsupported format with 422
+    operationId: exportAuditEvents
+    area: audit
+    tags: [API-AUDIT, AC-2]
+    method: GET
+    path: /api/v1/audit/export
+    persona: owner@acme.test
+    account: acme
+    query:
+      format: xml
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /query/format
+    validate_schema: true
+
+  - id: API-AUDIT-AC5-list-deny-member-acme
+    name: AC-5 listAuditEvents denied with 403 for member@acme.test
+    operationId: listAuditEvents
+    area: audit
+    tags: [API-AUDIT, AC-5]
+    method: GET
+    path: /api/v1/audit/events
+    persona: member@acme.test
+    account: acme
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: API-AUDIT-AC5-export-deny-member-acme
+    name: AC-5 exportAuditEvents denied with 403 for member@acme.test
+    operationId: exportAuditEvents
+    area: audit
+    tags: [API-AUDIT, AC-5]
+    method: GET
+    path: /api/v1/audit/export
+    persona: member@acme.test
+    account: acme
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: API-AUDIT-AC5-list-deny-viewer-acme
+    name: AC-5 listAuditEvents denied with 403 for viewer@acme.test
+    operationId: listAuditEvents
+    area: audit
+    tags: [API-AUDIT, AC-5]
+    method: GET
+    path: /api/v1/audit/events
+    persona: viewer@acme.test
+    account: acme
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: API-AUDIT-AC5-list-cross-tenant-globex
+    name: AC-5 listAuditEvents cross-tenant acme addressed by owner@globex.test returns 404
+    operationId: listAuditEvents
+    area: audit
+    tags: [API-AUDIT, AC-5]
+    method: GET
+    path: /api/v1/audit/events
+    persona: owner@globex.test
+    account: globex
+    headers:
+      X-Hugo-Account: acme
+    expected_status: 404
+    expected_json:
+      code: not_found
+    validate_schema: true
+
+  - id: API-AUDIT-AC5-export-cross-tenant-globex
+    name: AC-5 exportAuditEvents cross-tenant acme addressed by owner@globex.test returns 404
+    operationId: exportAuditEvents
+    area: audit
+    tags: [API-AUDIT, AC-5]
+    method: GET
+    path: /api/v1/audit/export
+    persona: owner@globex.test
+    account: globex
+    headers:
+      X-Hugo-Account: acme
+    expected_status: 404
+    expected_json:
+      code: not_found
+    validate_schema: true

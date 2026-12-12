@@ -7,7 +7,7 @@ import 'package:hugo_api/src/model/api_key.dart';
 import 'package:copy_with_extension/copy_with_extension.dart';
 import 'package:json_annotation/json_annotation.dart';
 
-part 'list_api_keys200_response.g.dart';
+part 'api_key_list.g.dart';
 
 
 @CopyWith()
@@ -17,9 +17,9 @@ part 'list_api_keys200_response.g.dart';
   disallowUnrecognizedKeys: false,
   explicitToJson: true,
 )
-class ListApiKeys200Response {
-  /// Returns a new [ListApiKeys200Response] instance.
-  ListApiKeys200Response({
+class ApiKeyList {
+  /// Returns a new [ApiKeyList] instance.
+  ApiKeyList({
 
     required  this.items,
 
@@ -38,6 +38,7 @@ class ListApiKeys200Response {
 
 
 
+      /// Opaque cursor to fetch the next page when more results exist.
   @JsonKey(
     
     name: r'next_cursor',
@@ -53,7 +54,7 @@ class ListApiKeys200Response {
 
 
     @override
-    bool operator ==(Object other) => identical(this, other) || other is ListApiKeys200Response &&
+    bool operator ==(Object other) => identical(this, other) || other is ApiKeyList &&
       other.items == items &&
       other.nextCursor == nextCursor;
 
@@ -62,9 +63,9 @@ class ListApiKeys200Response {
         items.hashCode +
         nextCursor.hashCode;
 
-  factory ListApiKeys200Response.fromJson(Map<String, dynamic> json) => _$ListApiKeys200ResponseFromJson(json);
+  factory ApiKeyList.fromJson(Map<String, dynamic> json) => _$ApiKeyListFromJson(json);
 
-  Map<String, dynamic> toJson() => _$ListApiKeys200ResponseToJson(this);
+  Map<String, dynamic> toJson() => _$ApiKeyListToJson(this);
 
   @override
   String toString() {

@@ -1,17 +1,20 @@
 import 'package:hugo_api/src/model/account.dart';
 import 'package:hugo_api/src/model/api_key.dart';
+import 'package:hugo_api/src/model/api_key_created.dart';
+import 'package:hugo_api/src/model/api_key_list.dart';
 import 'package:hugo_api/src/model/approval.dart';
 import 'package:hugo_api/src/model/audit_event.dart';
+import 'package:hugo_api/src/model/audit_event_export.dart';
 import 'package:hugo_api/src/model/blob.dart';
 import 'package:hugo_api/src/model/bot.dart';
 import 'package:hugo_api/src/model/channel.dart';
 import 'package:hugo_api/src/model/computer.dart';
 import 'package:hugo_api/src/model/conversation.dart';
+import 'package:hugo_api/src/model/create_api_key_request.dart';
 import 'package:hugo_api/src/model/device.dart';
 import 'package:hugo_api/src/model/fleet_report.dart';
 import 'package:hugo_api/src/model/fleet_service_row.dart';
 import 'package:hugo_api/src/model/health_info.dart';
-import 'package:hugo_api/src/model/list_api_keys200_response.dart';
 import 'package:hugo_api/src/model/list_approvals200_response.dart';
 import 'package:hugo_api/src/model/list_audit_events200_response.dart';
 import 'package:hugo_api/src/model/list_bots200_response.dart';
@@ -41,15 +44,26 @@ import 'package:hugo_api/src/model/permission_pair.dart';
 import 'package:hugo_api/src/model/plan.dart';
 import 'package:hugo_api/src/model/plugin_install.dart';
 import 'package:hugo_api/src/model/policy_rule.dart';
+import 'package:hugo_api/src/model/policy_rule_input.dart';
+import 'package:hugo_api/src/model/policy_rules_put_input.dart';
+import 'package:hugo_api/src/model/policy_rules_put_result.dart';
+import 'package:hugo_api/src/model/policy_test_action.dart';
+import 'package:hugo_api/src/model/policy_test_input.dart';
+import 'package:hugo_api/src/model/policy_test_result.dart';
 import 'package:hugo_api/src/model/problem.dart';
 import 'package:hugo_api/src/model/push_token.dart';
+import 'package:hugo_api/src/model/register_push_token_request.dart';
 import 'package:hugo_api/src/model/registry_plugin.dart';
 import 'package:hugo_api/src/model/routine.dart';
 import 'package:hugo_api/src/model/run.dart';
+import 'package:hugo_api/src/model/run_usage_bucket.dart';
+import 'package:hugo_api/src/model/run_usage_item.dart';
+import 'package:hugo_api/src/model/run_usage_receipt.dart';
 import 'package:hugo_api/src/model/search_registry200_response.dart';
 import 'package:hugo_api/src/model/sign_in_request.dart';
 import 'package:hugo_api/src/model/skill.dart';
 import 'package:hugo_api/src/model/teach_session.dart';
+import 'package:hugo_api/src/model/usage_token_counts.dart';
 import 'package:hugo_api/src/model/webhook_endpoint.dart';
 
 final _regList = RegExp(r'^List<(.*)>$');
@@ -86,10 +100,16 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Account.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ApiKey':
           return ApiKey.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ApiKeyCreated':
+          return ApiKeyCreated.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'ApiKeyList':
+          return ApiKeyList.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Approval':
           return Approval.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'AuditEvent':
           return AuditEvent.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'AuditEventExport':
+          return AuditEventExport.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Blob':
           return Blob.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Bot':
@@ -100,6 +120,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Computer.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Conversation':
           return Conversation.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'CreateApiKeyRequest':
+          return CreateApiKeyRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Device':
           return Device.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'FleetReport':
@@ -108,8 +130,6 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return FleetServiceRow.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'HealthInfo':
           return HealthInfo.fromJson(value as Map<String, dynamic>) as ReturnType;
-        case 'ListApiKeys200Response':
-          return ListApiKeys200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListApprovals200Response':
           return ListApprovals200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'ListAuditEvents200Response':
@@ -168,16 +188,36 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return PluginInstall.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PolicyRule':
           return PolicyRule.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PolicyRuleInput':
+          return PolicyRuleInput.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PolicyRulesPutInput':
+          return PolicyRulesPutInput.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PolicyRulesPutResult':
+          return PolicyRulesPutResult.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PolicyTestAction':
+          return PolicyTestAction.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PolicyTestInput':
+          return PolicyTestInput.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'PolicyTestResult':
+          return PolicyTestResult.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Problem':
           return Problem.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'PushToken':
           return PushToken.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'RegisterPushTokenRequest':
+          return RegisterPushTokenRequest.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'RegistryPlugin':
           return RegistryPlugin.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Routine':
           return Routine.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'Run':
           return Run.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'RunUsageBucket':
+          return RunUsageBucket.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'RunUsageItem':
+          return RunUsageItem.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'RunUsageReceipt':
+          return RunUsageReceipt.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'SearchRegistry200Response':
           return SearchRegistry200Response.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'SignInRequest':
@@ -186,6 +226,8 @@ final _regMap = RegExp(r'^Map<String,(.*)>$');
           return Skill.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'TeachSession':
           return TeachSession.fromJson(value as Map<String, dynamic>) as ReturnType;
+        case 'UsageTokenCounts':
+          return UsageTokenCounts.fromJson(value as Map<String, dynamic>) as ReturnType;
         case 'WebhookEndpoint':
           return WebhookEndpoint.fromJson(value as Map<String, dynamic>) as ReturnType;
         default:

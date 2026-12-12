@@ -1,0 +1,448 @@
+# API contract test cases for API-PLUGINS (5 plugin operations).
+# Covers allow/deny personas per docs/spec/AUTH-TENANCY.md, cross-tenant 404
+# isolation, OpenAPI response schema validation, and 422 JSON pointer errors.
+cases:
+  # --- listInstalledPlugins (GET /api/v1/plugins) ---
+  - id: API-PLUGINS-AC1-list-owner
+    name: owner lists installed plugins in acme
+    operationId: listInstalledPlugins
+    area: plugins
+    tags: [API-PLUGINS, AC-1, AC-4, AC-6]
+    method: GET
+    path: /api/v1/plugins
+    persona: owner@acme.test
+    account: acme
+    expected_status: 200
+    validate_schema: true
+
+  - id: API-PLUGINS-list-admin
+    name: admin lists installed plugins in acme
+    operationId: listInstalledPlugins
+    area: plugins
+    tags: [API-PLUGINS, AC-1]
+    method: GET
+    path: /api/v1/plugins
+    persona: admin@acme.test
+    account: acme
+    expected_status: 200
+    validate_schema: true
+
+  - id: API-PLUGINS-list-member
+    name: member lists installed plugins in acme
+    operationId: listInstalledPlugins
+    area: plugins
+    tags: [API-PLUGINS, AC-1]
+    method: GET
+    path: /api/v1/plugins
+    persona: member@acme.test
+    account: acme
+    expected_status: 200
+    validate_schema: true
+
+  - id: API-PLUGINS-list-viewer
+    name: viewer lists installed plugins in acme
+    operationId: listInstalledPlugins
+    area: plugins
+    tags: [API-PLUGINS, AC-1]
+    method: GET
+    path: /api/v1/plugins
+    persona: viewer@acme.test
+    account: acme
+    expected_status: 200
+    validate_schema: true
+
+  - id: API-PLUGINS-AC5-list-approver-deny
+    name: approver is denied listInstalledPlugins with 403
+    operationId: listInstalledPlugins
+    area: plugins
+    tags: [API-PLUGINS, AC-5]
+    method: GET
+    path: /api/v1/plugins
+    persona: approver@acme.test
+    account: acme
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  # --- installPlugin (POST /api/v1/plugins/install) ---
+  - id: API-PLUGINS-AC1-install-owner
+    name: owner installs a signed consented plugin in acme
+    operationId: installPlugin
+    area: plugins
+    tags: [API-PLUGINS, AC-1, AC-4]
+    method: POST
+    path: /api/v1/plugins/install
+    persona: owner@acme.test
+    account: acme
+    headers:
+      Idempotency-Key: acme-install-crm-v1
+    body:
+      name: acme-crm
+      version: 1.2.0
+      digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      publisher: acme
+      signature_ok: true
+      consent:
+        granted: true
+        digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        sites:
+          - api.acme.example
+        action_kinds:
+          - read
+    expected_statuses: [200, 409]
+    validate_schema: true
+
+  - id: API-PLUGINS-install-admin
+    name: admin installs a signed consented plugin in acme
+    operationId: installPlugin
+    area: plugins
+    tags: [API-PLUGINS, AC-1]
+    method: POST
+    path: /api/v1/plugins/install
+    persona: admin@acme.test
+    account: acme
+    headers:
+      Idempotency-Key: acme-install-helper-v1
+    body:
+      name: acme-helper
+      version: 1.0.0
+      digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+      publisher: acme
+      signature_ok: true
+      consent:
+        granted: true
+        digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+    expected_statuses: [200, 409]
+    validate_schema: true
+
+  - id: API-PLUGINS-AC2-install-invalid-body
+    name: invalid installPlugin payload returns 422 with JSON pointer
+    operationId: installPlugin
+    area: plugins
+    tags: [API-PLUGINS, AC-2]
+    method: POST
+    path: /api/v1/plugins/install
+    persona: owner@acme.test
+    account: acme
+    body:
+      name: INVALID_UPPERCASE_NAME
+      version: 1.2.0
+      digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      signature_ok: true
+      consent:
+        granted: true
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /name
+    validate_schema: true
+
+  - id: API-PLUGINS-AC5-install-member-deny
+    name: member is denied installPlugin with 403
+    operationId: installPlugin
+    area: plugins
+    tags: [API-PLUGINS, AC-5]
+    method: POST
+    path: /api/v1/plugins/install
+    persona: member@acme.test
+    account: acme
+    body:
+      name: acme-crm
+      version: 1.2.0
+      digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      signature_ok: true
+      consent:
+        granted: true
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: API-PLUGINS-install-viewer-deny
+    name: viewer is denied installPlugin with 403
+    operationId: installPlugin
+    area: plugins
+    tags: [API-PLUGINS, AC-5]
+    method: POST
+    path: /api/v1/plugins/install
+    persona: viewer@acme.test
+    account: acme
+    body:
+      name: acme-crm
+      version: 1.2.0
+      digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      signature_ok: true
+      consent:
+        granted: true
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: API-PLUGINS-install-approver-deny
+    name: approver is denied installPlugin with 403
+    operationId: installPlugin
+    area: plugins
+    tags: [API-PLUGINS, AC-5]
+    method: POST
+    path: /api/v1/plugins/install
+    persona: approver@acme.test
+    account: acme
+    body:
+      name: acme-crm
+      version: 1.2.0
+      digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      signature_ok: true
+      consent:
+        granted: true
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  # --- getInstalledPlugin (GET /api/v1/plugins/{name}) ---
+  - id: API-PLUGINS-AC1-get-owner
+    name: owner gets installed plugin in acme
+    operationId: getInstalledPlugin
+    area: plugins
+    tags: [API-PLUGINS, AC-1]
+    method: GET
+    path: /api/v1/plugins/{name}
+    path_params:
+      name: acme-crm
+    persona: owner@acme.test
+    account: acme
+    expected_statuses: [200, 404]
+    validate_schema: true
+
+  - id: API-PLUGINS-get-member
+    name: member gets installed plugin in acme
+    operationId: getInstalledPlugin
+    area: plugins
+    tags: [API-PLUGINS, AC-1]
+    method: GET
+    path: /api/v1/plugins/{name}
+    path_params:
+      name: acme-crm
+    persona: member@acme.test
+    account: acme
+    expected_statuses: [200, 404]
+    validate_schema: true
+
+  - id: API-PLUGINS-get-viewer
+    name: viewer gets installed plugin in acme
+    operationId: getInstalledPlugin
+    area: plugins
+    tags: [API-PLUGINS, AC-1]
+    method: GET
+    path: /api/v1/plugins/{name}
+    path_params:
+      name: acme-crm
+    persona: viewer@acme.test
+    account: acme
+    expected_statuses: [200, 404]
+    validate_schema: true
+
+  - id: API-PLUGINS-get-approver-deny
+    name: approver is denied getInstalledPlugin with 403
+    operationId: getInstalledPlugin
+    area: plugins
+    tags: [API-PLUGINS, AC-5]
+    method: GET
+    path: /api/v1/plugins/{name}
+    path_params:
+      name: acme-crm
+    persona: approver@acme.test
+    account: acme
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: API-PLUGINS-AC5-get-cross-tenant-404
+    name: globex owner addressing acme plugin receives 404 without existence leak
+    operationId: getInstalledPlugin
+    area: plugins
+    tags: [API-PLUGINS, AC-5]
+    method: GET
+    path: /api/v1/plugins/{name}
+    path_params:
+      name: acme-crm
+    persona: owner@globex.test
+    account: globex
+    expected_status: 404
+    expected_json:
+      code: not_found
+    validate_schema: true
+
+  # --- updatePlugin (POST /api/v1/plugins/{name}/update) ---
+  - id: API-PLUGINS-AC1-update-owner
+    name: owner updates installed plugin in acme
+    operationId: updatePlugin
+    area: plugins
+    tags: [API-PLUGINS, AC-1, AC-4]
+    method: POST
+    path: /api/v1/plugins/{name}/update
+    path_params:
+      name: acme-crm
+    persona: owner@acme.test
+    account: acme
+    headers:
+      Idempotency-Key: acme-update-crm-v130
+    body:
+      version: 1.3.0
+      digest: sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
+      publisher: acme
+      signature_ok: true
+      consent:
+        granted: true
+        digest: sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
+        sites:
+          - api.acme.example
+        action_kinds:
+          - read
+    expected_statuses: [200, 404]
+    validate_schema: true
+
+  - id: API-PLUGINS-AC2-update-invalid-body
+    name: invalid updatePlugin payload returns 422 with JSON pointer
+    operationId: updatePlugin
+    area: plugins
+    tags: [API-PLUGINS, AC-2]
+    method: POST
+    path: /api/v1/plugins/{name}/update
+    path_params:
+      name: acme-crm
+    persona: owner@acme.test
+    account: acme
+    body:
+      version: not-a-semver
+      digest: sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
+      signature_ok: true
+    expected_status: 422
+    expected_json:
+      code: validation_failed
+      pointer: /version
+    validate_schema: true
+
+  - id: API-PLUGINS-update-member-deny
+    name: member is denied updatePlugin with 403
+    operationId: updatePlugin
+    area: plugins
+    tags: [API-PLUGINS, AC-5]
+    method: POST
+    path: /api/v1/plugins/{name}/update
+    path_params:
+      name: acme-crm
+    persona: member@acme.test
+    account: acme
+    body:
+      version: 1.3.0
+      digest: sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
+      signature_ok: true
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: API-PLUGINS-update-cross-tenant-404
+    name: globex owner updating acme plugin receives 404
+    operationId: updatePlugin
+    area: plugins
+    tags: [API-PLUGINS, AC-5]
+    method: POST
+    path: /api/v1/plugins/{name}/update
+    path_params:
+      name: acme-crm
+    persona: owner@globex.test
+    account: globex
+    body:
+      version: 1.3.0
+      digest: sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
+      signature_ok: true
+    expected_status: 404
+    expected_json:
+      code: not_found
+    validate_schema: true
+
+  # --- uninstallPlugin (DELETE /api/v1/plugins/{name}) ---
+  - id: API-PLUGINS-AC1-uninstall-owner
+    name: owner uninstalls installed plugin in acme
+    operationId: uninstallPlugin
+    area: plugins
+    tags: [API-PLUGINS, AC-1, AC-4]
+    method: DELETE
+    path: /api/v1/plugins/{name}
+    path_params:
+      name: acme-helper
+    persona: owner@acme.test
+    account: acme
+    headers:
+      Idempotency-Key: acme-uninstall-helper-v1
+    expected_statuses: [204, 404]
+    validate_schema: true
+
+  - id: API-PLUGINS-uninstall-member-deny
+    name: member is denied uninstallPlugin with 403
+    operationId: uninstallPlugin
+    area: plugins
+    tags: [API-PLUGINS, AC-5]
+    method: DELETE
+    path: /api/v1/plugins/{name}
+    path_params:
+      name: acme-crm
+    persona: member@acme.test
+    account: acme
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: API-PLUGINS-uninstall-viewer-deny
+    name: viewer is denied uninstallPlugin with 403
+    operationId: uninstallPlugin
+    area: plugins
+    tags: [API-PLUGINS, AC-5]
+    method: DELETE
+    path: /api/v1/plugins/{name}
+    path_params:
+      name: acme-crm
+    persona: viewer@acme.test
+    account: acme
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: API-PLUGINS-uninstall-approver-deny
+    name: approver is denied uninstallPlugin with 403
+    operationId: uninstallPlugin
+    area: plugins
+    tags: [API-PLUGINS, AC-5]
+    method: DELETE
+    path: /api/v1/plugins/{name}
+    path_params:
+      name: acme-crm
+    persona: approver@acme.test
+    account: acme
+    expected_status: 403
+    expected_json:
+      code: forbidden
+    validate_schema: true
+
+  - id: API-PLUGINS-uninstall-cross-tenant-404
+    name: globex owner uninstalling acme plugin receives 404
+    operationId: uninstallPlugin
+    area: plugins
+    tags: [API-PLUGINS, AC-5]
+    method: DELETE
+    path: /api/v1/plugins/{name}
+    path_params:
+      name: acme-crm
+    persona: owner@globex.test
+    account: globex
+    expected_status: 404
+    expected_json:
+      code: not_found
+    validate_schema: true
