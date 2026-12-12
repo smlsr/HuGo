@@ -11,9 +11,11 @@
 package client
 
 import (
+	"bufio"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
@@ -139,12 +141,19 @@ const (
 	ReasonKeepaliveTimeout = "keepalive_timeout"
 	ReasonSessionClosed    = "session_closed"
 	ReasonServerError      = "server_error"
+	// RevokedSecretSentinel matches cmd/hugo/core's deletion tombstone sentinel
+	// written into ports.Secrets when a linked device credential or key is
+	// revoked or cleared locally.
+	RevokedSecretSentinel = "__HUGO_REVOKED__"
 )
 
 var (
 	// ErrDeviceRevoked aliases devices.ErrDeviceRevoked so callers can match
 	// device revocation using either package's sentinel error.
 	ErrDeviceRevoked = devices.ErrDeviceRevoked
+
+	// ErrNotConnected indicates no active yamux tunnel session is currently open.
+	ErrNotConnected = errors.New("tunnel/client: not connected")
 
 	// ErrKeepaliveTimeout indicates yamux keepalive ping failed or timed out.
 	ErrKeepaliveTimeout = errors.New("tunnel/client: keepalive ping failed")
@@ -400,6 +409,13 @@ type Config struct {
 	// HTTPClient optionally overrides the HTTP client used by websocket.Dial.
 	HTTPClient *http.Client
 
+	// Env identifies the deployment environment (e.g. "local", "dev", "prod").
+	// Defaults to HUGO_ENV. In non-production environments, the default HTTP
+	// client permits internal CA TLS and loopback dialing for *.localtest.me /
+	// loopback hosts matching cmd/hugo/core; production always enforces strict
+	// system roots.
+	Env string
+
 	// DialTimeout bounds WebSocket dialing (default 10s).
 	DialTimeout time.Duration
 
@@ -488,6 +504,7 @@ type Client struct {
 	credential       string
 	localHandler     http.Handler
 	httpClient       *http.Client
+	ownsHTTPClient   bool
 	dialTimeout      time.Duration
 	handshakeTimeout time.Duration
 	backoffMin       time.Duration
@@ -506,23 +523,65 @@ type Client struct {
 	tracer           trace.Tracer
 	logger           *slog.Logger
 
-	onConnected       func(ctx context.Context, sess *Session)
-	onDisconnected    func(ctx context.Context, info SessionInfo, err error)
-	onRevoked         func(ctx context.Context, err *RevokedError)
-	onLeaseRenew      func(ctx context.Context, info SessionInfo) error
-	onLeaseRenewError func(ctx context.Context, info SessionInfo, err error)
-	onPing            func(rtt time.Duration)
+	onPing func(rtt time.Duration)
 
-	mu             sync.RWMutex
-	state          State
-	activeAcctID   string
-	activeServer   string
-	activeSessID   string
-	connectedSince time.Time
-	lastPingRTT    time.Duration
-	revokedReason  string
-	lastError      string
-	reconnects     atomic.Int64
+	mu               sync.RWMutex
+	state            State
+	activeAcctID     string
+	activeServer     string
+	activeSessID     string
+	activeSess       *Session
+	activeTracker    *sessionTracker
+	connectedSince   time.Time
+	lastPingRTT      time.Duration
+	revokedReason    string
+	lastError        string
+	reconnects       atomic.Int64
+	connectedCbs     []func(ctx context.Context, sess *Session)
+	disconnectedCbs  []func(ctx context.Context, info SessionInfo, err error)
+	revokedCbs       []func(ctx context.Context, err *RevokedError)
+	leaseRenewer     func(ctx context.Context, info SessionInfo) error
+	leaseRenewers    []func(ctx context.Context, info SessionInfo) error
+	leaseRenewErrCbs []func(ctx context.Context, info SessionInfo, err error)
+}
+
+// sessionTracker coordinates per-session connected-callback goroutines so
+// callbacks registered via Client.OnConnected mid-session can be spawned safely
+// without racing against WaitGroup teardown.
+type sessionTracker struct {
+	mu     sync.Mutex
+	closed bool
+	wg     sync.WaitGroup
+	ctx    context.Context
+	sess   *Session
+}
+
+func (st *sessionTracker) spawn(fn func(context.Context, *Session)) bool {
+	if st == nil || fn == nil {
+		return false
+	}
+	st.mu.Lock()
+	if st.closed {
+		st.mu.Unlock()
+		return false
+	}
+	st.wg.Add(1)
+	st.mu.Unlock()
+	go func() {
+		defer st.wg.Done()
+		fn(st.ctx, st.sess)
+	}()
+	return true
+}
+
+func (st *sessionTracker) closeAndWait() {
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	st.closed = true
+	st.mu.Unlock()
+	st.wg.Wait()
 }
 
 // BuildTunnelURL normalizes a cloud base URL or WebSocket URL into a canonical
@@ -615,6 +674,9 @@ func New(cfg Config) (*Client, error) {
 		rawKey, getErr := cfg.Secrets.Get(context.Background(), ref)
 		if getErr != nil {
 			return nil, fmt.Errorf("tunnel/client: load device private key: %w", getErr)
+		}
+		if strings.TrimSpace(rawKey) == RevokedSecretSentinel {
+			return nil, fmt.Errorf("%w: device private key revoked", ErrDeviceRevoked)
 		}
 		parsed, parseErr := ParsePrivateKey(rawKey)
 		if parseErr != nil {
@@ -724,42 +786,253 @@ func New(cfg Config) (*Client, error) {
 		}
 	}
 
-	return &Client{
-		tunnelURL:         tunnelURL,
-		urlHost:           urlHost,
-		serverName:        serverName,
-		deviceID:          deviceID,
-		accountID:         strings.TrimSpace(cfg.AccountID),
-		privKey:           privCopy,
-		credential:        strings.TrimSpace(cfg.Credential),
-		localHandler:      cfg.LocalHandler,
-		httpClient:        cfg.HTTPClient,
-		dialTimeout:       dialTO,
-		handshakeTimeout:  handshakeTO,
-		backoffMin:        backoffMin,
-		backoffMax:        backoffMax,
-		jitterRand:        jitterRand,
-		keepAliveInt:      keepAliveInt,
-		pingTimeout:       pingTO,
-		leaseRenewInt:     leaseRenewInt,
-		maxStreams:        maxStreams,
-		maxBodyBytes:      maxBodyBytes,
-		readHeaderTO:      readHeaderTO,
-		idleStreamTO:      idleStreamTO,
-		shutdownTO:        shutdownTO,
-		clock:             clk,
-		reconnectCounter:  reconnectCounter,
-		tracer:            tracer,
-		logger:            logger,
-		onConnected:       cfg.OnConnected,
-		onDisconnected:    cfg.OnDisconnected,
-		onRevoked:         cfg.OnRevoked,
-		onLeaseRenew:      cfg.OnLeaseRenew,
-		onLeaseRenewError: cfg.OnLeaseRenewError,
-		onPing:            cfg.OnPing,
-		state:             StateDisconnected,
-		activeAcctID:      strings.TrimSpace(cfg.AccountID),
-	}, nil
+	httpClient := cfg.HTTPClient
+	ownsHTTPClient := false
+	if httpClient == nil {
+		env := strings.TrimSpace(cfg.Env)
+		if env == "" {
+			env = os.Getenv("HUGO_ENV")
+		}
+		httpClient = defaultHTTPClient(tunnelURL, env)
+		ownsHTTPClient = httpClient != nil
+	}
+
+	c := &Client{
+		tunnelURL:        tunnelURL,
+		urlHost:          urlHost,
+		serverName:       serverName,
+		deviceID:         deviceID,
+		accountID:        strings.TrimSpace(cfg.AccountID),
+		privKey:          privCopy,
+		credential:       strings.TrimSpace(cfg.Credential),
+		localHandler:     cfg.LocalHandler,
+		httpClient:       httpClient,
+		ownsHTTPClient:   ownsHTTPClient,
+		dialTimeout:      dialTO,
+		handshakeTimeout: handshakeTO,
+		backoffMin:       backoffMin,
+		backoffMax:       backoffMax,
+		jitterRand:       jitterRand,
+		keepAliveInt:     keepAliveInt,
+		pingTimeout:      pingTO,
+		leaseRenewInt:    leaseRenewInt,
+		maxStreams:       maxStreams,
+		maxBodyBytes:     maxBodyBytes,
+		readHeaderTO:     readHeaderTO,
+		idleStreamTO:     idleStreamTO,
+		shutdownTO:       shutdownTO,
+		clock:            clk,
+		reconnectCounter: reconnectCounter,
+		tracer:           tracer,
+		logger:           logger,
+		onPing:           cfg.OnPing,
+		state:            StateDisconnected,
+		activeAcctID:     strings.TrimSpace(cfg.AccountID),
+	}
+	if cfg.OnConnected != nil {
+		c.connectedCbs = []func(context.Context, *Session){cfg.OnConnected}
+	}
+	if cfg.OnDisconnected != nil {
+		c.disconnectedCbs = []func(context.Context, SessionInfo, error){cfg.OnDisconnected}
+	}
+	if cfg.OnRevoked != nil {
+		c.revokedCbs = []func(context.Context, *RevokedError){cfg.OnRevoked}
+	}
+	if cfg.OnLeaseRenew != nil {
+		c.leaseRenewers = []func(context.Context, SessionInfo) error{cfg.OnLeaseRenew}
+	}
+	if cfg.OnLeaseRenewError != nil {
+		c.leaseRenewErrCbs = []func(context.Context, SessionInfo, error){cfg.OnLeaseRenewError}
+	}
+	return c, nil
+}
+
+// OnConnected registers a thread-safe listener invoked in a tracked goroutine
+// whenever a tunnel session is established (alongside Config.OnConnected).
+// If a session is already active when OnConnected is called, fn is invoked
+// immediately for the active session as well as future reconnected sessions.
+func (c *Client) OnConnected(fn func(ctx context.Context, sess *Session)) {
+	if c == nil || fn == nil {
+		return
+	}
+	c.mu.Lock()
+	c.connectedCbs = append(c.connectedCbs, fn)
+	tracker := c.activeTracker
+	c.mu.Unlock()
+	if tracker != nil {
+		tracker.spawn(fn)
+	}
+}
+
+// OnDisconnected registers a thread-safe listener invoked whenever an
+// established tunnel session disconnects (alongside Config.OnDisconnected).
+func (c *Client) OnDisconnected(fn func(ctx context.Context, info SessionInfo, err error)) {
+	if c == nil || fn == nil {
+		return
+	}
+	c.mu.Lock()
+	c.disconnectedCbs = append(c.disconnectedCbs, fn)
+	c.mu.Unlock()
+}
+
+// OnRevoked registers a thread-safe listener invoked if the hub permanently
+// revokes the device with `device_revoked` (alongside Config.OnRevoked).
+func (c *Client) OnRevoked(fn func(ctx context.Context, err *RevokedError)) {
+	if c == nil || fn == nil {
+		return
+	}
+	c.mu.Lock()
+	c.revokedCbs = append(c.revokedCbs, fn)
+	c.mu.Unlock()
+}
+
+// OnLeaseRenew appends a thread-safe bot writer lease renewal hook invoked
+// upon session connect and every LeaseRenewInterval while connected (alongside
+// Config.OnLeaseRenew and any SetLeaseRenewer hook).
+func (c *Client) OnLeaseRenew(fn func(ctx context.Context, info SessionInfo) error) {
+	if c == nil || fn == nil {
+		return
+	}
+	c.mu.Lock()
+	c.leaseRenewers = append(c.leaseRenewers, fn)
+	c.mu.Unlock()
+}
+
+// SetLeaseRenewer installs or replaces the primary lease renewal callback in a
+// thread-safe manner (invoked alongside Config.OnLeaseRenew and OnLeaseRenew
+// listeners). Passing nil clears the primary slot.
+func (c *Client) SetLeaseRenewer(fn func(ctx context.Context, info SessionInfo) error) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.leaseRenewer = fn
+	c.mu.Unlock()
+}
+
+// OnLeaseRenewError appends a thread-safe listener invoked when any lease
+// renewal hook returns a transient (non-revocation) error.
+func (c *Client) OnLeaseRenewError(fn func(ctx context.Context, info SessionInfo, err error)) {
+	if c == nil || fn == nil {
+		return
+	}
+	c.mu.Lock()
+	c.leaseRenewErrCbs = append(c.leaseRenewErrCbs, fn)
+	c.mu.Unlock()
+}
+
+// ActiveSession returns the currently connected yamux tunnel *Session, or nil
+// when the client is disconnected.
+func (c *Client) ActiveSession() *Session {
+	if c == nil {
+		return nil
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.activeSess
+}
+
+// OpenStream opens a new bot-initiated yamux stream on the currently active
+// tunnel session (e.g. for SYNC-ENGINE outbox/command streams). Returns
+// ErrNotConnected if no tunnel session is active.
+func (c *Client) OpenStream(ctx context.Context) (net.Conn, error) {
+	if c == nil {
+		return nil, ErrNotConnected
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	sess := c.ActiveSession()
+	if sess == nil {
+		return nil, ErrNotConnected
+	}
+	conn, err := sess.OpenStream()
+	if err != nil {
+		return nil, err
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+	}
+	return conn, nil
+}
+
+func (c *Client) invokeDisconnectedCbs(ctx context.Context, info SessionInfo, err error) {
+	c.mu.RLock()
+	cbs := make([]func(context.Context, SessionInfo, error), len(c.disconnectedCbs))
+	copy(cbs, c.disconnectedCbs)
+	c.mu.RUnlock()
+	for _, fn := range cbs {
+		if fn != nil {
+			fn(ctx, info, err)
+		}
+	}
+}
+
+func (c *Client) invokeRevokedCbs(ctx context.Context, err *RevokedError) {
+	c.mu.RLock()
+	cbs := make([]func(context.Context, *RevokedError), len(c.revokedCbs))
+	copy(cbs, c.revokedCbs)
+	c.mu.RUnlock()
+	for _, fn := range cbs {
+		if fn != nil {
+			fn(ctx, err)
+		}
+	}
+}
+
+func (c *Client) invokeLeaseRenewers(ctx context.Context, info SessionInfo) error {
+	c.mu.RLock()
+	primary := c.leaseRenewer
+	listeners := make([]func(context.Context, SessionInfo) error, len(c.leaseRenewers))
+	copy(listeners, c.leaseRenewers)
+	c.mu.RUnlock()
+
+	if primary == nil && len(listeners) == 0 {
+		return nil
+	}
+	var firstTransient error
+	runOne := func(fn func(context.Context, SessionInfo) error) error {
+		if fn == nil {
+			return nil
+		}
+		err := fn(ctx, info)
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, ErrDeviceRevoked) || errors.Is(err, devices.ErrDeviceRevoked) {
+			return err
+		}
+		if firstTransient == nil {
+			firstTransient = err
+		}
+		return nil
+	}
+	if err := runOne(primary); err != nil {
+		return err
+	}
+	for _, fn := range listeners {
+		if err := runOne(fn); err != nil {
+			return err
+		}
+	}
+	return firstTransient
+}
+
+func (c *Client) invokeLeaseRenewErrorCbs(ctx context.Context, info SessionInfo, err error) {
+	c.mu.RLock()
+	cbs := make([]func(context.Context, SessionInfo, error), len(c.leaseRenewErrCbs))
+	copy(cbs, c.leaseRenewErrCbs)
+	c.mu.RUnlock()
+	for _, fn := range cbs {
+		if fn != nil {
+			fn(ctx, info, err)
+		}
+	}
 }
 
 // State returns the client's current lifecycle state.
@@ -800,6 +1073,9 @@ func (c *Client) Run(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if c.ownsHTTPClient && c.httpClient != nil {
+		defer c.httpClient.CloseIdleConnections()
+	}
 	attempt := 0
 	for {
 		if err := ctx.Err(); err != nil {
@@ -821,9 +1097,7 @@ func (c *Client) Run(ctx context.Context) error {
 			c.logEvent(ctx, slog.LevelWarn, "device_revoked", devices.CodeDeviceRevoked,
 				slog.Int("close_code", int(revErr.CloseCode)),
 			)
-			if c.onRevoked != nil {
-				c.onRevoked(ctx, revErr)
-			}
+			c.invokeRevokedCbs(ctx, revErr)
 			return revErr
 		}
 		if errors.Is(err, ErrDeviceRevoked) {
@@ -834,9 +1108,7 @@ func (c *Client) Run(ctx context.Context) error {
 			}
 			c.setRevoked(revErr)
 			c.logEvent(ctx, slog.LevelWarn, "device_revoked", devices.CodeDeviceRevoked)
-			if c.onRevoked != nil {
-				c.onRevoked(ctx, revErr)
-			}
+			c.invokeRevokedCbs(ctx, revErr)
 			return revErr
 		}
 
@@ -870,7 +1142,7 @@ func (c *Client) Run(ctx context.Context) error {
 func (c *Client) runSession(ctx context.Context) (connected bool, reason string, err error) {
 	c.setState(StateConnecting)
 
-	connectCtx, connectSpan := c.tracer.Start(ctx, "tunnel.connect")
+	connectCtx, connectSpan := c.tracer.Start(ctx, "tunnel.client.dial")
 	ws, info, dialReason, dialErr := c.dialAndHandshake(connectCtx)
 	if dialErr != nil {
 		connectSpan.RecordError(dialErr)
@@ -883,7 +1155,7 @@ func (c *Client) runSession(ctx context.Context) (connected bool, reason string,
 	sessionCtx, sessionCancel := context.WithCancel(ctx)
 	defer sessionCancel()
 
-	sessionCtx, sessionSpan := c.tracer.Start(sessionCtx, "tunnel.session")
+	sessionCtx, sessionSpan := c.tracer.Start(sessionCtx, "tunnel.client.session")
 	defer sessionSpan.End()
 
 	// NetConn binds its lifetime to sessionCtx (NOT handshakeCtx).
@@ -899,9 +1171,10 @@ func (c *Client) runSession(ctx context.Context) (connected bool, reason string,
 	}
 
 	sess := &Session{yamux: ymx, info: info}
+	tracker := &sessionTracker{ctx: sessionCtx, sess: sess}
 	limitedLn := newLimitedListener(ymx, c.maxStreams)
 
-	c.setConnected(info)
+	connectedCbs := c.setConnected(info, sess, tracker)
 	c.logEvent(sessionCtx, slog.LevelInfo, "connected", "")
 
 	srv := &http.Server{
@@ -964,8 +1237,8 @@ func (c *Client) runSession(ctx context.Context) (connected bool, reason string,
 					c.onPing(rtt)
 				}
 			},
-			OnLeaseRenew:      c.onLeaseRenew,
-			OnLeaseRenewError: c.onLeaseRenewError,
+			OnLeaseRenew:      c.invokeLeaseRenewers,
+			OnLeaseRenewError: c.invokeLeaseRenewErrorCbs,
 		})
 		if kaErr != nil && sessionCtx.Err() == nil {
 			setKeepErr(kaErr)
@@ -973,21 +1246,19 @@ func (c *Client) runSession(ctx context.Context) (connected bool, reason string,
 		}
 	}()
 
-	// Optional sync-stream / connected callback (SYNC-OUTBOX, SYNC-COMMANDS).
-	if c.onConnected != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			c.onConnected(sessionCtx, sess)
-		}()
+	// Notify Config.OnConnected and any subscribers registered via Client.OnConnected.
+	for _, fn := range connectedCbs {
+		tracker.spawn(fn)
 	}
 
 	serveErr := srv.Serve(limitedLn)
 
 	// Tear down all per-session goroutines cleanly before returning.
+	c.setDisconnected()
 	sessionCancel()
 	_ = ymx.Close()
 	_ = rawConn.Close()
+	tracker.closeAndWait()
 	wg.Wait()
 
 	finalErr := getKeepErr()
@@ -1001,12 +1272,16 @@ func (c *Client) runSession(ctx context.Context) (connected bool, reason string,
 		} else {
 			finalReason = ReasonSessionClosed
 		}
-	case capConn.CloseError() != nil && isRevokedCode(capConn.CloseError().Reason):
+	case capConn.CloseError() != nil && isRevokedCloseError(*capConn.CloseError()):
 		ce := capConn.CloseError()
+		reasonStr := strings.TrimSpace(ce.Reason)
+		if reasonStr == "" {
+			reasonStr = devices.CodeDeviceRevoked
+		}
 		finalErr = &RevokedError{
 			DeviceID:  c.deviceID,
 			Code:      devices.CodeDeviceRevoked,
-			Reason:    strings.TrimSpace(ce.Reason),
+			Reason:    reasonStr,
 			CloseCode: ce.Code,
 		}
 		finalReason = devices.CodeDeviceRevoked
@@ -1026,15 +1301,12 @@ func (c *Client) runSession(ctx context.Context) (connected bool, reason string,
 		}
 	}
 
-	c.setDisconnected()
 	if ctx.Err() == nil {
 		sessionSpan.RecordError(finalErr)
 		sessionSpan.SetStatus(codes.Error, finalReason)
 		c.logEvent(context.Background(), slog.LevelWarn, "disconnected", finalReason)
 	}
-	if c.onDisconnected != nil {
-		c.onDisconnected(ctx, info, finalErr)
-	}
+	c.invokeDisconnectedCbs(ctx, info, finalErr)
 	return true, finalReason, finalErr
 }
 
@@ -1249,13 +1521,23 @@ func (c *Client) yamuxConfig() *yamux.Config {
 
 // withTunnelIdentity wraps hugod's local API handler for requests arriving over
 // an authenticated yamux tunnel stream:
-//   - extracts W3C TraceContext from forwarded headers
+//   - extracts W3C TraceContext from forwarded headers and opens a
+//     `tunnel.client.request` span
 //   - marks TransportTunnel so InstallTokenMiddleware trusts the tunnel
 //   - attaches SessionInfo and CallerIdentity from X-Hugo-Actor / X-Hugo-Scopes
 //   - enforces tenant account binding and the 16 MiB body cap
 func (c *Client) withTunnelIdentity(next http.Handler, info SessionInfo) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+		ctx, reqSpan := c.tracer.Start(ctx, "tunnel.client.request",
+			trace.WithSpanKind(trace.SpanKindServer),
+			trace.WithAttributes(
+				attribute.String("http.request.method", r.Method),
+				attribute.String("url.path", r.URL.Path),
+			),
+		)
+		defer reqSpan.End()
+
 		ctx = app.WithTransport(ctx, app.TransportTunnel)
 		ctx = WithSessionInfo(ctx, info)
 
@@ -1264,6 +1546,8 @@ func (c *Client) withTunnelIdentity(next http.Handler, info SessionInfo) http.Ha
 		reqAcct := strings.TrimSpace(r.Header.Get(HeaderAccount))
 		if info.AccountID != "" {
 			if reqAcct != "" && reqAcct != info.AccountID {
+				reqSpan.SetAttributes(attribute.Int("http.response.status_code", http.StatusForbidden))
+				reqSpan.SetStatus(codes.Error, "tenant_account_mismatch")
 				httpx.WriteProblem(w, httpx.Problem{
 					Type:    httpx.DefaultProblemType,
 					Title:   http.StatusText(http.StatusForbidden),
@@ -1293,8 +1577,52 @@ func (c *Client) withTunnelIdentity(next http.Handler, info SessionInfo) http.Ha
 			r.Body = http.MaxBytesReader(w, r.Body, c.maxBodyBytes)
 		}
 
-		next.ServeHTTP(w, r.WithContext(ctx))
+		rw := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rw, r.WithContext(ctx))
+		reqSpan.SetAttributes(attribute.Int("http.response.status_code", rw.status))
+		if rw.status >= http.StatusInternalServerError {
+			reqSpan.SetStatus(codes.Error, http.StatusText(rw.status))
+		}
 	})
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	if !s.wroteHeader {
+		s.status = code
+		s.wroteHeader = true
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusRecorder) Write(p []byte) (int, error) {
+	if !s.wroteHeader {
+		s.status = http.StatusOK
+		s.wroteHeader = true
+	}
+	return s.ResponseWriter.Write(p)
+}
+
+func (s *statusRecorder) Flush() {
+	if fl, ok := s.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func (s *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if hj, ok := s.ResponseWriter.(http.Hijacker); ok {
+		return hj.Hijack()
+	}
+	return nil, nil, errors.New("tunnel/client: response writer does not support hijacking")
+}
+
+func (s *statusRecorder) Unwrap() http.ResponseWriter {
+	return s.ResponseWriter
 }
 
 // BackoffDelay computes jittered exponential backoff strictly clamped to
@@ -1377,15 +1705,20 @@ func (c *Client) setState(st State) {
 	c.mu.Unlock()
 }
 
-func (c *Client) setConnected(info SessionInfo) {
+func (c *Client) setConnected(info SessionInfo, sess *Session, tracker *sessionTracker) []func(context.Context, *Session) {
 	c.mu.Lock()
 	c.state = StateConnected
 	c.activeAcctID = info.AccountID
 	c.activeServer = info.ServerName
 	c.activeSessID = info.SessionID
+	c.activeSess = sess
+	c.activeTracker = tracker
 	c.connectedSince = info.ConnectedAt
 	c.lastError = ""
+	cbs := make([]func(context.Context, *Session), len(c.connectedCbs))
+	copy(cbs, c.connectedCbs)
 	c.mu.Unlock()
+	return cbs
 }
 
 func (c *Client) setDisconnected() {
@@ -1395,6 +1728,8 @@ func (c *Client) setDisconnected() {
 	}
 	c.connectedSince = time.Time{}
 	c.activeSessID = ""
+	c.activeSess = nil
+	c.activeTracker = nil
 	c.mu.Unlock()
 }
 
@@ -1403,6 +1738,8 @@ func (c *Client) setRevoked(err *RevokedError) {
 	c.state = StateRevoked
 	c.connectedSince = time.Time{}
 	c.activeSessID = ""
+	c.activeSess = nil
+	c.activeTracker = nil
 	if err != nil {
 		c.revokedReason = firstNonEmpty(err.Reason, devices.CodeDeviceRevoked)
 		c.lastError = err.Error()
@@ -1419,6 +1756,8 @@ func (c *Client) setStopped() {
 	}
 	c.connectedSince = time.Time{}
 	c.activeSessID = ""
+	c.activeSess = nil
+	c.activeTracker = nil
 	c.mu.Unlock()
 }
 
@@ -1587,22 +1926,77 @@ func inspectUpgradeRevocation(resp *http.Response, deviceID string) *RevokedErro
 	return nil
 }
 
+func isRevokedCloseError(ce websocket.CloseError) bool {
+	return ce.Code == CloseCodeForbidden || isRevokedCode(ce.Reason)
+}
+
 func extractRevokedCloseError(err error, deviceID string) *RevokedError {
 	if err == nil {
 		return nil
 	}
 	var closeErr websocket.CloseError
 	if errors.As(err, &closeErr) {
-		if isRevokedCode(closeErr.Reason) {
+		if isRevokedCloseError(closeErr) {
+			reason := strings.TrimSpace(closeErr.Reason)
+			if reason == "" {
+				reason = devices.CodeDeviceRevoked
+			}
 			return &RevokedError{
 				DeviceID:  deviceID,
 				Code:      devices.CodeDeviceRevoked,
-				Reason:    strings.TrimSpace(closeErr.Reason),
+				Reason:    reason,
 				CloseCode: closeErr.Code,
 			}
 		}
 	}
 	return nil
+}
+
+func isProdEnv(v string) bool {
+	s := strings.ToLower(strings.TrimSpace(v))
+	return s == "prod" || s == "production"
+}
+
+func isLocalDevHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "localhost" || h == "127.0.0.1" || h == "::1" ||
+		h == "localtest.me" || strings.HasSuffix(h, ".localtest.me")
+}
+
+// defaultHTTPClient constructs the WebSocket HTTP client when Config.HTTPClient
+// is nil. Matching cmd/hugo/core, in non-production environments *.localtest.me
+// and loopback hosts allow the local Caddy internal CA and dial 127.0.0.1;
+// remote hosts and production environments always enforce strict system roots.
+func defaultHTTPClient(tunnelURL, env string) *http.Client {
+	u, err := url.Parse(tunnelURL)
+	if err != nil {
+		return nil
+	}
+	isProd := isProdEnv(env)
+	host := strings.ToLower(u.Hostname())
+	localHost := isLocalDevHost(host)
+
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	if !isProd && localHost && (u.Scheme == "wss" || u.Scheme == "https") {
+		tlsCfg.InsecureSkipVerify = true // #nosec G402 -- non-prod localtest.me/loopback self-signed TLS only
+	}
+	dialer := &net.Dialer{Timeout: DefaultDialTimeout}
+	tr := &http.Transport{
+		TLSClientConfig: tlsCfg,
+		DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			if !isProd {
+				h, p, splitErr := net.SplitHostPort(addr)
+				if splitErr == nil {
+					lh := strings.ToLower(h)
+					if lh == "localtest.me" || strings.HasSuffix(lh, ".localtest.me") {
+						return dialer.DialContext(dialCtx, network, net.JoinHostPort("127.0.0.1", p))
+					}
+				}
+			}
+			return dialer.DialContext(dialCtx, network, addr)
+		},
+	}
+	return &http.Client{Transport: tr}
 }
 
 func isRevokedCode(s string) bool {
@@ -1733,17 +2127,11 @@ func FromApp(a *app.App) *Client {
 
 // Wire attaches the outbound tunnel Client to hugod's App composition root
 // (cmd/hugod/wire.go). When the daemon has not yet been linked to hugo-cloud
-// (no device.json / HUGO_TUNNEL_URL + keychain device private key), Wire
-// returns nil cleanly so local desktop mode operates offline without error.
+// (no device key or metadata, or a `__HUGO_REVOKED__` deletion tombstone on
+// stored device secrets), Wire returns nil cleanly so local desktop mode
+// operates offline without error.
 func Wire(a *app.App) error {
 	if a == nil || a.Secrets == nil {
-		return nil
-	}
-	meta, ok, err := loadDeviceMetadata(a)
-	if err != nil {
-		return fmt.Errorf("tunnel/client wire: %w", err)
-	}
-	if !ok {
 		return nil
 	}
 
@@ -1754,17 +2142,37 @@ func Wire(a *app.App) error {
 		}
 		return fmt.Errorf("tunnel/client wire: load device private key: %w", err)
 	}
+	rawKey = strings.TrimSpace(rawKey)
+	if isUnlinkedOrRevokedSecret(rawKey) {
+		return nil
+	}
+
+	rawCred, credErr := a.Secrets.Get(context.Background(), DeviceCredentialSecretRef)
+	if credErr != nil && !errors.Is(credErr, ports.ErrNotFound) {
+		return fmt.Errorf("tunnel/client wire: load device credential: %w", credErr)
+	}
+	cred := strings.TrimSpace(rawCred)
+	if cred == RevokedSecretSentinel {
+		return nil
+	}
+
+	meta, ok, err := loadDeviceMetadata(a, cred)
+	if err != nil {
+		return fmt.Errorf("tunnel/client wire: %w", err)
+	}
+	if !ok {
+		return nil
+	}
+
 	privKey, err := ParsePrivateKey(rawKey)
 	if err != nil {
 		return fmt.Errorf("tunnel/client wire: parse device private key: %w", err)
 	}
 
-	cred, _ := a.Secrets.Get(context.Background(), DeviceCredentialSecretRef)
-
 	// Wire runs inside app.New immediately before `a.router = a.buildRouter()`.
-	// Capturing the built router when app.New emits its post-router
-	// "inf.inf_hugod_skeleton" log record establishes a strict happens-before
-	// edge with zero data race on a.router under -race.
+	// Capturing the built router strictly when app.New emits its post-router
+	// "inf.inf_hugod_skeleton" (outcome=initialized) record on app.New's own
+	// goroutine avoids ever reading a.router from other registrars' goroutines.
 	var (
 		routerVal         atomic.Pointer[http.Handler]
 		startOnce         sync.Once
@@ -1787,6 +2195,7 @@ func Wire(a *app.App) error {
 		PrivateKey:   privKey,
 		Credential:   cred,
 		LocalHandler: lazyHandler,
+		Env:          firstNonEmpty(a.Config.Env, os.Getenv("HUGO_ENV")),
 		Clock:        a.Clock,
 		Telemetry:    a.Telemetry,
 		Logger:       a.Logger,
@@ -1818,9 +2227,10 @@ func Wire(a *app.App) error {
 		startClient(r)
 	} else if a.Logger != nil {
 		a.Logger = slog.New(&routerReadyHandler{
-			next:    a.Logger.Handler(),
-			app:     a,
-			onReady: startClient,
+			next:      a.Logger.Handler(),
+			app:       a,
+			triggered: &atomic.Bool{},
+			onReady:   startClient,
 		})
 	}
 
@@ -1837,34 +2247,121 @@ func Wire(a *app.App) error {
 }
 
 type routerReadyHandler struct {
-	next    slog.Handler
-	app     *app.App
-	onReady func(http.Handler)
+	next      slog.Handler
+	app       *app.App
+	triggered *atomic.Bool
+	onReady   func(http.Handler)
 }
 
 func (h *routerReadyHandler) Enabled(ctx context.Context, level slog.Level) bool {
-	if r := h.app.Router(); r != nil {
-		h.onReady(r)
+	if !h.triggered.Load() && level == slog.LevelInfo {
+		return true
 	}
 	return h.next.Enabled(ctx, level)
 }
 
 func (h *routerReadyHandler) Handle(ctx context.Context, rec slog.Record) error {
-	if r := h.app.Router(); r != nil {
-		h.onReady(r)
+	// Only app.New's own goroutine emits "inf.inf_hugod_skeleton" with
+	// outcome="initialized", strictly after `a.router = a.buildRouter()`.
+	// Checking the record first guarantees concurrent goroutines started by
+	// other registrars never touch h.app.Router().
+	if !h.triggered.Load() && rec.Message == "inf.inf_hugod_skeleton" && recordHasStringAttr(rec, "outcome", "initialized") {
+		if h.triggered.CompareAndSwap(false, true) {
+			if r := h.app.Router(); r != nil {
+				h.onReady(r)
+			}
+		}
+	}
+	if !h.next.Enabled(ctx, rec.Level) {
+		return nil
 	}
 	return h.next.Handle(ctx, rec)
 }
 
 func (h *routerReadyHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return &routerReadyHandler{next: h.next.WithAttrs(attrs), app: h.app, onReady: h.onReady}
+	return &routerReadyHandler{
+		next:      h.next.WithAttrs(attrs),
+		app:       h.app,
+		triggered: h.triggered,
+		onReady:   h.onReady,
+	}
 }
 
 func (h *routerReadyHandler) WithGroup(name string) slog.Handler {
-	return &routerReadyHandler{next: h.next.WithGroup(name), app: h.app, onReady: h.onReady}
+	return &routerReadyHandler{
+		next:      h.next.WithGroup(name),
+		app:       h.app,
+		triggered: h.triggered,
+		onReady:   h.onReady,
+	}
 }
 
-func loadDeviceMetadata(a *app.App) (DeviceFile, bool, error) {
+func recordHasStringAttr(rec slog.Record, key, want string) bool {
+	found := false
+	rec.Attrs(func(a slog.Attr) bool {
+		if a.Key == key && a.Value.Kind() == slog.KindString && a.Value.String() == want {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+func isUnlinkedOrRevokedSecret(val string) bool {
+	v := strings.TrimSpace(val)
+	return v == "" || v == RevokedSecretSentinel
+}
+
+type deviceJWTClaims struct {
+	Issuer     string `json:"iss"`
+	Subject    string `json:"sub"`
+	AccountID  string `json:"acct"`
+	AccountAlt string `json:"account_id"`
+	DeviceID   string `json:"device_id"`
+}
+
+// parseCredentialClaims extracts non-secret routing claims (iss, device_id,
+// acct) from a device credential JWT payload so a hugod daemon linked via
+// `hugo link` (which persists keychain secrets without device.json) connects
+// automatically. Never logs or echoes the raw credential token.
+func parseCredentialClaims(token string) (deviceJWTClaims, bool) {
+	parts := strings.Split(strings.TrimSpace(token), ".")
+	if len(parts) != 3 || parts[1] == "" {
+		return deviceJWTClaims{}, false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		payload, err = base64.URLEncoding.DecodeString(parts[1])
+		if err != nil {
+			return deviceJWTClaims{}, false
+		}
+	}
+	var claims deviceJWTClaims
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return deviceJWTClaims{}, false
+	}
+	return claims, true
+}
+
+func isUsableIssuerURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || strings.TrimSpace(u.Host) == "" {
+		return false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https", "ws", "wss":
+		return true
+	default:
+		return false
+	}
+}
+
+func loadDeviceMetadata(a *app.App, credential string) (DeviceFile, bool, error) {
 	var meta DeviceFile
 	if dir := strings.TrimSpace(a.Config.DataDir); dir != "" {
 		path := filepath.Join(dir, DeviceConfigFile)
@@ -1883,6 +2380,22 @@ func loadDeviceMetadata(a *app.App) (DeviceFile, bool, error) {
 	}
 	if envID := strings.TrimSpace(os.Getenv("HUGO_DEVICE_ID")); envID != "" && meta.DeviceID == "" {
 		meta.DeviceID = envID
+	}
+
+	if claims, ok := parseCredentialClaims(credential); ok {
+		if strings.TrimSpace(meta.DeviceID) == "" {
+			if id := strings.TrimSpace(claims.DeviceID); id != "" {
+				meta.DeviceID = id
+			} else if sub := strings.TrimSpace(claims.Subject); strings.HasPrefix(sub, "device:") {
+				meta.DeviceID = strings.TrimPrefix(sub, "device:")
+			}
+		}
+		if strings.TrimSpace(meta.AccountID) == "" {
+			meta.AccountID = firstNonEmpty(claims.AccountID, claims.AccountAlt)
+		}
+		if strings.TrimSpace(meta.CloudURL) == "" && isUsableIssuerURL(claims.Issuer) {
+			meta.CloudURL = strings.TrimSpace(claims.Issuer)
+		}
 	}
 
 	if strings.TrimSpace(meta.DeviceID) == "" || strings.TrimSpace(meta.CloudURL) == "" {

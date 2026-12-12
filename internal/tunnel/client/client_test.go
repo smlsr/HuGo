@@ -12,8 +12,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,6 +35,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	semconv "go.opentelemetry.io/otel/semconv/v1.34.0"
 	"go.opentelemetry.io/otel/trace"
 
@@ -633,6 +636,116 @@ func TestAC2_DeviceRevokedStopsReconnectAndSurfacesReason(t *testing.T) {
 			t.Fatalf("dial attempts = %d, want 1", got)
 		}
 	})
+
+	t.Run("ws_close_4403_empty_reason", func(t *testing.T) {
+		dev, priv := newTestDevice(t, "dev_revoked_4403_empty", "acc_acme", false)
+		hub, attempts := startTestHub(t, hubOptions{
+			onHandshake: func(_ context.Context, ws *websocket.Conn, _ *tunnelclient.HandshakeResponse) (bool, error) {
+				_ = ws.Close(tunnelclient.CloseCodeForbidden, "")
+				return false, nil
+			},
+		})
+
+		cli, err := tunnelclient.New(tunnelclient.Config{
+			URL:          httpToWSURL(hub.URL),
+			DeviceID:     dev.ID,
+			AccountID:    dev.AccountID,
+			PrivateKey:   priv,
+			LocalHandler: http.NewServeMux(),
+			BackoffMin:   10 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("client.New: %v", err)
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		err = cli.Run(ctx)
+		if !errors.Is(err, tunnelclient.ErrDeviceRevoked) {
+			t.Fatalf("Run() error = %v, want ErrDeviceRevoked", err)
+		}
+		var revErr *tunnelclient.RevokedError
+		if !errors.As(err, &revErr) || revErr.CloseCode != tunnelclient.CloseCodeForbidden || revErr.Reason != devices.CodeDeviceRevoked {
+			t.Fatalf("unexpected RevokedError for 4403 empty reason: %+v", revErr)
+		}
+		if got := attempts.Load(); got != 1 {
+			t.Fatalf("dial attempts = %d, want 1", got)
+		}
+	})
+
+	t.Run("ws_close_4403_abbreviated_reason", func(t *testing.T) {
+		dev, priv := newTestDevice(t, "dev_revoked_4403_abbrev", "acc_acme", false)
+		hub, attempts := startTestHub(t, hubOptions{
+			onHandshake: func(_ context.Context, ws *websocket.Conn, _ *tunnelclient.HandshakeResponse) (bool, error) {
+				_ = ws.Close(tunnelclient.CloseCodeForbidden, "revoked")
+				return false, nil
+			},
+		})
+
+		cli, err := tunnelclient.New(tunnelclient.Config{
+			URL:          httpToWSURL(hub.URL),
+			DeviceID:     dev.ID,
+			AccountID:    dev.AccountID,
+			PrivateKey:   priv,
+			LocalHandler: http.NewServeMux(),
+			BackoffMin:   10 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("client.New: %v", err)
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		err = cli.Run(ctx)
+		if !errors.Is(err, tunnelclient.ErrDeviceRevoked) {
+			t.Fatalf("Run() error = %v, want ErrDeviceRevoked", err)
+		}
+		var revErr *tunnelclient.RevokedError
+		if !errors.As(err, &revErr) || revErr.CloseCode != tunnelclient.CloseCodeForbidden || revErr.Reason != "revoked" {
+			t.Fatalf("unexpected RevokedError for 4403 abbreviated reason: %+v", revErr)
+		}
+		if got := attempts.Load(); got != 1 {
+			t.Fatalf("dial attempts = %d, want 1", got)
+		}
+	})
+
+	t.Run("mid_session_ws_close_4403_empty_reason", func(t *testing.T) {
+		dev, priv := newTestDevice(t, "dev_revoked_midsession_4403", "acc_acme", false)
+		hub, attempts := startTestHub(t, hubOptions{
+			onSession: func(_ context.Context, hs *hubSession) {
+				_ = hs.WS.Close(tunnelclient.CloseCodeForbidden, "")
+			},
+		})
+
+		cli, err := tunnelclient.New(tunnelclient.Config{
+			URL:          httpToWSURL(hub.URL),
+			DeviceID:     dev.ID,
+			AccountID:    dev.AccountID,
+			PrivateKey:   priv,
+			LocalHandler: http.NewServeMux(),
+			BackoffMin:   10 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("client.New: %v", err)
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		err = cli.Run(ctx)
+		if !errors.Is(err, tunnelclient.ErrDeviceRevoked) {
+			t.Fatalf("Run() error = %v, want ErrDeviceRevoked", err)
+		}
+		var revErr *tunnelclient.RevokedError
+		if !errors.As(err, &revErr) || revErr.CloseCode != tunnelclient.CloseCodeForbidden {
+			t.Fatalf("unexpected mid-session RevokedError for 4403: %+v", revErr)
+		}
+		if got := attempts.Load(); got != 1 {
+			t.Fatalf("dial attempts = %d, want 1", got)
+		}
+	})
 }
 
 // AC-3: Given make verify-otel after one pass of the flow, when the collector
@@ -659,6 +772,13 @@ func TestAC3_TelemetryTunnelReconnectsAndOtelAssert(t *testing.T) {
 		sdkmetric.WithReader(reader),
 	)
 	defer func() { _ = mp.Shutdown(context.Background()) }()
+
+	spanExporter := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(
+		sdktrace.WithResource(res),
+		sdktrace.WithSyncer(spanExporter),
+	)
+	defer func() { _ = tp.Shutdown(context.Background()) }()
 
 	dev, priv := newTestDevice(t, "dev_ac3", "acc_acme", false)
 	verifier := devices.NewVerifier(devices.NewMemoryDeviceLookup(dev), nil)
@@ -702,6 +822,7 @@ func TestAC3_TelemetryTunnelReconnectsAndOtelAssert(t *testing.T) {
 		PingTimeout:        10 * time.Second,
 		LeaseRenewInterval: 15 * time.Second,
 		Meter:              mp.Meter("github.com/hugo-ai/hugo/internal/tunnel/client"),
+		Tracer:             tp.Tracer("github.com/hugo-ai/hugo/internal/tunnel/client"),
 	})
 	if err != nil {
 		t.Fatalf("client.New: %v", err)
@@ -833,6 +954,28 @@ func TestAC3_TelemetryTunnelReconnectsAndOtelAssert(t *testing.T) {
 			},
 		},
 	}
+	// Verify real emitted OTel spans match docs/spec/OBSERVABILITY.md:
+	// tunnel.client.dial, tunnel.client.session, and tunnel.client.request.
+	if err := tp.ForceFlush(context.Background()); err != nil {
+		t.Fatalf("TracerProvider.ForceFlush: %v", err)
+	}
+	recordedSpans := spanExporter.GetSpans()
+	seenSpanNames := make(map[string]int, len(recordedSpans))
+	exportedSpans := make([]any, 0, len(recordedSpans))
+	for _, sp := range recordedSpans {
+		seenSpanNames[sp.Name]++
+		exportedSpans = append(exportedSpans, map[string]any{
+			"name":    sp.Name,
+			"traceId": sp.SpanContext.TraceID().String(),
+			"spanId":  sp.SpanContext.SpanID().String(),
+		})
+	}
+	for _, wantSpan := range []string{"tunnel.client.dial", "tunnel.client.session", "tunnel.client.request"} {
+		if seenSpanNames[wantSpan] == 0 {
+			t.Fatalf("missing required OTel span %q; emitted spans = %v", wantSpan, seenSpanNames)
+		}
+	}
+
 	otlpTraces := map[string]any{
 		"resourceSpans": []any{
 			map[string]any{
@@ -844,9 +987,7 @@ func TestAC3_TelemetryTunnelReconnectsAndOtelAssert(t *testing.T) {
 				},
 				"scopeSpans": []any{
 					map[string]any{
-						"spans": []any{
-							map[string]any{"name": "tunnel.client.session"},
-						},
+						"spans": exportedSpans,
 					},
 				},
 			},
@@ -1201,5 +1342,644 @@ func writeJSONL(t *testing.T, path string, v any) {
 	}
 	if err := os.WriteFile(path, append(raw, '\n'), 0o600); err != nil {
 		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func makeTestDeviceJWT(t *testing.T, claims map[string]any) string {
+	t.Helper()
+	hdrJSON, err := json.Marshal(map[string]string{"alg": "EdDSA", "typ": "JWT", "kid": "k1"})
+	if err != nil {
+		t.Fatalf("marshal jwt header: %v", err)
+	}
+	claimsJSON, err := json.Marshal(claims)
+	if err != nil {
+		t.Fatalf("marshal jwt claims: %v", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(hdrJSON) + "." +
+		base64.RawURLEncoding.EncodeToString(claimsJSON) + "." +
+		base64.RawURLEncoding.EncodeToString([]byte("sig-placeholder"))
+}
+
+func startTLSTestHub(t *testing.T, opts hubOptions) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	if opts.serverName == "" {
+		opts.serverName = "hugo.localtest.me"
+	}
+	var attempts atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+			Subprotocols: []string{tunnelclient.Subprotocol},
+		})
+		if err != nil {
+			return
+		}
+		defer func() { _ = ws.CloseNow() }()
+
+		ctx := r.Context()
+		nonce, err := devices.GenerateNonce()
+		if err != nil {
+			return
+		}
+		chPayload, _ := json.Marshal(tunnelclient.HandshakeChallenge{
+			Nonce:      base64.RawURLEncoding.EncodeToString(nonce),
+			ServerName: opts.serverName,
+		})
+		if err := ws.Write(ctx, websocket.MessageText, chPayload); err != nil {
+			return
+		}
+		_, respBytes, err := ws.Read(ctx)
+		if err != nil {
+			return
+		}
+		var chResp tunnelclient.HandshakeResponse
+		if err := json.Unmarshal(respBytes, &chResp); err != nil {
+			return
+		}
+		if opts.verifier != nil {
+			sig, err := base64.StdEncoding.DecodeString(chResp.Signature)
+			if err != nil {
+				return
+			}
+			if _, err := opts.verifier.Verify(ctx, nonce, chResp.DeviceID, opts.serverName, sig); err != nil {
+				return
+			}
+		}
+		okBytes, _ := json.Marshal(tunnelclient.HandshakeResult{OK: true})
+		if err := ws.Write(ctx, websocket.MessageText, okBytes); err != nil {
+			return
+		}
+		netConn := websocket.NetConn(ctx, ws, websocket.MessageBinary)
+		ycfg := yamux.DefaultConfig()
+		ycfg.EnableKeepAlive = false
+		ycfg.LogOutput = io.Discard
+		ymx, err := yamux.Client(netConn, ycfg)
+		if err != nil {
+			return
+		}
+		defer func() { _ = ymx.Close() }()
+		if opts.onSession != nil {
+			opts.onSession(ctx, &hubSession{
+				Session:    ymx,
+				WS:         ws,
+				DeviceID:   chResp.DeviceID,
+				ServerName: opts.serverName,
+			})
+		} else {
+			<-ctx.Done()
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &attempts
+}
+
+// Bugbot #1: Wired Client exposes thread-safe multi-subscriber callbacks
+// (OnConnected, OnDisconnected, OnRevoked, SetLeaseRenewer, OnLeaseRenew) and
+// active-session stream opening (ActiveSession, OpenStream) for downstream
+// hugod registrars such as SYNC-ENGINE.
+func TestBugbot1_MultiSubscriberHooksAndOpenStream(t *testing.T) {
+	dev, priv := newTestDevice(t, "dev_hooks", "acc_acme", false)
+	verifier := devices.NewVerifier(devices.NewMemoryDeviceLookup(dev), nil)
+
+	hubStreamData := make(chan string, 1)
+	hub, _ := startTestHub(t, hubOptions{
+		verifier:   verifier,
+		serverName: "hugo.localtest.me",
+		onSession: func(ctx context.Context, hs *hubSession) {
+			// Accept a bot-initiated sync stream opened via Client.OpenStream.
+			st, err := hs.Session.AcceptStream()
+			if err != nil {
+				return
+			}
+			defer func() { _ = st.Close() }()
+			buf, _ := io.ReadAll(st)
+			select {
+			case hubStreamData <- string(buf):
+			default:
+			}
+			<-ctx.Done()
+		},
+	})
+
+	var (
+		earlyConnected atomic.Int32
+		lateConnected  atomic.Int32
+		disconnected   atomic.Int32
+		leasePrimary   atomic.Int32
+		leaseExtra     atomic.Int32
+		connectedCh    = make(chan *tunnelclient.Session, 1)
+		lateCh         = make(chan struct{}, 1)
+		disconnectedCh = make(chan struct{}, 1)
+	)
+
+	// Wire a real hugod app with a downstream registrar that subscribes via FromApp(a).
+	dataDir := t.TempDir()
+	cfgBytes, _ := json.Marshal(tunnelclient.DeviceFile{
+		DeviceID:   dev.ID,
+		AccountID:  dev.AccountID,
+		CloudURL:   httpToWSURL(hub.URL),
+		ServerName: "hugo.localtest.me",
+	})
+	if err := os.WriteFile(filepath.Join(dataDir, "device.json"), cfgBytes, 0o600); err != nil {
+		t.Fatalf("write device.json: %v", err)
+	}
+	secrets := fakes.NewMemorySecrets(map[string]string{
+		"keychain:hugod/device_private_key": base64.RawURLEncoding.EncodeToString(priv.Seed()),
+	})
+
+	downstreamRegistrar := func(a *app.App) error {
+		cli := tunnelclient.FromApp(a)
+		if cli == nil {
+			return errors.New("expected non-nil tunnel client from FromApp")
+		}
+		cli.OnConnected(func(_ context.Context, sess *tunnelclient.Session) {
+			earlyConnected.Add(1)
+			select {
+			case connectedCh <- sess:
+			default:
+			}
+		})
+		cli.OnDisconnected(func(_ context.Context, _ tunnelclient.SessionInfo, _ error) {
+			disconnected.Add(1)
+			select {
+			case disconnectedCh <- struct{}{}:
+			default:
+			}
+		})
+		cli.SetLeaseRenewer(func(_ context.Context, _ tunnelclient.SessionInfo) error {
+			leasePrimary.Add(1)
+			return nil
+		})
+		cli.OnLeaseRenew(func(_ context.Context, _ tunnelclient.SessionInfo) error {
+			leaseExtra.Add(1)
+			return nil
+		})
+		return nil
+	}
+
+	linked, err := app.New(context.Background(), app.Config{
+		DataDir:          dataDir,
+		ListenAddr:       "127.0.0.1:0",
+		DisableTelemetry: true,
+		Secrets:          secrets,
+		Registrars:       []func(*app.App) error{localapi.Wire, tunnelclient.Wire, downstreamRegistrar},
+	})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+
+	cli := tunnelclient.FromApp(linked)
+	select {
+	case sess := <-connectedCh:
+		if sess == nil || sess.Info().DeviceID != dev.ID {
+			_ = linked.Close(context.Background())
+			t.Fatalf("unexpected connected session: %+v", sess)
+		}
+	case <-time.After(10 * time.Second):
+		_ = linked.Close(context.Background())
+		t.Fatal("timed out waiting for downstream OnConnected callback")
+	}
+
+	// Verify ActiveSession() and late OnConnected() registration mid-session.
+	if cli.ActiveSession() == nil {
+		_ = linked.Close(context.Background())
+		t.Fatal("ActiveSession() returned nil while connected")
+	}
+	cli.OnConnected(func(_ context.Context, sess *tunnelclient.Session) {
+		if sess != nil {
+			lateConnected.Add(1)
+			select {
+			case lateCh <- struct{}{}:
+			default:
+			}
+		}
+	})
+	select {
+	case <-lateCh:
+	case <-time.After(5 * time.Second):
+		_ = linked.Close(context.Background())
+		t.Fatal("late OnConnected subscriber was not notified for active session")
+	}
+
+	// Open a bot-initiated sync stream via Client.OpenStream(ctx).
+	stream, err := cli.OpenStream(context.Background())
+	if err != nil {
+		_ = linked.Close(context.Background())
+		t.Fatalf("Client.OpenStream: %v", err)
+	}
+	if _, err := stream.Write([]byte("sync-hello")); err != nil {
+		_ = linked.Close(context.Background())
+		t.Fatalf("stream.Write: %v", err)
+	}
+	_ = stream.Close()
+
+	select {
+	case got := <-hubStreamData:
+		if got != "sync-hello" {
+			_ = linked.Close(context.Background())
+			t.Fatalf("hub received %q, want %q", got, "sync-hello")
+		}
+	case <-time.After(5 * time.Second):
+		_ = linked.Close(context.Background())
+		t.Fatal("timed out waiting for hub to receive bot-initiated stream")
+	}
+
+	// Both SetLeaseRenewer and OnLeaseRenew run on session connect.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if leasePrimary.Load() >= 1 && leaseExtra.Load() >= 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if leasePrimary.Load() < 1 || leaseExtra.Load() < 1 {
+		_ = linked.Close(context.Background())
+		t.Fatalf("expected both lease renewers invoked: primary=%d extra=%d", leasePrimary.Load(), leaseExtra.Load())
+	}
+
+	if err := linked.Close(context.Background()); err != nil {
+		t.Fatalf("app.Close: %v", err)
+	}
+
+	select {
+	case <-disconnectedCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("expected OnDisconnected callback upon shutdown")
+	}
+	if earlyConnected.Load() != 1 || lateConnected.Load() != 1 || disconnected.Load() < 1 {
+		t.Fatalf("unexpected callback counts: early=%d late=%d disc=%d", earlyConnected.Load(), lateConnected.Load(), disconnected.Load())
+	}
+	if _, err := cli.OpenStream(context.Background()); !errors.Is(err, tunnelclient.ErrNotConnected) {
+		t.Fatalf("OpenStream after close = %v, want ErrNotConnected", err)
+	}
+}
+
+// Bugbot #2: Wire connects automatically from `hugo link` keychain JWT claims
+// without device.json, and cleanly treats empty / `__HUGO_REVOKED__` tombstones
+// on private key or credential as unlinked without crashing startup.
+func TestBugbot2_WireHugoLinkJWTAndRevokedTombstones(t *testing.T) {
+	t.Run("connects_from_hugo_link_jwt_without_device_json", func(t *testing.T) {
+		t.Setenv("HUGO_TUNNEL_URL", "")
+		t.Setenv("HUGO_DEVICE_ID", "")
+
+		dev, priv := newTestDevice(t, "dev_jwt_only", "acc_acme", false)
+		verifier := devices.NewVerifier(devices.NewMemoryDeviceLookup(dev), nil)
+
+		healthOK := make(chan error, 1)
+		hub, _ := startTestHub(t, hubOptions{
+			verifier:   verifier,
+			serverName: "hugo.localtest.me",
+			onSession: func(_ context.Context, hs *hubSession) {
+				req, _ := http.NewRequest(http.MethodGet, "http://hugod.tunnel/healthz", nil)
+				resp, body := hs.doHTTP(t, req)
+				if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"hugod"`) {
+					healthOK <- fmt.Errorf("unexpected /healthz: status=%d body=%s", resp.StatusCode, string(body))
+					return
+				}
+				healthOK <- nil
+			},
+		})
+
+		jwtCred := makeTestDeviceJWT(t, map[string]any{
+			"iss":       hub.URL,
+			"sub":       "device:" + dev.ID,
+			"aud":       "hugo-device",
+			"acct":      dev.AccountID,
+			"device_id": dev.ID,
+			"token_use": "device",
+		})
+		secrets := fakes.NewMemorySecrets(map[string]string{
+			tunnelclient.DevicePrivateKeySecretRef: base64.RawURLEncoding.EncodeToString(priv.Seed()),
+			tunnelclient.DeviceCredentialSecretRef: jwtCred,
+		})
+
+		linked, err := app.New(context.Background(), app.Config{
+			DataDir:          t.TempDir(), // intentionally NO device.json
+			ListenAddr:       "127.0.0.1:0",
+			DisableTelemetry: true,
+			Secrets:          secrets,
+			Registrars:       []func(*app.App) error{localapi.Wire, tunnelclient.Wire},
+		})
+		if err != nil {
+			t.Fatalf("app.New with hugo link secrets: %v", err)
+		}
+		if tunnelclient.FromApp(linked) == nil {
+			_ = linked.Close(context.Background())
+			t.Fatal("expected Wire to connect using JWT claims from device_credential")
+		}
+
+		select {
+		case err := <-healthOK:
+			if err != nil {
+				_ = linked.Close(context.Background())
+				t.Fatalf("JWT-wired tunnel /healthz failed: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			_ = linked.Close(context.Background())
+			t.Fatal("timed out waiting for JWT-wired hugod tunnel session")
+		}
+		if err := linked.Close(context.Background()); err != nil {
+			t.Fatalf("app.Close: %v", err)
+		}
+	})
+
+	t.Run("revoked_tombstone_on_private_key_is_unlinked_not_crash", func(t *testing.T) {
+		dataDir := t.TempDir()
+		cfgBytes, _ := json.Marshal(tunnelclient.DeviceFile{
+			DeviceID: "dev_tomb_key",
+			CloudURL: "wss://hugo.localtest.me/api/v1/tunnel",
+		})
+		if err := os.WriteFile(filepath.Join(dataDir, "device.json"), cfgBytes, 0o600); err != nil {
+			t.Fatalf("write device.json: %v", err)
+		}
+		secrets := fakes.NewMemorySecrets(map[string]string{
+			tunnelclient.DevicePrivateKeySecretRef: tunnelclient.RevokedSecretSentinel,
+		})
+		a, err := app.New(context.Background(), app.Config{
+			DataDir:          dataDir,
+			ListenAddr:       "127.0.0.1:0",
+			DisableTelemetry: true,
+			Secrets:          secrets,
+			Registrars:       []func(*app.App) error{localapi.Wire, tunnelclient.Wire},
+		})
+		if err != nil {
+			t.Fatalf("app.New should treat __HUGO_REVOKED__ key as unlinked, got error: %v", err)
+		}
+		defer func() { _ = a.Close(context.Background()) }()
+		if tunnelclient.FromApp(a) != nil {
+			t.Fatal("expected nil Client when private key holds __HUGO_REVOKED__ tombstone")
+		}
+	})
+
+	t.Run("revoked_tombstone_on_credential_is_unlinked_not_connected", func(t *testing.T) {
+		_, priv := newTestDevice(t, "dev_tomb_cred", "acc_acme", false)
+		dataDir := t.TempDir()
+		cfgBytes, _ := json.Marshal(tunnelclient.DeviceFile{
+			DeviceID: "dev_tomb_cred",
+			CloudURL: "wss://hugo.localtest.me/api/v1/tunnel",
+		})
+		if err := os.WriteFile(filepath.Join(dataDir, "device.json"), cfgBytes, 0o600); err != nil {
+			t.Fatalf("write device.json: %v", err)
+		}
+		secrets := fakes.NewMemorySecrets(map[string]string{
+			tunnelclient.DevicePrivateKeySecretRef: base64.RawURLEncoding.EncodeToString(priv.Seed()),
+			tunnelclient.DeviceCredentialSecretRef: tunnelclient.RevokedSecretSentinel,
+		})
+		a, err := app.New(context.Background(), app.Config{
+			DataDir:          dataDir,
+			ListenAddr:       "127.0.0.1:0",
+			DisableTelemetry: true,
+			Secrets:          secrets,
+			Registrars:       []func(*app.App) error{localapi.Wire, tunnelclient.Wire},
+		})
+		if err != nil {
+			t.Fatalf("app.New should treat __HUGO_REVOKED__ credential as unlinked, got error: %v", err)
+		}
+		defer func() { _ = a.Close(context.Background()) }()
+		if tunnelclient.FromApp(a) != nil {
+			t.Fatal("expected nil Client when credential holds __HUGO_REVOKED__ tombstone")
+		}
+	})
+}
+
+// Bugbot #3: Default HTTP client accepts non-prod internal TLS on
+// *.localtest.me / loopback (dialing 127.0.0.1 for *.localtest.me), while
+// production strictly enforces system root verification.
+func TestBugbot3_DefaultHTTPClientLocalTLSAndProdStrictness(t *testing.T) {
+	dev, priv := newTestDevice(t, "dev_tls", "acc_acme", false)
+	verifier := devices.NewVerifier(devices.NewMemoryDeviceLookup(dev), nil)
+	hugodApp := newTestHugodApp(t, nil)
+
+	tlsHealthOK := make(chan error, 1)
+	tlsHub, _ := startTLSTestHub(t, hubOptions{
+		verifier:   verifier,
+		serverName: "hugo.localtest.me",
+		onSession: func(_ context.Context, hs *hubSession) {
+			req, _ := http.NewRequest(http.MethodGet, "http://hugod.tunnel/healthz", nil)
+			resp, body := hs.doHTTP(t, req)
+			if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"hugod"`) {
+				tlsHealthOK <- fmt.Errorf("unexpected TLS /healthz: status=%d body=%s", resp.StatusCode, string(body))
+				return
+			}
+			tlsHealthOK <- nil
+		},
+	})
+
+	parsed, err := url.Parse(tlsHub.URL)
+	if err != nil {
+		t.Fatalf("parse tlsHub.URL: %v", err)
+	}
+	_, port, err := net.SplitHostPort(parsed.Host)
+	if err != nil {
+		t.Fatalf("split host port: %v", err)
+	}
+	localtestWSS := "wss://hugo.localtest.me:" + port + tunnelclient.TunnelPath
+
+	t.Run("non_prod_localtest_me_internal_tls_succeeds", func(t *testing.T) {
+		cli, err := tunnelclient.New(tunnelclient.Config{
+			URL:          localtestWSS,
+			DeviceID:     dev.ID,
+			AccountID:    dev.AccountID,
+			PrivateKey:   priv,
+			LocalHandler: hugodApp.Router(),
+			Env:          "local",
+			// HTTPClient intentionally nil to exercise defaultHTTPClient.
+		})
+		if err != nil {
+			t.Fatalf("client.New: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- cli.Run(ctx) }()
+
+		select {
+		case err := <-tlsHealthOK:
+			if err != nil {
+				cancel()
+				t.Fatalf("localtest.me TLS check failed: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			cancel()
+			t.Fatal("timed out connecting over wss://hugo.localtest.me with internal TLS")
+		}
+		cancel()
+		<-done
+	})
+
+	t.Run("prod_rejects_untrusted_self_signed_tls", func(t *testing.T) {
+		loopbackWSS := "wss://" + parsed.Host + tunnelclient.TunnelPath
+		cli, err := tunnelclient.New(tunnelclient.Config{
+			URL:          loopbackWSS,
+			DeviceID:     dev.ID,
+			AccountID:    dev.AccountID,
+			PrivateKey:   priv,
+			LocalHandler: hugodApp.Router(),
+			Env:          "prod",
+			DialTimeout:  2 * time.Second,
+			BackoffMin:   50 * time.Millisecond,
+			// HTTPClient intentionally nil.
+		})
+		if err != nil {
+			t.Fatalf("client.New: %v", err)
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 350*time.Millisecond)
+		defer cancel()
+		_ = cli.Run(ctx)
+
+		st := cli.Status()
+		if st.State == tunnelclient.StateConnected {
+			t.Fatal("prod default HTTP client must not connect to untrusted self-signed cert")
+		}
+		if st.LastError == "" {
+			t.Fatal("expected TLS verification failure recorded in Status().LastError")
+		}
+	})
+}
+
+// Bugbot #4: routerReadyHandler must never race on app.App's unsynchronized
+// router field when another registrar logs concurrently during app.New.
+func TestBugbot4_WireNoRouterRaceWithConcurrentRegistrarLogging(t *testing.T) {
+	dev, priv := newTestDevice(t, "dev_norace", "acc_acme", false)
+	verifier := devices.NewVerifier(devices.NewMemoryDeviceLookup(dev), nil)
+
+	healthOK := make(chan error, 1)
+	hub, _ := startTestHub(t, hubOptions{
+		verifier:   verifier,
+		serverName: "hugo.localtest.me",
+		onSession: func(_ context.Context, hs *hubSession) {
+			req, _ := http.NewRequest(http.MethodGet, "http://hugod.tunnel/healthz", nil)
+			resp, body := hs.doHTTP(t, req)
+			if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"hugod"`) {
+				healthOK <- fmt.Errorf("unexpected /healthz: status=%d body=%s", resp.StatusCode, string(body))
+				return
+			}
+			healthOK <- nil
+		},
+	})
+
+	dataDir := t.TempDir()
+	cfgBytes, _ := json.Marshal(tunnelclient.DeviceFile{
+		DeviceID:   dev.ID,
+		AccountID:  dev.AccountID,
+		CloudURL:   httpToWSURL(hub.URL),
+		ServerName: "hugo.localtest.me",
+	})
+	if err := os.WriteFile(filepath.Join(dataDir, "device.json"), cfgBytes, 0o600); err != nil {
+		t.Fatalf("write device.json: %v", err)
+	}
+	secrets := fakes.NewMemorySecrets(map[string]string{
+		tunnelclient.DevicePrivateKeySecretRef: base64.RawURLEncoding.EncodeToString(priv.Seed()),
+	})
+
+	stopNoisy := make(chan struct{})
+	var noisyWG sync.WaitGroup
+	noisyRegistrar := func(a *app.App) error {
+		logger := a.Logger
+		for i := 0; i < 4; i++ {
+			noisyWG.Add(1)
+			go func(id int) {
+				defer noisyWG.Done()
+				for {
+					select {
+					case <-stopNoisy:
+						return
+					default:
+						logger.Info("other.registrar.bg", slog.Int("worker", id))
+						runtime.Gosched()
+					}
+				}
+			}(i)
+		}
+		a.AddCloseHook(func(_ context.Context) error {
+			close(stopNoisy)
+			noisyWG.Wait()
+			return nil
+		})
+		return nil
+	}
+
+	linked, err := app.New(context.Background(), app.Config{
+		DataDir:          dataDir,
+		ListenAddr:       "127.0.0.1:0",
+		DisableTelemetry: true,
+		Secrets:          secrets,
+		Registrars:       []func(*app.App) error{localapi.Wire, tunnelclient.Wire, noisyRegistrar},
+	})
+	if err != nil {
+		t.Fatalf("app.New with concurrent logging registrar: %v", err)
+	}
+
+	select {
+	case err := <-healthOK:
+		if err != nil {
+			_ = linked.Close(context.Background())
+			t.Fatalf("tunnel /healthz failed: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		_ = linked.Close(context.Background())
+		t.Fatal("timed out waiting for wired hugod tunnel session")
+	}
+
+	if err := linked.Close(context.Background()); err != nil {
+		t.Fatalf("app.Close: %v", err)
+	}
+}
+
+// Bugbot #6: Lease renewal preserves surfaced *RevokedError Reason & CloseCode
+// instead of overwriting them with hardcoded defaults.
+func TestBugbot6_KeepAlivePreservesRevokedErrorDetails(t *testing.T) {
+	dev, priv := newTestDevice(t, "dev_lease_preserve", "acc_acme", false)
+	hub, attempts := startTestHub(t, hubOptions{
+		onSession: func(ctx context.Context, _ *hubSession) {
+			<-ctx.Done()
+		},
+	})
+
+	var callbackErr atomic.Pointer[tunnelclient.RevokedError]
+	cli, err := tunnelclient.New(tunnelclient.Config{
+		URL:                httpToWSURL(hub.URL),
+		DeviceID:           dev.ID,
+		AccountID:          dev.AccountID,
+		PrivateKey:         priv,
+		LocalHandler:       http.NewServeMux(),
+		KeepAliveInterval:  5 * time.Second,
+		LeaseRenewInterval: 15 * time.Millisecond,
+		OnLeaseRenew: func(_ context.Context, _ tunnelclient.SessionInfo) error {
+			return fmt.Errorf("renew failed: %w", &tunnelclient.RevokedError{
+				DeviceID:  dev.ID,
+				Code:      devices.CodeDeviceRevoked,
+				Reason:    "admin_revoked_lease",
+				CloseCode: tunnelclient.CloseCodeForbidden,
+			})
+		},
+		OnRevoked: func(_ context.Context, r *tunnelclient.RevokedError) {
+			callbackErr.Store(r)
+		},
+	})
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	err = cli.Run(ctx)
+	var revErr *tunnelclient.RevokedError
+	if !errors.As(err, &revErr) {
+		t.Fatalf("Run() error = %v (%T), want *RevokedError", err, err)
+	}
+	if revErr.Reason != "admin_revoked_lease" {
+		t.Fatalf("revErr.Reason = %q, want %q", revErr.Reason, "admin_revoked_lease")
+	}
+	if revErr.CloseCode != tunnelclient.CloseCodeForbidden {
+		t.Fatalf("revErr.CloseCode = %d, want %d", revErr.CloseCode, tunnelclient.CloseCodeForbidden)
+	}
+	if cb := callbackErr.Load(); cb == nil || cb.Reason != "admin_revoked_lease" || cb.CloseCode != tunnelclient.CloseCodeForbidden {
+		t.Fatalf("OnRevoked received %+v, want preserved Reason and CloseCode", cb)
+	}
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("dial attempts = %d, want 1", got)
 	}
 }

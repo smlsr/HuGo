@@ -156,11 +156,26 @@ func runKeepAlive(ctx context.Context, cfg KeepAliveConfig) error {
 					return false
 				}
 				if errors.Is(err, ErrDeviceRevoked) || errors.Is(err, devices.ErrDeviceRevoked) {
-					recordErr(&RevokedError{
-						DeviceID: cfg.Info.DeviceID,
-						Code:     devices.CodeDeviceRevoked,
-						Reason:   devices.CodeDeviceRevoked,
-					})
+					var revErr *RevokedError
+					if errors.As(err, &revErr) && revErr != nil {
+						cp := *revErr
+						if cp.DeviceID == "" {
+							cp.DeviceID = cfg.Info.DeviceID
+						}
+						if cp.Code == "" {
+							cp.Code = devices.CodeDeviceRevoked
+						}
+						if cp.Reason == "" {
+							cp.Reason = devices.CodeDeviceRevoked
+						}
+						recordErr(&cp)
+					} else {
+						recordErr(&RevokedError{
+							DeviceID: cfg.Info.DeviceID,
+							Code:     devices.CodeDeviceRevoked,
+							Reason:   devices.CodeDeviceRevoked,
+						})
+					}
 					return false
 				}
 				logger.LogAttrs(loopCtx, slog.LevelWarn, LogEvent,
