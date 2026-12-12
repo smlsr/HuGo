@@ -54,6 +54,9 @@ var (
 
 	// ErrNonLoopbackTarget is returned when the HTTP fallback listen address is not strictly loopback.
 	ErrNonLoopbackTarget = errors.New("nativehost: HTTP fallback target must be a loopback address")
+
+	// ErrRegistryKeyNotFound indicates a Windows Registry key does not exist (treated as idempotent on uninstall).
+	ErrRegistryKeyNotFound = errors.New("nativehost: windows registry key not found")
 )
 
 // NativeHostManifest matches Chrome/Edge/Brave Native Messaging host manifest JSON.
@@ -242,18 +245,42 @@ func writeWindowsNativeHostRegistryKey(keyPath, manifestPath string) error {
 	return nil
 }
 
+func isWindowsRegistryKeyAbsentOutput(out string) bool {
+	lower := strings.ToLower(out)
+	return strings.Contains(lower, "unable to find the specified registry key") ||
+		strings.Contains(lower, "cannot find the file specified") ||
+		strings.Contains(lower, "cannot find the path specified")
+}
+
 func deleteWindowsNativeHostRegistryKey(keyPath string) error {
 	if runtime.GOOS != "windows" {
 		return errors.New("nativehost: windows registry removal requires running on Windows")
 	}
+	queryCmd := exec.Command("reg.exe", "query", keyPath)
+	if qOut, qErr := queryCmd.CombinedOutput(); qErr != nil {
+		outStr := strings.TrimSpace(string(qOut))
+		var exitErr *exec.ExitError
+		if errors.As(qErr, &exitErr) && exitErr.ExitCode() == 1 {
+			if isWindowsRegistryKeyAbsentOutput(outStr) || !strings.Contains(strings.ToLower(outStr), "access is denied") {
+				return ErrRegistryKeyNotFound
+			}
+		}
+		return fmt.Errorf("nativehost: reg.exe query %s failed: %w (%s)", keyPath, qErr, outStr)
+	}
 	cmd := exec.Command("reg.exe", "delete", keyPath, "/f")
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("nativehost: reg.exe delete %s failed: %w (%s)", keyPath, err, strings.TrimSpace(string(out)))
+		outStr := strings.TrimSpace(string(out))
+		if isWindowsRegistryKeyAbsentOutput(outStr) {
+			return ErrRegistryKeyNotFound
+		}
+		return fmt.Errorf("nativehost: reg.exe delete %s failed: %w (%s)", keyPath, err, outStr)
 	}
 	return nil
 }
 
 // UninstallNativeHostRegistry removes HKCU NativeMessagingHosts registry keys on Windows.
+// Absent keys (ErrRegistryKeyNotFound) are treated as idempotent no-ops, and all requested
+// browsers are attempted even if one fails with a real error.
 func UninstallNativeHostRegistry(goos, browser string, deleter func(keyPath string) error) ([]string, error) {
 	targetOS := strings.TrimSpace(goos)
 	if targetOS == "" {
@@ -269,12 +296,20 @@ func UninstallNativeHostRegistry(goos, browser string, deleter func(keyPath stri
 	if deleter == nil {
 		deleter = deleteWindowsNativeHostRegistryKey
 	}
+	var removed []string
+	var errs []error
 	for _, key := range regKeys {
-		if delErr := deleter(key); delErr != nil {
-			return nil, delErr
+		delErr := deleter(key)
+		if delErr == nil {
+			removed = append(removed, key)
+			continue
 		}
+		if errors.Is(delErr, ErrRegistryKeyNotFound) {
+			continue
+		}
+		errs = append(errs, delErr)
 	}
-	return regKeys, nil
+	return removed, errors.Join(errs...)
 }
 
 // InstallNativeHostManifest writes the native messaging launcher wrapper and browser manifest JSON atomically.
@@ -386,7 +421,9 @@ func InstallNativeHostManifest(opts NativeHostInstallOptions) (NativeHostInstall
 	}
 
 	var registryKeys []string
-	if goos == "windows" {
+	// Only mutate the live Windows HKCU registry on default OS installs (ManifestDir == "")
+	// or when an explicit RegistryWriter is injected (for testing).
+	if goos == "windows" && (strings.TrimSpace(opts.ManifestDir) == "" || opts.RegistryWriter != nil) {
 		regKeys, regErr := NativeHostWindowsRegistryKeys(opts.Browser)
 		if regErr != nil {
 			return NativeHostInstallResult{}, regErr

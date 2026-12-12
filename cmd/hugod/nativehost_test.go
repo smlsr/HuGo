@@ -344,6 +344,70 @@ func TestEXTSHELL_WindowsRegistryRegistrationAndUninstall(t *testing.T) {
 	if len(removed) != len(wantKeys) || len(deleted) != len(wantKeys) {
 		t.Fatalf("removed=%v deleted=%v, want %v", removed, deleted, wantKeys)
 	}
+
+	// Finding 3: Absent browser registry keys must be treated as idempotent no-ops
+	// so remaining installed browsers are still cleaned up.
+	var attempted []string
+	partialRemoved, err := UninstallNativeHostRegistry("windows", "all", func(keyPath string) error {
+		attempted = append(attempted, keyPath)
+		if strings.Contains(keyPath, "Brave") || strings.Contains(keyPath, "Chromium") {
+			return ErrRegistryKeyNotFound
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("UninstallNativeHostRegistry with absent keys returned unexpected error: %v", err)
+	}
+	if len(attempted) != len(wantKeys) {
+		t.Fatalf("attempted %d keys (%v), want all %d keys", len(attempted), attempted, len(wantKeys))
+	}
+	if len(partialRemoved) != 2 {
+		t.Fatalf("partialRemoved = %v, want 2 (Chrome and Edge)", partialRemoved)
+	}
+
+	// Real registry errors must still continue cleaning remaining keys and return joined errors.
+	permErr := errors.New("access denied")
+	attempted = nil
+	errRemoved, err := UninstallNativeHostRegistry("windows", "all", func(keyPath string) error {
+		attempted = append(attempted, keyPath)
+		if strings.Contains(keyPath, "Brave") {
+			return permErr
+		}
+		if strings.Contains(keyPath, "Chromium") {
+			return ErrRegistryKeyNotFound
+		}
+		return nil
+	})
+	if !errors.Is(err, permErr) {
+		t.Fatalf("UninstallNativeHostRegistry err = %v, want joined permErr", err)
+	}
+	if len(attempted) != len(wantKeys) {
+		t.Fatalf("attempted = %v, want all %d keys despite real error on first key", attempted, len(wantKeys))
+	}
+	if len(errRemoved) != 2 {
+		t.Fatalf("errRemoved = %v, want 2 remaining keys removed", errRemoved)
+	}
+
+	// Finding 4: ManifestDir override on Windows with nil RegistryWriter must NOT mutate live HKCU registry.
+	overrideDir := filepath.Join(tmpDir, "override-manifests")
+	overrideRes, err := InstallNativeHostManifest(NativeHostInstallOptions{
+		GOOS:         "windows",
+		LocalAppData: tmpDir,
+		Browser:      "all",
+		ExtensionIDs: []string{extID},
+		BinaryPath:   filepath.Join(tmpDir, "hugod.exe"),
+		ManifestDir:  overrideDir,
+		WrapperDir:   filepath.Join(tmpDir, "override-wrappers"),
+	})
+	if err != nil {
+		t.Fatalf("InstallNativeHostManifest(windows with ManifestDir override): %v", err)
+	}
+	if len(overrideRes.RegistryKeys) != 0 {
+		t.Fatalf("ManifestDir override unexpectedly wrote live registry keys: %v", overrideRes.RegistryKeys)
+	}
+	if _, statErr := os.Stat(filepath.Join(overrideDir, NativeHostName+".json")); statErr != nil {
+		t.Fatalf("expected manifest in override dir: %v", statErr)
+	}
 }
 
 func TestEXTSHELL_NativeHostRefusesNonLoopbackHTTPFallback(t *testing.T) {

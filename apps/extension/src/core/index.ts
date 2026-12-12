@@ -66,7 +66,11 @@ export {
   toOriginPermissionPattern,
   type OriginPermissionManager,
 } from './permissions.ts';
-export { ExtensionPopup, type ExtensionPopupProps } from './popup.tsx';
+export {
+  ExtensionPopup,
+  type ExtensionPopupProps,
+  type ExtensionRuntimeMessaging,
+} from './popup.tsx';
 export {
   ChromeLocalStorage,
   ChromeSessionStorage,
@@ -75,6 +79,7 @@ export {
   STORAGE_KEYS,
   clearPairedDevice,
   clearPendingPairing,
+  clearPendingPairingIfMatches,
   createDefaultExtensionStorage,
   createDefaultSessionStorage,
   isPairedRecordExpired,

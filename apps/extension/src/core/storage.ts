@@ -26,6 +26,7 @@ export interface PendingPairingRecord {
   readonly verification_url: string;
   readonly public_key_base64: string;
   readonly private_key_pkcs8_base64: string;
+  readonly started_at?: string;
 }
 
 export interface ExtensionStorage {
@@ -230,6 +231,28 @@ export async function clearPendingPairing(
   sessionStorage: ExtensionStorage,
 ): Promise<void> {
   await sessionStorage.remove(STORAGE_KEYS.pendingPairing);
+}
+
+/**
+ * Removes the persisted pending pairing session only if its `device_code`
+ * matches `expectedDeviceCode` (preventing a stale in-flight poll from wiping
+ * a newer replacement pairing session and private key).
+ */
+export async function clearPendingPairingIfMatches(
+  sessionStorage: ExtensionStorage,
+  expectedDeviceCode: string,
+): Promise<boolean> {
+  const current = await sessionStorage.get<PendingPairingRecord>(
+    STORAGE_KEYS.pendingPairing,
+  );
+  if (!current) {
+    return false;
+  }
+  if (current.start?.device_code !== expectedDeviceCode) {
+    return false;
+  }
+  await sessionStorage.remove(STORAGE_KEYS.pendingPairing);
+  return true;
 }
 
 export async function readCloudBaseUrl(storage: ExtensionStorage): Promise<string> {

@@ -90,6 +90,7 @@ export function registerBackgroundRuntime(options: {
   let disposed = false;
   let pollTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   let pollInFlight = false;
+  let rescheduleNeeded = false;
 
   const clearPollTimer = (): void => {
     if (pollTimer !== undefined) {
@@ -99,10 +100,15 @@ export function registerBackgroundRuntime(options: {
   };
 
   const pollPendingNow = async (): Promise<void> => {
-    if (disposed || pollInFlight) {
+    if (disposed) {
+      return;
+    }
+    if (pollInFlight) {
+      rescheduleNeeded = true;
       return;
     }
     pollInFlight = true;
+    rescheduleNeeded = false;
     clearPollTimer();
     try {
       const session = await pairing.resumePairing();
@@ -112,7 +118,7 @@ export function registerBackgroundRuntime(options: {
       const outcome = await pairing.pollPairing(session);
       switch (outcome.kind) {
         case 'pending': {
-          if (!disposed) {
+          if (!disposed && !rescheduleNeeded) {
             const delayMs = Math.max(
               minPollIntervalMs,
               (outcome.intervalSeconds || 5) * 1000,
@@ -128,7 +134,7 @@ export function registerBackgroundRuntime(options: {
           break;
         }
         case 'offline': {
-          if (!disposed) {
+          if (!disposed && !rescheduleNeeded) {
             const delayMs = Math.max(
               minPollIntervalMs,
               (session.start.interval_seconds || 5) * 1000,
@@ -150,6 +156,11 @@ export function registerBackgroundRuntime(options: {
       }
     } finally {
       pollInFlight = false;
+      if (!disposed && rescheduleNeeded) {
+        rescheduleNeeded = false;
+        clearPollTimer();
+        void pollPendingNow();
+      }
     }
   };
 
@@ -181,6 +192,7 @@ export function registerBackgroundRuntime(options: {
       if (change?.newValue) {
         void pollPendingNow();
       } else {
+        rescheduleNeeded = false;
         clearPollTimer();
       }
     }

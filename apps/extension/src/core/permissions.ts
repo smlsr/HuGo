@@ -36,15 +36,12 @@ export class ChromeOriginPermissionManager implements OriginPermissionManager {
     if (typeof chrome === 'undefined' || !chrome.permissions) {
       return true;
     }
-    if (
-      chrome.permissions.contains &&
-      (await chrome.permissions.contains({ origins: [originPattern] }))
-    ) {
-      return true;
-    }
     if (!chrome.permissions.request) {
       return false;
     }
+    // Invoke chrome.permissions.request directly on the synchronous user-gesture
+    // turn without awaiting contains() first, which would drop transient user
+    // activation in Chrome MV3. Chrome resolves true immediately if already granted.
     return chrome.permissions.request({ origins: [originPattern] });
   }
 }

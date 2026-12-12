@@ -1,4 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
+import {
+  type BackgroundEventTarget,
+  type StorageChangedListener,
+} from './background.ts';
 import { EXTENSION_BUILD_INFO, type ExtensionBuildInfo } from './buildinfo.ts';
 import {
   type Bot,
@@ -10,7 +14,7 @@ import {
   type ExtensionPairingClient,
 } from './pair.ts';
 import { type OriginPermissionManager } from './permissions.ts';
-import { DEFAULT_CLOUD_BASE_URL } from './storage.ts';
+import { DEFAULT_CLOUD_BASE_URL, STORAGE_KEYS } from './storage.ts';
 
 type PopupViewState =
   | { readonly kind: 'loading' }
@@ -39,6 +43,10 @@ type PopupViewState =
       readonly message: string;
     };
 
+export interface ExtensionRuntimeMessaging {
+  sendMessage(message: unknown): Promise<unknown> | void;
+}
+
 export interface ExtensionPopupProps {
   readonly connection: ExtensionConnection;
   readonly pairing: ExtensionPairingClient;
@@ -46,7 +54,15 @@ export interface ExtensionPopupProps {
   readonly buildInfo?: ExtensionBuildInfo;
   readonly onOpenUrl?: (url: string) => void;
   readonly autoPoll?: boolean;
+  readonly storageEvents?: BackgroundEventTarget<StorageChangedListener>;
+  readonly runtimeMessaging?: ExtensionRuntimeMessaging;
 }
+
+const DEFAULT_CHROME_RUNTIME_MESSAGING: ExtensionRuntimeMessaging = {
+  sendMessage(message: unknown) {
+    return chrome.runtime.sendMessage(message);
+  },
+};
 
 function defaultOpenUrl(url: string): void {
   if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
@@ -135,8 +151,21 @@ export function ExtensionPopup({
   buildInfo = EXTENSION_BUILD_INFO,
   onOpenUrl = defaultOpenUrl,
   autoPoll = true,
+  storageEvents,
+  runtimeMessaging,
 }: ExtensionPopupProps) {
   const resolvedPermissions = permissions ?? pairing.getPermissions();
+  const resolvedStorageEvents:
+    | BackgroundEventTarget<StorageChangedListener>
+    | undefined =
+    storageEvents ??
+    (typeof chrome !== 'undefined' ? chrome.storage?.onChanged : undefined);
+  const resolvedRuntimeMessaging: ExtensionRuntimeMessaging | undefined =
+    runtimeMessaging ??
+    (typeof chrome !== 'undefined' &&
+    typeof chrome.runtime?.sendMessage === 'function'
+      ? DEFAULT_CHROME_RUNTIME_MESSAGING
+      : undefined);
   const [view, setView] = useState<PopupViewState>({ kind: 'loading' });
   const [selectedBot, setSelectedBot] = useState<Bot | null>(null);
   const [cloudUrlInput, setCloudUrlInput] = useState<string>(DEFAULT_CLOUD_BASE_URL);
@@ -214,10 +243,25 @@ export function ExtensionPopup({
           if (resumed) {
             setCloudUrlInput(resumed.cloudBaseUrl);
             setPairingSession(resumed);
-            setPairingStatusText(
-              'Resumed active pairing session. Checking approval status...',
-            );
-            await applyPollOutcome(resumed, loadBots);
+            if (resolvedRuntimeMessaging) {
+              setPairingStatusText(
+                'Resumed active pairing session. Waiting for approval on /link...',
+              );
+              try {
+                void Promise.resolve(
+                  resolvedRuntimeMessaging.sendMessage({
+                    type: 'hugo.ext.pair_poll',
+                  }),
+                ).catch(() => undefined);
+              } catch {
+                // Background worker polls automatically on startup and storage changes.
+              }
+            } else {
+              setPairingStatusText(
+                'Resumed active pairing session. Checking approval status...',
+              );
+              await applyPollOutcome(resumed, loadBots);
+            }
           }
           break;
         }
@@ -251,11 +295,57 @@ export function ExtensionPopup({
           err instanceof Error ? err.message : 'Unable to reach HuGo bots.',
       });
     }
-  }, [applyPollOutcome, connection, pairing]);
+  }, [applyPollOutcome, connection, pairing, resolvedRuntimeMessaging]);
 
   useEffect(() => {
     void loadBots();
   }, [loadBots]);
+
+  useEffect(() => {
+    if (!resolvedStorageEvents) {
+      return undefined;
+    }
+    const listener: StorageChangedListener = (changes, areaName) => {
+      if (areaName === 'local' && STORAGE_KEYS.pairedDevice in changes) {
+        const change = changes[STORAGE_KEYS.pairedDevice];
+        if (change?.newValue) {
+          setPairingSession(null);
+          setPairingStatusText('Paired with HuGo Cloud.');
+          void loadBots();
+        } else if (change?.oldValue && !change?.newValue) {
+          setPairingSession(null);
+          void loadBots();
+        }
+      }
+      if (
+        (areaName === 'session' || areaName === 'local') &&
+        STORAGE_KEYS.pendingPairing in changes
+      ) {
+        const change = changes[STORAGE_KEYS.pendingPairing];
+        if (!change?.newValue) {
+          setPairingSession((current) => {
+            if (!current) {
+              return current;
+            }
+            const oldRec = change?.oldValue as
+              | { start?: { device_code?: string } }
+              | undefined;
+            if (
+              !oldRec?.start?.device_code ||
+              oldRec.start.device_code === current.start.device_code
+            ) {
+              return null;
+            }
+            return current;
+          });
+        }
+      }
+    };
+    resolvedStorageEvents.addListener(listener);
+    return () => {
+      resolvedStorageEvents.removeListener?.(listener);
+    };
+  }, [loadBots, resolvedStorageEvents]);
 
   const handleStartPairing = useCallback(async () => {
     setPairingBusy(true);
@@ -295,6 +385,19 @@ export function ExtensionPopup({
     if (!autoPoll || !pairingSession) {
       return undefined;
     }
+    // Delegate background polling to the single service-worker poller when the
+    // extension runtime messaging channel is present so popup and background do
+    // not race on the single-use device_code.
+    if (resolvedRuntimeMessaging) {
+      try {
+        void Promise.resolve(
+          resolvedRuntimeMessaging.sendMessage({ type: 'hugo.ext.pair_poll' }),
+        ).catch(() => undefined);
+      } catch {
+        // Ignore transient wake errors; storage.onChanged reflects completion.
+      }
+      return undefined;
+    }
     const intervalMs = Math.max(
       2000,
       (pairingSession.start.interval_seconds || 5) * 1000,
@@ -305,7 +408,7 @@ export function ExtensionPopup({
     return () => {
       globalThis.clearInterval(timer);
     };
-  }, [autoPoll, handlePollPairing, pairingSession]);
+  }, [autoPoll, handlePollPairing, pairingSession, resolvedRuntimeMessaging]);
 
   const handleUnpair = useCallback(async () => {
     await pairing.unpair();
@@ -316,9 +419,28 @@ export function ExtensionPopup({
 
   const handleGrantHostPermission = useCallback(async () => {
     const origin = getCloudOrigin(view, cloudUrlInput);
-    const granted = await resolvedPermissions.requestOriginPermission(origin);
-    if (granted) {
-      await loadBots();
+    try {
+      const granted = await resolvedPermissions.requestOriginPermission(origin);
+      if (granted) {
+        await loadBots();
+      } else {
+        setView({
+          kind: 'error',
+          connection: view.kind === 'loading' ? undefined : view.connection,
+          permissionRequired: true,
+          message: `Host permission for ${origin} was not granted. Grant access to connect to HuGo Cloud.`,
+        });
+      }
+    } catch (err) {
+      setView({
+        kind: 'error',
+        connection: view.kind === 'loading' ? undefined : view.connection,
+        permissionRequired: true,
+        message:
+          err instanceof Error
+            ? err.message
+            : `Unable to request host permission for ${origin}.`,
+      });
     }
   }, [cloudUrlInput, loadBots, resolvedPermissions, view]);
 

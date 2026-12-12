@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  ChromeOriginPermissionManager,
   DEVICE_LINK_PROOF_PREFIX,
   ExtensionPairingClient,
   InMemoryExtensionStorage,
@@ -314,5 +315,179 @@ describe('EXT-SHELL one-time code pairing through /link', () => {
     expect(await readPendingPairing(sessionStorage)).toBeDefined();
     await client.cancelPairing();
     expect(await readPendingPairing(sessionStorage)).toBeUndefined();
+  });
+
+  it('treats racing 401 on single-use device_code as linked when another poller already saved pairedDevice', async () => {
+    const storage = new InMemoryExtensionStorage();
+    const sessionStorage = new InMemoryExtensionStorage();
+    let linkConsumed = false;
+
+    const fetchSpy = vi.fn<typeof fetch>(async (input, init) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      if (req.url.endsWith('/api/v1/devices/link/start')) {
+        return new Response(
+          JSON.stringify({
+            device_code: 'dlink_single_use',
+            user_code: 'RACE-1111',
+            verification_url: 'https://hugo.localtest.me/link?code=RACE-1111',
+            expires_at: '2099-01-01T00:10:00Z',
+            expires_in: 600,
+            interval_seconds: 5,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (req.url.endsWith('/api/v1/devices/link/poll')) {
+        if (!linkConsumed) {
+          linkConsumed = true;
+          return new Response(
+            JSON.stringify({
+              status: 'linked',
+              device_id: 'dev_race_winner',
+              account_id: 'acc_acme',
+              credential: 'winner_jwt',
+              token_type: 'Bearer',
+              expires_at: '2099-01-01T00:00:00Z',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        // Server deletes device_code once linked; loser poll receives HTTP 401.
+        return new Response(JSON.stringify({ code: 'invalid_credentials' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const bgClient = new ExtensionPairingClient({
+      storage,
+      sessionStorage,
+      fetchFn: fetchSpy,
+      crypto: createDeterministicCrypto(),
+    });
+    const popupClient = new ExtensionPairingClient({
+      storage,
+      sessionStorage,
+      fetchFn: fetchSpy,
+      crypto: createDeterministicCrypto(),
+    });
+
+    const session = await popupClient.startPairing({
+      cloudBaseUrl: 'https://hugo.localtest.me',
+    });
+
+    // Both clients poll concurrently on the same single-use device_code.
+    const [bgOutcome, popupOutcome] = await Promise.all([
+      bgClient.pollPairing(session),
+      popupClient.pollPairing(session),
+    ]);
+
+    expect(bgOutcome.kind).toBe('linked');
+    expect(popupOutcome.kind).toBe('linked');
+    expect((await readPairedDevice(storage))?.device_id).toBe('dev_race_winner');
+    expect(await readPendingPairing(sessionStorage)).toBeUndefined();
+  });
+
+  it('never wipes a newer replacement pendingPairing when a stale in-flight poll completes or fails', async () => {
+    const storage = new InMemoryExtensionStorage();
+    const sessionStorage = new InMemoryExtensionStorage();
+    let startCounter = 0;
+    let releaseStalePoll: ((res: Response) => void) | undefined;
+
+    const fetchSpy = vi.fn<typeof fetch>(async (input, init) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      if (req.url.endsWith('/api/v1/devices/link/start')) {
+        startCounter += 1;
+        return new Response(
+          JSON.stringify({
+            device_code: `dlink_gen_${startCounter}`,
+            user_code: `GEN${startCounter}-000${startCounter}`,
+            verification_url: `https://hugo.localtest.me/link?code=GEN${startCounter}-000${startCounter}`,
+            expires_at: '2099-01-01T00:10:00Z',
+            expires_in: 600,
+            interval_seconds: 5,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (req.url.endsWith('/api/v1/devices/link/poll')) {
+        const body = (await req.json()) as { device_code?: string };
+        if (body.device_code === 'dlink_gen_1') {
+          return new Promise<Response>((resolve) => {
+            releaseStalePoll = resolve;
+          });
+        }
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const client = new ExtensionPairingClient({
+      storage,
+      sessionStorage,
+      fetchFn: fetchSpy,
+      crypto: createDeterministicCrypto(),
+    });
+
+    const session1 = await client.startPairing({
+      cloudBaseUrl: 'https://hugo.localtest.me',
+    });
+    const stalePollPromise = client.pollPairing(session1);
+
+    await vi.waitFor(() => {
+      expect(releaseStalePoll).toBeDefined();
+    });
+
+    // User replaces session 1 with session 2 while session 1's poll is in flight.
+    const session2 = await client.startPairing({
+      cloudBaseUrl: 'https://hugo.localtest.me',
+    });
+    expect(session2.start.device_code).toBe('dlink_gen_2');
+
+    // Stale poll fails with HTTP 410 (or 401): must NOT wipe session 2 from sessionStorage.
+    releaseStalePoll!(
+      new Response(JSON.stringify({ code: 'link_expired' }), {
+        status: 410,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    const staleOutcome = await stalePollPromise;
+    expect(staleOutcome.kind).toBe('expired');
+
+    const stillPending = await readPendingPairing(sessionStorage);
+    expect(stillPending?.start.device_code).toBe('dlink_gen_2');
+    expect(stillPending?.start.user_code).toBe('GEN2-0002');
+  });
+
+  it('calls chrome.permissions.request synchronously without awaiting contains() first to preserve user gesture', async () => {
+    const containsSpy = vi.fn(() => Promise.resolve(false));
+    const requestSpy = vi.fn(() => Promise.resolve(true));
+    const originalChrome = (globalThis as { chrome?: unknown }).chrome;
+    (globalThis as { chrome?: unknown }).chrome = {
+      permissions: {
+        contains: containsSpy,
+        request: requestSpy,
+      },
+    };
+    try {
+      const manager = new ChromeOriginPermissionManager();
+      const promise = manager.requestOriginPermission(
+        'https://hugo.localtest.me',
+      );
+      // request() must have been invoked synchronously before awaiting the promise.
+      expect(requestSpy).toHaveBeenCalledTimes(1);
+      expect(requestSpy).toHaveBeenCalledWith({
+        origins: ['https://hugo.localtest.me/*'],
+      });
+      expect(containsSpy).not.toHaveBeenCalled();
+      expect(await promise).toBe(true);
+    } finally {
+      if (originalChrome === undefined) {
+        delete (globalThis as { chrome?: unknown }).chrome;
+      } else {
+        (globalThis as { chrome?: unknown }).chrome = originalChrome;
+      }
+    }
   });
 });

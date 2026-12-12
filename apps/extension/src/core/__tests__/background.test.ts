@@ -187,4 +187,119 @@ describe('EXT-SHELL background service worker runtime', () => {
       handle.stop();
     }
   });
+
+  it('reschedules immediately when a replacement pendingPairing arrives while a prior background poll is in flight', async () => {
+    const storage = new InMemoryExtensionStorage();
+    const sessionStorage = new InMemoryExtensionStorage();
+    const fake = createFakeBackgroundChrome();
+
+    let startSeq = 0;
+    let releaseFirstPoll: ((res: Response) => void) | undefined;
+    const polledDeviceCodes: string[] = [];
+
+    const fetchSpy = vi.fn<typeof fetch>(async (input, init) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      if (req.url.endsWith('/api/v1/devices/link/start')) {
+        startSeq += 1;
+        return new Response(
+          JSON.stringify({
+            device_code: `dlink_bg_${startSeq}`,
+            user_code: `BG0${startSeq}-1234`,
+            verification_url: `https://hugo.localtest.me/link?code=BG0${startSeq}-1234`,
+            expires_at: '2099-01-01T00:10:00Z',
+            expires_in: 600,
+            interval_seconds: 5,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (req.url.endsWith('/api/v1/devices/link/poll')) {
+        const body = (await req.json()) as { device_code?: string };
+        polledDeviceCodes.push(body.device_code ?? '');
+        if (body.device_code === 'dlink_bg_1') {
+          return new Promise<Response>((resolve) => {
+            releaseFirstPoll = resolve;
+          });
+        }
+        if (body.device_code === 'dlink_bg_2') {
+          return new Response(
+            JSON.stringify({
+              status: 'linked',
+              device_id: 'dev_bg_replacement',
+              account_id: 'acc_acme',
+              credential: 'replacement_jwt',
+              token_type: 'Bearer',
+              expires_at: '2099-01-01T00:00:00Z',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const connection = new ExtensionConnection({
+      storage,
+      nativeTransport: new UnavailableNativeMessagingTransport(),
+      fetchFn: fetchSpy,
+    });
+    const pairing = new ExtensionPairingClient({
+      storage,
+      sessionStorage,
+      fetchFn: fetchSpy,
+    });
+
+    const handle = registerBackgroundRuntime({
+      connection,
+      pairing,
+      chromeApi: fake.chromeApi,
+    });
+    try {
+      await flushMicrotasks();
+
+      // Start session 1 and trigger background poll; hold its fetch in flight.
+      await pairing.startPairing({ cloudBaseUrl: 'https://hugo.localtest.me' });
+      const firstPending = await readPendingPairing(sessionStorage);
+      fake.emitStorageChange(
+        { [STORAGE_KEYS.pendingPairing]: { newValue: firstPending } },
+        'session',
+      );
+      await vi.waitFor(() => {
+        expect(releaseFirstPoll).toBeDefined();
+      });
+
+      // Start replacement session 2 while session 1's poll is still in flight.
+      await pairing.startPairing({ cloudBaseUrl: 'https://hugo.localtest.me' });
+      const secondPending = await readPendingPairing(sessionStorage);
+      expect(secondPending?.start.device_code).toBe('dlink_bg_2');
+      fake.emitStorageChange(
+        {
+          [STORAGE_KEYS.pendingPairing]: {
+            oldValue: firstPending,
+            newValue: secondPending,
+          },
+        },
+        'session',
+      );
+
+      // Fail stale session 1 poll with HTTP 410; background must preserve session 2 and immediately poll it.
+      releaseFirstPoll!(
+        new Response(JSON.stringify({ code: 'link_expired' }), {
+          status: 410,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+
+      await vi.waitFor(async () => {
+        expect((await readPairedDevice(storage))?.device_id).toBe(
+          'dev_bg_replacement',
+        );
+      });
+      expect(polledDeviceCodes).toEqual(['dlink_bg_1', 'dlink_bg_2']);
+      expect(await readPendingPairing(sessionStorage)).toBeUndefined();
+      expect(fake.badgeHistory.at(-1)).toBe('CLD');
+    } finally {
+      handle.stop();
+    }
+  });
 });

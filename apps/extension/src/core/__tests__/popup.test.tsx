@@ -7,12 +7,17 @@ import {
   ExtensionPopup,
   InMemoryExtensionStorage,
   MemoryOriginPermissionManager,
+  STORAGE_KEYS,
   UnavailableNativeMessagingTransport,
+  clearPendingPairing,
   readPendingPairing,
   writePairedDevice,
   type NativeHostRequest,
   type NativeHostResponse,
   type NativeMessagingTransport,
+  type OriginPermissionManager,
+  type StorageChangeMap,
+  type StorageChangedListener,
 } from '../index.ts';
 
 const SEEDED_BOTS = [
@@ -496,5 +501,211 @@ describe('EXT-SHELL ExtensionPopup UI', () => {
       expect(screen.getAllByTestId('roster-row')).toHaveLength(4);
     });
     expect(screen.getByTestId('ext-state-ready')).toBeInTheDocument();
+  });
+
+  it('delegates timer polling to background when runtime messaging exists and updates via storage.onChanged without 401 race', async () => {
+    const user = userEvent.setup();
+    const storage = new InMemoryExtensionStorage();
+    const sessionStorage = new InMemoryExtensionStorage();
+    const permissions = new MemoryOriginPermissionManager();
+    const storageListeners = new Set<StorageChangedListener>();
+    const emitStorageChange = (changes: StorageChangeMap, areaName: string) => {
+      for (const listener of storageListeners) {
+        listener(changes, areaName);
+      }
+    };
+    const sendMessageSpy = vi.fn(() => Promise.resolve({ ok: true }));
+    let pollRequestsFromPopup = 0;
+
+    const fetchSpy = vi.fn<typeof fetch>(async (input, init) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      if (req.url.endsWith('/api/v1/devices/link/start')) {
+        return new Response(
+          JSON.stringify({
+            device_code: 'dlink_bg_owned',
+            user_code: 'SYNC-5555',
+            verification_url: 'https://hugo.localtest.me/link?code=SYNC-5555',
+            expires_at: '2099-01-01T00:10:00Z',
+            expires_in: 600,
+            interval_seconds: 2,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (req.url.endsWith('/api/v1/devices/link/poll')) {
+        pollRequestsFromPopup += 1;
+        // Single-use device_code was already consumed by background.
+        return new Response(JSON.stringify({ code: 'invalid_credentials' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (req.url.endsWith('/api/v1/bots')) {
+        return new Response(JSON.stringify({ items: SEEDED_BOTS }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const connection = new ExtensionConnection({
+      storage,
+      nativeTransport: new UnavailableNativeMessagingTransport(),
+      permissions,
+      fetchFn: fetchSpy,
+    });
+    const pairing = new ExtensionPairingClient({
+      storage,
+      sessionStorage,
+      permissions,
+      fetchFn: fetchSpy,
+    });
+
+    render(
+      <ExtensionPopup
+        connection={connection}
+        pairing={pairing}
+        permissions={permissions}
+        autoPoll={true}
+        storageEvents={{
+          addListener: (fn) => storageListeners.add(fn),
+          removeListener: (fn) => storageListeners.delete(fn),
+        }}
+        runtimeMessaging={{ sendMessage: sendMessageSpy }}
+      />,
+    );
+
+    await screen.findByTestId('ext-pairing-flow');
+    await user.click(screen.getByTestId('ext-pair-start'));
+    expect(await screen.findByTestId('ext-pair-code')).toHaveTextContent(
+      'SYNC-5555',
+    );
+    expect(sendMessageSpy).toHaveBeenCalledWith({ type: 'hugo.ext.pair_poll' });
+    expect(pollRequestsFromPopup).toBe(0);
+
+    // Background worker finishes pairing and writes pairedDevice + clears pendingPairing.
+    const pairedRecord = {
+      device_id: 'dev_bg_synced',
+      account_id: 'acc_acme',
+      credential: 'synced_jwt',
+      token_type: 'Bearer',
+      expires_at: '2099-01-01T00:00:00Z',
+      cloud_base_url: 'https://hugo.localtest.me',
+      linked_at: new Date().toISOString(),
+    };
+    await clearPendingPairing(sessionStorage);
+    await writePairedDevice(storage, pairedRecord);
+    emitStorageChange(
+      { [STORAGE_KEYS.pairedDevice]: { newValue: pairedRecord } },
+      'local',
+    );
+
+    const rows = await screen.findAllByTestId('roster-row');
+    expect(rows).toHaveLength(4);
+    expect(screen.getByTestId('ext-connection-mode')).toHaveTextContent(
+      'Connected to HuGo Cloud',
+    );
+    expect(pollRequestsFromPopup).toBe(0);
+  });
+
+  it('handles requestOriginPermission rejection cleanly in UI error state without unhandled rejection', async () => {
+    const user = userEvent.setup();
+    const storage = new InMemoryExtensionStorage();
+    const sessionStorage = new InMemoryExtensionStorage();
+
+    await writePairedDevice(storage, {
+      device_id: 'dev_perm_reject',
+      account_id: 'acc_acme',
+      credential: 'tok',
+      token_type: 'Bearer',
+      expires_at: '2099-01-01T00:00:00Z',
+      cloud_base_url: 'https://hugo.localtest.me',
+      linked_at: '2026-12-12T00:00:00Z',
+    });
+
+    const failingPermissions: OriginPermissionManager = {
+      async hasOriginPermission() {
+        return false;
+      },
+      async requestOriginPermission() {
+        throw new Error('Permissions API rejected request');
+      },
+    };
+
+    const connection = new ExtensionConnection({
+      storage,
+      nativeTransport: new UnavailableNativeMessagingTransport(),
+      permissions: failingPermissions,
+    });
+    const pairing = new ExtensionPairingClient({
+      storage,
+      sessionStorage,
+      permissions: failingPermissions,
+    });
+
+    render(
+      <ExtensionPopup
+        connection={connection}
+        pairing={pairing}
+        permissions={failingPermissions}
+        autoPoll={false}
+      />,
+    );
+
+    await screen.findByTestId('ext-state-error');
+    await user.click(screen.getByTestId('ext-grant-permission'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('ext-state-error')).toHaveTextContent(
+        'Permissions API rejected request',
+      );
+    });
+    expect(screen.getByTestId('ext-grant-permission')).toBeInTheDocument();
+  });
+
+  it('keeps default chrome.runtime.sendMessage reference stable across renders without re-triggering loadBots', async () => {
+    const storage = new InMemoryExtensionStorage();
+    const listBotsSpy = vi.fn(async () => ({
+      kind: 'ok' as const,
+      connection: {
+        mode: 'native' as const,
+        label: 'Connected to local hugod',
+      },
+      bots: SEEDED_BOTS,
+    }));
+    const sendMessageSpy = vi.fn(() => Promise.resolve({ ok: true }));
+    const storageAddListener = vi.fn();
+    const storageRemoveListener = vi.fn();
+    const originalChrome = (globalThis as { chrome?: unknown }).chrome;
+    (globalThis as { chrome?: unknown }).chrome = {
+      runtime: { sendMessage: sendMessageSpy },
+      storage: {
+        onChanged: {
+          addListener: storageAddListener,
+          removeListener: storageRemoveListener,
+        },
+      },
+    };
+    try {
+      const connection = {
+        listBots: listBotsSpy,
+      } as unknown as ExtensionConnection;
+      const pairing = new ExtensionPairingClient({ storage });
+      const { unmount } = render(
+        <ExtensionPopup connection={connection} pairing={pairing} />,
+      );
+      expect(await screen.findAllByTestId('roster-row')).toHaveLength(4);
+      expect(listBotsSpy).toHaveBeenCalledTimes(1);
+      expect(storageAddListener).toHaveBeenCalledTimes(1);
+      unmount();
+      expect(storageRemoveListener).toHaveBeenCalledTimes(1);
+    } finally {
+      if (originalChrome === undefined) {
+        delete (globalThis as { chrome?: unknown }).chrome;
+      } else {
+        (globalThis as { chrome?: unknown }).chrome = originalChrome;
+      }
+    }
   });
 });
