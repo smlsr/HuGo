@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "acme": {
+      "url": "https://mcp.acme.test/mcp",
+      "headers": {
+        "Authorization": "Bearer keychain:mcp/acme/token"
+      }
+    }
+  }
+}

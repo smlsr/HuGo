@@ -1,0 +1,1 @@
+claude mcp add --transport stdio -e SLACK_BOT_TOKEN=$SLACK_TOKEN slack -- npx -y @modelcontextprotocol/server-slack

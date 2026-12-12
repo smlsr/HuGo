@@ -1,0 +1,1 @@
+claude mcp add -t sse sentry https://mcp.sentry.dev/sse -H "X-Api-Key: ${SENTRY_API_KEY}"
