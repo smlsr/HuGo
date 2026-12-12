@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -232,7 +233,7 @@ func TestAC1_OfflineClockFireThenReconnectYieldsOneRunAndCloudDispatchesNothing(
 				}
 				localExecCount.Add(1)
 				return local.DispatchOutcome{
-					RunID:  "01J0RUN00000000000000LOCAL",
+					RunID:  "01J0R0N0000000000000000001",
 					Status: fire.StatusDone,
 				}, nil
 			}),
@@ -827,7 +828,7 @@ func TestAC3_TelemetrySecretSafetyConcurrencyAndHugodWiring(t *testing.T) {
 			Dispatcher: local.LocalDispatchFunc(func(_ context.Context, _ fire.Claim, _ json.RawMessage) (local.DispatchOutcome, error) {
 				dispatchCount.Add(1)
 				return local.DispatchOutcome{
-					RunID:  "01J0RUN0000000000000000AC3",
+					RunID:  "01J0R0N0000000000000000002",
 					Status: fire.StatusDone,
 				}, nil
 			}),
@@ -1180,7 +1181,7 @@ func TestReconcileSplitBatchMonotonicStatusAndRetryOnTransientError(t *testing.T
 		Seq:       2,
 		At:        fireAt.Add(15 * time.Second),
 		BotID:     testBotAtlas,
-		RunID:     "01J0RUN00000000000000SPLIT",
+		RunID:     "01J0R0N0000000000000000003",
 	}, gen.RoutineRunFinishedEvent{
 		FireID:    fireID,
 		RoutineID: testRoutineID,
@@ -1205,7 +1206,7 @@ func TestReconcileSplitBatchMonotonicStatusAndRetryOnTransientError(t *testing.T
 	if err != nil {
 		t.Fatalf("cloudRuns.Get: %v", err)
 	}
-	if row.Status != fire.StatusDone || row.TriggerID != testTriggerID || row.RunID == nil || *row.RunID != "01J0RUN00000000000000SPLIT" {
+	if row.Status != fire.StatusDone || row.TriggerID != testTriggerID || row.RunID == nil || *row.RunID != "01J0R0N0000000000000000003" {
 		t.Fatalf("unexpected merged cloud row: %+v", row)
 	}
 
@@ -1329,4 +1330,1303 @@ func TestIANATimezoneFireIDParityAndRunLoopReload(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for Scheduler.Run to stop")
 	}
+}
+
+// =============================================================================
+// Bugbot Round 1 Regression Tests (Findings 1–6)
+// =============================================================================
+
+// TestBugbotR1_1_RoutineFiredStatusAlwaysSchemaValid verifies Finding 1:
+// gen.RoutineFiredEvent.Status ALWAYS uses a schema-valid RoutineFiredData.status
+// enum value (pending | dispatched | fired | queued | running) and NEVER emits
+// terminal statuses (done | failed | skipped_late | no_changes | coalesced |
+// cancelled | skipped), which belong strictly in routine.run.finished.
+func TestBugbotR1_1_RoutineFiredStatusAlwaysSchemaValid(t *testing.T) {
+	acctCtx := ports.WithAccount(context.Background(), testAcctAcme)
+	baseAt := time.Date(2026, 6, 15, 9, 0, 0, 0, time.UTC)
+	clk := fakes.NewFakeClock(baseAt)
+
+	evLog := openTestEventLog(t, clk)
+	runs := newMemoryRunStore()
+	rec, err := local.NewReconciler(local.ReconcilerConfig{
+		Runs:     runs,
+		Events:   evLog,
+		DeviceID: testDeviceID,
+		Clock:    clk,
+	})
+	if err != nil {
+		t.Fatalf("NewReconciler: %v", err)
+	}
+
+	validFiredEnum := map[string]bool{
+		"pending":    true,
+		"dispatched": true,
+		"fired":      true,
+		"queued":     true,
+		"running":    true,
+	}
+
+	cases := []struct {
+		name         string
+		runStatus    fire.RunStatus
+		wantFired    string
+		wantFinished string // empty means no routine.run.finished expected
+	}{
+		{name: "done", runStatus: fire.StatusDone, wantFired: "fired", wantFinished: "done"},
+		{name: "failed", runStatus: fire.StatusFailed, wantFired: "fired", wantFinished: "failed"},
+		{name: "skipped_late", runStatus: fire.StatusSkippedLate, wantFired: "fired", wantFinished: "skipped_late"},
+		{name: "no_changes", runStatus: fire.StatusNoChanges, wantFired: "fired", wantFinished: "no_changes"},
+		{name: "coalesced", runStatus: fire.StatusCoalesced, wantFired: "fired", wantFinished: "coalesced"},
+		{name: "cancelled", runStatus: fire.StatusCancelled, wantFired: "fired", wantFinished: "cancelled"},
+		{name: "skipped", runStatus: fire.StatusSkipped, wantFired: "fired", wantFinished: "skipped"},
+		{name: "fired", runStatus: fire.StatusFired, wantFired: "fired", wantFinished: ""},
+		{name: "dispatched", runStatus: fire.StatusDispatched, wantFired: "dispatched", wantFinished: ""},
+		{name: "queued", runStatus: fire.StatusQueued, wantFired: "queued", wantFinished: ""},
+		{name: "running", runStatus: fire.StatusRunning, wantFired: "running", wantFinished: ""},
+		{name: "pending", runStatus: fire.StatusPending, wantFired: "fired", wantFinished: ""},
+	}
+
+	dev := testDeviceID
+	fireByCase := make(map[string]string, len(cases))
+	for i, tc := range cases {
+		at := baseAt.Add(time.Duration(i+1) * time.Minute)
+		fid := fire.FireID(testRoutineID, testTriggerID, at, tc.name)
+		fireByCase[fid] = tc.name
+		run := fire.RoutineRun{
+			FireID:      fid,
+			AccountID:   testAcctAcme,
+			RoutineID:   testRoutineID,
+			TriggerID:   testTriggerID,
+			ScheduledAt: at,
+			Status:      tc.runStatus,
+			DeviceID:    &dev,
+			CreatedAt:   at,
+		}
+		if _, err := runs.ClaimFire(acctCtx, run); err != nil {
+			t.Fatalf("ClaimFire(%s): %v", tc.name, err)
+		}
+		if err := rec.RecordLocalFire(acctCtx, testBotAtlas, run); err != nil {
+			t.Fatalf("RecordLocalFire(%s): %v", tc.name, err)
+		}
+	}
+
+	envs, err := evLog.EventsAfter(acctCtx, 0, 200, 1<<20)
+	if err != nil {
+		t.Fatalf("EventsAfter: %v", err)
+	}
+
+	gotFired := make(map[string]string)
+	gotFinished := make(map[string]string)
+	for _, env := range envs {
+		decoded, decErr := env.DecodeData()
+		if decErr != nil {
+			t.Fatalf("DecodeData(%s): %v", env.Type, decErr)
+		}
+		switch ev := decoded.(type) {
+		case *gen.RoutineFiredEvent:
+			if !validFiredEnum[ev.Status] {
+				t.Errorf("routine.fired for fire_id=%s emitted invalid RoutineFiredData.status=%q", ev.FireID, ev.Status)
+			}
+			gotFired[ev.FireID] = ev.Status
+		case *gen.RoutineRunFinishedEvent:
+			gotFinished[ev.FireID] = ev.Status
+		}
+	}
+
+	for i, tc := range cases {
+		at := baseAt.Add(time.Duration(i+1) * time.Minute)
+		fid := fire.FireID(testRoutineID, testTriggerID, at, tc.name)
+		if got := gotFired[fid]; got != tc.wantFired {
+			t.Errorf("case %s: routine.fired status = %q, want %q", tc.name, got, tc.wantFired)
+		}
+		if got := gotFinished[fid]; got != tc.wantFinished {
+			t.Errorf("case %s: routine.run.finished status = %q, want %q", tc.name, got, tc.wantFinished)
+		}
+	}
+}
+
+// TestBugbotR1_2_RestartReconcileDeduplicatesPersistently verifies Finding 2:
+// Reconnect reconcile after a daemon restart (fresh Reconciler with empty in-memory
+// maps over the same SQLite DB & eventlog) NEVER duplicates events for already-emitted
+// local runs or cloud-dispatched runs, while still emitting newly completed transitions.
+func TestBugbotR1_2_RestartReconcileDeduplicatesPersistently(t *testing.T) {
+	acctCtx := ports.WithAccount(context.Background(), testAcctAcme)
+	fireAt := time.Date(2026, 6, 15, 10, 0, 0, 0, time.UTC)
+	clk := fakes.NewFakeClock(fireAt)
+
+	t.Run("wired_hugod_sqlite_restart_and_cloud_origin_rows", func(t *testing.T) {
+		dataDir := t.TempDir()
+		dsn := filepath.Join(dataDir, "hugod.db")
+
+		openApp := func() *app.App {
+			t.Helper()
+			a, err := app.New(context.Background(), app.Config{
+				DataDir:          dataDir,
+				SQLiteDSN:        dsn,
+				DisableTelemetry: true,
+				Clock:            clk,
+				Logger:           slog.New(slog.DiscardHandler),
+				Registrars: []func(*app.App) error{
+					eventlog.Wire,
+					syncoutbox.Wire,
+					local.Wire,
+				},
+			})
+			if err != nil {
+				t.Fatalf("app.New: %v", err)
+			}
+			return a
+		}
+
+		// --- Boot 1: seed routine, fire one terminal run + one non-terminal run + cloud-dispatched rows ---
+		app1 := openApp()
+		if err := app1.Repos.Bots.Put(acctCtx, app.BotRecord{
+			ID:           testBotAtlas,
+			AccountID:    testAcctAcme,
+			Name:         "Atlas",
+			Instructions: "helpful bot",
+			ModelsJSON:   "{}",
+			Placement:    "local",
+			ApprovalMode: "default",
+			Version:      1,
+			CreatedAt:    fireAt,
+		}); err != nil {
+			t.Fatalf("seed bot: %v", err)
+		}
+		rStore1, err := storeroutines.New(storeroutines.DialectSQLite, app1.Store.DB())
+		if err != nil {
+			t.Fatalf("storeroutines.New: %v", err)
+		}
+		if err := rStore1.Routines().Put(acctCtx, storeroutines.Routine{
+			ID:          testRoutineID,
+			AccountID:   testAcctAcme,
+			BotID:       testBotAtlas,
+			Name:        "Hourly check",
+			Instruction: "check",
+			Enabled:     true,
+			Retry:       "safe",
+			Version:     1,
+		}); err != nil {
+			t.Fatalf("seed routine: %v", err)
+		}
+		if err := rStore1.Triggers().Put(acctCtx, storeroutines.RoutineTrigger{
+			ID:        testTriggerID,
+			AccountID: testAcctAcme,
+			RoutineID: testRoutineID,
+			Kind:      string(fire.TriggerSchedule),
+			Spec:      storeroutines.JSONB(`{"cron":"0 10 * * *","tz":"UTC"}`),
+		}); err != nil {
+			t.Fatalf("seed trigger: %v", err)
+		}
+
+		sched1 := local.FromApp(app1)
+		if sched1 == nil || sched1.Reconciler() == nil {
+			t.Fatal("expected wired scheduler + reconciler on boot 1")
+		}
+		runULID := "01J0R0N0000000000000000010"
+		if err := sched1.SetDispatcher(local.LocalDispatchFunc(func(_ context.Context, _ fire.Claim, _ json.RawMessage) (local.DispatchOutcome, error) {
+			return local.DispatchOutcome{Status: fire.StatusDone, RunID: runULID}, nil
+		})); err != nil {
+			t.Fatalf("SetDispatcher: %v", err)
+		}
+
+		routine := fire.Routine{
+			ID:          testRoutineID,
+			AccountID:   testAcctAcme,
+			BotID:       testBotAtlas,
+			Name:        "Hourly check",
+			Instruction: "check",
+			Enabled:     true,
+			Retry:       "safe",
+			Version:     1,
+		}
+		trigger := fire.Trigger{
+			ID:        testTriggerID,
+			AccountID: testAcctAcme,
+			RoutineID: testRoutineID,
+			Kind:      fire.TriggerSchedule,
+			Spec:      json.RawMessage(`{"cron":"0 10 * * *","tz":"UTC"}`),
+		}
+
+		// Local fire 1 -> terminal done (emits routine.fired + routine.run.finished = 2 events).
+		res1, err := sched1.FireClock(acctCtx, routine, trigger, fireAt)
+		if err != nil || !res1.Fired {
+			t.Fatalf("FireClock 1: res=%+v err=%v", res1, err)
+		}
+
+		// Local fire 2 -> non-terminal fired (emits routine.fired = 1 event).
+		if err := sched1.SetDispatcher(local.LocalDispatchFunc(func(_ context.Context, _ fire.Claim, _ json.RawMessage) (local.DispatchOutcome, error) {
+			return local.DispatchOutcome{Status: fire.StatusFired}, nil
+		})); err != nil {
+			t.Fatalf("SetDispatcher fired: %v", err)
+		}
+		fireAt2 := fireAt.Add(time.Hour)
+		clk.Advance(time.Hour)
+		res2, err := sched1.FireClock(acctCtx, routine, trigger, fireAt2)
+		if err != nil || !res2.Fired {
+			t.Fatalf("FireClock 2: res=%+v err=%v", res2, err)
+		}
+
+		// Insert two cloud-dispatched historical rows directly into routine_runs
+		// (never originated locally -> not in local_routine_fires).
+		cloudFire1 := fire.FireID(testRoutineID, testTriggerID, fireAt.Add(-24*time.Hour), "")
+		cloudFire2 := fire.FireID(testRoutineID, testTriggerID, fireAt.Add(-48*time.Hour), "")
+		otherDev := "01J0DEV00000000000000CL00D"
+		if err := rStore1.Runs().Put(acctCtx, storeroutines.RoutineRun{
+			FireID:      cloudFire1,
+			AccountID:   testAcctAcme,
+			RoutineID:   testRoutineID,
+			TriggerID:   testTriggerID,
+			ScheduledAt: fireAt.Add(-24 * time.Hour),
+			Status:      string(fire.StatusDone),
+			CreatedAt:   fireAt.Add(-24 * time.Hour),
+		}); err != nil {
+			t.Fatalf("seed cloud run 1: %v", err)
+		}
+		if err := rStore1.Runs().Put(acctCtx, storeroutines.RoutineRun{
+			FireID:      cloudFire2,
+			AccountID:   testAcctAcme,
+			RoutineID:   testRoutineID,
+			TriggerID:   testTriggerID,
+			ScheduledAt: fireAt.Add(-48 * time.Hour),
+			Status:      string(fire.StatusDone),
+			DeviceID:    &otherDev,
+			CreatedAt:   fireAt.Add(-48 * time.Hour),
+		}); err != nil {
+			t.Fatalf("seed cloud run 2: %v", err)
+		}
+
+		beforeRestart, err := eventlog.FromApp(app1).EventsAfter(acctCtx, 0, 100, 1<<20)
+		if err != nil {
+			t.Fatalf("EventsAfter boot 1: %v", err)
+		}
+		if len(beforeRestart) != 3 {
+			t.Fatalf("boot 1 event count = %d, want 3 (2 for fire1 + 1 for fire2)", len(beforeRestart))
+		}
+		if err := app1.Close(context.Background()); err != nil {
+			t.Fatalf("app1.Close: %v", err)
+		}
+
+		// --- Boot 2 (simulated daemon restart): brand-new Reconciler over same SQLite DB ---
+		app2 := openApp()
+		defer func() { _ = app2.Close(context.Background()) }()
+		rec2 := local.FromApp(app2).Reconciler()
+
+		// Concurrent reconnect reconciles under -race must emit ZERO duplicates.
+		var wg sync.WaitGroup
+		errs := make(chan error, 4)
+		for i := 0; i < 4; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				res, rErr := rec2.Reconcile(acctCtx)
+				if rErr != nil {
+					errs <- rErr
+					return
+				}
+				if res.EmittedToOutbox != 0 {
+					errs <- fmt.Errorf("expected EmittedToOutbox=0 after restart, got %d", res.EmittedToOutbox)
+				}
+			}()
+		}
+		wg.Wait()
+		close(errs)
+		for rErr := range errs {
+			t.Fatal(rErr)
+		}
+
+		afterRestart, err := eventlog.FromApp(app2).EventsAfter(acctCtx, 0, 100, 1<<20)
+		if err != nil {
+			t.Fatalf("EventsAfter boot 2: %v", err)
+		}
+		if len(afterRestart) != len(beforeRestart) {
+			t.Fatalf("restart duplicated events: got %d, want %d", len(afterRestart), len(beforeRestart))
+		}
+
+		// Now local fire 2 finishes asynchronously (fired -> done) on boot 2.
+		// Reconcile must emit ONLY routine.run.finished (1 new event, NO duplicate routine.fired).
+		rStore2, err := storeroutines.New(storeroutines.DialectSQLite, app2.Store.DB())
+		if err != nil {
+			t.Fatalf("storeroutines.New boot 2: %v", err)
+		}
+		row2, err := rStore2.Runs().Get(acctCtx, res2.FireID)
+		if err != nil {
+			t.Fatalf("get fire 2: %v", err)
+		}
+		row2.Status = string(fire.StatusDone)
+		if err := rStore2.Runs().Put(acctCtx, row2); err != nil {
+			t.Fatalf("update fire 2 to done: %v", err)
+		}
+
+		finRes, err := rec2.Reconcile(acctCtx)
+		if err != nil {
+			t.Fatalf("Reconcile after fire2 completion: %v", err)
+		}
+		if finRes.EmittedToOutbox != 1 {
+			t.Fatalf("EmittedToOutbox = %d, want 1 (only routine.run.finished)", finRes.EmittedToOutbox)
+		}
+
+		afterFinish, err := eventlog.FromApp(app2).EventsAfter(acctCtx, 0, 100, 1<<20)
+		if err != nil {
+			t.Fatalf("EventsAfter fire2 completion: %v", err)
+		}
+		if len(afterFinish) != 4 {
+			t.Fatalf("event count after fire2 completion = %d, want 4", len(afterFinish))
+		}
+		if afterFinish[3].Type != string(gen.EventTypeRoutineRunFinished) {
+			t.Fatalf("4th event type = %q, want %q", afterFinish[3].Type, gen.EventTypeRoutineRunFinished)
+		}
+
+		// Reconcile again: fully terminal now -> 0 scanned, 0 emitted.
+		finalRes, err := rec2.Reconcile(acctCtx)
+		if err != nil {
+			t.Fatalf("final Reconcile: %v", err)
+		}
+		if finalRes.Scanned != 0 || finalRes.EmittedToOutbox != 0 {
+			t.Fatalf("expected 0 scanned and 0 emitted once terminal, got %+v", finalRes)
+		}
+	})
+
+	t.Run("eventlog_lister_dedup_without_shared_db", func(t *testing.T) {
+		evLog := openTestEventLog(t, clk)
+		runs := newMemoryRunStore()
+		dev := testDeviceID
+		fid := fire.FireID(testRoutineID, testTriggerID, fireAt, "evl-restart")
+		run := fire.RoutineRun{
+			FireID:      fid,
+			AccountID:   testAcctAcme,
+			RoutineID:   testRoutineID,
+			TriggerID:   testTriggerID,
+			ScheduledAt: fireAt,
+			Status:      fire.StatusDone,
+			DeviceID:    &dev,
+			CreatedAt:   fireAt,
+		}
+		if _, err := runs.ClaimFire(acctCtx, run); err != nil {
+			t.Fatalf("ClaimFire: %v", err)
+		}
+
+		// Instance 1 emits routine.fired + routine.run.finished.
+		rec1, err := local.NewReconciler(local.ReconcilerConfig{
+			Runs:     runs,
+			Events:   evLog,
+			DeviceID: testDeviceID,
+			Clock:    clk,
+		})
+		if err != nil {
+			t.Fatalf("NewReconciler 1: %v", err)
+		}
+		if err := rec1.RecordLocalFire(acctCtx, testBotAtlas, run); err != nil {
+			t.Fatalf("RecordLocalFire: %v", err)
+		}
+
+		// Instance 2 (fresh in-memory maps, DB == nil) hydrates via EventLister.
+		rec2, err := local.NewReconciler(local.ReconcilerConfig{
+			Runs:     runs,
+			Events:   evLog,
+			DeviceID: testDeviceID,
+			Clock:    clk,
+		})
+		if err != nil {
+			t.Fatalf("NewReconciler 2: %v", err)
+		}
+		res, err := rec2.Reconcile(acctCtx)
+		if err != nil {
+			t.Fatalf("rec2.Reconcile: %v", err)
+		}
+		if res.EmittedToOutbox != 0 {
+			t.Fatalf("expected 0 duplicate events via EventLister, got %d", res.EmittedToOutbox)
+		}
+		envs, err := evLog.EventsAfter(acctCtx, 0, 50, 1<<20)
+		if err != nil {
+			t.Fatalf("EventsAfter: %v", err)
+		}
+		if len(envs) != 2 {
+			t.Fatalf("total events = %d, want 2 (no duplicates)", len(envs))
+		}
+	})
+}
+
+type errNotFoundRunStore struct {
+	local.RunStore
+	missingRoutineID string
+}
+
+func (s *errNotFoundRunStore) ClaimFire(ctx context.Context, run fire.RoutineRun) (bool, error) {
+	if run.RoutineID == s.missingRoutineID {
+		return false, ports.ErrNotFound
+	}
+	return s.RunStore.ClaimFire(ctx, run)
+}
+
+func (s *errNotFoundRunStore) Put(ctx context.Context, run fire.RoutineRun) error {
+	if run.RoutineID == s.missingRoutineID {
+		return ports.ErrNotFound
+	}
+	return s.RunStore.Put(ctx, run)
+}
+
+// TestBugbotR1_3_CloudReconcileOrphansAndRunIDSanitization verifies Finding 3:
+// Deleted/missing routines (FK miss or ErrNotFound) are skipped per-item as
+// logged orphans rather than failing the entire SyncFrame batch, and non-ULID
+// RunIDs (e.g. "run_<fire_id>") are omitted as nil while valid 26-char ULIDs
+// are preserved so PostgreSQL char(26) never rejects sync batches.
+func TestBugbotR1_3_CloudReconcileOrphansAndRunIDSanitization(t *testing.T) {
+	acctCtx := ports.WithAccount(context.Background(), testAcctAcme)
+	fireAt := time.Date(2026, 6, 15, 11, 0, 0, 0, time.UTC)
+	clk := fakes.NewFakeClock(fireAt)
+
+	// Boot a real SQLite store with foreign keys enforced (mirrors Postgres FK on routine_runs.routine_id).
+	dataDir := t.TempDir()
+	a, err := app.New(context.Background(), app.Config{
+		DataDir:          dataDir,
+		SQLiteDSN:        filepath.Join(dataDir, "cloud.db"),
+		DisableTelemetry: true,
+		Clock:            clk,
+		Logger:           slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	defer func() { _ = a.Close(context.Background()) }()
+
+	if _, err := a.Store.DB().ExecContext(context.Background(), `PRAGMA foreign_keys = ON`); err != nil {
+		t.Fatalf("enable foreign_keys: %v", err)
+	}
+	if err := a.Repos.Bots.Put(acctCtx, app.BotRecord{
+		ID:           testBotAtlas,
+		AccountID:    testAcctAcme,
+		Name:         "Atlas",
+		Instructions: "helpful bot",
+		ModelsJSON:   "{}",
+		Placement:    "cloud",
+		ApprovalMode: "default",
+		Version:      1,
+		CreatedAt:    fireAt,
+	}); err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+
+	rStore, err := storeroutines.New(storeroutines.DialectSQLite, a.Store.DB())
+	if err != nil {
+		t.Fatalf("storeroutines.New: %v", err)
+	}
+	// Seed ONLY testRoutineID; testRoutineID2 is intentionally absent (deleted routine).
+	if err := rStore.Routines().Put(acctCtx, storeroutines.Routine{
+		ID:          testRoutineID,
+		AccountID:   testAcctAcme,
+		BotID:       testBotAtlas,
+		Name:        "Active routine",
+		Instruction: "run",
+		Enabled:     true,
+		Retry:       "safe",
+		Version:     1,
+	}); err != nil {
+		t.Fatalf("seed active routine: %v", err)
+	}
+
+	cloudRuns, err := cloud.AdaptRunStore(
+		rStore.Runs(),
+		func(r fire.RoutineRun) storeroutines.RoutineRun {
+			return storeroutines.RoutineRun{
+				FireID:      r.FireID,
+				AccountID:   r.AccountID,
+				RoutineID:   r.RoutineID,
+				TriggerID:   r.TriggerID,
+				ScheduledAt: r.ScheduledAt,
+				Status:      string(r.Status),
+				RunID:       r.RunID,
+				DeviceID:    r.DeviceID,
+				CreatedAt:   r.CreatedAt,
+			}
+		},
+		func(row storeroutines.RoutineRun) fire.RoutineRun {
+			return fire.RoutineRun{
+				FireID:      row.FireID,
+				AccountID:   row.AccountID,
+				RoutineID:   row.RoutineID,
+				TriggerID:   row.TriggerID,
+				ScheduledAt: row.ScheduledAt,
+				Status:      fire.RunStatus(row.Status),
+				RunID:       row.RunID,
+				DeviceID:    row.DeviceID,
+				CreatedAt:   row.CreatedAt,
+			}
+		},
+	)
+	if err != nil {
+		t.Fatalf("AdaptRunStore: %v", err)
+	}
+
+	deletedRoutineID := testRoutineID2
+	orphanFireID := fire.FireID(deletedRoutineID, testTriggerID, fireAt, "orphan-env")
+	longRunFireID := fire.FireID(testRoutineID, testTriggerID, fireAt, "long-run-id")
+	validULIDFireID := fire.FireID(testRoutineID, testTriggerID, fireAt.Add(time.Minute), "valid-ulid")
+	validULID := "01J0R0N0000000000000000099"
+
+	encodeEnv := func(seq int64, runID string, evType gen.EventType, ev gen.HugoEvent) gen.EventEnvelope {
+		t.Helper()
+		b, encErr := gen.EncodeEventEnvelope(gen.EventEnvelope{
+			Type:      string(evType),
+			AccountID: testAcctAcme,
+			DeviceID:  testDeviceID,
+			Seq:       seq,
+			At:        fireAt,
+			BotID:     testBotAtlas,
+			RunID:     runID,
+		}, ev)
+		if encErr != nil {
+			t.Fatalf("EncodeEventEnvelope: %v", encErr)
+		}
+		var env gen.EventEnvelope
+		if err := json.Unmarshal(b, &env); err != nil {
+			t.Fatalf("Unmarshal envelope: %v", err)
+		}
+		return env
+	}
+
+	envelopes := []gen.EventEnvelope{
+		// 1) Orphan event for deleted routine -> triggers FK violation, must be skipped!
+		encodeEnv(1, validULID, gen.EventTypeRoutineFired, gen.RoutineFiredEvent{
+			FireID:      orphanFireID,
+			RoutineID:   deletedRoutineID,
+			TriggerID:   testTriggerID,
+			Status:      "fired",
+			ScheduledAt: fireAt.Format(time.RFC3339),
+		}),
+		// 2) Valid routine with synthetic non-ULID "run_<fire_id>" (>26 chars) -> RunID must become nil!
+		encodeEnv(2, "run_"+longRunFireID, gen.EventTypeRoutineFired, gen.RoutineFiredEvent{
+			FireID:      longRunFireID,
+			RoutineID:   testRoutineID,
+			TriggerID:   testTriggerID,
+			Status:      "fired",
+			ScheduledAt: fireAt.Format(time.RFC3339),
+		}),
+		encodeEnv(3, "run_"+longRunFireID, gen.EventTypeRoutineRunFinished, gen.RoutineRunFinishedEvent{
+			FireID:    longRunFireID,
+			RoutineID: testRoutineID,
+			Status:    "done",
+		}),
+		// 3) Valid routine with canonical 26-char Crockford Base32 ULID -> RunID must be preserved!
+		encodeEnv(4, validULID, gen.EventTypeRoutineFired, gen.RoutineFiredEvent{
+			FireID:      validULIDFireID,
+			RoutineID:   testRoutineID,
+			TriggerID:   testTriggerID,
+			Status:      "fired",
+			ScheduledAt: fireAt.Add(time.Minute).Format(time.RFC3339),
+		}),
+		encodeEnv(5, validULID, gen.EventTypeRoutineRunFinished, gen.RoutineRunFinishedEvent{
+			FireID:    validULIDFireID,
+			RoutineID: testRoutineID,
+			Status:    "done",
+		}),
+	}
+
+	envRes, err := local.ReconcileCloudEnvelopes(acctCtx, cloudRuns, envelopes)
+	if err != nil {
+		t.Fatalf("ReconcileCloudEnvelopes must not fail batch on orphan routine: %v", err)
+	}
+	if envRes.SkippedOrphans != 1 {
+		t.Fatalf("SkippedOrphans = %d, want 1 (res=%+v)", envRes.SkippedOrphans, envRes)
+	}
+	if envRes.Recorded != 2 {
+		t.Fatalf("Recorded = %d, want 2 (res=%+v)", envRes.Recorded, envRes)
+	}
+
+	gotLong, err := cloudRuns.Get(acctCtx, longRunFireID)
+	if err != nil {
+		t.Fatalf("Get(longRunFireID): %v", err)
+	}
+	if gotLong.Status != fire.StatusDone {
+		t.Fatalf("longRunFireID status = %q, want done", gotLong.Status)
+	}
+	if gotLong.RunID != nil {
+		t.Fatalf("expected non-ULID RunID to be omitted as nil, got %q", *gotLong.RunID)
+	}
+
+	gotValid, err := cloudRuns.Get(acctCtx, validULIDFireID)
+	if err != nil {
+		t.Fatalf("Get(validULIDFireID): %v", err)
+	}
+	if gotValid.RunID == nil || *gotValid.RunID != validULID {
+		t.Fatalf("expected canonical ULID RunID %q preserved, got %v", validULID, gotValid.RunID)
+	}
+
+	// Verify ReconcileCloudFires directly also handles ports.ErrNotFound orphans + non-ULID RunIDs.
+	memWrapped := &errNotFoundRunStore{
+		RunStore:         newMemoryRunStore(),
+		missingRoutineID: deletedRoutineID,
+	}
+	badRunID := "run_synthetic_non_ulid_1234567890"
+	directFireID := fire.FireID(testRoutineID, testTriggerID, fireAt.Add(2*time.Minute), "direct")
+	directRes, err := local.ReconcileCloudFires(acctCtx, memWrapped, []local.SyncFireRecord{
+		{
+			BotID: testBotAtlas,
+			Run: fire.RoutineRun{
+				FireID:      fire.FireID(deletedRoutineID, testTriggerID, fireAt, "not-found"),
+				AccountID:   testAcctAcme,
+				RoutineID:   deletedRoutineID,
+				TriggerID:   testTriggerID,
+				ScheduledAt: fireAt,
+				Status:      fire.StatusDone,
+			},
+		},
+		{
+			BotID: testBotAtlas,
+			Run: fire.RoutineRun{
+				FireID:      directFireID,
+				AccountID:   testAcctAcme,
+				RoutineID:   testRoutineID,
+				TriggerID:   testTriggerID,
+				ScheduledAt: fireAt.Add(2 * time.Minute),
+				Status:      fire.StatusDone,
+				RunID:       &badRunID,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ReconcileCloudFires must skip ErrNotFound orphan without failing batch: %v", err)
+	}
+	if directRes.SkippedOrphans != 1 || directRes.Recorded != 1 {
+		t.Fatalf("unexpected direct ReconcileCloudFires result: %+v", directRes)
+	}
+	gotDirect, err := memWrapped.Get(acctCtx, directFireID)
+	if err != nil {
+		t.Fatalf("memWrapped.Get: %v", err)
+	}
+	if gotDirect.RunID != nil {
+		t.Fatalf("direct ReconcileCloudFires expected non-ULID RunID omitted as nil, got %q", *gotDirect.RunID)
+	}
+}
+
+type stubWatchEvaluator struct {
+	fn func(ctx context.Context, routine fire.Routine, trigger fire.Trigger) (watch.CheckResult, error)
+}
+
+func (s stubWatchEvaluator) Check(ctx context.Context, routine fire.Routine, trigger fire.Trigger) (watch.CheckResult, error) {
+	return s.fn(ctx, routine, trigger)
+}
+
+// TestBugbotR1_4_WiredHugodExecutesLocalWatchTriggersAndSetWatcher verifies Finding 4:
+// local.Wire attaches a live internal/routines/watch.Watcher so local `files` and
+// `command` watch triggers execute in a wired hugod process, and SetWatcher allows
+// swapping the watcher concurrency-safely.
+func TestBugbotR1_4_WiredHugodExecutesLocalWatchTriggersAndSetWatcher(t *testing.T) {
+	acctCtx := ports.WithAccount(context.Background(), testAcctAcme)
+	baseAt := time.Date(2026, 6, 15, 13, 0, 0, 0, time.UTC)
+	clk := fakes.NewFakeClock(baseAt)
+	dataDir := t.TempDir()
+
+	inboxDir := filepath.Join(dataDir, "inbox")
+	if err := os.MkdirAll(inboxDir, 0o755); err != nil {
+		t.Fatalf("mkdir inbox: %v", err)
+	}
+	cmdFile := filepath.Join(dataDir, "state.txt")
+	if err := os.WriteFile(cmdFile, []byte("v1\n"), 0o600); err != nil {
+		t.Fatalf("write state.txt v1: %v", err)
+	}
+
+	a, err := app.New(context.Background(), app.Config{
+		DataDir:          dataDir,
+		SQLiteDSN:        filepath.Join(dataDir, "hugod.db"),
+		DisableTelemetry: true,
+		Clock:            clk,
+		Logger:           slog.New(slog.DiscardHandler),
+		Registrars: []func(*app.App) error{
+			eventlog.Wire,
+			syncoutbox.Wire,
+			local.Wire,
+		},
+	})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	defer func() { _ = a.Close(context.Background()) }()
+
+	sched := local.FromApp(a)
+	if sched == nil {
+		t.Fatal("local.FromApp(a) = nil")
+	}
+	if sched.Watcher() == nil {
+		t.Fatal("expected local.Wire to attach a non-nil WatchEvaluator on Scheduler")
+	}
+
+	var (
+		mu             sync.Mutex
+		firedTriggers  = make(map[string]string) // triggerID -> fireID
+		dispatchedDone = make(chan struct{}, 4)
+	)
+	watchULID := "01J0R0N0000000000000000044"
+	if err := sched.SetDispatcher(local.LocalDispatchFunc(func(_ context.Context, claim fire.Claim, _ json.RawMessage) (local.DispatchOutcome, error) {
+		mu.Lock()
+		firedTriggers[claim.Trigger.ID] = claim.FireID
+		mu.Unlock()
+		select {
+		case dispatchedDone <- struct{}{}:
+		default:
+		}
+		return local.DispatchOutcome{Status: fire.StatusDone, RunID: watchULID}, nil
+	})); err != nil {
+		t.Fatalf("SetDispatcher: %v", err)
+	}
+
+	if err := a.Repos.Bots.Put(acctCtx, app.BotRecord{
+		ID:           testBotAtlas,
+		AccountID:    testAcctAcme,
+		Name:         "Atlas",
+		Instructions: "watch local files and commands",
+		ModelsJSON:   "{}",
+		Placement:    "local",
+		ApprovalMode: "default",
+		Version:      1,
+		CreatedAt:    baseAt,
+	}); err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+	rStore, err := storeroutines.New(storeroutines.DialectSQLite, a.Store.DB())
+	if err != nil {
+		t.Fatalf("storeroutines.New: %v", err)
+	}
+	if err := rStore.Routines().Put(acctCtx, storeroutines.Routine{
+		ID:          testRoutineID,
+		AccountID:   testAcctAcme,
+		BotID:       testBotAtlas,
+		Name:        "Local watchers",
+		Instruction: "react to local file/command changes",
+		Enabled:     true,
+		Retry:       "safe",
+		Version:     1,
+	}); err != nil {
+		t.Fatalf("seed routine: %v", err)
+	}
+	if err := rStore.Triggers().Put(acctCtx, storeroutines.RoutineTrigger{
+		ID:        testTriggerID,
+		AccountID: testAcctAcme,
+		RoutineID: testRoutineID,
+		Kind:      string(fire.TriggerWatch),
+		Spec:      storeroutines.JSONB(`{"source":"files","path":"/home/hugo/inbox","interval":"5m"}`),
+	}); err != nil {
+		t.Fatalf("seed files trigger: %v", err)
+	}
+	if err := rStore.Triggers().Put(acctCtx, storeroutines.RoutineTrigger{
+		ID:        testTriggerID2,
+		AccountID: testAcctAcme,
+		RoutineID: testRoutineID,
+		Kind:      string(fire.TriggerWatch),
+		Spec:      storeroutines.JSONB(`{"source":"command","argv":["/bin/sh","-c","cat state.txt"],"interval":"5m"}`),
+	}); err != nil {
+		t.Fatalf("seed command trigger: %v", err)
+	}
+
+	if err := sched.Reload(context.Background()); err != nil {
+		t.Fatalf("sched.Reload: %v", err)
+	}
+	// Baseline tick while clock is frozen records initial hashes for both watches (0 fires).
+	res1, err := sched.Tick(context.Background())
+	if err != nil {
+		t.Fatalf("Tick 1 baseline: %v", err)
+	}
+	if len(res1) != 0 {
+		t.Fatalf("expected 0 fires on baseline tick, got %+v", res1)
+	}
+
+	// Mutate watched directory and watched command file, advance 5m, and wake the
+	// wired hugod scheduler loop so BOTH local watches fire end-to-end.
+	if err := os.WriteFile(filepath.Join(inboxDir, "invoice.txt"), []byte("hello"), 0o600); err != nil {
+		t.Fatalf("write inbox/invoice.txt: %v", err)
+	}
+	if err := os.WriteFile(cmdFile, []byte("v2\n"), 0o600); err != nil {
+		t.Fatalf("write state.txt v2: %v", err)
+	}
+	clk.Advance(5 * time.Minute)
+	sched.NotifyRoutineChanged()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		mu.Lock()
+		n := len(firedTriggers)
+		mu.Unlock()
+		if n == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			mu.Lock()
+			t.Fatalf("timed out waiting for wired hugod local watches (files + command) to fire; got %v", firedTriggers)
+		}
+		select {
+		case <-dispatchedDone:
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+
+	// Verify both watch fires persisted post-dispatch StatusDone + RunID into SQLite.
+	mu.Lock()
+	snapshot := make(map[string]string, len(firedTriggers))
+	for k, v := range firedTriggers {
+		snapshot[k] = v
+	}
+	mu.Unlock()
+	for _, trigID := range []string{testTriggerID, testTriggerID2} {
+		fid := snapshot[trigID]
+		if fid == "" {
+			t.Fatalf("trigger %s did not fire", trigID)
+		}
+		rowDeadline := time.Now().Add(2 * time.Second)
+		for {
+			row, getErr := rStore.Runs().Get(acctCtx, fid)
+			if getErr == nil && row.Status == string(fire.StatusDone) && row.RunID != nil && *row.RunID == watchULID {
+				break
+			}
+			if time.Now().After(rowDeadline) {
+				t.Fatalf("trigger %s fire %s persisted row = %+v (err=%v), want status=done run_id=%s", trigID, fid, row, getErr, watchULID)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	// Verify SetWatcher replaces the watcher cleanly under -race.
+	var customChecks atomic.Int32
+	sched.SetWatcher(stubWatchEvaluator{
+		fn: func(_ context.Context, routine fire.Routine, trigger fire.Trigger) (watch.CheckResult, error) {
+			customChecks.Add(1)
+			return watch.CheckResult{
+				RoutineID: routine.ID,
+				TriggerID: trigger.ID,
+				Checked:   true,
+			}, nil
+		},
+	})
+	if _, err := sched.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick after SetWatcher: %v", err)
+	}
+	if customChecks.Load() < 2 {
+		t.Fatalf("custom watcher Check calls = %d, want >= 2", customChecks.Load())
+	}
+}
+
+// TestBugbotR1_5_WireDefersRunUntilRegistrarsAttachDispatcher verifies Finding 5:
+// local.Wire does not start sched.Run mid-Wire; it starts only after all hugod
+// registrars finish so a downstream registrar calling SetDispatcher intercepts
+// the initial due tick before defaultDispatch can claim it.
+func TestBugbotR1_5_WireDefersRunUntilRegistrarsAttachDispatcher(t *testing.T) {
+	acctCtx := ports.WithAccount(context.Background(), testAcctAcme)
+	fireAt := time.Date(2026, 6, 15, 14, 0, 0, 0, time.UTC)
+	clk := fakes.NewFakeClock(fireAt)
+	dataDir := t.TempDir()
+	dsn := filepath.Join(dataDir, "hugod.db")
+
+	// Pre-seed an already-due offline schedule routine before booting the real app.
+	seedApp, err := app.New(context.Background(), app.Config{
+		DataDir:          dataDir,
+		SQLiteDSN:        dsn,
+		DisableTelemetry: true,
+		Clock:            clk,
+		Logger:           slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("seed app.New: %v", err)
+	}
+	if err := seedApp.Repos.Bots.Put(acctCtx, app.BotRecord{
+		ID:           testBotAtlas,
+		AccountID:    testAcctAcme,
+		Name:         "Atlas",
+		Instructions: "startup due routine",
+		ModelsJSON:   "{}",
+		Placement:    "local",
+		ApprovalMode: "default",
+		Version:      1,
+		CreatedAt:    fireAt,
+	}); err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+	seedRStore, err := storeroutines.New(storeroutines.DialectSQLite, seedApp.Store.DB())
+	if err != nil {
+		t.Fatalf("storeroutines.New: %v", err)
+	}
+	if err := seedRStore.Routines().Put(acctCtx, storeroutines.Routine{
+		ID:          testRoutineID,
+		AccountID:   testAcctAcme,
+		BotID:       testBotAtlas,
+		Name:        "Already due at boot",
+		Instruction: "run immediately",
+		Enabled:     true,
+		Retry:       "safe",
+		Version:     1,
+	}); err != nil {
+		t.Fatalf("seed routine: %v", err)
+	}
+	if err := seedRStore.Triggers().Put(acctCtx, storeroutines.RoutineTrigger{
+		ID:        testTriggerID,
+		AccountID: testAcctAcme,
+		RoutineID: testRoutineID,
+		Kind:      string(fire.TriggerSchedule),
+		Spec:      storeroutines.JSONB(`{"cron":"* * * * *","tz":"UTC"}`),
+	}); err != nil {
+		t.Fatalf("seed trigger: %v", err)
+	}
+	if err := seedApp.Close(context.Background()); err != nil {
+		t.Fatalf("seedApp.Close: %v", err)
+	}
+
+	wantFireID := fire.FireID(testRoutineID, testTriggerID, fireAt, "")
+	customRunULID := "01J0R0N0000000000000000055"
+	dispatchedCh := make(chan string, 1)
+
+	lateRegistrar := func(a *app.App) error {
+		// Pause deliberately after local.Wire: if sched.Run had started mid-Wire,
+		// defaultDispatch would already have claimed wantFireID during this window.
+		time.Sleep(35 * time.Millisecond)
+
+		rs, rsErr := storeroutines.New(storeroutines.DialectSQLite, a.Store.DB())
+		if rsErr != nil {
+			return rsErr
+		}
+		if _, getErr := rs.Runs().Get(acctCtx, wantFireID); !errors.Is(getErr, ports.ErrNotFound) {
+			return fmt.Errorf("scheduler already fired %s before late registrar attached dispatcher (getErr=%v)", wantFireID, getErr)
+		}
+		return local.FromApp(a).SetDispatcher(local.LocalDispatchFunc(func(_ context.Context, claim fire.Claim, _ json.RawMessage) (local.DispatchOutcome, error) {
+			select {
+			case dispatchedCh <- claim.FireID:
+			default:
+			}
+			return local.DispatchOutcome{Status: fire.StatusDone, RunID: customRunULID}, nil
+		}))
+	}
+
+	a, err := app.New(context.Background(), app.Config{
+		DataDir:          dataDir,
+		SQLiteDSN:        dsn,
+		DisableTelemetry: true,
+		Clock:            clk,
+		Logger:           slog.New(slog.DiscardHandler),
+		Registrars: []func(*app.App) error{
+			eventlog.Wire,
+			syncoutbox.Wire,
+			local.Wire,
+			lateRegistrar,
+		},
+	})
+	if err != nil {
+		t.Fatalf("app.New with lateRegistrar: %v", err)
+	}
+	defer func() { _ = a.Close(context.Background()) }()
+
+	select {
+	case gotFireID := <-dispatchedCh:
+		if gotFireID != wantFireID {
+			t.Fatalf("dispatched fire_id = %q, want %q", gotFireID, wantFireID)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for deferred sched.Run initial tick to invoke late-attached dispatcher")
+	}
+
+	// Verify persisted routine_runs row reflects the late-attached dispatcher (done + customRunULID).
+	rStore, err := storeroutines.New(storeroutines.DialectSQLite, a.Store.DB())
+	if err != nil {
+		t.Fatalf("storeroutines.New: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		row, getErr := rStore.Runs().Get(acctCtx, wantFireID)
+		if getErr == nil && row.Status == string(fire.StatusDone) && row.RunID != nil && *row.RunID == customRunULID {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("persisted row never reached late dispatcher state: row=%+v err=%v", row, getErr)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Verify a failing registrar after local.Wire cleans up cleanly without starting sched.Run.
+	failDir := t.TempDir()
+	_, failErr := app.New(context.Background(), app.Config{
+		DataDir:          failDir,
+		SQLiteDSN:        filepath.Join(failDir, "fail.db"),
+		DisableTelemetry: true,
+		Clock:            clk,
+		Logger:           slog.New(slog.DiscardHandler),
+		Registrars: []func(*app.App) error{
+			eventlog.Wire,
+			local.Wire,
+			func(_ *app.App) error { return errors.New("boom") },
+		},
+	})
+	if failErr == nil {
+		t.Fatal("expected app.New to fail when downstream registrar returns error")
+	}
+}
+
+// TestBugbotR1_6_WatchFireReloadsAndPersistsPostDispatchMetadata verifies Finding 6:
+// After s.watcher.Check fires a watch trigger, Scheduler.Tick reloads and persists
+// the authoritative post-dispatch RoutineRun (Status, RunID, DeviceID) before calling
+// RecordLocalFire, never leaving stale pending status on success or dispatch failure.
+func TestBugbotR1_6_WatchFireReloadsAndPersistsPostDispatchMetadata(t *testing.T) {
+	acctCtx := ports.WithAccount(context.Background(), testAcctAcme)
+	baseAt := time.Date(2026, 6, 15, 15, 0, 0, 0, time.UTC)
+
+	watchTrigger := fire.Trigger{
+		ID:        testTriggerID,
+		AccountID: testAcctAcme,
+		RoutineID: testRoutineID,
+		Kind:      fire.TriggerWatch,
+		Spec:      json.RawMessage(`{"source":"command","argv":["check-watch"],"interval":"5m"}`),
+	}
+	routine := fire.Routine{
+		ID:          testRoutineID,
+		AccountID:   testAcctAcme,
+		BotID:       testBotAtlas,
+		Name:        "Watch metadata",
+		Instruction: "check",
+		Enabled:     true,
+		Version:     1,
+		Triggers:    []fire.Trigger{watchTrigger},
+	}
+
+	t.Run("reloads_post_dispatch_done_and_run_id_from_store", func(t *testing.T) {
+		clk := fakes.NewFakeClock(baseAt)
+		runs := newMemoryRunStore()
+		evLog := openTestEventLog(t, clk)
+		rec, err := local.NewReconciler(local.ReconcilerConfig{
+			Runs:     runs,
+			Events:   evLog,
+			DeviceID: testDeviceID,
+			Clock:    clk,
+		})
+		if err != nil {
+			t.Fatalf("NewReconciler: %v", err)
+		}
+
+		boxClock := computerfake.NewClock(baseAt)
+		box := computerfake.NewBox(computerfake.WithBoxClock(boxClock), computerfake.WithoutBuiltinExec())
+		var changed atomic.Bool
+		box.ScriptExec(func(req ports.ExecRequest) bool {
+			return len(req.Argv) > 0 && req.Argv[0] == "check-watch" && !changed.Load()
+		}, computerfake.ScriptedExec{
+			ExitCode: 0,
+			Chunks:   []ports.ExecChunk{{Stream: ports.ExecStreamStdout, Data: []byte("baseline\n")}},
+		})
+		box.ScriptExec(func(req ports.ExecRequest) bool {
+			return len(req.Argv) > 0 && req.Argv[0] == "check-watch" && changed.Load()
+		}, computerfake.ScriptedExec{
+			ExitCode: 0,
+			Chunks:   []ports.ExecChunk{{Stream: ports.ExecStreamStdout, Data: []byte("changed\n")}},
+		})
+
+		wantRunULID := "01J0R0N0000000000000000066"
+		watcher, err := watch.New(watch.Config{
+			Claimer: runs,
+			// watch.New defaults InitialStatus to StatusPending so res.FireResult.Run
+			// carries stale pending, while this dispatcher writes post-dispatch StatusDone + RunID.
+			Dispatcher: watch.DispatchFunc(func(ctx context.Context, ev watch.FireEvent) error {
+				row, getErr := runs.Get(ctx, ev.Claim.FireID)
+				if getErr != nil {
+					return getErr
+				}
+				row.Status = fire.StatusDone
+				rID := wantRunULID
+				row.RunID = &rID
+				return runs.Put(ctx, row)
+			}),
+			Box:   box,
+			Owner: watch.OwnerLocal,
+			Clock: clk,
+		})
+		if err != nil {
+			t.Fatalf("watch.New: %v", err)
+		}
+
+		sched, err := local.NewScheduler(local.SchedulerConfig{
+			Source: local.RoutineSourceFunc(func(_ context.Context) ([]fire.Routine, error) {
+				return []fire.Routine{routine}, nil
+			}),
+			Runs: runs,
+			Dispatcher: local.LocalDispatchFunc(func(_ context.Context, _ fire.Claim, _ json.RawMessage) (local.DispatchOutcome, error) {
+				return local.DispatchOutcome{Status: fire.StatusDone}, nil
+			}),
+			Reachability: local.CloudReachabilityFunc(func() bool { return true }),
+			Watcher:      watcher,
+			Reconciler:   rec,
+			DeviceID:     testDeviceID,
+			Clock:        clk,
+		})
+		if err != nil {
+			t.Fatalf("NewScheduler: %v", err)
+		}
+		if err := sched.Reload(context.Background()); err != nil {
+			t.Fatalf("Reload: %v", err)
+		}
+		if _, err := sched.Tick(context.Background()); err != nil {
+			t.Fatalf("Tick 1 baseline: %v", err)
+		}
+
+		clk.Advance(5 * time.Minute)
+		changed.Store(true)
+		res, err := sched.Tick(context.Background())
+		if err != nil {
+			t.Fatalf("Tick 2 changed: %v", err)
+		}
+		if len(res) != 1 || !res[0].Fired {
+			t.Fatalf("expected 1 watch fire, got %+v", res)
+		}
+		if res[0].Status != fire.StatusDone {
+			t.Fatalf("TickResult.Status = %q, want done (must not stay pending)", res[0].Status)
+		}
+		if res[0].Run.RunID == nil || *res[0].Run.RunID != wantRunULID {
+			t.Fatalf("TickResult.Run.RunID = %v, want %q", res[0].Run.RunID, wantRunULID)
+		}
+		if res[0].Run.DeviceID == nil || *res[0].Run.DeviceID != testDeviceID {
+			t.Fatalf("TickResult.Run.DeviceID = %v, want %q", res[0].Run.DeviceID, testDeviceID)
+		}
+
+		persisted, err := runs.Get(acctCtx, res[0].FireID)
+		if err != nil {
+			t.Fatalf("runs.Get: %v", err)
+		}
+		if persisted.Status != fire.StatusDone || persisted.DeviceID == nil || *persisted.DeviceID != testDeviceID || persisted.RunID == nil || *persisted.RunID != wantRunULID {
+			t.Fatalf("persisted watch run missing post-dispatch fields: %+v", persisted)
+		}
+
+		envs, err := evLog.EventsAfter(acctCtx, 0, 20, 1<<20)
+		if err != nil {
+			t.Fatalf("EventsAfter: %v", err)
+		}
+		if len(envs) != 2 {
+			t.Fatalf("event count = %d, want 2 (routine.fired + routine.run.finished)", len(envs))
+		}
+		firedDec, _ := envs[0].DecodeData()
+		finDec, _ := envs[1].DecodeData()
+		if fe, ok := firedDec.(*gen.RoutineFiredEvent); !ok || fe.Status != "fired" {
+			t.Fatalf("expected routine.fired with status=fired, got %#v", firedDec)
+		}
+		if fne, ok := finDec.(*gen.RoutineRunFinishedEvent); !ok || fne.Status != "done" {
+			t.Fatalf("expected routine.run.finished with status=done, got %#v", finDec)
+		}
+		if envs[1].RunID != wantRunULID {
+			t.Fatalf("routine.run.finished envelope RunID = %q, want %q", envs[1].RunID, wantRunULID)
+		}
+	})
+
+	t.Run("promotes_stale_pending_when_watcher_leaves_pending_and_persists_failed_on_error", func(t *testing.T) {
+		clk := fakes.NewFakeClock(baseAt)
+		runs := newMemoryRunStore()
+		evLog := openTestEventLog(t, clk)
+		rec, err := local.NewReconciler(local.ReconcilerConfig{
+			Runs:     runs,
+			Events:   evLog,
+			DeviceID: testDeviceID,
+			Clock:    clk,
+		})
+		if err != nil {
+			t.Fatalf("NewReconciler: %v", err)
+		}
+
+		boxClock := computerfake.NewClock(baseAt)
+		box := computerfake.NewBox(computerfake.WithBoxClock(boxClock), computerfake.WithoutBuiltinExec())
+		var step atomic.Int32
+		box.ScriptExec(func(req ports.ExecRequest) bool {
+			return len(req.Argv) > 0 && req.Argv[0] == "check-watch" && step.Load() == 0
+		}, computerfake.ScriptedExec{
+			ExitCode: 0,
+			Chunks:   []ports.ExecChunk{{Stream: ports.ExecStreamStdout, Data: []byte("step-0\n")}},
+		})
+		box.ScriptExec(func(req ports.ExecRequest) bool {
+			return len(req.Argv) > 0 && req.Argv[0] == "check-watch" && step.Load() == 1
+		}, computerfake.ScriptedExec{
+			ExitCode: 0,
+			Chunks:   []ports.ExecChunk{{Stream: ports.ExecStreamStdout, Data: []byte("step-1\n")}},
+		})
+		box.ScriptExec(func(req ports.ExecRequest) bool {
+			return len(req.Argv) > 0 && req.Argv[0] == "check-watch" && step.Load() == 2
+		}, computerfake.ScriptedExec{
+			ExitCode: 0,
+			Chunks:   []ports.ExecChunk{{Stream: ports.ExecStreamStdout, Data: []byte("step-2\n")}},
+		})
+
+		var failDispatch atomic.Bool
+		watcher, err := watch.New(watch.Config{
+			Claimer: runs,
+			// Intentionally does NOT update runs row (leaves stale InitialStatus=pending).
+			Dispatcher: watch.DispatchFunc(func(_ context.Context, _ watch.FireEvent) error {
+				if failDispatch.Load() {
+					return errors.New("executor crashed")
+				}
+				return nil
+			}),
+			Box:   box,
+			Owner: watch.OwnerLocal,
+			Clock: clk,
+		})
+		if err != nil {
+			t.Fatalf("watch.New: %v", err)
+		}
+
+		sched, err := local.NewScheduler(local.SchedulerConfig{
+			Source: local.RoutineSourceFunc(func(_ context.Context) ([]fire.Routine, error) {
+				return []fire.Routine{routine}, nil
+			}),
+			Runs: runs,
+			Dispatcher: local.LocalDispatchFunc(func(_ context.Context, _ fire.Claim, _ json.RawMessage) (local.DispatchOutcome, error) {
+				return local.DispatchOutcome{Status: fire.StatusFired}, nil
+			}),
+			Reachability: local.CloudReachabilityFunc(func() bool { return true }),
+			Watcher:      watcher,
+			Reconciler:   rec,
+			DeviceID:     testDeviceID,
+			Clock:        clk,
+		})
+		if err != nil {
+			t.Fatalf("NewScheduler: %v", err)
+		}
+		if err := sched.Reload(context.Background()); err != nil {
+			t.Fatalf("Reload: %v", err)
+		}
+		// Baseline
+		if _, err := sched.Tick(context.Background()); err != nil {
+			t.Fatalf("baseline tick: %v", err)
+		}
+
+		// Step 1: watcher succeeds without updating pending row -> Scheduler promotes & persists fired + DeviceID.
+		clk.Advance(5 * time.Minute)
+		step.Store(1)
+		res1, err := sched.Tick(context.Background())
+		if err != nil {
+			t.Fatalf("tick 1: %v", err)
+		}
+		if len(res1) != 1 || res1[0].Status != fire.StatusFired {
+			t.Fatalf("expected stale pending promoted to fired, got %+v", res1)
+		}
+		row1, err := runs.Get(acctCtx, res1[0].FireID)
+		if err != nil {
+			t.Fatalf("runs.Get(row1): %v", err)
+		}
+		if row1.Status != fire.StatusFired || row1.DeviceID == nil || *row1.DeviceID != testDeviceID {
+			t.Fatalf("persisted row1 still stale pending or missing DeviceID: %+v", row1)
+		}
+
+		// Step 2: watcher fails after ClaimFire -> Scheduler persists StatusFailed and records finished(failed).
+		clk.Advance(5 * time.Minute)
+		step.Store(2)
+		failDispatch.Store(true)
+		_, tickErr := sched.Tick(context.Background())
+		if tickErr == nil {
+			t.Fatal("expected tick error when watch dispatch fails")
+		}
+		page, err := runs.List(acctCtx, ports.ListOpts{Limit: 10})
+		if err != nil {
+			t.Fatalf("runs.List: %v", err)
+		}
+		foundFailed := false
+		for _, r := range page.Items {
+			if r.FireID == row1.FireID {
+				continue
+			}
+			if r.Status != fire.StatusFailed || r.DeviceID == nil || *r.DeviceID != testDeviceID {
+				t.Fatalf("failed watch claim left in unexpected state: %+v", r)
+			}
+			foundFailed = true
+		}
+		if !foundFailed {
+			t.Fatal("expected failed watch fire row persisted with StatusFailed")
+		}
+	})
 }

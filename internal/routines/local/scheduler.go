@@ -15,20 +15,31 @@
 package local
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"reflect"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/metric/noop"
+	"go.opentelemetry.io/otel/trace"
+	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/hugo-ai/hugo/internal/bot/app"
 	"github.com/hugo-ai/hugo/internal/bot/eventlog"
@@ -439,7 +450,7 @@ func NewScheduler(cfg SchedulerConfig) (*Scheduler, error) {
 		runs:               cfg.Runs,
 		dispatcher:         cfg.Dispatcher,
 		reachability:       reach,
-		watcher:            cfg.Watcher,
+		watcher:            normalizeWatcher(cfg.Watcher),
 		reconciler:         cfg.Reconciler,
 		deviceID:           deviceID,
 		tickInterval:       tickInterval,
@@ -491,6 +502,53 @@ func (s *Scheduler) getDispatcher() LocalDispatcher {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.dispatcher
+}
+
+// SetWatcher replaces the WatchEvaluator invoked for local watch triggers
+// (`files`, `command`, local `mcp`) in a concurrency-safe manner. Passing nil
+// (or a typed nil WatchEvaluator) disables local watch evaluation.
+func (s *Scheduler) SetWatcher(w WatchEvaluator) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.watcher = normalizeWatcher(w)
+	s.mu.Unlock()
+}
+
+// Watcher returns the currently configured WatchEvaluator, or nil if none is set.
+func (s *Scheduler) Watcher() WatchEvaluator {
+	return s.getWatcher()
+}
+
+func (s *Scheduler) getWatcher() WatchEvaluator {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.watcher
+}
+
+func normalizeWatcher(w WatchEvaluator) WatchEvaluator {
+	if w == nil {
+		return nil
+	}
+	rv := reflect.ValueOf(w)
+	switch rv.Kind() {
+	case reflect.Ptr, reflect.Interface, reflect.Func, reflect.Map, reflect.Slice, reflect.Chan:
+		if rv.IsNil() {
+			return nil
+		}
+	}
+	return w
+}
+
+func (s *Scheduler) markLocalOrigin(ctx context.Context, botID, fireID string) {
+	if s == nil || s.reconciler == nil {
+		return
+	}
+	_ = s.reconciler.MarkLocalOrigin(ctx, botID, fireID)
 }
 
 // CloudReachable reports whether hugo-cloud is currently reachable according to
@@ -757,12 +815,14 @@ func (s *Scheduler) Tick(ctx context.Context) ([]TickResult, error) {
 	}
 
 	var (
+		watcher      WatchEvaluator
 		localWatches []localTriggerEntry
 		dueClocks    []dueClock
 	)
 
 	s.mu.Lock()
-	if s.watcher != nil {
+	watcher = s.watcher
+	if watcher != nil {
 		for _, le := range s.localEntries {
 			if le.trigger.Kind == fire.TriggerWatch {
 				localWatches = append(localWatches, localTriggerEntry{
@@ -829,40 +889,20 @@ func (s *Scheduler) Tick(ctx context.Context) ([]TickResult, error) {
 	// Step 1: Local-only watch triggers fire ALWAYS (online or offline).
 	for _, lw := range localWatches {
 		acctCtx := ports.WithAccount(ctx, lw.routine.AccountID)
-		res, checkErr := s.watcher.Check(acctCtx, lw.routine, lw.trigger)
+		res, checkErr := watcher.Check(acctCtx, lw.routine, lw.trigger)
 		if checkErr != nil {
 			errs = append(errs, checkErr)
+			if failErr := s.finalizeWatchFailure(acctCtx, lw, res); failErr != nil {
+				errs = append(errs, failErr)
+			}
 			continue
 		}
 		if res.Fired {
-			runRec := res.FireResult.Run.Clone()
-			if runRec.AccountID == "" {
-				runRec.AccountID = lw.routine.AccountID
+			tickRes, finErr := s.finalizeWatchFire(acctCtx, lw, res)
+			if finErr != nil {
+				errs = append(errs, finErr)
 			}
-			if runRec.DeviceID == nil {
-				dev := s.deviceID
-				runRec.DeviceID = &dev
-			}
-			if s.reconciler != nil {
-				if recErr := s.reconciler.RecordLocalFire(acctCtx, lw.routine.BotID, runRec); recErr != nil {
-					errs = append(errs, recErr)
-				}
-			}
-			s.logOutcome(acctCtx, lw.routine.AccountID, lw.routine.BotID, runRec, "fired_local_watch", fire.TriggerWatch, 0)
-			results = append(results, TickResult{
-				FireID:      res.FireID,
-				AccountID:   lw.routine.AccountID,
-				BotID:       lw.routine.BotID,
-				RoutineID:   lw.routine.ID,
-				TriggerID:   lw.trigger.ID,
-				TriggerKind: fire.TriggerWatch,
-				ScheduledAt: runRec.ScheduledAt,
-				Claimed:     res.FireResult.Claimed,
-				Fired:       true,
-				Outcome:     "fired_local_watch",
-				Status:      runRec.Status,
-				Run:         runRec,
-			})
+			results = append(results, tickRes)
 		}
 	}
 
@@ -1047,6 +1087,7 @@ func (s *Scheduler) claimAndDispatch(
 	firer, err := fire.New(
 		s.runs,
 		fire.DispatchFunc(func(callCtx context.Context, claim fire.Claim) error {
+			s.markLocalOrigin(callCtx, routine.BotID, claim.FireID)
 			if eval.TooLate {
 				return nil
 			}
@@ -1111,8 +1152,8 @@ func (s *Scheduler) claimAndDispatch(
 	updated.AccountID = accountID
 	devCopy := s.deviceID
 	updated.DeviceID = &devCopy
-	if trimmedRunID := strings.TrimSpace(dispatchOutcome.RunID); trimmedRunID != "" {
-		updated.RunID = &trimmedRunID
+	if sanitizedRunID := sanitizeOptionalULID(dispatchOutcome.RunID); sanitizedRunID != nil {
+		updated.RunID = sanitizedRunID
 	}
 
 	var outcome string
@@ -1174,6 +1215,294 @@ func (s *Scheduler) claimAndDispatch(
 		Run:         updated,
 		Lateness:    eval.Lateness,
 	}, errors.Join(postErrs...)
+}
+
+// finalizeWatchFire reloads and persists the authoritative post-dispatch
+// RoutineRun after a local watch trigger fires, ensuring stale pending status
+// or missing device/account/run metadata is resolved before RecordLocalFire.
+func (s *Scheduler) finalizeWatchFire(ctx context.Context, lw localTriggerEntry, res watch.CheckResult) (TickResult, error) {
+	fireID := strings.TrimSpace(res.FireID)
+	if fireID == "" {
+		fireID = strings.TrimSpace(res.FireResult.FireID)
+	}
+	if fireID == "" {
+		fireID = strings.TrimSpace(res.FireResult.Run.FireID)
+	}
+
+	var (
+		runRec       fire.RoutineRun
+		needsPersist bool
+	)
+
+	if fireID != "" && s.runs != nil {
+		stored, getErr := s.runs.Get(ctx, fireID)
+		switch {
+		case getErr == nil:
+			runRec = stored.Clone()
+			// Inherit valid post-dispatch metadata from CheckResult.FireResult.Run if
+			// the watcher populated it without writing back to the store.
+			if runRec.RunID == nil && res.FireResult.Run.RunID != nil {
+				if sanitized := sanitizeULIDPtr(res.FireResult.Run.RunID); sanitized != nil {
+					runRec.RunID = sanitized
+					needsPersist = true
+				}
+			}
+			if (runRec.Status == "" || runRec.Status == fire.StatusPending) &&
+				res.FireResult.Run.Status != "" &&
+				res.FireResult.Run.Status != fire.StatusPending &&
+				res.FireResult.Run.Status.Valid() {
+				runRec.Status = res.FireResult.Run.Status
+				needsPersist = true
+			}
+		case errors.Is(getErr, ports.ErrNotFound):
+			runRec = res.FireResult.Run.Clone()
+			needsPersist = true
+		default:
+			runRec = res.FireResult.Run.Clone()
+		}
+	} else {
+		runRec = res.FireResult.Run.Clone()
+	}
+
+	if runRec.FireID == "" && fireID != "" {
+		runRec.FireID = fireID
+		needsPersist = true
+	}
+	if runRec.AccountID == "" {
+		runRec.AccountID = lw.routine.AccountID
+		needsPersist = true
+	}
+	if runRec.RoutineID == "" {
+		runRec.RoutineID = lw.routine.ID
+		needsPersist = true
+	}
+	if runRec.TriggerID == "" {
+		runRec.TriggerID = lw.trigger.ID
+		needsPersist = true
+	}
+	if runRec.ScheduledAt.IsZero() {
+		runRec.ScheduledAt = s.clock.Now().UTC()
+		needsPersist = true
+	}
+	if runRec.CreatedAt.IsZero() {
+		runRec.CreatedAt = s.clock.Now().UTC()
+		needsPersist = true
+	}
+	if runRec.DeviceID == nil || strings.TrimSpace(*runRec.DeviceID) == "" {
+		dev := s.deviceID
+		runRec.DeviceID = &dev
+		needsPersist = true
+	}
+	if sanitizedRunID := sanitizeULIDPtr(runRec.RunID); !strPtrEqual(runRec.RunID, sanitizedRunID) {
+		runRec.RunID = sanitizedRunID
+		needsPersist = true
+	}
+	if runRec.Status == "" || runRec.Status == fire.StatusPending || !runRec.Status.Valid() {
+		runRec.Status = fire.StatusFired
+		needsPersist = true
+	}
+
+	var postErrs []error
+	if needsPersist && runRec.FireID != "" && s.runs != nil {
+		if putErr := s.runs.Put(ctx, runRec); putErr != nil {
+			postErrs = append(postErrs, putErr)
+		}
+	}
+	if s.reconciler != nil && runRec.FireID != "" {
+		if recErr := s.reconciler.RecordLocalFire(ctx, lw.routine.BotID, runRec); recErr != nil {
+			postErrs = append(postErrs, recErr)
+		}
+	}
+
+	s.logOutcome(ctx, lw.routine.AccountID, lw.routine.BotID, runRec, "fired_local_watch", fire.TriggerWatch, 0)
+	return TickResult{
+		FireID:      runRec.FireID,
+		AccountID:   lw.routine.AccountID,
+		BotID:       lw.routine.BotID,
+		RoutineID:   lw.routine.ID,
+		TriggerID:   lw.trigger.ID,
+		TriggerKind: fire.TriggerWatch,
+		ScheduledAt: runRec.ScheduledAt,
+		Claimed:     res.FireResult.Claimed,
+		Fired:       true,
+		Outcome:     "fired_local_watch",
+		Status:      runRec.Status,
+		Run:         runRec,
+	}, errors.Join(postErrs...)
+}
+
+// finalizeWatchFailure persists a terminal failed status when a watch check
+// claimed a fire_id before its dispatcher failed, preventing stale pending rows.
+func (s *Scheduler) finalizeWatchFailure(ctx context.Context, lw localTriggerEntry, res watch.CheckResult) error {
+	if !res.FireResult.Claimed {
+		return nil
+	}
+	fireID := strings.TrimSpace(res.FireID)
+	if fireID == "" {
+		fireID = strings.TrimSpace(res.FireResult.FireID)
+	}
+	if fireID == "" {
+		fireID = strings.TrimSpace(res.FireResult.Run.FireID)
+	}
+	if fireID == "" {
+		return nil
+	}
+
+	var (
+		runRec       fire.RoutineRun
+		needsPersist bool
+	)
+	if s.runs != nil {
+		stored, getErr := s.runs.Get(ctx, fireID)
+		if getErr == nil {
+			runRec = stored.Clone()
+		} else {
+			runRec = res.FireResult.Run.Clone()
+			needsPersist = true
+		}
+	} else {
+		runRec = res.FireResult.Run.Clone()
+	}
+
+	if runRec.FireID == "" {
+		runRec.FireID = fireID
+		needsPersist = true
+	}
+	if runRec.AccountID == "" {
+		runRec.AccountID = lw.routine.AccountID
+		needsPersist = true
+	}
+	if runRec.RoutineID == "" {
+		runRec.RoutineID = lw.routine.ID
+		needsPersist = true
+	}
+	if runRec.TriggerID == "" {
+		runRec.TriggerID = lw.trigger.ID
+		needsPersist = true
+	}
+	if runRec.ScheduledAt.IsZero() {
+		runRec.ScheduledAt = s.clock.Now().UTC()
+		needsPersist = true
+	}
+	if runRec.CreatedAt.IsZero() {
+		runRec.CreatedAt = s.clock.Now().UTC()
+		needsPersist = true
+	}
+	if runRec.DeviceID == nil || strings.TrimSpace(*runRec.DeviceID) == "" {
+		dev := s.deviceID
+		runRec.DeviceID = &dev
+		needsPersist = true
+	}
+	if sanitizedRunID := sanitizeULIDPtr(runRec.RunID); !strPtrEqual(runRec.RunID, sanitizedRunID) {
+		runRec.RunID = sanitizedRunID
+		needsPersist = true
+	}
+	if !runRec.Status.IsTerminal() {
+		runRec.Status = fire.StatusFailed
+		needsPersist = true
+	}
+
+	var errs []error
+	if needsPersist && s.runs != nil {
+		if putErr := s.runs.Put(ctx, runRec); putErr != nil {
+			errs = append(errs, putErr)
+		}
+	}
+	if s.reconciler != nil {
+		if recErr := s.reconciler.RecordLocalFire(ctx, lw.routine.BotID, runRec); recErr != nil {
+			errs = append(errs, recErr)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// newWatchDispatcher bridges internal/routines/watch fires into the Scheduler's
+// active LocalDispatcher (resolved dynamically under mutex so late SetDispatcher
+// overrides apply immediately) and persists post-dispatch RoutineRun state.
+func (s *Scheduler) newWatchDispatcher() watch.Dispatcher {
+	return watch.DispatchFunc(func(ctx context.Context, ev watch.FireEvent) error {
+		accountID := strings.TrimSpace(ev.Claim.AccountID)
+		if accountID == "" {
+			accountID = strings.TrimSpace(ev.Claim.Routine.AccountID)
+		}
+		callCtx := ctx
+		if accountID != "" {
+			callCtx = ports.WithAccount(ctx, accountID)
+		}
+		fireID := strings.TrimSpace(ev.Claim.FireID)
+		s.markLocalOrigin(callCtx, ev.Claim.Routine.BotID, fireID)
+
+		disp := s.getDispatcher()
+		if disp == nil {
+			return fmt.Errorf("%w: local scheduler dispatcher is nil", ports.ErrInvalidInput)
+		}
+
+		var payload json.RawMessage
+		if b, err := json.Marshal(ev.Change); err == nil {
+			payload = b
+		}
+		outcome, dispatchErr := disp.DispatchLocal(callCtx, ev.Claim, payload)
+
+		if fireID != "" && s.runs != nil {
+			updated, err := s.runs.Get(callCtx, fireID)
+			if err != nil {
+				updated = fire.RoutineRun{
+					FireID:      fireID,
+					AccountID:   accountID,
+					RoutineID:   ev.Claim.Routine.ID,
+					TriggerID:   ev.Claim.Trigger.ID,
+					ScheduledAt: ev.Claim.ScheduledAt.UTC(),
+					CreatedAt:   s.clock.Now().UTC(),
+				}
+			}
+			if updated.FireID == "" {
+				updated.FireID = fireID
+			}
+			if updated.AccountID == "" {
+				updated.AccountID = accountID
+			}
+			if updated.RoutineID == "" {
+				updated.RoutineID = ev.Claim.Routine.ID
+			}
+			if updated.TriggerID == "" {
+				updated.TriggerID = ev.Claim.Trigger.ID
+			}
+			if updated.ScheduledAt.IsZero() {
+				updated.ScheduledAt = ev.Claim.ScheduledAt.UTC()
+			}
+			if updated.CreatedAt.IsZero() {
+				updated.CreatedAt = s.clock.Now().UTC()
+			}
+			devCopy := s.deviceID
+			updated.DeviceID = &devCopy
+			if sanitizedRunID := sanitizeOptionalULID(outcome.RunID); sanitizedRunID != nil {
+				updated.RunID = sanitizedRunID
+			}
+			switch {
+			case dispatchErr != nil:
+				updated.Status = fire.StatusFailed
+			case outcome.Status != "" && outcome.Status.Valid():
+				updated.Status = outcome.Status
+			default:
+				updated.Status = fire.StatusDone
+			}
+			if putErr := s.runs.Put(callCtx, updated); putErr != nil && dispatchErr == nil {
+				return putErr
+			}
+		}
+
+		return dispatchErr
+	})
+}
+
+func strPtrEqual(a, b *string) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
 }
 
 // Run runs the local scheduler loop until ctx is canceled:
@@ -1364,10 +1693,15 @@ func Wire(a *app.App) error {
 		return nil
 	}
 
+	baseLogger := a.Logger
+	if baseLogger == nil {
+		baseLogger = slog.New(slog.DiscardHandler)
+	}
+
 	routineStore, err := storeroutines.New(
 		storeroutines.DialectSQLite,
 		sqlDB,
-		storeroutines.WithLogger(a.Logger),
+		storeroutines.WithLogger(baseLogger),
 	)
 	if err != nil {
 		return fmt.Errorf("routines/local wire: init routine store: %w", err)
@@ -1429,12 +1763,14 @@ func Wire(a *app.App) error {
 	}
 
 	rec, err := NewReconciler(ReconcilerConfig{
-		Runs:     runStore,
-		Events:   evAppender,
-		Outbox:   obNotifier,
-		DeviceID: deviceID,
-		Clock:    a.Clock,
-		Logger:   a.Logger,
+		Runs:           runStore,
+		Events:         evAppender,
+		Outbox:         obNotifier,
+		DB:             sqlDB,
+		EventsSharesDB: el != nil,
+		DeviceID:       deviceID,
+		Clock:          a.Clock,
+		Logger:         baseLogger,
 		BotLookup: func(ctx context.Context, routineID string) string {
 			r, getErr := routineStore.Routines().Get(ctx, routineID)
 			if getErr != nil {
@@ -1464,11 +1800,45 @@ func Wire(a *app.App) error {
 		Bus:          a.Bus,
 		Clock:        a.Clock,
 		Telemetry:    a.Telemetry,
-		Logger:       a.Logger,
+		Logger:       baseLogger,
 	})
 	if err != nil {
 		return fmt.Errorf("routines/local wire: init scheduler: %w", err)
 	}
+
+	var watchMeter metric.Meter
+	var watchTracer trace.Tracer
+	if a.Telemetry != nil {
+		if a.Telemetry.MeterProvider != nil {
+			watchMeter = a.Telemetry.MeterProvider.Meter(telemetry.InstrumentationName)
+		}
+		if a.Telemetry.TracerProvider != nil {
+			watchTracer = a.Telemetry.TracerProvider.Tracer(telemetry.InstrumentationName)
+		}
+	}
+	if watchMeter == nil {
+		watchMeter = noop.NewMeterProvider().Meter("hugo.routines.local")
+	}
+	if watchTracer == nil {
+		watchTracer = tracenoop.NewTracerProvider().Tracer("hugo.routines.local")
+	}
+
+	localWatcher, err := watch.New(watch.Config{
+		Claimer:       runStore,
+		Dispatcher:    sched.newWatchDispatcher(),
+		Box:           newLocalHostBox(a.Config.DataDir),
+		Secrets:       a.Secrets,
+		Owner:         watch.OwnerLocal,
+		InitialStatus: fire.StatusFired,
+		Clock:         a.Clock,
+		Meter:         watchMeter,
+		Tracer:        watchTracer,
+		Logger:        baseLogger,
+	})
+	if err != nil {
+		return fmt.Errorf("routines/local wire: init local watcher: %w", err)
+	}
+	sched.SetWatcher(localWatcher)
 
 	if tc != nil {
 		tc.OnConnected(func(sessCtx context.Context, sess *tunnelclient.Session) {
@@ -1492,15 +1862,47 @@ func Wire(a *app.App) error {
 	wiredSchedulersMu.Unlock()
 
 	runCtx, runCancel := context.WithCancel(context.Background())
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		_ = sched.Run(runCtx)
-	}()
+	var (
+		startMu sync.Mutex
+		started bool
+		closed  bool
+		wg      sync.WaitGroup
+	)
+	startScheduler := func() {
+		startMu.Lock()
+		if started || closed {
+			startMu.Unlock()
+			return
+		}
+		started = true
+		wg.Add(1)
+		startMu.Unlock()
+		go func() {
+			defer wg.Done()
+			_ = sched.Run(runCtx)
+		}()
+	}
+
+	if a.Router() != nil {
+		// Wire was called after app.New finished; start immediately.
+		startScheduler()
+	} else {
+		// Defer starting sched.Run until app.New finishes running all
+		// cmd/hugod/wire.go registrars (so downstream registrars can attach
+		// SetDispatcher / SetWatcher before the initial Reload + Tick runs)
+		// and emits its final "inf.inf_hugod_skeleton" initialized log.
+		a.Logger = slog.New(&schedulerReadyHandler{
+			next:      baseLogger.Handler(),
+			triggered: &atomic.Bool{},
+			onReady:   startScheduler,
+		})
+	}
 
 	a.AddCloseHook(func(_ context.Context) error {
+		startMu.Lock()
+		closed = true
 		runCancel()
+		startMu.Unlock()
 		wg.Wait()
 		wiredSchedulersMu.Lock()
 		delete(wiredSchedulers, a)
@@ -1590,9 +1992,16 @@ func listDistinctRunAccounts(ctx context.Context, db *sql.DB) []string {
 	if db == nil {
 		return nil
 	}
-	rows, err := db.QueryContext(ctx, `SELECT DISTINCT account_id FROM routine_runs ORDER BY account_id ASC`)
+	rows, err := db.QueryContext(ctx, `
+		SELECT account_id FROM local_routine_fires
+		UNION
+		SELECT account_id FROM routine_runs
+		ORDER BY account_id ASC`)
 	if err != nil {
-		return nil
+		rows, err = db.QueryContext(ctx, `SELECT DISTINCT account_id FROM routine_runs ORDER BY account_id ASC`)
+		if err != nil {
+			return nil
+		}
 	}
 	defer func() { _ = rows.Close() }()
 	var accounts []string
@@ -1605,4 +2014,423 @@ func listDistinctRunAccounts(ctx context.Context, db *sql.DB) []string {
 		}
 	}
 	return accounts
+}
+
+// schedulerReadyHandler intercepts hugod's final startup log ("inf.inf_hugod_skeleton"
+// with outcome="initialized"), which app.New emits strictly after every cmd/hugod/wire.go
+// registrar has run and app.router has been built, and starts sched.Run exactly once.
+type schedulerReadyHandler struct {
+	next      slog.Handler
+	triggered *atomic.Bool
+	onReady   func()
+}
+
+func (h *schedulerReadyHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	if h == nil {
+		return false
+	}
+	if !h.triggered.Load() && level >= slog.LevelInfo {
+		return true
+	}
+	if h.next == nil {
+		return false
+	}
+	return h.next.Enabled(ctx, level)
+}
+
+func (h *schedulerReadyHandler) Handle(ctx context.Context, r slog.Record) error {
+	var err error
+	if h.next != nil && h.next.Enabled(ctx, r.Level) {
+		err = h.next.Handle(ctx, r)
+	}
+	if !h.triggered.Load() && r.Message == "inf.inf_hugod_skeleton" {
+		initialized := false
+		r.Attrs(func(a slog.Attr) bool {
+			if a.Key == "outcome" && a.Value.String() == "initialized" {
+				initialized = true
+				return false
+			}
+			return true
+		})
+		if initialized && h.triggered.CompareAndSwap(false, true) && h.onReady != nil {
+			h.onReady()
+		}
+	}
+	return err
+}
+
+func (h *schedulerReadyHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	var next slog.Handler
+	if h.next != nil {
+		next = h.next.WithAttrs(attrs)
+	}
+	return &schedulerReadyHandler{
+		next:      next,
+		triggered: h.triggered,
+		onReady:   h.onReady,
+	}
+}
+
+func (h *schedulerReadyHandler) WithGroup(name string) slog.Handler {
+	var next slog.Handler
+	if h.next != nil {
+		next = h.next.WithGroup(name)
+	}
+	return &schedulerReadyHandler{
+		next:      next,
+		triggered: h.triggered,
+		onReady:   h.onReady,
+	}
+}
+
+// localHostBox provides a DataDir-confined ports.Box implementation for wired
+// hugod local watch triggers (`files` and `command` watches). Paths inside
+// ports.BoxHomeDir ("/home/hugo") map to the configured root directory and are
+// confined with os.OpenRoot and symlink containment checks.
+type localHostBox struct {
+	rootDir string
+	files   *localHostBoxFiles
+}
+
+func newLocalHostBox(dataDir string) ports.Box {
+	cleaned := strings.TrimSpace(dataDir)
+	if cleaned == "" {
+		return nil
+	}
+	absRoot, err := filepath.Abs(cleaned)
+	if err != nil {
+		return nil
+	}
+	b := &localHostBox{rootDir: absRoot}
+	b.files = &localHostBoxFiles{rootDir: absRoot}
+	return b
+}
+
+func (b *localHostBox) Files() ports.BoxFiles {
+	if b == nil {
+		return nil
+	}
+	return b.files
+}
+
+func (b *localHostBox) Browser() ports.BoxBrowser { return nil }
+func (b *localHostBox) Screen() ports.BoxScreen   { return nil }
+
+func (b *localHostBox) Input(_ context.Context, _ ports.InputRequest) (*ports.InputResult, error) {
+	return nil, ports.ErrBoxForbidden
+}
+
+func (b *localHostBox) Health(_ context.Context) (*ports.BoxHealth, error) {
+	return nil, ports.ErrBoxForbidden
+}
+
+func (b *localHostBox) Exec(ctx context.Context, req ports.ExecRequest, out chan<- ports.ExecChunk) (*ports.ExecResult, error) {
+	if out != nil {
+		defer close(out)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(req.Argv) == 0 || strings.TrimSpace(req.Argv[0]) == "" {
+		return nil, fmt.Errorf("%w: argv[0] is required", ports.ErrInvalidInput)
+	}
+
+	relCwd, _, err := resolveLocalBoxPath(req.Cwd)
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(b.rootDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, ports.ErrBoxFileNotFound
+		}
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+
+	st, err := root.Stat(relCwd)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, ports.ErrBoxFileNotFound
+		}
+		return nil, err
+	}
+	if !st.IsDir() {
+		return nil, fmt.Errorf("%w: cwd is not a directory", ports.ErrInvalidInput)
+	}
+
+	evalRoot, err := filepath.EvalSymlinks(b.rootDir)
+	if err != nil {
+		return nil, err
+	}
+	hostCwd := filepath.Join(b.rootDir, filepath.FromSlash(relCwd))
+	evalCwd, err := filepath.EvalSymlinks(hostCwd)
+	if err != nil {
+		return nil, err
+	}
+	if evalCwd != evalRoot && !strings.HasPrefix(evalCwd, evalRoot+string(filepath.Separator)) {
+		return nil, ports.ErrPathEscape
+	}
+
+	execCtx := ctx
+	var cancel context.CancelFunc
+	if req.TimeoutMs > 0 {
+		execCtx, cancel = context.WithTimeout(ctx, time.Duration(req.TimeoutMs)*time.Millisecond)
+		defer cancel()
+	}
+
+	// #nosec G204 -- command watch argv is explicitly configured in routine_triggers.spec and confined to evalCwd under DataDir.
+	cmd := exec.CommandContext(execCtx, req.Argv[0], req.Argv[1:]...)
+	cmd.Dir = evalCwd
+	if len(req.Env) > 0 {
+		env := os.Environ()
+		keys := make([]string, 0, len(req.Env))
+		for k := range req.Env {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			env = append(env, k+"="+req.Env[k])
+		}
+		cmd.Env = env
+	}
+	if len(req.Stdin) > 0 {
+		cmd.Stdin = bytes.NewReader(req.Stdin)
+	}
+
+	budget := &localExecOutputBudget{
+		remaining: ports.ExecMaxOutputBytes,
+		out:       out,
+	}
+	cmd.Stdout = &localExecStreamWriter{stream: ports.ExecStreamStdout, budget: budget}
+	cmd.Stderr = &localExecStreamWriter{stream: ports.ExecStreamStderr, budget: budget}
+
+	runErr := cmd.Run()
+	timedOut := req.TimeoutMs > 0 && errors.Is(execCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+	if runErr == nil {
+		return &ports.ExecResult{
+			ExitCode:  0,
+			TimedOut:  false,
+			Truncated: budget.isTruncated(),
+		}, nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(runErr, &exitErr) {
+		return &ports.ExecResult{
+			ExitCode:  exitErr.ExitCode(),
+			TimedOut:  timedOut,
+			Truncated: budget.isTruncated(),
+		}, nil
+	}
+	if timedOut {
+		return &ports.ExecResult{
+			ExitCode:  -1,
+			TimedOut:  true,
+			Truncated: budget.isTruncated(),
+		}, nil
+	}
+	return nil, runErr
+}
+
+type localExecOutputBudget struct {
+	mu        sync.Mutex
+	remaining int
+	truncated bool
+	out       chan<- ports.ExecChunk
+}
+
+func (b *localExecOutputBudget) write(stream string, p []byte) (int, error) {
+	n := len(p)
+	if n == 0 {
+		return 0, nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.remaining <= 0 {
+		b.truncated = true
+		return n, nil
+	}
+	chunk := p
+	if len(chunk) > b.remaining {
+		chunk = chunk[:b.remaining]
+		b.truncated = true
+	}
+	b.remaining -= len(chunk)
+	if b.out != nil {
+		cp := make([]byte, len(chunk))
+		copy(cp, chunk)
+		b.out <- ports.ExecChunk{Stream: stream, Data: cp}
+	}
+	return n, nil
+}
+
+func (b *localExecOutputBudget) isTruncated() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.truncated
+}
+
+type localExecStreamWriter struct {
+	stream string
+	budget *localExecOutputBudget
+}
+
+func (w *localExecStreamWriter) Write(p []byte) (int, error) {
+	return w.budget.write(w.stream, p)
+}
+
+type localHostBoxFiles struct {
+	rootDir string
+}
+
+func (f *localHostBoxFiles) Read(_ context.Context, _ ports.FileReadRequest) (*ports.FileReadResult, error) {
+	return nil, ports.ErrBoxForbidden
+}
+
+func (f *localHostBoxFiles) Write(_ context.Context, _ ports.FileWriteRequest) (*ports.FileWriteResult, error) {
+	return nil, ports.ErrBoxForbidden
+}
+
+func (f *localHostBoxFiles) Stat(_ context.Context, _ ports.FileStatRequest) (*ports.FileStatResult, error) {
+	return nil, ports.ErrBoxForbidden
+}
+
+func (f *localHostBoxFiles) Delete(_ context.Context, _ ports.FileDeleteRequest) (*ports.FileDeleteResult, error) {
+	return nil, ports.ErrBoxForbidden
+}
+
+func (f *localHostBoxFiles) Watch(_ context.Context, _ ports.FileWatchRequest, out chan<- ports.FileWatchEvent) error {
+	if out != nil {
+		close(out)
+	}
+	return ports.ErrBoxForbidden
+}
+
+func (f *localHostBoxFiles) List(ctx context.Context, req ports.FileListRequest) (*ports.FileListResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	rel, boxDir, err := resolveLocalBoxPath(req.Path)
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(f.rootDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, ports.ErrBoxFileNotFound
+		}
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+
+	st, err := root.Stat(rel)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, ports.ErrBoxFileNotFound
+		}
+		return nil, err
+	}
+	if !st.IsDir() {
+		return nil, fmt.Errorf("%w: path is not a directory", ports.ErrInvalidInput)
+	}
+
+	rootFS := root.FS()
+	entries := make([]ports.FileEntry, 0)
+	if req.Recursive {
+		walkErr := fs.WalkDir(rootFS, rel, func(p string, d fs.DirEntry, wErr error) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if wErr != nil {
+				return wErr
+			}
+			if p == rel {
+				return nil
+			}
+			info, infoErr := d.Info()
+			if infoErr != nil {
+				return infoErr
+			}
+			entryPath := path.Join(ports.BoxHomeDir, p)
+			entries = append(entries, ports.FileEntry{
+				Name:    d.Name(),
+				Path:    entryPath,
+				IsDir:   d.IsDir(),
+				Size:    info.Size(),
+				Mode:    uint32(info.Mode().Perm()),
+				ModTime: info.ModTime().UTC(),
+			})
+			return nil
+		})
+		if walkErr != nil {
+			return nil, walkErr
+		}
+	} else {
+		dirEntries, readErr := fs.ReadDir(rootFS, rel)
+		if readErr != nil {
+			return nil, readErr
+		}
+		for _, d := range dirEntries {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			info, infoErr := d.Info()
+			if infoErr != nil {
+				return nil, infoErr
+			}
+			entries = append(entries, ports.FileEntry{
+				Name:    d.Name(),
+				Path:    path.Join(boxDir, d.Name()),
+				IsDir:   d.IsDir(),
+				Size:    info.Size(),
+				Mode:    uint32(info.Mode().Perm()),
+				ModTime: info.ModTime().UTC(),
+			})
+		}
+	}
+
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].Path < entries[j].Path
+	})
+	return &ports.FileListResult{
+		Path:    boxDir,
+		Entries: entries,
+	}, nil
+}
+
+// resolveLocalBoxPath maps a box path (empty, relative, or inside BoxHomeDir)
+// to a cleaned os.OpenRoot-relative slash path and normalized BoxHomeDir path.
+func resolveLocalBoxPath(raw string) (rel string, boxPath string, err error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ".", ports.BoxHomeDir, nil
+	}
+	if strings.ContainsRune(trimmed, '\x00') || strings.ContainsRune(trimmed, '\\') {
+		return "", "", ports.ErrPathEscape
+	}
+	if strings.HasPrefix(trimmed, "/") {
+		cleaned := path.Clean(trimmed)
+		if cleaned == ports.BoxHomeDir {
+			return ".", ports.BoxHomeDir, nil
+		}
+		prefix := ports.BoxHomeDir + "/"
+		if !strings.HasPrefix(cleaned, prefix) {
+			return "", "", ports.ErrPathEscape
+		}
+		return strings.TrimPrefix(cleaned, prefix), cleaned, nil
+	}
+	cleaned := path.Clean(trimmed)
+	if cleaned == "." {
+		return ".", ports.BoxHomeDir, nil
+	}
+	if cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		return "", "", ports.ErrPathEscape
+	}
+	return cleaned, path.Join(ports.BoxHomeDir, cleaned), nil
 }
