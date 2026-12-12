@@ -212,6 +212,16 @@ paths:
     $ref: paths/mcp.yaml#/~1api~1v1~1mcp~1servers~1{serverId}~1oauth~1start
   /api/v1/mcp/oauth/callback:
     $ref: paths/mcp.yaml#/~1api~1v1~1mcp~1oauth~1callback
+  /api/v1/integrations/top20:
+    $ref: paths/mcp.yaml#/~1api~1v1~1integrations~1top20
+  /api/v1/integrations/directory:
+    $ref: paths/mcp.yaml#/~1api~1v1~1integrations~1directory
+  /api/v1/integrations/discover:
+    $ref: paths/mcp.yaml#/~1api~1v1~1integrations~1discover
+  /api/v1/integrations/discover/{id}:decide:
+    $ref: paths/mcp.yaml#/~1api~1v1~1integrations~1discover~1{id}:decide
+  /api/v1/integrations/domain-policies:
+    $ref: paths/mcp.yaml#/~1api~1v1~1integrations~1domain-policies
   /api/v1/mcp/gateway:
     $ref: paths/mcpgateway.yaml#/~1api~1v1~1mcp~1gateway
   /api/v1/plugins:
@@ -1154,6 +1164,460 @@ components:
         version:
           type: integer
           format: int64
+        env_keys:
+          type: array
+          items:
+            type: string
+          description: Environment variable names referenced by the server (values are never returned).
+        header_keys:
+          type: array
+          items:
+            type: string
+          description: Header names referenced by the server (values are never returned).
+        oauth_connected:
+          type: boolean
+          description: True when an OAuth token bundle is linked for this server (tokens are never returned).
+        queued:
+          type: boolean
+          description: True when a bot-side sync command was queued for this mutation.
+    McpParseDraft:
+      type: object
+      description: Single parsed MCP server draft from pasted text (secret values are stripped and listed under missing_fields).
+      required:
+      - name
+      - transport
+      properties:
+        name:
+          type: string
+        transport:
+          type: string
+        command:
+          type: string
+        args:
+          type: array
+          items:
+            type: string
+        url:
+          type: string
+        runs_on:
+          type: string
+        scope:
+          type: string
+        env_keys:
+          type: array
+          items:
+            type: string
+        header_keys:
+          type: array
+          items:
+            type: string
+        missing_fields:
+          type: array
+          items:
+            type: string
+        warnings:
+          type: array
+          items:
+            type: string
+    McpParseResponse:
+      type: object
+      description: Parsed MCP server drafts produced from pasted configuration or CLI commands.
+      required:
+      - kind
+      - drafts
+      properties:
+        kind:
+          type: string
+        drafts:
+          type: array
+          items:
+            $ref: '#/components/schemas/McpParseDraft'
+    McpTool:
+      type: object
+      description: Discovered or configured MCP tool and its effective execution policy.
+      required:
+      - name
+      - policy
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        policy:
+          type: string
+          enum:
+          - allow
+          - ask
+          - block
+        default_policy:
+          type: string
+          enum:
+          - allow
+          - ask
+          - block
+        read_only:
+          type: boolean
+        destructive:
+          type: boolean
+        open_world:
+          type: boolean
+    McpTestResult:
+      type: object
+      description: Result of testing connectivity and tool discovery for an MCP server.
+      required:
+      - server_id
+      - ok
+      - health
+      properties:
+        server_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        ok:
+          type: boolean
+        health:
+          type: string
+        latency_ms:
+          type: integer
+          format: int64
+        tool_count:
+          type: integer
+        tools:
+          type: array
+          items:
+            $ref: '#/components/schemas/McpTool'
+        routing_mode:
+          type: string
+        policy_reason:
+          type: string
+        detail:
+          type: string
+        checked_at:
+          type: string
+          format: date-time
+    McpOAuthStartResponse:
+      type: object
+      description: Authorization URL and state metadata to initiate OAuth 2.1 PKCE for an MCP server.
+      required:
+      - server_id
+      - authorization_url
+      - state
+      - redirect_uri
+      - callback_mode
+      - expires_at
+      properties:
+        server_id:
+          type: string
+          pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+        authorization_url:
+          type: string
+        state:
+          type: string
+        redirect_uri:
+          type: string
+        callback_mode:
+          type: string
+          enum:
+          - cloud
+          - local_loopback
+        client_id:
+          type: string
+        dynamic_client:
+          type: boolean
+        scopes:
+          type: array
+          items:
+            type: string
+        expires_at:
+          type: string
+          format: date-time
+    McpOAuthCallbackResult:
+      type: object
+      description: Non-secret confirmation returned after completing an MCP OAuth 2.1 callback.
+      required:
+      - status
+      - server_id
+      properties:
+        status:
+          type: string
+        server_id:
+          type: string
+        client_id:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+        expires_at:
+          type: string
+          format: date-time
+        has_refresh:
+          type: boolean
+    IntegrationTemplate:
+      type: object
+      description: Canonical Top-20 connector template (secret values never included).
+      required:
+      - id
+      - vendor_name
+      - category
+      - connector_kind
+      - domains
+      - auth_method
+      - trust_tier
+      properties:
+        id:
+          type: string
+        vendor_name:
+          type: string
+        category:
+          type: string
+        connector_kind:
+          type: string
+        domains:
+          type: array
+          items:
+            type: string
+        default_transport:
+          type: string
+        default_url:
+          type: string
+        default_command:
+          type: string
+        default_args:
+          type: array
+          items:
+            type: string
+        default_runs_on:
+          type: string
+        auth_method:
+          type: string
+        required_env_keys:
+          type: array
+          items:
+            type: string
+        required_header_keys:
+          type: array
+          items:
+            type: string
+        oauth_scopes:
+          type: array
+          items:
+            type: string
+        trust_tier:
+          type: string
+        docs_url:
+          type: string
+        summary:
+          type: string
+    KnownConnectorDirectoryEntry:
+      type: object
+      description: Global signed known-connector directory record (`known_connector_directory`).
+      required:
+      - id
+      - domain
+      - vendor_name
+      - connector_kind
+      - trust_tier
+      properties:
+        id:
+          type: string
+        domain:
+          type: string
+        vendor_name:
+          type: string
+        connector_kind:
+          type: string
+        endpoint_url:
+          type: string
+        trust_tier:
+          type: string
+        auth_methods:
+          type: array
+          items:
+            type: string
+        capabilities:
+          type: array
+          items:
+            type: string
+        docs_url:
+          type: string
+        template_id:
+          type: string
+        verified_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    DiscoveredIntegration:
+      type: object
+      description: Tenant-scoped discovered digital integration candidate (`discovered_integrations`).
+      required:
+      - id
+      - domain
+      - connector_kind
+      - trust_tier
+      - status
+      properties:
+        id:
+          type: string
+        bot_id:
+          type: string
+        domain:
+          type: string
+        connector_kind:
+          type: string
+        endpoint_url:
+          type: string
+        trust_tier:
+          type: string
+        discovery_source:
+          type: string
+        status:
+          type: string
+          enum:
+          - discovered
+          - approved
+          - denied
+          - installed
+        metadata:
+          type: object
+          additionalProperties: true
+        discovered_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+    IntegrationDiscoverRequest:
+      type: object
+      description: Request payload to discover digital integration candidates for a domain.
+      required:
+      - domain
+      properties:
+        domain:
+          type: string
+        bot_id:
+          type: string
+        url:
+          type: string
+    IntegrationDiscoverResponse:
+      type: object
+      description: Discovered integration candidates and effective domain routing mode (discovery never auto-installs).
+      required:
+      - domain
+      - routing_mode
+      - auto_install
+      - items
+      properties:
+        domain:
+          type: string
+        routing_mode:
+          type: string
+          enum:
+          - digital_preferred
+          - ask_on_discover
+          - force_browser
+          - digital_only
+        auto_install:
+          type: boolean
+        policy_reason:
+          type: string
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DiscoveredIntegration'
+    IntegrationDomainPolicy:
+      type: object
+      description: Tenant-scoped per-domain integration routing policy (`integration_domain_policies`).
+      required:
+      - id
+      - domain
+      - routing_mode
+      properties:
+        id:
+          type: string
+        bot_id:
+          type: string
+        domain:
+          type: string
+        routing_mode:
+          type: string
+          enum:
+          - digital_preferred
+          - ask_on_discover
+          - force_browser
+          - digital_only
+        denied_connectors:
+          type: array
+          items:
+            type: string
+        approved_connectors:
+          type: array
+          items:
+            type: string
+        reason:
+          type: string
+        updated_by:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+    IntegrationDecisionRequest:
+      type: object
+      description: Explicit admin decision on a discovered integration candidate.
+      required:
+      - decision
+      properties:
+        decision:
+          type: string
+          enum:
+          - approve
+          - deny
+          - deny_and_force_browser
+        reason:
+          type: string
+        bot_id:
+          type: string
+    IntegrationDecisionResponse:
+      type: object
+      description: Recorded decision outcome for a discovered integration and any updated domain routing policy.
+      required:
+      - integration
+      properties:
+        integration:
+          $ref: '#/components/schemas/DiscoveredIntegration'
+        policy:
+          $ref: '#/components/schemas/IntegrationDomainPolicy'
+    PutIntegrationDomainPolicyRequest:
+      type: object
+      description: Upsert request for a per-org or per-bot domain integration routing policy.
+      required:
+      - domain
+      - routing_mode
+      properties:
+        id:
+          type: string
+        bot_id:
+          type: string
+        domain:
+          type: string
+        routing_mode:
+          type: string
+          enum:
+          - digital_preferred
+          - ask_on_discover
+          - force_browser
+          - digital_only
+        denied_connectors:
+          type: array
+          items:
+            type: string
+        approved_connectors:
+          type: array
+          items:
+            type: string
+        reason:
+          type: string
     McpGateway:
       type: object
       description: 'McpGateway: fields are completed by the owning ticket before code (rule 18).'

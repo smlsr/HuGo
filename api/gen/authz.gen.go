@@ -167,6 +167,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "skill",
 		Act:         "write",
 	},
+	"decideDiscoveredIntegration": {
+		OperationID: "decideDiscoveredIntegration",
+		Method:      "POST",
+		Path:        "/api/v1/integrations/discover/{id}:decide",
+		Obj:         "integration_policy",
+		Act:         "write",
+	},
 	"deleteBot": {
 		OperationID: "deleteBot",
 		Method:      "DELETE",
@@ -207,6 +214,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Method:      "DELETE",
 		Path:        "/api/v1/skills/{skillId}",
 		Obj:         "skill",
+		Act:         "write",
+	},
+	"discoverDomainIntegrations": {
+		OperationID: "discoverDomainIntegrations",
+		Method:      "POST",
+		Path:        "/api/v1/integrations/discover",
+		Obj:         "integration_policy",
 		Act:         "write",
 	},
 	"exportAuditEvents": {
@@ -503,6 +517,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "device",
 		Act:         "read",
 	},
+	"listDomainPolicies": {
+		OperationID: "listDomainPolicies",
+		Method:      "GET",
+		Path:        "/api/v1/integrations/domain-policies",
+		Obj:         "integration_policy",
+		Act:         "read",
+	},
 	"listInferenceModels": {
 		OperationID: "listInferenceModels",
 		Method:      "GET",
@@ -522,6 +543,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Method:      "GET",
 		Path:        "/api/v1/billing/invoices",
 		Obj:         "billing",
+		Act:         "read",
+	},
+	"listKnownDirectory": {
+		OperationID: "listKnownDirectory",
+		Method:      "GET",
+		Path:        "/api/v1/integrations/directory",
+		Obj:         "integration_policy",
 		Act:         "read",
 	},
 	"listMcpServers": {
@@ -622,6 +650,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Obj:         "skill",
 		Act:         "read",
 	},
+	"listTop20Integrations": {
+		OperationID: "listTop20Integrations",
+		Method:      "GET",
+		Path:        "/api/v1/integrations/top20",
+		Obj:         "integration_policy",
+		Act:         "read",
+	},
 	"listUsage": {
 		OperationID: "listUsage",
 		Method:      "GET",
@@ -698,6 +733,13 @@ var OperationAuthzTable = map[string]OperationAuthz{
 		Path:        "/api/v1/channels/{channelId}/members",
 		Obj:         "channel",
 		Act:         "write",
+	},
+	"putDomainRoutingPolicy": {
+		OperationID: "putDomainRoutingPolicy",
+		Method:      "PUT",
+		Path:        "/api/v1/integrations/domain-policies",
+		Obj:         "integration_policy",
+		Act:         "admin",
 	},
 	"putEntitlementOverrides": {
 		OperationID: "putEntitlementOverrides",
@@ -1254,6 +1296,12 @@ var operationAuthzByRoute = map[routeAuthzKey]OperationAuthz{
 	{method: "POST", path: "/api/v1/inference/embeddings"}:                              OperationAuthzTable["createEmbedding"],
 	{method: "GET", path: "/api/v1/inference/models"}:                                   OperationAuthzTable["listInferenceModels"],
 	{method: "POST", path: "/api/v1/inference/responses"}:                               OperationAuthzTable["createResponse"],
+	{method: "GET", path: "/api/v1/integrations/directory"}:                             OperationAuthzTable["listKnownDirectory"],
+	{method: "POST", path: "/api/v1/integrations/discover"}:                             OperationAuthzTable["discoverDomainIntegrations"],
+	{method: "POST", path: "/api/v1/integrations/discover/{id}:decide"}:                 OperationAuthzTable["decideDiscoveredIntegration"],
+	{method: "GET", path: "/api/v1/integrations/domain-policies"}:                       OperationAuthzTable["listDomainPolicies"],
+	{method: "PUT", path: "/api/v1/integrations/domain-policies"}:                       OperationAuthzTable["putDomainRoutingPolicy"],
+	{method: "GET", path: "/api/v1/integrations/top20"}:                                 OperationAuthzTable["listTop20Integrations"],
 	{method: "POST", path: "/api/v1/mcp/gateway"}:                                       OperationAuthzTable["mcpGateway"],
 	{method: "POST", path: "/api/v1/mcp/parse"}:                                         OperationAuthzTable["parseMcpPaste"],
 	{method: "GET", path: "/api/v1/mcp/servers"}:                                        OperationAuthzTable["listMcpServers"],
