@@ -63,3 +63,26 @@ func TestMuxServesPathInsertedAndPathAppendedMCPDiscovery(t *testing.T) {
 		}
 	}
 }
+
+func TestMuxMountsBrowserMCPDoubles(t *testing.T) {
+	mux, err := newMux(filepath.Join("..", "..", "fixtures", "data"))
+	if err != nil {
+		t.Fatalf("newMux: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/fake/browser-mcp/devtools/json/list", nil)
+	req.Host = "hugo.localtest.me"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /fake/browser-mcp/devtools/json/list status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	var tabs []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &tabs); err != nil {
+		t.Fatalf("invalid JSON from /fake/browser-mcp/devtools/json/list: %v", err)
+	}
+	if len(tabs) != 3 {
+		t.Fatalf("tabs count = %d, want 3", len(tabs))
+	}
+}
