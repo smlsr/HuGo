@@ -10,6 +10,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/engine/xai"
 	integrationcatalog "github.com/hugo-ai/hugo/internal/integrations/catalog"
 	"github.com/hugo-ai/hugo/internal/store/modelprofiles"
+	syncoutbox "github.com/hugo-ai/hugo/internal/sync/outbox"
 	tunnelclient "github.com/hugo-ai/hugo/internal/tunnel/client"
 )
 
@@ -48,4 +49,5 @@ func init() {
 	register(integrationcatalog.WireHugod)
 	register(cloudaudit.WireHugod)
 	register(tunnelclient.Wire)
+	register(syncoutbox.Wire)
 }
