@@ -1,0 +1,37 @@
+{
+  "models": [
+    {
+      "name": "models/gemini-2.5-flash",
+      "displayName": "Gemini 2.5 Flash",
+      "description": "Fast, multimodal Gemini model with tool use and thinking.",
+      "inputTokenLimit": 1048576,
+      "outputTokenLimit": 65536,
+      "supportedGenerationMethods": [
+        "generateContent",
+        "countTokens"
+      ],
+      "thinking": true
+    },
+    {
+      "name": "models/gemini-2.5-pro",
+      "displayName": "Gemini 2.5 Pro",
+      "description": "High-capability Gemini reasoning model with vision and tool use.",
+      "inputTokenLimit": 1048576,
+      "outputTokenLimit": 65536,
+      "supportedGenerationMethods": [
+        "generateContent",
+        "countTokens"
+      ],
+      "thinking": true
+    },
+    {
+      "name": "models/text-embedding-004",
+      "displayName": "Text Embedding 004",
+      "description": "Embedding model (filtered out from generateContent catalog).",
+      "inputTokenLimit": 2048,
+      "supportedGenerationMethods": [
+        "embedContent"
+      ]
+    }
+  ]
+}
