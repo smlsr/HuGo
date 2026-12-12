@@ -3,215 +3,210 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"net"
-	"net/http"
 	"os"
-	"strings"
-	"time"
+	"os/signal"
+	"syscall"
 
+	"github.com/spf13/cobra"
+
+	"github.com/hugo-ai/hugo/cmd/hugo/core"
 	"github.com/hugo-ai/hugo/cmd/hugo/dev"
-	"github.com/hugo-ai/hugo/internal/bot/app/ipc"
 	"github.com/hugo-ai/hugo/internal/buildinfo"
+	"github.com/hugo-ai/hugo/internal/telemetry"
 )
 
-const daemonVersionTimeout = 3 * time.Second
-
 func main() {
-	os.Exit(run(context.Background(), os.Args[1:], os.Stdout, os.Stderr, dev.EnvMapFromEnviron(os.Environ())))
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr, dev.EnvMapFromEnviron(os.Environ())))
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, env map[string]string) int {
+	return runWithDeps(ctx, args, &core.Deps{
+		Stdout:  stdout,
+		Stderr:  stderr,
+		Env:     env,
+		Options: &core.Options{},
+	})
+}
+
+func runWithDeps(ctx context.Context, args []string, deps *core.Deps) int {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if deps == nil {
+		deps = &core.Deps{}
+	}
+	if deps.Stdout == nil {
+		deps.Stdout = os.Stdout
+	}
+	if deps.Stderr == nil {
+		deps.Stderr = os.Stderr
+	}
+	if deps.Options == nil {
+		deps.Options = &core.Options{}
+	}
+
 	if len(args) == 0 {
-		printUsage(stderr)
+		root := newRootCommand(deps)
+		_ = root.Usage()
 		return 2
 	}
 
-	socketPath, jsonOut, rest, err := parseGlobalFlags(args)
-	if err != nil {
-		fmt.Fprintf(stderr, "hugo: %v\n", err)
-		printUsage(stderr)
-		return 2
-	}
-	if len(rest) == 0 {
-		printUsage(stderr)
-		return 2
-	}
+	normalized := normalizeArgs(args)
+	root := newRootCommand(deps)
+	root.SetArgs(normalized)
 
-	switch rest[0] {
-	case "--version", "-version", "version":
-		return runVersion(ctx, rest[1:], socketPath, jsonOut, stdout, stderr)
-	case "-h", "--help", "help":
-		printUsage(stdout)
-		return 0
-	case "dev":
-		return runDev(ctx, rest[1:], stdout, stderr, env)
-	default:
-		fmt.Fprintln(stderr, "hugo: unknown command")
-		printUsage(stderr)
-		return 2
-	}
-}
-
-// parseGlobalFlags extracts leading CLI flags such as --socket <path> and
-// --json before the subcommand while leaving subcommand flags intact.
-func parseGlobalFlags(args []string) (socketPath string, jsonOut bool, rest []string, err error) {
-	i := 0
-	for i < len(args) {
-		arg := args[i]
-		switch {
-		case arg == "--socket":
-			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" {
-				return "", false, nil, fmt.Errorf("--socket requires a path")
-			}
-			socketPath = strings.TrimSpace(args[i+1])
-			i += 2
-		case strings.HasPrefix(arg, "--socket="):
-			val := strings.TrimSpace(strings.TrimPrefix(arg, "--socket="))
-			if val == "" {
-				return "", false, nil, fmt.Errorf("--socket requires a path")
-			}
-			socketPath = val
-			i++
-		case arg == "--json":
-			jsonOut = true
-			i++
-		default:
-			return socketPath, jsonOut, args[i:], nil
-		}
-	}
-	return socketPath, jsonOut, nil, nil
-}
-
-func runVersion(ctx context.Context, args []string, socketPath string, jsonOut bool, stdout, stderr io.Writer) int {
-	for i := 0; i < len(args); i++ {
-		switch {
-		case args[i] == "--socket":
-			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" {
-				fmt.Fprintln(stderr, "hugo version: --socket requires a path")
-				return 2
-			}
-			socketPath = strings.TrimSpace(args[i+1])
-			i++
-		case strings.HasPrefix(args[i], "--socket="):
-			val := strings.TrimSpace(strings.TrimPrefix(args[i], "--socket="))
-			if val == "" {
-				fmt.Fprintln(stderr, "hugo version: --socket requires a path")
-				return 2
-			}
-			socketPath = val
-		case args[i] == "--json":
-			jsonOut = true
-		case args[i] == "-h" || args[i] == "--help":
-			fmt.Fprintln(stdout, "usage: hugo [--socket <path>] version [--json]")
-			return 0
-		default:
-			fmt.Fprintln(stderr, "hugo version: unexpected argument")
-			return 2
-		}
-	}
-
-	clientVersion := buildinfo.FullVersion()
-	clientShort := buildinfo.ShortHash()
-
-	if socketPath == "" {
-		if jsonOut {
-			_ = json.NewEncoder(stdout).Encode(map[string]any{
-				"version":   clientVersion,
-				"shortHash": clientShort,
-			})
-			return 0
-		}
-		fmt.Fprintln(stdout, clientVersion)
+	err := root.ExecuteContext(ctx)
+	if err == nil {
 		return 0
 	}
 
-	serverInfo, err := fetchDaemonHealth(ctx, socketPath)
-	if err != nil {
-		fmt.Fprintf(stderr, "hugo version: query %s: %v\n", socketPath, err)
-		return 1
+	var exitErr *core.ExitError
+	if errors.As(err, &exitErr) {
+		if exitErr.Msg != "" {
+			_, _ = fmt.Fprintf(deps.Stderr, "hugo: %s\n", telemetry.ScrubString(exitErr.Msg, false))
+		}
+		return exitErr.Code
 	}
 
-	parity := "DRIFT"
-	if versionsMatch(clientVersion, clientShort, serverInfo.Version, serverInfo.ShortHash) {
-		parity = "MATCH"
+	var usageErr *core.UsageError
+	if errors.As(err, &usageErr) {
+		_, _ = fmt.Fprintf(deps.Stderr, "hugo: %s\n", usageErr.Msg)
+		return 2
 	}
 
-	if jsonOut {
-		_ = json.NewEncoder(stdout).Encode(map[string]any{
-			"version":       clientVersion,
-			"shortHash":     clientShort,
-			"service":       serverInfo.Service,
-			"serverVersion": serverInfo.Version,
-			"serverHash":    serverInfo.ShortHash,
-			"parity":        parity,
-		})
-		return 0
-	}
-
-	fmt.Fprintf(stdout, "%s (server: %s, %s)\n", clientVersion, serverInfo.Version, parity)
-	return 0
+	_, _ = fmt.Fprintf(deps.Stderr, "hugo: %s\n", telemetry.ScrubString(err.Error(), false))
+	return 1
 }
 
-type daemonHealthInfo struct {
-	Service   string `json:"service"`
-	Status    string `json:"status"`
-	Version   string `json:"version"`
-	ShortHash string `json:"shortHash"`
+// normalizeArgs maps the legacy single-dash -version flag to --version before
+// Cobra parses flags, without touching arguments after `dev`.
+func normalizeArgs(args []string) []string {
+	out := make([]string, len(args))
+	copy(out, args)
+	for i, a := range out {
+		if a == "--" || a == "dev" {
+			break
+		}
+		if a == "-version" {
+			out[i] = "--version"
+		}
+	}
+	return out
 }
 
-func fetchDaemonHealth(ctx context.Context, socketPath string) (daemonHealthInfo, error) {
-	tctx, cancel := context.WithTimeout(ctx, daemonVersionTimeout)
-	defer cancel()
+func newRootCommand(deps *core.Deps) *cobra.Command {
+	var showVersion bool
+	opts := deps.Options
 
-	client := &http.Client{
-		Timeout: daemonVersionTimeout,
-		Transport: &http.Transport{
-			DialContext: func(dialCtx context.Context, _, _ string) (net.Conn, error) {
-				return ipc.Dial(dialCtx, socketPath)
-			},
+	root := &cobra.Command{
+		Use:                "hugo",
+		Short:              "HUGO command-line client and developer helper",
+		SilenceErrors:      true,
+		SilenceUsage:       true,
+		DisableSuggestions: true,
+		CompletionOptions:  cobra.CompletionOptions{DisableDefaultCmd: true},
+		Args: func(_ *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				return &core.UsageError{Msg: "unknown command (run hugo --help)"}
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if showVersion {
+				if opts.JSON {
+					return core.WriteJSON(deps.Stdout, map[string]any{
+						"version":   buildinfo.FullVersion(),
+						"shortHash": buildinfo.ShortHash(),
+					})
+				}
+				_, err := fmt.Fprintln(deps.Stdout, buildinfo.FullVersion())
+				return err
+			}
+			return &core.UsageError{Msg: "missing command (run hugo --help)"}
 		},
 	}
 
-	req, err := http.NewRequestWithContext(tctx, http.MethodGet, "http://hugod/healthz", nil)
-	if err != nil {
-		return daemonHealthInfo{}, err
-	}
-	req.Header.Set("Accept", "application/json")
+	root.SetOut(deps.Stdout)
+	root.SetErr(deps.Stderr)
+	root.SetFlagErrorFunc(func(_ *cobra.Command, _ error) error {
+		return &core.UsageError{Msg: "invalid flag (run hugo --help)"}
+	})
 
-	resp, err := client.Do(req)
-	if err != nil {
-		return daemonHealthInfo{}, err
-	}
-	defer func() { _ = resp.Body.Close() }()
+	root.Flags().BoolVar(&showVersion, "version", false, "Print full 5-part build version and exit")
+	root.PersistentFlags().StringVar(&opts.Socket, "socket", "", "Local hugod Unix socket or Windows named pipe path")
+	root.PersistentFlags().StringVar(&opts.Cloud, "cloud", "", "HUGO cloud base URL (e.g. https://hugo.localtest.me)")
+	root.PersistentFlags().BoolVar(&opts.JSON, "json", false, "Output machine-readable JSON")
+	root.PersistentFlags().StringVar(&opts.Token, "token", "", "Bearer token override (never logged)")
+	root.PersistentFlags().StringVar(&opts.DataDir, "data-dir", "", "Override HUGO data directory (default ~/.hugo)")
+	root.PersistentFlags().BoolVar(&opts.Insecure, "insecure", false, "Allow self-signed TLS for local/dev targets")
 
-	if resp.StatusCode != http.StatusOK {
-		return daemonHealthInfo{}, fmt.Errorf("GET /healthz returned HTTP %d", resp.StatusCode)
+	root.AddCommand(
+		core.NewVersionCommand(deps),
+		core.NewLoginCommand(deps),
+		core.NewLinkCommand(deps),
+		core.NewLogoutCommand(deps),
+		core.NewBotsCommand(deps),
+		core.NewChatCommand(deps),
+		core.NewRunsCommand(deps),
+		newDevCommand(deps),
+	)
+	for _, fn := range registeredCommands() {
+		if c := fn(deps); c != nil {
+			root.AddCommand(c)
+		}
 	}
-
-	var info daemonHealthInfo
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&info); err != nil {
-		return daemonHealthInfo{}, fmt.Errorf("decode /healthz: %w", err)
-	}
-	if strings.TrimSpace(info.Version) == "" {
-		info.Version = strings.TrimSpace(resp.Header.Get(buildinfo.HeaderVersion))
-	}
-	if strings.TrimSpace(info.ShortHash) == "" {
-		info.ShortHash = strings.TrimSpace(resp.Header.Get(buildinfo.HeaderCommit))
-	}
-	if len(strings.Split(info.Version, ".")) != 5 {
-		return daemonHealthInfo{}, fmt.Errorf("invalid server version %q", info.Version)
-	}
-	return info, nil
+	root.SetHelpCommand(newSafeHelpCommand(root, deps.Stdout, deps.Stderr))
+	return root
 }
 
-func versionsMatch(clientVer, clientShort, serverVer, serverShort string) bool {
-	if clientVer != "" && serverVer != "" && clientVer == serverVer {
-		return true
+func newSafeHelpCommand(root *cobra.Command, stdout, stderr io.Writer) *cobra.Command {
+	helpCmd := &cobra.Command{
+		Use:                "help [command]",
+		Short:              "Help about any command",
+		SilenceErrors:      true,
+		SilenceUsage:       true,
+		DisableSuggestions: true,
+		RunE: func(_ *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				return root.Help()
+			}
+			target, rest, err := root.Find(args)
+			if err != nil || target == nil || len(rest) > 0 {
+				return &core.UsageError{Msg: "unknown help topic (run hugo --help)"}
+			}
+			return target.Help()
+		},
 	}
-	return clientShort != "" && clientShort != "dev" && clientShort != "—" && clientShort == serverShort
+	helpCmd.SetOut(stdout)
+	helpCmd.SetErr(stderr)
+	helpCmd.SetFlagErrorFunc(func(_ *cobra.Command, _ error) error {
+		return &core.UsageError{Msg: "invalid help flag (run hugo --help)"}
+	})
+	return helpCmd
+}
+
+func newDevCommand(deps *core.Deps) *cobra.Command {
+	return &cobra.Command{
+		Use:                "dev <token|fakes> [args]",
+		Short:              "Developer helpers for local/CI token minting and fake providers",
+		SilenceErrors:      true,
+		SilenceUsage:       true,
+		DisableSuggestions: true,
+		DisableFlagParsing: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			code := runDev(cmd.Context(), args, deps.Stdout, deps.Stderr, deps.Env)
+			if code == 0 {
+				return nil
+			}
+			return &core.ExitError{Code: code}
+		},
+	}
 }
 
 func runDev(ctx context.Context, args []string, stdout, stderr io.Writer, env map[string]string) int {
@@ -225,18 +220,14 @@ func runDev(ctx context.Context, args []string, stdout, stderr io.Writer, env ma
 	case "fakes":
 		return dev.RunFakes(ctx, args[1:], stdout, stderr, env)
 	default:
-		fmt.Fprintln(stderr, "hugo dev: unknown subcommand")
+		_, _ = fmt.Fprintln(stderr, "hugo dev: unknown subcommand")
 		printDevUsage(stderr)
 		return 2
 	}
 }
 
 func printDevUsage(w io.Writer) {
-	fmt.Fprintln(w, "usage: hugo dev <token|fakes> [args]")
-	fmt.Fprintln(w, "  token  --user <email> [--account acme] [--ttl 15m]")
-	fmt.Fprintln(w, "  fakes  fly <create|list|start|stop|suspend|delete|cleanup> --app <app> [flags]")
-}
-
-func printUsage(w io.Writer) {
-	fmt.Fprintln(w, "usage: hugo [--socket <path>] [--json] [--version|version|dev <token|fakes> ...]")
+	_, _ = fmt.Fprintln(w, "usage: hugo dev <token|fakes> [args]")
+	_, _ = fmt.Fprintln(w, "  token  --user <email> [--account acme] [--ttl 15m]")
+	_, _ = fmt.Fprintln(w, "  fakes  fly <create|list|start|stop|suspend|delete|cleanup> --app <app> [flags]")
 }

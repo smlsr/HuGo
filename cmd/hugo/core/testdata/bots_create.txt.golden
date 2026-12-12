@@ -1,0 +1,7 @@
+ID:             01JFA0000000000000000NEW01
+Name:           nova
+Placement:      host
+Approval Mode:  ask
+Memory:         on
+Version:        1
+Instructions:   Assist with deploys

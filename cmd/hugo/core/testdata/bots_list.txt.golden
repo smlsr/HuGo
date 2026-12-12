@@ -1,0 +1,5 @@
+ID                          NAME    PLACEMENT           APPROVAL  MEMORY  VERSION
+01JFA0000000000000000ATLAS  atlas   host                ask       on      3
+01JFA0000000000000000SCOUT  scout   host_with_failover  ask       on      2
+01JFA000000000000000LEDGER  ledger  companion           auto      off     1
+01JFA0000000000000000RELAY  relay   host                ask       on      1
