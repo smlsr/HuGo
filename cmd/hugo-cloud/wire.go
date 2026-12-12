@@ -11,6 +11,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/store/capabilities"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
+	prodcapstore "github.com/hugo-ai/hugo/internal/store/prodcap"
 	"github.com/hugo-ai/hugo/internal/vault"
 )
 
@@ -52,4 +53,5 @@ func init() {
 	register(authzload.WireApp)
 	register(capabilities.WireCloud)
 	register(vault.WireCloud)
+	register(prodcapstore.WireCloud)
 }

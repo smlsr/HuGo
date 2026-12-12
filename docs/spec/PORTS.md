@@ -97,21 +97,21 @@ Defined in `pkg/ports/` with thread-safe in-memory fakes in `pkg/ports/core/fake
   - Sentinel errors: `ErrBrowserBackendDisabled`, `ErrHostOfflineLocalOnly`, `ErrTabConsentRequired`, `ErrNonLoopbackDevToolsRefused`, `ErrSiteBlocked`, `ErrBackendUnavailable`, `ErrBrowserSessionClosed`, `ErrScreenshotDisabled`, `ErrUnknownElementRef`.
 - `pkg/ports/browser/fake` provides deterministic, thread-safe in-memory fakes (`Backend`, `Session`, `Router`, `BackendConfigRepo`, `RoutingRepo`) covering all 7 `BrowserBackendKind` values, plus `pkg/ports/browser/conformance` (`RunBackendSuite`, `RunRouterSuite`, `RunBackendConfigRepoSuite`, `RunRoutingRepoSuite`) asserting snapshot ref stability, sensitive-input redaction, non-loopback rejection, tenant isolation, and `local_only` non-downgrade.
 
-## Planned product-capability ports (`CR-009`, `D-051..D-058`, owner `CAP-PROD-DB-SCHEMA`)
+## Product-capability ports (`CAP-PROD-DB-SCHEMA`, `CR-009`, `D-051..D-058`)
 
-Defined in `pkg/ports/prodcap/` with thread-safe in-memory test fakes so Wave 9..13 packages remain decoupled and offline-testable:
+Implemented in `pkg/ports/prodcap/` with thread-safe in-memory test fakes in `pkg/ports/prodcap/fake/` and reusable contract suites in `pkg/ports/prodcap/conformance/`, plus dual-dialect GORM repositories in `internal/store/prodcap/` (PostgreSQL 17 + pure-Go SQLite via `modernc.org/sqlite`):
 
-| Port (`pkg/ports/prodcap/`) | Methods | Implementation ticket | Fake / test double |
+| Port (`pkg/ports/prodcap/`) | Methods | Implementation ticket | Fake (`pkg/ports/prodcap/fake`) / Conformance (`pkg/ports/prodcap/conformance`) |
 | --- | --- | --- | --- |
-| `VersionPolicyStore` | GetPolicy, UpsertPolicy, EvaluateClient | `CAP-UPDATE-GATE` | `MemoryVersionPolicyStore` |
-| `IntegrationCatalog` | ListTop20, GetTemplate, MaterializeServerConfig | `CAP-TOP20-CATALOG` | `StaticTop20Catalog` + `/fake/integrations/{id}` |
-| `IntegrationDetector` | Name, Detect(ctx, domain) | `CAP-MCP-DISCOVERY` (Cloud Directory, DNS TXT/SRV/Poppy, Well-Known/Link) | `/fake/discovery/*` |
-| `DNSResolver` | LookupTXT, LookupSRV | `CAP-MCP-DISCOVERY` | `FakeDNSResolver` |
-| `IntegrationRouter` | ResolveRoute(ctx, accountID, botID, domain) -> `digital\|ask\|force_browser\|denied` | `CAP-MCP-DISCOVERY` | `MemoryIntegrationRouter` |
-| `ResearchGatherer` | StartBundle, Status, Cancel, CompileDeliverable | `CAP-RESEARCH-GATHERER` | `FakeResearchGatherer` |
-| `RoutineOrchestrator` | ValidateDAG, ExecuteDAG, StepRuns | `CAP-RTN-ORCHESTRATOR` | `FakeRoutineOrchestrator` |
-| `MFABroker` | ResolveStrategy, GenerateTOTP, MatchScopedOTP, SubmitHITLCode | `CAP-MFA-BROKER` | `FakeMFABroker` |
-| `CacheManager` | Summary, ListObjects, Pin, Unpin, SetCap, ClearCache, RunEviction | `CAP-STORAGE-CORE` | `MemoryCacheManager` |
+| `VersionPolicyStore` | GetPolicy, UpsertPolicy, ListPolicies, EvaluateClient | `CAP-PROD-DB-SCHEMA` (`internal/store/prodcap.ClientVersionPolicyRepo`), `CAP-UPDATE-GATE` | `MemoryVersionPolicyStore` / `RunVersionPolicyStoreSuite` |
+| `IntegrationCatalog` | ListTop20, GetTemplate, MaterializeServerConfig | `CAP-TOP20-CATALOG` | `MemoryIntegrationCatalog` / `RunIntegrationCatalogSuite` |
+| `IntegrationDetector` | Name, Detect(ctx, domain) | `CAP-MCP-DISCOVERY` (Cloud Directory, DNS TXT/SRV/Poppy, Well-Known/Link) | `MemoryIntegrationDetector` / `RunIntegrationDetectorSuite` |
+| `DNSResolver` | LookupTXT, LookupSRV | `CAP-MCP-DISCOVERY` | `MemoryDNSResolver` / `RunDNSResolverSuite` |
+| `IntegrationRouter` | ResolveRoute(ctx, accountID, botID, domain) -> `digital\|ask\|force_browser\|denied` | `CAP-MCP-DISCOVERY` / `CAP-INTEGRATION-ROUTER` | `MemoryIntegrationRouter` / `RunIntegrationRouterSuite` |
+| `ResearchGatherer` | StartBundle, Status, Cancel, CompileDeliverable | `CAP-RESEARCH-GATHERER` | `MemoryResearchGatherer` / `RunResearchGathererSuite` |
+| `RoutineOrchestrator` | ValidateDAG, ExecuteDAG, StepRuns | `CAP-RTN-ORCHESTRATOR` | `MemoryRoutineOrchestrator` / `RunRoutineOrchestratorSuite` |
+| `MFABroker` | ResolveStrategy, GenerateTOTP, MatchScopedOTP, SubmitHITLCode | `CAP-MFA-BROKER` | `MemoryMFABroker` / `RunMFABrokerSuite` |
+| `CacheManager` | Summary, ListObjects, Pin, Unpin, SetCap, ClearCache, RunEviction | `CAP-STORAGE-CORE` | `MemoryCacheManager` / `RunCacheManagerSuite` |
 
 ## Box transport (`internal/boxproto`, `BOX-TRANSPORT`)
 
