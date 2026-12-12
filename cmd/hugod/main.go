@@ -56,9 +56,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return runServe(ctx, args[1:], stderr)
 		case "probe":
 			return runProbe(ctx, args[1:], stdout, stderr)
+		case "native-host":
+			return runNativeHost(ctx, args[1:], os.Stdin, stdout, stderr)
 		case "-h", "--help", "help":
 			printUsage(stdout)
 			return 0
+		}
+		if strings.HasPrefix(args[0], "chrome-extension://") {
+			return runNativeHost(ctx, args, os.Stdin, stdout, stderr)
 		}
 	}
 
@@ -100,7 +105,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprintf(w, "Usage: %s <serve|probe|version> [flags]\n", serviceName)
+	fmt.Fprintf(w, "Usage: %s <serve|probe|native-host|version> [flags]\n", serviceName)
 	fmt.Fprintf(w, "       %s [--version | --healthcheck | --listen <addr>]\n", serviceName)
 }
 

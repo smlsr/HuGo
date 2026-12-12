@@ -1,0 +1,278 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hugo-ai/hugo/internal/buildinfo"
+)
+
+func encodeFrameForTest(t *testing.T, v any) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := WriteNativeMessage(&buf, v); err != nil {
+		t.Fatalf("WriteNativeMessage: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func decodeResponseForTest(t *testing.T, r io.Reader) NativeResponse {
+	t.Helper()
+	raw, err := ReadNativeMessage(r)
+	if err != nil {
+		t.Fatalf("ReadNativeMessage: %v", err)
+	}
+	var resp NativeResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		t.Fatalf("Unmarshal NativeResponse: %v (raw=%s)", err, string(raw))
+	}
+	return resp
+}
+
+func TestEXTSHELL_AC1_NativeHostBridgeListsSeededBotsFromLocalHugod(t *testing.T) {
+	socketPath, _, dataDir, token, stop := startTestHugodServer(t)
+	defer stop()
+
+	// Seed the 4 canonical bots (atlas, scout, ledger, relay) into local hugod over IPC.
+	ipcClient := newIPCClient(socketPath, 3*time.Second)
+	for _, bot := range []struct{ id, name string }{
+		{id: "atlas", name: "Atlas"},
+		{id: "scout", name: "Scout"},
+		{id: "ledger", name: "Ledger"},
+		{id: "relay", name: "Relay"},
+	} {
+		payload, _ := json.Marshal(map[string]any{"id": bot.id, "name": bot.name})
+		req, err := http.NewRequest(http.MethodPost, "http://hugod.local/api/v1/bots", bytes.NewReader(payload))
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := ipcClient.Do(req)
+		if err != nil {
+			t.Fatalf("seed bot %s: %v", bot.id, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("seed bot %s status = %d, want 200", bot.id, resp.StatusCode)
+		}
+	}
+
+	// Build two native messaging requests: ping and GET /api/v1/bots.
+	var stdin bytes.Buffer
+	stdin.Write(encodeFrameForTest(t, NativeRequest{
+		ID:   "req-ping",
+		Type: "ping",
+	}))
+	stdin.Write(encodeFrameForTest(t, NativeRequest{
+		ID:     "req-bots",
+		Type:   "api",
+		Method: http.MethodGet,
+		Path:   "/api/v1/bots",
+		Headers: map[string]string{
+			// Caller-supplied Authorization must be ignored in favor of the local install token.
+			"Authorization": "Bearer attacker_wrong_token",
+		},
+	}))
+
+	var stdout bytes.Buffer
+	err := ServeNativeHost(context.Background(), &stdin, &stdout, NativeBridgeConfig{
+		SocketPath: socketPath,
+		DataDir:    dataDir,
+	})
+	if err != nil {
+		t.Fatalf("ServeNativeHost: %v", err)
+	}
+
+	// Ensure install token never leaks onto stdout.
+	if bytes.Contains(stdout.Bytes(), []byte(token)) {
+		t.Fatal("native host response leaked install token")
+	}
+
+	pingResp := decodeResponseForTest(t, &stdout)
+	if pingResp.ID != "req-ping" || !pingResp.OK || pingResp.Status != http.StatusOK {
+		t.Fatalf("ping response = %+v, want ok=true status=200", pingResp)
+	}
+	if pingResp.Version != buildinfo.FullVersion() {
+		t.Fatalf("ping version = %q, want %q", pingResp.Version, buildinfo.FullVersion())
+	}
+
+	botsResp := decodeResponseForTest(t, &stdout)
+	if botsResp.ID != "req-bots" || !botsResp.OK || botsResp.Status != http.StatusOK {
+		t.Fatalf("bots response = %+v, want ok=true status=200", botsResp)
+	}
+	var list struct {
+		Items []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(botsResp.Body, &list); err != nil {
+		t.Fatalf("decode bots body: %v", err)
+	}
+	gotIDs := make(map[string]bool, len(list.Items))
+	for _, b := range list.Items {
+		gotIDs[b.ID] = true
+	}
+	for _, want := range []string{"atlas", "scout", "ledger", "relay"} {
+		if !gotIDs[want] {
+			t.Fatalf("missing seeded bot %q in native host response: %+v", want, list.Items)
+		}
+	}
+}
+
+func TestEXTSHELL_NativeHostRejectsDisallowedPathsAndMethods(t *testing.T) {
+	var stdin bytes.Buffer
+	stdin.Write(encodeFrameForTest(t, NativeRequest{
+		ID:     "req-traversal",
+		Type:   "api",
+		Method: http.MethodGet,
+		Path:   "/api/v1/bots/../../etc/passwd",
+	}))
+	stdin.Write(encodeFrameForTest(t, NativeRequest{
+		ID:     "req-bad-path",
+		Type:   "api",
+		Method: http.MethodGet,
+		Path:   "/metrics",
+	}))
+	stdin.Write(encodeFrameForTest(t, NativeRequest{
+		ID:     "req-bad-method",
+		Type:   "api",
+		Method: "TRACE",
+		Path:   "/api/v1/bots",
+	}))
+
+	var stdout bytes.Buffer
+	err := ServeNativeHost(context.Background(), &stdin, &stdout, NativeBridgeConfig{
+		InstallToken: "hugo_local_test_token",
+	})
+	if err != nil {
+		t.Fatalf("ServeNativeHost: %v", err)
+	}
+
+	r1 := decodeResponseForTest(t, &stdout)
+	if r1.OK || r1.Status != http.StatusBadRequest || r1.Error == nil || r1.Error.Code != "invalid_path" {
+		t.Fatalf("traversal response = %+v, want 400 invalid_path", r1)
+	}
+	r2 := decodeResponseForTest(t, &stdout)
+	if r2.OK || r2.Status != http.StatusBadRequest || r2.Error == nil || r2.Error.Code != "invalid_path" {
+		t.Fatalf("disallowed path response = %+v, want 400 invalid_path", r2)
+	}
+	r3 := decodeResponseForTest(t, &stdout)
+	if r3.OK || r3.Status != http.StatusMethodNotAllowed || r3.Error == nil || r3.Error.Code != "method_not_allowed" {
+		t.Fatalf("bad method response = %+v, want 405 method_not_allowed", r3)
+	}
+}
+
+func TestEXTSHELL_NativeHostManifestInstallAndOSPaths(t *testing.T) {
+	extID := "abcdefghijklmnopabcdefghijklmnop"
+	tmpDir := t.TempDir()
+	manifestDir := filepath.Join(tmpDir, "manifests")
+	wrapperDir := filepath.Join(tmpDir, "wrappers")
+	fakeBin := filepath.Join(tmpDir, "hugod")
+
+	res, err := InstallNativeHostManifest(NativeHostInstallOptions{
+		GOOS:         runtime.GOOS,
+		HomeDir:      tmpDir,
+		ExtensionIDs: []string{extID, extID}, // deduplicated
+		BinaryPath:   fakeBin,
+		ManifestDir:  manifestDir,
+		WrapperDir:   wrapperDir,
+		SocketPath:   filepath.Join(tmpDir, "hugod.sock"),
+		DataDir:      filepath.Join(tmpDir, "data"),
+	})
+	if err != nil {
+		t.Fatalf("InstallNativeHostManifest: %v", err)
+	}
+	if res.HostName != NativeHostName {
+		t.Fatalf("host name = %q, want %q", res.HostName, NativeHostName)
+	}
+	if len(res.ManifestPaths) != 1 {
+		t.Fatalf("manifest paths = %v, want 1", res.ManifestPaths)
+	}
+	if len(res.Origins) != 1 || res.Origins[0] != "chrome-extension://"+extID+"/" {
+		t.Fatalf("origins = %v, want single chrome-extension origin", res.Origins)
+	}
+
+	raw, err := os.ReadFile(res.ManifestPaths[0])
+	if err != nil {
+		t.Fatalf("read manifest: %v", err)
+	}
+	var manifest NativeHostManifest
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatalf("unmarshal manifest: %v", err)
+	}
+	if manifest.Name != NativeHostName || manifest.Type != "stdio" || manifest.Path != res.WrapperPath {
+		t.Fatalf("unexpected manifest: %+v", manifest)
+	}
+
+	wrapperData, err := os.ReadFile(res.WrapperPath)
+	if err != nil {
+		t.Fatalf("read wrapper: %v", err)
+	}
+	if !strings.Contains(string(wrapperData), "native-host") {
+		t.Fatalf("wrapper missing native-host invocation: %s", string(wrapperData))
+	}
+
+	// Verify OS-specific manifest path resolution across Linux, macOS, and Windows.
+	for _, tc := range []struct {
+		goos    string
+		browser string
+		want    string
+	}{
+		{"linux", "chrome", filepath.Join("/home/u", ".config", "google-chrome", "NativeMessagingHosts", NativeHostName+".json")},
+		{"linux", "chromium", filepath.Join("/home/u", ".config", "chromium", "NativeMessagingHosts", NativeHostName+".json")},
+		{"darwin", "edge", filepath.Join("/Users/u", "Library", "Application Support", "Microsoft Edge", "NativeMessagingHosts", NativeHostName+".json")},
+		{"windows", "chrome", filepath.Join("C:/LocalAppData", "HUGO", "NativeMessagingHosts", NativeHostName+".json")},
+	} {
+		home := "/home/u"
+		if tc.goos == "darwin" {
+			home = "/Users/u"
+		}
+		paths, pErr := NativeHostManifestPaths(tc.goos, home, "C:/LocalAppData", tc.browser)
+		if pErr != nil {
+			t.Fatalf("NativeHostManifestPaths(%s, %s): %v", tc.goos, tc.browser, pErr)
+		}
+		if len(paths) != 1 || paths[0] != tc.want {
+			t.Fatalf("NativeHostManifestPaths(%s, %s) = %v, want [%s]", tc.goos, tc.browser, paths, tc.want)
+		}
+	}
+}
+
+func TestEXTSHELL_NativeHostFramingLimitsAndG024NoEcho(t *testing.T) {
+	// Oversized incoming frame must fail cleanly.
+	var hdr [4]byte
+	binary.NativeEndian.PutUint32(hdr[:], maxNativeIncomingBytes+1)
+	if _, err := ReadNativeMessage(bytes.NewReader(hdr[:])); err != ErrNativeFrameTooLarge {
+		t.Fatalf("ReadNativeMessage oversized = %v, want ErrNativeFrameTooLarge", err)
+	}
+
+	// G-024: native-host CLI must never echo sentinel secret values in stderr or stdout.
+	const sentinel = "hugo_secret_sentinel_nh_7c6b5a49"
+	cases := [][]string{
+		{"native-host", "--" + sentinel},
+		{"native-host", sentinel},
+		{"native-host", "install", "--" + sentinel},
+		{"native-host", "install", "--extension-id", sentinel},
+	}
+	for _, args := range cases {
+		var out, errBuf bytes.Buffer
+		code := run(context.Background(), args, &out, &errBuf)
+		if code != 2 {
+			t.Fatalf("run(%v) exit = %d, want 2; stderr=%q", args, code, errBuf.String())
+		}
+		if strings.Contains(out.String(), sentinel) || strings.Contains(errBuf.String(), sentinel) {
+			t.Fatalf("run(%v) echoed sentinel in output: stdout=%q stderr=%q", args, out.String(), errBuf.String())
+		}
+	}
+}
