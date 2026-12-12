@@ -7323,6 +7323,12 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+                /** @description Optional Streamable HTTP MCP gateway session identifier reused across requests from the caller's device. */
+                "Mcp-Session-Id"?: string;
+                /** @description Optional caller device identifier (host or companion) sharing the account's cloud MCP gateway sessions. */
+                "X-Hugo-Device-Id"?: string;
+                /** @description Optional bot identifier used to scope `bot:<id>` MCP server visibility and explicit `bot_grants` checks. */
+                "X-Hugo-Bot-Id"?: string;
             };
             path?: never;
             cookie?: never;
@@ -7356,8 +7362,11 @@ export interface operations {
                     "X-Hugo-Version": components["headers"]["Version"];
                     /** @description 9-character lowercase commit short hash (or dev) of the responding API instance. */
                     "X-Hugo-Commit"?: string;
+                    "X-RateLimit-Remaining": components["headers"]["RateRemaining"];
                     /** @description Always `no-store`. */
                     "Cache-Control"?: string;
+                    /** @description Streamable HTTP MCP gateway session identifier for the caller's device connection. */
+                    "Mcp-Session-Id"?: string;
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -7367,6 +7376,23 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            /** @description Payload too large (request body exceeds the 1 MiB MCP gateway frame limit) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "type": "about:blank",
+                     *       "title": "Payload too large",
+                     *       "status": 413,
+                     *       "code": "payload_too_large"
+                     *     }
+                     */
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             422: components["responses"]["Validation"];
             429: components["responses"]["RateLimited"];
             500: components["responses"]["Internal"];

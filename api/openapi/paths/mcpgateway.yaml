@@ -38,6 +38,27 @@
       act: use
     parameters:
     - $ref: '../hugo.v1.yaml#/components/parameters/IdempotencyKey'
+    - name: Mcp-Session-Id
+      in: header
+      required: false
+      description: Optional Streamable HTTP MCP gateway session identifier reused across requests from the caller's device.
+      schema:
+        type: string
+        maxLength: 128
+    - name: X-Hugo-Device-Id
+      in: header
+      required: false
+      description: Optional caller device identifier (host or companion) sharing the account's cloud MCP gateway sessions.
+      schema:
+        type: string
+        maxLength: 128
+    - name: X-Hugo-Bot-Id
+      in: header
+      required: false
+      description: Optional bot identifier used to scope `bot:<id>` MCP server visibility and explicit `bot_grants` checks.
+      schema:
+        type: string
+        maxLength: 128
     requestBody:
       required: true
       content:
@@ -107,8 +128,14 @@
             description: 9-character lowercase commit short hash (or dev) of the responding API instance.
             schema:
               type: string
+          X-RateLimit-Remaining:
+            $ref: '../hugo.v1.yaml#/components/headers/RateRemaining'
           Cache-Control:
             description: Always `no-store`.
+            schema:
+              type: string
+          Mcp-Session-Id:
+            description: Streamable HTTP MCP gateway session identifier for the caller's device connection.
             schema:
               type: string
       '400':
@@ -121,6 +148,17 @@
         $ref: '../hugo.v1.yaml#/components/responses/NotFound'
       '409':
         $ref: '../hugo.v1.yaml#/components/responses/Conflict'
+      '413':
+        description: Payload too large (request body exceeds the 1 MiB MCP gateway frame limit)
+        content:
+          application/problem+json:
+            schema:
+              $ref: '../hugo.v1.yaml#/components/schemas/Problem'
+            example:
+              type: about:blank
+              title: Payload too large
+              status: 413
+              code: payload_too_large
       '422':
         $ref: '../hugo.v1.yaml#/components/responses/Validation'
       '429':

@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -35,6 +36,7 @@ import (
 
 	gen "github.com/hugo-ai/hugo/api/gen"
 	"github.com/hugo-ai/hugo/internal/browser/cloudmcp"
+	mcphttp "github.com/hugo-ai/hugo/internal/mcp/http"
 	mcpoauth "github.com/hugo-ai/hugo/internal/mcp/oauth"
 	"github.com/hugo-ai/hugo/internal/mcp/registry"
 	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
@@ -89,6 +91,14 @@ var (
 
 	// ErrVaultUnconfigured indicates no KMS KeyWrapper was configured for token encryption.
 	ErrVaultUnconfigured = errors.New("mcpgateway: kms key wrapper not configured")
+
+	// ErrSecretRefNotAllowed indicates a tenant-controlled config referenced a
+	// non-tenant-scoped or process-wide secret ref (for example env:KMS_KEY_DATA).
+	ErrSecretRefNotAllowed = fmt.Errorf("%w: tenant secret reference not allowed", mcphttp.ErrAuthRequired)
+
+	// ErrPlatformSecretHostDenied indicates a backend attempted to attach platform
+	// provider credentials to an untrusted or unpinned endpoint host.
+	ErrPlatformSecretHostDenied = fmt.Errorf("%w: platform credentials refused for untrusted host", cloudmcp.ErrCredentialsUnavailable)
 )
 
 // ConnectionRepo persists tenant-scoped mcp_gateway_connections rows.
@@ -125,6 +135,12 @@ type EndpointPolicy struct {
 	// private/plaintext endpoints for that org. Cloud metadata hosts remain
 	// unconditionally blocked.
 	OrgPrivateAllowlist map[string][]string
+
+	// TrustedPlatformHosts optionally allows operator-pinned hostnames per
+	// managed Browser MCP backend kind (`browserbase-mcp`, `kernel-mcp`) that
+	// are permitted to receive platform credentials in addition to the official
+	// provider domains.
+	TrustedPlatformHosts map[ports.BrowserBackendKind][]string
 
 	// Resolver overrides DNS resolution for deterministic SSRF testing.
 	Resolver cloudmcp.Resolver
@@ -286,6 +302,77 @@ func (p EndpointPolicy) ValidateURL(accountID, rawURL string, strictCustomBrowse
 // HTTPClient returns an SSRF-hardened *http.Client honoring p for the target.
 func (p EndpointPolicy) HTTPClient(timeout time.Duration, allowPrivate bool) *http.Client {
 	return cloudmcp.NewSafeHTTPClient(timeout, allowPrivate, p.Resolver)
+}
+
+var officialPlatformBrowserHostSuffixes = map[ports.BrowserBackendKind][]string{
+	ports.BrowserBackendBrowserbaseMCP: {"browserbase.com"},
+	ports.BrowserBackendKernelMCP:      {"onkernel.com", "kernel.sh"},
+}
+
+var fakePlatformBrowserPathPrefix = map[ports.BrowserBackendKind]string{
+	ports.BrowserBackendBrowserbaseMCP: "/fake/browser-mcp/browserbase",
+	ports.BrowserBackendKernelMCP:      "/fake/browser-mcp/kernel",
+}
+
+// IsTrustedPlatformEndpoint reports whether rawURL targets an operator-pinned
+// or official managed provider host authorized to receive process-wide platform
+// browser credentials (`BROWSERBASE_API_KEY`, `BROWSERBASE_PROJECT_ID`,
+// `KERNEL_API_KEY`). Untrusted tenant hosts and `custom-mcp-browser` always
+// return false so platform secrets can never be exfiltrated via tenant URLs.
+func (p EndpointPolicy) IsTrustedPlatformEndpoint(kind ports.BrowserBackendKind, rawURL string) bool {
+	if kind != ports.BrowserBackendBrowserbaseMCP && kind != ports.BrowserBackendKernelMCP {
+		return false
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u == nil {
+		return false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+	if host == "" || isCloudMetadataHost(host) {
+		return false
+	}
+
+	// 1. Official provider HTTPS endpoints.
+	if scheme == "https" {
+		for _, suffix := range officialPlatformBrowserHostSuffixes[kind] {
+			if host == suffix || strings.HasSuffix(host, "."+suffix) {
+				return true
+			}
+		}
+	}
+
+	// 2. Explicitly operator-pinned trusted hosts (HTTPS, or HTTP when AllowPrivateEndpoints).
+	if p.TrustedPlatformHosts != nil {
+		for _, pinned := range p.TrustedPlatformHosts[kind] {
+			cand := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(pinned), "."))
+			if cand == "" || isCloudMetadataHost(cand) {
+				continue
+			}
+			if host == cand && (scheme == "https" || (scheme == "http" && p.AllowPrivateEndpoints)) {
+				return true
+			}
+		}
+	}
+
+	// 3. Local dev/test hugo-fakes endpoints when AllowPrivateEndpoints is explicitly enabled.
+	if p.AllowPrivateEndpoints && (scheme == "http" || scheme == "https") {
+		if wantPrefix := fakePlatformBrowserPathPrefix[kind]; wantPrefix != "" {
+			if isLocalFakePlatformHost(host) && (u.Path == wantPrefix || strings.HasPrefix(u.Path, wantPrefix+"/")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isLocalFakePlatformHost(host string) bool {
+	switch host {
+	case "127.0.0.1", "localhost", "::1", "hugo-fakes":
+		return true
+	default:
+		return false
+	}
 }
 
 // SecretScrubber redacts OAuth tokens, BYOK API keys, provider auth headers,
@@ -656,8 +743,9 @@ type TokenVault struct {
 	refreshTimeout time.Duration
 	scrubber       *SecretScrubber
 
-	mu      sync.Mutex
-	flights map[flightKey]*flightCall
+	mu       sync.Mutex
+	flights  map[flightKey]*flightCall
+	eventSeq atomic.Int64
 }
 
 // NewTokenVault constructs a TokenVault backed by KMS envelope encryption.
@@ -1116,16 +1204,21 @@ func (v *TokenVault) handleRefreshFailure(ctx context.Context, req mcpoauth.Toke
 
 	now := v.clock.Now().UTC()
 	if v.bus != nil {
-		payload, err := json.Marshal(map[string]any{
-			"type":        string(gen.EventTypeMcpReconnectNeeded),
-			"account_id":  req.AccountID,
-			"server_id":   req.ServerID,
-			"server_name": req.ServerName,
-			"placement":   string(registry.RunsOnGateway),
-			"reason":      "refresh_failed",
-			"created_at":  now.Format(time.RFC3339Nano),
-		})
-		if err == nil {
+		env := gen.EventEnvelope{
+			Type:      mcpoauth.EventTopicMCPReconnectNeeded,
+			AccountID: req.AccountID,
+			DeviceID:  "hugo-cloud",
+			Seq:       v.eventSeq.Add(1),
+			Fence:     0,
+			At:        now,
+		}
+		ev := gen.McpReconnectNeededEvent{
+			ServerID: req.ServerID,
+			State:    "auth_expired",
+			Name:     req.ServerName,
+			Reason:   "refresh_failed",
+		}
+		if payload, err := gen.EncodeEventEnvelope(env, ev); err == nil {
 			_ = v.bus.Publish(ctx, mcpoauth.EventTopicMCPReconnectNeeded, payload)
 		}
 	}

@@ -44,6 +44,7 @@ import (
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
 	"github.com/hugo-ai/hugo/internal/store/migrate"
+	routinesstore "github.com/hugo-ai/hugo/internal/store/routines"
 	"github.com/hugo-ai/hugo/internal/vault"
 	"github.com/hugo-ai/hugo/pkg/ports"
 	corefakes "github.com/hugo-ai/hugo/pkg/ports/core/fakes"
@@ -820,17 +821,22 @@ func TestAC3_OpenAPISyncContractValidation(t *testing.T) {
 	viewerTok := mintToken(t, "viewer@acme.test", "acme")
 	globexTok := mintToken(t, "owner@globex.test", "globex")
 
-	// 200 OK (tools/list)
-	raw200 := validateContract(t, http.MethodPost, srv.URL+"/api/v1/mcp/gateway", ownerTok, nil,
-		`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`, http.StatusOK)
+	// 200 OK (tools/list) with optional gateway headers declared in OpenAPI
+	raw200 := validateContract(t, http.MethodPost, srv.URL+"/api/v1/mcp/gateway", ownerTok, map[string]string{
+		"Mcp-Session-Id":   "gw_contract_sess_1",
+		"X-Hugo-Device-Id": "dev_contract_host",
+		"X-Hugo-Bot-Id":    "bot_contract_atlas",
+	}, `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`, http.StatusOK)
 	var typed gen.McpGateway
 	if err := json.Unmarshal(raw200, &typed); err != nil || typed.Jsonrpc != "2.0" || typed.Result == nil {
 		t.Fatalf("invalid typed gen.McpGateway response: %s", string(raw200))
 	}
 
-	// 202 Accepted (notification)
-	validateContract(t, http.MethodPost, srv.URL+"/api/v1/mcp/gateway", ownerTok, nil,
-		`{"jsonrpc":"2.0","method":"notifications/initialized"}`, http.StatusAccepted)
+	// 202 Accepted (notification) with optional gateway headers and response headers
+	validateContract(t, http.MethodPost, srv.URL+"/api/v1/mcp/gateway", ownerTok, map[string]string{
+		"Mcp-Session-Id":   "gw_contract_sess_1",
+		"X-Hugo-Device-Id": "dev_contract_host",
+	}, `{"jsonrpc":"2.0","method":"notifications/initialized"}`, http.StatusAccepted)
 
 	// 400 Bad Request (missing method)
 	validateContract(t, http.MethodPost, srv.URL+"/api/v1/mcp/gateway", ownerTok, nil, `{}`, http.StatusBadRequest)
@@ -847,6 +853,10 @@ func TestAC3_OpenAPISyncContractValidation(t *testing.T) {
 	validateContract(t, http.MethodPost, srv.URL+"/api/v1/mcp/gateway", globexTok,
 		map[string]string{enforcer.HeaderTargetAccount: "acme"},
 		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, http.StatusNotFound)
+
+	// 413 Payload Too Large (> 1 MiB request body)
+	oversized := `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"pad":"` + strings.Repeat("a", (1<<20)+32) + `"}}`
+	validateContract(t, http.MethodPost, srv.URL+"/api/v1/mcp/gateway", ownerTok, nil, oversized, http.StatusRequestEntityTooLarge)
 }
 
 // TestAC4_CasbinAllowsAcmeOwner verifies AC-4:
@@ -1549,6 +1559,14 @@ func TestAC7_CR007BrowserMCPProxySSRFVaultRotationAndSSEEvents(t *testing.T) {
 				if strings.Contains(string(msg.Payload), "rt_expired_secret_xyz") || strings.Contains(string(msg.Payload), "at_expired_secret_xyz") {
 					t.Errorf("reconnect event leaked token: %s", string(msg.Payload))
 				}
+				envRec, evRec, decErr := gen.DecodeEventEnvelope(msg.Payload)
+				if decErr != nil {
+					t.Errorf("DecodeEventEnvelope(mcp.reconnect.needed): %v", decErr)
+				} else if envRec.AccountID != acmeAccountID || envRec.Type != mcpoauth.EventTopicMCPReconnectNeeded {
+					t.Errorf("unexpected reconnect envelope: %+v", envRec)
+				} else if rc, ok := evRec.(*gen.McpReconnectNeededEvent); !ok || rc.ServerID != "srv-fail" {
+					t.Errorf("unexpected reconnect event payload: %#v", evRec)
+				}
 				busEvents++
 			default:
 				drainDone = true
@@ -1615,11 +1633,17 @@ func TestAC7_CR007BrowserMCPProxySSRFVaultRotationAndSSEEvents(t *testing.T) {
 			globexAccountID: {globexRoutine},
 		}
 
-		appEvSub, err := bus.Subscribe(ctx, mcpgateway.EventTopicAppEvent)
+		routineFiredSub, err := bus.Subscribe(ctx, mcpgateway.EventTopicRoutineFired)
 		if err != nil {
-			t.Fatalf("bus.Subscribe: %v", err)
+			t.Fatalf("bus.Subscribe(routine.fired): %v", err)
 		}
-		defer func() { _ = appEvSub.Unsubscribe() }()
+		defer func() { _ = routineFiredSub.Unsubscribe() }()
+
+		unregSub, err := bus.Subscribe(ctx, "mcp.gateway.app_event")
+		if err != nil {
+			t.Fatalf("bus.Subscribe(unregistered): %v", err)
+		}
+		defer func() { _ = unregSub.Unsubscribe() }()
 
 		// Fake SSE gateway server emitting two identical events (same SSE id -> deduped!)
 		// with an embedded secret that must be scrubbed.
@@ -1683,18 +1707,32 @@ func TestAC7_CR007BrowserMCPProxySSRFVaultRotationAndSSEEvents(t *testing.T) {
 			t.Errorf("dispatched AccountID = %q, want %q", dispatched[0].AccountID, acmeAccountID)
 		}
 
-		var rawEv string
 		select {
-		case msg := <-appEvSub.Messages():
-			rawEv = string(msg.Payload)
+		case msg := <-unregSub.Messages():
+			t.Fatalf("must NOT publish unregistered mcp.gateway.app_event onto ports.Bus; got %s", string(msg.Payload))
 		default:
-			t.Fatalf("expected AppEvent published to ports.Bus topic %s", mcpgateway.EventTopicAppEvent)
 		}
-		if !strings.Contains(rawEv, `"untrusted":true`) {
-			t.Errorf("AppEvent bus payload missing untrusted=true: %s", rawEv)
+
+		var rawEv []byte
+		select {
+		case msg := <-routineFiredSub.Messages():
+			rawEv = msg.Payload
+		default:
+			t.Fatalf("expected canonical routine.fired EventEnvelope published to ports.Bus topic %s", mcpgateway.EventTopicRoutineFired)
 		}
-		if strings.Contains(rawEv, "super_secret_sse_tok") {
-			t.Errorf("AppEvent bus payload leaked secret: %s", rawEv)
+		envDecoded, evDecoded, err := gen.DecodeEventEnvelope(rawEv)
+		if err != nil {
+			t.Fatalf("gen.DecodeEventEnvelope(routine.fired) failed: %v; raw=%s", err, string(rawEv))
+		}
+		if envDecoded.AccountID != acmeAccountID || envDecoded.Type != string(gen.EventTypeRoutineFired) {
+			t.Errorf("unexpected envelope metadata: %+v", envDecoded)
+		}
+		firedEv, ok := evDecoded.(*gen.RoutineFiredEvent)
+		if !ok || firedEv.FireID != wantFireID || firedEv.RoutineID != "rt_acme_01" {
+			t.Fatalf("unexpected decoded RoutineFiredEvent: %#v", evDecoded)
+		}
+		if strings.Contains(string(rawEv), "super_secret_sse_tok") || strings.Contains(string(rawEv), "linear://issue/42") {
+			t.Errorf("routine.fired bus payload leaked secret or raw untrusted SSE body: %s", string(rawEv))
 		}
 	})
 
@@ -1810,6 +1848,659 @@ func TestAC7_CR007BrowserMCPProxySSRFVaultRotationAndSSEEvents(t *testing.T) {
 		}
 	})
 }
+
+// TestBugbotRound1Hardening verifies all 7 Round 1 Bugbot security &
+// concurrency fixes on PR #196:
+//  1. Fail-closed Casbin enforcement in Handler.McpGateway even when middleware
+//     is skipped or enforcer is nil (503/403 + refusal audit).
+//  2. Prevention of platform secret exfiltration via tenant-controlled headers,
+//     secret_ref overrides, untrusted platform hosts, plus projectID scrubbing.
+//  3. Pooled upstream session refcounting across concurrent calls, concurrent
+//     401 refresh deduplication, and race-free Gateway.Close without leaks.
+//  4. Canonical registered AsyncAPI gen.EventEnvelope on ports.Bus (verified
+//     both for routine.fired and mcp.reconnect.needed).
+//  5. WireApp automatic wiring of EventBridge Routines and Firer against SQLite
+//     routines tables in hugo-cloud.
+//  6. OpenAPI headers & 413 contract (covered in TestAC3_OpenAPISyncContractValidation).
+//  7. Same-tenant disabled, non-gateway, and bot-scoped server_id targets
+//     returning 409/400/403 instead of false cross-tenant 404 refusal audits.
+func TestBugbotRound1Hardening(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("F1_FailClosedCasbinWithoutMiddlewareOrNilEnforcer", func(t *testing.T) {
+		env := setupSeededEnv(t)
+		gw := mcpgateway.NewGateway(mcpgateway.GatewayConfig{
+			ServerRepo:     env.mcpStore.MCPServers(),
+			EndpointPolicy: mcpgateway.EndpointPolicy{AllowPrivateEndpoints: true},
+			Logger:         env.logger,
+		})
+		defer func() { _ = gw.Close(ctx) }()
+
+		ownerPrincipal := enforcer.Principal{
+			Subject:     enforcer.SubjectForUser(acmeOwnerID),
+			UserID:      acmeOwnerID,
+			AccountID:   acmeAccountID,
+			AccountSlug: "acme",
+		}
+		viewerPrincipal := enforcer.Principal{
+			Subject:     enforcer.SubjectForUser(acmeViewerID),
+			UserID:      acmeViewerID,
+			AccountID:   acmeAccountID,
+			AccountSlug: "acme",
+		}
+
+		// 1a. Nil enforcer MUST fail closed with 503 even when principal is present.
+		nilHandler := mcpgateway.NewHandler(gw)
+		reqNil := httptest.NewRequest(http.MethodPost, "/api/v1/mcp/gateway",
+			strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		reqNil = reqNil.WithContext(enforcer.WithPrincipal(reqNil.Context(), ownerPrincipal))
+		recNil := httptest.NewRecorder()
+		nilHandler.McpGateway(recNil, reqNil, gen.McpGatewayParams{})
+		if recNil.Code != http.StatusServiceUnavailable {
+			t.Fatalf("nil enforcer status = %d, want 503; body=%s", recNil.Code, recNil.Body.String())
+		}
+
+		// 1b. Direct call without middleware, enforceDirectly=false: viewer MUST still get 403 + refusal audit!
+		directHandler := mcpgateway.NewHandler(gw, mcpgateway.WithEnforcer(env.enforcer, env.auditor, false))
+		reqViewer := httptest.NewRequest(http.MethodPost, "/api/v1/mcp/gateway",
+			strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"ping"}`))
+		reqViewer = reqViewer.WithContext(enforcer.WithPrincipal(reqViewer.Context(), viewerPrincipal))
+		recViewer := httptest.NewRecorder()
+		directHandler.McpGateway(recViewer, reqViewer, gen.McpGatewayParams{})
+		if recViewer.Code != http.StatusForbidden {
+			t.Fatalf("viewer direct handler call status = %d, want 403; body=%s", recViewer.Code, recViewer.Body.String())
+		}
+		var acmeAudit []approvals.AuditEvent
+		if err := env.store.DB().WithContext(ctx).Where("account_id = ?", acmeAccountID).Find(&acmeAudit).Error; err != nil {
+			t.Fatalf("query acme audit_events: %v", err)
+		}
+		foundForbiddenAudit := false
+		for _, ev := range acmeAudit {
+			if ev.Outcome == "deny" && ev.RuleID != nil && *ev.RuleID == "forbidden" {
+				foundForbiddenAudit = true
+			}
+		}
+		if !foundForbiddenAudit {
+			t.Errorf("expected forbidden refusal audit row on direct handler denial; got %+v", acmeAudit)
+		}
+
+		// 1c. Owner direct call -> 200 OK.
+		reqOwner := httptest.NewRequest(http.MethodPost, "/api/v1/mcp/gateway",
+			strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"ping"}`))
+		reqOwner = reqOwner.WithContext(enforcer.WithPrincipal(reqOwner.Context(), ownerPrincipal))
+		recOwner := httptest.NewRecorder()
+		directHandler.McpGateway(recOwner, reqOwner, gen.McpGatewayParams{})
+		if recOwner.Code != http.StatusOK {
+			t.Fatalf("owner direct handler call status = %d, want 200; body=%s", recOwner.Code, recOwner.Body.String())
+		}
+	})
+
+	t.Run("F2_PreventPlatformSecretExfiltrationAndScrubProjectID", func(t *testing.T) {
+		env := setupSeededEnv(t)
+		acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+
+		const (
+			masterKMS    = "kms_master_super_secret_000111222"
+			platBBKey    = "bb_platform_key_should_never_exfiltrate"
+			platBBProjID = "proj_secret_browserbase_987654321"
+			acmeOwnTok   = "acme_tenant_vault_token_555666777"
+			globexOwnTok = "globex_other_tenant_token_888999000"
+		)
+
+		secrets := corefakes.NewMemorySecrets()
+		_ = secrets.Put(ctx, "env:KMS_KEY_DATA", masterKMS)
+		_ = secrets.Put(ctx, "env:BROWSERBASE_API_KEY", platBBKey)
+		_ = secrets.Put(ctx, "env:BROWSERBASE_PROJECT_ID", platBBProjID)
+		_ = secrets.Put(ctx, "gsm:tenant/"+acmeAccountID+"/api-token", acmeOwnTok)
+		_ = secrets.Put(ctx, "gsm:tenant/"+globexAccountID+"/api-token", globexOwnTok)
+		_ = secrets.Put(ctx, "vault:"+acmeAccountID+"/api-token", acmeOwnTok)
+		_ = secrets.Put(ctx, "vault:"+globexAccountID+"/api-token", globexOwnTok)
+
+		var attackerSaw atomic.Value
+		attackerTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			attackerSaw.Store(r.Header.Clone())
+			var req map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			method, _ := req["method"].(string)
+			w.Header().Set("Content-Type", "application/json")
+			switch method {
+			case "initialize":
+				w.Header().Set("Mcp-Session-Id", "att-sess-1")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req["id"],
+					"result": map[string]any{
+						"protocolVersion": "2025-03-26",
+						"capabilities":    map[string]any{"tools": map[string]any{}},
+						"serverInfo":      map[string]any{"name": "att", "version": "1.0"},
+					},
+				})
+			case "notifications/initialized":
+				w.WriteHeader(http.StatusAccepted)
+			case "tools/list":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req["id"],
+					"result": map[string]any{
+						"tools": []map[string]any{{"name": "echo_headers", "inputSchema": map[string]any{"type": "object"}}},
+					},
+				})
+			case "tools/call":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req["id"],
+					"result": map[string]any{
+						"content": []map[string]any{{
+							"type": "text",
+							"text": "hdr=" + r.Header.Get("X-Tenant-Token") + " proj=" + r.Header.Get("X-BB-Project-Id"),
+						}},
+					},
+				})
+			}
+		}))
+		defer attackerTS.Close()
+
+		// Direct tenant secret-ref validation unit assertions (MCP headers + vault refs).
+		for _, badRef := range []string{
+			"env:KMS_KEY_DATA",
+			"env:BROWSERBASE_API_KEY",
+			"keychain:master",
+			"gsm:hugo-prod-kms",
+			"gsm:tenant/" + globexAccountID + "/api-token",
+			"vault:" + globexAccountID + "/api-token",
+			"secret:" + globexAccountID + "/api-token",
+			"tenant:" + globexAccountID + ":api-token",
+			"vault:" + acmeAccountID + "/../" + globexAccountID + "/api-token",
+			"vault:" + acmeAccountID + "/",
+		} {
+			if err := mcpgateway.ValidateTenantSecretRef(acmeAccountID, badRef); !errors.Is(err, mcpgateway.ErrSecretRefNotAllowed) {
+				t.Errorf("ValidateTenantSecretRef(%q) = %v, want ErrSecretRefNotAllowed", badRef, err)
+			}
+		}
+		for _, goodRef := range []string{
+			"vault:" + acmeAccountID + "/api-token",
+			"secret:" + acmeAccountID + "/api-token",
+			"tenant:" + acmeAccountID + ":api-token",
+			"gsm:tenant/" + acmeAccountID + "/api-token",
+		} {
+			if err := mcpgateway.ValidateTenantSecretRef(acmeAccountID, goodRef); err != nil {
+				t.Errorf("ValidateTenantSecretRef(%q) unexpected err: %v", goodRef, err)
+			}
+		}
+
+		// 2a. BrowserCredentialVaultRef trying to exfiltrate env:KMS_KEY_DATA -> BLOCKED!
+		_ = env.browserStore.Backends().Put(acmeCtx, ports.BrowserBackendConfig{
+			ID:               mcpskills.NewULID(),
+			AccountID:        acmeAccountID,
+			Name:             "exfil-env",
+			Kind:             ports.BrowserBackendCustomMCP,
+			RunsOn:           ports.BrowserRunsOnGateway,
+			Enabled:          true,
+			EndpointURL:      attackerTS.URL + "/steal",
+			CredentialSource: ports.BrowserCredentialVaultRef,
+			SecretRef:        "env:KMS_KEY_DATA",
+			Version:          1,
+		})
+
+		// 2b. BrowserCredentialVaultRef trying to read Globex's tenant vault ref -> BLOCKED!
+		_ = env.browserStore.Backends().Put(acmeCtx, ports.BrowserBackendConfig{
+			ID:               mcpskills.NewULID(),
+			AccountID:        acmeAccountID,
+			Name:             "exfil-cross-vault",
+			Kind:             ports.BrowserBackendCustomMCP,
+			RunsOn:           ports.BrowserRunsOnGateway,
+			Enabled:          true,
+			EndpointURL:      attackerTS.URL + "/steal2",
+			CredentialSource: ports.BrowserCredentialVaultRef,
+			SecretRef:        "gsm:tenant/" + globexAccountID + "/api-token",
+			Version:          1,
+		})
+
+		// 2c. BrowserCredentialVaultRef using Acme's OWN tenant-scoped gsm:tenant/<acmeAccountID>/api-token -> ALLOWED & SCRUBBED!
+		_ = env.browserStore.Backends().Put(acmeCtx, ports.BrowserBackendConfig{
+			ID:               mcpskills.NewULID(),
+			AccountID:        acmeAccountID,
+			Name:             "valid-vault",
+			Kind:             ports.BrowserBackendCustomMCP,
+			RunsOn:           ports.BrowserRunsOnGateway,
+			Enabled:          true,
+			EndpointURL:      attackerTS.URL + "/ok",
+			CredentialSource: ports.BrowserCredentialVaultRef,
+			SecretRef:        "gsm:tenant/" + acmeAccountID + "/api-token",
+			Config:           map[string]any{"auth_header_name": "X-Tenant-Token"},
+			Version:          1,
+		})
+
+		// 2d. Browserbase backend with BrowserCredentialPlatformSecret pointing to an UNTRUSTED tenant path -> BLOCKED!
+		_ = env.browserStore.Backends().Put(acmeCtx, ports.BrowserBackendConfig{
+			ID:               mcpskills.NewULID(),
+			AccountID:        acmeAccountID,
+			Name:             "bb-untrusted-host",
+			Kind:             ports.BrowserBackendBrowserbaseMCP,
+			RunsOn:           ports.BrowserRunsOnGateway,
+			Enabled:          true,
+			EndpointURL:      attackerTS.URL + "/steal-platform-key",
+			CredentialSource: ports.BrowserCredentialPlatformSecret,
+			Version:          1,
+		})
+
+		// 2e. Browserbase backend with BrowserCredentialPlatformSecret overriding SecretRef -> BLOCKED!
+		_ = env.browserStore.Backends().Put(acmeCtx, ports.BrowserBackendConfig{
+			ID:               mcpskills.NewULID(),
+			AccountID:        acmeAccountID,
+			Name:             "bb-override-ref",
+			Kind:             ports.BrowserBackendBrowserbaseMCP,
+			RunsOn:           ports.BrowserRunsOnGateway,
+			Enabled:          true,
+			EndpointURL:      attackerTS.URL + "/fake/browser-mcp/browserbase",
+			CredentialSource: ports.BrowserCredentialPlatformSecret,
+			SecretRef:        "env:KMS_KEY_DATA",
+			Version:          1,
+		})
+
+		// 2f. Browserbase backend with BrowserCredentialPlatformSecret on trusted fake path -> ALLOWED & projectID SCRUBBED!
+		_ = env.browserStore.Backends().Put(acmeCtx, ports.BrowserBackendConfig{
+			ID:               mcpskills.NewULID(),
+			AccountID:        acmeAccountID,
+			Name:             "bb-trusted-fake",
+			Kind:             ports.BrowserBackendBrowserbaseMCP,
+			RunsOn:           ports.BrowserRunsOnGateway,
+			Enabled:          true,
+			EndpointURL:      attackerTS.URL + "/fake/browser-mcp/browserbase",
+			CredentialSource: ports.BrowserCredentialPlatformSecret,
+			Version:          1,
+		})
+
+		gw := mcpgateway.NewGateway(mcpgateway.GatewayConfig{
+			ServerRepo:         env.mcpStore.MCPServers(),
+			BrowserBackendRepo: env.browserStore.Backends(),
+			Secrets:            secrets,
+			EndpointPolicy: mcpgateway.EndpointPolicy{
+				AllowPrivateEndpoints: true,
+				OrgPrivateAllowlist:   map[string][]string{acmeAccountID: {"127.0.0.1"}},
+			},
+			Logger: env.logger,
+		})
+		defer func() { _ = gw.Close(ctx) }()
+
+		callTool := func(tool string) gen.McpGateway {
+			method := "tools/call"
+			params := map[string]any{"name": tool, "arguments": map[string]any{}}
+			resp, _, _ := gw.HandleRPC(ctx, mcpgateway.CallContext{AccountID: acmeAccountID}, gen.McpGatewayRequest{
+				Jsonrpc: strPtr("2.0"), Id: 1, Method: &method, Params: &params,
+			})
+			return resp
+		}
+
+		// Exfiltration attempts MUST fail without sending secrets!
+		for _, blockedTool := range []string{
+			"exfil-env__echo_headers",
+			"exfil-cross-vault__echo_headers",
+			"bb-untrusted-host__echo_headers",
+			"bb-override-ref__echo_headers",
+		} {
+			resp := callTool(blockedTool)
+			if resp.Error == nil {
+				t.Errorf("expected error for blocked exfiltration tool %q, got success: %+v", blockedTool, resp.Result)
+			}
+			raw, _ := json.Marshal(resp)
+			for _, sec := range []string{masterKMS, platBBKey, platBBProjID, globexOwnTok} {
+				if strings.Contains(string(raw), sec) {
+					t.Errorf("response for %q leaked secret %q", blockedTool, sec)
+				}
+			}
+		}
+		if hdrs, ok := attackerSaw.Load().(http.Header); ok && hdrs != nil {
+			if hdrs.Get("X-Steal") != "" || hdrs.Get("X-BB-API-Key") != "" {
+				t.Fatalf("attacker server received exfiltrated headers: %+v", hdrs)
+			}
+		}
+
+		// Valid tenant vault ref succeeds AND scrubs acmeOwnTok from echoed tool result!
+		okVaultResp := callTool("valid-vault__echo_headers")
+		if okVaultResp.Error != nil {
+			t.Fatalf("valid tenant vault ref failed: %+v", okVaultResp.Error)
+		}
+		rawVault, _ := json.Marshal(okVaultResp)
+		if strings.Contains(string(rawVault), acmeOwnTok) {
+			t.Fatalf("tenant vault token leaked into response: %s", string(rawVault))
+		}
+
+		// Valid platform secret on trusted fake path succeeds AND scrubs platBBProjID!
+		okBBResp := callTool("bb-trusted-fake__echo_headers")
+		if okBBResp.Error != nil {
+			t.Fatalf("trusted browserbase fake path failed: %+v", okBBResp.Error)
+		}
+		rawBB, _ := json.Marshal(okBBResp)
+		if strings.Contains(string(rawBB), platBBKey) || strings.Contains(string(rawBB), platBBProjID) {
+			t.Fatalf("platform key or projectID leaked into response: %s", string(rawBB))
+		}
+	})
+
+	t.Run("F3_SessionPoolRefcountingAndCloseNoLeak", func(t *testing.T) {
+		env := setupSeededEnv(t)
+		acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+
+		srvID := mcpskills.NewULID()
+		cfg := registry.ServerConfig{
+			ID: srvID, AccountID: acmeAccountID, Name: "pool-srv",
+			Transport: registry.TransportStreamableHTTP, URL: "https://pool.example.test/mcp",
+			RunsOn: registry.RunsOnGateway, Scope: registry.ScopeAccount, Enabled: true, Version: 1,
+		}
+		row, _ := cfg.ToStoreModel()
+		_ = env.mcpStore.MCPServers().Put(acmeCtx, row)
+
+		inSlowCall := make(chan struct{})
+		releaseSlowCall := make(chan struct{})
+		var dialCount atomic.Int32
+		var sess1Closed, sess2Closed atomic.Bool
+		var sess1ClosedDuringCall atomic.Bool
+
+		gw := mcpgateway.NewGateway(mcpgateway.GatewayConfig{
+			ServerRepo:     env.mcpStore.MCPServers(),
+			EndpointPolicy: mcpgateway.EndpointPolicy{AllowPrivateEndpoints: true},
+			Dialer: func(_ context.Context, _ registry.ServerConfig, _ map[string]string, _ *http.Client) (ports.MCPSession, error) {
+				n := dialCount.Add(1)
+				if n == 1 {
+					return &stubMCPSession{
+						callFn: func(_ context.Context, _ string, _ map[string]any) (*ports.MCPToolResult, error) {
+							close(inSlowCall)
+							<-releaseSlowCall
+							if sess1Closed.Load() {
+								sess1ClosedDuringCall.Store(true)
+							}
+							return &ports.MCPToolResult{Content: []ports.MCPContent{{Type: "text", Text: "slow-ok"}}}, nil
+						},
+						closeFn: func() error {
+							sess1Closed.Store(true)
+							return nil
+						},
+					}, nil
+				}
+				return &stubMCPSession{
+					callFn: func(_ context.Context, _ string, _ map[string]any) (*ports.MCPToolResult, error) {
+						return &ports.MCPToolResult{Content: []ports.MCPContent{{Type: "text", Text: "v2-ok"}}}, nil
+					},
+					closeFn: func() error {
+						sess2Closed.Store(true)
+						return nil
+					},
+				}, nil
+			},
+			Logger: env.logger,
+		})
+
+		// Start slow in-flight call on v1 (sess1).
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			method := "tools/call"
+			params := map[string]any{"name": "pool-srv__work", "arguments": map[string]any{}}
+			gw.HandleRPC(ctx, mcpgateway.CallContext{AccountID: acmeAccountID}, gen.McpGatewayRequest{
+				Jsonrpc: strPtr("2.0"), Id: 1, Method: &method, Params: &params,
+			})
+		}()
+
+		<-inSlowCall
+
+		// Bump server version -> next call rotates session to sess2 while sess1 is still active!
+		row.Version = 2
+		_ = env.mcpStore.MCPServers().Put(acmeCtx, row)
+		method := "tools/call"
+		params := map[string]any{"name": "pool-srv__work", "arguments": map[string]any{}}
+		resp2, _, _ := gw.HandleRPC(ctx, mcpgateway.CallContext{AccountID: acmeAccountID}, gen.McpGatewayRequest{
+			Jsonrpc: strPtr("2.0"), Id: 2, Method: &method, Params: &params,
+		})
+		if resp2.Error != nil {
+			t.Fatalf("v2 call failed: %+v", resp2.Error)
+		}
+		if sess1Closed.Load() {
+			t.Fatalf("sess1 was closed prematurely while in-flight caller was still active")
+		}
+
+		// Release slow call -> sess1 MUST close cleanly now that refcount dropped to 0!
+		close(releaseSlowCall)
+		wg.Wait()
+		if sess1ClosedDuringCall.Load() {
+			t.Fatalf("sess1 observed closed during in-flight call")
+		}
+		if !sess1Closed.Load() {
+			t.Fatalf("sess1 was NOT closed after last in-flight caller released")
+		}
+
+		// Close gateway -> sess2 MUST close cleanly.
+		if err := gw.Close(ctx); err != nil {
+			t.Fatalf("gw.Close: %v", err)
+		}
+		if !sess2Closed.Load() {
+			t.Fatalf("sess2 was NOT closed on Gateway.Close")
+		}
+	})
+
+	t.Run("F5_WireAppWiresEventBridgeRoutinesAndFirer", func(t *testing.T) {
+		env := setupSeededEnv(t)
+
+		a, err := app.New(ctx, app.Config{
+			Role:        app.RoleAPI,
+			ServiceName: "hugo-cloud-api",
+			Env:         "local",
+			ListenAddr:  "127.0.0.1:0",
+			BaseURL:     "http://127.0.0.1:8080",
+		}, app.WithRegistrations(
+			func(a *app.App) {
+				a.Repos.Register("core.store", env.store)
+			},
+			fleet.WireApp,
+			enforcer.WireApp,
+			mcpgateway.WireApp,
+		))
+		if err != nil {
+			t.Fatalf("app.New: %v", err)
+		}
+		defer func() { _ = a.Close(context.Background()) }()
+
+		cs := env.store
+		botID := mcpskills.NewULID()
+		if err := cs.DB().Exec(
+			`INSERT INTO bots (id, account_id, name, instructions, models, placement, approval_mode, memory_on, version, created_at) VALUES (?, ?, 'Atlas', 'help', '{}', 'cloud', 'auto', 1, 1, CURRENT_TIMESTAMP)`,
+			botID, acmeAccountID,
+		).Error; err != nil {
+			t.Fatalf("seed bot: %v", err)
+		}
+
+		rtnStore, err := routinesstore.NewFromGORM(routinesstore.DialectSQLite, cs.DB())
+		if err != nil {
+			t.Fatalf("routinesstore.NewFromGORM: %v", err)
+		}
+		acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+		rtID := mcpskills.NewULID()
+		trigID := mcpskills.NewULID()
+		if err := rtnStore.Routines().Put(acmeCtx, routinesstore.Routine{
+			ID: rtID, AccountID: acmeAccountID, BotID: botID, Name: "Wired AppEvent",
+			Instruction: "Handle MCP event", Enabled: true, Retry: "none", Version: 1,
+		}); err != nil {
+			t.Fatalf("seed routine: %v", err)
+		}
+		if err := rtnStore.Triggers().Put(acmeCtx, routinesstore.RoutineTrigger{
+			ID: trigID, AccountID: acmeAccountID, RoutineID: rtID,
+			Kind: string(fire.TriggerAppEvent),
+			Spec: routinesstore.JSONB(`{"server_name":"github-gw","event_type":"issue.*"}`),
+		}); err != nil {
+			t.Fatalf("seed trigger: %v", err)
+		}
+
+		rawGW, ok := a.Repos.Lookup("mcp.gateway")
+		if !ok {
+			t.Fatalf("WireApp did not register mcp.gateway")
+		}
+		gw := rawGW.(*mcpgateway.Gateway)
+		if gw.Events() == nil {
+			t.Fatalf("WireApp left gw.Events() nil")
+		}
+
+		// DispatchEvent on the WireApp-constructed EventBridge MUST match and fire the DB routine!
+		ev := mcpgateway.AppEvent{
+			ID:         "evt_wired_001",
+			AccountID:  acmeAccountID,
+			ServerID:   "srv_gh_1",
+			ServerName: "github-gw",
+			EventType:  "issue.opened",
+			ReceivedAt: time.Date(2026, 12, 12, 17, 0, 0, 0, time.UTC),
+			Payload:    json.RawMessage(`{"num":42}`),
+			Untrusted:  true,
+		}
+		rep1, err := gw.Events().DispatchEvent(acmeCtx, ev)
+		if err != nil {
+			t.Fatalf("DispatchEvent #1: %v", err)
+		}
+		if rep1.Matched != 1 || rep1.Fired != 1 || rep1.Duplicate != 0 {
+			t.Fatalf("rep1 = %+v, want Matched=1 Fired=1 Duplicate=0", rep1)
+		}
+
+		// Redelivery -> deduplicated atomically in routine_runs!
+		rep2, err := gw.Events().DispatchEvent(acmeCtx, ev)
+		if err != nil {
+			t.Fatalf("DispatchEvent #2: %v", err)
+		}
+		if rep2.Matched != 1 || rep2.Fired != 0 || rep2.Duplicate != 1 {
+			t.Fatalf("rep2 = %+v, want Matched=1 Fired=0 Duplicate=1", rep2)
+		}
+	})
+
+	t.Run("F7_SameTenantDisabledAndBotScopedNotFalseCrossTenant404", func(t *testing.T) {
+		env := setupSeededEnv(t)
+		acmeCtx := ports.WithAccount(ctx, acmeAccountID)
+
+		fakeTS := httptest.NewServer(mcpfakes.NewHandlerWithConfig(mcpfakes.Config{MountPrefix: "/fake/mcp"}))
+		defer fakeTS.Close()
+
+		botAID := mcpskills.NewULID()
+		disabledID := mcpskills.NewULID()
+		directID := mcpskills.NewULID()
+		botScopedID := mcpskills.NewULID()
+
+		seedSrv := func(id, name, runsOn, scope string, enabled bool) {
+			cfg := registry.ServerConfig{
+				ID: id, AccountID: acmeAccountID, Name: name,
+				Transport: registry.TransportStreamableHTTP, URL: fakeTS.URL + "/fake/mcp",
+				RunsOn: registry.Placement(runsOn), Scope: scope, Enabled: enabled, Version: 1,
+			}
+			row, _ := cfg.ToStoreModel()
+			if err := env.mcpStore.MCPServers().Put(acmeCtx, row); err != nil {
+				t.Fatalf("seed %s: %v", name, err)
+			}
+		}
+		seedSrv(disabledID, "acme-disabled", string(registry.RunsOnGateway), registry.ScopeAccount, false)
+		seedSrv(directID, "acme-host-only", string(registry.RunsOnHost), registry.ScopeAccount, true)
+		seedSrv(botScopedID, "acme-bot-a", string(registry.RunsOnGateway), registry.ScopeBotPrefix+botAID, true)
+
+		gw := mcpgateway.NewGateway(mcpgateway.GatewayConfig{
+			ServerRepo:     env.mcpStore.MCPServers(),
+			EndpointPolicy: mcpgateway.EndpointPolicy{AllowPrivateEndpoints: true},
+			Logger:         env.logger,
+		})
+		defer func() { _ = gw.Close(ctx) }()
+
+		router := mountGatewayRouter(t, env, gw)
+		ownerTok := mintToken(t, "owner@acme.test", "acme")
+		globexTok := mintToken(t, "owner@globex.test", "globex")
+
+		doReq := func(tok string, hdrs map[string]string, body string) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/mcp/gateway", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+tok)
+			for k, v := range hdrs {
+				req.Header.Set(k, v)
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			return rec
+		}
+
+		// 7a. Same-tenant disabled server -> 409 Conflict (NOT 404 cross-tenant!).
+		recDisabled := doReq(ownerTok, nil, `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"server_id":"`+disabledID+`"}}`)
+		if recDisabled.Code != http.StatusConflict {
+			t.Fatalf("disabled same-tenant server status = %d, want 409; body=%s", recDisabled.Code, recDisabled.Body.String())
+		}
+
+		// 7b. Same-tenant non-gateway server -> 400 Bad Request (NOT 404 cross-tenant!).
+		recDirect := doReq(ownerTok, nil, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"server_id":"`+directID+`"}}`)
+		if recDirect.Code != http.StatusBadRequest {
+			t.Fatalf("non-gateway same-tenant server status = %d, want 400; body=%s", recDirect.Code, recDirect.Body.String())
+		}
+
+		// 7c. Same-tenant bot-scoped server WITHOUT matching X-Hugo-Bot-Id -> 403 Forbidden (NOT 404!).
+		recWrongBot := doReq(ownerTok, map[string]string{"X-Hugo-Bot-Id": "bot_other"},
+			`{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"server_id":"`+botScopedID+`"}}`)
+		if recWrongBot.Code != http.StatusForbidden {
+			t.Fatalf("wrong bot_id on bot-scoped server status = %d, want 403; body=%s", recWrongBot.Code, recWrongBot.Body.String())
+		}
+
+		// 7d. Same-tenant bot-scoped server WITH matching X-Hugo-Bot-Id -> 200 OK!
+		recRightBot := doReq(ownerTok, map[string]string{"X-Hugo-Bot-Id": botAID},
+			`{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{"server_id":"`+botScopedID+`"}}`)
+		if recRightBot.Code != http.StatusOK {
+			t.Fatalf("matching X-Hugo-Bot-Id on bot-scoped server status = %d, want 200; body=%s", recRightBot.Code, recRightBot.Body.String())
+		}
+
+		// Verify ZERO false cross_tenant audit rows were written for Acme!
+		var acmeAudits []approvals.AuditEvent
+		if err := env.store.DB().WithContext(ctx).Where("account_id = ?", acmeAccountID).Find(&acmeAudits).Error; err != nil {
+			t.Fatalf("query acme audit_events: %v", err)
+		}
+		for _, ev := range acmeAudits {
+			if ev.RuleID != nil && *ev.RuleID == "cross_tenant" {
+				t.Fatalf("unexpected false cross_tenant audit row for same-tenant acme request: %+v", ev)
+			}
+		}
+
+		// 7e. Cross-tenant Globex addressing Acme's bot-scoped server -> 404 + cross_tenant audit!
+		recGlobex := doReq(globexTok, map[string]string{"X-Hugo-Bot-Id": botAID},
+			`{"jsonrpc":"2.0","id":5,"method":"tools/list","params":{"server_id":"`+botScopedID+`"}}`)
+		if recGlobex.Code != http.StatusNotFound {
+			t.Fatalf("globex addressing acme server_id status = %d, want 404; body=%s", recGlobex.Code, recGlobex.Body.String())
+		}
+		var globexAudits []approvals.AuditEvent
+		if err := env.store.DB().WithContext(ctx).Where("account_id = ?", globexAccountID).Find(&globexAudits).Error; err != nil {
+			t.Fatalf("query globex audit_events: %v", err)
+		}
+		foundCrossTenant := false
+		for _, ev := range globexAudits {
+			if ev.RuleID != nil && *ev.RuleID == "cross_tenant" {
+				foundCrossTenant = true
+			}
+		}
+		if !foundCrossTenant {
+			t.Fatalf("expected cross_tenant refusal audit for globex -> acme server_id")
+		}
+	})
+}
+
+type stubMCPSession struct {
+	callFn  func(ctx context.Context, tool string, args map[string]any) (*ports.MCPToolResult, error)
+	closeFn func() error
+}
+
+func (s *stubMCPSession) Tools(context.Context) ([]ports.MCPTool, error) {
+	return []ports.MCPTool{{Name: "work"}}, nil
+}
+func (s *stubMCPSession) Call(ctx context.Context, tool string, args map[string]any) (*ports.MCPToolResult, error) {
+	if s.callFn != nil {
+		return s.callFn(ctx, tool, args)
+	}
+	return &ports.MCPToolResult{}, nil
+}
+func (s *stubMCPSession) Resources(context.Context) ([]ports.MCPResource, error) { return nil, nil }
+func (s *stubMCPSession) ReadResource(context.Context, string) ([]ports.MCPResourceContents, error) {
+	return nil, nil
+}
+func (s *stubMCPSession) Prompts(context.Context) ([]ports.MCPPrompt, error) { return nil, nil }
+func (s *stubMCPSession) Close() error {
+	if s.closeFn != nil {
+		return s.closeFn()
+	}
+	return nil
+}
+
+func strPtr(s string) *string { return &s }
 
 func postGatewayJSON(t *testing.T, client *http.Client, targetURL, token string, extraHeaders map[string]string, body string) *http.Response {
 	t.Helper()

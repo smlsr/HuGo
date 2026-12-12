@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -20,6 +21,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
+	gen "github.com/hugo-ai/hugo/api/gen"
 	mcpoauth "github.com/hugo-ai/hugo/internal/mcp/oauth"
 	"github.com/hugo-ai/hugo/internal/mcp/registry"
 	"github.com/hugo-ai/hugo/internal/routines/fire"
@@ -28,9 +30,10 @@ import (
 )
 
 const (
-	// EventTopicAppEvent is the ports.Bus topic published whenever a gateway
-	// MCP server emits an SSE event converted into a sanitized AppEvent.
-	EventTopicAppEvent = "mcp.gateway.app_event"
+	// EventTopicRoutineFired is the registered AsyncAPI topic published as a
+	// canonical gen.EventEnvelope whenever an SSE event claims and fires an
+	// enabled tenant `app_event` routine trigger.
+	EventTopicRoutineFired = string(gen.EventTypeRoutineFired)
 
 	// MaxSSEEventBytes caps any single SSE event frame read from a gateway server.
 	MaxSSEEventBytes = 1 << 20 // 1 MiB
@@ -111,42 +114,47 @@ type DispatchReport struct {
 
 // EventBridgeConfig configures an EventBridge.
 type EventBridgeConfig struct {
-	Vault          *TokenVault
-	EndpointPolicy EndpointPolicy
-	HTTPClient     *http.Client
-	Routines       RoutineSource
-	Firer          *fire.Firer
-	Bus            ports.Bus
-	Clock          ports.Clock
-	Logger         *slog.Logger
-	Tracer         trace.Tracer
-	Scrubber       *SecretScrubber
-	RoutineFires   telemetry.Int64Counter
-	ReconnectMin   time.Duration
-	ReconnectMax   time.Duration
+	Vault           *TokenVault
+	EndpointPolicy  EndpointPolicy
+	HTTPClient      *http.Client
+	Routines        RoutineSource
+	RoutineResolver func() RoutineSource
+	Firer           *fire.Firer
+	FirerResolver   func() *fire.Firer
+	Bus             ports.Bus
+	Clock           ports.Clock
+	Logger          *slog.Logger
+	Tracer          trace.Tracer
+	Scrubber        *SecretScrubber
+	RoutineFires    telemetry.Int64Counter
+	ReconnectMin    time.Duration
+	ReconnectMax    time.Duration
 }
 
 // EventBridge subscribes to Server-Sent Events from connected gateway MCP
 // servers and turns them into tenant-isolated, at-most-once `app_event`
 // routine triggers.
 type EventBridge struct {
-	vault          *TokenVault
-	endpointPolicy EndpointPolicy
-	httpClient     *http.Client
-	routines       RoutineSource
-	firer          *fire.Firer
-	bus            ports.Bus
-	clock          ports.Clock
-	logger         *slog.Logger
-	tracer         trace.Tracer
-	scrubber       *SecretScrubber
-	routineFires   telemetry.Int64Counter
-	reconnectMin   time.Duration
-	reconnectMax   time.Duration
+	vault           *TokenVault
+	endpointPolicy  EndpointPolicy
+	httpClient      *http.Client
+	routines        RoutineSource
+	routineResolver func() RoutineSource
+	firer           *fire.Firer
+	firerResolver   func() *fire.Firer
+	bus             ports.Bus
+	clock           ports.Clock
+	logger          *slog.Logger
+	tracer          trace.Tracer
+	scrubber        *SecretScrubber
+	routineFires    telemetry.Int64Counter
+	reconnectMin    time.Duration
+	reconnectMax    time.Duration
 
 	mu       sync.Mutex
 	watchers map[string]context.CancelFunc
 	wg       sync.WaitGroup
+	eventSeq atomic.Int64
 }
 
 // NewEventBridge constructs an EventBridge.
@@ -172,21 +180,71 @@ func NewEventBridge(cfg EventBridgeConfig) *EventBridge {
 		rMax = defaultSSEReconnectMax
 	}
 	return &EventBridge{
-		vault:          cfg.Vault,
-		endpointPolicy: cfg.EndpointPolicy,
-		httpClient:     cfg.HTTPClient,
-		routines:       cfg.Routines,
-		firer:          cfg.Firer,
-		bus:            cfg.Bus,
-		clock:          clk,
-		logger:         cfg.Logger,
-		tracer:         tr,
-		scrubber:       scrubber,
-		routineFires:   cfg.RoutineFires,
-		reconnectMin:   rMin,
-		reconnectMax:   rMax,
-		watchers:       make(map[string]context.CancelFunc),
+		vault:           cfg.Vault,
+		endpointPolicy:  cfg.EndpointPolicy,
+		httpClient:      cfg.HTTPClient,
+		routines:        cfg.Routines,
+		routineResolver: cfg.RoutineResolver,
+		firer:           cfg.Firer,
+		firerResolver:   cfg.FirerResolver,
+		bus:             cfg.Bus,
+		clock:           clk,
+		logger:          cfg.Logger,
+		tracer:          tr,
+		scrubber:        scrubber,
+		routineFires:    cfg.RoutineFires,
+		reconnectMin:    rMin,
+		reconnectMax:    rMax,
+		watchers:        make(map[string]context.CancelFunc),
 	}
+}
+
+// SetRoutines updates the RoutineSource used to match tenant `app_event` triggers.
+func (b *EventBridge) SetRoutines(src RoutineSource) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.routines = src
+	b.mu.Unlock()
+}
+
+// SetFirer updates the routine Firer used to claim and dispatch matched triggers.
+func (b *EventBridge) SetFirer(f *fire.Firer) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.firer = f
+	b.mu.Unlock()
+}
+
+func (b *EventBridge) resolveRoutines() RoutineSource {
+	b.mu.Lock()
+	src := b.routines
+	resolver := b.routineResolver
+	b.mu.Unlock()
+	if src != nil {
+		return src
+	}
+	if resolver != nil {
+		return resolver()
+	}
+	return nil
+}
+
+func (b *EventBridge) resolveFirer() *fire.Firer {
+	b.mu.Lock()
+	f := b.firer
+	resolver := b.firerResolver
+	b.mu.Unlock()
+	if f != nil {
+		return f
+	}
+	if resolver != nil {
+		return resolver()
+	}
+	return nil
 }
 
 // ParseSSEStream reads bounded Server-Sent Event frames from r and invokes
@@ -376,8 +434,11 @@ func (b *EventBridge) frameToAppEvent(accountID string, server registry.ServerCo
 	}
 }
 
-// DispatchEvent publishes ev on ports.Bus (when configured) and fires every
-// enabled matching `app_event` routine trigger strictly within ev.AccountID.
+// DispatchEvent matches ev against enabled `app_event` routine triggers
+// strictly within ev.AccountID, fires each match at-most-once via fire.Firer,
+// and publishes a canonical registered AsyncAPI `routine.fired` EventEnvelope
+// onto ports.Bus for each claimed fire (never broadcasting raw untrusted SSE
+// payloads or unregistered topics).
 func (b *EventBridge) DispatchEvent(ctx context.Context, ev AppEvent) (DispatchReport, error) {
 	ctx, span := b.tracer.Start(ctx, "mcpgateway.event_dispatch",
 		trace.WithAttributes(attribute.String("trigger_kind", string(fire.TriggerAppEvent))),
@@ -399,18 +460,14 @@ func (b *EventBridge) DispatchEvent(ctx context.Context, ev AppEvent) (DispatchR
 
 	report := DispatchReport{Event: ev}
 
-	if b.bus != nil {
-		if raw, err := json.Marshal(ev); err == nil {
-			_ = b.bus.Publish(ctx, EventTopicAppEvent, raw)
-		}
-	}
-
-	if b.routines == nil || b.firer == nil {
-		span.SetStatus(codes.Ok, "published_only")
+	routineSource := b.resolveRoutines()
+	firer := b.resolveFirer()
+	if routineSource == nil || firer == nil {
+		span.SetStatus(codes.Ok, "no_routine_dispatcher")
 		return report, nil
 	}
 
-	routines, err := b.routines.ListEnabledAppEventRoutines(ctx)
+	routines, err := routineSource.ListEnabledAppEventRoutines(ctx)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "list_routines_failed")
@@ -439,7 +496,7 @@ func (b *EventBridge) DispatchEvent(ctx context.Context, ev AppEvent) (DispatchR
 				continue
 			}
 			report.Matched++
-			res, fireErr := b.firer.Fire(ctx, fire.Request{
+			res, fireErr := firer.Fire(ctx, fire.Request{
 				Routine:       rt,
 				Trigger:       trig,
 				ScheduledAt:   ev.ReceivedAt,
@@ -458,6 +515,7 @@ func (b *EventBridge) DispatchEvent(ctx context.Context, ev AppEvent) (DispatchR
 				report.Fired++
 				report.FireIDs = append(report.FireIDs, res.FireID)
 				b.recordRoutineFire(ctx, "ok")
+				b.publishRoutineFired(ctx, accountID, rt, trig, res, ev.ReceivedAt)
 			} else {
 				report.Duplicate++
 				b.recordRoutineFire(ctx, "duplicate")
@@ -474,6 +532,42 @@ func (b *EventBridge) DispatchEvent(ctx context.Context, ev AppEvent) (DispatchR
 	)
 	span.SetStatus(codes.Ok, "dispatched")
 	return report, nil
+}
+
+func (b *EventBridge) publishRoutineFired(
+	ctx context.Context,
+	accountID string,
+	rt fire.Routine,
+	trig fire.Trigger,
+	res fire.Result,
+	at time.Time,
+) {
+	if b.bus == nil {
+		return
+	}
+	status := string(res.Run.Status)
+	if status == "" {
+		status = string(fire.StatusDispatched)
+	}
+	env := gen.EventEnvelope{
+		Type:      EventTopicRoutineFired,
+		AccountID: accountID,
+		DeviceID:  "hugo-cloud",
+		Seq:       b.eventSeq.Add(1),
+		Fence:     0,
+		At:        at.UTC(),
+		BotID:     rt.BotID,
+	}
+	firedEv := gen.RoutineFiredEvent{
+		FireID:      res.FireID,
+		RoutineID:   rt.ID,
+		Status:      status,
+		ScheduledAt: at.UTC().Format(time.RFC3339),
+		TriggerID:   trig.ID,
+	}
+	if payload, err := gen.EncodeEventEnvelope(env, firedEv); err == nil {
+		_ = b.bus.Publish(ctx, EventTopicRoutineFired, payload)
+	}
 }
 
 // WatchServerOnce opens a single SSE stream (`GET <server.URL>` with

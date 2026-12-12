@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -31,12 +32,15 @@ import (
 	mcphttp "github.com/hugo-ai/hugo/internal/mcp/http"
 	mcpoauth "github.com/hugo-ai/hugo/internal/mcp/oauth"
 	"github.com/hugo-ai/hugo/internal/mcp/registry"
+	"github.com/hugo-ai/hugo/internal/routines/fire"
 	"github.com/hugo-ai/hugo/internal/store/approvals"
 	"github.com/hugo-ai/hugo/internal/store/browserbackends"
 	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
+	routinesstore "github.com/hugo-ai/hugo/internal/store/routines"
 	"github.com/hugo-ai/hugo/internal/telemetry"
 	"github.com/hugo-ai/hugo/pkg/ports"
+	"gorm.io/gorm"
 )
 
 const (
@@ -123,9 +127,65 @@ type poolKey struct {
 	id        string
 }
 
+// managedSession reference-counts an upstream ports.MCPSession so retiring or
+// rotating a session detaches it immediately from the pool and closes it only
+// after its last active in-flight caller returns.
+type managedSession struct {
+	mu        sync.Mutex
+	sess      ports.MCPSession
+	refs      int
+	retired   bool
+	closeOnce sync.Once
+	closeErr  error
+}
+
+func (m *managedSession) acquire() {
+	m.mu.Lock()
+	m.refs++
+	m.mu.Unlock()
+}
+
+func (m *managedSession) closeSession() error {
+	m.closeOnce.Do(func() {
+		if m.sess != nil {
+			m.closeErr = m.sess.Close()
+		}
+	})
+	return m.closeErr
+}
+
+func (m *managedSession) retire() error {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	m.retired = true
+	shouldClose := m.refs == 0
+	m.mu.Unlock()
+	if shouldClose {
+		return m.closeSession()
+	}
+	return nil
+}
+
+func (m *managedSession) release() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	if m.refs > 0 {
+		m.refs--
+	}
+	shouldClose := m.retired && m.refs == 0
+	m.mu.Unlock()
+	if shouldClose {
+		_ = m.closeSession()
+	}
+}
+
 type pooledSession struct {
 	mu           sync.Mutex
-	session      ports.MCPSession
+	current      *managedSession
 	version      int64
 	endpoint     string
 	authDigest   string
@@ -238,13 +298,12 @@ func (g *Gateway) Close(ctx context.Context) error {
 	var firstErr error
 	for _, entry := range entries {
 		entry.mu.Lock()
-		if entry.session != nil {
-			if err := entry.session.Close(); err != nil && firstErr == nil {
-				firstErr = err
-			}
-			entry.session = nil
-		}
+		old := entry.current
+		entry.current = nil
 		entry.mu.Unlock()
+		if err := old.retire(); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
 	if g.events != nil {
 		if err := g.events.Close(ctx); err != nil && firstErr == nil {
@@ -255,6 +314,9 @@ func (g *Gateway) Close(ctx context.Context) error {
 }
 
 func (g *Gateway) defaultDial(ctx context.Context, cfg registry.ServerConfig, headers map[string]string, client *http.Client) (ports.MCPSession, error) {
+	// Never pass process-wide g.secrets to mcphttp.Connect; resolveMCPHeaders and
+	// resolveBrowserBackendHeaders already resolved authorized credentials strictly
+	// server-side into headers.
 	opts := []mcphttp.Option{
 		mcphttp.WithHTTPClient(client),
 		mcphttp.WithHeaders(headers),
@@ -262,9 +324,6 @@ func (g *Gateway) defaultDial(ctx context.Context, cfg registry.ServerConfig, he
 		mcphttp.WithLogger(g.logger),
 		mcphttp.WithTracer(g.tracer),
 		mcphttp.WithLogContext(cfg.AccountID, "", ""),
-	}
-	if g.secrets != nil {
-		opts = append(opts, mcphttp.WithSecrets(g.secrets))
 	}
 	return mcphttp.Connect(ctx, cfg, opts...)
 }
@@ -783,34 +842,40 @@ func withSessionTyped[T any](
 		return zero, err
 	}
 
-	entry, err := g.getOrCreatePoolEntry(poolKey{
+	key := poolKey{
 		accountID: cc.AccountID,
 		kind:      target.kind,
 		id:        target.id,
-	})
+	}
+	entry, err := g.getOrCreatePoolEntry(key)
 	if err != nil {
 		return zero, err
 	}
 
-	sess, bearerUsed, err := g.ensureSession(ctx, entry, target, reqScrubber, false, "")
+	ms, bearerUsed, err := g.ensureSession(ctx, key, entry, target, reqScrubber, false, nil, "")
 	if err != nil {
 		return zero, err
 	}
 
-	res, callErr := fn(sess)
+	runCall := func(s *managedSession) (T, error) {
+		defer s.release()
+		return fn(s.sess)
+	}
+
+	res, callErr := runCall(ms)
 	if callErr == nil {
 		return res, nil
 	}
 
 	// On HTTP 401 for an OAuth gateway server, single-flight refresh the token,
-	// rebuild the pooled upstream session, and retry once without prompting
-	// another device sign-in.
+	// rebuild the pooled upstream session (only if entry.current is still ms),
+	// and retry once without prompting another device sign-in.
 	if target.kind == targetKindMCP && g.vault != nil && bearerUsed != "" && isAuthFailure(callErr) {
-		sess2, _, rErr := g.ensureSession(ctx, entry, target, reqScrubber, true, bearerUsed)
+		ms2, _, rErr := g.ensureSession(ctx, key, entry, target, reqScrubber, true, ms, bearerUsed)
 		if rErr != nil {
 			return zero, rErr
 		}
-		return fn(sess2)
+		return runCall(ms2)
 	}
 	return zero, callErr
 }
@@ -829,16 +894,77 @@ func (g *Gateway) getOrCreatePoolEntry(key poolKey) (*pooledSession, error) {
 	return entry, nil
 }
 
+func (g *Gateway) commitPooledSession(
+	key poolKey,
+	entry *pooledSession,
+	sess ports.MCPSession,
+	version int64,
+	endpoint string,
+	authDigest string,
+	bearer string,
+) (*managedSession, error) {
+	// Re-check g.closed under poolMu before storing/returning a newly dialed
+	// session so Gateway.Close racing with a dial can never leak a session.
+	g.poolMu.Lock()
+	if g.closed || g.pool[key] != entry {
+		g.poolMu.Unlock()
+		_ = sess.Close()
+		return nil, ports.ErrMCPSessionClosed
+	}
+	ms := &managedSession{
+		sess: sess,
+		refs: 1, // caller owns one reference
+	}
+	entry.current = ms
+	entry.version = version
+	entry.endpoint = endpoint
+	entry.authDigest = authDigest
+	entry.bearerToken = bearer
+	entry.lastUsedAt = g.clock.Now().UTC()
+	entry.healthyState = registry.HealthHealthy
+	g.poolMu.Unlock()
+	return ms, nil
+}
+
 func (g *Gateway) ensureSession(
 	ctx context.Context,
+	key poolKey,
 	entry *pooledSession,
 	target gatewayTarget,
 	reqScrubber *SecretScrubber,
 	forceRefresh bool,
+	failedMS *managedSession,
 	rejectedBearer string,
-) (ports.MCPSession, string, error) {
+) (*managedSession, string, error) {
+	var retiredOld *managedSession
+	defer func() {
+		// Retire any detached session outside entry.mu so Close() never stalls the pool.
+		if retiredOld != nil {
+			_ = retiredOld.retire()
+		}
+	}()
+
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
+
+	g.poolMu.Lock()
+	isClosed := g.closed || g.pool[key] != entry
+	g.poolMu.Unlock()
+	if isClosed {
+		return nil, "", ports.ErrMCPSessionClosed
+	}
+
+	// If a concurrent caller already rotated the session after failedMS hit 401,
+	// reuse the newly dialed session instead of tearing it down again.
+	if forceRefresh && failedMS != nil &&
+		entry.current != nil &&
+		entry.current != failedMS &&
+		entry.version == target.version &&
+		entry.endpoint == target.endpointURL {
+		entry.current.acquire()
+		entry.lastUsedAt = g.clock.Now().UTC()
+		return entry.current, entry.bearerToken, nil
+	}
 
 	strictCustomBrowser := target.kind == targetKindBrowser &&
 		target.browserBackend != nil &&
@@ -856,17 +982,18 @@ func (g *Gateway) ensureSession(
 	authDigest := digestHeaders(headers)
 
 	if !forceRefresh &&
-		entry.session != nil &&
+		entry.current != nil &&
 		entry.version == target.version &&
 		entry.endpoint == target.endpointURL &&
 		entry.authDigest == authDigest {
+		entry.current.acquire()
 		entry.lastUsedAt = g.clock.Now().UTC()
-		return entry.session, entry.bearerToken, nil
+		return entry.current, entry.bearerToken, nil
 	}
 
-	if entry.session != nil {
-		_ = entry.session.Close()
-		entry.session = nil
+	if entry.current != nil {
+		retiredOld = entry.current
+		entry.current = nil
 	}
 
 	timeout := target.timeout
@@ -903,27 +1030,21 @@ func (g *Gateway) ensureSession(
 			if dialErr2 != nil {
 				return nil, "", g.scrubError(dialErr2, reqScrubber)
 			}
-			entry.session = sess2
-			entry.version = target.version
-			entry.endpoint = target.endpointURL
-			entry.authDigest = digestHeaders(headers2)
-			entry.bearerToken = bearer2
-			entry.lastUsedAt = g.clock.Now().UTC()
-			entry.healthyState = registry.HealthHealthy
-			return sess2, bearer2, nil
+			ms2, cErr := g.commitPooledSession(key, entry, sess2, target.version, target.endpointURL, digestHeaders(headers2), bearer2)
+			if cErr != nil {
+				return nil, "", cErr
+			}
+			return ms2, bearer2, nil
 		}
 		entry.healthyState = registry.HealthUnhealthy
 		return nil, "", g.scrubError(dialErr, reqScrubber)
 	}
 
-	entry.session = sess
-	entry.version = target.version
-	entry.endpoint = target.endpointURL
-	entry.authDigest = authDigest
-	entry.bearerToken = bearer
-	entry.lastUsedAt = g.clock.Now().UTC()
-	entry.healthyState = registry.HealthHealthy
-	return sess, bearer, nil
+	ms, cErr := g.commitPooledSession(key, entry, sess, target.version, target.endpointURL, authDigest, bearer)
+	if cErr != nil {
+		return nil, "", cErr
+	}
+	return ms, bearer, nil
 }
 
 func (g *Gateway) resolveTargetHeaders(
@@ -959,13 +1080,23 @@ func (g *Gateway) resolveMCPHeaders(
 			if key == "" || val == "" {
 				continue
 			}
-			if isSecretRefValue(val) && g.secrets != nil {
-				resolved, err := g.secrets.Get(ctx, val)
+			prefix, candidate := splitAuthSchemeRef(val)
+			if isSecretRefValue(candidate) {
+				// Prevent process-wide secret exfiltration: tenant-configured MCP server
+				// headers may only resolve strictly tenant-scoped refs for target.accountID.
+				if err := ValidateTenantSecretRef(target.accountID, candidate); err != nil {
+					return nil, "", err
+				}
+				if g.secrets == nil {
+					return nil, "", fmt.Errorf("mcpgateway: secrets store not configured: %w", mcphttp.ErrAuthRequired)
+				}
+				resolved, err := g.secrets.Get(ctx, candidate)
 				if err != nil {
 					return nil, "", fmt.Errorf("mcpgateway: resolve server header secret failed: %w", mcphttp.ErrAuthRequired)
 				}
-				val = strings.TrimSpace(resolved)
-				g.registerSecret(reqScrubber, val)
+				resolved = strings.TrimSpace(resolved)
+				g.registerSecret(reqScrubber, resolved)
+				val = prefix + resolved
 			}
 			headers[key] = val
 		}
@@ -1111,33 +1242,67 @@ func (g *Gateway) resolveBrowserBackendHeaders(
 			creds.apiKey = trimmed
 		}
 
-	case ports.BrowserCredentialPlatformSecret, ports.BrowserCredentialVaultRef:
+	case ports.BrowserCredentialPlatformSecret:
 		if g.secrets == nil {
 			return nil, fmt.Errorf("%w: platform secrets store not configured", cloudmcp.ErrCredentialsUnavailable)
 		}
-		ref := strings.TrimSpace(b.SecretRef)
-		if ref == "" {
-			switch b.Kind {
-			case ports.BrowserBackendBrowserbaseMCP:
-				ref = cloudmcp.DefaultBrowserbaseAPIKeySecretRef
-			case ports.BrowserBackendKernelMCP:
-				ref = cloudmcp.DefaultKernelAPIKeySecretRef
-			}
+		// Never attach platform provider secrets to custom-mcp-browser or any
+		// untrusted tenant-specified host.
+		if b.Kind != ports.BrowserBackendBrowserbaseMCP && b.Kind != ports.BrowserBackendKernelMCP {
+			return nil, fmt.Errorf("%w: platform secrets are not allowed for %s", ErrPlatformSecretHostDenied, b.Kind)
 		}
-		if ref != "" {
-			val, err := g.secrets.Get(ctx, ref)
-			if err != nil || strings.TrimSpace(val) == "" {
-				return nil, fmt.Errorf("%w: resolve platform secret", cloudmcp.ErrCredentialsUnavailable)
-			}
-			creds.apiKey = strings.TrimSpace(val)
+		if !g.endpointPolicy.IsTrustedPlatformEndpoint(b.Kind, b.EndpointURL) {
+			return nil, ErrPlatformSecretHostDenied
 		}
+		var defaultAPIKeyRef string
+		switch b.Kind {
+		case ports.BrowserBackendBrowserbaseMCP:
+			defaultAPIKeyRef = cloudmcp.DefaultBrowserbaseAPIKeySecretRef
+		case ports.BrowserBackendKernelMCP:
+			defaultAPIKeyRef = cloudmcp.DefaultKernelAPIKeySecretRef
+		}
+		if customRef := strings.TrimSpace(b.SecretRef); customRef != "" && customRef != defaultAPIKeyRef {
+			return nil, fmt.Errorf("%w: platform_secret may not override secret_ref", ErrSecretRefNotAllowed)
+		}
+		val, err := g.secrets.Get(ctx, defaultAPIKeyRef)
+		if err != nil || strings.TrimSpace(val) == "" {
+			return nil, fmt.Errorf("%w: resolve platform secret", cloudmcp.ErrCredentialsUnavailable)
+		}
+		creds.apiKey = strings.TrimSpace(val)
+
 		if b.Kind == ports.BrowserBackendBrowserbaseMCP && creds.projectID == "" {
-			pidRef := cloudmcp.DefaultBrowserbaseProjectIDSecretRef
-			if cfgRef, ok := b.Config["project_id_secret_ref"].(string); ok && strings.TrimSpace(cfgRef) != "" {
-				pidRef = strings.TrimSpace(cfgRef)
+			if cfgRef, ok := b.Config["project_id_secret_ref"].(string); ok && strings.TrimSpace(cfgRef) != "" &&
+				strings.TrimSpace(cfgRef) != cloudmcp.DefaultBrowserbaseProjectIDSecretRef {
+				return nil, fmt.Errorf("%w: platform_secret may not override project_id_secret_ref", ErrSecretRefNotAllowed)
 			}
-			if pid, err := g.secrets.Get(ctx, pidRef); err == nil && strings.TrimSpace(pid) != "" {
+			if pid, err := g.secrets.Get(ctx, cloudmcp.DefaultBrowserbaseProjectIDSecretRef); err == nil && strings.TrimSpace(pid) != "" {
 				creds.projectID = strings.TrimSpace(pid)
+			}
+		}
+
+	case ports.BrowserCredentialVaultRef:
+		if g.secrets == nil {
+			return nil, fmt.Errorf("%w: secrets store not configured", cloudmcp.ErrCredentialsUnavailable)
+		}
+		ref := strings.TrimSpace(b.SecretRef)
+		if err := ValidateTenantSecretRef(target.accountID, ref); err != nil {
+			return nil, err
+		}
+		val, err := g.secrets.Get(ctx, ref)
+		if err != nil || strings.TrimSpace(val) == "" {
+			return nil, fmt.Errorf("%w: resolve tenant vault secret", cloudmcp.ErrCredentialsUnavailable)
+		}
+		creds.apiKey = strings.TrimSpace(val)
+
+		if b.Kind == ports.BrowserBackendBrowserbaseMCP && creds.projectID == "" {
+			if cfgRef, ok := b.Config["project_id_secret_ref"].(string); ok && strings.TrimSpace(cfgRef) != "" {
+				pidRef := strings.TrimSpace(cfgRef)
+				if err := ValidateTenantSecretRef(target.accountID, pidRef); err != nil {
+					return nil, err
+				}
+				if pid, err := g.secrets.Get(ctx, pidRef); err == nil && strings.TrimSpace(pid) != "" {
+					creds.projectID = strings.TrimSpace(pid)
+				}
 			}
 		}
 	default:
@@ -1145,6 +1310,7 @@ func (g *Gateway) resolveBrowserBackendHeaders(
 	}
 
 	g.registerSecret(reqScrubber, creds.apiKey)
+	g.registerSecret(reqScrubber, creds.projectID)
 	for _, v := range creds.extraHeaders {
 		g.registerSecret(reqScrubber, v)
 	}
@@ -1285,22 +1451,88 @@ func (g *Gateway) listAccountTargets(ctx context.Context, accountID, botID strin
 	return targets, nil
 }
 
-// targetExistsInAccount checks whether explicit serverID or backendID exists as
-// a gateway target in accountID.
-func (g *Gateway) targetExistsInAccount(ctx context.Context, accountID, serverID, backendID string) (bool, error) {
-	targets, err := g.listAccountTargets(ctx, accountID, "")
-	if err != nil {
-		return false, err
-	}
-	for _, t := range targets {
-		if serverID != "" && t.kind == targetKindMCP && t.id == serverID {
-			return true, nil
+type targetCheckStatus int
+
+const (
+	targetCheckAllowed targetCheckStatus = iota
+	targetCheckCrossTenantOrMissing
+	targetCheckDisabled
+	targetCheckNotGateway
+	targetCheckBotForbidden
+)
+
+// inspectAccountTarget checks raw ownership of explicit serverID / backendID in
+// accountID (including disabled, non-gateway, and bot-scoped records) so that
+// same-tenant disabled/bot-scoped targets return 400/403/409 rather than a
+// false cross-tenant 404 refusal audit. Cross-tenant or nonexistent IDs return
+// targetCheckCrossTenantOrMissing.
+func (g *Gateway) inspectAccountTarget(ctx context.Context, accountID, botID, serverID, backendID string) (targetCheckStatus, error) {
+	acctCtx := ports.WithAccount(ctx, accountID)
+
+	if serverID != "" {
+		if g.serverRepo == nil {
+			return targetCheckCrossTenantOrMissing, nil
 		}
-		if backendID != "" && t.kind == targetKindBrowser && t.id == backendID {
-			return true, nil
+		row, err := g.serverRepo.Get(acctCtx, serverID)
+		if err != nil {
+			if errors.Is(err, ports.ErrNotFound) {
+				return targetCheckCrossTenantOrMissing, nil
+			}
+			return targetCheckCrossTenantOrMissing, err
+		}
+		if row.AccountID != "" && row.AccountID != accountID {
+			return targetCheckCrossTenantOrMissing, nil
+		}
+		if !row.Enabled {
+			return targetCheckDisabled, nil
+		}
+		if row.RunsOn != string(registry.RunsOnGateway) {
+			return targetCheckNotGateway, nil
+		}
+		if !scopeAllowsBot(row.Scope, botID) {
+			return targetCheckBotForbidden, nil
+		}
+		if g.grants != nil && strings.TrimSpace(botID) != "" && row.Scope == registry.ScopeAccount {
+			granted, gErr := g.grants.ListMCPGrants(acctCtx, botID)
+			if gErr != nil {
+				return targetCheckCrossTenantOrMissing, gErr
+			}
+			allowed := false
+			for _, id := range granted {
+				if id == row.ID || id == row.Name {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				return targetCheckBotForbidden, nil
+			}
 		}
 	}
-	return false, nil
+
+	if backendID != "" {
+		if g.browserBackendRepo == nil {
+			return targetCheckCrossTenantOrMissing, nil
+		}
+		b, err := g.browserBackendRepo.Get(acctCtx, backendID)
+		if err != nil {
+			if errors.Is(err, ports.ErrNotFound) {
+				return targetCheckCrossTenantOrMissing, nil
+			}
+			return targetCheckCrossTenantOrMissing, err
+		}
+		if b.AccountID != "" && b.AccountID != accountID {
+			return targetCheckCrossTenantOrMissing, nil
+		}
+		if !b.Enabled {
+			return targetCheckDisabled, nil
+		}
+		if b.RunsOn != ports.BrowserRunsOnGateway || !isCloudBrowserKind(b.Kind) {
+			return targetCheckNotGateway, nil
+		}
+	}
+
+	return targetCheckAllowed, nil
 }
 
 func gatewayTargetFromBrowser(accountID string, b ports.BrowserBackendConfig) gatewayTarget {
@@ -1355,9 +1587,95 @@ func sanitizeNamespaceName(name, fallbackID string) string {
 	return s
 }
 
+func splitAuthSchemeRef(val string) (prefix, candidate string) {
+	trimmed := strings.TrimSpace(val)
+	if isSecretRefValue(trimmed) {
+		return "", trimmed
+	}
+	if sp := strings.IndexByte(trimmed, ' '); sp > 0 && sp < len(trimmed)-1 {
+		scheme := strings.TrimSpace(trimmed[:sp])
+		rest := strings.TrimSpace(trimmed[sp+1:])
+		if isSecretRefValue(rest) {
+			return scheme + " ", rest
+		}
+	}
+	return "", trimmed
+}
+
 func isSecretRefValue(val string) bool {
-	_, err := ports.ParseSecretRef(val)
-	return err == nil
+	trimmed := strings.TrimSpace(val)
+	if trimmed == "" {
+		return false
+	}
+	if _, err := ports.ParseSecretRef(trimmed); err == nil {
+		return true
+	}
+	lower := strings.ToLower(trimmed)
+	return strings.HasPrefix(lower, "vault:") ||
+		strings.HasPrefix(lower, "secret:") ||
+		strings.HasPrefix(lower, "tenant:") ||
+		strings.HasPrefix(lower, "env:") ||
+		strings.HasPrefix(lower, "gsm:") ||
+		strings.HasPrefix(lower, "keychain:")
+}
+
+// ValidateTenantSecretRef enforces strict tenant scoping for any secret
+// reference stored in tenant-controlled configuration (MCP server headers,
+// BrowserCredentialVaultRef, project_id_secret_ref). Only `vault:<accountID>/<key>`,
+// `secret:<accountID>/<key>`, `tenant:<accountID>:<key>`, or
+// `gsm:tenant/<accountID>/<key>` belonging to accountID are accepted;
+// process-wide `env:`, `keychain:`, non-tenant `gsm:`, and cross-tenant refs
+// are unconditionally rejected.
+func ValidateTenantSecretRef(accountID, raw string) error {
+	acct := strings.TrimSpace(accountID)
+	trimmed := strings.TrimSpace(raw)
+	if acct == "" || trimmed == "" {
+		return ErrSecretRefNotAllowed
+	}
+	for _, r := range trimmed {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return ErrSecretRefNotAllowed
+		}
+	}
+	scheme, rest, ok := strings.Cut(trimmed, ":")
+	if !ok || rest == "" {
+		return ErrSecretRefNotAllowed
+	}
+
+	var keyPart string
+	switch strings.ToLower(scheme) {
+	case "vault", "secret":
+		prefix := acct + "/"
+		if !strings.HasPrefix(rest, prefix) {
+			return ErrSecretRefNotAllowed
+		}
+		keyPart = strings.TrimPrefix(rest, prefix)
+	case "tenant":
+		prefix := acct + ":"
+		if !strings.HasPrefix(rest, prefix) {
+			return ErrSecretRefNotAllowed
+		}
+		keyPart = strings.TrimPrefix(rest, prefix)
+	case "gsm":
+		prefix := "tenant/" + acct + "/"
+		if !strings.HasPrefix(rest, prefix) {
+			return ErrSecretRefNotAllowed
+		}
+		keyPart = strings.TrimPrefix(rest, prefix)
+	default:
+		// Never allow env:, keychain:, or unknown schemes from tenant configs.
+		return ErrSecretRefNotAllowed
+	}
+
+	if keyPart == "" {
+		return ErrSecretRefNotAllowed
+	}
+	for _, seg := range strings.Split(keyPart, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return ErrSecretRefNotAllowed
+		}
+	}
+	return nil
 }
 
 func isAuthFailure(err error) bool {
@@ -1639,24 +1957,39 @@ func (g *Gateway) logEvent(ctx context.Context, level slog.Level, accountID, bot
 // Handler serves `POST /api/v1/mcp/gateway` implementing the OpenAPI
 // `mcpGateway` operation (`gen.ServerInterface.McpGateway`).
 type Handler struct {
-	gateway         *Gateway
-	enforcer        *enforcer.Enforcer
-	auditor         enforcer.AuditRecorder
-	enforceDirectly bool
-	logger          *slog.Logger
+	gateway          *Gateway
+	enforcer         *enforcer.Enforcer
+	appEnforcer      app.Enforcer
+	enforcerResolver func() (*enforcer.Enforcer, app.Enforcer)
+	auditor          enforcer.AuditRecorder
+	auditorResolver  func() enforcer.AuditRecorder
+	logger           *slog.Logger
 }
 
 // HandlerOption configures a Handler.
 type HandlerOption func(*Handler)
 
 // WithEnforcer configures Casbin enforcement and refusal audit hooks on Handler.
-// When enforceDirectly is true (for example when mounting Handler outside
-// enforcer.Middleware), Handler invokes Enforcer.Enforce itself.
-func WithEnforcer(enf *enforcer.Enforcer, auditor enforcer.AuditRecorder, enforceDirectly bool) HandlerOption {
+// Handler ALWAYS enforces Casbin `mcp_gateway:use` fail-closed inside
+// McpGateway regardless of middleware ordering (the enforceDirectly parameter
+// is retained for signature compatibility).
+func WithEnforcer(enf *enforcer.Enforcer, auditor enforcer.AuditRecorder, _ bool) HandlerOption {
 	return func(h *Handler) {
 		h.enforcer = enf
 		h.auditor = auditor
-		h.enforceDirectly = enforceDirectly
+	}
+}
+
+// WithEnforcerResolver registers lazy resolvers for the Casbin enforcer and
+// refusal auditor (used by WireApp so late-wired enforcers are picked up and
+// missing enforcers fail closed with 503).
+func WithEnforcerResolver(
+	enforcerFn func() (*enforcer.Enforcer, app.Enforcer),
+	auditorFn func() enforcer.AuditRecorder,
+) HandlerOption {
+	return func(h *Handler) {
+		h.enforcerResolver = enforcerFn
+		h.auditorResolver = auditorFn
 	}
 }
 
@@ -1681,8 +2014,37 @@ func NewHandler(gw *Gateway, opts ...HandlerOption) *Handler {
 	return h
 }
 
+func (h *Handler) resolveEnforcer() (*enforcer.Enforcer, app.Enforcer) {
+	if h.enforcer != nil {
+		return h.enforcer, h.enforcer
+	}
+	if h.appEnforcer != nil {
+		return nil, h.appEnforcer
+	}
+	if h.enforcerResolver != nil {
+		casbinEnf, appEnf := h.enforcerResolver()
+		if casbinEnf != nil {
+			return casbinEnf, casbinEnf
+		}
+		if appEnf != nil {
+			return nil, appEnf
+		}
+	}
+	return nil, nil
+}
+
+func (h *Handler) resolveAuditor() enforcer.AuditRecorder {
+	if h.auditor != nil {
+		return h.auditor
+	}
+	if h.auditorResolver != nil {
+		return h.auditorResolver()
+	}
+	return nil
+}
+
 // McpGateway implements gen.ServerInterface.McpGateway (`POST /api/v1/mcp/gateway`).
-func (h *Handler) McpGateway(w http.ResponseWriter, r *http.Request, _ gen.McpGatewayParams) {
+func (h *Handler) McpGateway(w http.ResponseWriter, r *http.Request, hdrParams gen.McpGatewayParams) {
 	ctx := r.Context()
 	principal, ok := enforcer.PrincipalFromContext(ctx)
 	if !ok || strings.TrimSpace(principal.AccountID) == "" || strings.TrimSpace(principal.Subject) == "" {
@@ -1690,16 +2052,41 @@ func (h *Handler) McpGateway(w http.ResponseWriter, r *http.Request, _ gen.McpGa
 		return
 	}
 
-	if h.enforceDirectly && h.enforcer != nil {
-		allowed, err := h.enforcer.Enforce(ctx, principal.Subject, principal.Domain(), AuthzObject, AuthzAction)
-		if err != nil {
-			httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, err)
-			return
+	// Always enforce Casbin `mcp_gateway:use` directly and fail closed when no
+	// enforcer is configured so this endpoint can never run unguarded even if
+	// mounted outside enforcer.Middleware.
+	casbinEnf, activeEnf := h.resolveEnforcer()
+	auditor := h.resolveAuditor()
+	if activeEnf == nil {
+		httpx.ErrorContext(w, ctx, http.StatusServiceUnavailable, httpx.CodeUnavailable, errors.New("authorization enforcer unavailable"))
+		return
+	}
+	allowed, enfErr := activeEnf.Enforce(ctx, principal.Subject, principal.Domain(), AuthzObject, AuthzAction)
+	if enfErr != nil {
+		httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, errors.New("authorization error"))
+		return
+	}
+	if !allowed {
+		if auditor != nil {
+			actor := strings.TrimSpace(principal.Subject)
+			if actor == "" || strings.Contains(actor, "@") {
+				actor = "user:redacted"
+			}
+			_ = auditor.RecordAuthzRefusal(ctx, enforcer.RefusalAuditEvent{
+				At:        time.Now().UTC(),
+				AccountID: principal.AccountID,
+				Actor:     actor,
+				Obj:       AuthzObject,
+				Act:       AuthzAction,
+				Operation: "mcpGateway",
+				Target:    AuthzObject,
+				Outcome:   "deny",
+				Reason:    "forbidden",
+				Status:    http.StatusForbidden,
+			})
 		}
-		if !allowed {
-			httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
-			return
-		}
+		httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("forbidden"))
+		return
 	}
 
 	if h.gateway == nil {
@@ -1734,38 +2121,57 @@ func (h *Handler) McpGateway(w http.ResponseWriter, r *http.Request, _ gen.McpGa
 		return
 	}
 
+	sessionID := optionalHeaderParam(hdrParams.McpSessionId, r.Header.Get(headerSessionID))
+	if sessionID == "" {
+		sessionID = "gw_" + mcpskills.NewULID()
+	}
+	deviceID := optionalHeaderParam(hdrParams.XHugoDeviceId, r.Header.Get(headerDeviceID))
+	botID := optionalHeaderParam(hdrParams.XHugoBotId, r.Header.Get(headerBotID))
+	if botID == "" && req.Params != nil {
+		botID = firstStringParam(*req.Params, "bot_id")
+	}
+
 	// Defense-in-depth cross-tenant isolation on body parameters (404 no existence leak).
+	// Read bot_id BEFORE checking ownership so same-tenant disabled/bot-scoped targets
+	// return 400/403/409 rather than a false cross-tenant RejectCrossTenant audit.
 	if req.Params != nil {
 		params := *req.Params
 		if targetAcct := firstStringParam(params, "account_id", "account"); targetAcct != "" {
 			if targetAcct != principal.AccountID && !strings.EqualFold(targetAcct, principal.AccountSlug) {
-				enforcer.RejectCrossTenant(w, r, principal, AuthzObject, AuthzAction, h.auditor, h.enforcer, h.logger)
+				enforcer.RejectCrossTenant(w, r, principal, AuthzObject, AuthzAction, auditor, casbinEnf, h.logger)
 				return
 			}
 		}
 		explicitServerID := firstStringParam(params, "server_id")
 		explicitBackendID := firstStringParam(params, "backend_id")
 		if explicitServerID != "" || explicitBackendID != "" {
-			exists, checkErr := h.gateway.targetExistsInAccount(ctx, principal.AccountID, explicitServerID, explicitBackendID)
+			status, checkErr := h.gateway.inspectAccountTarget(ctx, principal.AccountID, botID, explicitServerID, explicitBackendID)
 			if checkErr != nil {
 				httpx.ErrorContext(w, ctx, http.StatusInternalServerError, httpx.CodeInternal, checkErr)
 				return
 			}
-			if !exists {
-				enforcer.RejectCrossTenant(w, r, principal, AuthzObject, AuthzAction, h.auditor, h.enforcer, h.logger)
+			switch status {
+			case targetCheckAllowed:
+			case targetCheckCrossTenantOrMissing:
+				enforcer.RejectCrossTenant(w, r, principal, AuthzObject, AuthzAction, auditor, casbinEnf, h.logger)
+				return
+			case targetCheckDisabled:
+				httpx.ErrorContext(w, ctx, http.StatusConflict, httpx.CodeConflict, errors.New("mcp gateway target is disabled"))
+				return
+			case targetCheckNotGateway:
+				httpx.ErrorContext(w, ctx, http.StatusBadRequest, httpx.CodeInvalidRequest, errors.New("target is not configured for gateway placement"))
+				return
+			case targetCheckBotForbidden:
+				httpx.ErrorContext(w, ctx, http.StatusForbidden, httpx.CodeForbidden, errors.New("bot is not permitted to access this mcp gateway target"))
 				return
 			}
 		}
 	}
 
-	sessionID := strings.TrimSpace(r.Header.Get(headerSessionID))
-	if sessionID == "" {
-		sessionID = "gw_" + mcpskills.NewULID()
-	}
 	cc := CallContext{
 		AccountID: principal.AccountID,
-		DeviceID:  strings.TrimSpace(r.Header.Get(headerDeviceID)),
-		BotID:     strings.TrimSpace(r.Header.Get(headerBotID)),
+		DeviceID:  deviceID,
+		BotID:     botID,
 		SessionID: sessionID,
 	}
 
@@ -1794,6 +2200,13 @@ func (h *Handler) McpGateway(w http.ResponseWriter, r *http.Request, _ gen.McpGa
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(encoded)
+}
+
+func optionalHeaderParam(p *string, fallback string) string {
+	if p != nil && strings.TrimSpace(*p) != "" {
+		return strings.TrimSpace(*p)
+	}
+	return strings.TrimSpace(fallback)
 }
 
 func firstStringParam(params map[string]any, keys ...string) string {
@@ -1873,6 +2286,8 @@ func WireApp(a *app.App) {
 		byokCipher         cloudmcp.EnvelopeOpener
 		enf                *enforcer.Enforcer
 		auditor            enforcer.AuditRecorder
+		routineSource      RoutineSource
+		routineFirer       *fire.Firer
 	)
 
 	if a.Repos != nil {
@@ -1899,12 +2314,22 @@ func WireApp(a *app.App) {
 				enf = e
 			}
 		}
+		if raw, ok := a.Repos.Lookup("routines.source"); ok {
+			if rs, ok := raw.(RoutineSource); ok {
+				routineSource = rs
+			}
+		}
+		if raw, ok := a.Repos.Lookup("routines.firer"); ok {
+			if f, ok := raw.(*fire.Firer); ok {
+				routineFirer = f
+			}
+		}
 		if raw, ok := a.Repos.Lookup("core.store"); ok {
 			if store, ok := raw.(*corestore.Store); ok && store != nil && store.DB() != nil {
 				if appStore, appErr := approvals.OpenGORM(store.DB(), approvals.WithLogger(a.Logger), approvals.WithClock(a.Clock)); appErr == nil {
 					auditor = enforcer.NewAuditChainAdapter(appStore.AuditChain())
 				}
-				if (serverRepo == nil || connRepo == nil) && store.DB().Migrator().HasTable("mcp_servers") {
+				if (serverRepo == nil || connRepo == nil) && dbHasTable(store.DB(), store.Dialect(), "mcp_servers") {
 					mcpDialect := mcpskills.DialectSQLite
 					if store.Dialect() == corestore.DialectPostgres {
 						mcpDialect = mcpskills.DialectPostgres
@@ -1913,7 +2338,7 @@ func WireApp(a *app.App) {
 						if serverRepo == nil {
 							serverRepo = mcpStore.MCPServers()
 						}
-						if connRepo == nil && store.DB().Migrator().HasTable("mcp_gateway_connections") {
+						if connRepo == nil && dbHasTable(store.DB(), store.Dialect(), "mcp_gateway_connections") {
 							connRepo = mcpStore.MCPGatewayConnections()
 						}
 					}
@@ -1932,9 +2357,35 @@ func WireApp(a *app.App) {
 						}
 					}
 					if bbStore, bbErr := browserbackends.NewStore(store.DB(), dialect, bbOpts...); bbErr == nil {
-						if store.DB().Migrator().HasTable("browser_backends") {
+						if dbHasTable(store.DB(), store.Dialect(), "browser_backends") {
 							browserBackendRepo = bbStore.Backends()
 							byokPlaintext = bbStore.Backends()
+						}
+					}
+				}
+				if (routineSource == nil || routineFirer == nil) &&
+					dbHasTable(store.DB(), store.Dialect(), "routines") &&
+					dbHasTable(store.DB(), store.Dialect(), "routine_triggers") &&
+					dbHasTable(store.DB(), store.Dialect(), "routine_runs") {
+					rtnDialect := routinesstore.DialectSQLite
+					if store.Dialect() == corestore.DialectPostgres {
+						rtnDialect = routinesstore.DialectPostgres
+					}
+					if rtnStore, rtnErr := routinesstore.NewFromGORM(rtnDialect, store.DB(), routinesstore.WithLogger(a.Logger)); rtnErr == nil {
+						if routineSource == nil {
+							routineSource = &storeRoutineSource{store: rtnStore}
+						}
+						if routineFirer == nil {
+							dispatcher := newCloudRoutineDispatcher(a)
+							if f, fErr := fire.New(
+								&storeFireClaimer{runs: rtnStore.Runs()},
+								dispatcher,
+								fire.WithClock(a.Clock),
+								fire.WithLogger(a.Logger),
+								fire.WithInitialStatus(fire.StatusDispatched),
+							); fErr == nil {
+								routineFirer = f
+							}
 						}
 					}
 				}
@@ -1980,11 +2431,33 @@ func WireApp(a *app.App) {
 	eventBridge := NewEventBridge(EventBridgeConfig{
 		Vault:          tokenVault,
 		EndpointPolicy: endpointPolicy,
-		Bus:            a.Bus,
-		Clock:          a.Clock,
-		Logger:         a.Logger,
-		Scrubber:       scrubber,
-		RoutineFires:   routineFires,
+		Routines:       routineSource,
+		RoutineResolver: func() RoutineSource {
+			if a.Repos != nil {
+				if raw, ok := a.Repos.Lookup("routines.source"); ok {
+					if rs, ok := raw.(RoutineSource); ok {
+						return rs
+					}
+				}
+			}
+			return nil
+		},
+		Firer: routineFirer,
+		FirerResolver: func() *fire.Firer {
+			if a.Repos != nil {
+				if raw, ok := a.Repos.Lookup("routines.firer"); ok {
+					if f, ok := raw.(*fire.Firer); ok {
+						return f
+					}
+				}
+			}
+			return nil
+		},
+		Bus:          a.Bus,
+		Clock:        a.Clock,
+		Logger:       a.Logger,
+		Scrubber:     scrubber,
+		RoutineFires: routineFires,
 	})
 
 	gw := NewGateway(GatewayConfig{
@@ -2004,7 +2477,38 @@ func WireApp(a *app.App) {
 	})
 
 	handler := NewHandler(gw,
-		WithEnforcer(enf, auditor, false),
+		WithEnforcer(enf, auditor, true),
+		WithEnforcerResolver(
+			func() (*enforcer.Enforcer, app.Enforcer) {
+				if a.Repos != nil {
+					if raw, ok := a.Repos.Lookup("authz.enforcer"); ok {
+						if e, ok := raw.(*enforcer.Enforcer); ok && e != nil {
+							return e, e
+						}
+					}
+				}
+				if a.Enforcer != nil {
+					if e, ok := a.Enforcer.(*enforcer.Enforcer); ok && e != nil {
+						return e, e
+					}
+					return nil, a.Enforcer
+				}
+				return nil, nil
+			},
+			func() enforcer.AuditRecorder {
+				if auditor != nil {
+					return auditor
+				}
+				if a.Repos != nil {
+					if raw, ok := a.Repos.Lookup("authz.auditor"); ok {
+						if rec, ok := raw.(enforcer.AuditRecorder); ok {
+							return rec
+						}
+					}
+				}
+				return nil
+			},
+		),
 		WithHandlerLogger(a.Logger),
 	)
 	srv := newGatewayServer(a.Server, handler, a)
@@ -2017,6 +2521,130 @@ func WireApp(a *app.App) {
 
 	if a.Repos != nil {
 		a.Repos.Register("mcp.gateway", gw)
+		a.Repos.Register("mcp.gateway.events", eventBridge)
 	}
 	a.AddCloser(gw.Close)
+}
+
+// dbHasTable checks table presence across both PostgreSQL and SQLite (where
+// corestore's custom SQLite dialector uses GORM's base migrator).
+func dbHasTable(db *gorm.DB, dialect corestore.Dialect, table string) bool {
+	if db == nil || strings.TrimSpace(table) == "" {
+		return false
+	}
+	if dialect == corestore.DialectSQLite {
+		var count int64
+		if err := db.Raw(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&count).Error; err != nil {
+			return false
+		}
+		return count > 0
+	}
+	return db.Migrator().HasTable(table)
+}
+
+// storeRoutineSource adapts *routinesstore.Store into EventBridge's RoutineSource,
+// returning enabled tenant routines carrying `app_event` triggers.
+type storeRoutineSource struct {
+	store *routinesstore.Store
+}
+
+func (s *storeRoutineSource) ListEnabledAppEventRoutines(ctx context.Context) ([]fire.Routine, error) {
+	if s == nil || s.store == nil {
+		return nil, nil
+	}
+	rows, err := s.store.Routines().ListEnabled(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]fire.Routine, 0, len(rows))
+	for _, r := range rows {
+		trigs, err := s.store.Triggers().ListByRoutine(ctx, r.ID)
+		if err != nil {
+			return nil, err
+		}
+		fireTrigs := make([]fire.Trigger, 0, len(trigs))
+		for _, t := range trigs {
+			if t.Kind != string(fire.TriggerAppEvent) {
+				continue
+			}
+			fireTrigs = append(fireTrigs, fire.Trigger{
+				ID:        t.ID,
+				AccountID: t.AccountID,
+				RoutineID: t.RoutineID,
+				Kind:      fire.TriggerAppEvent,
+				Spec:      json.RawMessage(t.Spec),
+			})
+		}
+		if len(fireTrigs) == 0 {
+			continue
+		}
+		out = append(out, fire.Routine{
+			ID:            r.ID,
+			AccountID:     r.AccountID,
+			BotID:         r.BotID,
+			Name:          r.Name,
+			Instruction:   r.Instruction,
+			Model:         json.RawMessage(r.Model),
+			Enabled:       r.Enabled,
+			RememberItems: r.RememberItems,
+			Retry:         r.Retry,
+			Version:       r.Version,
+			Triggers:      fireTrigs,
+		})
+	}
+	return out, nil
+}
+
+// storeFireClaimer adapts *routinesstore.RoutineRunRepo to ports.FireClaimer[fire.RoutineRun].
+type storeFireClaimer struct {
+	runs *routinesstore.RoutineRunRepo
+}
+
+func (c *storeFireClaimer) ClaimFire(ctx context.Context, run fire.RoutineRun) (bool, error) {
+	if c == nil || c.runs == nil {
+		return false, fmt.Errorf("%w: routine run store not configured", ports.ErrInvalidInput)
+	}
+	return c.runs.ClaimFire(ctx, routinesstore.RoutineRun{
+		FireID:      run.FireID,
+		AccountID:   run.AccountID,
+		RoutineID:   run.RoutineID,
+		TriggerID:   run.TriggerID,
+		ScheduledAt: run.ScheduledAt.UTC(),
+		Status:      string(run.Status),
+		RunID:       run.RunID,
+		DeviceID:    run.DeviceID,
+		CreatedAt:   run.CreatedAt.UTC(),
+	})
+}
+
+func newCloudRoutineDispatcher(a *app.App) fire.Dispatcher {
+	return fire.DispatchFunc(func(ctx context.Context, claim fire.Claim) error {
+		if a != nil && a.Repos != nil {
+			if raw, ok := a.Repos.Lookup("routines.dispatcher"); ok {
+				if d, ok := raw.(fire.Dispatcher); ok && d != nil {
+					return d.Dispatch(ctx, claim)
+				}
+			}
+		}
+		if a != nil && a.Commands != nil {
+			targetDevice := claim.Routine.BotID
+			if claim.Run.DeviceID != nil && strings.TrimSpace(*claim.Run.DeviceID) != "" {
+				targetDevice = strings.TrimSpace(*claim.Run.DeviceID)
+			}
+			payload, err := json.Marshal(map[string]any{
+				"fire_id":      claim.FireID,
+				"routine_id":   claim.Routine.ID,
+				"trigger_id":   claim.Trigger.ID,
+				"bot_id":       claim.Routine.BotID,
+				"scheduled_at": claim.ScheduledAt.UTC().Format(time.RFC3339),
+				"event_id":     claim.EventID,
+			})
+			if err != nil {
+				return err
+			}
+			_, err = a.Commands.Enqueue(ctx, targetDevice, "routine.fire", payload)
+			return err
+		}
+		return nil
+	})
 }

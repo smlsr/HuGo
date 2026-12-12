@@ -25,6 +25,9 @@ class McpgatewayApi {
   /// Parameters:
   /// * [mcpGatewayRequest] 
   /// * [idempotencyKey] 
+  /// * [mcpSessionId] - Optional Streamable HTTP MCP gateway session identifier reused across requests from the caller's device.
+  /// * [xHugoDeviceId] - Optional caller device identifier (host or companion) sharing the account's cloud MCP gateway sessions.
+  /// * [xHugoBotId] - Optional bot identifier used to scope `bot:<id>` MCP server visibility and explicit `bot_grants` checks.
   /// * [cancelToken] - A [CancelToken] that can be used to cancel the operation
   /// * [headers] - Can be used to add additional headers to the request
   /// * [extras] - Can be used to add flags to the request
@@ -37,6 +40,9 @@ class McpgatewayApi {
   Future<Response<McpGateway>> mcpGateway({ 
     required McpGatewayRequest mcpGatewayRequest,
     String? idempotencyKey,
+    String? mcpSessionId,
+    String? xHugoDeviceId,
+    String? xHugoBotId,
     CancelToken? cancelToken,
     Map<String, dynamic>? headers,
     Map<String, dynamic>? extra,
@@ -49,6 +55,9 @@ class McpgatewayApi {
       method: r'POST',
       headers: <String, dynamic>{
         if (idempotencyKey != null) r'Idempotency-Key': idempotencyKey,
+        if (mcpSessionId != null) r'Mcp-Session-Id': mcpSessionId,
+        if (xHugoDeviceId != null) r'X-Hugo-Device-Id': xHugoDeviceId,
+        if (xHugoBotId != null) r'X-Hugo-Bot-Id': xHugoBotId,
         ...?headers,
       },
       extra: <String, dynamic>{
