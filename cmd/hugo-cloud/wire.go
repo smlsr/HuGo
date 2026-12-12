@@ -7,6 +7,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/cloud/app"
 	"github.com/hugo-ai/hugo/internal/cloud/fleet"
 	"github.com/hugo-ai/hugo/internal/seed"
+	corestore "github.com/hugo-ai/hugo/internal/store/core"
 	mcpskills "github.com/hugo-ai/hugo/internal/store/mcp-skills"
 )
 
@@ -44,4 +45,5 @@ func init() {
 	})
 	register(fleet.WireApp)
 	register(mcpskills.WireCloud)
+	register(corestore.WireApp)
 }
