@@ -25,6 +25,7 @@ import (
 	"github.com/hugo-ai/hugo/internal/browser/live"
 	"github.com/hugo-ai/hugo/internal/browser/signin"
 	"github.com/hugo-ai/hugo/internal/mfa"
+	"github.com/hugo-ai/hugo/internal/policy/cel"
 	policyengine "github.com/hugo-ai/hugo/internal/policy/engine"
 	"github.com/hugo-ai/hugo/internal/store/browserbackends"
 	"github.com/hugo-ai/hugo/internal/store/computers"
@@ -2608,4 +2609,1104 @@ func TestBRWSignin_Bugbot229_27_TrustedHostProfileFallbackChain(t *testing.T) {
 			t.Fatalf("expected fallback to HITL quick-entry when challenged, got res=%+v err=%v", res, err)
 		}
 	})
+}
+
+// ===========================================================================
+// Round 2 Incremental Bugbot PR #229 Regression Tests (Items 1..7)
+// ===========================================================================
+
+// ---------------------------------------------------------------------------
+// R2 Item 1: PolicyOutcomeAllow must NEVER set Target.Gated, bypassing Ask
+// ---------------------------------------------------------------------------
+
+func TestBRWSignin_Bugbot229_R2_1_PolicyOutcomeAllowDoesNotSetTargetGated(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), "acct-acme")
+	clk := fakes.NewFakeClock(time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC))
+	sess := newFixtureSession("sess-r2-1", "https://app.acme.localtest.me/login")
+
+	// Add a site-scoped CEL Ask rule for request_sign_in (simulating loop.Runner
+	// dispatching Allow before live site/origin enrichment, while the inner
+	// authorizeAndAuditRequest with site attached evaluates to PolicyOutcomeAsk).
+	askSiteRules, err := cel.Compile([]cel.RuleSpec{
+		{
+			ID:    "ask-signin-site",
+			Scope: cel.ScopeOrg,
+			When:  `action.tool == "request_sign_in" && action.site == "app.acme.localtest.me"`,
+			Then:  ports.PolicyOutcomeAsk,
+		},
+	})
+	if err != nil {
+		t.Fatalf("cel.Compile: %v", err)
+	}
+	mgr := signin.NewManager(signin.ManagerConfig{
+		Policy:  policyengine.New(policyengine.WithRuleSet(askSiteRules)),
+		Audit:   signin.NewMemoryAuditRecorder(),
+		Resumer: newFakeParkResumer(),
+		Clock:   clk,
+	})
+	typer := signin.NewSecretTyper(signin.SecretTyperConfig{
+		Policy: policyengine.New(),
+		Audit:  signin.NewMemoryAuditRecorder(),
+		Clock:  clk,
+	})
+	reg := loop.NewToolRegistry()
+	if err := signin.RegisterTools(reg, mgr, typer, func(_ context.Context, _ loop.ToolContext) (signin.Target, error) {
+		return signin.Target{
+			AccountID: "acct-acme",
+			BotID:     "bot-atlas",
+			Session:   sess,
+			// Intentionally omit Mode (simulating loop.ToolContext without Mode)
+			// and Gated (must come solely from tc.Decision.Outcome == Ask).
+		}, nil
+	}); err != nil {
+		t.Fatalf("RegisterTools: %v", err)
+	}
+
+	typeTool, ok := reg.Lookup(signin.ToolBrowserType)
+	if !ok {
+		t.Fatalf("expected %s registered", signin.ToolBrowserType)
+	}
+	reqTool, ok := reg.Lookup(signin.ToolRequestSignIn)
+	if !ok {
+		t.Fatalf("expected %s registered", signin.ToolRequestSignIn)
+	}
+
+	// Unapproved PolicyOutcomeAllow from loop.Runner MUST NOT set Target.Gated,
+	// so inner PolicyOutcomeAsk fails closed with ErrApprovalRequired.
+	_, err = typeTool.Handler(ctx, loop.ToolContext{
+		AccountID: "acct-acme",
+		BotID:     "bot-atlas",
+		RunID:     "run-r2-1",
+		Call: ports.ToolCall{
+			Name:      signin.ToolBrowserType,
+			Arguments: json.RawMessage(`{"ref":"f-user","text":"alice@acme.test"}`),
+		},
+		Decision: ports.PolicyDecision{Outcome: ports.PolicyOutcomeAllow},
+	})
+	if !errors.Is(err, signin.ErrApprovalRequired) {
+		t.Fatalf("expected ErrApprovalRequired on PolicyOutcomeAllow (must not set Gated), got %v", err)
+	}
+	if len(sess.TypedCalls()) != 0 {
+		t.Fatalf("expected 0 typed calls when Allow did not satisfy inner Ask, got %d", len(sess.TypedCalls()))
+	}
+
+	_, err = reqTool.Handler(ctx, loop.ToolContext{
+		AccountID: "acct-acme",
+		BotID:     "bot-atlas",
+		RunID:     "run-r2-1",
+		Call: ports.ToolCall{
+			Name:      signin.ToolRequestSignIn,
+			Arguments: json.RawMessage(`{"site":"app.acme.localtest.me"}`),
+		},
+		Decision: ports.PolicyDecision{Outcome: ports.PolicyOutcomeAllow},
+	})
+	if !errors.Is(err, signin.ErrApprovalRequired) {
+		t.Fatalf("expected ErrApprovalRequired for request_sign_in on PolicyOutcomeAllow, got %v", err)
+	}
+
+	// Explicit human-approved PolicyOutcomeAsk DOES set Target.Gated = true and succeeds.
+	out, err := typeTool.Handler(ctx, loop.ToolContext{
+		AccountID: "acct-acme",
+		BotID:     "bot-atlas",
+		RunID:     "run-r2-1",
+		Call: ports.ToolCall{
+			Name:      signin.ToolBrowserType,
+			Arguments: json.RawMessage(`{"ref":"f-user","text":"alice@acme.test"}`),
+		},
+		Decision: ports.PolicyDecision{Outcome: ports.PolicyOutcomeAsk},
+	})
+	if err != nil || out.IsError {
+		t.Fatalf("expected browser_type to succeed after approved PolicyOutcomeAsk, got out=%+v err=%v", out, err)
+	}
+	if len(sess.TypedCalls()) != 1 {
+		t.Fatalf("expected 1 typed call after approved PolicyOutcomeAsk, got %d", len(sess.TypedCalls()))
+	}
+
+	reqOut, err := reqTool.Handler(ctx, loop.ToolContext{
+		AccountID: "acct-acme",
+		BotID:     "bot-atlas",
+		RunID:     "run-r2-1",
+		Call: ports.ToolCall{
+			Name:      signin.ToolRequestSignIn,
+			Arguments: json.RawMessage(`{"site":"app.acme.localtest.me"}`),
+		},
+		Decision: ports.PolicyDecision{Outcome: ports.PolicyOutcomeAsk},
+	})
+	// request_sign_in parks the run via park.ErrWaitUser on success (NOT ErrApprovalRequired).
+	if !errors.Is(err, park.ErrWaitUser) {
+		t.Fatalf("expected request_sign_in to park with park.ErrWaitUser after approved PolicyOutcomeAsk, got out=%+v err=%v", reqOut, err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// R2 Item 2: Vault credential typing succeeds after gated Ask approval
+//            (and still enforces CEL Deny rules)
+// ---------------------------------------------------------------------------
+
+type modeAwareCredentialPolicy struct {
+	denySite string
+}
+
+func (p modeAwareCredentialPolicy) Decide(_ context.Context, req ports.PolicyRequest) (ports.PolicyDecision, error) {
+	if p.denySite != "" && strings.EqualFold(req.Site, p.denySite) {
+		return ports.PolicyDecision{
+			Outcome: ports.PolicyOutcomeDeny,
+			Kind:    req.Kind,
+			Reason:  "cel_deny_site",
+			RuleID:  "deny-site",
+		}, nil
+	}
+	if req.Mode == ports.PolicyModeFull {
+		return ports.PolicyDecision{
+			Outcome: ports.PolicyOutcomeAllow,
+			Kind:    req.Kind,
+			Reason:  "mode_full",
+		}, nil
+	}
+	return ports.PolicyDecision{
+		Outcome: ports.PolicyOutcomeAsk,
+		Kind:    req.Kind,
+		Reason:  "mode_ask",
+	}, nil
+}
+
+func TestBRWSignin_Bugbot229_R2_2_VaultCredentialTypingAfterGatedAskApproval(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), "acct-acme")
+	clk := fakes.NewFakeClock(time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC))
+	logger, _ := newCaptureLogger()
+
+	t.Run("TypeSecret_vault_ref_after_gated_Ask_with_real_policyengine", func(t *testing.T) {
+		// Real policyengine.New() with ZERO rules: PolicyModeAsk returns Ask,
+		// PolicyModeFull allows ActionKindChange ("browser_type") while still
+		// enforcing hard blocks and CEL Deny rules.
+		pol := policyengine.New()
+		vaultSvc := newTestVaultService(t, pol, nil, vault.NewScrubber(), clk, logger,
+			struct{ id, acct, name string }{"bot-atlas", "acct-acme", "atlas"},
+		)
+		createGrantedVaultCred(t, ctx, vaultSvc, "crm_secret", ports.CredentialKindLogin,
+			[]string{"https://crm.acme.localtest.me"}, []string{signin.ToolBrowserType},
+			map[string]string{"password": "Vault-Gated-Pass-R2!"},
+		)
+
+		typer := signin.NewSecretTyper(signin.SecretTyperConfig{
+			Policy: pol,
+			Audit:  signin.NewMemoryAuditRecorder(),
+			Vault:  vaultSvc,
+			Clock:  clk,
+		})
+		sess := newFixtureSession("sess-r2-2a", "https://crm.acme.localtest.me/app")
+
+		// Without Gated, PolicyModeAsk fails closed with ErrApprovalRequired.
+		_, err := typer.TypeSecret(ctx, signin.Target{
+			AccountID: "acct-acme",
+			BotID:     "bot-atlas",
+			RunID:     "run-r2-2a",
+			Session:   sess,
+			Mode:      ports.PolicyModeAsk,
+			Gated:     false,
+		}, signin.TypeSecretRequest{
+			Ref:       "f-pass",
+			SecretRef: "vault:crm_secret",
+		})
+		if !errors.Is(err, signin.ErrApprovalRequired) {
+			t.Fatalf("expected ErrApprovalRequired without Gated, got %v", err)
+		}
+
+		// With Gated == true (human approved Ask) and Mode unset/Ask, vault resolution
+		// MUST succeed instead of failing with vault.ErrPolicyDenied.
+		res, err := typer.TypeSecret(ctx, signin.Target{
+			AccountID: "acct-acme",
+			BotID:     "bot-atlas",
+			RunID:     "run-r2-2a",
+			Session:   sess,
+			Mode:      "", // unset Mode (e.g. from loop.ToolContext)
+			Gated:     true,
+		}, signin.TypeSecretRequest{
+			Ref:       "f-pass",
+			SecretRef: "vault:crm_secret",
+		})
+		if err != nil || !res.OK {
+			t.Fatalf("expected TypeSecret vault: after gated Ask to succeed, got res=%+v err=%v", res, err)
+		}
+		if len(sess.TypedCalls()) != 1 || !sess.TypedCalls()[0].Secret || sess.TypedCalls()[0].Text != "Vault-Gated-Pass-R2!" {
+			t.Fatalf("unexpected typed calls: %+v", sess.TypedCalls())
+		}
+	})
+
+	t.Run("TypeSecret_vault_still_enforces_CEL_Deny_when_Gated", func(t *testing.T) {
+		denyRules, err := cel.Compile([]cel.RuleSpec{
+			{
+				ID:    "deny-crm-vault",
+				Scope: cel.ScopeOrg,
+				When:  `action.tool == "browser_type" && action.site == "crm.acme.localtest.me"`,
+				Then:  ports.PolicyOutcomeDeny,
+			},
+		})
+		if err != nil {
+			t.Fatalf("cel.Compile: %v", err)
+		}
+		// Outer typer policy allows via Ask+Gated, while vault's policy has a CEL Deny rule.
+		vaultPol := policyengine.New(policyengine.WithRuleSet(denyRules))
+		vaultSvc := newTestVaultService(t, vaultPol, nil, vault.NewScrubber(), clk, logger,
+			struct{ id, acct, name string }{"bot-atlas", "acct-acme", "atlas"},
+		)
+		createGrantedVaultCred(t, ctx, vaultSvc, "denied_secret", ports.CredentialKindLogin,
+			[]string{"https://crm.acme.localtest.me"}, []string{signin.ToolBrowserType},
+			map[string]string{"password": "Never-Decrypt-Me!"},
+		)
+
+		typer := signin.NewSecretTyper(signin.SecretTyperConfig{
+			Policy: policyengine.New(),
+			Audit:  signin.NewMemoryAuditRecorder(),
+			Vault:  vaultSvc,
+			Clock:  clk,
+		})
+		sess := newFixtureSession("sess-r2-2b", "https://crm.acme.localtest.me/login")
+		_, err = typer.TypeSecret(ctx, signin.Target{
+			AccountID: "acct-acme",
+			BotID:     "bot-atlas",
+			RunID:     "run-r2-2b",
+			Session:   sess,
+			Mode:      ports.PolicyModeAsk,
+			Gated:     true,
+		}, signin.TypeSecretRequest{
+			Ref:       "f-pass",
+			SecretRef: "vault:denied_secret",
+		})
+		if !errors.Is(err, vault.ErrPolicyDenied) {
+			t.Fatalf("expected vault.ErrPolicyDenied when vault CEL Deny matches even with Gated=true, got %v", err)
+		}
+		if len(sess.TypedCalls()) != 0 {
+			t.Fatalf("expected 0 typed calls on CEL Deny, got %d", len(sess.TypedCalls()))
+		}
+	})
+
+	t.Run("UseCredential_after_gated_Ask_succeeds_with_empty_mode_and_tainted_run", func(t *testing.T) {
+		pol := modeAwareCredentialPolicy{denySite: "blocked.acme.localtest.me"}
+		vaultSvc := newTestVaultService(t, pol, nil, vault.NewScrubber(), clk, logger,
+			struct{ id, acct, name string }{"bot-atlas", "acct-acme", "atlas"},
+		)
+		cred := createGrantedVaultCred(t, ctx, vaultSvc, "portal_cred", ports.CredentialKindLogin,
+			[]string{"https://portal.acme.localtest.me"}, []string{signin.ToolBrowserUseCredential},
+			map[string]string{"username": "owner@acme.test", "password": "Portal-Cred-R2!"},
+		)
+
+		typer := signin.NewSecretTyper(signin.SecretTyperConfig{
+			Policy: pol,
+			Audit:  signin.NewMemoryAuditRecorder(),
+			Vault:  vaultSvc,
+			Clock:  clk,
+		})
+		sess := newFixtureSession("sess-r2-2c", "https://portal.acme.localtest.me/login")
+
+		// Tainted run + empty Mode + Gated=true (human approved Ask card).
+		res, err := typer.UseCredential(ctx, signin.Target{
+			AccountID: "acct-acme",
+			BotID:     "bot-atlas",
+			RunID:     "run-r2-2c",
+			Session:   sess,
+			Mode:      "",
+			Tainted:   true,
+			Gated:     true,
+		}, signin.UseCredentialRequest{
+			CredentialID: cred.ID,
+			Field:        signin.CredentialFieldPassword,
+			Ref:          "f-pass",
+		})
+		if err != nil || !res.OK {
+			t.Fatalf("expected UseCredential after gated Ask to succeed, got res=%+v err=%v", res, err)
+		}
+		if len(sess.TypedCalls()) != 1 || sess.TypedCalls()[0].Text != "Portal-Cred-R2!" {
+			t.Fatalf("unexpected typed calls: %+v", sess.TypedCalls())
+		}
+
+		// Also verify real policyengine with GrantedOnKindCard rule on a tainted run:
+		// taint escalates to Ask -> human approves (Gated=true) -> vault decrypt succeeds!
+		grantPol := newGrantedPolicyEngine(t)
+		grantVault := newTestVaultService(t, grantPol, nil, vault.NewScrubber(), clk, logger,
+			struct{ id, acct, name string }{"bot-atlas", "acct-acme", "atlas"},
+		)
+		cred2 := createGrantedVaultCred(t, ctx, grantVault, "tainted_cred", ports.CredentialKindLogin,
+			[]string{"https://portal.acme.localtest.me"}, []string{signin.ToolBrowserUseCredential},
+			map[string]string{"password": "Tainted-Approved-R2!"},
+		)
+		typer2 := signin.NewSecretTyper(signin.SecretTyperConfig{
+			Policy: grantPol,
+			Audit:  signin.NewMemoryAuditRecorder(),
+			Vault:  grantVault,
+			Clock:  clk,
+		})
+		sess2 := newFixtureSession("sess-r2-2d", "https://portal.acme.localtest.me/login")
+		res2, err := typer2.UseCredential(ctx, signin.Target{
+			AccountID: "acct-acme",
+			BotID:     "bot-atlas",
+			RunID:     "run-r2-2d",
+			Session:   sess2,
+			Mode:      ports.PolicyModeAsk,
+			Tainted:   true,
+			Gated:     true,
+		}, signin.UseCredentialRequest{
+			CredentialID: cred2.ID,
+			Field:        signin.CredentialFieldPassword,
+			Ref:          "f-pass",
+		})
+		if err != nil || !res2.OK {
+			t.Fatalf("expected tainted UseCredential after gated Ask to succeed with real policyengine, got res=%+v err=%v", res2, err)
+		}
+		if len(sess2.TypedCalls()) != 1 || sess2.TypedCalls()[0].Text != "Tainted-Approved-R2!" {
+			t.Fatalf("unexpected typed calls on tainted approved run: %+v", sess2.TypedCalls())
+		}
+	})
+}
+
+// ---------------------------------------------------------------------------
+// R2 Item 3: Rehydrated Finish and Cancel resume parked runs by WaitID
+// ---------------------------------------------------------------------------
+
+type waitIDResumer struct {
+	mu      sync.Mutex
+	byWait  map[string]string // waitID -> runID
+	resumed []park.ResumeRequest
+}
+
+func newWaitIDResumer() *waitIDResumer {
+	return &waitIDResumer{byWait: make(map[string]string)}
+}
+
+func (r *waitIDResumer) Park(runID, waitID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.byWait[waitID] = runID
+}
+
+func (r *waitIDResumer) Resume(_ context.Context, req park.ResumeRequest) (*park.Result, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.resumed = append(r.resumed, req)
+	runID, ok := r.byWait[req.WaitID]
+	if !ok {
+		return nil, ports.ErrNotFound
+	}
+	if req.RunID != "" && req.RunID != runID {
+		return nil, ports.ErrNotFound
+	}
+	return &park.Result{
+		RunID:  runID,
+		Status: loop.StatusDone,
+	}, nil
+}
+
+func (r *waitIDResumer) Calls() []park.ResumeRequest {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]park.ResumeRequest, len(r.resumed))
+	copy(out, r.resumed)
+	return out
+}
+
+func TestBRWSignin_Bugbot229_R2_3_RehydratedFinishAndCancelResumeParkedRuns(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), "acct-acme")
+	clk := fakes.NewFakeClock(time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC))
+	compStore, brwStore, cipher := openSignInTestSQLite(t)
+
+	t.Run("rehydrated_Finish_resumes_by_WaitID", func(t *testing.T) {
+		resumer := newWaitIDResumer()
+		mgr1 := signin.NewManager(signin.ManagerConfig{
+			Policy:        policyengine.New(),
+			Audit:         signin.NewMemoryAuditRecorder(),
+			Store:         compStore.SignInRequests(),
+			LiveViewStore: brwStore.SignInLiveViews(),
+			Cipher:        cipher,
+			Resumer:       resumer,
+			Clock:         clk,
+		})
+		reqOut, err := mgr1.RequestSignIn(ctx, signin.RequestSignInInput{
+			Target: signin.Target{
+				AccountID: "acct-acme",
+				BotID:     "bot-atlas",
+				RunID:     "run-r2-3-fin",
+				Mode:      ports.PolicyModeFull,
+			},
+			Site: "crm.acme.localtest.me",
+		})
+		if err != nil {
+			t.Fatalf("RequestSignIn: %v", err)
+		}
+		if reqOut.Request.WaitID != reqOut.Request.ID || reqOut.WaitRequest.WaitID != reqOut.Request.ID {
+			t.Fatalf("expected deterministic WaitID == Request.ID, got req=%q wait=%q id=%q",
+				reqOut.Request.WaitID, reqOut.WaitRequest.WaitID, reqOut.Request.ID)
+		}
+		resumer.Park("run-r2-3-fin", reqOut.WaitRequest.WaitID)
+
+		// Restarted manager with empty in-memory map.
+		mgr2 := signin.NewManager(signin.ManagerConfig{
+			Policy:        policyengine.New(),
+			Audit:         signin.NewMemoryAuditRecorder(),
+			Store:         compStore.SignInRequests(),
+			LiveViewStore: brwStore.SignInLiveViews(),
+			Cipher:        cipher,
+			Resumer:       resumer,
+			Clock:         clk,
+		})
+		fin, err := mgr2.Finish(ctx, signin.FinishInput{
+			RequestID:  reqOut.Request.ID,
+			AnsweredBy: "user:owner",
+			Origin:     "user",
+		})
+		if err != nil {
+			t.Fatalf("mgr2.Finish: %v", err)
+		}
+		if fin.Resume == nil || fin.Resume.RunID != "run-r2-3-fin" {
+			t.Fatalf("expected rehydrated Finish to resume parked run run-r2-3-fin, got %+v", fin.Resume)
+		}
+		if fin.Request.RunID != "run-r2-3-fin" {
+			t.Fatalf("expected resumed RunID backfilled onto Request, got %q", fin.Request.RunID)
+		}
+		calls := resumer.Calls()
+		if len(calls) != 1 || calls[0].WaitID != reqOut.Request.ID || calls[0].RunID != "" {
+			t.Fatalf("expected 1 Resume call by WaitID with empty RunID, got %+v", calls)
+		}
+	})
+
+	t.Run("rehydrated_Cancel_resumes_by_WaitID_and_suppresses_retries", func(t *testing.T) {
+		resumer := newWaitIDResumer()
+		mgr1 := signin.NewManager(signin.ManagerConfig{
+			Policy:        policyengine.New(),
+			Audit:         signin.NewMemoryAuditRecorder(),
+			Store:         compStore.SignInRequests(),
+			LiveViewStore: brwStore.SignInLiveViews(),
+			Cipher:        cipher,
+			Resumer:       resumer,
+			Clock:         clk,
+		})
+		reqOut, err := mgr1.RequestSignIn(ctx, signin.RequestSignInInput{
+			Target: signin.Target{
+				AccountID: "acct-acme",
+				BotID:     "bot-atlas",
+				RunID:     "run-r2-3-can",
+				Mode:      ports.PolicyModeFull,
+			},
+			Site: "billing.acme.localtest.me",
+		})
+		if err != nil {
+			t.Fatalf("RequestSignIn: %v", err)
+		}
+		resumer.Park("run-r2-3-can", reqOut.WaitRequest.WaitID)
+
+		mgr2 := signin.NewManager(signin.ManagerConfig{
+			Policy:        policyengine.New(),
+			Audit:         signin.NewMemoryAuditRecorder(),
+			Store:         compStore.SignInRequests(),
+			LiveViewStore: brwStore.SignInLiveViews(),
+			Cipher:        cipher,
+			Resumer:       resumer,
+			Clock:         clk,
+		})
+		can, err := mgr2.Cancel(ctx, signin.CancelInput{
+			RequestID:  reqOut.Request.ID,
+			AnsweredBy: "user:owner",
+			Origin:     "user",
+		})
+		if err != nil {
+			t.Fatalf("mgr2.Cancel: %v", err)
+		}
+		if can.Resume == nil || can.Resume.RunID != "run-r2-3-can" {
+			t.Fatalf("expected rehydrated Cancel to resume parked run run-r2-3-can, got %+v", can.Resume)
+		}
+		calls := resumer.Calls()
+		if len(calls) != 1 || calls[0].WaitID != reqOut.Request.ID || calls[0].User == nil || !calls[0].User.Cancelled {
+			t.Fatalf("expected 1 Cancel Resume call by WaitID, got %+v", calls)
+		}
+
+		// Per-run cancel guard must also be populated using the resumed RunID.
+		retryRes, err := mgr2.RequestSignIn(ctx, signin.RequestSignInInput{
+			Target: signin.Target{
+				AccountID: "acct-acme",
+				BotID:     "bot-atlas",
+				RunID:     "run-r2-3-can",
+				Mode:      ports.PolicyModeFull,
+			},
+			Site: "billing.acme.localtest.me",
+		})
+		if err != nil || !retryRes.RetrySuppressed {
+			t.Fatalf("expected RetrySuppressed=true after rehydrated Cancel, got res=%+v err=%v", retryRes, err)
+		}
+	})
+
+	t.Run("standalone_non_parked_request_succeeds_without_checkpoint", func(t *testing.T) {
+		resumer := newWaitIDResumer() // no checkpoint parked
+		mgr1 := signin.NewManager(signin.ManagerConfig{
+			Policy:  policyengine.New(),
+			Audit:   signin.NewMemoryAuditRecorder(),
+			Store:   compStore.SignInRequests(),
+			Resumer: resumer,
+			Clock:   clk,
+		})
+		reqOut, err := mgr1.RequestSignIn(ctx, signin.RequestSignInInput{
+			Target: signin.Target{
+				AccountID: "acct-acme",
+				BotID:     "bot-atlas",
+				RunID:     "", // standalone sign-in request without run
+				Mode:      ports.PolicyModeFull,
+			},
+			Site: "standalone.acme.localtest.me",
+		})
+		if err != nil {
+			t.Fatalf("RequestSignIn standalone: %v", err)
+		}
+
+		// Rehydrate and finish cleanly even though park.Manager returns ErrNotFound.
+		mgr2 := signin.NewManager(signin.ManagerConfig{
+			Policy:  policyengine.New(),
+			Audit:   signin.NewMemoryAuditRecorder(),
+			Store:   compStore.SignInRequests(),
+			Resumer: resumer,
+			Clock:   clk,
+		})
+		fin, err := mgr2.Finish(ctx, signin.FinishInput{
+			RequestID:  reqOut.Request.ID,
+			AnsweredBy: "user:owner",
+			Origin:     "user",
+		})
+		if err != nil {
+			t.Fatalf("expected standalone rehydrated Finish to ignore ErrNotFound, got %v", err)
+		}
+		if fin.Resume != nil || fin.Request.Status != signin.StatusFinished {
+			t.Fatalf("expected nil Resume and finished status, got res=%+v", fin)
+		}
+	})
+
+	t.Run("rehydrated_Finish_fails_closed_when_Resumer_nil", func(t *testing.T) {
+		mgr1 := signin.NewManager(signin.ManagerConfig{
+			Policy:  policyengine.New(),
+			Audit:   signin.NewMemoryAuditRecorder(),
+			Store:   compStore.SignInRequests(),
+			Resumer: newFakeParkResumer(),
+			Clock:   clk,
+		})
+		reqOut, err := mgr1.RequestSignIn(ctx, signin.RequestSignInInput{
+			Target: signin.Target{
+				AccountID: "acct-acme",
+				BotID:     "bot-atlas",
+				RunID:     "run-r2-3-nil",
+				Mode:      ports.PolicyModeFull,
+			},
+			Site: "nilres.acme.localtest.me",
+		})
+		if err != nil {
+			t.Fatalf("RequestSignIn: %v", err)
+		}
+		mgrNoResumer := signin.NewManager(signin.ManagerConfig{
+			Policy:  policyengine.New(),
+			Audit:   signin.NewMemoryAuditRecorder(),
+			Store:   compStore.SignInRequests(),
+			Resumer: nil,
+			Clock:   clk,
+		})
+		_, err = mgrNoResumer.Finish(ctx, signin.FinishInput{
+			RequestID:  reqOut.Request.ID,
+			AnsweredBy: "user:owner",
+			Origin:     "user",
+		})
+		if !errors.Is(err, ports.ErrProviderUnavailable) {
+			t.Fatalf("expected ErrProviderUnavailable for rehydrated Finish with nil Resumer, got %v", err)
+		}
+	})
+}
+
+// ---------------------------------------------------------------------------
+// R2 Item 4: Rehydration preserves RemoteContextID / RemoteSessionID for Live View
+// ---------------------------------------------------------------------------
+
+func TestBRWSignin_Bugbot229_R2_4_RehydrationPreservesRemoteContextForProviderLiveView(t *testing.T) {
+	acctID := computers.NewULID()
+	botID := computers.NewULID()
+	runID := computers.NewULID()
+	backendID := computers.NewULID()
+	ctx := ports.WithAccount(context.Background(), acctID)
+	clk := fakes.NewFakeClock(time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC))
+	compStore, brwStore, cipher := openSignInTestSQLite(t)
+
+	// Seed bot row so browser_sessions foreign/tenant ownership check succeeds.
+	if err := brwStore.DB().Exec(
+		`INSERT INTO bots (id, account_id, name, instructions, models, placement, approval_mode, memory_on, version, created_at) VALUES (?, ?, 'atlas', 'ops', '{}', 'cloud', 'full', 1, 1, ?)`,
+		botID, acctID, clk.Now().Format(time.RFC3339),
+	).Error; err != nil {
+		t.Fatalf("seed bots: %v", err)
+	}
+
+	if err := brwStore.Backends().Put(ctx, ports.BrowserBackendConfig{
+		ID:      backendID,
+		Name:    "Browserbase R2-4",
+		Kind:    ports.BrowserBackendBrowserbaseMCP,
+		RunsOn:  ports.BrowserRunsOnGateway,
+		Enabled: true,
+	}); err != nil {
+		t.Fatalf("seed browser_backends: %v", err)
+	}
+
+	const (
+		remoteSessID = "bb-sess-r2-4"
+		remoteCtxID  = "ctx-r2-4-persisted"
+		lvURL        = "https://live.browserbase.localtest.me/v/tok_r2_4_secret"
+	)
+
+	sess := newCustomTabsSession(
+		"sess-r2-4",
+		ports.BrowserBackendBrowserbaseMCP,
+		[]ports.BrowserTab{{ID: "t1", URL: "https://cloud.acme.localtest.me/login", Active: true}},
+		ports.LiveViewHandoff{
+			Mode:            ports.LiveViewModeProviderLiveView,
+			BackendKind:     ports.BrowserBackendBrowserbaseMCP,
+			URL:             lvURL,
+			ExpiresAt:       clk.Now().Add(15 * time.Minute),
+			RemoteSessionID: remoteSessID,
+			RemoteContextID: remoteCtxID,
+		},
+	)
+
+	mgr1 := signin.NewManager(signin.ManagerConfig{
+		Policy:              policyengine.New(),
+		Audit:               signin.NewMemoryAuditRecorder(),
+		Store:               compStore.SignInRequests(),
+		LiveViewStore:       brwStore.SignInLiveViews(),
+		SessionContextStore: brwStore.Sessions(),
+		Cipher:              cipher,
+		Resumer:             newFakeParkResumer(),
+		Clock:               clk,
+	})
+	reqOut, err := mgr1.RequestSignIn(ctx, signin.RequestSignInInput{
+		Target: signin.Target{
+			AccountID:   acctID,
+			BotID:       botID,
+			RunID:       runID,
+			Session:     sess,
+			BackendKind: ports.BrowserBackendBrowserbaseMCP,
+			BackendID:   backendID,
+			Mode:        ports.PolicyModeFull,
+		},
+		Site:        "cloud.acme.localtest.me",
+		HandoffMode: ports.LiveViewModeProviderLiveView,
+	})
+	if err != nil {
+		t.Fatalf("mgr1.RequestSignIn: %v", err)
+	}
+
+	// Simulate hugod restart: fresh Manager pointing at the same SQLite stores.
+	var capturedResume signin.ResumeSessionRequest
+	sessionResumerCalled := false
+	mgr2 := signin.NewManager(signin.ManagerConfig{
+		Policy:              policyengine.New(),
+		Audit:               signin.NewMemoryAuditRecorder(),
+		Store:               compStore.SignInRequests(),
+		LiveViewStore:       brwStore.SignInLiveViews(),
+		SessionContextStore: brwStore.Sessions(),
+		Cipher:              cipher,
+		Resumer:             newFakeParkResumer(),
+		Clock:               clk,
+		SessionResumer: func(_ context.Context, rReq signin.ResumeSessionRequest) (ports.BrowserSession, error) {
+			sessionResumerCalled = true
+			capturedResume = rReq
+			return sess, nil
+		},
+	})
+
+	// Get and List must both hydrate RemoteContextID, RemoteSessionID, and BackendID.
+	got, err := mgr2.Get(ctx, reqOut.Request.ID)
+	if err != nil {
+		t.Fatalf("mgr2.Get: %v", err)
+	}
+	if got.RemoteContextID != remoteCtxID || got.RemoteSessionID != remoteSessID || got.BackendID != backendID {
+		t.Fatalf("mgr2.Get dropped remote context: got ctx=%q sess=%q backend=%q",
+			got.RemoteContextID, got.RemoteSessionID, got.BackendID)
+	}
+
+	listed, err := mgr2.List(ctx, botID)
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("mgr2.List: len=%d err=%v", len(listed), err)
+	}
+	if listed[0].RemoteContextID != remoteCtxID || listed[0].RemoteSessionID != remoteSessID || listed[0].BackendID != backendID {
+		t.Fatalf("mgr2.List dropped remote context: got ctx=%q sess=%q backend=%q",
+			listed[0].RemoteContextID, listed[0].RemoteSessionID, listed[0].BackendID)
+	}
+
+	// Finish on restarted manager must invoke SessionResumer with the restored RemoteContextID!
+	fin, err := mgr2.Finish(ctx, signin.FinishInput{
+		RequestID:  reqOut.Request.ID,
+		AnsweredBy: "user:owner",
+		Origin:     "user",
+	})
+	if err != nil {
+		t.Fatalf("mgr2.Finish: %v", err)
+	}
+	if !sessionResumerCalled {
+		t.Fatalf("expected SessionResumer to be invoked on rehydrated provider_live_view Finish")
+	}
+	if capturedResume.RemoteContextID != remoteCtxID || capturedResume.RemoteSessionID != remoteSessID || capturedResume.BackendID != backendID {
+		t.Fatalf("SessionResumer received wrong context: %+v", capturedResume)
+	}
+	if fin.RemoteContextID != remoteCtxID {
+		t.Fatalf("Finish result RemoteContextID = %q, want %q", fin.RemoteContextID, remoteCtxID)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// R2 Item 5: Post-restart TakeOver adopts rehydrated taken_over request
+// ---------------------------------------------------------------------------
+
+func TestBRWSignin_Bugbot229_R2_5_PostRestartTakeOverAdoptsTakenOverRequest(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), "acct-acme")
+	clk := fakes.NewFakeClock(time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC))
+	compStore, brwStore, cipher := openSignInTestSQLite(t)
+
+	const lvURL = "https://live.browserbase.localtest.me/v/tok_r2_5_recover"
+	sess := newCustomTabsSession(
+		"sess-r2-5",
+		ports.BrowserBackendBrowserbaseMCP,
+		[]ports.BrowserTab{{ID: "t1", URL: "https://erp.acme.localtest.me/login", Active: true}},
+		ports.LiveViewHandoff{
+			Mode:        ports.LiveViewModeProviderLiveView,
+			BackendKind: ports.BrowserBackendBrowserbaseMCP,
+			URL:         lvURL,
+			ExpiresAt:   clk.Now().Add(15 * time.Minute),
+		},
+	)
+
+	mgr1 := signin.NewManager(signin.ManagerConfig{
+		Policy:        policyengine.New(),
+		Audit:         signin.NewMemoryAuditRecorder(),
+		Store:         compStore.SignInRequests(),
+		LiveViewStore: brwStore.SignInLiveViews(),
+		Cipher:        cipher,
+		Resumer:       newFakeParkResumer(),
+		Clock:         clk,
+	})
+	reqOut, err := mgr1.RequestSignIn(ctx, signin.RequestSignInInput{
+		Target: signin.Target{
+			AccountID:   "acct-acme",
+			BotID:       "bot-atlas",
+			RunID:       "run-r2-5",
+			Session:     sess,
+			BackendKind: ports.BrowserBackendBrowserbaseMCP,
+			Mode:        ports.PolicyModeFull,
+		},
+		Site:        "erp.acme.localtest.me",
+		HandoffMode: ports.LiveViewModeProviderLiveView,
+	})
+	if err != nil {
+		t.Fatalf("mgr1.RequestSignIn: %v", err)
+	}
+	to1, err := mgr1.TakeOver(ctx, signin.TakeOverInput{
+		RequestID:      reqOut.Request.ID,
+		Actor:          "user:owner",
+		Origin:         "user",
+		IdempotencyKey: "tk-pre-restart",
+	})
+	if err != nil || to1.LiveView == nil || to1.LiveView.URL != lvURL {
+		t.Fatalf("mgr1.TakeOver: res=%+v err=%v", to1, err)
+	}
+
+	// Simulate hugod restart: SQLite row has status = taken_over, TakenOverBy is empty in DB.
+	mgr2 := signin.NewManager(signin.ManagerConfig{
+		Policy:        policyengine.New(),
+		Audit:         signin.NewMemoryAuditRecorder(),
+		Store:         compStore.SignInRequests(),
+		LiveViewStore: brwStore.SignInLiveViews(),
+		Cipher:        cipher,
+		Resumer:       newFakeParkResumer(),
+		Clock:         clk,
+	})
+
+	// Same-account human adopts the rehydrated taken_over row and recovers live_view_url!
+	to2, err := mgr2.TakeOver(ctx, signin.TakeOverInput{
+		RequestID:      reqOut.Request.ID,
+		Actor:          "user:owner",
+		Origin:         "user",
+		IdempotencyKey: "tk-post-restart",
+	})
+	if err != nil {
+		t.Fatalf("mgr2.TakeOver post-restart recovery failed: %v", err)
+	}
+	if to2.LiveView == nil || to2.LiveView.URL != lvURL {
+		t.Fatalf("expected decrypted live_view_url %q after restart, got %+v", lvURL, to2.LiveView)
+	}
+	if to2.Request.TakenOverBy != "user:owner" {
+		t.Fatalf("expected TakenOverBy adopted as user:owner, got %q", to2.Request.TakenOverBy)
+	}
+
+	// Once adopted in memory, a different actor cannot hijack the taken_over request.
+	_, err = mgr2.TakeOver(ctx, signin.TakeOverInput{
+		RequestID:      reqOut.Request.ID,
+		Actor:          "user:other",
+		Origin:         "user",
+		IdempotencyKey: "tk-hijack",
+	})
+	if !errors.Is(err, signin.ErrRequestAlreadyResolved) {
+		t.Fatalf("expected ErrRequestAlreadyResolved for different actor after adoption, got %v", err)
+	}
+
+	// Cross-tenant recovery remains blocked with ErrNotFound.
+	otherCtx := ports.WithAccount(context.Background(), "acct-beta")
+	_, err = mgr2.TakeOver(otherCtx, signin.TakeOverInput{
+		RequestID: reqOut.Request.ID,
+		Actor:     "user:beta",
+		Origin:    "user",
+	})
+	if !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound cross-tenant TakeOver, got %v", err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// R2 Item 6: Concurrent idempotent create avoids phantom cancelled rows, and
+//            orphan cleanup succeeds even when caller ctx is cancelled
+// ---------------------------------------------------------------------------
+
+type slowCountingSignInStore struct {
+	inner    signin.SignInStore
+	putCalls atomic.Int32
+	putDelay time.Duration
+}
+
+func (s *slowCountingSignInStore) Get(ctx context.Context, id string) (computers.SignInRequest, error) {
+	return s.inner.Get(ctx, id)
+}
+
+func (s *slowCountingSignInStore) List(ctx context.Context, opts ports.ListOpts) (ports.Page[computers.SignInRequest], error) {
+	return s.inner.List(ctx, opts)
+}
+
+func (s *slowCountingSignInStore) Put(ctx context.Context, item computers.SignInRequest) error {
+	s.putCalls.Add(1)
+	if s.putDelay > 0 {
+		time.Sleep(s.putDelay)
+	}
+	return s.inner.Put(ctx, item)
+}
+
+func (s *slowCountingSignInStore) UpdateStatus(ctx context.Context, id, status string) error {
+	return s.inner.UpdateStatus(ctx, id, status)
+}
+
+type cancelCallerLiveViewStore struct {
+	cancel context.CancelFunc
+}
+
+func (s *cancelCallerLiveViewStore) SetLiveViewHandoff(ctx context.Context, _ string, _ ports.LiveViewHandoff) error {
+	if s.cancel != nil {
+		s.cancel()
+	}
+	return ctx.Err()
+}
+
+func (s *cancelCallerLiveViewStore) GetLiveViewHandoff(_ context.Context, _ string, _ bool) (ports.LiveViewHandoff, error) {
+	return ports.LiveViewHandoff{}, ports.ErrNotFound
+}
+
+func TestBRWSignin_Bugbot229_R2_6_IdempotentCreateSerializesAndOrphanCleanupSurvivesCancel(t *testing.T) {
+	t.Run("concurrent_idempotent_RequestSignIn_writes_single_store_row", func(t *testing.T) {
+		ctx := ports.WithAccount(context.Background(), "acct-acme")
+		compStore, _, _ := openSignInTestSQLite(t)
+		counting := &slowCountingSignInStore{
+			inner:    compStore.SignInRequests(),
+			putDelay: 15 * time.Millisecond,
+		}
+		mgr := signin.NewManager(signin.ManagerConfig{
+			Policy:  policyengine.New(),
+			Audit:   signin.NewMemoryAuditRecorder(),
+			Store:   counting,
+			Resumer: newFakeParkResumer(),
+		})
+
+		const workers = 16
+		ids := make([]string, workers)
+		errs := make([]error, workers)
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for i := range workers {
+			go func(idx int) {
+				defer wg.Done()
+				res, err := mgr.RequestSignIn(ctx, signin.RequestSignInInput{
+					Target: signin.Target{
+						AccountID: "acct-acme",
+						BotID:     "bot-atlas",
+						RunID:     "run-r2-6-race",
+						Mode:      ports.PolicyModeFull,
+					},
+					Site:           "race.acme.localtest.me",
+					IdempotencyKey: "idem-r2-6",
+				})
+				if err != nil {
+					errs[idx] = err
+					return
+				}
+				ids[idx] = res.Request.ID
+			}(i)
+		}
+		wg.Wait()
+
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("worker %d failed: %v", i, err)
+			}
+			if ids[i] == "" || ids[i] != ids[0] {
+				t.Fatalf("worker %d got ID %q, want %q", i, ids[i], ids[0])
+			}
+		}
+		if gotPuts := counting.putCalls.Load(); gotPuts != 1 {
+			t.Fatalf("expected exactly 1 store.Put call across %d concurrent idempotent callers, got %d", workers, gotPuts)
+		}
+		page, err := compStore.SignInRequests().List(ctx, ports.ListOpts{Limit: ports.MaxPageLimit})
+		if err != nil {
+			t.Fatalf("store.List: %v", err)
+		}
+		if len(page.Items) != 1 || page.Items[0].Status != signin.StatusOpen {
+			t.Fatalf("expected exactly 1 open row in SQLite (zero phantom cancelled rows), got %+v", page.Items)
+		}
+	})
+
+	t.Run("cancelOrphanRow_cancels_persisted_row_even_on_cancelled_caller_ctx", func(t *testing.T) {
+		baseCtx := ports.WithAccount(context.Background(), "acct-acme")
+		callerCtx, cancel := context.WithCancel(baseCtx)
+		defer cancel()
+
+		compStore, _, cipher := openSignInTestSQLite(t)
+		clk := fakes.NewFakeClock(time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC))
+		sess := newCustomTabsSession(
+			"sess-r2-6b",
+			ports.BrowserBackendBrowserbaseMCP,
+			[]ports.BrowserTab{{ID: "t1", URL: "https://orphan.acme.localtest.me/login", Active: true}},
+			ports.LiveViewHandoff{
+				Mode:        ports.LiveViewModeProviderLiveView,
+				BackendKind: ports.BrowserBackendBrowserbaseMCP,
+				URL:         "https://live.browserbase.localtest.me/v/tok_r2_6_orphan",
+				ExpiresAt:   clk.Now().Add(10 * time.Minute),
+			},
+		)
+
+		mgr := signin.NewManager(signin.ManagerConfig{
+			Policy:        policyengine.New(),
+			Audit:         signin.NewMemoryAuditRecorder(),
+			Store:         compStore.SignInRequests(),
+			LiveViewStore: &cancelCallerLiveViewStore{cancel: cancel},
+			Cipher:        cipher,
+			Resumer:       newFakeParkResumer(),
+			Clock:         clk,
+		})
+
+		_, err := mgr.RequestSignIn(callerCtx, signin.RequestSignInInput{
+			Target: signin.Target{
+				AccountID:   "acct-acme",
+				BotID:       "bot-atlas",
+				RunID:       "run-r2-6-cancel",
+				Session:     sess,
+				BackendKind: ports.BrowserBackendBrowserbaseMCP,
+				Mode:        ports.PolicyModeFull,
+			},
+			Site:        "orphan.acme.localtest.me",
+			HandoffMode: ports.LiveViewModeProviderLiveView,
+		})
+		if err == nil {
+			t.Fatalf("expected error when SetLiveViewHandoff cancels caller ctx")
+		}
+
+		// Verify the row written by store.Put was transitioned to cancelled (NOT left open).
+		page, err := compStore.SignInRequests().List(baseCtx, ports.ListOpts{Limit: ports.MaxPageLimit})
+		if err != nil {
+			t.Fatalf("store.List: %v", err)
+		}
+		if len(page.Items) != 1 {
+			t.Fatalf("expected 1 persisted row, got %d", len(page.Items))
+		}
+		if page.Items[0].Status != signin.StatusCancelled {
+			t.Fatalf("expected orphan row status %q after caller ctx cancellation, got %q",
+				signin.StatusCancelled, page.Items[0].Status)
+		}
+	})
+}
+
+// ---------------------------------------------------------------------------
+// R2 Item 7: fromStoreSignInRequest does not double-prefix scheme on URL sites
+// ---------------------------------------------------------------------------
+
+func TestBRWSignin_Bugbot229_R2_7_FromStoreSiteOriginHandlesFullURLs(t *testing.T) {
+	ctx := ports.WithAccount(context.Background(), "acct-acme")
+	clk := fakes.NewFakeClock(time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC))
+	compStore, _, _ := openSignInTestSQLite(t)
+
+	cases := []struct {
+		name       string
+		storedSite string
+		wantOrigin string
+	}{
+		{
+			name:       "https_url_with_path_and_query",
+			storedSite: "https://app.example.com/login?next=/dashboard",
+			wantOrigin: "https://app.example.com",
+		},
+		{
+			name:       "http_url_with_port",
+			storedSite: "http://127.0.0.1:8080/signin",
+			wantOrigin: "http://127.0.0.1:8080",
+		},
+		{
+			name:       "uppercase_https_with_default_port",
+			storedSite: "HTTPS://APP.EXAMPLE.COM:443/auth",
+			wantOrigin: "https://app.example.com",
+		},
+		{
+			name:       "bare_hostname",
+			storedSite: "plain.example.com",
+			wantOrigin: "https://plain.example.com",
+		},
+	}
+
+	mgr := signin.NewManager(signin.ManagerConfig{
+		Policy:  policyengine.New(),
+		Audit:   signin.NewMemoryAuditRecorder(),
+		Store:   compStore.SignInRequests(),
+		Resumer: newFakeParkResumer(),
+		Clock:   clk,
+	})
+
+	idToWant := make(map[string]string, len(cases))
+	for _, tc := range cases {
+		id := computers.NewULID()
+		reason := "Sign in"
+		if err := compStore.SignInRequests().Put(ctx, computers.SignInRequest{
+			ID:         id,
+			AccountID:  "acct-acme",
+			BotID:      "bot-atlas",
+			ComputerID: "comp-r2-7",
+			Site:       tc.storedSite,
+			Reason:     &reason,
+			Status:     signin.StatusOpen,
+			CreatedAt:  clk.Now(),
+		}); err != nil {
+			t.Fatalf("Put(%s): %v", tc.name, err)
+		}
+		idToWant[id] = tc.wantOrigin
+
+		got, err := mgr.Get(ctx, id)
+		if err != nil {
+			t.Fatalf("mgr.Get(%s): %v", tc.name, err)
+		}
+		if got.SiteOrigin != tc.wantOrigin {
+			t.Fatalf("mgr.Get(%s) SiteOrigin = %q, want %q", tc.name, got.SiteOrigin, tc.wantOrigin)
+		}
+	}
+
+	listed, err := mgr.List(ctx, "bot-atlas")
+	if err != nil {
+		t.Fatalf("mgr.List: %v", err)
+	}
+	if len(listed) != len(cases) {
+		t.Fatalf("mgr.List returned %d items, want %d", len(listed), len(cases))
+	}
+	for _, item := range listed {
+		want := idToWant[item.ID]
+		if item.SiteOrigin != want {
+			t.Fatalf("mgr.List item %s SiteOrigin = %q, want %q", item.ID, item.SiteOrigin, want)
+		}
+	}
 }

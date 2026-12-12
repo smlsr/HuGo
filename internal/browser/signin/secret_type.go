@@ -381,7 +381,7 @@ func (s *SecretTyper) TypeSecret(ctx context.Context, target Target, req TypeSec
 		"clear_first": req.ClearFirst,
 		"submit":      req.Submit,
 	})
-	auditID, err := s.authorizeAndAudit(ctx, acct, target, ToolBrowserType, polArgs, activeURL, safeOrigin, map[string]string{
+	auditID, askApproved, err := s.authorizeAndAudit(ctx, acct, target, ToolBrowserType, polArgs, activeURL, safeOrigin, map[string]string{
 		"secret_name":   spec.name,
 		"secret_source": "daemon_keychain",
 		"field_name":    strings.TrimSpace(req.FieldName),
@@ -393,7 +393,7 @@ func (s *SecretTyper) TypeSecret(ctx context.Context, target Target, req TypeSec
 	}
 
 	// Resolve secret value AFTER origin check, policy.Decide, and pre-dispatch audit succeed.
-	secretBytes, usedPatterns, err := s.resolveKeychainOrVaultSecret(ctx, acct, target, activeURL, safeOrigin, spec)
+	secretBytes, usedPatterns, err := s.resolveKeychainOrVaultSecret(ctx, acct, target, activeURL, safeOrigin, spec, askApproved)
 	if err != nil {
 		if errors.Is(err, ErrUnknownSecret) {
 			span.SetStatus(codes.Error, UnknownSecretCode)
@@ -580,7 +580,7 @@ func (s *SecretTyper) UseCredential(ctx context.Context, target Target, req UseC
 		"clear_first":     req.ClearFirst,
 		"submit":          req.Submit,
 	})
-	auditID, err := s.authorizeAndAudit(ctx, acct, target, ToolBrowserUseCredential, polArgs, activeURL, safeOrigin, map[string]string{
+	auditID, askApproved, err := s.authorizeAndAudit(ctx, acct, target, ToolBrowserUseCredential, polArgs, activeURL, safeOrigin, map[string]string{
 		"credential_id":   meta.ID,
 		"credential_name": meta.Name,
 		"field":           string(req.Field),
@@ -595,18 +595,7 @@ func (s *SecretTyper) UseCredential(ctx context.Context, target Target, req UseC
 	// Step 4: Decrypt inside hugod via CredentialVault ONLY after origin + policy + audit pass.
 	vaultCtx := vault.WithRunID(ctx, target.RunID)
 	vaultCtx = vault.WithActor(vaultCtx, firstNonEmpty(target.Actor, actorForBot(target.BotID)))
-	mode := target.Mode
-	if mode == "" {
-		mode = ports.PolicyModeAsk
-	}
-	vaultCtx = vault.WithPolicyContext(vaultCtx, vault.PolicyContext{
-		ConversationID: target.ConversationID,
-		RunID:          target.RunID,
-		Origin:         target.Origin,
-		Mode:           mode,
-		Tainted:        target.Tainted,
-		Kind:           ports.ActionKindChange,
-	})
+	vaultCtx = vault.WithPolicyContext(vaultCtx, buildVaultPolicyContext(target, askApproved))
 
 	resolveReq := ports.ResolveCredentialRequest{
 		CredentialID: meta.ID,
@@ -915,7 +904,7 @@ func (s *SecretTyper) typePlainText(ctx context.Context, target Target, req Type
 		"clear_first": req.ClearFirst,
 		"submit":      req.Submit,
 	})
-	auditID, err := s.authorizeAndAudit(ctx, acct, target, ToolBrowserType, polArgs, activeURL, safeOrigin, map[string]string{
+	auditID, _, err := s.authorizeAndAudit(ctx, acct, target, ToolBrowserType, polArgs, activeURL, safeOrigin, map[string]string{
 		"field_name": strings.TrimSpace(req.FieldName),
 	})
 	if err != nil {
@@ -1064,6 +1053,7 @@ func (s *SecretTyper) resolveKeychainOrVaultSecret(
 	activeURL string,
 	safeOrigin string,
 	spec secretRefSpec,
+	askApproved bool,
 ) ([]byte, []string, error) {
 	kc := s.getKeychain()
 	vl := s.getVault()
@@ -1076,13 +1066,13 @@ func (s *SecretTyper) resolveKeychainOrVaultSecret(
 		if vl == nil {
 			return nil, nil, ErrSecretResolverUnavailable
 		}
-		return s.resolveNamedFromVault(ctx, vl, acct, target, activeURL, spec)
+		return s.resolveNamedFromVault(ctx, vl, acct, target, activeURL, spec, askApproved)
 	}
 
 	// Resolve CredentialVault FIRST for `secret:` so tenant-/origin-bound vault
 	// credentials take precedence over any daemon keychain entry (Item 21).
 	if spec.scheme != "keychain" && vl != nil {
-		val, pats, err := s.resolveNamedFromVault(ctx, vl, acct, target, activeURL, spec)
+		val, pats, err := s.resolveNamedFromVault(ctx, vl, acct, target, activeURL, spec, askApproved)
 		if err == nil {
 			return val, pats, nil
 		}
@@ -1120,6 +1110,30 @@ func (s *SecretTyper) resolveKeychainOrVaultSecret(
 	return nil, nil, &UnknownSecretError{Code: UnknownSecretCode, SecretName: spec.name}
 }
 
+func buildVaultPolicyContext(target Target, askApproved bool) vault.PolicyContext {
+	mode := target.Mode
+	tainted := target.Tainted
+	if askApproved {
+		// authorizeAndAudit already verified and audited a human-approved Ask gate
+		// (target.Gated && dec.Outcome == PolicyOutcomeAsk) and confirmed no
+		// hard-block or CEL Deny rule applies. Pass PolicyModeFull (and clear
+		// taint escalation) into vault.Service so it allows reading the approved
+		// secret while still enforcing hard blocks and CEL Deny rules.
+		mode = ports.PolicyModeFull
+		tainted = false
+	} else if mode == "" {
+		mode = ports.PolicyModeAsk
+	}
+	return vault.PolicyContext{
+		ConversationID: target.ConversationID,
+		RunID:          target.RunID,
+		Origin:         target.Origin,
+		Mode:           mode,
+		Tainted:        tainted,
+		Kind:           ports.ActionKindChange,
+	}
+}
+
 func (s *SecretTyper) resolveNamedFromVault(
 	ctx context.Context,
 	vl ports.CredentialVault,
@@ -1127,21 +1141,11 @@ func (s *SecretTyper) resolveNamedFromVault(
 	target Target,
 	activeURL string,
 	spec secretRefSpec,
+	askApproved bool,
 ) ([]byte, []string, error) {
 	vaultCtx := vault.WithRunID(ports.WithAccount(ctx, acct), target.RunID)
 	vaultCtx = vault.WithActor(vaultCtx, firstNonEmpty(target.Actor, actorForBot(target.BotID)))
-	mode := target.Mode
-	if mode == "" {
-		mode = ports.PolicyModeAsk
-	}
-	vaultCtx = vault.WithPolicyContext(vaultCtx, vault.PolicyContext{
-		ConversationID: target.ConversationID,
-		RunID:          target.RunID,
-		Origin:         target.Origin,
-		Mode:           mode,
-		Tainted:        target.Tainted,
-		Kind:           ports.ActionKindChange,
-	})
+	vaultCtx = vault.WithPolicyContext(vaultCtx, buildVaultPolicyContext(target, askApproved))
 	resolved, err := vl.ResolveForAction(vaultCtx, ports.ResolveCredentialRequest{
 		CredentialName: spec.name,
 		BotID:          strings.TrimSpace(target.BotID),
@@ -1379,16 +1383,16 @@ func (s *SecretTyper) authorizeAndAudit(
 	activeURL string,
 	safeOrigin string,
 	extraMeta map[string]string,
-) (string, error) {
+) (string, bool, error) {
 	pol := s.getPolicy()
 	if pol == nil {
 		s.logOutcome(ctx, acct, target.BotID, target.RunID, "policy_unavailable", slog.String("op", toolName))
-		return "", ErrPolicyDenied
+		return "", false, ErrPolicyDenied
 	}
 	aud := s.getAudit()
 	if aud == nil {
 		s.logOutcome(ctx, acct, target.BotID, target.RunID, "audit_unavailable", slog.String("op", toolName))
-		return "", ErrAuditUnavailable
+		return "", false, ErrAuditUnavailable
 	}
 
 	backendKind := resolveBackendKind("", target)
@@ -1449,7 +1453,7 @@ func (s *SecretTyper) authorizeAndAudit(
 			At:             s.now(),
 		})
 		s.logOutcome(ctx, acct, target.BotID, target.RunID, "policy_error", slog.String("op", toolName))
-		return "", fmt.Errorf("%w: %v", ErrPolicyDenied, s.scrubError(polErr, "", nil))
+		return "", false, fmt.Errorf("%w: %v", ErrPolicyDenied, s.scrubError(polErr, "", nil))
 	}
 
 	auditID, auditErr := aud.Record(ctx, AuditEntry{
@@ -1470,20 +1474,20 @@ func (s *SecretTyper) authorizeAndAudit(
 	if auditErr != nil {
 		s.logOutcome(ctx, acct, target.BotID, target.RunID, "audit_failed", slog.String("op", toolName))
 		if !errors.Is(auditErr, ErrAuditUnavailable) {
-			return "", fmt.Errorf("%w: %v", ErrAuditUnavailable, auditErr)
+			return "", false, fmt.Errorf("%w: %v", ErrAuditUnavailable, auditErr)
 		}
-		return "", auditErr
+		return "", false, auditErr
 	}
 
 	switch dec.Outcome {
 	case ports.PolicyOutcomeAllow:
-		return auditID, nil
+		return auditID, false, nil
 	case ports.PolicyOutcomeAsk:
 		if target.Gated {
-			return auditID, nil
+			return auditID, true, nil
 		}
 		s.logOutcome(ctx, acct, target.BotID, target.RunID, "policy_ask", slog.String("op", toolName))
-		return "", &ApprovalRequiredError{
+		return "", false, &ApprovalRequiredError{
 			Action: toolName,
 			Kind:   dec.Kind,
 			Reason: dec.Reason,
@@ -1491,7 +1495,7 @@ func (s *SecretTyper) authorizeAndAudit(
 		}
 	default:
 		s.logOutcome(ctx, acct, target.BotID, target.RunID, "policy_denied", slog.String("op", toolName))
-		return "", fmt.Errorf("%w: %s", ErrPolicyDenied, s.scrub(dec.Reason))
+		return "", false, fmt.Errorf("%w: %s", ErrPolicyDenied, s.scrub(dec.Reason))
 	}
 }
 
