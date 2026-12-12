@@ -1,0 +1,34 @@
+{
+  "hugo": "1",
+  "minHugoVersion": "0.1.0",
+  "permissions": {
+    "sites": [
+      "github.com",
+      "api.github.com",
+      "api.githubcopilot.com"
+    ],
+    "actionKinds": [
+      "read",
+      "change"
+    ],
+    "stdioServers": [],
+    "secrets": [
+      {
+        "name": "GITHUB_TOKEN",
+        "label": "GitHub OAuth or Fine-Grained PAT",
+        "help": "GitHub Settings > Developer settings > Fine-grained tokens (Issues, Pull requests, Metadata)."
+      }
+    ]
+  },
+  "routines": [],
+  "botTemplates": [],
+  "policies": [
+    "policies/github-triage.cel.yaml"
+  ],
+  "pageRules": [
+    {
+      "match": "https://github.com/*/issues*",
+      "offerSkill": "triage-issues"
+    }
+  ]
+}

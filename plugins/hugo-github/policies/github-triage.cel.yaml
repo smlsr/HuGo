@@ -1,0 +1,5 @@
+rules:
+  - id: ask-github-mutations
+    when: 'action.tool.startsWith("github__") && action.kind != "read"'
+    then: ask
+    reason: "Mutating GitHub issues, labels, comments, or pull requests requires human confirmation."

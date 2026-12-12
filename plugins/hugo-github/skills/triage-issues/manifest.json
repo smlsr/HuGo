@@ -1,0 +1,43 @@
+{
+  "id": "triage-issues",
+  "version": "1.0.0",
+  "triggerTerms": [
+    "triage github issues",
+    "triage issues",
+    "github issue triage",
+    "prioritize github issues"
+  ],
+  "requiredCapabilities": [
+    "mcp:github"
+  ],
+  "sites": [
+    "github.com",
+    "api.github.com"
+  ],
+  "actionKinds": [
+    "read",
+    "change"
+  ],
+  "parameters": {
+    "type": "object",
+    "required": [
+      "repo"
+    ],
+    "properties": {
+      "repo": {
+        "type": "string",
+        "description": "Repository in owner/name format."
+      },
+      "label_filter": {
+        "type": "string",
+        "description": "Optional label filter."
+      },
+      "max_issues": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 50,
+        "default": 20
+      }
+    }
+  }
+}

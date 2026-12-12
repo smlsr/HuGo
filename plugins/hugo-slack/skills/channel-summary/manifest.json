@@ -1,0 +1,43 @@
+{
+  "id": "channel-summary",
+  "version": "1.0.0",
+  "triggerTerms": [
+    "summarize slack channel",
+    "slack channel summary",
+    "channel recap",
+    "slack digest"
+  ],
+  "requiredCapabilities": [
+    "mcp:slack"
+  ],
+  "sites": [
+    "slack.com",
+    "api.slack.com"
+  ],
+  "actionKinds": [
+    "read",
+    "send"
+  ],
+  "parameters": {
+    "type": "object",
+    "required": [
+      "channel"
+    ],
+    "properties": {
+      "channel": {
+        "type": "string",
+        "description": "Slack channel name or ID."
+      },
+      "since_hours": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 168,
+        "default": 24
+      },
+      "post_summary": {
+        "type": "boolean",
+        "default": false
+      }
+    }
+  }
+}

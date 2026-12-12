@@ -1,0 +1,5 @@
+rules:
+  - id: postgres-readonly-default
+    when: 'action.tool.startsWith("postgres__") && action.kind != "read"'
+    then: block
+    reason: "The first-party Postgres plugin defaults to read-only access; non-read queries and DDL statements are blocked."
